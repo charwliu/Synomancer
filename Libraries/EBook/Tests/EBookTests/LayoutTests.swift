@@ -1903,7 +1903,48 @@ extension LayoutTests {
 
     // Local, opt-in books. Never check the source archives into Fixtures.
     @MainActor
+    func testHBAtlasProse() async throws {
+        let book = try LayoutBook(["<p>Office Café Cafe\u{301} 中文 · punctuation and spacing.</p><p>Second line.</p>"])
+        let chapter = try book.chapter(at: 0)
+        let appearance = LayoutAppearance(columns: .single, textBackend: .harfBuzz)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: CGSize(width: 480, height: 320), appearance: appearance))
+        let engine = try EBookMetalPageRenderer.makeDefault()
+        let system = SystemPageRenderer()
+        let plain = EBookNativePage(layout: layout, index: 0)
+        let marked = EBookNativePage(layout: layout, index: 0, selection: 0..<6,
+                                    highlights: [.init(markID: nil, range: 7..<11, color: .blue)])
+        for scale: CGFloat in [1, 2] {
+            let sheet = try XCTUnwrap(EBookTextPageSnapshot(plain, pixelsPerPoint: scale))
+            let trace = MVGFrameTrace()
+            let first = try await MVGFrameTrace.$current.withValue(trace) { try await engine.render(sheet) }
+            XCTAssertGreaterThan(trace.counters.misses, 0)
+            assertFixedPixels(try rgba(system.render(sheet)), try rgba(first), label: "HB atlas \(scale)")
+            let warm = MVGFrameTrace()
+            let second = try await MVGFrameTrace.$current.withValue(warm) { try await engine.render(sheet) }
+            XCTAssertEqual(warm.counters.misses, 0)
+            XCTAssertEqual(try rgba(first), try rgba(second))
+            let overlay = try XCTUnwrap(EBookTextPageSnapshot(marked, pixelsPerPoint: scale))
+            XCTAssertFalse(overlay.selectionRects.isEmpty)
+            XCTAssertFalse(overlay.highlightRects.flatMap { $0 }.isEmpty)
+            XCTAssertEqual(overlay.pageStartCFI, sheet.pageStartCFI)
+            let image = try await engine.render(overlay)
+            assertFixedPixels(try rgba(system.render(overlay)), try rgba(image), label: "HB marked \(scale)")
+        }
+    }
+
+    @MainActor
     func testRealBookWindowProfile() async throws {
+        try await profileSamples(singlePage: false)
+    }
+
+    @MainActor
+    func testRealBookSinglePageProfile() async throws {
+        try await profileSamples(singlePage: true)
+    }
+
+    @MainActor
+    private func profileSamples(singlePage: Bool) async throws {
         let samples = [
             ("English", "text/part0002.html"),
             ("Chinese", "OEBPS/Text/part0011.xhtml")
@@ -1917,7 +1958,65 @@ extension LayoutTests {
         for (name, path) in samples {
             let url = try XCTUnwrap(source(name))
             let book = FileLayoutBook(source: .archive(try Archive(file: url)), paths: [path])
-            try await profileBook(book, name: name)
+            if singlePage {
+                try await profileSinglePage(book, name: name)
+            } else {
+                try await profileBook(book, name: name)
+            }
+        }
+    }
+
+    @MainActor
+    private func profileSinglePage(_ book: FileLayoutBook, name: String) async throws {
+        let chapter = try book.chapter(at: 0)
+        let dimensions = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+        let size = CGSize(width: 1032, height: 1376)
+        for backend in [LayoutAppearance.TextBackend.coreText, .harfBuzz] {
+            let appearance = LayoutAppearance(columns: .single, textBackend: backend)
+            let layout = try EBookLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: size, appearance: appearance), imageDimensions: dimensions)
+            let index = name == "English" ? 1 : 0
+            XCTAssertNil(try EBookTextPageSnapshot(paginatedInline: EBookNativePage(layout: layout, index: index)))
+            let lines = try XCTUnwrap(layout.pages.dropFirst(index).first).columns.flatMap(\.lines)
+            let range = try XCTUnwrap(layout.logicalRange(onPage: index))
+            print("SingleContent \(name) \(backend) page=\(index) lines=\(lines.count) range=\(range)")
+            XCTAssertGreaterThan(lines.count, 10)
+            XCTAssertGreaterThan(range.count, 500)
+            XCTAssertTrue(lines.allSatisfy { $0.textBackend == backend })
+            let snapshot = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: index), pixelsPerPoint: 2))
+            let system = SystemPageRenderer()
+            if backend == .coreText {
+                for step in 0..<4 {
+                    let start = CACurrentMediaTime()
+                    let image = try system.render(snapshot)
+                    let elapsed = (CACurrentMediaTime() - start) * 1000
+                    XCTAssertEqual(image.width, 2064)
+                    XCTAssertEqual(image.height, 2752)
+                    print("Single \(name) ctSystem step=\(step) total=\(elapsed)")
+                }
+                continue
+            }
+
+            // Use the identical HB layout for pixel validation only. CT and HB can
+            // break lines differently, so comparing their pixels is not meaningful.
+            let reference = try rgba(system.render(snapshot))
+            let ink = stride(from: 0, to: reference.count, by: 4).filter { reference[$0] < 160 }.count
+            print("SingleInk \(name) pixels=\(ink)")
+            XCTAssertGreaterThan(ink, reference.count / 400, "Reject missing body glyphs")
+            let engine = try EBookMetalPageRenderer.makeDefault()
+            for step in 0..<4 {
+                let trace = MVGFrameTrace()
+                let begin = CACurrentMediaTime()
+                let image = try await MVGFrameTrace.$current.withValue(trace) { try await engine.render(snapshot) }
+                let elapsed = (CACurrentMediaTime() - begin) * 1000
+                let times = trace.milliseconds
+                let fields = MVGFrameTrace.Stage.allCases.map { "\($0.rawValue)=\(times[$0] ?? 0)" }
+                print("Single \(name) hbMetal step=\(step) total=\(elapsed) stamps=\(trace.counters.misses) direct=\(trace.directGlyphBatches) " + fields.joined(separator: " "))
+                XCTAssertGreaterThan(trace.counters.submissions, 0)
+                XCTAssertGreaterThan(trace.directGlyphBatches, 0)
+                if step == 0 { XCTAssertGreaterThan(trace.counters.misses, 0) }
+                assertFixedPixels(reference, try rgba(image), label: "\(name) HB Metal \(step)")
+            }
         }
     }
 

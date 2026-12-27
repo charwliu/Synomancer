@@ -356,6 +356,7 @@ extension EBookHBText {
     /// Bitmap-only fonts require the system renderer if a snapshot cannot encode them.
     static func paint(_ line: HBLine, at baseline: CGPoint, bitmapContext: CGContext? = nil,
                       cell: SVGCell? = nil, geometryOnly: Bool = false, traceBitmap: Bool = false,
+                      positioned: (TextBlob, Int, CGPoint) -> Void = { _, _, _ in },
                       fill: (CGPath, SRGBA) throws -> Void) throws {
         func draw(_ blob: TextBlob, index: Int, at baseline: CGPoint, style: HBTextStyle,
                   underline: Rect2D? = nil) throws {
@@ -406,7 +407,10 @@ extension EBookHBText {
                     context.restoreGState()
                 }
             }
-            if !path.isEmpty { try fill(path, ink) }
+            if !path.isEmpty {
+                positioned(blob, index, baseline)
+                try fill(path, ink)
+            }
             if let underline {
                 let rect = try GraphicsCG.rect(underline).offsetBy(dx: baseline.x, dy: baseline.y)
                 try fill(CGPath(rect: rect, transform: nil), ink)

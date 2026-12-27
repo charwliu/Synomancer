@@ -1,6 +1,6 @@
 import CoreGraphics
 
-/// Only complete Core Text tiles qualify. A failed check leaves the original
+/// Only complete glyph atlas tiles qualify. A failed check leaves the original
 /// scene intact for vector compositing (including antialiased clip edges).
 struct DirectText: Sendable {
     let paper: RGBA

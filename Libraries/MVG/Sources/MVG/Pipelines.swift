@@ -9,6 +9,7 @@ public enum VectorError: Error, Equatable {
 }
 
 struct Pipelines {
+    private(set) var hasVectorKernels = false
     private var states: [String: MTLComputePipelineState] = [:]
     private var multisampleLibrary: MTLLibrary?
     private var glyphLibrary: MTLLibrary?
@@ -48,6 +49,13 @@ struct Pipelines {
 
     // Avoid building the two additional pipeline states for area-only clients.
     mutating func state(for name: String) throws -> MTLComputePipelineState {
+        // A renderer may start with atlas-only pages and later encounter paths.
+        // Publish the expanded set only after all kernels compile successfully.
+        if !hasVectorKernels, let device = glyphLibrary?.device {
+            var expanded = self
+            try expanded.load(device: device, glyphOnly: false)
+            self = expanded
+        }
         if let cached = states[name] { return cached }
         guard let function = multisampleLibrary?.makeFunction(name: name) else {
             throw VectorError.missingKernel(name)
@@ -60,7 +68,11 @@ struct Pipelines {
     // Compile each original translation unit separately. Several kernels declare
     // constants with the same names and different values. The CLI SwiftPM build
     // copies the same sources as Xcode, with no external metallib dependency.
-    init(device: MTLDevice) throws {
+    init(device: MTLDevice, glyphOnly: Bool = false) throws {
+        try load(device: device, glyphOnly: glyphOnly)
+    }
+
+    private mutating func load(device: MTLDevice, glyphOnly: Bool) throws {
         guard let folder = Bundle.module.url(forResource: "Kernels", withExtension: nil) else {
             throw VectorError.missingKernel("Kernels")
         }
@@ -77,8 +89,9 @@ struct Pipelines {
             }
             return output
         }
-        let files = try FileManager.default.contentsOfDirectory(atPath: folder.path)
+        let files = glyphOnly ? ["glyph_atlas.metal"] : try FileManager.default.contentsOfDirectory(atPath: folder.path)
         for file in files.sorted() where file.hasSuffix(".metal") {
+            if file == "glyph_atlas.metal", glyphLibrary != nil { continue }
             var seen = Set<String>()
             let library = try device.makeLibrary(source: expand(file, seen: &seen), options: nil)
             if file == "glyph_atlas.metal" { glyphLibrary = library; continue }
@@ -93,5 +106,6 @@ struct Pipelines {
                 states[name] = try device.makeComputePipelineState(function: function)
             }
         }
+        hasVectorKernels = !glyphOnly
     }
 }

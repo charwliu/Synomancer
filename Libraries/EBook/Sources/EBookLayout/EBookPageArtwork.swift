@@ -36,6 +36,33 @@ package struct EBookPageArtwork: Sendable {
         // objects. Order includes empty columns so overlay changes never rekey them.
         package let columnInk: [Range<Int>]
     }
+    // One-for-one replacements for outline commands. Decorations, clipping and
+    // overlays keep their original order. Never mix incompatible face sets.
+    package struct HBAtlas: Sendable {
+        package let commands: [Command]
+        package let resources: ResourceTable
+    }
+    // A variable face or synthetic style can be instantiated per shaped line.
+    // Keep the exact provider for every used ID, including discretionary hyphens.
+    private struct PageFonts: FontResources {
+        var owners = [FontID: any FontResources]()
+        var fonts: Set<FontID> { Set(owners.keys) }
+
+        private func owner(_ id: FontID) throws -> any FontResources {
+            guard let value = owners[id] else { throw FontError.invalidResource }
+            return value
+        }
+
+        func face(_ id: FontID) throws -> FontFace { try owner(id).face(id) }
+        func outline(_ glyph: GlyphID, in font: FontID) throws -> [PathElement2D]? {
+            try owner(font).outline(glyph, in: font)
+        }
+        func bitmap(_ glyph: GlyphID, in font: FontID, pixelsPerEm: Double) throws -> GlyphImage {
+            try owner(font).bitmap(glyph, in: font, pixelsPerEm: pixelsPerEm)
+        }
+    }
+
+    package let hbAtlas: HBAtlas?
     package let body: Body?
     package let commands: [Command]
     package let resources: ResourceTable
@@ -52,6 +79,37 @@ package struct EBookPageArtwork: Sendable {
         private var images: [EBookDecodedImages.Request: ImageResource] = [:]
         private var remainingImageBytes = Self.maxImageBytes
         var commands: [Command] = []
+        var positionedRuns: [Int: TextBlob]? = nil
+
+        mutating func position(_ blob: TextBlob, run index: Int, at origin: CGPoint) {
+            guard positionedRuns != nil else { return }
+            let source = blob.runs[index]
+            guard source.orientation == .horizontal, source.glyphs.allSatisfy({ $0.transform == nil }),
+                  let run = try? GlyphRun(font: source.font, fontSize: source.fontSize, glyphs: source.glyphs,
+                        orientation: .horizontal, runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: origin.x, ty: origin.y)),
+                  let text = try? TextBlob(drawingOnly: [run], fonts: blob.fonts) else {
+                positionedRuns = nil
+                return
+            }
+            positionedRuns?[commands.count] = text
+        }
+
+        private func makeAtlas() -> HBAtlas? {
+            guard let positionedRuns, !positionedRuns.isEmpty, images.isEmpty else { return nil }
+            guard let scope = positionedRuns.values.first?.runs.first?.font.scope else { return nil }
+            var fonts = PageFonts()
+            var alternate = commands
+            for (index, blob) in positionedRuns {
+                guard case .fillPath(let ink, _) = commands[index], let font = blob.runs.first?.font,
+                      font.scope == scope else { return nil }
+                fonts.owners[font] = blob.fonts
+                alternate[index] = .text(blob, ink)
+            }
+            guard let resources = try? ResourceTable(scope: scope, images: [], fonts: fonts, maxImageBytes: 0)
+            else { return nil }
+            return HBAtlas(commands: alternate, resources: resources)
+        }
+
         var hits: [Hit] = []
 
         init(scope: SIMD2<UInt64>? = nil) {
@@ -100,7 +158,8 @@ package struct EBookPageArtwork: Sendable {
         func finish(bounds: CGRect, paper: CGRect, fonts: (any FontResources)? = nil, body: Body? = nil) throws -> EBookPageArtwork {
             let resources = try ResourceTable(scope: scope, images: Array(images.values), fonts: fonts,
                                               maxImageBytes: Self.maxImageBytes)
-            return EBookPageArtwork(bounds: bounds, paper: paper, body: body, commands: commands, resources: resources, hits: hits)
+            return EBookPageArtwork(bounds: bounds, paper: paper, hbAtlas: fonts == nil ? makeAtlas() : nil,
+                                    body: body, commands: commands, resources: resources, hits: hits)
         }
 
         private static let rgbaBitmapInfo =

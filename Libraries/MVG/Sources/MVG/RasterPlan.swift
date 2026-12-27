@@ -133,7 +133,7 @@ struct RasterPlan: Sendable {
                                     wide: wide, atlas: atlas,
                                     patternFallbackBudget: patternFallbackBudget)
             try replay.record(page)
-            if directText, !wide, part == sample, options.textRasterization == .nativeBitmap,
+            if directText, !wide, part == sample,
                let pass = DirectText(replay.scene, sources: replay.textures, width: part.width, height: part.height) {
                 textPass = pass
                 for source in replay.textures {

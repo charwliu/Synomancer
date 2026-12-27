@@ -57,6 +57,16 @@ private func reference(_ line: CTLine) throws -> [UInt8] {
 }
 
 final class CoreTextTests: XCTestCase, @unchecked Sendable {
+    func testAtlasOnlyFirstPageDefersVectorKernels() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Metal unavailable") }
+        var pipelines = try Pipelines(device: device, glyphOnly: true)
+        let atlas = try pipelines.atlasState(format: .bgra8Unorm)
+        XCTAssertFalse(pipelines.hasVectorKernels)
+        _ = try pipelines.state(for: "bbox_clear")
+        XCTAssertTrue(pipelines.hasVectorKernels)
+        XCTAssertTrue(try pipelines.atlasState(format: .bgra8Unorm) === atlas)
+    }
+
     func testBookTextScissorAndFractionalFallback() async throws {
         let renderer = try MVGRenderer()
         let child = try recordLine(text("Ordinary paragraph"), provider: CoreTextFontProvider())

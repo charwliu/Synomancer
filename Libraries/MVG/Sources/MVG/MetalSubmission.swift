@@ -31,7 +31,7 @@ final class MetalSubmission: @unchecked Sendable {
 
     func warm(_ plan: RasterPlan) throws {
         try lock.withLock {
-            if pipelines == nil { pipelines = try Pipelines(device: device) }
+            if pipelines == nil { pipelines = try Pipelines(device: device, glyphOnly: plan.textPass != nil) }
             if !plan.atlases.isEmpty { _ = try pipelines?.atlasState(format: plan.glyphFormat) }
             for batch in plan.batches { _ = try pipelines?.state(for: batch.aa.kernel) }
         }
@@ -66,7 +66,7 @@ final class MetalSubmission: @unchecked Sendable {
     private func encode(_ work: MetalWork, plan: RasterPlan, allocation: AllocationPlan,
                         command: any MTLCommandBuffer) throws -> Submission {
         try lock.withLock {
-            if pipelines == nil { pipelines = try Pipelines(device: device) }
+            if pipelines == nil { pipelines = try Pipelines(device: device, glyphOnly: plan.textPass != nil) }
             if !plan.atlases.isEmpty { _ = try pipelines?.atlasState(format: plan.glyphFormat) }
             if plan.textPass == nil, let request = allocation.request { _ = try pipelines?.outputState(request.format) }
             for arena in allocation.arenas {

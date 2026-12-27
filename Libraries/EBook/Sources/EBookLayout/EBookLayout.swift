@@ -3507,6 +3507,10 @@ public final class EBookLayout {
               page.continuation == nil || pairedChapter else { throw ArtworkError.unsupported }
         let bounds = tableContent ?? CGRect(origin: .zero, size: page.size)
         var builder = EBookPageArtwork.Builder(scope: artworkFonts.scope)
+        if configuration.textBackend == .harfBuzz, !verticalProse, !pairedChapter,
+           configuration.appearance.flow == .paginated, !containsTableOrInlineArtwork(onPage: index) {
+            builder.positionedRuns = [:]
+        }
         if fillsPaper { try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds) }
         // Preserve native stacking. Box edges are already split by the paginator.
         for fragment in flowBoxFragments(onPage: index) {
@@ -3614,7 +3618,9 @@ public final class EBookLayout {
                     }
                 }
                 if let hb = line.hb {
-                    try EBookHBText.paint(hb, at: line.baseline) { path, ink in
+                    try EBookHBText.paint(hb, at: line.baseline, positioned: { blob, index, origin in
+                        builder.position(blob, run: index, at: origin)
+                    }) { path, ink in
                         builder.commands.append(.fillPath(ink, try GraphicsCG.path(path)))
                     }
                     hasHBText = true

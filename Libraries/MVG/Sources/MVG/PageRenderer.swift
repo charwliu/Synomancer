@@ -67,7 +67,7 @@ public actor MVGRenderer {
             let previous = entry.scene.request
             if previous.region == request.region, previous.pageToPixels == request.pageToPixels,
                previous.sampling == request.sampling, previous.output == request.output,
-               previous.text == request.text, previous.nativeCoreText == request.nativeCoreText {
+               previous.text == request.text, previous.pageAtlas == request.pageAtlas {
                 return entry.scene
             }
         }
@@ -75,7 +75,7 @@ public actor MVGRenderer {
         // prepared scene held by the caller still own their lease.
         recentVector = nil
         let work = try build(scene, options: request.options(), indexed: true, wide: request.output != .sRGB,
-                             directText: request.nativeCoreText)
+                             directText: request.pageAtlas != nil)
         let result = PreparedScene(request: request, work: work, owner: backend.pool)
         if work.plan.surfaces.isEmpty, work.plan.batches.count == 1,
            work.plan.batches[0].encoding.draws.count >= 1024,

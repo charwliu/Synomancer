@@ -44,27 +44,34 @@ public struct RenderRequest: Sendable {
     public let sampling: MVGSampling
     public let text: MVGTextMode
     public let output: ColorSpace
-    let nativeCoreText: Bool
+    enum PageAtlas: Sendable { case coreText, outlines }
+    let pageAtlas: PageAtlas?
 
     public init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling = .analytic,
                 text: MVGTextMode = .automatic, output: ColorSpace = .sRGB) throws {
         try self.init(pageToPixels: pageToPixels, region: region, sampling: sampling, text: text,
-                      output: output, nativeCoreText: false)
+                      output: output, pageAtlas: nil)
     }
 
     /// Rasterize positioned Core Text glyphs at the final device phase, then composite them on Metal.
     @_spi(EBook) public static func coreTextPage(pageToPixels: Affine2D, region: PixelRegion) throws -> RenderRequest {
         try RenderRequest(pageToPixels: pageToPixels, region: region, sampling: .analytic, text: .atlas,
-                          output: .sRGB, nativeCoreText: true)
+                          output: .sRGB, pageAtlas: .coreText)
+    }
+
+    /// Rasterize positioned outline glyphs into the atlas without native font lookup.
+    @_spi(EBook) public static func outlinePage(pageToPixels: Affine2D, region: PixelRegion) throws -> RenderRequest {
+        try RenderRequest(pageToPixels: pageToPixels, region: region, sampling: .analytic, text: .atlas,
+                          output: .sRGB, pageAtlas: .outlines)
     }
 
     private init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling,
-                 text: MVGTextMode, output: ColorSpace, nativeCoreText: Bool) throws {
+                 text: MVGTextMode, output: ColorSpace, pageAtlas: PageAtlas?) throws {
         self.pageToPixels = try pageToPixels.checked()
         self.region = region
         self.sampling = sampling
         self.text = text
-        self.nativeCoreText = nativeCoreText
+        self.pageAtlas = pageAtlas
         if case .icc = output { throw MVGError.unsupportedFeature }
         self.output = output
     }
@@ -75,7 +82,7 @@ public struct RenderRequest: Sendable {
         let area = PixelRect(x: 0, y: 0, width: region.width, height: region.height)
         let shift = Affine2D(translationX: -Double(region.x), y: -Double(region.y))
         let mode: TextRasterization
-        if nativeCoreText {
+        if pageAtlas == .coreText {
             mode = .nativeBitmap
         } else {
             mode = switch text {

@@ -27,6 +27,7 @@ import EBookLayout
     private struct BodyCache: Sendable {
         struct Key: Hashable {
             let scope: SIMD2<UInt64>
+            let atlas: Bool
             let page: Int
             let tableOnly: Bool
             let offset: CGFloat?
@@ -96,7 +97,7 @@ import EBookLayout
     }
 
     public func render(_ snapshot: EBookTextPageSnapshot) async throws -> CGImage {
-        try await render(viewport: snapshot.surface.viewport, nativeCoreText: true) { try record(snapshot.surface) }
+        try await pageOutput(snapshot).image
     }
 
     public func render(_ snapshot: EBookTextSpreadSnapshot) async throws -> CGImage {
@@ -148,22 +149,24 @@ import EBookLayout
         return root
     }
 
-    private func record(_ snapshot: EBookArtworkSurface) throws -> DisplayList {
+    private func record(_ snapshot: EBookArtworkSurface, atlas: EBookPageArtwork.HBAtlas? = nil) throws -> DisplayList {
+        let resources = atlas?.resources ?? snapshot.artwork.resources
+        let pageCommands = atlas?.commands ?? snapshot.artwork.commands
         let recorder = try MVGRecorder(bounds: GraphicsCG.rect(snapshot.artwork.bounds),
-                                       resources: snapshot.artwork.resources)
+                                       resources: resources)
         try recorder.clip(GraphicsCG.path(CGPath(rect: snapshot.crop, transform: nil)), rule: .nonZero)
         let art = snapshot.artwork
         guard let body = art.body, !body.range.isEmpty else {
-            try replay(art.commands[...], into: recorder)
+            try replay(pageCommands[...], into: recorder)
             return try recorder.finish()
         }
 
         func drawStatic(_ range: Range<Int>, column: Int?) throws {
-            let commands = art.commands[range]
-            let key = BodyCache.Key(scope: art.resources.scope, page: body.page,
+            let commands = pageCommands[range]
+            let key = BodyCache.Key(scope: art.resources.scope, atlas: atlas != nil, page: body.page,
                                     tableOnly: body.tableOnly, offset: body.offset, column: column)
             let list = try cache.resolve(key, cost: { Self.listCost(commands) }) {
-                let inner = try MVGRecorder(bounds: GraphicsCG.rect(art.bounds), resources: art.resources)
+                let inner = try MVGRecorder(bounds: GraphicsCG.rect(art.bounds), resources: resources)
                 try replay(commands, into: inner)
                 return try inner.finish()
             }
@@ -172,24 +175,24 @@ import EBookLayout
 
         // Image IDs are local to a capture and SVG scenes can change independently
         // of layout. Leave them and the live clip/overlay state in the parent.
-        let mixed = art.commands[body.range].contains {
+        let mixed = pageCommands[body.range].contains {
             switch $0 {
             case .image, .svg: true
             default: false
             }
         }
         if mixed {
-            var cursor = art.commands.startIndex
+            var cursor = pageCommands.startIndex
             for (column, ink) in body.columnInk.enumerated() where !ink.isEmpty {
-                try replay(art.commands[cursor..<ink.lowerBound], into: recorder)
+                try replay(pageCommands[cursor..<ink.lowerBound], into: recorder)
                 try drawStatic(ink, column: column)
                 cursor = ink.upperBound
             }
-            try replay(art.commands[cursor...], into: recorder)
+            try replay(pageCommands[cursor...], into: recorder)
         } else {
-            try replay(art.commands[..<body.range.lowerBound], into: recorder)
+            try replay(pageCommands[..<body.range.lowerBound], into: recorder)
             try drawStatic(body.range, column: nil)
-            try replay(art.commands[body.range.upperBound...], into: recorder)
+            try replay(pageCommands[body.range.upperBound...], into: recorder)
         }
         return try recorder.finish()
     }
@@ -249,7 +252,10 @@ import EBookLayout
     }
 
     fileprivate func pageOutput(_ page: EBookTextPageSnapshot) async throws -> Output {
-        try await output(viewport: page.surface.viewport, nativeCoreText: true) { try record(page.surface) }
+        let atlas = page.surface.artwork.hbAtlas
+        return try await output(viewport: page.surface.viewport, nativeCoreText: true, hbAtlas: atlas != nil) {
+            try record(page.surface, atlas: atlas)
+        }
     }
 
     private func render(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
@@ -258,7 +264,7 @@ import EBookLayout
     }
 
     private func output(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
-                        update: ScrollFrame.Update? = nil,
+                        hbAtlas: Bool = false, update: ScrollFrame.Update? = nil,
                         record: () throws -> DisplayList) async throws -> Output {
         do {
             try Task.checkCancellation()
@@ -270,8 +276,14 @@ import EBookLayout
             let strip = update?.exposed ?? CGRect(x: 0, y: 0, width: width, height: height)
             let region = try PixelRegion(x: Int(strip.minX), y: Int(strip.minY),
                                          width: Int(strip.width), height: Int(strip.height))
-            let request = nativeCoreText ? try RenderRequest.coreTextPage(pageToPixels: matrix, region: region)
-                : try RenderRequest(pageToPixels: matrix, region: region)
+            let request: RenderRequest
+            if hbAtlas {
+                request = try RenderRequest.outlinePage(pageToPixels: matrix, region: region)
+            } else if nativeCoreText {
+                request = try RenderRequest.coreTextPage(pageToPixels: matrix, region: region)
+            } else {
+                request = try RenderRequest(pageToPixels: matrix, region: region)
+            }
             let trace = MVGFrameTrace.current
             trace?.mark(.dispatch)
             let list = try record()
