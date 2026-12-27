@@ -108,6 +108,7 @@ bool gc_apng(GCRaster *r, const uint8_t *p, size_t n, int maximum, int index) {
         if (!memcmp(tag, "acTL", 4)) {
             if (count || len != 8) goto invalid;
             count = read32(v);
+            r->plays = read32(v + 4);
             if (!count || count > GCMaxFrames || index >= count) goto invalid;
             frames = calloc(count, sizeof(Frame));
             if (!frames) goto invalid;

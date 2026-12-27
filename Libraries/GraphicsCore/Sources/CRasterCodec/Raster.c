@@ -74,6 +74,7 @@ static GCRaster decode_webp(const uint8_t *p, size_t n, int maximum, int index) 
         elapsed += frame.duration;
     }
     r.durationMS = frame.duration;
+    r.plays = WebPDemuxGetI(dm, WEBP_FF_LOOP_COUNT);
     WebPDemuxReleaseIterator(&frame);
     r.mime = "image/webp";
     r.orientation = 1;
@@ -107,7 +108,7 @@ static GCRaster decode_webp(const uint8_t *p, size_t n, int maximum, int index) 
 
 // Count image descriptors without inflating their LZW data. Extensions and
 // compressed data are chains of length-prefixed sub-blocks terminated by 0.
-static int gif_frames(const uint8_t *p, size_t n, int index, int *duration) {
+static int gif_frames(const uint8_t *p, size_t n, int index, int *duration, uint32_t *plays) {
     if (n < 13) return 0;
     size_t pos = 13 + ((p[10] & 128) ? 6u << (p[10] & 7) : 0);
     int frames = 0, delay = 0;
@@ -115,7 +116,16 @@ static int gif_frames(const uint8_t *p, size_t n, int index, int *duration) {
         unsigned tag = p[pos++];
         if (tag == 0x3b) return frames;
         if (tag == 0x21 && pos < n) {
-            if (p[pos++] == 0xf9 && pos + 5 <= n && p[pos] == 4)
+            uint8_t label = p[pos++];
+            // GIF stores repeats after the initial presentation. WebP and
+            // APNG store total plays. Zero consistently means indefinite.
+            if (label == 0xff && n - pos >= 17 && p[pos] == 11 &&
+                (!memcmp(p + pos + 1, "NETSCAPE2.0", 11) || !memcmp(p + pos + 1, "ANIMEXTS1.0", 11)) &&
+                p[pos + 12] == 3 && p[pos + 13] == 1 && p[pos + 16] == 0) {
+                unsigned repeats = short16(p + pos + 14, 1);
+                *plays = repeats ? repeats + 1 : 0;
+            }
+            if (label == 0xf9 && pos + 5 <= n && p[pos] == 4)
                 delay = short16(p + pos + 2, 1) * 10;
         } else if (tag == 0x2c && pos + 9 <= n) {
             if (frames == index) *duration = delay;
@@ -181,7 +191,8 @@ GCRaster gc_decode_raster(const uint8_t *p, size_t n, int maximum, int index) {
     r.width = r.orientation >= 5 ? h : w;
     r.height = r.orientation >= 5 ? w : h;
     if (p[0] == 137 && gc_apng(&r, p, n, maximum, index)) return r;
-    r.frameCount = p[0] == 'G' ? gif_frames(p, n, index, &r.durationMS) : 1;
+    if (p[0] == 'G') r.plays = 1;
+    r.frameCount = p[0] == 'G' ? gif_frames(p, n, index, &r.durationMS, &r.plays) : 1;
     if (index >= r.frameCount) return (GCRaster){0};
     if (!maximum) return r;
     if (p[0] == 'G') {

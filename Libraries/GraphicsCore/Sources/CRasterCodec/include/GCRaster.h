@@ -5,6 +5,7 @@
 typedef struct {
     int width, height, orientation;
     int frameCount, durationMS;
+    uint32_t plays;
     const char *mime;
     uint8_t *pixels;
     int pixelWidth, pixelHeight;

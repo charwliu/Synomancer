@@ -1,0 +1,129 @@
+import Foundation
+import GraphicsCore
+import os
+
+/// The book cache always holds the poster. Only a live viewport retains a
+/// playback cursor, so page exports, prefetch and other windows stay independent.
+final class BookRasterAsset: Sendable {
+    let poster: RasterPixels
+    let source: Data?
+    let count: Int
+    let plays: Int
+    let delay: Duration
+
+    init?(bytes: Data, request: EBookDecodedImages.Request) {
+        guard let input = RasterDecoder.decode(bytes, mimeType: request.reference.inlineImage?.format.rawValue,
+                                               maxSize: request.maxSize), let pixels = input.pixels else { return nil }
+        poster = request.removesWhite ? EBookLayout.withTransparentWhiteBackground(pixels) : pixels
+        source = input.animationPlays == nil ? nil : bytes
+        count = input.frameCount
+        plays = input.animationPlays ?? 1
+        delay = Self.delay(input.durationMilliseconds)
+    }
+
+    var cost: Int { poster.bytes.count + (source?.count ?? 0) }
+
+    static func delay(_ milliseconds: Int) -> Duration {
+        // Zero-duration GIF frames must not spin the display loop.
+        .milliseconds(milliseconds == 0 ? 100 : max(16, milliseconds))
+    }
+}
+
+public final class EBookImagePlayback: Sendable {
+    typealias Key = EBookDecodedImages.Request
+    @TaskLocal static var current: EBookImagePlayback?
+
+    private struct Track: Sendable {
+        let asset: BookRasterAsset
+        var pixels: RasterPixels
+        var deadline: ContinuousClock.Instant?
+        var index = 0
+        var completed = 0
+    }
+
+    private struct State: Sendable {
+        var tracks: [Key: Track] = [:]
+        var bytes = 0
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+    private let start = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+
+    public init() {}
+
+    public func capture<T>(_ body: () throws -> T) rethrows -> T {
+        try Self.$current.withValue(self, operation: body)
+    }
+
+    public var hasAnimations: Bool { state.withLock { !$0.tracks.isEmpty } }
+
+    func pixels(for request: Key) -> RasterPixels? {
+        state.withLock { $0.tracks[request]?.pixels }
+    }
+
+    func register(_ asset: BookRasterAsset, request: Key) -> RasterPixels {
+        guard asset.source != nil else { return asset.poster }
+        let image = state.withLock { state in
+            if let track = state.tracks[request] { return track.pixels }
+            let cost = asset.cost + asset.poster.bytes.count
+            guard state.bytes + cost <= 192 << 20 else { return asset.poster }
+            state.bytes += cost
+            state.tracks[request] = Track(asset: asset, pixels: asset.poster, deadline: .now + asset.delay)
+            return asset.poster
+        }
+        start.continuation.yield(())
+        return image
+    }
+
+    /// A native view can receive its first paint after the SwiftUI task starts.
+    public func waitForFirstPaint() async {
+        if hasAnimations { return }
+        for await _ in start.stream { return }
+    }
+
+    /// One consumer per viewport. Decode off the UI actor, then commit all
+    /// simultaneous changes together at the authored presentation deadline.
+    @concurrent public func advance() async throws -> Bool {
+        while true {
+            try Task.checkCancellation()
+            let tracks = state.withLock { $0.tracks }
+            guard let deadline = tracks.values.compactMap(\.deadline).min() else { return false }
+            let cutoff = max(deadline, .now)
+            var updates: [Key: Track] = [:]
+            for (key, var track) in tracks {
+                guard let due = track.deadline, due <= cutoff else { continue }
+                try Task.checkCancellation()
+                let asset = track.asset
+                let index = (track.index + 1) % asset.count
+                let delay: Duration
+                if index == 0 {
+                    track.completed += 1
+                    if asset.plays > 0 && track.completed >= asset.plays {
+                        track.deadline = nil
+                        updates[key] = track
+                        continue
+                    }
+                    track.pixels = asset.poster
+                    delay = asset.delay
+                } else if let bytes = asset.source,
+                          let next = RasterDecoder.decode(bytes, maxSize: key.maxSize, frameIndex: index),
+                          let pixels = next.pixels {
+                    track.pixels = key.removesWhite ? EBookLayout.withTransparentWhiteBackground(pixels) : pixels
+                    delay = BookRasterAsset.delay(next.durationMilliseconds)
+                } else {
+                    track.deadline = nil
+                    updates[key] = track
+                    continue
+                }
+                track.index = index
+                track.deadline = max(due, .now) + delay
+                updates[key] = track
+            }
+            try await ContinuousClock().sleep(until: deadline)
+            try Task.checkCancellation()
+            let ready = updates
+            state.withLock { $0.tracks.merge(ready) { _, new in new } }
+            if ready.values.contains(where: { $0.deadline != nil }) { return true }
+        }
+    }
+}

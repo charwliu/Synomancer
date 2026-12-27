@@ -35,7 +35,7 @@ frameworks’ internal dependencies.
   PDF text recording. EBookMVGRenderer consumes GraphicsCore page snapshots.
   The optional MVGCG product supplies platform path import and snapshots.
 
-## iPad Pro 13-inch M5, Release
+## Previous iPad Pro 13-inch M5 Release baseline (before animation playback)
 
 Three FixedPageQA profile runs used the same HarfBuzz page snapshot per backend
 at 2064 × 2752 pixels. First draw is the median of three measurements. Warm draw
@@ -64,3 +64,42 @@ either renderer as ground truth.
 
 The device also passed 15 focused rendering tests and seven independent
 raster tests. The separate layout and PDF probes covered 9 English, 19 Chinese and 30 Where Money Is pages.
+
+## EPUB animation playback
+
+The inline-artwork EPUB test substitutes a 160 × 96 two-frame image for its
+signal flag. GIF, animated WebP and APNG use identical red and blue frames
+lasting 70 and 130 ms. The test checks both renderers, including a Metal
+window cache lookup, a full loop and an independent poster capture. The
+native canvas also checks cancellation and a GIF with one repeat.
+
+The following macOS Release measurements use three runs. Each decode value
+is the median of three per-run medians of 30 calls after one warm-up. The
+input is already in memory. Each call runs GraphicsCore.RasterDecoder,
+including reconstruction of preceding frames, and produces RGBA pixels at
+source size. File I/O, layout, paper color changes and drawing are excluded.
+These synthetic samples measure small images with simple content.
+
+| Format | Frame 0, ms | Frame 1, ms |
+| --- | ---: | ---: |
+| GIF | 0.183 | 0.312 |
+| Animated WebP | 0.085 | 0.109 |
+| APNG | 0.094 | 0.129 |
+
+For each format, both animation frames on the 500 × 250 page had a mean
+absolute RGBA channel difference of 0.3640 between the two renderers.
+The fraction of pixels with any channel differing by more than 32 was 0.2016%.
+
+The playback build also ran the English and Chinese benchmarks on macOS
+at 2064 × 2752. These results are separate from the older device baseline.
+The updated iPad test bundle built successfully but the device required
+unlocking before Xcode could run it.
+
+| macOS sample | Metal first / warm, ms | Core Graphics first / warm, ms | Mean absolute RGBA difference | Pixels above 32 |
+| --- | ---: | ---: | ---: | ---: |
+| English 2 | 12.69 / 2.03 | 12.46 / 2.66 | 0.8443 | 0.4449% |
+| Chinese 1 | 15.64 / 1.60 | 44.83 / 43.13 | 0.3300 | 0.0837% |
+
+Scroll medians over 36 frames per book were 8.45 / 4.45 ms for English and
+5.89 / 47.28 ms for Chinese (Metal / Core Graphics). Concurrent MVG work was
+present in this working tree. These figures compare backends within a run.

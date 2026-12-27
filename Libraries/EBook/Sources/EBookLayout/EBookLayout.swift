@@ -51,7 +51,7 @@ public final class EBookDecodedImages: Sendable {
      */
     private final class Storage: @unchecked Sendable {
         /// @brief 按请求键缓存的 `RasterPixels` 表。
-        let images = NSCache<NSString, RasterPixels>()
+        let images = NSCache<NSString, BookRasterAsset>()
 
         /**
          * @brief 初始化缓存并设置 48 MB 的总内存开销上限。
@@ -75,15 +75,19 @@ public final class EBookDecodedImages: Sendable {
      * @return 解码后的 `RasterPixels`；若资源不可读或解码失败则返回 `nil`。
      */
     public func image(_ request: Request, in package: any LayoutPublication) -> RasterPixels? {
-        let key = "\(request.reference.path):\(request.maxSize):\(request.removesWhite)" as NSString
-        if let cached = storage.images.object(forKey: key) { return cached }
-        guard let decoded = EBookLayout.decodedImage(request.reference, in: package,
-                                                        maxSize: request.maxSize) else { return nil }
-        let image = request.removesWhite ? EBookLayout.withTransparentWhiteBackground(decoded) : decoded
-        if !Task.isCancelled {
-            storage.images.setObject(image, forKey: key, cost: image.bytesPerRow * image.height)
+        let playback = EBookImagePlayback.current
+        if let current = playback?.pixels(for: request) { return current }
+        let key = "\(request.reference.imageCacheKey):\(request.maxSize):\(request.removesWhite)" as NSString
+        let asset: BookRasterAsset
+        if let cached = storage.images.object(forKey: key) {
+            asset = cached
+        } else {
+            guard let bytes = try? package.imageData(for: request.reference),
+                  let decoded = BookRasterAsset(bytes: bytes, request: request) else { return nil }
+            asset = decoded
+            if !Task.isCancelled { storage.images.setObject(asset, forKey: key, cost: asset.cost) }
         }
-        return image
+        return playback?.register(asset, request: request) ?? asset.poster
     }
 }
 

@@ -36,8 +36,10 @@ struct EBookReadingSurface: View {
     private var metalEnabled: Bool {
         session.epubDrawingBackend.map { $0 == .metal } ?? legacyMetalEnabled
     }
+    @State private var nativePlayback: (request: DisplayRequest, player: EBookImagePlayback)?
+    @State private var animationRevision: UInt64 = 0
     @State private var metalWindow = EBookMetalWindow()
-    @State private var published: (request: MetalRequest, image: CGImage)?
+    @State private var published: (request: DisplayRequest, image: CGImage)?
     private static let renderLog = Logger(subsystem: "Synomancer", category: "EBookRenderer")
 
     // Hold the layout references for identity checks only on the main actor.
@@ -62,8 +64,10 @@ struct EBookReadingSurface: View {
         }
     }
 
-    private struct MetalRequest: Equatable {
+    private struct DisplayRequest: Equatable {
         enum Mode { case paged, continuous, fixed }
+        let usesMetal: Bool
+        let animates: Bool
         let mode: Mode
         let presentation: UUID
         let scale: CGFloat
@@ -100,13 +104,14 @@ struct EBookReadingSurface: View {
         }
     }
 
-    private func metalRequest(size: CGSize) -> MetalRequest? {
-        guard metalEnabled, scenePhase == .active, let layout = session.layout,
-              layout.pages.indices.contains(session.pageIndex), session.readingCursor == nil,
+    private func displayRequest(size: CGSize) -> DisplayRequest? {
+        let usesMetal = metalEnabled && session.readingCursor == nil
+        guard usesMetal || !reduceMotion, scenePhase == .active, let layout = session.layout,
+              layout.pages.indices.contains(session.pageIndex),
               (!pageMode && !session.fixed) || (!userScrolling && continuousScrollPhase == .idle),
               fixedScrollPhase == .idle,
               magnification == nil, size.width > 0, size.height > 0 else { return nil }
-        let mode: MetalRequest.Mode = session.fixed ? .fixed : pageMode ? .paged : .continuous
+        let mode: DisplayRequest.Mode = session.fixed ? .fixed : pageMode ? .paged : .continuous
         let bounds = CGRect(origin: .zero, size: size)
         func sheet(_ chapter: EBookLayout, _ index: Int, origin: CGPoint) -> Sheet {
             let markup = pageMarkup(in: chapter)
@@ -138,12 +143,30 @@ struct EBookReadingSurface: View {
             }
         }
         guard !sheets.isEmpty else { return nil }
-        return MetalRequest(mode: mode, presentation: session.presentation, scale: displayScale,
+        return DisplayRequest(usesMetal: usesMetal, animates: !reduceMotion, mode: mode, presentation: session.presentation, scale: displayScale,
                             bounds: bounds, sheets: sheets)
     }
 
-    private func renderMetal(_ request: MetalRequest?) async {
+    private func playNative(_ request: DisplayRequest) async {
+        guard request.animates, !Task.isCancelled else { return }
+        let player = EBookImagePlayback()
+        nativePlayback = (request, player)
+        await player.waitForFirstPaint()
+        do {
+            while try await player.advance() {
+                try Task.checkCancellation()
+                animationRevision &+= 1
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            Self.renderLog.debug("Image playback stopped: \(String(describing: error))")
+        }
+    }
+
+    private func renderVisiblePages(_ request: DisplayRequest?) async {
         guard !Task.isCancelled else { return }
+        nativePlayback = nil
         let previous = published?.request.sheets.first
         published = nil
         guard let request else {
@@ -151,12 +174,28 @@ struct EBookReadingSurface: View {
             else { metalWindow.invalidate() }
             return
         }
+        guard request.usesMetal else {
+            metalWindow.releaseResources()
+            await playNative(request)
+            return
+        }
         do {
-            let frame = try request.capture()
+            let player = EBookImagePlayback()
+            let frame = try player.capture { try request.capture() }
             let image = try await metalWindow.display(frame)
             try Task.checkCancellation()
             published = (request, image)
             Self.renderLog.debug("MVG generation \(metalWindow.generation) \(String(describing: request.mode))")
+            if request.animates && player.hasAnimations {
+                while try await player.advance() {
+                    try Task.checkCancellation()
+                    let updated = try player.capture { try request.capture() }
+                    let output = try await metalWindow.display(updated)
+                    try Task.checkCancellation()
+                    published = (request, output)
+                }
+                return
+            }
             guard case .page = frame, let sheet = request.sheets.first else { return }
             let next = sheet.index + (previous?.layout === sheet.layout && (previous?.index ?? 0) > sheet.index ? -1 : 1)
             guard sheet.layout.pages.indices.contains(next), next != 0 || sheet.layout.openingLeaf == nil else { return }
@@ -173,8 +212,10 @@ struct EBookReadingSurface: View {
             guard !Task.isCancelled else { return }
             // The system surface underneath the overlay uses the same layout.
             // A failed Metal request must never change the book's typesetter.
+            published = nil
             metalWindow.invalidate()
             Self.renderLog.debug("System fallback generation \(metalWindow.generation) \(String(describing: error))")
+            await playNative(request)
         }
     }
 
@@ -289,7 +330,7 @@ struct EBookReadingSurface: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let request = metalRequest(size: geometry.size)
+            let request = displayRequest(size: geometry.size)
             Group {
                 if let layout = session.layout, layout.pages.indices.contains(session.pageIndex) {
                     if let spread = session.fixedSpread, let offset = spread.geometry.focusedPanOffset {
@@ -343,8 +384,8 @@ struct EBookReadingSurface: View {
                         (pageAddress(in: $0.layout, index: $0.index), $0.origin)
                     }))
             })
-            .task(id: request) { await renderMetal(request) }
-            .onDisappear { published = nil; metalWindow.releaseResources() }
+            .task(id: request) { await renderVisiblePages(request) }
+            .onDisappear { nativePlayback = nil; published = nil; metalWindow.releaseResources() }
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 published = nil
@@ -591,6 +632,11 @@ struct EBookReadingSurface: View {
         let continuous = crop != nil && !joinsSpread
         var page = EBookPageView(layout: layout, index: index, viewportCrop: crop)
         let address = pageAddress(in: layout, index: index)
+        if let playback = nativePlayback, playback.request.presentation == session.presentation,
+           playback.request.sheets.contains(where: { $0.layout === layout && $0.index == index }) {
+            page.playback = playback.player
+            page.animationRevision = animationRevision
+        }
         page.spreadCompanion = spreadCompanion
         if spreadCompanion != nil {
             page.spreadTableOffset = tableOffset(for: address, in: layout) ?? 0

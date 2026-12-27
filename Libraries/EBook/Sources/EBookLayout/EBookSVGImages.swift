@@ -76,7 +76,7 @@ public final class EBookSVGImages {
     /// @brief 按资源路径缓存的嵌套光栅图像尺寸。
     private let rasterSizes = NSCache<NSString, RasterSize>()
     /// @brief 按路径与解码上限缓存的嵌套光栅 `RasterPixels`。
-    private let rasters = NSCache<NSString, RasterPixels>()
+    private let rasters = EBookDecodedImages()
 
     /**
      * @brief 使用指定出版物初始化 SVG 图像渲染管理器。
@@ -90,8 +90,6 @@ public final class EBookSVGImages {
         layouts.countLimit = 16
         artwork.countLimit = 16
         rasterSizes.countLimit = 256
-        rasters.totalCostLimit = 32 * 1024 * 1024
-        rasters.countLimit = 32
     }
 
     /**
@@ -246,15 +244,8 @@ public final class EBookSVGImages {
         guard pixels.isFinite, pixels > 0 else { return }
         let decodeSize = sampling.preservesSourcePixels ? 4096 : max(1, pixels.rounded(.up))
         let maximum = Int(min(max(size.width, size.height), decodeSize, 4096))
-        let key = "\(reference.path):\(maximum)" as NSString
-        let image: RasterPixels
-        if let cached = rasters.object(forKey: key) {
-            image = cached
-        } else {
-            guard let decoded = EBookLayout.decodedImage(reference, in: publication, maxSize: maximum) else { return }
-            image = decoded
-            if !Task.isCancelled { rasters.setObject(decoded, forKey: key, cost: decoded.bytesPerRow * decoded.height) }
-        }
+        let request = EBookDecodedImages.Request(reference: reference, maxSize: maximum, removesWhite: false)
+        guard let image = rasters.image(request, in: publication) else { return }
         sampling.draw(image, in: rect, context: context)
     }
 

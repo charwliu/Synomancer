@@ -1102,12 +1102,16 @@ extension LayoutTests {
         XCTAssertEqual(try rgba(recovered.output), expected)
     }
 
-    private func inlineArtworkLayout(pendingImage: Bool = false, direction: String? = nil) throws -> EBookLayout {
+    private func inlineArtworkLayout(pendingImage: Bool = false, direction: String? = nil, animated: String? = nil) throws -> EBookLayout {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "inline-artwork", withExtension: "epub",
                                                   subdirectory: "Fixtures"))
         let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: ["chapter.xhtml"])
         // Reuse the same four objects in both vertical flows, with ordinary CJK prose.
         let chapter = try book.chapter(at: 0) { bytes in
+            if let animated {
+                return Data(String(decoding: bytes, as: UTF8.self)
+                    .replacingOccurrences(of: "flag.png", with: animated).utf8)
+            }
             guard let direction else { return bytes }
             let source = String(decoding: bytes, as: UTF8.self)
                 .replacingOccurrences(of: "<body>", with: "<body style=\"writing-mode: \(direction)\">")
@@ -1127,6 +1131,132 @@ extension LayoutTests {
         var images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
         if pendingImage { images[.init(path: "flag.png")] = .pending }
         return try EBookLayout(package: book, chapter: chapter, configuration: configuration, imageDimensions: images)
+    }
+
+    // Synthetic 160 × 96 red/blue frames, 70/130 ms, infinite loop.
+    private var timedImages: [(String, String)] {
+        [
+            ("gif", """
+                R0lGODlhoABgAPAAAP8AAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQABwAAACwAAAAAoABgAAAClYSPqcvtD6OctNqLs968+w+G
+                4kiW5omm6sq27gvH8kzX9o3n+s73/g8MCofEovGITCqXzKbzCY1Kp9Sq9YrNarfcrvcLDovH5LL5jE6r1+y2+w2Py+f0uv2Oz+v3
+                /L7/DxgoOEhYaHiImKi4yNjo+AgZKTlJWWl5iZmpucnZ6fkJGio6SlpqeoqaqrrK2ur6Chsru1gAACH5BAANAAAALAAAAACgAGAA
+                gAAA/wAAAAKVhI+py+0Po5y02ouz3rz7D4biSJbmiabqyrbuC8fyTNf2jef6zvf+DwwKh8Si8YhMKpfMpvMJjUqn1Kr1is1qt9yu
+                9wsOi8fksvmMTqvX7Lb7DY/L5/S6/Y7P6/f8vv8PGCg4SFhoeIiYqLjI2Oj4CBkpOUlZaXmJmam5ydnp+QkaKjpKWmp6ipqqusra
+                6voKGyu7WAAAOw==
+                """),
+            ("webp", """
+                UklGRpAAAABXRUJQVlA4WAoAAAACAAAAnwAAXwAAQU5JTQYAAAAAAP//AABBTk1GLgAAAAAAAAAAAJ8AAF8AAEYAAAJWUDhMFgAA
+                AC+fwBcABxD9j/6HAUgI//8rEf1P/QJBTk1GLgAAAAAAAAAAAJ8AAF8AAIIAAABWUDhMFgAAAC+fwBcABxDR//6HAUgI//8rEf1P
+                /QI=
+                """),
+            ("png", """
+                iVBORw0KGgoAAAANSUhEUgAAAKAAAABgCAYAAACaJ3mZAAAACGFjVEwAAAACAAAAAPONk3AAAAAaZmNUTAAAAAAAAACgAAAAYAAA
+                AAAAAAAAAAcAZAAAB8STTQAAAMVJREFUeNrt0jENAAAIwLD5Nw0HInh61MCypga+JAIGxIBgQAwIBsSAYEAMCAbEgGBADAgGxIBg
+                QAwIBsSAYEAMCAbEgGBADAgGxIBgQAwIBsSAYEAMiAGFwIAYEAyIAcGAGBAMiAHBgBgQDIgBwYAYEAyIAcGAGBAMiAHBgBgQDIgB
+                wYAYEAyIAcGAGBAMiAExIBgQA4IBMSAYEAOCATEgGBADggExIBgQA4IBMSAYEAOCATEgGBADggExIBgQA4IBMSCcBWYsjvowBJXI
+                AAAAGmZjVEwAAAABAAAAoAAAAGAAAAAAAAAAAAANAGQAANYHYTgAAADIZmRBVAAAAAJ42u3SMQ0AAAzDsPIn3UklsceHCURJ0sIf
+                ETAgBgQDYkAwIAYEA2JAMCAGBANiQDAgBgQDYkAwIAYEA2JAMCAGBANiQDAgBgQDYkAwIAYEA2JADAgGxIBgQAwIBsSAYEAMCAbE
+                gGBADAgGxIBgQAwIBsSAYEAMCAbEgGBADAgGxIBgQAwIBsSAYEAMiAHBgBgQDIgBwYAYEAyIAcGAGBAMiAHBgBgQDIgBwYAYEAyI
+                AcGAGBAMiAHBgBgQDIgBYQ7XJI76NvjtMwAAAABJRU5ErkJggg==
+                """),
+        ]
+    }
+
+    func testAnimationDecodeProfile() throws {
+        for (format, encoded) in timedImages {
+            let data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+            for index in 0...1 {
+                var samples = [Double]()
+                for step in 0...30 {
+                    let start = CACurrentMediaTime()
+                    let result = RasterDecoder.decode(data, maxSize: 160, frameIndex: index)
+                    let elapsed = (CACurrentMediaTime() - start) * 1000
+                    let frame = try XCTUnwrap(result)
+                    XCTAssertEqual(frame.frameCount, 2)
+                    XCTAssertEqual(frame.animationPlays, 0)
+                    XCTAssertEqual(frame.durationMilliseconds, index == 0 ? 70 : 130)
+                    XCTAssertEqual(frame.pixels?.bytes.count, 160 * 96 * 4)
+                    if step > 0 { samples.append(elapsed) }
+                }
+                samples.sort()
+                print("Animation decode \(format) frame=\(index) medianMS=\((samples[14] + samples[15]) / 2)")
+            }
+        }
+    }
+
+    @MainActor
+    func testAnimatedFinitePlaybackAndCancellation() async throws {
+        var gif = try XCTUnwrap(Data(base64Encoded: timedImages[0].1, options: .ignoreUnknownCharacters))
+        let marker = try XCTUnwrap(gif.range(of: Data("NETSCAPE2.0".utf8)))
+        gif[marker.upperBound + 2] = 1 // one repeat after the first presentation
+        XCTAssertEqual(RasterDecoder.decode(gif)?.animationPlays, 2)
+        let layout = try inlineArtworkLayout(animated: "data:image/gif;base64," + gif.base64EncodedString())
+        let page = EBookNativePage(layout: layout, index: 0)
+        let system = SystemPageRenderer()
+        let player = EBookImagePlayback()
+        func draw() throws -> [UInt8] {
+            try player.capture {
+                try rgba(500, 250) { context in
+                    context.translateBy(x: 0, y: 250)
+                    context.scaleBy(x: 1, y: -1)
+                    system.draw(page, in: context)
+                }
+            }
+        }
+        let first = try draw()
+        XCTAssertTrue(player.hasAnimations)
+        let cancelled = Task { try await player.advance() }
+        cancelled.cancel()
+        do {
+            _ = try await cancelled.value
+            XCTFail("Cancelled viewport advanced")
+        } catch is CancellationError {}
+        XCTAssertTrue(try draw() == first)
+        for i in 1...3 {
+            let changed = try await player.advance()
+            XCTAssertTrue(changed)
+            XCTAssertEqual(try draw() == first, i == 2)
+        }
+        let ended = try await player.advance()
+        XCTAssertFalse(ended)
+        XCTAssertTrue(try draw() != first)
+    }
+
+    @MainActor
+    func testAnimatedInlinePlayback() async throws {
+        let window = EBookMetalWindow()
+        defer { window.releaseResources() }
+        let system = SystemPageRenderer()
+        for (format, encoded) in timedImages {
+            let data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+            let uri = "data:image/\(format);base64," + data.base64EncodedString()
+            let layout = try inlineArtworkLayout(animated: uri)
+            let input = EBookNativePage(layout: layout, index: 0)
+            let player = EBookImagePlayback()
+            func snapshot() throws -> EBookTextPageSnapshot {
+                try XCTUnwrap(EBookTextPageSnapshot(paginatedInline: input))
+            }
+            let first = try player.capture { try snapshot() }
+            XCTAssertTrue(player.hasAnimations)
+            let poster = try rgba(system.render(first))
+            let gpuPoster = try await window.display(.page(first))
+            guard case .mvg = window.path else { return XCTFail("Expected Metal frame") }
+            assertFixedPixels(poster, try rgba(gpuPoster), label: "animated \(format) first")
+            let advanced = try await player.advance()
+            XCTAssertTrue(advanced)
+            let second = try player.capture { try snapshot() }
+            let changed = try rgba(system.render(second))
+            XCTAssertTrue(changed != poster)
+            let gpuNext = try await window.display(.page(second))
+            guard case .mvg = window.path else { return XCTFail("Expected Metal frame") }
+            XCTAssertTrue(try rgba(gpuPoster) != rgba(gpuNext))
+            assertFixedPixels(changed, try rgba(gpuNext), label: "animated \(format) next")
+            XCTAssertTrue(try rgba(system.render(snapshot())) == poster)
+            let looped = try await player.advance()
+            XCTAssertTrue(looped)
+            let loop = try player.capture { try snapshot() }
+            XCTAssertTrue(try rgba(system.render(loop)) == poster)
+        }
     }
 
     @MainActor

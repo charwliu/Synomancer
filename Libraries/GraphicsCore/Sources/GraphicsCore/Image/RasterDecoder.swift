@@ -7,8 +7,11 @@ public struct RasterInput: Sendable {
     public let frameCount: Int
     /// Zero for untimed images and TIFF pages.
     public let durationMilliseconds: Int
+    /// Total presentations, zero for indefinite playback, nil for untimed images (including TIFF).
+    public let animationPlays: Int?
 
-    public init(size: Size2D, pixels: RasterPixels?, frameCount: Int = 1, durationMilliseconds: Int = 0) {
+    public init(size: Size2D, pixels: RasterPixels?, frameCount: Int = 1, durationMilliseconds: Int = 0, animationPlays: Int? = nil) {
+        self.animationPlays = animationPlays
         self.frameCount = frameCount
         self.durationMilliseconds = durationMilliseconds
         self.size = size
@@ -33,7 +36,8 @@ public enum RasterDecoder {
         let size = Size2D(width: Double(raw.width), height: Double(raw.height))
         func frame(_ pixels: RasterPixels?) -> RasterInput {
             RasterInput(size: size, pixels: pixels, frameCount: Int(raw.frameCount),
-                        durationMilliseconds: Int(raw.durationMS))
+                        durationMilliseconds: Int(raw.durationMS),
+                        animationPlays: raw.frameCount > 1 && String(cString: type) != "image/tiff" ? Int(raw.plays) : nil)
         }
         guard maxSize != nil else { return frame(nil) }
         guard let storage, !Task.isCancelled else { return nil }

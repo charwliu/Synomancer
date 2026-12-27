@@ -85,6 +85,8 @@ struct EBookPageView: View {
     var viewportCrop: CGRect?
     var spreadCompanion: SpreadCompanion?
     var spreadTableOffset: CGFloat = 0
+    var playback: EBookImagePlayback?
+    var animationRevision: UInt64 = 0
     var artworkDrawnExternally = false
     var usesContinuousArtwork = false
     var selection: Range<Int>?
@@ -148,7 +150,8 @@ struct EBookPageView: View {
     func updateKind(comparedTo previous: Self?) -> UpdateKind {
         guard let previous, previous.layout === layout, previous.index == index else { return .content }
         // A new presentation also needs a paint acknowledgement on macOS.
-        if previous.frameAddress != frameAddress || previous.viewportCrop != viewportCrop
+        if previous.playback !== playback || previous.animationRevision != animationRevision
+            || previous.frameAddress != frameAddress || previous.viewportCrop != viewportCrop
             || previous.spreadTableOffset != spreadTableOffset
             || previous.spreadCompanion != spreadCompanion || previous.artworkDrawnExternally != artworkDrawnExternally
             || previous.usesContinuousArtwork != usesContinuousArtwork
@@ -175,7 +178,9 @@ struct EBookPageView: View {
                     // Paint the shared page or spread behind the transparent interaction surface.
                     if let spreadCompanion {
                         Canvas { graphics, _ in
-                            graphics.withCGContext { drawSpread(spreadCompanion, in: $0, fillsPaper: true) }
+                            graphics.withCGContext { context in
+                                capturingImages { drawSpread(spreadCompanion, in: context, fillsPaper: true) }
+                            }
                         }
                         .allowsHitTesting(false)
                     } else if usesContinuousTableSnapshot, let viewportCrop {
@@ -184,8 +189,10 @@ struct EBookPageView: View {
                             graphics.withCGContext { context in
                                 let page = EBookNativePage(layout: layout, index: index, selection: selection,
                                                            highlights: highlights, rubyMatch: rubyMatch, tableOffset: offset)
-                                if !ReaderPageRenderer.drawText(page, scrollCrop: viewportCrop, in: context) {
-                                    ReaderPageRenderer.display.draw(EBookRenderSheet(page: page, clip: viewportCrop), in: context)
+                                capturingImages {
+                                    if !ReaderPageRenderer.drawText(page, scrollCrop: viewportCrop, in: context) {
+                                        ReaderPageRenderer.display.draw(EBookRenderSheet(page: page, clip: viewportCrop), in: context)
+                                    }
                                 }
                             }
                         }
@@ -451,7 +458,15 @@ struct EBookPageView: View {
                                          EBookRenderSheet(page: following, clip: spreadCompanion.crop)], in: context)
     }
 
+    private func capturingImages(_ body: () -> Void) {
+        if let playback { playback.capture(body) } else { body() }
+    }
+
     fileprivate func draw(in context: CGContext, fillsPaper: Bool = true) {
+        capturingImages { drawContents(in: context, fillsPaper: fillsPaper) }
+    }
+
+    private func drawContents(in context: CGContext, fillsPaper: Bool) {
         let crop = table == nil ? viewportCrop : nil
         if let spreadCompanion {
             drawSpread(spreadCompanion, in: context, fillsPaper: fillsPaper)
@@ -521,7 +536,7 @@ struct EBookPageView: View {
             guard let id = highlight.markID, character.map({ highlight.range.overlaps($0) }) ?? true else { continue }
             let rects = table == nil ? layout.selectionRects(for: highlight.range, onPage: index)
                 : layout.tableSelectionRects(for: highlight.range, onPage: index)
-            guard let rect = rects.first(where: { $0.contains(original) }) else { continue }
+            guard let rect = rects.first(where: { $0.contains(original.bookPoint) })?.platformRect else { continue }
             ids.insert(id)
             target = target.map { $0.union(rect) } ?? rect
         }

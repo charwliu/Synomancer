@@ -23,9 +23,15 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 排版、Reader 和 SVG 内嵌位图统一使用 [GraphicsCore.RasterDecoder](../GraphicsCore/Sources/GraphicsCore/Image/RasterDecoder.swift)。EPUB 支持 PNG、JPEG、GIF、BMP、WebP 和 TIFF，不调用 ImageIO 或 ColorSync。独立解码器对 JPEG、WebP 和 TIFF 应用方向变换，将 PNG、JPEG、WebP 和 TIFF 的 RGB 或灰度 ICC 配置转换为 sRGB，再生成预乘 RGBA 缩略图。JPEG 与四通道分色 TIFF 还支持 CMYK ICC。配置缺失或无效时，CMYK 使用油墨覆盖率换算，其他图像按 sRGB 处理。SVG 仍拒绝动画 GIF 和 APNG。
 
-使用 `RasterDecoder.decode(data, maxSize: 1024, frameIndex: 1)` 可读取 GIF、动画 WebP、APNG 的第二帧或 TIFF 的第二页。省略 `maxSize` 只读取元数据，包括 `frameCount` 和 `durationMilliseconds`。EPUB 静态排版默认显示首帧。单个文件最多 4096 帧，一次动画解码最多累计处理 2.56 亿个画布像素。
+使用 `RasterDecoder.decode(data, maxSize: 1024, frameIndex: 1)` 可读取 GIF、动画 WebP、APNG 的第二帧或 TIFF 的第二页。省略 `maxSize` 只读取元数据，包括 `frameCount` 和 `durationMilliseconds`。`animationPlays` 表示总播放次数，0 表示无限循环，静态图与多页 TIFF 返回 `nil`。单个文件最多 4096 帧，一次动画解码最多累计处理 2.56 亿个画布像素。
 
 单个输入限制为 48 MiB、单边 32768 像素、总计 3200 万像素，ICC 上限 4 MiB。TIFF 支持无压缩、LZW、Deflate、PackBits、CCITT 和 JPEG 等压缩方式。详见[内置源码和许可](../GraphicsCore/Sources/CRasterCodec/SOURCE.md)。
+
+### 阅读器动画
+
+可见页面中的 GIF、动态 WebP 和 APNG 按文件中的帧时长和循环次数播放。零时长按 100 ms 处理，正时长至少 16 ms。启用“减弱动态效果”时显示首帧。切换页面或绘制后端、退出阅读器、进入后台时取消当前播放任务，重新显示时从首帧开始。
+
+每个视口使用独立的 `EBookImagePlayback`。在 `capture` 内生成 Metal 页面快照或绘制 Core Graphics 页面，然后等待 `advance()` 在后台解码并到达下一帧的显示时间。下一次绘制复用原有布局、选区及命中几何。书籍缓存和 PDF 导出保留首帧。单个视口按编码数据、首帧和当前帧合计限制为 192 MiB，超过预算的插图保留首帧。后续帧无法解码时停在最后一帧。
 
 在本包目录执行以下命令可以单独构建动态库，并在 macOS 检查动态库和验证程序的链接依赖与未定义符号。
 
