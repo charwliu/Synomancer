@@ -7974,9 +7974,11 @@ extension ReaderLibrary {
             let passage: ReaderAICurrentText?
             switch file.document.format {
             case .pdf:
-                guard let pdf = PDFDocument(url: file.url) else { throw unavailable }
-                let pages = file.pages ?? ReaderPDFAnchor.originalPages(count: pdf.pageCount)
-                passage = ReaderAIPDFCitation.currentPage(in: pdf, index: index, fingerprint: fingerprint, pageIDs: pages)
+                do {
+                    let source = try ReaderCitedPDFSource(file: file.url, fingerprint: fingerprint, pages: file.pages)
+                    passage = try source.currentText(at: index)
+                } catch is CancellationError { throw CancellationError() }
+                catch { throw unavailable }
             case .epub:
                 let package = try EPUBPackage(file: file.url)
                 guard package.spine.indices.contains(index) else { throw unavailable }

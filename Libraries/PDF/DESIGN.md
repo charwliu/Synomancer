@@ -360,6 +360,8 @@ import PDF
 
 [引用原文预览](../../Applications/Synomancer/Reader/ReaderCitedPDFView.swift) 使用 MVG 显示只读快照。打开前校验文件指纹、书库版本、页标识和复制权限。文本引用按 UTF-16 范围映射到独立引擎的字形簇，保留连字、组合字符和隐藏 OCR 层的四角坐标。扫描区域和纯位置引用从 PDF 用户空间变换到裁剪、旋转后的页面。首个目标区域进入视口且该页图像准备好后才显示内容。纯位置引用不增加高亮。
 
+非加密 PDF 的整书摘要正文和对照表按页取证通过 [ReaderCitedPDFSource](../../Applications/Synomancer/Reader/ReaderCitedPDFResolution.swift) 生成引用。快照读取前核对文件指纹和物理页标识，按 UTF-16 保存范围，回读文字及可见四边形后才接收证据。摘要分段失败时保留已核验片段并降低覆盖等级，无法解析正文时仍可提供已核验的 OCR 区域。旧窗口的选区、加密会话和依赖原有搜索索引的取证仍使用 PDFKit。运行 `bash Tests/run-reader-library-tests.sh --pdf-summary-citations output/pdf/*.pdf` 检查逐页摘要、对照表保存和引用重开。
+
 [旧引用校验](../../Applications/Synomancer/Reader/ReaderCitedPDFResolution.swift) 优先使用原页原范围。只有单页单范围且校验失败时，才在受限窗口内核对旧分隔符、脚注和连字规则。移动后的片段须通过文本摘要检查并在同页唯一。无法确认时报告原文不可用。校验不改写正文或既有引用。运行 `bash Tests/run-reader-library-tests.sh --pdf-confirmed-navigation` 验证预览定位，使用 `bash Tests/run-reader-library-tests.sh --pdf-citation-books output/pdf/*.pdf` 逐页生成旧引用并对比文字和选区位置。
 
 笔记摘录保存、写作来源复核、原文提取与跨版本重新定位共用 PDFReadingSnapshot，按字节数和指纹校验同一份数据。同步事务内独占阅读快照，异步阅读器在 actor 内持有同样的实现。重新定位按新版本的 UTF-16 页内范围记录候选，跨页保留有限的前文。OCR 缺页中断检索，已识别为空的页可跨过。重复文字由读者选择。运行 `bash Tests/run-reader-library-tests.sh --pdf-excerpt` 检查摘录保存、重新分页、重复内容与扫描页。

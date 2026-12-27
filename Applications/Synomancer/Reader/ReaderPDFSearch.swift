@@ -290,6 +290,7 @@ struct ReaderPDFBoundaryMatch: Sendable {
 actor ReaderPDFSearchPages {
     private let file: URL
     private var document: PDFDocument?
+    private var summarySource: ReaderCitedPDFSource?
     private let readingLease: ReaderReadingLease?
 
     init(file: URL, readingLease: ReaderReadingLease? = nil) {
@@ -400,8 +401,16 @@ actor ReaderPDFSearchPages {
     func summaryContents(on index: Int, fingerprint: String, pageIDs: [String],
                          recognized: [ReaderPDFRecognizedLine], completedOCR: Bool) throws -> ReaderAIBookSummary.Contents {
         defer { withExtendedLifetime(readingLease) {} }
-        return try ReaderAIPDFCitation.summaryContents(in: openDocument(), index: index, fingerprint: fingerprint,
-                                                        pageIDs: pageIDs, recognized: recognized, completedOCR: completedOCR)
+        try Task.checkCancellation()
+        if summarySource == nil {
+            do { summarySource = try ReaderCitedPDFSource(file: file, fingerprint: fingerprint, pages: pageIDs) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw ReaderFailure.missingBook }
+        }
+        guard let source = summarySource, source.fingerprint == fingerprint, source.ids == pageIDs else {
+            throw ReaderAIBookSummary.Failure.sourceChanged
+        }
+        return try source.summaryContents(at: index, recognized: recognized, completedOCR: completedOCR)
     }
 
     private func openDocument() throws -> PDFDocument {

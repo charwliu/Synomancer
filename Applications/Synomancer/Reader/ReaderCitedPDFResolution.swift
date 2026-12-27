@@ -173,6 +173,66 @@ struct ReaderCitedPDFSource {
         self.ids = ids
     }
 
+    /// Create a citation only if its stored range resolves to visible geometry
+    /// in the same immutable edition. Ranges are UTF-16, not glyph indices.
+    private func nativePassage(on page: PDFReadingPage, range: Range<Int>) throws -> ReaderAITextPassage? {
+        let index = page.number - 1
+        guard ids.indices.contains(index), let indices = Range(NSRange(range), in: page.text) else { return nil }
+        let text = String(page.text[indices])
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !text.contains("\u{fffd}") else { return nil }
+        let label = String(appLocalized: "Page \(page.number)")
+        let entry = ReaderAIPDFPageRanges(pageID: ids[index], ranges: [range])
+        let target = ReaderAICitationTarget(label: label, anchor: .pdf(fingerprint: fingerprint, pages: [entry]), text: text)
+        do {
+            guard try resolve(target).text == text else { return nil }
+            return ReaderAITextPassage(text: text, citation: target)
+        } catch is CancellationError { throw CancellationError() }
+        catch { return nil }
+    }
+
+    func currentText(at index: Int) throws -> ReaderAICurrentText? {
+        guard ids.indices.contains(index), !reader.isEncrypted, reader.allowsCopying else { return nil }
+        let page = try reader.text(index + 1)
+        let prefix = page.text.prefix(ReaderAICurrentText.maximumCharacters)
+        guard let passage = try nativePassage(on: page, range: 0..<prefix.utf16.count),
+              let label = passage.citation?.label else { return nil }
+        return .init(label: label, isPartial: prefix.endIndex != page.text.endIndex, passage: passage)
+    }
+
+    func summaryContents(at index: Int, recognized: [ReaderPDFRecognizedLine],
+                         completedOCR: Bool) throws -> ReaderAIBookSummary.Contents {
+        try Task.checkCancellation()
+        guard ids.indices.contains(index), !reader.isEncrypted, reader.allowsCopying else { return .missing }
+        let geometry = try reader.geometry(index + 1)
+        var passages = [ReaderAITextPassage]()
+        var nativeComplete = true
+        do {
+            let page = try reader.text(index + 1)
+            let raw = page.text as NSString
+            for range in ReaderAIBookSummary.partitions(in: raw) {
+                try Task.checkCancellation()
+                if raw.substring(with: NSRange(range)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                if let passage = try nativePassage(on: page, range: range) { passages.append(passage) }
+                else { nativeComplete = false }
+            }
+        } catch is PDFUnsupported {
+            // OCR can still be useful but cannot establish complete native coverage.
+            nativeComplete = false
+        }
+        let ocr = ReaderAIPDFCitation.recognizedPassages(recognized, crop: geometry.userBounds,
+                                                        rotation: geometry.rotation, pageID: ids[index])
+        let ocrPassages = ocr.compactMap {
+            ReaderAIPDFCitation.recognizedText([$0], crop: geometry.userBounds, index: index,
+                                              fingerprint: fingerprint, pageIDs: ids)
+        }
+        let complete = nativeComplete && ((completedOCR && ocrPassages.count == ocr.count)
+                                       || (!passages.isEmpty && ocr.isEmpty))
+        passages += ocrPassages
+        if complete { return .init(coverage: .complete, passages: passages) }
+        return passages.isEmpty ? .missing : .init(coverage: .partial, passages: passages)
+    }
+
     func resolve(_ target: ReaderAICitationTarget) throws -> Passage {
         var text: String?
         let unavailable = ReaderAINoteCitationError.passageUnavailable

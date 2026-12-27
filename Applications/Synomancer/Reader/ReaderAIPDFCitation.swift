@@ -116,8 +116,8 @@ enum ReaderAIPDFCitation {
         return result
     }
 
-    private static func recognizedPassages(_ lines: [ReaderPDFRecognizedLine], crop: CGRect,
-                                           rotation: Int, pageID: String) -> [ReaderAIPDFOCRPassage] {
+    static func recognizedPassages(_ lines: [ReaderPDFRecognizedLine], crop: CGRect,
+                                   rotation: Int, pageID: String) -> [ReaderAIPDFOCRPassage] {
         let valid = lines.filter { $0.pageID == pageID && !$0.bounds.isEmpty && crop.contains($0.bounds) }
         var passages: [ReaderAIPDFOCRPassage] = []
         let limit = ReaderAIBookSearch.passageCharacters
@@ -150,7 +150,13 @@ enum ReaderAIPDFCitation {
         guard !document.isLocked, document.allowsCopying, pageIDs.indices.contains(index),
               (0..<document.pageCount).contains(index), let page = document.page(at: index),
               !recognized.isEmpty else { return nil }
-        let crop = page.bounds(for: .cropBox)
+        return recognizedText(recognized, crop: page.bounds(for: .cropBox), index: index,
+                              fingerprint: fingerprint, pageIDs: pageIDs)
+    }
+
+    static func recognizedText(_ recognized: [ReaderAIPDFOCRPassage], crop: CGRect, index: Int,
+                               fingerprint: String, pageIDs: [String]) -> ReaderAITextPassage? {
+        guard pageIDs.indices.contains(index), !recognized.isEmpty else { return nil }
         var texts: [String] = []
         var regions: [CGRect] = []
         var characters = 0

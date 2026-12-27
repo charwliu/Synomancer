@@ -240,6 +240,18 @@ struct ReaderLibraryTests {
             try await checkPDFSearchDocument(URL(fileURLWithPath: CommandLine.arguments[2]), query: CommandLine.arguments[3])
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-summary-citations" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let pdf = try makeSourcePDF(in: root, "Comparison.pdf", text: "Sample comparison")
+            let epub = try makeEPUB(in: root, name: "Comparison EPUB")
+            try await checkComparison(in: root.appending(path: "Comparison"), pdf: pdf, epub: epub)
+            for file in CommandLine.arguments.dropFirst(2) {
+                try await checkSummaryCitations(URL(fileURLWithPath: file))
+            }
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-citation-books" {
             precondition(CommandLine.arguments.count > 2)
             for file in CommandLine.arguments.dropFirst(2) {
@@ -5508,6 +5520,48 @@ struct ReaderLibraryTests {
             precondition(view.scrollPosition(fingerprint: fingerprint)?.isNear(originalScroll) == true)
         }
         print("Canceled PDF search restored the exact scroll position after same-page and cross-page moves without delivering the old confirmation")
+    }
+
+    @MainActor
+    private static func checkSummaryCitations(_ url: URL) async throws {
+        let fingerprint = SHA256.hash(data: try Data(contentsOf: url)).map { String(format: "%02x", $0) }.joined()
+        let source = try ReaderCitedPDFSource(file: url, fingerprint: fingerprint, pages: nil)
+        let reopened = try ReaderCitedPDFSource(file: url, fingerprint: fingerprint, pages: source.ids)
+        let loader = ReaderPDFSearchPages(file: url)
+        var verified = 0
+        for index in source.ids.indices {
+            let summary = try await loader.summaryContents(on: index, fingerprint: fingerprint, pageIDs: source.ids,
+                                                           recognized: [], completedOCR: false)
+            guard summary.coverage == .complete, !summary.passages.isEmpty,
+                  let current = try source.currentText(at: index) else {
+                preconditionFailure("Incomplete native summary on page \(index + 1)")
+            }
+            let full = try reopened.reader.text(index + 1).text
+            precondition(current.passage.text == String(full.prefix(ReaderAICurrentText.maximumCharacters)))
+            precondition(current.scope.isPartial == (full.count > ReaderAICurrentText.maximumCharacters))
+            for passage in summary.passages + [current.passage] {
+                let bytes = try JSONEncoder().encode(passage.citation!)
+                let target = try JSONDecoder().decode(ReaderAICitationTarget.self, from: bytes)
+                let result = try reopened.resolve(target)
+                precondition(result.page == index + 1 && result.text == passage.text && result.focus != nil)
+                precondition(result.highlights[index + 1]?.isEmpty == false)
+                verified += 1
+            }
+        }
+        if source.ids.count > 1 {
+            do {
+                _ = try await loader.summaryContents(on: 0, fingerprint: fingerprint, pageIDs: Array(source.ids.reversed()),
+                                                      recognized: [], completedOCR: false)
+                preconditionFailure("Accepted a changed page order")
+            } catch ReaderAIBookSummary.Failure.sourceChanged {}
+        }
+        let wrong = (fingerprint.first == "0" ? "1" : "0") + String(fingerprint.dropFirst())
+        do {
+            _ = try await ReaderPDFSearchPages(file: url).summaryContents(on: 0, fingerprint: wrong, pageIDs: source.ids,
+                                                                         recognized: [], completedOCR: false)
+            preconditionFailure("Accepted the wrong file fingerprint")
+        } catch ReaderFailure.missingBook {}
+        print("Verified independent summary and comparison citations", verified, "on", source.ids.count, url.lastPathComponent)
     }
 
     @MainActor
