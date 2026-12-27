@@ -269,12 +269,18 @@ final class PageReplay {
             paint = .image(try slot(image), opacity: opacity, extend: mode)
         }
         var path = try shape.vectorPath(local, canvas: canvas, placement: placement, stroke: stroke)
-        // Expanded joins (e.g. miter-clip) are fills by the time we replay.
-        if !wide, case .solid = paint, stroke != nil || state.outlinedStroke,
+        // Both filled contours and strokes can straddle a half-byte coverage
+        // tie when the tile origin changes under a rotation.
+        if !wide, case .solid = paint,
            matrix.a != 0, matrix.b != 0, matrix.c != 0, matrix.d != 0 {
+            let isStroke = stroke != nil || state.outlinedStroke
             path.stableCoverage = path.commands.allSatisfy {
                 switch $0 {
-                case .move, .line, .close: true
+                case .move(let p), .line(let p):
+                    // Solid fills are already in device coordinates. Preserve
+                    // subpixel geometry (including transformed glyph outlines).
+                    isStroke || (p.x == p.x.rounded() && p.y == p.y.rounded())
+                case .close: true
                 case .quad, .cubic: false
                 }
             }

@@ -1262,10 +1262,33 @@ final class ComparisonTests: XCTestCase {
             }
             let actual = try drawing("circle()"), reference = try drawing("url(#ref)")
             let quartz = try system(actual, 128, 100)
-            let metal = try await compare(actual, label: "unstroked-\(name)")
-            let explicit = try await compare(reference, label: "unstroked-reference-\(name)")
+            let windows = try [
+                PixelRegion(x: 32, y: 25, width: 64, height: 50),
+                PixelRegion(x: 32, y: 0, width: 64, height: 100),
+                PixelRegion(x: 0, y: 25, width: 128, height: 50),
+                PixelRegion(x: 17, y: 19, width: 92, height: 61),
+            ]
+            let metal = try await compare(actual, label: "unstroked-\(name)", replayRegions: windows)
+            let explicit = try await compare(reference, label: "unstroked-reference-\(name)", replayRegions: windows)
             XCTAssertTrue(quartz == (try system(reference, 128, 100)), name)
             XCTAssertTrue(metal == explicit, name)
+            if name == "triangle" {
+                // Relative to (64,20), the two edges are 3x+4y=0 and 4x-3y=0.
+                // Inside the clip, their corner triangles have legs 1/2 and
+                // 2/3. Check both sides of the tie and a non-tie trapezoid.
+                let samples: [(Int, Int, Double)] = [
+                    (53, 27, 1.0/6), (54, 27, 5.0/6), (50, 30, 5.0/6),
+                    (68, 25, 1.0/6), (68, 26, 5.0/6), (71, 29, 1.0/6),
+                    (74, 33, 1.0/6), (74, 34, 5.0/6), (55, 26, 5.0/8),
+                ]
+                for (x, y, area) in samples {
+                    let i = 4 * (y * 128 + x)
+                    let alpha = UInt8((area * 255).rounded(.toNearestOrEven))
+                    for pixels in [metal, explicit] {
+                        XCTAssertEqual(Array(pixels[i..<i+4]), [0, 0, alpha, alpha], "pixel (\(x), \(y))")
+                    }
+                }
+            }
             for pixels in [quartz, metal] {
                 for ((px, py), covered) in [(inside, true), (outside, false)] {
                     let i = 4 * (py * 128 + px)

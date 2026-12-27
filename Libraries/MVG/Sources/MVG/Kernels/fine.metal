@@ -229,7 +229,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             CmdColor color = read_color(cmd_ix, ptcl);
             float4 fg = wide ? float4(colors[color.rgba_color]) : unpack_unorm4x8_to_float(color.rgba_color);
             for (auto i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                // Use 8.8 coverage in byte units for affine straight strokes.
+                // Use 8.8 coverage in byte units for affine straight edges.
                 // Stabilize half-byte ties before blending, without quantizing
                 // the paint, backdrop or floating-point render targets.
                 float coverage = area[i];
