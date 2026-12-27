@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
-@_spi(PDFImage) import MVG
+@_spi(EBook) @_spi(PDFReplay) @_spi(PDFImage) import MVG
 @_exported import PDFPageProgram
 
 public enum PDFDrawingBackend: String, Sendable { case quartz, mvg }
@@ -11,12 +11,15 @@ public enum PDFDrawingBackend: String, Sendable { case quartz, mvg }
 public actor PDFMetalDocument {
     private let document: CGPDFDocument
     private let driver: MVGRenderer
+    private let fonts = PageFontCache()
     private struct Key: Equatable {
         let page: Int
         let box: Int32
         let angle: Int32
+        let pixels: CGSize
     }
     private var last: (Key, CompiledScene)?
+    private var prepared: PreparedScene?
     private var generation: UInt64 = 0
 
     public init(data: Data) throws {
@@ -38,39 +41,58 @@ public actor PDFMetalDocument {
             throw PDFUnsupported("page index")
         }
         let geometry = try PageGeometry(page, box: box, rotation: rotation)
-        let key = Key(page: number, box: box.rawValue, angle: rotation ?? page.rotationAngle)
+        let key = Key(page: number, box: box.rawValue, angle: rotation ?? page.rotationAngle, pixels: pixels)
         let bounds = CGRect(origin: .zero, size: pixels)
         let rect = region ?? bounds
         guard pixels.width > 0, pixels.height > 0, max(pixels.width, pixels.height) < 1e7,
             bounds.contains(rect), rect == rect.integral, rect.width * rect.height <= 16_000_000
         else { throw PDFUnsupported("pixel region") }
-        let request = try RenderRequest(
+        let request = try RenderRequest.outlinePage(
             pageToPixels: GraphicsCG.transform(
                 CGAffineTransform(scaleX: pixels.width / geometry.size.width, y: pixels.height / geometry.size.height)),
             region: PixelRegion(x: Int(rect.minX), y: Int(rect.minY), width: Int(rect.width), height: Int(rect.height)))
+        generation &+= 1
+        let current = generation
+        if last?.0 == key, let prepared, prepared.request.region == request.region {
+            return try await submit(prepared)
+        }
+        prepared = nil
         let scene: CompiledScene
         if let last, last.0 == key {
             scene = last.1
         } else {
-            generation &+= 1
-            let current = generation
             last = nil
-            // Do not retain an entire book of compiled paths during a long scroll.
-            let usage = await driver.usage()
-            if usage.gpuBytes > 96 << 20 || usage.cpuBytes > 48 << 20 { await driver.trim() }
+            await driver.releasePageResources()
             try Task.checkCancellation()
-            let list = try autoreleasepool { try record(PageProgram(page: page, geometry: geometry)) }
+            let list = try autoreleasepool {
+                try record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels), pixels: pixels)
+            }
             try Task.checkCancellation()
             scene = try await driver.compile(list)
             try Task.checkCancellation()
-            if generation == current { last = (key, scene) }
         }
-        let output = try await driver.render(scene, request: request)
+        let work = try await driver.prepare(scene, request: request)
+        try Task.checkCancellation()
+        if generation == current {
+            last = (key, scene)
+            prepared = work
+        }
+        return try await submit(work)
+    }
+
+    private func submit(_ work: PreparedScene) async throws -> PDFReplayTile {
+        // Reuse the encoded work, never the previous caller's rendered texture.
+        let ticket = try await driver.submit(work)
+        let output = try await withTaskCancellationHandler {
+            try await ticket.result()
+        } onCancel: {
+            ticket.cancel()
+        }
         try Task.checkCancellation()
         return output
     }
 
-    private func record(_ program: PageProgram) throws -> DisplayList {
+    private func record(_ program: PageProgram, pixels: CGSize) throws -> DisplayList {
         let rect = CGRect(origin: .zero, size: program.geometry.size)
         let recorder = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
         let paper = try GraphicsCG.path(CGPath(rect: rect, transform: nil))
@@ -82,6 +104,29 @@ public actor PDFMetalDocument {
             case .restore: try recorder.restore()
             case .clip(let path, let rule): try recorder.clip(path, rule: rule)
             case .path(let path, let paint): try recorder.draw(path: path, paint: paint)
+            case .text(let run, let paint):
+                guard let fonts = program.resources.fonts else { throw PDFUnsupported("page fonts") }
+                // A magnified glyph may exceed the 1024-pixel atlas slot.
+                // Retain vector replay for extreme zoom and oversized artwork.
+                let sx = pixels.width / program.geometry.size.width
+                let sy = pixels.height / program.geometry.size.height
+                if run.glyphs.contains(where: { g in
+                    guard let t = g.transform else { return false }
+                    return max((abs(t.a) + abs(t.c)) * sx, (abs(t.b) + abs(t.d)) * sy) > 256
+                }) {
+                    let path = CGMutablePath()
+                    for glyph in run.glyphs {
+                        guard let outline = try fonts.outline(glyph.id, in: run.font), let t = glyph.transform else {
+                            throw PDFUnsupported("glyph outline")
+                        }
+                        let matrix = CGAffineTransform(
+                            a: t.a, b: t.b, c: t.c, d: t.d, tx: glyph.position.x, ty: glyph.position.y)
+                        path.addPath(try GraphicsCG.path(outline), transform: matrix)
+                    }
+                    try recorder.draw(path: GraphicsCG.path(path), paint: paint)
+                } else {
+                    try recorder.draw(text: TextBlob(drawingOnly: [run], fonts: fonts), paint: paint)
+                }
             case .image(let id, let t, let nearest):
                 try recorder.save()
                 try recorder.concat(t)

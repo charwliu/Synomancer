@@ -30,6 +30,7 @@ public enum PageCommand: Sendable {
     case save, restore
     case clip([PathElement2D], FillRule)
     case path([PathElement2D], Paint)
+    case text(GlyphRun, Paint)
     case image(ImageID, Affine2D, Bool)
 }
 public struct PageGlyph: Sendable {
@@ -54,6 +55,10 @@ public struct PageProgram: Sendable {
     public let resources: ResourceTable
 
     public init(page: CGPDFPage, geometry: PageGeometry) throws {
+        try self.init(page: page, geometry: geometry, cache: PageFontCache())
+    }
+
+    package init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil) throws {
         self.geometry = geometry
         let d = try require(page.dictionary)
         guard !has(d, "Group") else { throw PDFUnsupported("page group") }
@@ -62,7 +67,11 @@ public struct PageProgram: Sendable {
             guard let current = parent, !has(current, "Resources") else { break }
             parent = dict(current, "Parent")
         }
-        let engine = Interpreter()
+        let engine = Interpreter(
+            cache: cache, page: page,
+            scale: pixels.map {
+                CGSize(width: $0.width / geometry.size.width, height: $0.height / geometry.size.height)
+            })
         engine.state.ctm = geometry.userToPage
         var content = Data()
         if let array = list(d, "Contents") {
@@ -83,6 +92,7 @@ public struct PageProgram: Sendable {
         spans = engine.spans
         commands = engine.commands
         glyphs = engine.glyphs
-        resources = try ResourceTable(scope: engine.scope, images: engine.images, fonts: nil, maxImageBytes: 64 << 20)
+        resources = try ResourceTable(
+            scope: engine.scope, images: engine.images, fonts: engine.outlines, maxImageBytes: 64 << 20)
     }
 }

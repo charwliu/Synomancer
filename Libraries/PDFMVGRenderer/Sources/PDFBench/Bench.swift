@@ -72,6 +72,8 @@ import PDFMVGRenderer
                 }
                 var sum = 0
                 var changed = 0
+                var referenceInk = 0
+                var renderedInk = 0
                 if renderer != nil {
                     let ref = try Data(contentsOf: file, options: .mappedIfSafe)
                     guard ref.count == bytes.count else { throw PDFUnsupported("baseline dimensions") }
@@ -80,6 +82,8 @@ import PDFMVGRenderer
                             for i in stride(from: 0, to: bytes.count, by: 4) {
                                 var worst = 0
                                 for c in 0..<3 {
+                                    referenceInk += 255 - Int(a[i + c])
+                                    renderedInk += 255 - Int(b[i + c])
                                     let d = abs(Int(b[i + c]) - Int(a[i + c]))
                                     sum += d
                                     worst = max(worst, d)
@@ -94,7 +98,7 @@ import PDFMVGRenderer
                 }
                 print(
                     "page", n, w, h, times[0], times.dropFirst().sorted()[1], Double(sum) / Double(w * h * 3),
-                    Double(changed) / Double(w * h))
+                    Double(changed) / Double(w * h), referenceInk, renderedInk)
             } catch {
                 print("rejected", n, error)
                 failed += 1

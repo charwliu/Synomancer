@@ -931,3 +931,15 @@ private extension OpenTypeFace {
         return (header + groups).map { $0.bigEndian }
     }
 }
+
+extension HBFonts {
+    /// Create a drawing-only instance. PDF advances remain owned by the content stream.
+    @_spi(PDFText) public func darkenedPDFOutlines(strength: Float) throws -> HBFonts {
+        guard ordered.count == 1, let base = ordered.first, strength > 0, strength <= 0.05,
+              let instance = hb_font_create(hb_font_get_face(base.font)) else { throw FontError.invalidResource }
+        hb_ot_font_set_funcs(instance)
+        hb_font_set_synthetic_bold(instance, strength, strength, 1)
+        hb_font_make_immutable(instance)
+        return HBFonts(scope: scope, ordered: [OpenTypeFace(base: base, font: instance)])
+    }
+}

@@ -112,6 +112,15 @@ public actor MVGRenderer {
 
     public func usage() -> MVGUsage { backend.pool.snapshot }
 
+    /// A PDF page owns its display list and font namespace. Drop these
+    /// page-local resources together without rebuilding Metal pipelines.
+    @_spi(PDFReplay) public func releasePageResources() {
+        evictVectorPreparation()
+        compiler.trim()
+        evictAtlas()
+        hints.removeAll()
+    }
+
     public func trim() {
         evictVectorPreparation()
         backend.trim()

@@ -16,7 +16,7 @@ private func fixture(
     let encoded = String(decoding: font.flatMap { [hex[Int($0 >> 4)], hex[Int($0 & 15)]] }, as: UTF8.self) + ">"
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F 6 0 R >> /XObject << /Fm 5 0 R /Im 8 0 R >> /ExtGState << /A << /ca 0.5 >> >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F 6 0 R /G 9 0 R >> /XObject << /Fm 5 0 R /Im 8 0 R >> /ExtGState << /A << /ca 0.5 >> >> >> >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /CropBox [8 10 88 70] /Rotate \(rotation) /Contents 4 0 R \(annotation) >>",
         stream(content),
         stream(form, "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Matrix [1 0 0 1 8 10]"),
@@ -26,15 +26,16 @@ private func fixture(
             "00FF>",
             "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode \(mask)"
         ),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /MacRomanEncoding /FirstChar 65 /LastChar 66 /Widths [400 450] /FontDescriptor << /FontFile2 7 0 R >> >>",
     ]
     var pdf = "%PDF-1.7\n"
-    var xref = "xref\n0 9\n0000000000 65535 f \n"
+    var xref = "xref\n0 10\n0000000000 65535 f \n"
     for (i, obj) in objects.enumerated() {
         xref += String(format: "%010d 00000 n \n", pdf.utf8.count)
         pdf += "\(i+1) 0 obj\n\(obj)\nendobj\n"
     }
     let offset = pdf.utf8.count
-    pdf += xref + "trailer\n<< /Size 9 /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
+    pdf += xref + "trailer\n<< /Size 10 /Root 1 0 R >>\nstartxref\n\(offset)\n%%EOF\n"
     return Data(pdf.utf8)
 }
 
@@ -50,12 +51,69 @@ final class ProgramTests: XCTestCase {
             let url = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
             guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Arial fixture unavailable") }
             let doc = try program(
-                fixture("BT /F 10 Tf 12 30 Td [(A) 100 (B)] TJ 3 Tr (A) Tj ET", font: Data(contentsOf: url)))
+                fixture("BT /F 10 Tf 12 30 Td [(A) 100 (B)] TJ 3 Tr (A) Tj ET", font: try Data(contentsOf: url)))
             XCTAssertEqual(doc.glyphs.map(\.code), [65, 66, 65])
             XCTAssertEqual(doc.glyphs.map(\.visible), [true, true, false])
             XCTAssertEqual(doc.glyphs[1].transform.tx, 9, accuracy: 1e-9)
             XCTAssertEqual(doc.glyphs[2].transform.tx, 15.5, accuracy: 1e-9)
             XCTAssertEqual(doc.commands.count, 1)
+        }
+        func testDeviceOriginsDoNotChangePDFPositionsOrMergeFaces() throws {
+            let url = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
+            guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Arial fixture unavailable") }
+            let data = fixture(
+                "BT /F 10 Tf 12.43 30.22 Td [(A) 100 (B)] TJ /G 10 Tf (A) Tj 0 1 -1 0 30.22 30.33 Tm (A) Tj ET",
+                font: try Data(contentsOf: url))
+            let pdf = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let page = try XCTUnwrap(pdf.page(at: 1))
+            let geometry = try PageGeometry(page)
+            let cache = PageFontCache()
+            for scale: CGFloat in [1, 2] {
+                let doc = try PageProgram(
+                    page: page, geometry: geometry, cache: cache, pixels: CGSize(width: 80 * scale, height: 60 * scale))
+                let runs = doc.commands.compactMap { command in
+                    if case .text(let run, _) = command { return run }
+                    return nil
+                }
+                XCTAssertEqual(runs.count, 3)
+                XCTAssertNotEqual(runs[0].font, runs[1].font)
+                XCTAssertEqual(runs[0].glyphs[0].position.x, 4.25, accuracy: 1e-8)
+                XCTAssertEqual(runs[0].glyphs[0].position.y, 40, accuracy: 1e-8)
+                XCTAssertEqual(doc.glyphs[1].transform.tx, 9.43, accuracy: 1e-8)
+                XCTAssertEqual(doc.glyphs[1].transform.ty, 39.78, accuracy: 1e-8)
+                XCTAssertEqual(runs[2].glyphs[0].position.x, 22.22, accuracy: 1e-8)
+                XCTAssertEqual(runs[2].glyphs[0].position.y, 39.67, accuracy: 1e-8)
+            }
+        }
+
+        @MainActor func testGlyphAtlasReuseAndTilePhase() async throws {
+            let url = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
+            guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Arial fixture unavailable") }
+            let data = fixture("BT /F 13 Tf 12.62 31.4 Td (ABABABAB) Tj ET", font: try Data(contentsOf: url))
+            let pdf = try PDFMetalDocument(data: data)
+            func read(_ tile: PDFReplayTile) -> [UInt8] {
+                let t = tile.texture
+                var pixels = [UInt8](repeating: 0, count: t.width * t.height * 4)
+                t.getBytes(
+                    &pixels, bytesPerRow: t.width * 4, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0)
+                return pixels
+            }
+            for size in [CGSize(width: 80, height: 60), CGSize(width: 160, height: 120), CGSize(width: 80, height: 60)]
+            {
+                let whole = try await pdf.render(page: 1, pixels: size)
+                let again = try await pdf.render(page: 1, pixels: size)
+                XCTAssertFalse(whole.texture === again.texture)
+                let pixels = read(whole)
+                XCTAssertEqual(pixels, read(again))
+                XCTAssertTrue(pixels.contains(where: { $0 < 128 }))
+                let tile = try await pdf.render(
+                    page: 1, pixels: size, region: CGRect(x: 13, y: 24, width: 50, height: 35))
+                let clipped = read(tile)
+                for y in 0..<35 {
+                    let start = 4 * ((y + 24) * Int(size.width) + 13)
+                    XCTAssertEqual(Array(clipped[y * 200..<y * 200 + 200]), Array(pixels[start..<start + 200]))
+                }
+            }
         }
     #endif
 

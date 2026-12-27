@@ -42,6 +42,15 @@ final class Interpreter {
     var images = [ImageResource]()
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [Dict: PageFont]()
+    var outlines = PageOutlines()
+    let cache: PageFontCache
+    let page: CGPDFPage
+    let scale: CGSize?
+    init(cache: PageFontCache, page: CGPDFPage, scale: CGSize?) {
+        self.cache = cache
+        self.page = page
+        self.scale = scale
+    }
     var ordinal = 0, segments = 0, imageBytes = 0, fontBytes = 0, contentBytes = 0
 
     func run(_ data: Data, _ resources: Dict?, depth: Int) throws {
@@ -63,7 +72,22 @@ final class Interpreter {
         }
         func show(_ items: [Operand]) throws {
             guard inside, let font = state.font else { throw PDFUnsupported("text state") }
-            let ink = CGMutablePath()
+            let basis = CGAffineTransform(
+                a: state.size * state.horizontal, b: 0, c: 0, d: -state.size, tx: 0, ty: state.rise
+            )
+            .concatenating(text).concatenating(state.ctm)
+            let ppem = basis.d * (scale?.height ?? 0)
+            // Hint horizontal body text only. Preserve continuous placement
+            // for rotations, extreme zoom, and the unscaled semantic program.
+            let upright = basis.b == 0 && basis.c == 0 && basis.a > 0 && ppem > 0 && ppem <= 64
+            let darken = font.darkFace != nil && upright
+            // Each embedded font starts with face zero in its own HB scope.
+            // Reuse that unique scope as the instance within this page.
+            let instance = darken ? try require(font.darkFace).instance : font.fonts.scope
+            let face = FontID(scope: scope, instance: instance)
+            let toPage = text.concatenating(state.ctm)
+            let linear = Affine2D(a: basis.a, b: basis.b, c: basis.c, d: basis.d, tx: 0, ty: 0)
+            var ink = [PositionedGlyph]()
             for item in items {
                 switch item {
                 case .value(let n): text = text.translatedBy(x: -n / 1000 * state.size * state.horizontal, y: 0)
@@ -72,8 +96,8 @@ final class Interpreter {
                     guard bytes.count % step == 0 else { throw PDFUnsupported("CID length") }
                     for i in stride(from: 0, to: bytes.count, by: step) {
                         let code = font.simple ? Int(bytes[i]) : Int(bytes[i]) * 256 + Int(bytes[i + 1])
-                        let (id, outline, cost) = try font.glyph(code)
-                        segments += cost
+                        let (id, outline) = try font.glyph(code, darken: darken)
+                        segments += outline.count
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
                         if glyphs.count % 256 == 0 { try Task.checkCancellation() }
                         let t = CGAffineTransform(
@@ -82,16 +106,44 @@ final class Interpreter {
                         .concatenating(text).concatenating(state.ctm)
                         guard glyphs.count < 50000 else { throw PDFUnsupported("glyph budget") }
                         glyphs.append(PageGlyph(code: code, id: id, transform: t, visible: state.visible))
-                        if state.visible { ink.addPath(outline, transform: t) }
+
                         let advance =
                             (font.widths[code] ?? font.defaultWidth) * state.size / 1000 + state.spacing
                             + (step == 1 && code == 32 ? state.word : 0)
+                        if state.visible && !outline.isEmpty && state.size != 0 && state.horizontal != 0 {
+                            outlines.paths[face, default: [:]][id] = outline
+                            // Quantize only the raster origin in absolute page pixels.
+                            // Never feed it into TJ advancement, selection or tile origins.
+                            var position = Point2D(x: t.tx, y: t.ty)
+                            if upright, let scale {
+                                // Smaller text needs finer sampling. Cap the phase
+                                // table for thumbnail-scale type.
+                                let phases = min(8, ceil(32 / ppem))
+                                let rows = min(4, ceil(8 / ppem)) * scale.height
+                                let grid = scale.width * phases
+                                position = Point2D(
+                                    x: floor(t.tx * grid + 1e-9) / grid,
+                                    y: ceil(t.ty * rows - 1e-9) / rows)
+                            }
+                            ink.append(
+                                PositionedGlyph(
+                                    id: id, position: position,
+                                    advance: Point2D(
+                                        x: advance * state.horizontal * toPage.a,
+                                        y: advance * state.horizontal * toPage.b), transform: linear))
+                        }
                         text = text.translatedBy(x: advance * state.horizontal, y: 0)
                     }
                 default: throw PDFUnsupported("TJ item")
                 }
             }
-            if !ink.isEmpty { commands.append(.path(try GraphicsCG.path(ink), try Paint(fill: state.fill))) }
+            if !ink.isEmpty {
+                outlines.faces[face] = FontFace(id: face, metrics: font.metrics)
+                let run = try GlyphRun(
+                    font: face, fontSize: 1, glyphs: ink, orientation: .horizontal,
+                    runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
+                commands.append(.text(run, try Paint(fill: state.fill)))
+            }
         }
         func arity(_ n: Int) throws {
             guard args.count == n else { throw PDFUnsupported("operand count") }
@@ -202,7 +254,7 @@ final class Interpreter {
                     let d = try require(dict(require(dict(require(resources), "Font")), args[0].key()), "font resource")
                     if fonts[d] == nil {
                         guard fonts.count < 64 else { throw PDFUnsupported("font budget") }
-                        let loaded = try PageFont(d)
+                        let loaded = try cache.load(d, page: page)
                         fontBytes += loaded.byteCount
                         guard fontBytes <= 64 << 20 else { throw PDFUnsupported("font byte budget") }
                         fonts[d] = loaded

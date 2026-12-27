@@ -1,18 +1,21 @@
 import CoreGraphics
 import Foundation
 import GraphicsCore
-import GraphicsCoreCG
 @_spi(PDFText) import GraphicsCoreHB
 
 final class PageFont {
     let fonts: HBFonts
     let face: FontID
+    let darkened: HBFonts?
+    let darkFace: FontID?
     let simple: Bool
     var widths = [Int: Double]()
     var defaultWidth = 1000.0
     var ids: [Int: Int]?
     var encoding = String.Encoding.windowsCP1252
-    var outlines = [Int: (GlyphID, CGPath, Int)]()
+    var outlines = [Int: (GlyphID, [PathElement2D])]()
+    let metrics: FontMetrics
+    var outlineBytes = 0
     let byteCount: Int
 
     init(_ root: Dict) throws {
@@ -84,11 +87,29 @@ final class PageFont {
         }
         byteCount = bytes.count
         fonts = try HBFonts(files: [], embedded: [bytes])
+        // CID CFF body fonts benefit from symmetric stem darkening.
+        // Use a separate face so the original instance and PDF metrics stay intact.
+        darkened = name(font, "Subtype") == "CIDFontType0" ? try fonts.darkenedPDFOutlines(strength: 0.013) : nil
+        darkFace = darkened?.fonts.first
         face = try require(fonts.fonts.first, "embedded face")
+        if let native = try? fonts.face(face) {
+            metrics = native.metrics
+        } else {
+            // A bare CID CFF stream has no hhea. PDF descriptor metrics are in thousandths.
+            var ascent: CGFloat = 0
+            var descent: CGFloat = 0
+            CGPDFDictionaryGetNumber(descriptor, "Ascent", &ascent)
+            CGPDFDictionaryGetNumber(descriptor, "Descent", &descent)
+            metrics = try FontMetrics(
+                unitsPerEm: 1000, ascent: max(0, ascent / 1000), descent: max(0, -descent / 1000), leading: 0,
+                capHeight: nil, xHeight: nil)
+        }
     }
 
-    func glyph(_ code: Int) throws -> (GlyphID, CGPath, Int) {
-        if let result = outlines[code] { return result }
+    func glyph(_ code: Int, darken: Bool) throws -> (GlyphID, [PathElement2D]) {
+        // Both simple codes and Identity-H CIDs fit in the low 16 bits.
+        let key = darken ? code | (1 << 16) : code
+        if let result = outlines[key] { return result }
         var scalar: Unicode.Scalar?
         if simple {
             guard widths[code] != nil else { throw PDFUnsupported("missing width") }
@@ -97,9 +118,50 @@ final class PageFont {
         }
         let index = try ids.map { try require($0[code], "unmapped CID") } ?? code
         let glyph = try fonts.embeddedGlyph(face, scalar: scalar, index: UInt32(index))
-        let outline = try require(fonts.outline(glyph, in: face), "glyph outline")
-        let path = try GraphicsCG.path(outline)
-        outlines[code] = (glyph, path, outline.count)
-        return (glyph, path, outline.count)
+        let source = darken ? try require(darkened) : fonts
+        let id = darken ? try require(darkFace) : face
+        let outline = try require(source.outline(glyph, in: id), "glyph outline")
+        let cost = outline.count * MemoryLayout<PathElement2D>.stride + 64
+        if outlineBytes + cost <= 2 << 20 {
+            outlineBytes += cost
+            outlines[key] = (glyph, outline)
+        }
+        return (glyph, outline)
+    }
+}
+
+/// Owned by a single document actor. CGPDF dictionary identities must never
+/// escape to a different document or outlive their backing page resources.
+package final class PageFontCache {
+    private var entries = [Dict: (PageFont, CGPDFPage)]()
+    private var bytes = 0
+    package init() {}
+
+    func load(_ d: Dict, page: CGPDFPage) throws -> PageFont {
+        if let entry = entries[d] { return entry.0 }
+        let entry = try PageFont(d)
+        if entries.count >= 8 || bytes + entry.byteCount > 16 << 20 {
+            entries.removeAll()
+            bytes = 0
+        }
+        if entry.byteCount <= 16 << 20 {
+            bytes += entry.byteCount
+            entries[d] = (entry, page)
+        }
+        return entry
+    }
+}
+
+/// Only immutable outlines actually used on this page enter a compiled scene.
+struct PageOutlines: FontResources {
+    var faces = [FontID: FontFace]()
+    var paths = [FontID: [GlyphID: [PathElement2D]]]()
+    var fonts: Set<FontID> { Set(faces.keys) }
+    func face(_ id: FontID) throws -> FontFace { try require(faces[id], "PDF face") }
+    func outline(_ glyph: GlyphID, in font: FontID) throws -> [PathElement2D]? {
+        try require(paths[font]?[glyph], "PDF glyph")
+    }
+    func bitmap(_ glyph: GlyphID, in font: FontID, pixelsPerEm: Double) throws -> GlyphImage {
+        throw PDFUnsupported("bitmap font")
     }
 }
