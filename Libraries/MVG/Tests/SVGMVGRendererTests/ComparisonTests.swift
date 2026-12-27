@@ -1352,6 +1352,90 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testRotatedImageSubregionCoverage() async throws {
+        let bitmap = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQAQMAAAAlPW0iAAAABlBMVEUAAP8Y0D9eCaXUAAAAF0lEQVR4nGNgYGCo/wdCCWz4EEQNAwMA73QJ8fmGqzIAAAAASUVORK5CYII="
+        // A two-texel green ring inset one texel from a 16x16 blue square.
+        // Inverse rotation maps the pixel center to the source texel grid.
+        func green(_ u: Int, _ v: Int) -> Double {
+            let inset = min(u, 15 - u, v, 15 - v)
+            return inset == 1 || inset == 2 ? 1 : 0
+        }
+        func weight(_ t: Double) -> Double {
+            let footprint = 0.08 * 0.08
+            return footprint * t + (1 - footprint) * t * t * (3 - 2 * t)
+        }
+        var expected = [UInt8](repeating: 0, count: 500 * 500 * 4)
+        for row in 0..<500 {
+            for col in 0..<500 {
+                let x = Double(col) - 249.5, y = Double(row) - 249.5
+                // Diamond coverage is the area of a right triangle or its complement.
+                let d = 100 * sqrt(2.0) - abs(x) - abs(y)
+                if d <= -1 { continue }
+                let side = max(0, 1 - abs(d))
+                let triangle = side * side / 2
+                let coverage = d < 0 ? triangle : 1 - triangle
+                let u = min(15, max(0, 7.5 + (x + y) * 0.08 / sqrt(2.0)))
+                let v = min(15, max(0, 7.5 + (y - x) * 0.08 / sqrt(2.0)))
+                let i = Int(u), j = Int(v)
+                let a = weight(u - Double(i)), b = weight(v - Double(j))
+                let top = green(i, j) * (1 - a) + green(i + 1, j) * a
+                let bottom = green(i, j + 1) * (1 - a) + green(i + 1, j + 1) * a
+                let t = top * (1 - b) + bottom * b
+                let offset = (row * 500 + col) * 4
+                for (channel, value) in [24 * t, 208 * t, 255 - 192 * t, 255].enumerated() {
+                    expected[offset + channel] = UInt8((coverage * value).rounded())
+                }
+            }
+        }
+        for filtered in [false, true] {
+            let shape = filtered
+                ? "<rect x='40' y='40' width='120' height='120' filter='url(#f)'/>"
+                : "<image x='60' y='60' width='80' height='80' href='\(bitmap)'/>"
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <filter id="f" x="0" y="0" width="1" height="1">
+                <feImage x="60" width="80" href="\(bitmap)"/>
+              </filter>
+              <g transform="rotate(45 100 100)">\(shape)</g>
+            </svg>
+            """)
+            let rgba = try await compare(drawing, label: "rotated-tile-\(filtered)")
+            let quartz = try system(drawing, 500, 500)
+            for (name, bytes) in [("Metal", rgba), ("Quartz", quartz)] {
+                if let k = bytes.indices.first(where: { bytes[$0] != expected[$0] }) {
+                    XCTFail("\(name) filtered=\(filtered) at \(k / 4 % 500),\(k / 2000) channel \(k % 4): \(bytes[k]) != \(expected[k])")
+                }
+            }
+        }
+
+        // Break the ring's rotational symmetry. The top red texel is
+        // half-transparent and the diagonal cuts pixel (31, 0) in half.
+        let corners = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFUlEQVR4nGP4z8DQwPAfCBkY/oMBAELWCXg0hCrKAAAAAElFTkSuQmCC"
+        for mirrored in [false, true] {
+            let matrix = mirrored ? "-1 1 1 1 32 0" : "1 1 -1 1 32 0"
+            let xml = """
+            <svg width="64" height="64">
+              <image transform="matrix(\(matrix))" width="32" height="32" href="\(corners)"/>
+            </svg>
+            """
+            let drawing = try scene(xml)
+            let metal = try await compare(drawing, label: "rotated-corners-\(mirrored)")
+            let quartz = try system(drawing, 64, 64)
+            let probes: [(Int, Int, [UInt8])] = [
+                (31, 0, [64, 0, 0, 64]), (31, 10, [128, 0, 0, 128]),
+                (53, 32, [0, 255, 0, 255]), (10, 32, [0, 0, 255, 255]), (31, 53, [255, 255, 255, 255])
+            ]
+            for (x, y, expected) in probes {
+                let i = (64 * y + (mirrored ? 63 - x : x)) * 4
+                XCTAssertEqual(Array(quartz[i..<(i + 4)]), expected)
+                XCTAssertEqual(Array(metal[i..<(i + 4)]), expected)
+            }
+            let limited = try scene(xml, limits: SVGLimits(surfaceBytes: 0))
+            let native = try system(limited, 64, 64)
+            XCTAssertEqual(native[(64 * 53 + 31) * 4 + 3], 255)
+        }
+    }
+
     func testAffineOffsetAndImagePrecision() async throws {
         let red = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
         var direct: [UInt8] = []

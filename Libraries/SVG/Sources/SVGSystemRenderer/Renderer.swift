@@ -149,14 +149,15 @@ final class Planner {
                 ended = true
                 break loop
             case .image(let id, let frame):
+                let item = try scene.resources.image(id)
                 if images[id] == nil {
-                    let item = try scene.resources.image(id)
                     images[id] = try raster(item.bytes, item.width, item.height, item.rowBytes)
                 }
                 guard let image = images[id] else { throw SVGError.invalidDocument }
                 let rect = try GraphicsCG.rect(frame)
                 let nearest = scene.nearestImages.contains(id)
                 draw = { ctx in
+                    if !nearest, try self.drawMagnifiedImage(item, in: rect, to: ctx) { return }
                     if nearest { ctx.saveGState(); ctx.interpolationQuality = .none }
                     blit(image, in: rect, to: ctx)
                     if nearest { ctx.restoreGState() }

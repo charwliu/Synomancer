@@ -113,3 +113,100 @@ func blit(_ image: CGImage, in frame: CGRect, to context: CGContext, tiled: Bool
     context.draw(image, in: CGRect(origin: .zero, size: frame.size), byTiling: tiled)
     context.restoreGState()
 }
+
+// Intersect the unit device pixel with the four source bounds. Work relative
+// to its center so large device translations don't affect the area sum.
+private func imageCoverage(_ p: CGPoint, _ inverse: CGAffineTransform, _ size: CGSize) -> Double {
+    let dx = (abs(inverse.a) + abs(inverse.c)) / 2
+    let dy = (abs(inverse.b) + abs(inverse.d)) / 2
+    let x = min(p.x, size.width - p.x), y = min(p.y, size.height - p.y)
+    if x >= dx && y >= dy { return 1 }
+    if x <= -dx || y <= -dy { return 0 }
+    var polygon = [CGPoint(x: -0.5, y: -0.5), CGPoint(x: 0.5, y: -0.5),
+                   CGPoint(x: 0.5, y: 0.5), CGPoint(x: -0.5, y: 0.5)]
+    func clip(_ a: Double, _ b: Double, _ c: Double) {
+        guard var last = polygon.last else { return }
+        var result: [CGPoint] = []
+        var d = a * last.x + b * last.y + c
+        for point in polygon {
+            let next = a * point.x + b * point.y + c
+            if (d < 0) != (next < 0) {
+                let t = d / (d - next)
+                result.append(CGPoint(x: last.x + t * (point.x - last.x), y: last.y + t * (point.y - last.y)))
+            }
+            if next >= 0 { result.append(point) }
+            last = point
+            d = next
+        }
+        polygon = result
+    }
+    if x < dx {
+        clip(inverse.a, inverse.c, p.x)
+        clip(-inverse.a, -inverse.c, size.width - p.x)
+    }
+    if y < dy {
+        clip(inverse.b, inverse.d, p.y)
+        clip(-inverse.b, -inverse.d, size.height - p.y)
+    }
+    guard var last = polygon.last else { return 0 }
+    var twiceArea = 0.0
+    for point in polygon {
+        twiceArea += last.x * point.y - last.y * point.x
+        last = point
+    }
+    return min(1, abs(twiceArea) / 2)
+}
+
+extension Planner {
+    // Quartz's rotated bitmap edges conflate interpolation with coverage.
+    // Use the same center samples and monotone magnification weights as MVG.
+    func drawMagnifiedImage(_ image: ImageResource, in rect: CGRect, to ctx: CGContext) throws -> Bool {
+        let device = ctx.ctm
+        guard image.format == .premultipliedRGBA8,
+              (device.b != 0 || device.c != 0) && (device.a != 0 || device.d != 0),
+              rect.width > 0, rect.height > 0 else { return false }
+        let size = CGSize(width: image.width, height: image.height)
+        let map = device.translatedBy(x: rect.minX, y: rect.minY)
+            .scaledBy(x: rect.width / size.width, y: rect.height / size.height)
+        let inverse = map.inverted()
+        let fx = inverse.a * inverse.a + inverse.c * inverse.c
+        let fy = inverse.b * inverse.b + inverse.d * inverse.d
+        guard fx < 1, fy < 1, map.a * map.d != map.b * map.c,
+              inverse.tx.isFinite, inverse.ty.isFinite else { return false }
+        let pixels = rect.intersection(ctx.boundingBoxOfClipPath).applying(device).integral
+        guard let w = Int(exactly: pixels.width), let h = Int(exactly: pixels.height),
+              (1...32768).contains(w), (1...32768).contains(h), w <= remaining / 4 / h else { return false }
+        let buffer = try deviceSurface(pixels, transform: .identity)
+        guard let output = buffer.data else { throw SVGError.limitExceeded }
+        func weight(_ t: Double, _ footprint: Double) -> Double {
+            t + (t * t * (3 - 2 * t) - t) * (1 - footprint)
+        }
+        try image.bytes.withUnsafeBytes { bytes in
+            func sample(_ i: Int, _ j: Int) -> SIMD4<Double> {
+                SIMD4<Double>(bytes.loadUnaligned(fromByteOffset: j * image.rowBytes + i * 4, as: SIMD4<UInt8>.self))
+            }
+            for row in 0..<h {
+                try Task.checkCancellation()
+                let line = output + row * buffer.bytesPerRow
+                for col in 0..<w {
+                    let p = CGPoint(x: pixels.minX + Double(col) + 0.5, y: pixels.maxY - Double(row) - 0.5).applying(inverse)
+                    let area = imageCoverage(p, inverse, size)
+                    guard area > 0 else { continue }
+                    let u = min(size.width - 1, max(0, p.x - 0.5)), v = min(size.height - 1, max(0, p.y - 0.5))
+                    let i = Int(u), j = Int(v), right = min(i + 1, image.width - 1), bottom = min(j + 1, image.height - 1)
+                    let tx = weight(u - Double(i), fx), ty = weight(v - Double(j), fy)
+                    let a = sample(i, j) * (1 - tx) + sample(right, j) * tx
+                    let b = sample(i, bottom) * (1 - tx) + sample(right, bottom) * tx
+                    let color: SIMD4<Double> = a * (1.0 - ty) + b * ty
+                    let value: SIMD4<Double> = (color * area).rounded(.toNearestOrAwayFromZero)
+                    line.storeBytes(of: SIMD4<UInt8>(value), toByteOffset: col * 4, as: SIMD4<UInt8>.self)
+                }
+            }
+        }
+        guard let result = buffer.makeImage() else { throw SVGError.limitExceeded }
+        ctx.concatenate(device.inverted())
+        ctx.interpolationQuality = .none
+        ctx.draw(result, in: pixels)
+        return true
+    }
+}
