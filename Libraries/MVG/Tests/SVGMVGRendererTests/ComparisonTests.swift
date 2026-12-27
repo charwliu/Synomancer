@@ -367,12 +367,37 @@ final class ComparisonTests: XCTestCase {
         XCTAssertTrue(metalActual == metalExpected)
     }
 
+    private static let samplingTexels: [[UInt8]] = [
+        [128, 0, 0, 128], [0, 192, 0, 192], [0, 0, 255, 255],
+        [255, 255, 0, 255], [0, 0, 0, 0], [96, 0, 96, 96],
+        [0, 64, 64, 64], [160, 160, 160, 160], [32, 0, 0, 32],
+    ]
+
+    func testFractionalNearestImageCoverage() async throws {
+        // Pixel centers select a single texel. Only the outer edges
+        // attenuate its premultiplied channels, including alpha.
+        for shift in [0.25, 0.75] {
+            let indices = shift == 0.25 ? [0, 1, 2, 2] : [0, 0, 1, 2]
+            let coverage = [1 - shift, 1, 1, shift]
+            var expected = [UInt8](repeating: 0, count: 48 * 48 * 4)
+            for y in 0..<4 {
+                for x in 0..<4 {
+                    let texel = Self.samplingTexels[indices[y] * 3 + indices[x]]
+                    let start = ((8 + y) * 48 + 8 + x) * 4
+                    for channel in texel.indices {
+                        expected[start + channel] = UInt8((Double(texel[channel]) * coverage[x] * coverage[y]).rounded())
+                    }
+                }
+            }
+            for hint in ["crisp-edges", "optimizeSpeed"] {
+                let frame = "x='\(8 + shift)' y='\(8 + shift)' width='3' height='3' image-rendering='\(hint)'"
+                try await checkImagePlacement(frame, bitmap: "data:image/png;base64,\(Self.samplingPNG)", expected: expected)
+            }
+        }
+    }
+
     func testNearestImagesSamplePixelCenters() async throws {
-        let texels: [[UInt8]] = [
-            [128, 0, 0, 128], [0, 192, 0, 192], [0, 0, 255, 255],
-            [255, 255, 0, 255], [0, 0, 0, 0], [96, 0, 96, 96],
-            [0, 64, 64, 64], [160, 160, 160, 160], [32, 0, 0, 32],
-        ]
+        let texels = Self.samplingTexels
         let clear: [UInt8] = [0, 0, 0, 0]
         let axisOrigin = 8
         let cases = [

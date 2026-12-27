@@ -159,13 +159,23 @@ private func imageCoverage(_ p: CGPoint, _ inverse: CGAffineTransform, _ size: C
 
 extension Planner {
     // Use the same center samples and monotone magnification weights as MVG.
-    func drawResampledImage(_ image: ImageResource, in rect: CGRect, to ctx: CGContext) throws -> Bool {
+    func drawResampledImage(_ image: ImageResource, in rect: CGRect, nearest: Bool, to ctx: CGContext) throws -> Bool {
         let device = ctx.ctm
         guard image.format == .premultipliedRGBA8,
               rect.width > 0, rect.height > 0 else { return false }
         // A mirror or a quarter turn still maps the image to a device rectangle.
         let aligned = (device.b == 0 && device.c == 0) || (device.a == 0 && device.d == 0)
         let bounds = rect.applying(device)
+        // Filter bounds can lose one ULP of their extent during scaling.
+        // A flipped CTM can leave that same residue at an origin near zero.
+        if aligned && nearest {
+            func integralEdges(_ low: CGFloat, _ high: CGFloat, _ extent: CGFloat) -> Bool {
+                extent >= 1 && abs(low - low.rounded()) <= extent.ulp
+                    && abs(high - high.rounded()) <= extent.ulp
+            }
+            if integralEdges(bounds.minX, bounds.maxX, bounds.width),
+               integralEdges(bounds.minY, bounds.maxY, bounds.height) { return false }
+        }
         // Integral edges remove the coverage calculation, not the need to
         // interpolate between texels. A single texel has no transitions.
         if aligned && image.width == 1 && image.height == 1 && bounds == bounds.integral { return false }
@@ -213,12 +223,20 @@ extension Planner {
                         area = imageCoverage(p, inverse, size)
                     }
                     guard area > 0 else { continue }
-                    let u = min(size.width - 1, max(0, p.x - 0.5)), v = min(size.height - 1, max(0, p.y - 0.5))
-                    let i = Int(u), j = Int(v), right = min(i + 1, image.width - 1), bottom = min(j + 1, image.height - 1)
-                    let tx = weight(u - Double(i), fx), ty = weight(v - Double(j), fy)
-                    let a = sample(i, j) * (1 - tx) + sample(right, j) * tx
-                    let b = sample(i, bottom) * (1 - tx) + sample(right, bottom) * tx
-                    let color: SIMD4<Double> = a * (1.0 - ty) + b * ty
+                    let color: SIMD4<Double>
+                    if nearest {
+                        // Clamp partially covered pixels whose centers lie outside the image.
+                        let i = Int(min(size.width - 1, max(0, p.x)))
+                        let j = Int(min(size.height - 1, max(0, p.y)))
+                        color = sample(i, j)
+                    } else {
+                        let u = min(size.width - 1, max(0, p.x - 0.5)), v = min(size.height - 1, max(0, p.y - 0.5))
+                        let i = Int(u), j = Int(v), right = min(i + 1, image.width - 1), bottom = min(j + 1, image.height - 1)
+                        let tx = weight(u - Double(i), fx), ty = weight(v - Double(j), fy)
+                        let a = sample(i, j) * (1 - tx) + sample(right, j) * tx
+                        let b = sample(i, bottom) * (1 - tx) + sample(right, bottom) * tx
+                        color = a * (1.0 - ty) + b * ty
+                    }
                     let value: SIMD4<Double> = (color * area).rounded(.toNearestOrAwayFromZero)
                     line.storeBytes(of: SIMD4<UInt8>(value), toByteOffset: col * 4, as: SIMD4<UInt8>.self)
                 }
