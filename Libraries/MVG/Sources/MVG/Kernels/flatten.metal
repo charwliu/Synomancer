@@ -607,7 +607,8 @@ void flatten_euler(CubicPoints cubic,
 
         // 检查误差是否在容忍范围内。scale 用于将误差从局部空间转换到屏幕像素空间。
         // 如果误差足够小，或者细分已经达到极限，则认为此段曲线可以用一条欧拉螺线近似。
-        if (((cubic_params.err * scale) <= 0.25f) || (dt <= SUBDIV_LIMIT)) {
+        const float tolerance = offset == 0.0f ? 0.25f : 0.03125f;
+        if (((cubic_params.err * scale) <= tolerance) || (dt <= SUBDIV_LIMIT)) {
             // [成功分支]: 近似误差可接受，开始生成直线段。
             EulerParams euler_params = es_params_from_angles(cubic_params.th0, cubic_params.th1);
 
@@ -617,9 +618,9 @@ void flatten_euler(CubicPoints cubic,
             float normalized_offset = offset / cubic_params.chord_len;
             float dist_scaled = normalized_offset * es.params.ch;
 
-            // 计算需要多少条直线段来近似这条欧拉螺线，以满足0.25像素的容差。
+            // 按同一设备像素容差细分欧拉螺线，避免偏移轮廓再次引入较大的弦误差。
             float scale_multiplier =
-                sqrt(((0.125f * scale) * cubic_params.chord_len) / (es.params.ch * 0.25f)); // 0.25f is tolerance
+                sqrt(((0.125f * scale) * cubic_params.chord_len) / (es.params.ch * tolerance));
             float a = 0.0f;
             float b = 0.0f;
             float integral = 0.0f;

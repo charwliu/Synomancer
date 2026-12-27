@@ -106,6 +106,14 @@ kernel void path_tiling(uint3 global_id [[thread_position_in_grid]],
         tile_xy = float2(0);
     }
     float2 tile_xy1 = tile_xy + float2(static_cast<float>(TILE_WIDTH), static_cast<float>(TILE_HEIGHT));
+    // An exact vertical edge spanning the entire left side has no
+    // horizontal crossing. Biasing its endpoints inward loses coverage
+    // in column zero, visible at half-byte opacity ties.
+    if (xy0.x == tile_xy.x && xy1.x == tile_xy.x && xy0.y <= tile_xy.y && xy1.y >= tile_xy1.y) {
+        float2 top = float2(0), bottom = float2(0, TILE_HEIGHT);
+        segments[seg_start + seg_within_slice] = Segment{is_down ? top : bottom, is_down ? bottom : top, 1e9};
+        return;
+    }
     // 计算线段进入瓦片的点。
     if (seg_within_line > 0u) {
         float z_prev = floor((a * (static_cast<float>(seg_within_line) - 1.0)) + b);

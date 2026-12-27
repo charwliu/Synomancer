@@ -6276,6 +6276,45 @@ extension ComparisonTests {
         }
     }
 
+    func testNativeP3PrimariesAndNeutralAxis() throws {
+        let conversion = try InputConversion(from: .displayP3, to: .linearSRGB)
+        // P3 and sRGB have the same blue chromaticity and D65 white.
+        for (input, expected) in [(SIMD4<Float>(0, 0, 1, 0.5), SIMD4<Float>(0, 0, 1.0982736, 0.5)),
+                                  (.init(1, 1, 1, 1), .init(1, 1, 1, 1)),
+                                  (.init(1, 0, 0, 1), .init(1.2249402, -0.042057, -0.0196376, 1))] {
+            let actual = try conversion.apply(input)
+            for i in 0..<4 { XCTAssertEqual(actual[i], expected[i], accuracy: 0.000001) }
+        }
+    }
+
+    func testArcAndIndependentPointCapCoverage() async throws {
+        let drawing = try scene("""
+        <svg width="256" height="256" viewBox="32 40 64 64">
+          <path d="M44 74 Q54 64 64 64 V94 M84 52 h0" fill="none" stroke="red"
+                stroke-width="16" stroke-linejoin="arcs" stroke-linecap="square" opacity=".5"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "arc-and-square")
+        // The quadratic ends with radius 20 at (64,64). Its outer offset
+        // continues on the radius-28 circle about (64,84) until x = 72.
+        for pixels in [try system(drawing, 256, 256), metal] {
+            func check(_ x: Int, _ y: Int, _ inside: Bool) {
+                let i = 4 * (256 * y + x)
+                XCTAssertEqual(Array(pixels[i..<(i + 4)]), inside ? [128, 0, 0, 128] : [0, 0, 0, 0],
+                               "pixel (\(x),\(y))")
+            }
+            for x in 130..<159 {
+                for y in 56..<88 {
+                    let radius = hypot(Double(x) + 0.5 - 128, Double(y) + 0.5 - 176)
+                    if abs(radius - 112) > 1 { check(x, y, radius < 112) }
+                }
+            }
+            for x in 172..<244 {
+                for y in 12..<84 { check(x, y, (176..<240).contains(x) && (16..<80).contains(y)) }
+            }
+        }
+    }
+
     func testArcLineJoinsAgainstExplicitCircularGeometry() async throws {
         let cases = [
             ("line-and-curve", "M44 74 Q54 64 64 64 V104", 4.0,

@@ -103,7 +103,7 @@ enum RGBProfile {
     }
 }
 
-/// RGB matrix/TRC transform through the D50 ICC profile connection space.
+/// RGB matrix/TRC transform using native D65 for built-ins and the D50 connection space for ICC profiles.
 @_spi(Rendering) public struct RGBTransform: Sendable {
     fileprivate enum Curve: Sendable {
         case power(Double)
@@ -162,9 +162,28 @@ enum RGBProfile {
 
     public init(from source: ColorSpace, to destination: ColorSpace) throws {
         let input = try Profile.resolve(source), output = try Profile.resolve(destination)
-        matrix = output.matrix.inverse * input.matrix
+        // Both built-in gamuts share D65. Independently rounded D50 profiles
+        // introduce cross-talk near black, amplified by the output transfer curve.
+        switch (source, destination) {
+        case (.icc, _), (_, .icc):
+            matrix = output.matrix.inverse * input.matrix
+        default:
+            matrix = Self.d65(destination).inverse * Self.d65(source)
+        }
         from = input.curves
         to = output.curves
+    }
+
+    // Linear RGB → XYZ, columns derived from primary xy and D65 (0.3127, 0.3290).
+    private static func d65(_ space: ColorSpace) -> simd_double3x3 {
+        if space == .displayP3 {
+            return .init(columns: (.init(0.4865709486482162, 0.2289745640697488, 0),
+                                   .init(0.2656676931690931, 0.6917385218365064, 0.0451133818589026),
+                                   .init(0.1982172852343625, 0.0792869140937450, 1.043944368900976)))
+        }
+        return .init(columns: (.init(0.4123907992659595, 0.2126390058715104, 0.0193308187155919),
+                               .init(0.3575843393838780, 0.7151686787677560, 0.1191947797946260),
+                               .init(0.1804807884018343, 0.0721923153607337, 0.9505321522496606)))
     }
 
     public func convert(_ value: SIMD3<Double>) throws -> SIMD3<Double> {
