@@ -314,6 +314,16 @@ struct ReaderLibraryTests {
             try checkPDFListCopy(sample: CommandLine.arguments.dropFirst(2).first.map { URL(fileURLWithPath: $0) })
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-recognition" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let sample = try makeSourcePDF(in: root, "OCR.pdf", text: "Test")
+            try checkPDFRecognitionRaster(source: sample)
+            try await checkMixedPDFRecognition(root: root.appending(path: "Mixed"))
+            try await checkPrivatePDFRecognition(root: root.appending(path: "Protected"))
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-narration" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -38848,7 +38858,7 @@ struct ReaderLibraryTests {
             .flatMap { range, bounds in range.map { .init(range: $0..<($0 + 1), bounds: bounds) } }
         let expanded = ReaderPDFRecognizedLine(pageID: pageID, text: "NOTICE RAVEN NOTICE",
                                                bounds: wideNotice.union(scannedNotice), glyphs: wordGlyphs)
-        let scanned = try ReaderPDFRecognition.scannedFragments(of: expanded, on: authoredPage)
+        let scanned = try ReaderPDFRecognition.scannedFragments(of: expanded, on: authoredPage.pageRef!)
         precondition(scanned.map(\.text) == ["RAVEN NOTICE"] && scanned[0].bounds == scannedRaven.union(scannedNotice))
         precondition(scanned[0].glyphs?.first?.range == 0..<1 && scanned[0].glyphs?.last?.range == 11..<12)
 

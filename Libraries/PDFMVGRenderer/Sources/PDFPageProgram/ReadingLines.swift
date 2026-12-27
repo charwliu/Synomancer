@@ -11,11 +11,29 @@ extension PDFReadingDocument {
     /// Return fragments in content order. Keep widely separated columns
     /// independent so the consumer can impose its own reading order.
     public func lines(_ number: Int) throws -> [PDFReadingLine] {
-        let page = try text(number)
-        let geometry = try geometry(number)
+        try text(number).fragments(geometry: geometry(number), words: false)
+    }
+}
+
+extension PDFReadingPage {
+    /// For synchronous OCR clients that already hold a page. Reuse the
+    /// document's unlocked state without persisting a password or text cache.
+    public static func nativeWords(on source: CGPDFPage) throws -> [PDFReadingLine] {
+        try Task.checkCancellation()
+        guard let document = source.document, document.isUnlocked, document.allowsCopying else {
+            throw PDFUnsupported("copy denied")
+        }
+        let geometry = try PageGeometry(source)
+        let engine = try PageProgram.interpret(source, geometry, PageFontCache(), nil, reading: true)
+        let page = try PDFReadingPage(number: source.pageNumber, size: geometry.size, identity: UUID(),
+                                      records: engine.records, spans: engine.spans)
+        return try page.fragments(geometry: geometry, words: true)
+    }
+
+    fileprivate func fragments(geometry: PageGeometry, words: Bool) throws -> [PDFReadingLine] {
         let inverse = geometry.userToPage.inverted()
         let crop = CGRect(origin: .zero, size: geometry.size)
-        let bytes = Array(page.text.utf8)
+        let bytes = Array(text.utf8)
         var result = [PDFReadingLine]()
         var line = ""
         var bounds = CGRect.null
@@ -30,7 +48,7 @@ extension PDFReadingDocument {
             bounds = .null
             previous = nil
         }
-        for (index, cluster) in page.clusters.enumerated() {
+        for (index, cluster) in clusters.enumerated() {
             if index.isMultiple(of: 256) { try Task.checkCancellation() }
             let gap = bytes[offset..<cluster.utf8.lowerBound]
             offset = cluster.utf8.upperBound
@@ -40,7 +58,7 @@ extension PDFReadingDocument {
             }
             box = box.intersection(crop)
             guard !box.isEmpty, let first = cluster.quads.first else { finish(); continue }
-            if gap.contains(10) || gap.contains(13) {
+            if (words && !gap.isEmpty) || gap.contains(10) || gap.contains(13) {
                 finish()
             } else if let previous {
                 let height = hypot(previous.bottomLeft.x - previous.topLeft.x,
@@ -54,13 +72,16 @@ extension PDFReadingDocument {
                 }
             }
             let text = String(decoding: bytes[cluster.utf8], as: UTF8.self)
-            // ActualText may contain several logical lines with one shared box.
-            for (i, part) in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).enumerated() {
+            // One ActualText replacement can span multiple words or lines.
+            let parts = text.split(omittingEmptySubsequences: false) { words ? $0.isWhitespace : $0.isNewline }
+            if parts.count > 8192 { throw PDFUnsupported("text fragment limit") }
+            for (i, part) in parts.enumerated() {
                 if i > 0 { finish() }
+                guard !part.isEmpty else { continue }
                 line += part
                 bounds = bounds.union(box)
+                previous = cluster.quads.last
             }
-            previous = cluster.quads.last
         }
         finish()
         return result

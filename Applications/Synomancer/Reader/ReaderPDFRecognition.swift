@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import PDFKit
+import PDFPageProgram
 import Vision
 
 struct ReaderPDFRecognizedLine: Codable, Equatable, Identifiable, Sendable {
@@ -59,7 +59,8 @@ struct ReaderPDFRecognitionTarget: Sendable {
 struct ReaderPDFRecognitionProfile: Equatable, Sendable {
     let languages: [String]
     let revision: Int
-    var cacheVersion = 3
+    // Version 4 uses independent word geometry for native-text filtering.
+    var cacheVersion = 4
 
     var cacheIdentifier: String { "\(cacheVersion):\(revision):\(languages.joined(separator: ","))" }
 
@@ -83,15 +84,17 @@ struct ReaderPDFRecognitionCacheKey: Sendable {
 }
 
 actor ReaderPDFSessionRecognition {
-    private let document: PDFDocument
+    private let document: CGPDFDocument
 
     init(source: URL, password: String?) throws {
         try Task.checkCancellation()
-        guard let document = PDFDocument(url: source), document.isEncrypted else {
+        guard let document = CGPDFDocument(source as CFURL), document.isEncrypted else {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        if document.isLocked, let password { _ = document.unlock(withPassword: password) }
-        guard !document.isLocked, document.allowsCopying else { throw ReaderFailure.unsupportedPDFEdit }
+        if !document.isUnlocked, let password, !password.utf8.contains(0) {
+            _ = password.withCString { document.unlockWithPassword($0) }
+        }
+        guard document.isUnlocked, document.allowsCopying else { throw ReaderFailure.unsupportedPDFEdit }
         self.document = document
     }
 
@@ -130,25 +133,32 @@ enum ReaderPDFRecognition {
 
     static func recognize(source: URL, target: ReaderPDFRecognitionTarget, profile: ReaderPDFRecognitionProfile)
         throws -> [ReaderPDFRecognizedLine] {
-        guard let document = PDFDocument(url: source), !document.isEncrypted else {
+        guard let document = CGPDFDocument(source as CFURL), !document.isEncrypted else {
             throw ReaderFailure.unsupportedPDFEdit
         }
         return try recognize(in: document, target: target, profile: profile)
     }
 
-    fileprivate static func recognize(in document: PDFDocument, target: ReaderPDFRecognitionTarget,
+    fileprivate static func recognize(in document: CGPDFDocument, target: ReaderPDFRecognitionTarget,
                                       profile: ReaderPDFRecognitionProfile)
         throws -> [ReaderPDFRecognizedLine] {
         try Task.checkCancellation()
-        guard !document.isLocked, document.allowsCopying,
-              (0..<document.pageCount).contains(target.index),
-              let page = document.page(at: target.index), let cgPage = page.pageRef else {
+        guard document.isUnlocked, document.allowsCopying,
+              (0..<document.numberOfPages).contains(target.index),
+              let page = document.page(at: target.index + 1) else {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        let image = try makeImage(cgPage, region: target.region)
+        let image = try makeImage(page, region: target.region)
         let lines = try scan(image, target: target, profile: profile)
-        let native = try nativeTextRuns(on: page, in: image.target)
-        return lines.flatMap { scannedFragments(of: $0, native: native, on: page) }
+        guard !lines.isEmpty else { return [] }
+        let native: [NativeTextRun]
+        do { native = try nativeTextRuns(on: page, in: image.target) }
+        catch is PDFUnsupported {
+            // An unsupported operator cannot prove a Vision result is redundant.
+            try Task.checkCancellation()
+            return lines
+        }
+        return lines.flatMap { scannedFragments(of: $0, native: native) }
     }
 
     // Whole-book translation calls this only when it has no usable native lines.
@@ -227,45 +237,22 @@ enum ReaderPDFRecognition {
         let bounds: CGRect
     }
 
-    private static func nativeTextRuns(on page: PDFPage, in region: CGRect) throws -> [NativeTextRun] {
-        guard let source = page.string as NSString?,
-              let selected = page.selection(for: region.insetBy(dx: -2, dy: -2)) else { return [] }
-        let limit = min(source.length, page.numberOfCharacters)
-        let separators = CharacterSet.whitespacesAndNewlines
-        let visible = separators.inverted
-        var runs: [NativeTextRun] = []
-        for index in 0..<selected.numberOfTextRanges(on: page) {
-            let range = NSIntersectionRange(selected.range(at: index, on: page), NSRange(0..<limit))
-            let end = NSMaxRange(range)
-            var start = range.location
-            while start < end {
-                try Task.checkCancellation()
-                let first = source.rangeOfCharacter(from: visible, range: NSRange(start..<end))
-                guard first.location != NSNotFound else { break }
-                let separator = source.rangeOfCharacter(from: separators, range: NSRange(first.location..<end))
-                let stop = separator.location == NSNotFound ? end : separator.location
-                let word = NSRange(first.location..<stop)
-                if let bounds = page.selection(for: word)?.bounds(for: page),
-                   !bounds.isEmpty, !bounds.isInfinite, bounds.intersects(region) {
-                    runs.append(.init(text: normalized(source.substring(with: word)), bounds: bounds))
-                }
-                start = separator.location == NSNotFound ? end : NSMaxRange(separator)
-            }
+    private static func nativeTextRuns(on page: CGPDFPage, in region: CGRect) throws -> [NativeTextRun] {
+        try PDFReadingPage.nativeWords(on: page).compactMap { word in
+            guard word.bounds.intersects(region), !word.text.contains("\u{fffd}") else { return nil }
+            return NativeTextRun(text: normalized(word.text), bounds: word.bounds)
         }
-        return runs
     }
 
-    private static func scannedFragments(of line: ReaderPDFRecognizedLine, native: [NativeTextRun], on page: PDFPage)
+    private static func scannedFragments(of line: ReaderPDFRecognizedLine, native: [NativeTextRun])
         -> [ReaderPDFRecognizedLine] {
-        guard !native.isEmpty else { return [line] }
+        let nativeRuns = native.filter { $0.bounds.intersects(line.bounds) }
+        guard !nativeRuns.isEmpty else { return [line] }
         guard let glyphs = line.glyphs, !glyphs.isEmpty else {
-            return hasNativeText(line.text, in: line.bounds, on: page) ? [] : [line]
+            return matchesNative(line.text, in: nativeRuns.map(\.text).joined()) ? [] : [line]
         }
         let horizontal = line.baseline.map { abs($0.end.x - $0.start.x) >= abs($0.end.y - $0.start.y) }
             ?? (line.bounds.width >= line.bounds.height)
-        let nativeRuns = native.filter { $0.bounds.intersects(line.bounds) }
-        guard !nativeRuns.isEmpty else { return [line] }
-
         func dimensions(_ rect: CGRect) -> (along: CGFloat, across: CGFloat) {
             horizontal ? (rect.width, rect.height) : (rect.height, rect.width)
         }
@@ -326,8 +313,8 @@ enum ReaderPDFRecognition {
     }
 
     #if READER_LIBRARY_TESTS
-    static func scannedFragments(of line: ReaderPDFRecognizedLine, on page: PDFPage) throws -> [ReaderPDFRecognizedLine] {
-        try scannedFragments(of: line, native: nativeTextRuns(on: page, in: line.bounds), on: page)
+    static func scannedFragments(of line: ReaderPDFRecognizedLine, on page: CGPDFPage) throws -> [ReaderPDFRecognizedLine] {
+        try scannedFragments(of: line, native: nativeTextRuns(on: page, in: line.bounds))
     }
     #endif
 
@@ -359,9 +346,9 @@ enum ReaderPDFRecognition {
                      })
     }
 
-    static func hasNativeText(_ text: String, in bounds: CGRect, on page: PDFPage) -> Bool {
+    static func matchesNative(_ text: String, in source: String) -> Bool {
         let recognized = normalized(text)
-        let native = normalized(page.selection(for: bounds)?.string ?? "")
+        let native = normalized(source)
         return !recognized.isEmpty && native.contains(recognized)
     }
 

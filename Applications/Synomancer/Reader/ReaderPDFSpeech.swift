@@ -54,8 +54,8 @@ final class ReaderPDFSpeech {
                 ReaderPDFRecognition.merge([], adding: recognition[index] ?? []), page: index, rotation: page.rotation
             ).filter { line in
                 guard let bounds = line.bounds, let recognized = line.recognition else { return false }
-                return !native.contains { $0.bounds?.intersects(bounds) == true }
-                    || !ReaderPDFRecognition.hasNativeText(recognized.text, in: recognized.bounds, on: page)
+                let overlapping = native.filter { $0.bounds?.intersects(bounds) == true }
+                return !ReaderPDFRecognition.matchesNative(recognized.text, in: overlapping.map(\.text).joined())
             }
             let lines = native + ocr
             measured[index] = lines
@@ -541,7 +541,10 @@ final class ReaderPDFSpeech {
                     }
                 } else if let duplicate = recognition.first(where: { $0.id == line }),
                           let glyph = duplicate.glyphs?.first(where: { $0.range.contains(hitOffset) }),
-                          ReaderPDFRecognition.hasNativeText(duplicate.text, in: duplicate.bounds, on: page) {
+                          let region = ReaderPDFTranslation.displayed(duplicate.bounds, rotation: page.rotation),
+                          ReaderPDFRecognition.matchesNative(duplicate.text, in: ordered.filter {
+                              $0.recognition == nil && $0.bounds?.intersects(region) == true
+                          }.map(\.text).joined()) {
                     // When the text layer supplies this line, carry the explicit OCR hit over to it.
                     let point = CGPoint(x: glyph.bounds.midX, y: glyph.bounds.midY)
                     let sharedBoxOffsets = duplicate.glyphs?.filter { $0.bounds == glyph.bounds }

@@ -27,7 +27,10 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
     -I "$bin" "${flags[@]}" Tests/PDFViewerSmoke.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFViewerSmoke"
 xcrun swiftc -parse-as-library -swift-version 6 -O Libraries/PDF/Sources/PDF/PDFCatalogSource.swift \
     Tests/PDFCatalogCheck.swift -o "$bin/PDFCatalogCheck"
-for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck}; do
+xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
+    -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderPDFRecognition.swift \
+    Tests/PDFRecognitionCheck.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFRecognitionCheck"
+for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck}; do
     links=$(otool -L "$client")
     symbols=$(nm -u "$client")
     if grep -Eq 'PDFKit|OBJC_CLASS_\$_PDF(Document|Page|View|Selection|Annotation)' <<<"$links $symbols"; then
@@ -36,6 +39,7 @@ for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck}; do
     fi
 done
 "$bin/PDFCatalogCheck" "${files[@]}"
+"$bin/PDFRecognitionCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
 for edited in "$out"/*.pdf; do
     qpdf --check "$edited"

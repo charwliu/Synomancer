@@ -245,6 +245,25 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    func testNativeWordsUsePDFSpaceAndKeepInvisibleOCR() throws {
+        for angle in [0, 90, 180, 270] {
+            let data = fixture("""
+                /Perceptual ri /Im Do /RelativeColorimetric ri
+                BT /G 8 Tf 12 54 Td (A B) Tj 44 0 Td (C) Tj
+                -44 -18 Td 3 Tr /Span << /ActualText (Two words) >> BDC (DD) Tj EMC
+                0 -40 Td (OUT) Tj ET
+                """, rotation: angle, baseFont: "Helvetica")
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let words = try PDFReadingPage.nativeWords(on: XCTUnwrap(doc.page(at: 1)))
+            XCTAssertEqual(words.map(\.text), ["A", "B", "C", "Two", "words"])
+            guard words.count == 5 else { continue }
+            XCTAssertEqual(words[0].bounds.minX, 12, accuracy: 0.001)
+            XCTAssertLessThan(words[0].bounds.maxX, words[1].bounds.minX)
+            XCTAssertEqual(words[2].bounds.minX, 56, accuracy: 0.001)
+            XCTAssertEqual(words[3].bounds, words[4].bounds)
+        }
+    }
+
     @MainActor func testTranslationLinesPreserveUserCoordinatesAndColumnGaps() async throws {
         var reference: [CGRect]?
         for angle in [0, 90, 180, 270] {
@@ -724,6 +743,10 @@ final class ProgramTests: XCTestCase {
             XCTAssertNil(revision.editor)
             XCTAssertTrue(revision.reader.isEncrypted)
             XCTAssertFalse(revision.reader.allowsCopying)
+            let locked = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            if !locked.isUnlocked { XCTAssertTrue(password.withCString { locked.unlockWithPassword($0) }) }
+            let restricted = try XCTUnwrap(locked.page(at: 1))
+            XCTAssertThrowsError(try PDFReadingPage.nativeWords(on: restricted))
             do { _ = try await revision.reader.text(1); XCTFail("copy permission") } catch {}
             XCTAssertThrowsError(try PDFEditingDocument(data: data))
             model.organize(.insertBlank)
