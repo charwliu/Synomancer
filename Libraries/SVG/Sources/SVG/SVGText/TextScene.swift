@@ -110,28 +110,30 @@ extension SceneBuilder {
      * @param instance 当前场景实例标识，用于命中记录与无障碍标签归属。
      * @param link 从外层 `<a>` 元素继承的超链接地址（如有）。
      * @param inheritedLanguage 从当前渲染实例的祖先继承的语言声明（如有）。
-     * @return 所有参与排版的字形单元合并后的用户空间对象包围盒。
+     * @param needsStroke 是否需要为裁剪或变换原点收集描边框。
+     * @return 字形单元的填充框和按需收集的描边框，均为文字局部坐标。
      * @throws SVGError 当缺少文本提供器、片段边界切分字素簇、样式/路径/锚点不受支持或资源超限时抛出。
      */
     func drawText(_ id: Int, root: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
-                  instance: SVGInstance, link: String?, inheritedLanguage: String?) throws -> Rect2D? {
+                  instance: SVGInstance, link: String?, inheritedLanguage: String?,
+                  needsStroke: Bool) throws -> (fill: Rect2D?, stroke: Rect2D?) {
         let user = viewport.size
         let content = TextContent(self, root: root, user: user)
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
         let base = try FontRequest(descriptor: .init(families: ["serif"]), size: 16, style: .normal,
                                    language: language, script: nil, features: FontFeatures([:]), orientation: .horizontal)
         try content.collect(id, style: style, parent: base, parentSize: base.size, path: nil, link: link, preserve: false)
-        guard !content.parts.isEmpty else { return nil }
+        guard !content.parts.isEmpty else { return (nil, nil) }
         try gradients.charge(content.positions.count)
         guard let text else { throw SVGError.unsupported("text provider") }
         let map = TextIndexMap(content.value)
         try content.alignGraphemes(map)
-        guard !content.parts.isEmpty else { return nil }
+        guard !content.parts.isEmpty else { return (nil, nil) }
         try content.splitVerticalRuns()
         var cursor = Point2D.zero
         var line: TextGuide?
         var pathID: Int?
-        var bounds: Rect2D?
+        var bounds, strokeBounds: Rect2D?
         var visibleInkBounds: Rect2D?
         // A change of style does not end an anchored chunk. Shape each styled
         // fragment once, and share its advance with the positioning pass.
@@ -174,6 +176,15 @@ extension SceneBuilder {
                 return try style.opacity("opacity") < 1
             }
         let boundsOwners = patternOwners.union(effectStyles.keys)
+        func include(_ cells: Rect2D, for part: TextPart) throws {
+            bounds = try bounds.map { try $0.union(cells) } ?? cells
+            // Expand each span separately, before visibility suppresses its ink.
+            if needsStroke {
+                let box = try textStrokeBounds(cells, style: part.style, user: user)
+                strokeBounds = try strokeBounds.map { try $0.union(box) } ?? box
+            }
+            try accumulateBounds(cells, for: part.node)
+        }
         func accumulateBounds(_ bounds: Rect2D, for node: Int) throws {
             guard !boundsOwners.isEmpty else { return }
             var ancestor: Int? = node
@@ -351,9 +362,7 @@ extension SceneBuilder {
             guard !layout.text.runs.isEmpty else { continue }
             let cells = try layout.cellBounds ?? glyphCellBounds(layout, range: input)
             if let cells {
-                let box = try textReferenceBounds(cells, style: part.style, user: user)
-                bounds = try bounds.map { try $0.union(box) } ?? box
-                try accumulateBounds(cells, for: part.node)
+                try include(cells, for: part)
             }
             if cells != nil, output.useGeometry != nil { continue }
             let visible = (part.style["visibility"]?.tokens ?? "visible") == "visible"
@@ -363,9 +372,7 @@ extension SceneBuilder {
             guard !path.isEmpty else { continue }
             let measure = try PathMeasure(path, tolerance: 0.05)
             if cells == nil {
-                let box = try textReferenceBounds(measure.bounds, style: part.style, user: user)
-                bounds = try bounds.map { try $0.union(box) } ?? box
-                try accumulateBounds(measure.bounds, for: part.node)
+                try include(measure.bounds, for: part)
             }
             if !visible || output.useGeometry != nil { continue }
             visibleInkBounds = try visibleInkBounds.map { try $0.union(measure.bounds) } ?? measure.bounds
@@ -387,7 +394,7 @@ extension SceneBuilder {
             output.labels.append(.init(instance: instance, label: document.nodes[id].attributes["aria-label"] ?? content.value,
                                        role: "text", bounds: try world.enclosing(visibleInkBounds)))
         }
-        return bounds
+        return (bounds, strokeBounds)
     }
 
     private func glyphCellBounds(_ layout: SVGTextLayout, range: GraphicsCore.TextRange) throws -> Rect2D? {

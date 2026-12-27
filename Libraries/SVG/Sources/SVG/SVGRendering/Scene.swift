@@ -954,14 +954,17 @@ final class SceneBuilder {
                                referenceViewport: referenceViewport, world: world,
                                chain: chain, link: link, local: local, outputID: outputID,
                                commandStart: commandStart, contentsStart: contentsStart, groupIndex: group,
-                               viewportClip: viewportClip, regionStart: start, bounds: nil, children: []))
-            let textBounds = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
-                                          instance: instance, link: link, inheritedLanguage: inheritedLanguage)
-            if let textBounds {
-                try geometry?.include(world.enclosing(textBounds))
-                if let clipAncestor { try includeClipBounds(textBounds, in: clipAncestor) }
+                               viewportClip: viewportClip, regionStart: start, bounds: nil, clipBox: clipBox, children: []))
+            let needsStroke = geometry?.stroke == true || clipBox == .stroke || clipAncestor?.needsStroke == true
+            let boxes = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
+                                    instance: instance, link: link, inheritedLanguage: inheritedLanguage,
+                                    needsStroke: needsStroke)
+            if let fill = boxes.fill {
+                try geometry?.include(world.enclosing(boxes.stroke ?? fill))
+                if let clipAncestor { try includeClipBounds(fill, in: clipAncestor, strokeBounds: boxes.stroke) }
             }
-            stack[index].bounds = textBounds
+            stack[index].bounds = boxes.fill
+            stack[index].projectedStroke = boxes.stroke
             // A hidden text root can still have visible inline descendants.
             if !visible, let group, output.commands.count == contentsStart {
                 output.commands.remove(at: group)
@@ -1127,8 +1130,8 @@ final class SceneBuilder {
         return rect
     }
 
-    func textReferenceBounds(_ cells: Rect2D, style: CSSComputedStyle, user: Size2D) throws -> Rect2D {
-        guard output.useGeometry?.stroke == true, let pen = try originStroke(style, user: user, bounds: cells) else { return cells }
+    func textStrokeBounds(_ cells: Rect2D, style: CSSComputedStyle, user: Size2D) throws -> Rect2D {
+        guard let pen = try originStroke(style, user: user, bounds: cells) else { return cells }
         let radius = pen.width / 2
         return try expandedStrokeBounds(cells, padding: .init(radius, radius))
     }

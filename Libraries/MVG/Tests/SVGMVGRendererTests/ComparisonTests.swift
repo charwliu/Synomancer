@@ -1261,9 +1261,7 @@ final class ComparisonTests: XCTestCase {
         return (cases, windows)
     }
 
-    func testHiddenStrokeClipBox() async throws {
-        // The hidden outline expands the box to [8,72]². Its inscribed circle
-        // covers all four corners of the visible square (20√2 < 32).
+    private func redSquarePixels() -> [UInt8] {
         var expected = [UInt8](repeating: 0, count: 80 * 80 * 4)
         for y in 20..<60 {
             for x in 20..<60 {
@@ -1272,6 +1270,36 @@ final class ComparisonTests: XCTestCase {
                 expected[i + 3] = 255
             }
         }
+        return expected
+    }
+
+    func testTextStrokeClipBox() async throws {
+        let expected = redSquarePixels()
+        // The cell of a small H lies inside the square. Its 80-unit pen
+        // expands the clip enough to include all four corners without painting.
+        for visibility in ["hidden", "collapse"] {
+            let drawing = try scene("""
+            <svg width="80" height="80">
+              <g clip-path="circle() stroke-box">
+                <rect id="ink" x="20" y="20" width="40" height="40" fill="red"/>
+                <text x="40" y="40" font-size="8" visibility="\(visibility)"><tspan
+                  stroke="blue" stroke-width="80">H</tspan></text>
+              </g>
+            </svg>
+            """)
+            XCTAssertEqual(drawing.hitTest(.init(x: 21, y: 21))?.instance.node, "ink")
+            XCTAssertTrue(drawing.accessibility.isEmpty)
+            let quartz = try system(drawing, 80, 80)
+            let metal = try await compare(drawing, label: "text-stroke-box-\(visibility)")
+            XCTAssertTrue(quartz == expected, "Quartz \(visibility)")
+            XCTAssertTrue(metal == expected, "Metal \(visibility)")
+        }
+    }
+
+    func testHiddenStrokeClipBox() async throws {
+        // The hidden outline expands the box to [8,72]². Its inscribed circle
+        // covers all four corners of the visible square (20√2 < 32).
+        let expected = redSquarePixels()
         for visibility in ["hidden", "collapse"] {
             let drawing = try scene("""
             <svg width="80" height="80">

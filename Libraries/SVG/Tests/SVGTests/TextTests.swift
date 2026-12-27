@@ -16,6 +16,35 @@ final class TextTests: XCTestCase {
         scene.commands.compactMap { if case .glyphs(let l, _) = $0 { return l }; return nil }
     }
 
+    func testTextStrokeClipBox() throws {
+        func circle(_ box: String, onText: Bool, stroke: String) throws -> Rect2D {
+            let clip = "clip-path='circle() \(box)'"
+            let drawing = try scene("""
+            <g \(onText ? "" : clip)>
+              <text x="60" y="60" font-size="24" \(onText ? clip : "")><tspan
+                stroke="\(stroke)" stroke-width="12">H</tspan></text>
+            </g>
+            """)
+            let paths = drawing.definitions.values.flatMap { $0 }.compactMap { command -> [PathElement2D]? in
+                guard case .path(let path, _, _) = command else { return nil }
+                return path
+            }
+            XCTAssertEqual(paths.count, 1)
+            return try PathMeasure(XCTUnwrap(paths.first), tolerance: 0.05).bounds
+        }
+        for onText in [true, false] {
+            let fill = try circle("fill-box", onText: onText, stroke: "none")
+            XCTAssertEqual(try circle("fill-box", onText: onText, stroke: "blue"), fill)
+            XCTAssertEqual(try circle("stroke-box", onText: onText, stroke: "none"), fill)
+            let pen = try circle("stroke-box", onText: onText, stroke: "blue")
+            // A uniform pen adds six units at each extreme, independent of font metrics.
+            XCTAssertEqual(pen.origin.x, fill.origin.x - 6, accuracy: 1e-8)
+            XCTAssertEqual(pen.origin.y, fill.origin.y - 6, accuracy: 1e-8)
+            XCTAssertEqual(pen.size.width, fill.size.width + 12, accuracy: 1e-8)
+            XCTAssertEqual(pen.size.height, fill.size.height + 12, accuracy: 1e-8)
+        }
+    }
+
     func testContextStrokeOrigin() throws {
         let drawing = try scene("""
         <defs>
