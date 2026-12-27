@@ -412,7 +412,20 @@ extension PathMeasure {
         var outgoing = [Int: StrokeEndpoint]()
     }
 
-    static func strokeContours(_ path: [PathElement2D], radius: Double = 0,
+    /// Preserve contour boundaries and explicit closes when replacing curves by chords.
+    @_spi(Rendering) public static func flattened(_ path: [PathElement2D], tolerance: Double) throws -> [PathElement2D] {
+        guard tolerance.isFinite, tolerance > 0 else { throw GraphicsValueError.outOfRange }
+        var result = [PathElement2D]()
+        try strokeContours(path, tolerance: tolerance) { points, closed, _ in
+            guard let first = points.first else { return }
+            result.append(.move(first))
+            for point in points.dropFirst().dropLast(closed ? 1 : 0) { result.append(.line(point)) }
+            if closed { result.append(.close) }
+        }
+        return result
+    }
+
+    static func strokeContours(_ path: [PathElement2D], radius: Double = 0, tolerance: Double = 0.025,
                                visit: ([Point2D], Bool, StrokeEnds) throws -> Void) throws {
         var ends = StrokeEnds()
         var points = [Point2D]()
@@ -442,12 +455,12 @@ extension PathMeasure {
             case .move: break
             case .line(let q): points.append(q)
             case .quad(let a, let q):
-                try builder.flatten([p, a, q], tolerance: 0.025, depth: 0)
+                try builder.flatten([p, a, q], tolerance: tolerance, depth: 0)
                 points.append(contentsOf: builder.edges.map(\.to))
                 if builder.edges.isEmpty { points.append(q) }
                 record(a, nil, q)
             case .cubic(let a, let b, let q):
-                try builder.flatten([p, a, b, q], tolerance: 0.025, depth: 0)
+                try builder.flatten([p, a, b, q], tolerance: tolerance, depth: 0)
                 points.append(contentsOf: builder.edges.map(\.to))
                 if builder.edges.isEmpty { points.append(q) }
                 record(a, b, q)
