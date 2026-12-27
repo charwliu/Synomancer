@@ -44,7 +44,9 @@ struct ViewerRevision: Sendable {
         let data: Data
         if let access { data = try await access.read() } else { data = try Data(contentsOf: file) }
         let reader = try PDFReadingDocument(data: data, password: password)
-        let editor = reader.isEncrypted ? nil : try PDFEditingDocument(data: data)
+        let editor: PDFEditingDocument?
+        do { editor = reader.isEncrypted ? nil : try PDFEditingDocument(data: data) }
+        catch is PDFReadOnly { editor = nil }
         return try await load(editor, id: await editor?.revision ?? UUID(), bytes: data, reader: reader, password: password)
     }
 

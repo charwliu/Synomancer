@@ -1,6 +1,9 @@
 import CoreGraphics
 import Foundation
 import PDFObjectStore
+import PDFCatalogCore
+
+package struct PDFReadOnly: Error {}
 
 public struct PDFInkColor: Sendable {
     let r, g, b: Double
@@ -264,7 +267,8 @@ public actor PDFEditingDocument {
     public private(set) var revision = UUID()
 
     public init(data: Data) throws {
-        _ = try Self.open(data)
+        let document = try Self.open(data)
+        guard try PDFCatalogInspection(document).allowsEditing else { throw PDFReadOnly() }
         source = data.startIndex == 0 ? data : Data(data)
     }
 

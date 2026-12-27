@@ -12,7 +12,8 @@ let package = Package(
     targets: [
         .target(name: "PDFObjectStore"),
         .target(name: "PDFPageProgram", dependencies: [
-            "PDFObjectStore", .product(name: "PDFLabelCore", package: "PDF"),
+            "PDFObjectStore", .product(name: "PDFCatalogCore", package: "PDF"),
+            .product(name: "PDFLabelCore", package: "PDF"),
             "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ]),

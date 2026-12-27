@@ -38,6 +38,8 @@ import Foundation
             precondition((source.cover == nil) == (password != nil))
             let onlyLinks = try source.containsOnlyLinks()
             precondition(onlyLinks == (password == nil))
+            let decision = try source.inspection()
+            precondition(decision.allowsEditing == (password == nil) && decision.linksOnly == onlyLinks)
             precondition(source.title == (locked ? nil : "书名"))
             precondition(source.author == (locked ? nil : "Author"))
         }

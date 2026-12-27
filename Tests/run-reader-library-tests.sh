@@ -51,6 +51,8 @@ source Tests/build-ebook-modules.sh
 module_dir="$build_dir/EBook"
 module_flags=(-enable-testing -D READER_LIBRARY_TESTS -O -module-cache-path "$build_dir/ModuleCache")
 build_ebook_modules "$module_dir" "${module_flags[@]}"
+build_reader_module "$module_dir" PDF PDFCatalogCore "${module_flags[@]}"
+ebook_flags+=("$module_dir/libPDFCatalogCore.a")
 build_reader_module "$module_dir" PDF PDFLabelCore "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFLabelCore.a")
 for module in PDFObjectStore PDFPageProgram; do

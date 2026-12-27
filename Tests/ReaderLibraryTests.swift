@@ -38719,11 +38719,34 @@ struct ReaderLibraryTests {
 
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let library = ReaderLibrary(root: root.appending(path: "Library"))
+        let ordinaryURL = root.appending(path: "PlainForm.pdf")
+        try standard.write(to: ordinaryURL)
+        let inspection = try PDFCatalogSource(url: ordinaryURL)!.inspection()
+        precondition(inspection.allowsEditing && !inspection.hasLibraryAnnotations && !inspection.linksOnly)
+        let plainBook = try await library.importBook(from: ordinaryURL)
+        precondition(plainBook.coverPreview != nil && plainBook.nativePDFShapeGeometryAdopted == true
+                     && plainBook.nativePDFAnnotationVersion != nil)
+        let mixedURL = root.appending(path: "Mixed.pdf")
+        try makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 240] /Annots [4 0 R 5 0 R] >>",
+            "<< /Subtype /Widget /FT /Tx /T (Name) /Rect [20 20 120 44] >>",
+            "<< /Subtype /Text /Rect [20 60 44 84] /Contents (Keep me) /NM (Note) >>"
+        ]).write(to: mixedURL)
+        let mixed = try PDFCatalogSource(url: mixedURL)!.inspection()
+        precondition(mixed.allowsEditing && mixed.hasLibraryAnnotations)
+        let mixedBook = try await library.importBook(from: mixedURL)
+        let mixedMarks = try await library.pdfMarks(for: mixedBook.id)
+        precondition(mixedMarks.count == 1 && mixedMarks.first?.contents == "Keep me")
         for (index, test) in cases.enumerated() {
             let (bytes, expected) = test
             let url = root.appending(path: "Protected-\(index).pdf")
             try bytes.write(to: url)
+            let decision = try PDFCatalogSource(url: url)!.inspection()
+            precondition(!decision.allowsEditing && !decision.linksOnly)
             let book = try await library.importBook(from: url)
+            precondition(book.nativePDFAnnotationVersion == nil)
             let original = try await library.file(for: book)
             let originalBytes = try Data(contentsOf: original)
             precondition(originalBytes == bytes)

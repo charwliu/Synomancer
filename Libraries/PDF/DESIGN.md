@@ -376,11 +376,13 @@ import PDF
 
 原阅读器的 OCR 通过 CGPDF 打开文件并检查复制权限。加密文档只在解锁会话中识别。独立解析器按字形位置和词间距提取原生词框，供 Vision 区域结果去重。遇到无法解释的页面时保留识别结果，可能与原生文字重复。OCR 输入位图仍由 Core Graphics 生成。缓存版本 4 保留旧版读取能力，按页与区域刷新。运行 `bash Tests/run-reader-library-tests.sh --pdf-recognition` 验证真实 Vision 识别、缓存升级和加密文档权限。
 
-[PDFCatalogSource](Sources/PDF/PDFCatalogSource.swift) 通过 CGPDF 检查元数据、加密状态、封面权限和逐页批注类型。只有链接或没有批注的普通 PDF 可跳过 PDFKit 批注迁移。表单、已有批注与未知条目仍交给原有书库迁移流程。旧阅读器中的引用创建、朗读和打印等功能仍使用 PDFKit。
+[PDFCatalogCore](Sources/PDFCatalogCore/PDFCatalogSource.swift) 是独立的 SwiftPM 产品，仅依赖 Core Graphics 和 Foundation。书库和独立阅读器共享[文档检查](Sources/PDFCatalogCore/PDFCatalogInspection.swift)。书库检查元数据、加密状态、封面权限与逐页批注类型。只有链接、静态表单控件或没有批注的 PDF 不再需要 PDFKit 迁移。混有便签、图形、文字标记或未知批注的普通文档仍走原有迁移流程，保留批注标识和历史记录。
+
+检查同时遍历 AcroForm 字段树与页面控件的父链，识别无可见控件的签名字段和未登记的控件。只读取动作字典，不执行动作。签名标记、XFA、计算顺序、脚本、表单提交或导入等会使独立阅读器进入只读状态，书库不将其标记为已迁移。循环、损坏或超过遍历预算的字段也按只读处理。检查不验证数字签名。旧阅读器仍保留受限表单计算、引用创建、朗读和打印等 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-calculated-form` 核对导入、保护和旧计算路径。
 
 [独立阅读器打印](../PDFMVGRenderer/Sources/PDFMVGRenderer/ViewerPrinting.swift) 使用当前修订，包括未保存的编辑。Mac 工具栏与文件菜单共享活动标签页的命令。普通文档在内存中把带有打印标记且未隐藏的静态批注外观合并进页面内容，保留页面矢量指令。合并后的内部数据含旧版本，只对系统打印上下文绘制指定页，不把原始字节交给打印服务。无法生成所需外观或无法安全合并时报告错误。
 
-加密文档先检查打印权限，允许打印时使用 MVG 逐页生成最高 150 dpi 的图像，长边最多 4096 像素，每页最多约 1200 万像素。打印用的 PDF 缓存在内存中，按页检查 256 MiB 上限。屏幕、打印和识别的批注规则分别参与 MVG 缓存匹配。禁止打印时不提供命令，准备阶段也会拒绝。
+只读文档（包括加密或受保护的表单）先检查打印权限，允许打印时使用 MVG 逐页生成最高 150 dpi 的图像，长边最多 4096 像素，每页最多约 1200 万像素。打印用的 PDF 缓存在内存中，按页检查 256 MiB 上限。屏幕、打印和识别的批注规则分别参与 MVG 缓存匹配。禁止打印时不提供命令，准备阶段也会拒绝。
 
 [外部批注外观](../PDFMVGRenderer/Sources/PDFPageProgram/GeneratedAppearance.swift) 优先读取作者提供的 AP。没有 AP 时，按 PDF 用户空间中的矩形、端点、顶点、四边形或墨迹路径生成矢量指令。支持常用几何批注、便签、文字标记、简单链接边框和左对齐的普通文字框。文字框从 DA 提取字号和颜色，使用 HB 系统字体生成轮廓。便签使用统一图标，字体与图标可能和原应用不同。屏幕与打印复用相同指令，编辑批注时写入标准 AP/N 外观流。只读打开不修改文件。富文本、测量、特殊线端、混合模式、无外观的签章等仍可能报告不支持。
 

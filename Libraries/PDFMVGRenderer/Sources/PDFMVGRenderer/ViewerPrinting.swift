@@ -10,7 +10,7 @@ extension ViewerRevision {
     /// rasterized by MVG, never forwarded as unlocked vector documents.
     func printSource() async throws -> Data {
         guard reader.allowsPrinting else { throw PDFUnsupported("printing denied") }
-        if !reader.isEncrypted { return try vectorPrintSource(copy.data) }
+        if editor != nil { return try vectorPrintSource(copy.data) }
         let buffer = NSMutableData()
         guard let consumer = CGDataConsumer(data: buffer),
               let output = CGContext(consumer: consumer, mediaBox: nil, nil) else {

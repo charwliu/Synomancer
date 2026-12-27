@@ -1615,7 +1615,9 @@ actor ReaderLibrary {
         let adoptDrawings = book.nativePDFDrawingAnnotationsAdopted != true || book.nativePDFInkGeometryAdopted != true
         guard adoptDrawings || adoptGeometry, !source.isEncrypted, !source.isLocked,
               source.pageCount <= ReaderPDFRevision.maximumPages else { return }
-        if try source.containsOnlyLinks() {
+        let inspection = try source.inspection()
+        guard inspection.allowsEditing else { return }
+        if !inspection.hasLibraryAnnotations {
             recordCompletedAnnotationImport(in: &book)
             return
         }
@@ -7411,8 +7413,14 @@ actor ReaderLibrary {
         ) else { return nil }
         surface.setFillColor(CGColor(gray: 1, alpha: 1))
         surface.fill(target)
-        surface.concatenate(page.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: true))
-        surface.drawPDFPage(page)
+        // Blank pages may consist entirely of widgets or links. Core Graphics
+        // reports an invalid stream if asked to draw an absent /Contents.
+        var contents: CGPDFObjectRef?
+        if let dictionary = page.dictionary, CGPDFDictionaryGetObject(dictionary, "Contents", &contents),
+           let contents, CGPDFObjectGetType(contents) != .null {
+            surface.concatenate(page.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: true))
+            surface.drawPDFPage(page)
+        }
         guard let image = surface.makeImage() else { return nil }
         let buffer = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil) else {

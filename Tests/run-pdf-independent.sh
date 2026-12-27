@@ -27,7 +27,7 @@ done
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderCitedPDFView.swift \
     Tests/PDFViewerSmoke.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFViewerSmoke"
-xcrun swiftc -parse-as-library -swift-version 6 -O Libraries/PDF/Sources/PDF/PDFCatalogSource.swift \
+xcrun swiftc -parse-as-library -swift-version 6 -O Libraries/PDF/Sources/PDFCatalogCore/*.swift \
     Tests/PDFCatalogCheck.swift -o "$bin/PDFCatalogCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderPDFRecognition.swift \
