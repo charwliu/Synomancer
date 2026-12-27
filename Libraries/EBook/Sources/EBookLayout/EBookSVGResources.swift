@@ -359,7 +359,7 @@ final class EBookSVGResources {
         do {
             guard let document = try document(for: reference) else { return .missing }
             guard let fallback = document.chapter.fixedPageSize,
-                  let size = EBookFixedPage.dimensions(document.chapter, viewport: fallback, embeddedSVG: true),
+                  let size = EBookFixedPage.dimensions(document.chapter, viewport: .init(width: fallback.width, height: fallback.height), embeddedSVG: true),
                   EBookFixedPage.supports(document.chapter, css: document.stylesheet, embeddedSVGSize: size) else { return .unsupported }
             return .document(document, size: size)
         } catch PublicationReadError.invalidPackage {
@@ -396,7 +396,7 @@ final class EBookSVGResources {
         let height = length("height")
         let fallback = CGSize(width: width ?? 300, height: height ?? 150)
         let chapter = builder.finish(spineIndex: 0, packageSteps: [], imagePage: nil,
-                                     fixedMarkup: true, fixedPageSize: fallback)
+                                     fixedMarkup: true, fixedPageSize: .init(width: fallback.width, height: fallback.height))
         guard let element = chapter.elements.first else { throw PublicationReadError.invalidPackage }
         let stylesheet = EBookCSS(embeddedSVG: chapter)
         let style = stylesheet.declarations(for: element)

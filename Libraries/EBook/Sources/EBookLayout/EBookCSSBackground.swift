@@ -185,7 +185,7 @@ struct EBookCSSBackground {
                 horizontal: horizontal, vertical: vertical)
             return Layer(source: source, placement: placement,
                          fixedToPage: attachments[index % attachments.count].lowercased() == "fixed",
-                         blendMode: EBookCSS.blendMode(String(blendModes[index % blendModes.count])) ?? .normal)
+                         blendMode: EBookCSS.drawingBlendMode(String(blendModes[index % blendModes.count])) ?? .normal)
         }
     }
 
@@ -209,7 +209,7 @@ struct EBookCSSBackground {
             case "background-size": return Placement.Size.parse(normalized, allowsViewportUnits: true) != nil
             case "background-repeat": return Placement.Repeat.pair(normalized) != nil
             case "background-attachment": return ["scroll", "local", "fixed"].contains(normalized)
-            case "background-blend-mode": return EBookCSS.blendMode(normalized) != nil
+            case "background-blend-mode": return EBookCSS.drawingBlendMode(normalized) != nil
             case "background-origin", "background-clip": return box(normalized) != nil
             case "background-color":
                 return values.count == 1 && (normalized == "currentcolor" || EBookCSSColor.resolve(normalized) != nil)

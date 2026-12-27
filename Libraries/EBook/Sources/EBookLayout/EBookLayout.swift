@@ -1087,7 +1087,7 @@ public final class EBookLayout {
         imageCache = (package as? any ChapterFlowPublication)?.decodedImages ?? previous?.imageCache ?? EBookDecodedImages()
         let documentViewport = configuration.fixedDocumentViewport ?? size
         let fixedSize = chapter.fixedMarkup ? EBookFixedPage.dimensions(chapter, viewport: documentViewport) : nil
-        let css = EBookCSS(chapter: chapter, publication: package, viewport: fixedSize ?? size)
+        let css = EBookCSS(chapter: chapter, publication: package, viewport: .init(width: (fixedSize ?? size).width, height: (fixedSize ?? size).height))
         var appearance = configuration.appearance
         if chapter.fixedMarkup {
             appearance.restorePublicationTypography()
@@ -4316,7 +4316,7 @@ public final class EBookLayout {
               configuration.canJoinPreviousPage(section),
               let following = try? flowBook.chapter(at: section), let element = following.standaloneIllustration,
               let reference = element.image, let original = try? imageSize(reference, in: flowBook) else { return }
-        let css = EBookCSS(chapter: following, publication: flowBook, viewport: configuration.viewport)
+        let css = EBookCSS(chapter: following, publication: flowBook, viewport: .init(width: configuration.viewport.width, height: configuration.viewport.height))
         if following.elements.contains(where: { candidate in
             candidate.path == element.path || element.path.starts(with: candidate.path)
                 ? ["page", "always", "left", "right", "recto", "verso"].contains(css.declarations(for: candidate)["break-before"]?.lowercased() ?? "")

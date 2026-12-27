@@ -3,7 +3,6 @@
  * @brief 定义出版物资源引用、内联 Data URL 图像解码及内存缓存。
  */
 
-import CoreGraphics
 import CryptoKit
 import Foundation
 import UniformTypeIdentifiers

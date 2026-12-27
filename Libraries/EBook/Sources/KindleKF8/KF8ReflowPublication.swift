@@ -7,6 +7,7 @@ import EBookStyles
 import PublicationCore
 import KindleCore
 import Foundation
+import GraphicsCore
 
 /**
  * @brief KF8 出版物的统一章节与资源适配器。
@@ -22,7 +23,7 @@ public struct KF8ReflowPublication: ChapterResources {
     /// @brief 指示当前 KF8 书籍是否为固定版式（Fixed-Layout）。
     private let fixedLayout: Bool
     /// @brief 固定版式声明的原始页面分辨率；流式书籍为 `nil`。
-    private let originalResolution: CGSize?
+    private let originalResolution: Size2D?
     /// @brief 供阅读器消费的有序书脊条目列表。
     public let spine: [ChapterModel.SpineItem]
     /// @brief 出版物声明的语言标识符；未声明时为 `nil`。

@@ -26,7 +26,7 @@ struct KindleFile: Sendable {
     var usesKF8: Bool { source.usesKF8 }
     var encoding: Encoding { source.encoding }
     var language: String? { source.language }
-    var originalResolution: CGSize? { source.originalResolution }
+    var originalResolution: CGSize? { source.originalResolution.map { .init(width: $0.width, height: $0.height) } }
     var isFixedLayout: Bool { source.isFixedLayout }
 
     init(file: URL) throws {

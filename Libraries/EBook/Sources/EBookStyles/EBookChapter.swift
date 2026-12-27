@@ -5,6 +5,7 @@
 
 import PublicationCore
 import Foundation
+import GraphicsCore
 import os
 
 /**
@@ -231,7 +232,7 @@ public struct EBookChapter: Sendable {
     /// @brief 从 `<meta name="viewport">` 提取的原始视口声明字符串。
     public let viewport: String?
     /// @brief 固定版面页面的显式尺寸；流式章节或未声明时为 `nil`。
-    public var fixedPageSize: CGSize?
+    public var fixedPageSize: Size2D?
     /// @brief 指示该章节是否采用固定版面标记（如固定版式 XHTML 或 SVG 页面）。
     public let fixedMarkup: Bool
     /// @brief 指示当前章节是否为固定版面页（固定版面标记或纯图像页）。
@@ -299,7 +300,7 @@ public struct EBookChapter: Sendable {
                      text: EBookText, svgDefinitionText: EBookText, elements: [Element],
                      omittedSelectorElements: [[Int]: Element], formulas: [EBookFormula],
                      stylesheets: [Stylesheet], imagePage: EBookReference?, viewport: String?, fixedMarkup: Bool,
-                     fixedPageSize: CGSize?, hiddenSVGTextPaths: Set<[Int]>,
+                     fixedPageSize: Size2D?, hiddenSVGTextPaths: Set<[Int]>,
                      kindle: (any FragmentSource)?, kindleText: (any ByteSource)?,
                      cfiSource: EPUBCFI.SourceText.Loader?) {
         self.support = support
@@ -1018,7 +1019,7 @@ public struct EBookChapterBuilder {
      */
     public mutating func read(_ root: EBookMarkup.Node, publicationLanguage: String?, fixedMarkup: Bool = false,
                        stylesheetPublication: (any ChapterResources)? = nil,
-                       fixedPageSize: CGSize? = nil,
+                       fixedPageSize: Size2D? = nil,
                        sharedStyles: [EBookChapter.Stylesheet] = []) throws {
         let prologStylesheets: [EBookChapter.Stylesheet] = root.name == "svg"
             ? root.prologStylesheets.compactMap { link in
@@ -1112,7 +1113,7 @@ public struct EBookChapterBuilder {
      * @return 构建完成的 `EBookChapter` 实例。
      */
     public mutating func finish(spineIndex: Int, packageSteps: [EPUBCFI.Step], imagePage: EBookReference?,
-                         fixedMarkup: Bool = false, fixedPageSize: CGSize? = nil, kindle: (any FragmentSource)? = nil,
+                         fixedMarkup: Bool = false, fixedPageSize: Size2D? = nil, kindle: (any FragmentSource)? = nil,
                          kindleText: (any ByteSource)? = nil, sharedStyles: [EBookChapter.Stylesheet] = [],
                          sharedViewport: String? = nil,
                          cfiSource: EPUBCFI.SourceText.Loader? = nil) -> EBookChapter {

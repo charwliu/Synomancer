@@ -6,6 +6,8 @@
 @_spi(Parsing) import CSS
 import EBookStyles
 import Foundation
+import GraphicsCore
+import CoreGraphics
 
 extension EBookCSS {
     /**
@@ -45,8 +47,9 @@ public extension LayoutStyleSupport {
      * @param embeddedSVG 是否按内嵌 SVG 模式解析尺寸。
      * @return 解析得到的视口尺寸；无法确定时返回 `nil`。
      */
-    static func viewport(_ chapter: EBookChapter, embeddedSVG: Bool) -> CGSize? {
+    static func viewport(_ chapter: EBookChapter, embeddedSVG: Bool) -> Size2D? {
         EBookFixedPage.dimensions(chapter, viewport: .init(width: 1024, height: 768), embeddedSVG: embeddedSVG)
+            .map { Size2D(width: $0.width, height: $0.height) }
     }
 
     /**
@@ -202,6 +205,42 @@ public extension LayoutStyleSupport {
             return EBookCSSBackground.declarations(value)
         default:
             return EBookBoxBorder.expand(property, value: value) ?? [property: value]
+        }
+    }
+}
+
+extension EBookChapter {
+    var layoutPageSize: CGSize? { fixedPageSize.map { CGSize(width: $0.width, height: $0.height) } }
+}
+
+extension EBookCSSMeasurement {
+    func resolve(relative: CGFloat, em: CGFloat, rem: CGFloat = 16, viewport: CGSize?) -> CGFloat {
+        resolve(relative: relative, em: em, rem: rem,
+                viewport: viewport.map { Size2D(width: $0.width, height: $0.height) })
+    }
+}
+
+extension EBookCSS {
+    static func drawingBlendMode(_ value: String?) -> CGBlendMode? {
+        guard let mode = blendMode(value) else { return nil }
+        switch mode {
+        case .normal: return .normal
+        case .multiply: return .multiply
+        case .screen: return .screen
+        case .overlay: return .overlay
+        case .darken: return .darken
+        case .lighten: return .lighten
+        case .colorDodge: return .colorDodge
+        case .colorBurn: return .colorBurn
+        case .hardLight: return .hardLight
+        case .softLight: return .softLight
+        case .difference: return .difference
+        case .exclusion: return .exclusion
+        case .hue: return .hue
+        case .saturation: return .saturation
+        case .color: return .color
+        case .luminosity: return .luminosity
+        case .plusLighter: return .plusLighter
         }
     }
 }

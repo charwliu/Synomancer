@@ -34,9 +34,9 @@ struct FileLayoutBook: ChapterFlowPublication {
         guard let bytes = try data(for: .init(path: path), limit: LayoutResourceLimit.bytes) else { throw CocoaError(.fileReadNoSuchFile) }
         var builder = EBookChapterBuilder(support: TestStyles.self, reference: .init(path: path))
         try builder.read(Markup.read(transform(bytes)), publicationLanguage: language, fixedMarkup: fixed != nil,
-                         stylesheetPublication: self, fixedPageSize: fixed)
+                         stylesheetPublication: self, fixedPageSize: fixed.map { .init(width: $0.width, height: $0.height) })
         return builder.finish(spineIndex: index, packageSteps: spine[index].cfiSteps, imagePage: nil,
-                              fixedMarkup: fixed != nil, fixedPageSize: fixed)
+                              fixedMarkup: fixed != nil, fixedPageSize: fixed.map { .init(width: $0.width, height: $0.height) })
     }
 
     func isSVGImage(_ reference: EBookReference) -> Bool { reference.path.hasSuffix(".svg") }

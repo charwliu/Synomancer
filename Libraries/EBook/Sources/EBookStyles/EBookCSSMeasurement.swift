@@ -5,6 +5,7 @@
 
 @_spi(Values) import CSS
 import Foundation
+import GraphicsCore
 
 /**
  * @brief 面向电子书样式与排版层的 CSS 数值表达式封装。
@@ -56,10 +57,10 @@ public struct EBookCSSMeasurement {
      *
      * @param source 原始 CSS 数值或百分比字符串。
      * @param nonnegative 是否拒绝负值，默认为 `false`。
-     * @return 解析得到的 `CGFloat` 标量；语法非法或违反非负约束时返回 `nil`。
+     * @return 解析得到的 `Double` 标量；语法非法或违反非负约束时返回 `nil`。
      */
-    public static func numberOrPercentage(_ source: String, nonnegative: Bool = false) -> CGFloat? {
-        CSSNumeric.numberOrPercentage(source, nonnegative: nonnegative).map { CGFloat($0) }
+    public static func numberOrPercentage(_ source: String, nonnegative: Bool = false) -> Double? {
+        CSSNumeric.numberOrPercentage(source, nonnegative: nonnegative)
     }
 
     /**
@@ -71,7 +72,7 @@ public struct EBookCSSMeasurement {
      * @param viewport 可选视口逻辑尺寸，用于求值 `vw`/`vh` 等单位。
      * @return 长度按逻辑单位返回，角度以弧度返回，百分比按 `relative` 换算，纯数值保持无单位。
      */
-    public func resolve(relative: CGFloat, em: CGFloat, rem: CGFloat = 16, viewport: CGSize? = nil) -> CGFloat {
+    public func resolve(relative: Double, em: Double, rem: Double = 16, viewport: Size2D? = nil) -> Double {
         expression.resolve(relative: relative, em: em, rem: rem,
                            viewport: viewport.map { .init(width: $0.width, height: $0.height) })
     }

@@ -5,8 +5,8 @@
 
 @_spi(Parsing) import CSS
 import PublicationCore
-import CoreGraphics
 import Foundation
+import GraphicsCore
 import os
 
 /**
@@ -177,7 +177,7 @@ public struct EBookCSS {
             /// @brief 章节引用的外部样式表有序列表。
             let sheets: [EBookChapter.Stylesheet]
             /// @brief 编译时用于求值 `@media` 查询的视口尺寸。
-            let viewport: CGSize?
+            let viewport: Size2D?
             /// @brief 对应的已编译样式规则。
             let rules: Compiled
         }
@@ -195,7 +195,7 @@ public struct EBookCSS {
          * @param viewport 用于求值媒体查询的视口尺寸。
          * @return 绑定到 `chapter` 的 `EBookCSS` 实例。
          */
-        fileprivate func load(_ chapter: EBookChapter, publication: any ChapterResources, viewport: CGSize?) -> EBookCSS {
+        fileprivate func load(_ chapter: EBookChapter, publication: any ChapterResources, viewport: Size2D?) -> EBookCSS {
             let sheets = chapter.stylesheets
             let matches: @Sendable (Entry) -> Bool = { $0.viewport == viewport && $0.sheets == sheets }
             if let rules = entries.withLock({ $0.first(where: matches)?.rules }) {
@@ -225,7 +225,7 @@ public struct EBookCSS {
      * @param publication 提供外部样式表与资源解析能力的出版物对象。
      * @param viewport 可选的视口尺寸；为 `nil` 时对固定版面章节自动推断作者声明视口。
      */
-    public init(chapter: EBookChapter, publication: any ChapterResources, viewport: CGSize? = nil) {
+    public init(chapter: EBookChapter, publication: any ChapterResources, viewport: Size2D? = nil) {
         let media = Media(viewport: viewport ?? Self.authoredViewport(for: chapter))
         if let cache = publication.externalStyleCache, !chapter.stylesheets.isEmpty,
            chapter.stylesheets.count <= Stylesheets.limit, chapter.stylesheets.allSatisfy(\.isExternal) {
@@ -243,7 +243,7 @@ public struct EBookCSS {
      * @param chapter 封装嵌入式 SVG 标记树的章节对象。
      * @param viewport 可选的视口尺寸；为 `nil` 时自动按嵌入 SVG 规则推导视口。
      */
-    public init(embeddedSVG chapter: EBookChapter, viewport: CGSize? = nil) {
+    public init(embeddedSVG chapter: EBookChapter, viewport: Size2D? = nil) {
         let media = Media(viewport: viewport ?? Self.authoredViewport(for: chapter, embeddedSVG: true))
         var loader = Stylesheets(publication: nil, media: media)
         self.init(chapter: chapter, publication: nil,
@@ -272,7 +272,7 @@ public struct EBookCSS {
      * @param embeddedSVG 是否按嵌入式 SVG 模式推导，默认为 `false`。
      * @return 固定版面视口尺寸；流式章节返回 `nil`。
      */
-    private static func authoredViewport(for chapter: EBookChapter, embeddedSVG: Bool = false) -> CGSize? {
+    private static func authoredViewport(for chapter: EBookChapter, embeddedSVG: Bool = false) -> Size2D? {
         guard chapter.fixedMarkup else { return nil }
         return chapter.support.viewport(chapter, embeddedSVG: embeddedSVG)
     }
@@ -337,7 +337,7 @@ public struct EBookCSS {
      */
     private struct Media {
         /// @brief 当前排版的逻辑视口尺寸；未指定时为 `nil`。
-        let viewport: CGSize?
+        let viewport: Size2D?
 
         /**
          * @brief 判断给定的媒体查询表达式是否与当前视口条件匹配。
@@ -721,18 +721,23 @@ public struct EBookCSS {
         return nil
     }
 
+    public enum BlendMode: Sendable, Hashable {
+        case normal, multiply, screen, overlay, darken, lighten, colorDodge, colorBurn
+        case hardLight, softLight, difference, exclusion, hue, saturation, color, luminosity, plusLighter
+    }
+
     /**
-     * @brief 将 CSS 混合模式名称映射为 Core Graphics 的 `CGBlendMode`。
+     * @brief 将 CSS 混合模式名称映射为 `BlendMode`。
      *
      * @param value CSS 混合模式关键字（大小写不敏感）。
-     * @return 对应的 `CGBlendMode`；不受支持或为 `nil` 时返回 `nil`。
+     * @return 对应的 `BlendMode`；不受支持或为 `nil` 时返回 `nil`。
      */
-    public static func blendMode(_ value: String?) -> CGBlendMode? {
+    public static func blendMode(_ value: String?) -> BlendMode? {
         value.flatMap { blendModes[$0.lowercased()] }
     }
 
-    /// @brief CSS 混合模式关键字到 `CGBlendMode` 的静态映射表。
-    private static let blendModes: [String: CGBlendMode] = [
+    /// @brief CSS 混合模式关键字到 `BlendMode` 的静态映射表。
+    private static let blendModes: [String: BlendMode] = [
         "normal": .normal, "multiply": .multiply, "screen": .screen, "overlay": .overlay,
         "darken": .darken, "lighten": .lighten, "color-dodge": .colorDodge, "color-burn": .colorBurn,
         "hard-light": .hardLight, "soft-light": .softLight, "difference": .difference, "exclusion": .exclusion,
@@ -1194,11 +1199,11 @@ public struct EBookCSS {
             let function = parts.count == 3 ? "translate3d" : "translate"
             return "\(function)(\(parts.joined(separator: ", ")))"
         case "rotate":
-            func angle(_ part: Substring) -> CGFloat? {
+            func angle(_ part: Substring) -> Double? {
                 if Double(part) == 0 { return 0 }
                 return EBookCSSMeasurement(String(part), dimension: .angle)?.resolve(relative: 0, em: 0)
             }
-            func rotation(_ axis: ArraySlice<Substring>, by radians: CGFloat) -> String? {
+            func rotation(_ axis: ArraySlice<Substring>, by radians: Double) -> String? {
                 if axis.isEmpty { return "rotate(\(radians)rad)" }
                 if axis.count == 1, let keyword = axis.first?.lowercased(), ["x", "y", "z"].contains(keyword) {
                     return "rotate\(keyword)(\(radians)rad)"

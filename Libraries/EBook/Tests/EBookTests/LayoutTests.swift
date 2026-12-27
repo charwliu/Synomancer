@@ -39,9 +39,9 @@ private struct LayoutBook: ChapterFlowPublication {
             let markup = standalone ? body : "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>\(body)</body></html>"
             var builder = EBookChapterBuilder(support: TestStyles.self, reference: .init(path: String(index)))
             try builder.read(Markup.read(Data(markup.utf8)), publicationLanguage: "en",
-                             fixedMarkup: fixed != nil, fixedPageSize: fixed)
+                             fixedMarkup: fixed != nil, fixedPageSize: fixed.map { .init(width: $0.width, height: $0.height) })
             return builder.finish(spineIndex: index, packageSteps: items[index].cfiSteps, imagePage: nil,
-                                  fixedMarkup: fixed != nil, fixedPageSize: fixed)
+                                  fixedMarkup: fixed != nil, fixedPageSize: fixed.map { .init(width: $0.width, height: $0.height) })
         }
     }
 
@@ -1940,7 +1940,7 @@ extension LayoutTests {
             var control: CGImage?
             var cpu = 0.0
             let appearance = LayoutAppearance(columns: .single)
-            let css = EBookCSS(chapter: chapter, publication: book, viewport: size)
+            let css = EBookCSS(chapter: chapter, publication: book, viewport: .init(width: size.width, height: size.height))
             let style = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
             let attrs = style.attributed.attributes(at: 0, effectiveRange: nil)
             let font = try XCTUnwrap(attrs[.ebookHBFont] as? EBookHBFont)
@@ -3813,7 +3813,7 @@ final class LayoutTests: XCTestCase {
         let chapter = try book.chapter(at: 0)
         let size = CGSize(width: 440, height: 420)
         let appearance = LayoutAppearance(theme: .paper, columns: .single)
-        let css = EBookCSS(chapter: chapter, publication: book, viewport: size)
+        let css = EBookCSS(chapter: chapter, publication: book, viewport: .init(width: size.width, height: size.height))
         let callout = try XCTUnwrap(chapter.elements.first { $0.attributes["class"] == "magglassbg" })
         let title = try XCTUnwrap(chapter.elements.first { $0.attributes["class"] == "boxtitle" })
         let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: book)
@@ -3959,7 +3959,7 @@ final class LayoutTests: XCTestCase {
         let items = chapter.elements.filter { $0.name == "li" && Array($0.path.dropLast()) == list.path }
         XCTAssertEqual(items.count, 11)
         let size = CGSize(width: 440, height: 3200)
-        let css = EBookCSS(chapter: chapter, publication: book, viewport: size)
+        let css = EBookCSS(chapter: chapter, publication: book, viewport: .init(width: size.width, height: size.height))
         let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: .init(), publication: book)
         XCTAssertEqual(items.compactMap { typography.listMarkers[$0.path] }, Array(repeating: "•", count: items.count))
         let layout = try EBookLayout(package: book, chapter: chapter,
@@ -3996,7 +3996,7 @@ final class LayoutTests: XCTestCase {
                                   paths: ["e9781982185169/xhtml/index.xhtml"])
         let chapter = try book.chapter(at: 0)
         let entry = try XCTUnwrap(chapter.elements.first { $0.attributes["id"] == "idx1_1" })
-        let css = EBookCSS(chapter: chapter, publication: book, viewport: CGSize(width: 480, height: 740))
+        let css = EBookCSS(chapter: chapter, publication: book, viewport: .init(width: 480, height: 740))
         let authoredStyle = css.declarations(for: entry)
         XCTAssertEqual(authoredStyle["padding-left"], "0.8em")
         XCTAssertEqual(authoredStyle["text-indent"], "-0.8em")
@@ -4397,7 +4397,7 @@ extension LayoutTests {
     func testHBSystemTypography() throws {
         let book = try LayoutBook([#"<p style="font-family:Helvetica">Hello <b>中文</b> <span lang="ar">العربية</span></p>"#])
         let chapter = try book.chapter(at: 0)
-        let css = EBookCSS(chapter: chapter, publication: book, viewport: CGSize(width: 500, height: 300))
+        let css = EBookCSS(chapter: chapter, publication: book, viewport: .init(width: 500, height: 300))
         let typography = try EBookTypography(chapter: chapter, stylesheet: css,
                                              appearance: .init(), publication: book)
         let text = typography.attributed

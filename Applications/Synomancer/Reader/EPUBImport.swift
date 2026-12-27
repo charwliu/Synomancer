@@ -65,7 +65,7 @@ enum EPUBImport {
         try builder.read(root, publicationLanguage: package.language, fixedMarkup: true, stylesheetPublication: package)
         let item = package.spine.first { $0.resource.reference?.path == reference.path }
         var chapter = builder.finish(spineIndex: 0, packageSteps: [], imagePage: nil, fixedMarkup: true,
-                                     fixedPageSize: item.flatMap { package.fixedViewportFallback(for: $0) })
+                                     fixedPageSize: item.flatMap { package.fixedViewportFallback(for: $0) }.map { .init(width: $0.width, height: $0.height) })
         if let fragment = reference.fragment, chapter.element(withFragment: fragment) == nil { return nil }
 
         let viewport = ReaderPublicationMetadata.maximumCoverSize
@@ -76,7 +76,7 @@ enum EPUBImport {
                    let box = EBookFixedPage.viewBox(element), !box.isEmpty { return box.size }
                 guard let image = element.image else { return nil }
                 return try? EBookLayout.imageSize(image, in: package)
-            }.first
+            }.first.map { .init(width: $0.width, height: $0.height) }
         }
         guard let size = EBookFixedPage.dimensions(chapter, viewport: viewport),
               EBookLayout.supportsFixedMarkup(chapter, in: package) else { return nil }

@@ -6,6 +6,7 @@
 import PublicationCore
 import CoreFoundation
 import Foundation
+import GraphicsCore
 
 /**
  * @brief 读取或解析 Kindle（MOBI/AZW3/KF8）电子书时可能抛出的错误类型。
@@ -134,7 +135,7 @@ public struct KindleFile: Sendable {
         /// @brief 是否为固定版式（Fixed-Layout）电子书。
         let isFixedLayout: Bool
         /// @brief 固定版式声明的原始页面分辨率（来自 EXTH 126）。
-        let originalResolution: CGSize?
+        let originalResolution: Size2D?
         /// @brief 声明的阅读方向（小写化，来自 EXTH 527，如 `"rtl"`）。
         let readingDirection: String?
 
@@ -199,18 +200,18 @@ public struct KindleFile: Sendable {
         }
 
         /**
-         * @brief 将 `"宽x高"` 形式的分辨率文本解析为 `CGSize`。
+         * @brief 将 `"宽x高"` 形式的分辨率文本解析为 `Size2D`。
          *
          * @param value EXTH 126 中的原始分辨率字符串。
          * @return 宽高均在 `1...32_768` 范围内的尺寸；格式无效时返回 `nil`。
          */
-        private static func resolution(_ value: String) -> CGSize? {
+        private static func resolution(_ value: String) -> Size2D? {
             let fields = value.lowercased().split(separator: "x", omittingEmptySubsequences: false)
             guard fields.count == 2,
                   let width = Double(fields[0].trimmingCharacters(in: .whitespaces)),
                   let height = Double(fields[1].trimmingCharacters(in: .whitespaces)),
                   (1...32_768).contains(width), (1...32_768).contains(height) else { return nil }
-            return CGSize(width: width, height: height)
+            return Size2D(width: width, height: height)
         }
 
         /**
@@ -378,7 +379,7 @@ public struct KindleFile: Sendable {
     /// @brief 指示电子书是否声明为固定版式（Fixed-Layout）。
     public var isFixedLayout: Bool { header.isFixedLayout }
     /// @brief 固定版式声明的原始分辨率；未声明时为 `nil`。
-    public var originalResolution: CGSize? { header.originalResolution }
+    public var originalResolution: Size2D? { header.originalResolution }
     /// @brief KF8 专属索引与流表记录位置；非 KF8 时为 `nil`。
     public var kf8Records: KF8Records? { header.kf8Records }
     /// @brief 从 `headerRecord` 起算的可用记录总数。

@@ -1648,7 +1648,7 @@ public struct EBookTypography {
     private static func spacingLength(_ value: String, em: CGFloat, rem: CGFloat) -> CGFloat? {
         guard !value.contains("%") else { return nil }
         if let points = length(value, em: em, rem: rem) { return points }
-        return EBookCSSMeasurement(value)?.resolve(relative: 0, em: em, rem: rem)
+        return (EBookCSSMeasurement(value)?.resolve(relative: 0, em: em, rem: rem)).map { CGFloat($0) }
     }
 
     /**

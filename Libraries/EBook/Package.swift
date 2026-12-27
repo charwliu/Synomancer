@@ -29,11 +29,11 @@ let package = Package(
                    .package(path: "../GraphicsCore"), .package(path: "../SVG"), .package(path: "../MVG")],
     targets: [
         .target(name: "BookCompression"),
-        .target(name: "PublicationCore"),
-        .target(name: "EPUBCore", dependencies: ["PublicationCore", "BookCompression", "EBookStyles"]),
-        .target(name: "KindleCore", dependencies: ["PublicationCore"]),
-        .target(name: "EBookStyles", dependencies: ["PublicationCore", .product(name: "SwiftMathCore", package: "SwiftMath"), "CSS"]),
-        .target(name: "KindleKF8", dependencies: ["PublicationCore", "KindleCore", "BookCompression", "EBookStyles"]),
+        .target(name: "PublicationCore", dependencies: ["GraphicsCore"]),
+        .target(name: "EPUBCore", dependencies: ["GraphicsCore", "PublicationCore", "BookCompression", "EBookStyles"]),
+        .target(name: "KindleCore", dependencies: ["GraphicsCore", "PublicationCore"]),
+        .target(name: "EBookStyles", dependencies: ["GraphicsCore", "PublicationCore", .product(name: "SwiftMathCore", package: "SwiftMath"), "CSS"]),
+        .target(name: "KindleKF8", dependencies: ["GraphicsCore", "PublicationCore", "KindleCore", "BookCompression", "EBookStyles"]),
         .target(name: "KindleMOBI", dependencies: ["PublicationCore", "KindleCore", "EBookStyles"]),
         .target(name: "EBookLayout", dependencies: layoutDependencies),
         .executableTarget(name: "HBLayoutProbe", dependencies: ["EBookLayout", "EPUBCore", "EBookStyles", "PublicationCore"],
@@ -55,7 +55,7 @@ let package = Package(
             .product(name: "MVG", package: "MVG"), .product(name: "SVGMVGRenderer", package: "MVG")
         ]),
         .testTarget(name: "EBookTests",
-                    dependencies: ["EBook", "BookCompression", "EBookStyles", "EBookLayout",
+                    dependencies: ["GraphicsCore", "EBook", "BookCompression", "EBookStyles", "EBookLayout",
                                    "EBookSystemRenderer", "EBookRenderer", "EBookMVGRenderer", .product(name: "MVG", package: "MVG"),
                                    "SVG", .product(name: "SVGHBRenderer", package: "SVG")],
                     resources: [.copy("Fixtures")])

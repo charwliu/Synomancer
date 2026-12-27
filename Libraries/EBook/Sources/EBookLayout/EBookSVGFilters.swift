@@ -2267,7 +2267,7 @@ final class EBookSVGFilters {
                     }
                 case "feblend":
                     guard let other = input(values["in2"]),
-                          let mode = EBookCSS.blendMode(values["mode"] ?? "normal") else { return nil }
+                          let mode = EBookCSS.drawingBlendMode(values["mode"] ?? "normal") else { return nil }
                     inputs.append(other)
                     operation = .composite(mode)
                 case "fecolormatrix":

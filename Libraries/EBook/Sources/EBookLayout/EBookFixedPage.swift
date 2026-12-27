@@ -1123,7 +1123,7 @@ public struct EBookFixedPage {
                                                                      children: scope.children, resources: nil)
                                       let filters = EBookSVGFilters(chapter: scope.chapter, css: scope.css, children: scope.children)
                                       let composer = try Composer(textLayout: resourceTextLayout(for: scope), children: scope.children,
-                                                                  size: scope.chapter.fixedPageSize ?? size, gradients: gradients, patterns: patterns, markers: markers,
+                                                                  size: scope.chapter.layoutPageSize ?? size, gradients: gradients, patterns: patterns, markers: markers,
                                                                   clips: clips, masks: masks, filters: filters, staticResource: true)
                                       if resourceComposers.count < 32 { resourceComposers[path] = composer }
                                       return composer
@@ -1617,11 +1617,11 @@ public struct EBookFixedPage {
                 return size
             }
             if !embeddedSVG {
-                return chapter.viewport.flatMap { viewportDimensions($0, device: viewport) } ?? chapter.fixedPageSize
+                return chapter.viewport.flatMap { viewportDimensions($0, device: viewport) } ?? chapter.layoutPageSize
                     ?? CGSize(width: width ?? 300, height: height ?? 150)
             }
         }
-        return chapter.viewport.flatMap { viewportDimensions($0, device: viewport) } ?? chapter.fixedPageSize
+        return chapter.viewport.flatMap { viewportDimensions($0, device: viewport) } ?? chapter.layoutPageSize
     }
 
     /**
@@ -3678,7 +3678,7 @@ public struct EBookFixedPage {
             let zIndex = isPositioned || isAllocated ? css.nonInheritedValue(style["z-index"], for: "z-index", at: element).flatMap { Int($0) } : nil
             let mix = style["mix-blend-mode"] ?? (svgHost ? element.attributes["mix-blend-mode"] : nil)
             let isolationValue = style["isolation"] ?? (svgHost ? element.attributes["isolation"] : nil)
-            let blend = EBookCSS.blendMode(css.nonInheritedValue(mix, for: "mix-blend-mode", at: element)) ?? .normal
+            let blend = EBookCSS.drawingBlendMode(css.nonInheritedValue(mix, for: "mix-blend-mode", at: element)) ?? .normal
             let isolation = css.nonInheritedValue(isolationValue, for: "isolation", at: element)
             let svgTransform = style["transform"] ?? element.attributes["transform"]
             let hasTransform = transform != nil || (svgHost && svgTransform != nil && svgTransform != "none")
@@ -5682,7 +5682,7 @@ public struct EBookFixedPage {
                     }
                 } else { filter = nil }
                 let compositedByBox = rootViewport?.compositedByBox == true
-                let blend = compositedByBox ? .normal : EBookCSS.blendMode(style["mix-blend-mode"]) ?? .normal
+                let blend = compositedByBox ? .normal : EBookCSS.drawingBlendMode(style["mix-blend-mode"]) ?? .normal
                 let isolates = !compositedByBox && style["isolation"]?.lowercased() == "isolate"
                 Layer.composite(compositedByBox ? 1 : opacity, clip: groupClip, mask: groupMask, filter: filter, blendMode: blend,
                                 isolate: isolates, layers: &layers, in: layers.indices)
@@ -6889,7 +6889,7 @@ public struct EBookFixedPage {
                                mode: EBookWritingMode) throws -> ShapeFlow? {
             guard let inside = style["shape-inside"], inside.utf8.count <= 16_384 else { return nil }
             let rtl = mode == .horizontal && style["direction"] == "rtl"
-            let coords = EBookClipCoordinates(pageViewport: chapter.fixedPageSize ?? view.size, em: em, rightToLeft: rtl)
+            let coords = EBookClipCoordinates(pageViewport: chapter.layoutPageSize ?? view.size, em: em, rightToLeft: rtl)
             func shapes(_ value: String) -> [Substring] {
                 EBookCSS.components(value[...], separatedBy: ",").flatMap { EBookCSS.words(in: $0) }
             }
@@ -6947,7 +6947,7 @@ public struct EBookFixedPage {
         private func legacyFlowAreas(for element: EBookChapter.Element, style: [String: String], view: CGRect,
                                      em: CGFloat, instanceRoot: [Int]?, instanceVariables: EBookCSS.Variables) throws -> [CGPath] {
             let ownScope = EBookSVGResources.Scope(chapter: chapter, css: css, children: children)
-            let pageViewport = chapter.fixedPageSize ?? view.size
+            let pageViewport = chapter.layoutPageSize ?? view.size
             typealias Element = EBookChapter.Element
             typealias Scope = EBookSVGResources.Scope
             typealias Instance = (root: [Int]?, variables: EBookCSS.Variables)
@@ -7374,7 +7374,7 @@ public struct EBookFixedPage {
             guard let source = textPathSource(style["href"], in: chapter, css: css, resources: svgResources),
                   let shape = svgShape(source.element, viewport: viewBox.size, attributes: source.properties),
                   let transform = svgTransform(source.element, style: source.properties, view: viewBox,
-                                               em: em, cssTransform: source.authoredTransform, shape: shape, pageViewport: chapter.fixedPageSize) else { return nil }
+                                               em: em, cssTransform: source.authoredTransform, shape: shape, pageViewport: chapter.layoutPageSize) else { return nil }
             // The curve uses the text viewport and carries only the referenced element's own transform.
             let geometry = EBookSVGClips.map(shape, through: transform)
             return TextPath(path: geometry, startOffset: style["startOffset"], authorLength: source.authorLength,
@@ -8484,7 +8484,7 @@ public struct EBookFixedPage {
         var result = CGAffineTransform.identity
         var rest = source.drop(while: { $0.isWhitespace || $0 == "," })
         func angle(_ value: Substring) -> CGFloat? {
-            transformAngle(value) ?? EBookCSSMeasurement(String(value), dimension: .angle)?.resolve(relative: 0, em: em)
+            transformAngle(value) ?? (EBookCSSMeasurement(String(value), dimension: .angle)?.resolve(relative: 0, em: em)).map { CGFloat($0) }
         }
         func distance(_ value: Substring, relative: CGFloat) -> CGFloat? {
             length(String(value), relative: relative, em: em)
@@ -8492,7 +8492,7 @@ public struct EBookFixedPage {
                     .resolve(relative: relative, em: em, viewport: pageViewport)
         }
         func number(_ value: Substring) -> CGFloat? {
-            EBookCSSMeasurement.numberOrPercentage(String(value))
+            EBookCSSMeasurement.numberOrPercentage(String(value)).map { CGFloat($0) }
         }
         while !rest.isEmpty {
             guard let function = EBookCSS.filterFunction(in: rest) else { return nil }

@@ -305,7 +305,7 @@ public final class EBookSVGImages {
         var appearance = LayoutAppearance()
         appearance.restorePublicationTypography()
         appearance.theme = .light
-        let css = EBookCSS(embeddedSVG: document.chapter, viewport: viewport)
+        let css = EBookCSS(embeddedSVG: document.chapter, viewport: .init(width: viewport.width, height: viewport.height))
         var references = Set<String>()
         guard let typography = try? EBookTypography(chapter: document.chapter, stylesheet: css,
                                                           appearance: appearance) else { return nil }

@@ -530,7 +530,7 @@ extension EPUBPackage {
         let fixed = isFixedLayout(item, using: resource)
         return try archive.parseChapter(at: spineIndex, resource: resource, steps: item.cfiSteps,
                                         language: language, fixed: fixed,
-                                        fixedPageSize: fixed ? fixedViewportFallback(for: item) : nil,
+                                        fixedPageSize: fixed ? fixedViewportFallback(for: item).map { .init(width: $0.width, height: $0.height) } : nil,
                                         publication: self, support: ReaderChapterStyles.self, cache: cache)
     }
 }

@@ -4,6 +4,7 @@
  */
 
 import Foundation
+import GraphicsCore
 import PublicationCore
 
 /**
@@ -116,7 +117,7 @@ public protocol ChapterStyleSupport: Sendable {
      * @param embeddedSVG 指示目标是否为嵌入的 SVG 片段而非整页固定版式文档。
      * @return 解析得到的逻辑视口尺寸；未声明有效视口时返回 `nil`。
      */
-    static func viewport(_ chapter: EBookChapter, embeddedSVG: Bool) -> CGSize?
+    static func viewport(_ chapter: EBookChapter, embeddedSVG: Bool) -> Size2D?
 
     /**
      * @brief 为 `<object>` 等外部嵌入资源构造判断其是否为图像的探针闭包。

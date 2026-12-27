@@ -31622,7 +31622,7 @@ struct ReaderLibraryTests {
         let markup = opening.replacingOccurrences(of: "AAAAAAAAAA", with: String(format: "%010d", destinationByte)) + second + third
         let file = try makeLegacyFixedMOBI(in: root, name: "Fixed Legacy MOBI", markup: markup)
         let original = try KindleFile(file: file)
-        precondition(original.isFixedLayout && !original.usesKF8 && original.originalResolution == CGSize(width: 640, height: 480))
+        precondition(original.isFixedLayout && !original.usesKF8 && original.originalResolution == .init(width: 640, height: 480))
         let package = try EPUBPackage.openReflow(file: file, format: .mobi)
         precondition(package is MOBI6Publication && package.layout == "pre-paginated"
                      && package.spine.map(\.isLinear) == [true, true, true, false])
@@ -31741,7 +31741,7 @@ struct ReaderLibraryTests {
         let implicitNative = await EBookSession.canOpenNative(file: implicit, format: .mobi)
         let implicitChapter = try implicitPackage.chapter(at: 1)
         precondition(implicitNative && implicitPackage.spine.map(\.isLinear) == [false, true, true, false])
-        precondition(implicitChapter.fixedPageSize == CGSize(width: 80, height: 160))
+        precondition(implicitChapter.fixedPageSize == .init(width: 80, height: 160))
         let implicitBook = try await library.importBook(from: implicit)
         let implicitSession = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { implicitSession.stop() }
@@ -31946,7 +31946,7 @@ struct ReaderLibraryTests {
             let file = try makeFixedKindle(in: root, hybrid: hybrid)
             let format: ReaderFormat = hybrid ? .mobi : .azw3
             let original = try KindleFile(file: file)
-            precondition(original.isFixedLayout && original.originalResolution == CGSize(width: 640, height: 480))
+            precondition(original.isFixedLayout && original.originalResolution == .init(width: 640, height: 480))
             precondition(original.headerRecord == (hybrid ? 3 : 0))
             let native = await EBookSession.canOpenNative(file: file, format: format)
             precondition(native, "Fixed Kindle did not qualify for the normal native entry point")
@@ -33189,7 +33189,7 @@ struct ReaderLibraryTests {
         precondition(first.selector(for: firstRange).flatMap(repeated.logicalRange(for:)) == nil)
         precondition(repeated.selector(for: repeatedRange).flatMap(repeated.logicalRange(for:)) == repeatedRange)
         let sized = try publication.chapter(at: 3)
-        precondition(sized.fixedMarkup && sized.fixedPageSize == CGSize(width: 410, height: 250))
+        precondition(sized.fixedMarkup && sized.fixedPageSize == .init(width: 410, height: 250))
         let cover = try publication.chapter(at: 4)
         precondition(cover.imagePage?.path == "cover.png")
 

@@ -20,6 +20,20 @@ final class ContainerTests: XCTestCase {
                                               location: location, source: .mobi6(filepos: 68)))
     }
 
+    func testFixedLocatorCoordinatePair() throws {
+        let locator = try EBookLocator(revision: "a", rendition: .epub, spineID: "chapter",
+                                       location: .fixed(spine: 0, normalized: .init(x: 0.25, y: 0.75)))
+        let data = try JSONEncoder().encode(locator)
+        var json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(json["normalized"] as? [Double], [0.25, 0.75])
+        XCTAssertEqual(try JSONDecoder().decode(EBookLocator.self, from: data), locator)
+        for invalid in [[0.5], [0, 0, 0], [0, 1.25]] {
+            json["normalized"] = invalid
+            let bad = try JSONSerialization.data(withJSONObject: json)
+            XCTAssertThrowsError(try JSONDecoder().decode(EBookLocator.self, from: bad))
+        }
+    }
+
     func testArchive() throws {
         // Stored mimetype and raw-deflate ch.xhtml, produced by Python zipfile.
         var bytes = try XCTUnwrap(Data(base64Encoded:

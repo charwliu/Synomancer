@@ -4,7 +4,7 @@
  */
 
 import Foundation
-import CoreGraphics
+import GraphicsCore
 
 /**
  * @brief 电子书加载、解析、定位与渲染过程中的统一错误类型。
@@ -101,7 +101,7 @@ public struct EBookSpineItem: Sendable {
     /// @brief 该书脊条目的版面布局模式（流式或固定版式）。
     public let layout: EBookLayoutMode
     /// @brief 固定版式页面声明的固有逻辑尺寸；流式或未声明时为 `nil`。
-    public let intrinsicSize: CGSize?
+    public let intrinsicSize: Size2D?
 
     /**
      * @brief 创建一个书脊条目描述。
@@ -112,7 +112,7 @@ public struct EBookSpineItem: Sendable {
      * @param intrinsicSize 可选的固定版式固有尺寸，默认为 `nil`。
      */
     public init(id: String, linear: Bool, layout: EBookLayoutMode,
-                intrinsicSize: CGSize? = nil) {
+                intrinsicSize: Size2D? = nil) {
         self.id = id
         self.linear = linear
         self.layout = layout
@@ -149,7 +149,7 @@ public enum EBookLocation: Sendable {
     /// @brief 流式文本位置，包含书脊索引、UTF-16 字符偏移以及边界亲和方向。
     case text(spine: Int, utf16: Int, affinity: EBookAffinity)
     /// @brief 固定版式页面位置，包含书脊索引及 `[0, 1]` 归一化坐标点。
-    case fixed(spine: Int, normalized: CGPoint)
+    case fixed(spine: Int, normalized: Point2D)
 }
 
 /**
@@ -194,7 +194,7 @@ public struct EBookLocator: Codable, Hashable, Sendable {
     /// @brief 流式文本位置的亲和方向标记（`true` 表示 `.downstream`，`false` 表示 `.upstream`）；固定版式为 `nil`。
     public let downstream: Bool?
     /// @brief 固定版式页面的 `[0, 1]` 归一化坐标点；流式定位器为 `nil`。
-    public let normalized: CGPoint?
+    public let normalized: Point2D?
 
     /**
      * @brief 校验字段合法性与格式一致性后，创建一个电子书定位器。
@@ -263,6 +263,22 @@ public struct EBookLocator: Codable, Hashable, Sendable {
         case normalized
     }
 
+    /// Keep the version-one unkeyed coordinate pair used by existing bookmarks.
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(schemaVersion, forKey: .schemaVersion)
+        try c.encode(revision, forKey: .revision)
+        try c.encode(rendition, forKey: .rendition)
+        try c.encode(spineID, forKey: .spineID)
+        try c.encode(spine, forKey: .spine)
+        try c.encodeIfPresent(source, forKey: .source)
+        try c.encodeIfPresent(utf16, forKey: .utf16)
+        try c.encodeIfPresent(downstream, forKey: .downstream)
+        if let normalized {
+            try c.encode([normalized.x, normalized.y], forKey: .normalized)
+        }
+    }
+
     /**
      * @brief 从解码器反序列化定位器并执行版本与互斥字段校验。
      *
@@ -277,7 +293,9 @@ public struct EBookLocator: Codable, Hashable, Sendable {
         }
         let index = try c.decode(Int.self, forKey: .spine)
         let location: EBookLocation
-        if let point = try c.decodeIfPresent(CGPoint.self, forKey: .normalized) {
+        if let coordinates = try c.decodeIfPresent([Double].self, forKey: .normalized) {
+            guard coordinates.count == 2 else { throw EBookError.invalidLocator }
+            let point = Point2D(x: coordinates[0], y: coordinates[1])
             guard !c.contains(.utf16), !c.contains(.downstream) else {
                 throw EBookError.invalidLocator
             }

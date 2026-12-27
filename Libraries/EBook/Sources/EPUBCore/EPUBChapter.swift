@@ -4,6 +4,7 @@
  */
 
 import Foundation
+import GraphicsCore
 import EBookStyles
 import PublicationCore
 
@@ -27,7 +28,7 @@ extension EPUBArchive {
      * @throws 归档读取、标记解析或任务取消错误。
      */
     public func parseChapter(at index: Int, resource: ChapterModel.Resource, steps: [EPUBCFI.Step],
-                             language: String?, fixed: Bool, fixedPageSize: CGSize?,
+                             language: String?, fixed: Bool, fixedPageSize: Size2D?,
                              publication: any ChapterResources, support: any ChapterStyleSupport.Type,
                              cache: EBookParsedChapters? = nil) throws -> EBookChapter {
         try Task.checkCancellation()
