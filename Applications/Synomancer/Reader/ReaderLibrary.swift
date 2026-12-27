@@ -1621,18 +1621,14 @@ actor ReaderLibrary {
             recordCompletedAnnotationImport(in: &book)
             return
         }
-        guard let document = PDFDocument(url: source.url), document.pageCount == source.pageCount else {
-            throw ReaderFailure.invalidFormat
-        }
-        guard document.allowsCommenting, !ReaderPDFEditing.isProtected(document) else { return }
         let inkOnly = book.nativePDFDrawingAnnotationsAdopted == true
-        for index in 0..<document.pageCount {
-            try Task.checkCancellation()
-            guard let page = document.page(at: index) else { throw ReaderFailure.invalidFormat }
-            for (annotation, mark) in ReaderPDFAnnotations.originals(on: page, index: index, scope: book.generation) {
+        for index in 0..<source.pageCount {
+            try source.forEachAnnotation(on: index + 1) { annotation, dictionary in
+                guard let mark = ReaderPDFAnnotations.importedMark(annotation, in: dictionary,
+                                                                  index: index, scope: book.generation) else { return }
                 let hasGeometry = mark.callout != nil || mark.vertexShape != nil || mark.shapeStyle?.cloud != nil
                 let adopt = adoptDrawings && (mark.kind == .ink || !inkOnly && (book.nativePDFAnnotationVersion == nil || mark.kind == .stamp))
-                guard adopt || adoptGeometry && hasGeometry else { continue }
+                guard adopt || adoptGeometry && hasGeometry else { return }
                 if try !database.hasRecordHistory(.pdfMark, id: mark.id) {
                     try database.save(mark, kind: .pdfMark, id: mark.id)
                 } else if adoptGeometry, hasGeometry,
@@ -6426,8 +6422,12 @@ actor ReaderLibrary {
         let prepared = try await prepareCatalogBook(at: stage, filename: old.pdfImportName ?? "Document.pdf",
             fingerprint: revision.file.fingerprint, size: revision.file.bytes, partition: partition,
             external: false, requireNew: true)
-        guard prepared.1 != nil else { throw ReaderFailure.invalidFormat }
-        let document = try Self.editablePDF(at: stage, pages: revision.pages)
+        guard let document = prepared.1 else { throw ReaderFailure.invalidFormat }
+        guard !revision.pages.isEmpty, revision.pages.count <= ReaderPDFRevision.maximumPages,
+              revision.pages.allSatisfy(ReaderPDFAnchor.valid), Set(revision.pages).count == revision.pages.count,
+              document.pageCount == revision.pages.count, try document.inspection().allowsEditing else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
         let order = ReaderPDFPageOrder(revision.pages)
         let database = try store()
         var published = [URL]()
@@ -6514,7 +6514,7 @@ actor ReaderLibrary {
     }
 
     private func migratePDFMarks(to book: inout ReaderBook, from scope: ReaderBookGeneration,
-                                 revision: ReaderPDFRevision, document: PDFDocument, order: ReaderPDFPageOrder,
+                                 revision: ReaderPDFRevision, document: PDFCatalogSource, order: ReaderPDFPageOrder,
                                  database: ReaderDatabase) throws -> Int {
         let marks = try pdfMarks(for: scope, database: database)
         let live = Dictionary(uniqueKeysWithValues: marks.map { ($0.id, $0) })
@@ -6522,15 +6522,17 @@ actor ReaderLibrary {
         var adopted: [String: ReaderPDFMark] = [:]
         for (index, pageID) in order.ids.enumerated() {
             try Task.checkCancellation()
-            guard let page = document.page(at: index) else { throw ReaderFailure.invalidFormat }
             let manifest = Dictionary(uniqueKeysWithValues: (embedded[pageID] ?? []).map { ($0.name, $0) })
-            let originals = ReaderPDFAnchor.originalIndex(of: pageID).map {
-                ReaderPDFAnnotations.originals(on: page, index: $0, scope: scope)
-            } ?? []
-            let oldIDs = Dictionary(uniqueKeysWithValues: originals.map { (ObjectIdentifier($0.annotation), $0.mark.id) })
-            for (annotation, native) in ReaderPDFAnnotations.originals(on: page, index: index, scope: book.generation) {
-                let snapshot = (annotation.value(forAnnotationKey: .name) as? String).flatMap { manifest[$0] }
-                let sourceID = snapshot?.id ?? oldIDs[ObjectIdentifier(annotation)]
+            try document.forEachAnnotation(on: index + 1) { annotation, dictionary in
+                guard let native = ReaderPDFAnnotations.importedMark(annotation, in: dictionary,
+                                                                    index: index, scope: book.generation) else { return }
+                let snapshot = annotation.name.flatMap { manifest[$0] }
+                let originalID = ReaderPDFAnchor.originalIndex(of: pageID).map { originalIndex in
+                    let origin = ReaderPDFMark.originalIdentity(pageID: ReaderPDFAnchor.originalID(at: originalIndex),
+                                                                annotation: annotation.identity)
+                    return ReaderPDFMark.nativeID(origin, for: scope)
+                }
+                let sourceID = snapshot?.id ?? originalID
                 if let sourceID, let mark = live[sourceID], order.index(for: mark) == index {
                     if mark.nativeOriginID != nil {
                         adopted[sourceID] = native

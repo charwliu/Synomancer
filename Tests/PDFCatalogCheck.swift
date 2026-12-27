@@ -12,6 +12,27 @@ import Foundation
                   document.pageCount > 0, document.cover != nil else { throw CocoaError(.fileReadCorruptFile) }
             let links = try document.containsOnlyLinks()
             print("catalog pages", document.pageCount, "links only", links)
+            if let output = ProcessInfo.processInfo.environment["PDF_READING_OUTPUT"] {
+                let copy = URL(fileURLWithPath: output).appending(path: document.url.lastPathComponent)
+                let saved = PDFCatalogSource(url: copy)!
+                let result = try saved.inspection()
+                precondition(result.hasLibraryAnnotations && result.allowsEditing && saved.pageCount == document.pageCount)
+                var checked = false
+                for page in 1...saved.pageCount {
+                    var items = [PDFCatalogAnnotation]()
+                    try saved.forEachAnnotation(on: page) { item, _ in items.append(item) }
+                    guard items.count >= 8 else { continue }
+                    let batch = Array(items.suffix(8))
+                    guard batch[1].contents == "复核 ✓" else { continue }
+                    precondition(batch.map(\.subtype) == ["Highlight", "Text", "Ink", "FreeText", "Circle",
+                                                         "Line", "PolyLine", "Polygon"])
+                    precondition(batch[3].contents == "注释 PDF" && Set(batch.map(\.identity)).count == 8)
+                    precondition(batch.allSatisfy { !$0.bounds.isEmpty })
+                    checked = true
+                }
+                precondition(checked)
+                print("Verified catalog annotation import", document.url.lastPathComponent)
+            }
         }
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

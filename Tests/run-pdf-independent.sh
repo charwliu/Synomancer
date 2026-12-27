@@ -45,9 +45,9 @@ for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognit
     fi
 done
 "$bin/PDFScriptCheck" "$out" "${files[@]}"
-"$bin/PDFCatalogCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFRecognitionCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
+PDF_READING_OUTPUT="$out" "$bin/PDFCatalogCheck" "${files[@]}"
 for file in "${files[@]}"; do
     test -s "$out/print-${file##*/}"
     "$bin/PDFViewerSmoke" --shapes "$out/${file##*/}"

@@ -1250,11 +1250,7 @@ enum ReaderPDFAnnotations {
         }
     }
 
-    struct Review: Equatable {
-        let completed: Bool
-        let author: String?
-        let date: Date?
-    }
+    typealias Review = PDFCatalogAnnotation.Review
 
     static func reviewsForExport(_ marks: [ReaderPDFMark], order: ReaderPDFPageOrder, defaults: [String: Review]) -> [Int: [String: Review]] {
         var result: [Int: [String: Review]] = [:]
@@ -1271,51 +1267,7 @@ enum ReaderPDFAnnotations {
 
     static func reviewReplies(on page: PDFPage) -> (parents: [Int: Int], states: [Int: Review]) {
         guard let dictionary = page.pageRef?.dictionary else { return ([:], [:]) }
-        var annotations: CGPDFArrayRef?
-        guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations else { return ([:], [:]) }
-        var dictionaries: [CGPDFDictionaryRef: Int] = [:]
-        for index in 0..<CGPDFArrayGetCount(annotations) {
-            var entry: CGPDFDictionaryRef?
-            if CGPDFArrayGetDictionary(annotations, index, &entry), let entry { dictionaries[entry] = index }
-        }
-        func string(_ key: String, in entry: CGPDFDictionaryRef) -> String? {
-            var value: CGPDFStringRef?
-            guard CGPDFDictionaryGetString(entry, key, &value), let value else { return nil }
-            return CGPDFStringCopyTextString(value) as String?
-        }
-        var targets: [Int: Int] = [:]
-        var states: [Int: Review] = [:]
-        for (entry, index) in dictionaries {
-            var parent: CGPDFDictionaryRef?
-            var subtype: UnsafePointer<CChar>?
-            guard CGPDFDictionaryGetName(entry, "Subtype", &subtype), let subtype, String(cString: subtype) == "Text",
-                  string("StateModel", in: entry) == "Review",
-                  CGPDFDictionaryGetDictionary(entry, "IRT", &parent), let parent, let target = dictionaries[parent],
-                  target != index else { continue }
-            targets[index] = target
-            let author = string("T", in: entry)
-            states[index] = Review(completed: string("State", in: entry) == "Completed",
-                                   author: author.flatMap { $0.utf8.count <= 512 ? $0 : nil },
-                                   date: pdfDate("M", in: entry) ?? pdfDate("CreationDate", in: entry))
-        }
-        var parents: [Int: Int] = [:]
-        var invalid = Set<Int>()
-        var latest: [Int: Int] = [:]
-        for (index, review) in states {
-            var chain = Set<Int>()
-            var target = index
-            // A subsequent review can reply to the previous review instead of the original mark.
-            while let next = targets[target], !invalid.contains(target) {
-                guard chain.insert(target).inserted else { break }
-                target = parents[target] ?? next
-            }
-            guard targets[target] == nil else { invalid.formUnion(chain); continue }
-            for reply in chain { parents[reply] = target }
-            let date = review.date ?? .distantPast
-            if let previous = latest[target], (states[previous]?.date ?? .distantPast, previous) > (date, index) { continue }
-            latest[target] = index
-        }
-        return (parents, latest.compactMapValues { states[$0] })
+        return PDFCatalogAnnotation.reviewReplies(in: dictionary)
     }
 
     private static func pdfDate(_ key: String, in entry: CGPDFDictionaryRef?) -> Date? {
@@ -1431,9 +1383,12 @@ enum ReaderPDFAnnotations {
     // PDFKit may report Helvetica when /DA names an embedded resource such
     // as /C1. /DS can supply its actual installed PostScript or family name.
     private static func originalTextFont(_ annotation: PDFAnnotation) -> AnnotationFont? {
-        let fallback = annotation.font
-        guard let style = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/DS")) as? String,
-              style.utf8.count <= 8192 else { return fallback }
+        styledFont(annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/DS")) as? String,
+                   fallback: annotation.font)
+    }
+
+    private static func styledFont(_ style: String?, fallback: AnnotationFont?) -> AnnotationFont? {
+        guard let style, style.utf8.count <= 8192 else { return fallback }
         for property in style.split(separator: ";") {
             let pair = property.split(separator: ":", maxSplits: 1)
             guard pair.count == 2, pair[0].trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "font-family" else { continue }
@@ -1447,29 +1402,125 @@ enum ReaderPDFAnnotations {
         return fallback
     }
 
+    /// Import from the immutable PDF, before any view creates or mutates annotations.
+    static func importedMark(_ record: PDFCatalogAnnotation, in dictionary: CGPDFDictionaryRef,
+                             index: Int, scope: ReaderBookGeneration) -> ReaderPDFMark? {
+        guard let kind = originalKind(record.subtype, legacyInk: false) else { return nil }
+        let pageID = ReaderPDFAnchor.originalID(at: index)
+        let origin = ReaderPDFMark.originalIdentity(pageID: pageID, annotation: record.identity)
+        let bounds = record.bounds
+        var mark = ReaderPDFMark(id: ReaderPDFMark.nativeID(origin, for: scope), bookID: scope.bookID,
+            pageIndex: index, pageID: pageID, bounds: bounds, kind: kind, contents: record.contents,
+            createdAt: record.created ?? record.modified ?? Date(timeIntervalSince1970: 0),
+            libraryGeneration: scope.number == 0 ? nil : scope.number, nativeOriginID: origin,
+            completed: record.review?.completed, modifiedAt: record.modified,
+            reviewer: record.review?.author, reviewedAt: record.review?.date)
+        var style = ReaderPDFAnnotationStyle(color: pdfColor("C", in: dictionary),
+            interiorColor: pdfColor("IC", in: dictionary), author: record.author,
+            displayed: record.flags & 0x22 == 0, printed: record.flags & 4 != 0)
+        if hasPDFArray("C", in: dictionary), style.color == nil {
+            style.color = .init(red: 0, green: 0, blue: 0, alpha: 0)
+        } else if let color = style.color, let alpha = pdfNumber("CA", in: dictionary) {
+            style.color = .init(red: color.red, green: color.green, blue: color.blue, alpha: min(1, max(0, alpha)))
+        }
+        var border: CGPDFDictionaryRef?
+        if CGPDFDictionaryGetDictionary(dictionary, "BS", &border), let border {
+            style.lineWidth = pdfNumber("W", in: border) ?? 1
+            style.borderStyle = ["S", "D", "B", "I", "U"].firstIndex(of: pdfName("S", in: border) ?? "S") ?? 0
+            if hasPDFArray("D", in: border) { style.dashPattern = pdfNumbers("D", in: border) }
+        } else {
+            var legacy: CGPDFArrayRef?
+            var width: CGFloat = 0
+            if CGPDFDictionaryGetArray(dictionary, "Border", &legacy), let legacy, CGPDFArrayGetCount(legacy) >= 3,
+               CGPDFArrayGetNumber(legacy, 2, &width) {
+                style.lineWidth = width
+                style.borderStyle = 0
+                var pattern: CGPDFArrayRef?
+                if CGPDFArrayGetCount(legacy) > 3, CGPDFArrayGetArray(legacy, 3, &pattern), let pattern,
+                   (1...32).contains(CGPDFArrayGetCount(pattern)) {
+                    var dash = [CGFloat](repeating: 0, count: CGPDFArrayGetCount(pattern))
+                    for i in dash.indices where !CGPDFArrayGetNumber(pattern, i, &dash[i]) { return nil }
+                    style.dashPattern = dash
+                    style.borderStyle = 1
+                }
+            }
+        }
+        func string(_ key: String) -> String? {
+            var raw: CGPDFStringRef?
+            guard CGPDFDictionaryGetString(dictionary, key, &raw), let raw,
+                  CGPDFStringGetLength(raw) <= 16384 else { return nil }
+            return CGPDFStringCopyTextString(raw) as String?
+        }
+        switch kind {
+        case .highlight, .underline, .strikeOut, .squiggly:
+            if hasPDFArray("QuadPoints", in: dictionary) { mark.quadrilateralPoints = pdfPoints("QuadPoints", in: dictionary) }
+        case .note:
+            let icons = ["Comment", "Key", "Note", "Help", "NewParagraph", "Paragraph", "Insert"]
+            style.noteIcon = icons.firstIndex(of: pdfName("Name", in: dictionary) ?? "Note") ?? 2
+        case .ink:
+            mark.paths = nativeInkPaths(nil, in: bounds, dictionary: dictionary).flatMap {
+                normalizedInkPaths($0, in: bounds, lineWidth: style.lineWidth ?? 1, recoversOutsideBounds: true)
+            }
+        case .arrow:
+            mark.paths = [pdfPoints("L", in: dictionary)]
+            var ends: CGPDFArrayRef?
+            func ending(_ index: Int) -> Int {
+                var value: UnsafePointer<CChar>?
+                guard let ends, CGPDFArrayGetCount(ends) > index, CGPDFArrayGetName(ends, index, &value),
+                      let value else { return 0 }
+                let names = ["None", "Square", "Circle", "Diamond", "OpenArrow", "ClosedArrow"]
+                return names.firstIndex(of: String(cString: value)) ?? 0
+            }
+            CGPDFDictionaryGetArray(dictionary, "LE", &ends)
+            style.startLine = ending(0)
+            style.endLine = ending(1)
+        case .stamp:
+            setStamp(&mark, name: pdfName("Name", in: dictionary) ?? "Draft",
+                     authoredText: string("ReaddleStampText"), signature: pdfNumber("ReaddleSignType", in: dictionary) == 1,
+                     color: style.color)
+        case .textBox:
+            let appearance = string("DA") ?? ReaderPDFExportData.legacyFreeTextAppearance(in: dictionary) ?? ""
+            readTextStyle(appearance, css: string("DS"), into: &style)
+            let alignment = pdfNumber("Q", in: dictionary)
+            style.alignment = (alignment == 1 ? NSTextAlignment.center : alignment == 2 ? .right : .left).rawValue
+        default: break
+        }
+        mark.nativeStyle = style
+        return finishGeometry(mark, subtype: record.subtype, dictionary: dictionary)
+    }
+
+    /// Treat DA as data. Recognize font and fill operands only.
+    private static func readTextStyle(_ appearance: String, css: String?, into style: inout ReaderPDFAnnotationStyle) {
+        let words = appearance.split(whereSeparator: \.isWhitespace)
+        var font = "Helvetica"
+        var size: CGFloat = 12
+        for i in words.indices {
+            if words[i] == "Tf", i >= 2, words[i - 2].hasPrefix("/"), let n = Double(words[i - 1]) {
+                if (1...300).contains(n) { size = CGFloat(n) }
+                font = String(words[i - 2].dropFirst())
+            }
+            let count = ["g": 1, "rg": 3, "k": 4][String(words[i])] ?? 0
+            guard count > 0, i >= count else { continue }
+            let numbers = words[(i-count)..<i].compactMap { Double($0).map { CGFloat($0) } }
+            if numbers.count == count { style.fontColor = pdfColor(numbers) }
+        }
+        let aliases = ["Helv": "Helvetica", "TiRo": "Times-Roman", "Cour": "Courier"]
+        let fallback = AnnotationFont(name: aliases[font] ?? font, size: size) ?? AnnotationFont(name: "Helvetica", size: size)
+        style.fontName = styledFont(css, fallback: fallback)?.fontName
+        style.fontSize = size
+    }
+
     private static func originalMark(_ annotation: PDFAnnotation, pageID: String, index: Int,
                                      origin: String, scope: ReaderBookGeneration, legacyInk: Bool,
                                      dictionary: CGPDFDictionaryRef?, recoversInkOutsideBounds: Bool) -> ReaderPDFMark? {
         // PDF annotation flags ReadOnly, Locked and LockedContents.
         let flags = (annotation.value(forAnnotationKey: .flags) as? NSNumber)?.intValue ?? 0
         guard flags & 0x2C0 == 0, annotation.action == nil else { return nil }
+        // Keep action-bearing originals on the page when replacing adopted marks.
+        if let dictionary, CGPDFDictionaryGetObject(dictionary, "AA", nil)
+            || CGPDFDictionaryGetObject(dictionary, "A", nil) { return nil }
         let subtype = pdfName("Subtype", in: dictionary) ?? annotation.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let kind: ReaderPDFMark.Kind
-        switch subtype {
-        case "Highlight": kind = .highlight
-        case "Underline": kind = .underline
-        case "Squiggly": kind = .squiggly
-        case "StrikeOut": kind = .strikeOut
-        case "Text": kind = .note
-        case "Ink": kind = .ink
-        case "Square", "PolyLine", "Polygon": kind = .rectangle
-        case "Circle": kind = .ellipse
-        case "Line": kind = .arrow
-        case "FreeText": kind = .textBox
-        case "Stamp" where !legacyInk: kind = .stamp
-        default: return nil
-        }
-
+        guard let kind = originalKind(subtype, legacyInk: legacyInk) else { return nil }
         let bounds = annotation.bounds
         let contents = annotation.contents ?? ""
         guard contents.utf8.count <= 32 * 1024 else { return nil }
@@ -1501,22 +1552,11 @@ enum ReaderPDFAnnotations {
             mark.paths = [[pagePoint(annotation.startPoint, in: bounds), pagePoint(annotation.endPoint, in: bounds)]]
         case .stamp:
             let name = annotation.stampName?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? "Draft"
-            let standardName = name.hasPrefix("SB") ? String(name.dropFirst(2)) : name
-            let standard = ReaderPDFStamp.Standard(rawValue: standardName) ?? (name == "SHAccepted" ? .check : nil)
             let authoredText = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleStampText")) as? String
             let signType = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleSignType")) as? NSNumber
             let signature = signType?.intValue == 1
-            let candidate = authoredText ?? standard?.label ?? (contents.isEmpty ? name : contents)
-            let cleaned = String(String.UnicodeScalarView(candidate.unicodeScalars.filter {
-                !CharacterSet.controlCharacters.contains($0)
-            }.prefix(64))).trimmingCharacters(in: .whitespacesAndNewlines)
-            let title = cleaned.isEmpty ? (signature ? String(appLocalized: "Handwritten Signature") : String(appLocalized: "Stamp")) : cleaned
-            let color = components(annotation.color).flatMap { $0.alpha > 0 ? $0 : nil }
-                ?? standard?.color ?? ReaderPDFStamp.Standard.draft.color
-            mark.contents = title
-            mark.stamp = ReaderPDFStamp(text: title, standard: standard, color: color)
-            mark.nativeStampName = name.isEmpty || name.utf8.count > 128 ? "Draft" : name
-            mark.nativeStampSignature = signature ? true : nil
+            setStamp(&mark, name: name, authoredText: authoredText, signature: signature,
+                     color: components(annotation.color))
         default:
             break
         }
@@ -1543,13 +1583,57 @@ enum ReaderPDFAnnotations {
             endLine: kind == .arrow ? annotation.endLineStyle.rawValue : nil,
             lineWidth: border?.lineWidth, borderStyle: border?.style.rawValue,
             dashPattern: (border?.dashPattern as? [NSNumber])?.map { CGFloat($0.doubleValue) })
-        let stroke = components(annotation.color).flatMap { $0.alpha > 0 ? $0 : nil }
+        return finishGeometry(mark, subtype: subtype, dictionary: dictionary)
+    }
+
+    private static func setStamp(_ mark: inout ReaderPDFMark, name: String, authoredText: String?,
+                                 signature: Bool, color: ReaderPDFAnnotationStyle.Color?) {
+        let standardName = name.hasPrefix("SB") ? String(name.dropFirst(2)) : name
+        let standard = ReaderPDFStamp.Standard(rawValue: standardName) ?? (name == "SHAccepted" ? .check : nil)
+        let candidate = authoredText ?? standard?.label ?? (mark.contents.isEmpty ? name : mark.contents)
+        let cleaned = String(String.UnicodeScalarView(candidate.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0)
+        }.prefix(64))).trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = cleaned.isEmpty ? (signature ? String(appLocalized: "Handwritten Signature") : String(appLocalized: "Stamp")) : cleaned
+        let color = color.flatMap { $0.alpha > 0 ? $0 : nil }
+            ?? standard?.color ?? ReaderPDFStamp.Standard.draft.color
+        mark.contents = title
+        mark.stamp = ReaderPDFStamp(text: title, standard: standard, color: color)
+        mark.nativeStampName = name.isEmpty || name.utf8.count > 128 ? "Draft" : name
+        mark.nativeStampSignature = signature ? true : nil
+    }
+
+    private static func originalKind(_ subtype: String?, legacyInk: Bool) -> ReaderPDFMark.Kind? {
+        let kind: ReaderPDFMark.Kind
+        switch subtype {
+        case "Highlight": kind = .highlight
+        case "Underline": kind = .underline
+        case "Squiggly": kind = .squiggly
+        case "StrikeOut": kind = .strikeOut
+        case "Text": kind = .note
+        case "Ink": kind = .ink
+        case "Square", "PolyLine", "Polygon": kind = .rectangle
+        case "Circle": kind = .ellipse
+        case "Line": kind = .arrow
+        case "FreeText": kind = .textBox
+        case "Stamp" where !legacyInk: kind = .stamp
+        default: return nil
+        }
+        return kind
+    }
+
+    private static func finishGeometry(_ source: ReaderPDFMark, subtype: String?,
+                                       dictionary: CGPDFDictionaryRef?) -> ReaderPDFMark? {
+        var mark = source
+        let kind = mark.kind
+        let bounds = mark.bounds
+        let stroke = mark.nativeStyle?.color.flatMap { $0.alpha > 0 ? $0 : nil }
         if kind == .textBox, Self.pdfName("IT", in: dictionary) == "FreeTextCallout" {
             let points = Self.pdfPoints("CL", in: dictionary)
             if points.count == 2 || points.count == 3, let first = points.first, let last = points.last {
                 let knee = points.count == 3 ? points[1] : CGPoint(x: (first.x + last.x) / 2, y: (first.y + last.y) / 2)
                 mark.callout = .init(tip: first, knee: knee, attachment: last,
-                                     width: min(24, border?.lineWidth ?? 1),
+                                     width: min(24, mark.nativeStyle?.lineWidth ?? 1),
                                      ending: Self.pdfName("LE", in: dictionary).flatMap(ReaderPDFCallout.Ending.init(rawValue:)) ?? .none)
                 let borderColor = Self.pdfNumbers("SynomancerBorderColor", in: dictionary)
                 if borderColor.count == 4 {
@@ -1559,9 +1643,9 @@ enum ReaderPDFAnnotations {
                 mark.callout?.borderLine = line
                 if let inner = Self.insetRectangle(bounds, insets: Self.pdfNumbers("RD", in: dictionary)) { mark.bounds = inner }
                 mark.callout = mark.callout?.attached(to: mark.bounds)
-                mark.textStyle = .init(fontName: originalFont?.fontName,
-                                       size: min(144, max(4, originalFont?.pointSize ?? 12)),
-                                       foreground: textSource.fontColor.flatMap(components), background: Self.pdfColor("C", in: dictionary))
+                mark.textStyle = .init(fontName: mark.nativeStyle?.fontName,
+                                       size: min(144, max(4, mark.nativeStyle?.fontSize ?? 12)),
+                                       foreground: mark.nativeStyle?.fontColor, background: Self.pdfColor("C", in: dictionary))
             }
         } else if subtype == "PolyLine" || subtype == "Polygon" {
             var freeform = CGPDFBoolean(0)
@@ -1611,7 +1695,10 @@ enum ReaderPDFAnnotations {
     }
 
     private static func pdfColor(_ key: String, in dictionary: CGPDFDictionaryRef?) -> ReaderPDFAnnotationStyle.Color? {
-        let values = pdfNumbers(key, in: dictionary)
+        pdfColor(pdfNumbers(key, in: dictionary))
+    }
+
+    private static func pdfColor(_ values: [CGFloat]) -> ReaderPDFAnnotationStyle.Color? {
         guard values.allSatisfy({ (0...1).contains($0) }) else { return nil }
         switch values.count {
         case 3: return .init(red: values[0], green: values[1], blue: values[2], alpha: 1)
@@ -2449,7 +2536,7 @@ enum ReaderPDFAnnotations {
         return valid && points.count >= 2 ? points : nil
     }
 
-    private static func nativeInkPaths(_ annotation: PDFAnnotation, in bounds: CGRect,
+    private static func nativeInkPaths(_ annotation: PDFAnnotation?, in bounds: CGRect,
                                        dictionary: CGPDFDictionaryRef?) -> [[CGPoint]]? {
         // PDFKit converts /InkList to annotation-relative Beziers and can omit single-point strokes.
         // Use the raw page-space coordinates when the dictionary matches this annotation.
@@ -2489,7 +2576,7 @@ enum ReaderPDFAnnotations {
             }
             return strokes
         }
-        guard let paths = annotation.paths, !paths.isEmpty, paths.count <= 64 else { return nil }
+        guard let paths = annotation?.paths, !paths.isEmpty, paths.count <= 64 else { return nil }
         let strokes = paths.compactMap { inkPoints($0, in: bounds) }
         return strokes.count == paths.count ? strokes : nil
     }

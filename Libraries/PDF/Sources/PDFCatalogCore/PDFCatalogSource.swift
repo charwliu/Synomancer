@@ -5,7 +5,7 @@ import Foundation
 /// alive while inspecting borrowed dictionaries, including annotation arrays.
 public struct PDFCatalogSource {
     public let url: URL
-    private let document: CGPDFDocument
+    let document: CGPDFDocument
 
     public init?(url: URL) {
         guard url.isFileURL, let document = CGPDFDocument(url as CFURL),

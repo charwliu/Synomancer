@@ -376,7 +376,11 @@ import PDF
 
 原阅读器的 OCR 通过 CGPDF 打开文件并检查复制权限。加密文档只在解锁会话中识别。独立解析器按字形位置和词间距提取原生词框，供 Vision 区域结果去重。遇到无法解释的页面时保留识别结果，可能与原生文字重复。OCR 输入位图仍由 Core Graphics 生成。缓存版本 4 保留旧版读取能力，按页与区域刷新。运行 `bash Tests/run-reader-library-tests.sh --pdf-recognition` 验证真实 Vision 识别、缓存升级和加密文档权限。
 
-[PDFCatalogCore](Sources/PDFCatalogCore/PDFCatalogSource.swift) 是独立的 SwiftPM 产品，使用 Core Graphics、Foundation 和 JavaScriptCore。书库和独立阅读器共享[文档检查](Sources/PDFCatalogCore/PDFCatalogInspection.swift)。书库检查元数据、加密状态、封面权限与逐页批注类型。只有链接、静态表单控件或没有批注的 PDF 不再需要 PDFKit 迁移。混有便签、图形、文字标记或未知批注的普通文档仍走原有迁移流程，保留批注标识和历史记录。
+[PDFCatalogCore](Sources/PDFCatalogCore/PDFCatalogSource.swift) 是独立的 SwiftPM 产品，使用 Core Graphics、Foundation 和 JavaScriptCore。书库和独立阅读器共享[文档检查](Sources/PDFCatalogCore/PDFCatalogInspection.swift)。书库检查元数据、加密状态、封面权限与逐页批注类型。只有链接或静态控件的普通 PDF 可直接完成批注检查。书库导入原生批注、补录旧版几何数据和将修订替换为原件时，使用同一份 CGPDF 文档读取批注。
+
+[原生批注导入](Sources/PDFCatalogCore/PDFCatalogAnnotation.swift) 在过滤控件、链接、锁定条目和审阅回复前，统计整页 Annots 数组中的 NM。唯一且非空的名称作为标识，其余使用原始数组下标。导入保留未旋转 PDF 用户坐标，按回复链的时间和原始下标选取最新审阅状态。未支持的条目不转换为书库标记。宿主读取文字标记、便签、墨迹、图形、文字框、引线及印章，保留已有记录与删除历史。替换原件时先按修订清单匹配，再按旧物理页和原始标识查找来源。文字框仅从 DA 和 DS 恢复基础字体、大小和颜色，缺少字体时可能和原作者设置不同。旧阅读窗口的批注对象和导出仍使用 PDFKit。
+
+运行 `bash Tests/run-reader-library-tests.sh --pdf-native-import` 核对混合批注、重复名称、编辑删除与回复，`--pdf-version-management` 检查版本替换。独立目录客户端也会重新打开样书批注副本并检查八类标记。
 
 检查同时遍历 AcroForm 字段树与页面控件的父链，识别无可见控件的签名字段和未登记的控件。只读取动作字典，不执行动作。签名标记、XFA、无法解析的计算顺序、未支持的脚本、表单提交或导入等会使独立阅读器进入只读状态，书库不将其标记为已迁移。循环、损坏或超过遍历预算的字段也按只读处理。检查不验证数字签名。旧阅读器仍保留受限表单计算、引用创建、朗读和打印等 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-calculated-form` 核对导入、保护和旧计算路径。
 

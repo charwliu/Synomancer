@@ -289,6 +289,40 @@ struct ReaderLibraryTests {
             try checkPDFLabelSelection(sample: sample)
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-native-import" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkCatalogMarks(in: root)
+            try await checkNativeAnnotationImport(in: root)
+            try await checkPDFAnnotationReviewExport(in: root)
+            let sampleRoot = root.appending(path: "Marked Books")
+            let library = ReaderLibrary(root: sampleRoot)
+            for path in CommandLine.arguments.dropFirst(2) {
+                let file = URL(fileURLWithPath: path)
+                let original = try Data(contentsOf: file)
+                let book = try await library.importBook(from: file)
+                let imported = try await library.pdfMarks(for: book.id)
+                guard let note = imported.first(where: { $0.kind == .note && $0.contents == "复核 ✓" }) else {
+                    preconditionFailure("Missing saved note")
+                }
+                let batch = imported.filter { $0.pageIndex == note.pageIndex }
+                precondition(batch.contains { $0.kind == .textBox && $0.contents == "注释 PDF" })
+                precondition(batch.contains { $0.kind == .highlight && $0.quadrilateralPoints?.isEmpty == false })
+                precondition(batch.contains { $0.kind == .ink && $0.paths?.isEmpty == false })
+                precondition(batch.contains { $0.kind == .arrow && $0.paths?.first?.count == 2 })
+                precondition(batch.contains { $0.kind == .ellipse })
+                precondition(batch.contains { $0.vertexShape?.closed == false })
+                precondition(batch.contains { $0.vertexShape?.closed == true })
+                let reloaded = try await ReaderLibrary(root: sampleRoot).pdfMarks(for: book.id)
+                precondition(Set(imported.map(\.id)) == Set(reloaded.map(\.id)))
+                let unchanged = try Data(contentsOf: file)
+                precondition(unchanged == original)
+                print("Library reopened", batch.count, "marks on page", note.pageIndex + 1, file.lastPathComponent)
+            }
+            print("Independent native PDF import, deletion history, identity and review chains passed")
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-annotation-snapshots" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -7179,11 +7213,12 @@ struct ReaderLibraryTests {
         let original = makeClassicPDF([
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 8 0 R /Resources << >> /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>",
             "<< /Type /Annot /Subtype /Square /Rect [20 20 80 50] /Contents (Square) >>",
             "<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /F 26 /IRT 4 0 R /StateModel (Review) /State (Completed) /M (D:20261209010000Z) >>",
             "<< /Type /Annot /Subtype /Text /Rect [0 0 1 1] /F 26 /IRT 5 0 R /StateModel (Review) /State (None) /M (D:20261209020000Z) >>",
-            "<< /Type /Annot /Subtype /Text /Rect [105 70 123 90] /Contents (Ordinary note) >>"
+            "<< /Type /Annot /Subtype /Text /Rect [105 70 123 90] /Contents (Ordinary note) >>",
+            "<< /Length 4 >>\nstream\nq Q\nendstream"
         ])
         try original.write(to: source)
         let book = try await library.importBook(from: source)
@@ -8893,6 +8928,62 @@ struct ReaderLibraryTests {
         print("Existing PDF libraries adopted original stamps, signatures and InkList, then saved resized vector annotations")
     }
 
+    private static func checkCatalogMarks(in directory: URL) async throws {
+        let annotations = [
+            "/Subtype /Link /Rect [25 29 110 44] /NM (same) /Dest [3 0 R /Fit]",
+            "/Subtype /Text /Rect [30 50 50 70] /NM (same) /Name /Help /T (Author) /Contents (memo) /F 4",
+            "/Subtype /Highlight /Rect [25 80 110 96] /NM (unique) /QuadPoints [26 95 109 95 26 81 109 81] /C [1 1 0] /CA 0.5",
+            "/Subtype /Line /Rect [30 90 90 140] /L [33 92 88 138] /LE [/None /ClosedArrow] /BS << /W 2 /S /D /D [4 2] >>",
+            "/Subtype /FreeText /Rect [30 150 110 180] /DA (/Helv 11 Tf 1 0 0 rg) /Contents (plain) /Q 2",
+            "/Subtype /Circle /Rect [44 100 66 120] /IC [0 1 0] /Border [0 0 3 [2 1]]",
+            "/Subtype /Ink /Rect [40 50 80 80] /InkList [[41 52 76 70] [52 60]]",
+            "/Subtype /Square /Rect [28 50 100 105] /BE << /S /C /I 1 >> /RD [3 3 3 3]",
+            "/Subtype /Polygon /Rect [30 36 85 80] /Vertices [31 38 45 75 84 42] /C [0 0 1]",
+            "/Subtype /Text /Rect [30 60 50 80] /Contents (locked) /F 128",
+            "/Subtype /Text /Rect [30 60 50 80] /Contents (action) /A << /S /Named /N /NextPage >>",
+            "/Subtype /Text /Rect [40 70 60 90] /Contents (additional) /AA << /E << /S /Named /N /NextPage >> >>"
+        ]
+        let refs = annotations.indices.map { "\($0 + 4) 0 R" }.joined(separator: " ")
+        let source = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 240] /CropBox [20 25 160 220] /Rotate 90 /Annots [\(refs)] >>"
+        ] + annotations.map { "<< /Type /Annot \($0) >>" })
+        let url = directory.appending(path: "Catalog marks.pdf")
+        try source.write(to: url)
+        let library = ReaderLibrary(root: directory.appending(path: "Catalog marks"))
+        let book = try await library.importBook(from: url)
+        let marks = try await library.pdfMarks(for: book.id)
+        precondition(marks.count == 8 && marks.allSatisfy { $0.hasValidNativeIdentity && $0.hasValidGeometry })
+        let note = try expect(marks.first { $0.kind == .note })
+        let pageID = ReaderPDFAnchor.originalID(at: 0)
+        precondition(note.nativeOriginID == ReaderPDFMark.originalIdentity(pageID: pageID, annotation: "index:1"))
+        precondition(note.nativeStyle?.author == "Author" && note.nativeStyle?.printed == true)
+        precondition(note.nativeStyle?.noteIcon == PDFTextAnnotationIconType.help.rawValue)
+        let markup = try expect(marks.first { $0.kind == .highlight })
+        precondition(markup.nativeOriginID == ReaderPDFMark.originalIdentity(pageID: pageID, annotation: "name:unique"))
+        precondition(markup.quadrilateralPoints?.first == CGPoint(x: 26, y: 95) && markup.nativeStyle?.color?.alpha == 0.5)
+        let line = try expect(marks.first { $0.kind == .arrow })
+        precondition(line.paths == [[CGPoint(x: 33, y: 92), CGPoint(x: 88, y: 138)]])
+        precondition(line.nativeStyle?.endLine == PDFLineStyle.closedArrow.rawValue && line.nativeStyle?.dashPattern == [4, 2])
+        let text = try expect(marks.first { $0.kind == .textBox })
+        precondition(text.nativeStyle?.fontSize == 11 && text.nativeStyle?.fontColor?.red == 1)
+        precondition(text.nativeStyle?.alignment == NSTextAlignment.right.rawValue)
+        let circle = try expect(marks.first { $0.kind == .ellipse })
+        precondition(circle.nativeStyle?.dashPattern == [2, 1] && circle.nativeStyle?.interiorColor?.green == 1)
+        precondition(marks.first { $0.kind == .ink }?.paths?.last == [CGPoint(x: 52, y: 60), CGPoint(x: 52, y: 60)])
+        precondition(marks.contains { $0.vertexShape?.points.count == 3 })
+        precondition(marks.contains { $0.shapeStyle?.cloud?.intensity == 1 })
+        let legacy = try expect(PDFDocument(data: source))
+        let page = try expect(legacy.page(at: 0))
+        let ids = ReaderPDFAnnotations.originals(on: page, index: 0, scope: book.generation).map { $0.mark.id }
+        precondition(Set(ids) == Set(marks.map(\.id)))
+        ReaderPDFAnnotations.removeOriginals(from: legacy, pages: [pageID], scope: book.generation)
+        precondition(Set(page.annotations.compactMap(\.contents)) == ["locked", "action", "additional"])
+        let unchanged = try Data(contentsOf: url)
+        precondition(unchanged == source)
+    }
+
     private static func checkNativeAnnotationImport(in directory: URL) async throws {
         let url = directory.appending(path: "Native Annotations.pdf")
         try makePDF(url, pages: 2)
@@ -8926,12 +9017,16 @@ struct ReaderLibraryTests {
         page.addAnnotation(lockedNote)
         precondition(fixture.write(to: url))
         let sourceBytes = try Data(contentsOf: url)
+        let diagnostics = ProcessInfo.processInfo.environment["PDF_IMPORT_OUTPUT"].map { URL(fileURLWithPath: $0) }
+        if let diagnostics { try sourceBytes.write(to: diagnostics.appending(path: "native-source.pdf")) }
+        print("Created native annotation fixture")
 
         let root = directory.appending(path: "Native Annotation Library")
         let library = ReaderLibrary(root: root)
         let replica = ReaderLibrary(root: directory.appending(path: "Native Annotation Replica"))
         let book = try await library.importBook(from: url)
         let replicaBook = try await replica.importBook(from: url)
+        print("Imported native fixture twice")
         let imported = try await library.pdfMarks(for: book.id)
         let copied = try await replica.pdfMarks(for: replicaBook.id)
         precondition(book.nativePDFAnnotationVersion == ReaderPDFAnnotations.originalVersion)
@@ -9002,6 +9097,8 @@ struct ReaderLibraryTests {
               let exported = PDFDocument(data: exportedBytes), let exportedPage = exported.page(at: 0) else {
             preconditionFailure("Could not reopen native annotation export")
         }
+        if let diagnostics { try exportedBytes.write(to: diagnostics.appending(path: "native-export.pdf")) }
+        print("Exported recreated annotations")
         let exportedIDs = exportedPage.annotations.compactMap { $0.value(forAnnotationKey: .name) as? String }
         precondition(exportedIDs.count == current.count && Set(exportedIDs) == Set(current.map(\.id)))
         precondition(!exportedPage.annotations.contains { $0.contents == deleted.contents || $0.contents == initial.contents })
