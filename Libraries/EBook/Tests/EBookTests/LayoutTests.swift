@@ -438,15 +438,54 @@ extension LayoutTests {
 
     @MainActor
     func testCrossChapterScrollingVerticalTables() async throws {
-        for mode in ["vertical-rl", "vertical-lr"] {
-            let rtl = mode == "vertical-rl"
+        try await checkScrollingTableSpreads(horizontal: false)
+    }
+
+    @MainActor
+    func testCrossChapterScrollingHorizontalTables() async throws {
+        try await checkScrollingTableSpreads(horizontal: true)
+
+        // Only one leaf may own a scroll view. Exercise both the host and the companion.
+        let cells = (1...18).map { "<td>Port\($0)</td>" }.joined()
+        let table = "<table><tbody><tr>\(cells)</tr></tbody></table>"
+        let prose = "<p>Ships enter the harbor.</p>"
+        for tableFirst in [true, false] {
+            let book = try LayoutBook(tableFirst ? [table, prose] : [prose, table])
+            let host = try spreadSection(book, 0)
+            let next = try XCTUnwrap(host.followingContinuation).layout
+            let last = try XCTUnwrap(host.pages.indices.last)
+            let grid = tableFirst ? host : next
+            let index = tableFirst ? last : 0
+            let cell = try XCTUnwrap(grid.pages[index].table?.fragment.cells.last).source.range
+            let offset = try XCTUnwrap(grid.tableScrollOffset(for: cell.lowerBound, onPage: index))
+            XCTAssertGreaterThan(offset, 0)
+            let text = (tableFirst ? next : host).chapter.text.string as NSString
+            let word = try XCTUnwrap(Range(text.range(of: "harbor")))
+            let a = tableFirst ? cell : word
+            let b = tableFirst ? word : cell
+            let leading = EBookNativePage(layout: host, index: last, selection: a.lowerBound..<host.chapter.text.length,
+                                          tableOffset: tableFirst ? offset : 0)
+            let following = EBookNativePage(layout: next, index: 0, selection: 0..<b.upperBound, fillsPaper: false,
+                                            tableOffset: tableFirst ? 0 : offset)
+            try await checkSpread(leading, following, rtl: false, mixed: false,
+                                  direction: "nested horizontal-table-first=\(tableFirst)",
+                                  leadingSpeech: a, followingSpeech: b)
+        }
+    }
+
+    @MainActor
+    private func checkScrollingTableSpreads(horizontal: Bool) async throws {
+        for rtl in [true, false] {
+            let columnOrder = rtl ? "vertical-rl" : "vertical-lr"
+            let mode = horizontal ? "horizontal-tb" : columnOrder
+            let label = horizontal ? "horizontal-" + (rtl ? "rtl" : "ltr") : mode
             func section(first: Bool) -> String {
                 let vertical = first == rtl
                 let cells = (1...18).map { vertical ? "<td>港口\($0)</td>" : "<td>Port\($0)</td>" }.joined()
                 return """
                 <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
                 body { writing-mode: \(mode); font-size: 18px }
-                table { writing-mode: \(vertical ? mode : "horizontal-tb"); border-collapse: collapse }
+                table { writing-mode: \(vertical ? columnOrder : "horizontal-tb"); border-collapse: collapse }
                 td { border: 1px solid #356; background-color: #e4ebe8 }
                 </style></head><body>\(first ? "<p>港口清单。</p>" : "")
                 <table><tbody><tr>\(cells)</tr></tbody></table>\(first ? "" : "<p>清单结束。</p>")</body></html>
@@ -465,7 +504,13 @@ extension LayoutTests {
             let first = try XCTUnwrap(host.pages[last].table)
             let second = try XCTUnwrap(next.pages[0].table)
             XCTAssertTrue(first.needsScroll && second.needsScroll)
+            XCTAssertEqual(first.needsVerticalScroll, rtl)
+            XCTAssertEqual(second.needsHorizontalScroll, rtl)
+            XCTAssertEqual(host.writingMode == .horizontal, horizontal)
+            XCTAssertEqual(next.writingMode, host.writingMode)
             XCTAssertEqual(second.frame, direct.pages[0].table?.frame)
+            guard direct.pages.count > 1 else { return XCTFail("Missing prose after the opening table") }
+            XCTAssertEqual(direct.positionPageCenters(onPage: 1).map { $0 > 0.5 }, [rtl])
             let start = try XCTUnwrap(first.fragment.cells.first).source.range.lowerBound
             let end = try XCTUnwrap(second.fragment.cells.last).source.range.upperBound
             var previous: EBookTextSpreadSnapshot?
@@ -507,7 +552,7 @@ extension LayoutTests {
                     XCTAssertEqual(hidden.chapterSelection?.start.offset, tail)
                     XCTAssertEqual(hidden.chapterSelection?.end.offset, head)
                 }
-                try await checkSpread(leading, following, rtl: rtl, mixed: false, direction: "nested \(mode) \(i)-\(j)",
+                try await checkSpread(leading, following, rtl: rtl, mixed: false, direction: "nested \(label) \(i)-\(j)",
                                       leadingSpeech: a, followingSpeech: b)
                 if i == 17 { try await checkSpreadFallback(leading: leading, following: following) }
             }

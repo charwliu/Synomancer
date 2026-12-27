@@ -1151,7 +1151,7 @@ public final class EBookLayout {
                 return try Self.paginate(tables, in: chapter, text: layoutText, css: css, bounds: bounds,
                                          mode: typography.writingMode, axes: typography.tableAxes, viewport: size, range: range,
                                          inlineTables: paged || typography.writingMode != .horizontal,
-                                         openingLeaf: range.lowerBound == 0 && typography.writingMode != .horizontal ? openingLeaf : nil,
+                                         openingLeaf: range.lowerBound == 0 ? openingLeaf : nil,
                                          continuedCaption: continuedCaption)
             }
             var breaks = Set(authoredBreaks.filter { $0 > max(start, continuation ?? start) })
@@ -4552,7 +4552,8 @@ public final class EBookLayout {
                                             bounds: [CGRect], mode: EBookWritingMode) -> Continuation? {
         func fits(_ part: Page, in slot: CGRect) -> Bool {
             if let table = part.table {
-                return mode != .horizontal && slot.contains(table.frame)
+                // A scrolling table occupies only its viewport, not the entire fragment.
+                return (mode != .horizontal || table.needsScroll) && slot.contains(table.frame)
             }
             return !part.columns.isEmpty && part.columns.allSatisfy { slot.contains($0.bounds) }
                 && part.inlineTables.allSatisfy { slot.contains($0.frame) }
