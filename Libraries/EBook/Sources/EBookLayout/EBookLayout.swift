@@ -4552,7 +4552,7 @@ public final class EBookLayout {
                                             bounds: [CGRect], mode: EBookWritingMode) -> Continuation? {
         func fits(_ part: Page, in slot: CGRect) -> Bool {
             if let table = part.table {
-                return mode != .horizontal && !table.needsScroll && slot.contains(table.frame)
+                return mode != .horizontal && slot.contains(table.frame)
             }
             return !part.columns.isEmpty && part.columns.allSatisfy { slot.contains($0.bounds) }
                 && part.inlineTables.allSatisfy { slot.contains($0.frame) }

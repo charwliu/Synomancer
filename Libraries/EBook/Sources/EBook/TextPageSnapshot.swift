@@ -81,7 +81,14 @@ import enum GraphicsCore.TextIndexError
         pageStartCFI = layout.logicalRange(onPage: page.index).flatMap {
             layout.chapter.pointSelector(at: $0.lowerBound, affinity: .after)
         }
-        selectionRange = capture.selectedRects.isEmpty ? nil : page.selection
+        // Panning may hide a selection endpoint without changing its chapter or CFI.
+        if capture.selectedRects.isEmpty, let range = page.selection,
+           layout.pages[page.index].table?.needsScroll == true,
+           !layout.tableSelectionRects(for: range, onPage: page.index).isEmpty {
+            selectionRange = range
+        } else {
+            selectionRange = capture.selectedRects.isEmpty ? nil : page.selection
+        }
         selectionCFI = selectionRange.flatMap(layout.chapter.selector)
         selectionRects = viewport.localRects(capture.selectedRects)
         highlightRects = capture.highlightRects.map(viewport.localRects)

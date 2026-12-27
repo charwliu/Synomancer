@@ -10,6 +10,8 @@ import EBookLayout
         public let pageStartCFI: String?
         /// The visible text column in spread viewport coordinates.
         public let frame: CGRect
+        /// Captured independently for each leaf in original page coordinates.
+        public let tableViewport: EBookLayout.TableViewport?
         public let selectionRange: Range<Int>?
         public let selectionCFI: String?
         public let selectionRects: [CGRect]
@@ -21,6 +23,7 @@ import EBookLayout
         public let leaf: Leaf
         /// Point in the originating chapter layout's page coordinates.
         public let pagePoint: CGPoint
+        public var tablePoint: CGPoint? { leaf.tableViewport?.contentPoint(pagePoint) }
     }
 
     public struct SelectionEndpoint: Sendable {
@@ -35,8 +38,8 @@ import EBookLayout
     }
 
     package let viewport: EBookArtworkSurface.Viewport
-    package let leading: EBookTextPageSnapshot
-    package let following: EBookTextPageSnapshot
+    public let leading: EBookTextPageSnapshot
+    public let following: EBookTextPageSnapshot
     public let leaves: [Leaf]
     public let chapterSelection: ChapterSelection?
     public var crop: CGRect { viewport.crop }
@@ -65,7 +68,8 @@ import EBookLayout
         let viewport = try EBookArtworkSurface.Viewport(bounds: bounds, crop: crop, pixelsPerPoint: pixelsPerPoint)
         let companion = EBookNativePage(layout: following.layout, index: following.index,
                                          selection: following.selection, highlights: following.highlights,
-                                         rubyMatch: following.rubyMatch, fillsPaper: false, tableOnly: following.tableOnly)
+                                         rubyMatch: following.rubyMatch, fillsPaper: false,
+                                         tableOffset: following.tableViewport?.offset ?? 0)
         guard let first = try EBookTextPageSnapshot(leading, crop: nil, pixelsPerPoint: pixelsPerPoint, pairedChapter: true),
               let next = try EBookTextPageSnapshot(companion, crop: secondFrame, pixelsPerPoint: pixelsPerPoint)
         else { return nil }
@@ -79,6 +83,7 @@ import EBookLayout
             return Leaf(spineIndex: page.spineIndex, pageIndex: index, pageStartCFI: page.pageStartCFI,
                         frame: visibleFrame.isEmpty ? .null :
                             visibleFrame.offsetBy(dx: -viewport.crop.minX, dy: -viewport.crop.minY),
+                        tableViewport: page.tableViewport,
                         selectionRange: page.selectionRange, selectionCFI: page.selectionCFI,
                         selectionRects: localRects(page.selectionRects), highlightRects: page.highlightRects.map(localRects))
         }

@@ -417,7 +417,8 @@ struct EBookReadingSurface: View {
         let next = continuation.layout
         let markup = pageMarkup(in: next)
         return .init(layout: next, crop: continuation.frame, selection: markup.selection,
-                     highlights: next.pageHighlights(markup.highlights, onPage: 0))
+                     highlights: next.pageHighlights(markup.highlights, onPage: 0),
+                     tableOffset: tableOffset(for: pageAddress(in: next, index: 0), in: next) ?? 0)
     }
 
     private func pageContent(_ layout: EBookLayout, index: Int, crop: CGRect? = nil, joinsSpread: Bool = false,
@@ -425,7 +426,12 @@ struct EBookReadingSurface: View {
                              artworkDrawnBySpread: Bool = false) -> some View {
         let continuous = crop != nil && !joinsSpread
         var page = EBookPageView(layout: layout, index: index, viewportCrop: crop)
+        let address = pageAddress(in: layout, index: index)
+        let sharedSpread = spreadCompanion != nil || artworkDrawnBySpread
         page.spreadCompanion = spreadCompanion
+        if spreadCompanion != nil {
+            page.spreadTableOffset = tableOffset(for: address, in: layout) ?? 0
+        }
         page.artworkDrawnBySpread = artworkDrawnBySpread
         page.usesContinuousArtwork = continuous && session.continuousWritingMode == layout.writingMode
         let markup = pageMarkup(in: layout)
@@ -439,6 +445,11 @@ struct EBookReadingSurface: View {
         if layout === session.layout {
             page.rubyMatch = session.rubySearchMatch
             if index == session.pageIndex { page.tableFocus = session.readingOffset }
+        }
+        if artworkDrawnBySpread, layout.pages[index].table?.needsScroll == true,
+           let start = speech.readingHighlight(for: session.speechID)?.start,
+           start.section == layout.chapter.spineIndex {
+            page.tableFocus = start.offset
         }
         if let cursor = session.readingCursor, cursor.section == layout.chapter.spineIndex,
            page.selection == nil, layout.logicalRange(onPage: index)?.contains(cursor.offset) == true {
@@ -508,7 +519,7 @@ struct EBookReadingSurface: View {
         }
         #endif
         #if os(iOS)
-        if acceptsArrows, session.supportsSpineSelection, layout.pages[index].table == nil, !usesPadTextSelection {
+        if acceptsArrows, session.supportsSpineSelection, sharedSpread || layout.pages[index].table == nil, !usesPadTextSelection {
             page.onWordPress = { beginWordSelection(at: $0, index: index, in: layout) }
             page.onWordPressEnd = { cancelled in
                 // The enclosing gesture continues across pages. This also handles
@@ -535,7 +546,6 @@ struct EBookReadingSurface: View {
         if pageMode, !joinsSpread, !session.fixed, layout.pages[index].table == nil, session.curlsPages {
             page.curlRight = session.pageTurnRight
         }
-        let address = pageAddress(in: layout, index: index)
         #if os(macOS)
         if pageMode, !session.fixed {
             page.frameAddress = address
@@ -585,13 +595,18 @@ struct EBookReadingSurface: View {
                     else { showPadMenu(.selection) }
                 }
             }
-            if session.supportsSpineSelection, layout.pages[index].table == nil {
+            if session.supportsSpineSelection, sharedSpread || layout.pages[index].table == nil {
                 page.onPadSelectionDrag = { origin, current, beginsAtWord, fromPencil in
                     guard grabbedHandle == nil, let frame = pageFrames[address] else { return }
                     padMenuTarget = nil
                     beginPadSelectionPreview(fromPencil: fromPencil)
-                    updateDrag(from: CGPoint(x: origin.x + frame.minX, y: origin.y + frame.minY),
-                               to: CGPoint(x: current.x + frame.minX, y: current.y + frame.minY), beginsAtWord: beginsAtWord)
+                    // Table gestures originate in fragment coordinates, including the scrolled part.
+                    let shift = layout.pages[index].table?.viewport(at: tableOffset(for: address, in: layout) ?? 0)
+                        .contentOrigin ?? .zero
+                    func surfacePoint(_ point: CGPoint) -> CGPoint {
+                        CGPoint(x: point.x + frame.minX + shift.x, y: point.y + frame.minY + shift.y)
+                    }
+                    updateDrag(from: surfacePoint(origin), to: surfacePoint(current), beginsAtWord: beginsAtWord)
                 }
             }
         }
@@ -1406,20 +1421,33 @@ struct EBookReadingSurface: View {
 
     private func pagePoint(at position: CGPoint, in layout: EBookLayout) -> (index: Int, point: CGPoint)? {
         let identity = ObjectIdentifier(layout)
-        guard let (key, frame) = pageFrames.first(where: { $0.key.layout == identity && $0.value.contains(position) }) else { return nil }
+        guard let (key, frame) = pageFrames.first(where: {
+            !$0.key.tableContent && $0.key.layout == identity && $0.key.presentation == session.presentation
+                && $0.value.contains(position)
+        }) else { return nil }
         return (key.page, CGPoint(x: position.x - frame.minX, y: position.y - frame.minY))
     }
 
     private func selectionPage(at position: CGPoint) -> (layout: EBookLayout, index: Int, point: CGPoint)? {
-        if let continuation = session.visibleContinuation, let hit = pagePoint(at: position, in: continuation.layout),
+        let continuation = session.visibleContinuation
+        func selectionPoint(_ point: CGPoint, in layout: EBookLayout, index: Int) -> CGPoint? {
+            guard let table = layout.pages[index].table else { return point }
+            guard continuation?.isChapterOpening == true else { return nil }
+            let offset = tableOffset(for: pageAddress(in: layout, index: index), in: layout) ?? 0
+            return table.viewport(at: offset).contentPoint(point)
+        }
+        if let continuation, let hit = pagePoint(at: position, in: continuation.layout),
            continuation.frame.contains(hit.point) {
-            return (continuation.layout, hit.index, hit.point)
+            return selectionPoint(hit.point, in: continuation.layout, index: hit.index).map {
+                (continuation.layout, hit.index, $0)
+            }
         }
         let layouts = session.continuousWritingMode == nil ? [session.layout].compactMap { $0 } : session.continuousLayouts
         for layout in layouts where !layout.chapter.isFixedPage {
-            if let hit = pagePoint(at: position, in: layout), layout.pages[hit.index].table == nil,
-               session.continuousWritingMode.map({ layout.continuousFrame(onPage: hit.index, mode: $0).contains(hit.point) }) ?? true {
-                return (layout, hit.index, hit.point)
+            if let hit = pagePoint(at: position, in: layout),
+               session.continuousWritingMode.map({ layout.continuousFrame(onPage: hit.index, mode: $0).contains(hit.point) }) ?? true,
+               let point = selectionPoint(hit.point, in: layout, index: hit.index) {
+                return (layout, hit.index, point)
             }
         }
         return nil
@@ -1431,12 +1459,20 @@ struct EBookReadingSurface: View {
         return continuation?.chapter.spineIndex == section ? continuation : nil
     }
 
+    // selectionPage already maps table points into the scrolled fragment.
+    private func selectionHit(_ target: (layout: EBookLayout, index: Int, point: CGPoint)) -> EBookLayout.Hit? {
+        if target.layout.pages[target.index].table != nil {
+            return target.layout.tableHit(at: target.point, onPage: target.index)
+        }
+        return target.layout.hit(at: target.point, onPage: target.index)
+    }
+
     private func updateDrag(from origin: CGPoint, to current: CGPoint, beginsAtWord: Bool) {
         if !trackingDrag {
             guard let start = selectionPage(at: origin) else { return }
             if beginsAtWord {
                 beginWordSelection(at: start.point, index: start.index, in: start.layout)
-            } else if let hit = start.layout.hit(at: start.point, onPage: start.index) {
+            } else if let hit = selectionHit(start) {
                 session.interactWithContinuousPage(start.layout, index: start.index)
                 session.beginSpineSelection(hit.logicalOffset..<hit.logicalOffset, on: start.layout)
                 trackingDrag = session.draggingSpineSelection
@@ -1464,7 +1500,7 @@ struct EBookReadingSurface: View {
     private func updateFocus(at position: CGPoint, edgePosition: CGPoint) {
         guard let layout = session.layout else { return }
         if let position = selectionPage(at: position),
-           let hit = position.layout.hit(at: position.point, onPage: position.index) {
+           let hit = selectionHit(position) {
             session.interactWithContinuousPage(position.layout, index: position.index)
             session.extendSpineSelection(to: hit.logicalOffset, on: position.layout)
         }
@@ -1793,7 +1829,8 @@ struct EBookReadingSurface: View {
         guard acceptsArrows, let layout = session.layout,
               viewport.width > 0, viewport.height > 0, layout.pages.indices.contains(session.pageIndex),
               pageMode || usesFixedPageViewport else { return nil }
-        if let table = layout.pages[session.pageIndex].table, table.needsScroll { return nil }
+        if layout.pages[session.pageIndex].table?.needsScroll == true
+            || session.visibleContinuation?.layout.pages.first?.table?.needsScroll == true { return nil }
         let offset = session.isReadingPanels ? session.fixedPanOffset() : nil
         return transitionScene(layout, spread: session.fixedSpread, index: session.pageIndex, viewport: viewport,
                                identity: session.presentation, requireWholePage: offset == nil, viewportOffset: offset)

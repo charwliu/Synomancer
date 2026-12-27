@@ -72,10 +72,11 @@ struct EBookPageView: View {
         let crop: CGRect
         let selection: Range<Int>?
         let highlights: [EBookLayout.Highlight]
+        let tableOffset: CGFloat
 
         static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.layout === rhs.layout && lhs.crop == rhs.crop &&
-                lhs.selection == rhs.selection && lhs.highlights == rhs.highlights
+                lhs.selection == rhs.selection && lhs.highlights == rhs.highlights && lhs.tableOffset == rhs.tableOffset
         }
     }
 
@@ -83,6 +84,7 @@ struct EBookPageView: View {
     let index: Int
     var viewportCrop: CGRect?
     var spreadCompanion: SpreadCompanion?
+    var spreadTableOffset: CGFloat = 0
     var artworkDrawnBySpread = false
     var usesContinuousArtwork = false
     var selection: Range<Int>?
@@ -147,6 +149,7 @@ struct EBookPageView: View {
         guard let previous, previous.layout === layout, previous.index == index else { return .content }
         // A new presentation also needs a paint acknowledgement on macOS.
         if previous.frameAddress != frameAddress || previous.viewportCrop != viewportCrop
+            || previous.spreadTableOffset != spreadTableOffset
             || previous.spreadCompanion != spreadCompanion || previous.artworkDrawnBySpread != artworkDrawnBySpread
             || previous.usesContinuousArtwork != usesContinuousArtwork
             || previous.readingCaret != readingCaret || previous.selection != selection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
@@ -424,10 +427,10 @@ struct EBookPageView: View {
 
     private func drawSpread(_ spreadCompanion: SpreadCompanion, in context: CGContext, fillsPaper: Bool) {
         let leading = EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights,
-                                      rubyMatch: rubyMatch, fillsPaper: fillsPaper)
+                                      rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOffset: spreadTableOffset)
         let following = EBookNativePage(layout: spreadCompanion.layout, index: 0,
                                         selection: spreadCompanion.selection, highlights: spreadCompanion.highlights,
-                                        fillsPaper: false)
+                                        fillsPaper: false, tableOffset: spreadCompanion.tableOffset)
         ReaderPageRenderer.display.draw([EBookRenderSheet(page: leading),
                                          EBookRenderSheet(page: following, clip: spreadCompanion.crop)], in: context)
     }

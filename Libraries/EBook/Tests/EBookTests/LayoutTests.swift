@@ -437,6 +437,84 @@ extension LayoutTests {
     }
 
     @MainActor
+    func testCrossChapterScrollingVerticalTables() async throws {
+        for mode in ["vertical-rl", "vertical-lr"] {
+            let rtl = mode == "vertical-rl"
+            func section(first: Bool) -> String {
+                let vertical = first == rtl
+                let cells = (1...18).map { vertical ? "<td>港口\($0)</td>" : "<td>Port\($0)</td>" }.joined()
+                return """
+                <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+                body { writing-mode: \(mode); font-size: 18px }
+                table { writing-mode: \(vertical ? mode : "horizontal-tb"); border-collapse: collapse }
+                td { border: 1px solid #356; background-color: #e4ebe8 }
+                </style></head><body>\(first ? "<p>港口清单。</p>" : "")
+                <table><tbody><tr>\(cells)</tr></tbody></table>\(first ? "" : "<p>清单结束。</p>")</body></html>
+                """
+            }
+            var book = try LayoutBook([section(first: true), section(first: false)], standalone: true)
+            book.readingDirection = rtl ? "rtl" : "ltr"
+            let host = try spreadSection(book, 0)
+            let last = try XCTUnwrap(host.pages.indices.last)
+            let opening = try XCTUnwrap(host.followingContinuation, mode)
+            let next = opening.layout
+            let direct = try spreadSection(book, 1)
+            XCTAssertEqual(direct.openingLeaf, opening.frame)
+            XCTAssertEqual(host.positionPageCenters(onPage: last).map { $0 > 0.5 }, [rtl, !rtl])
+            XCTAssertEqual(direct.positionPageCenters(onPage: 0).map { $0 > 0.5 }, [!rtl])
+            let first = try XCTUnwrap(host.pages[last].table)
+            let second = try XCTUnwrap(next.pages[0].table)
+            XCTAssertTrue(first.needsScroll && second.needsScroll)
+            XCTAssertEqual(second.frame, direct.pages[0].table?.frame)
+            let start = try XCTUnwrap(first.fragment.cells.first).source.range.lowerBound
+            let end = try XCTUnwrap(second.fragment.cells.last).source.range.upperBound
+            var previous: EBookTextSpreadSnapshot?
+            var previousCells = [0, 0]
+            for (i, j) in [(0, 0), (9, 0), (9, 17), (17, 9)] {
+                let a = try XCTUnwrap(first.fragment.cells.dropFirst(i).first).source.range
+                let b = try XCTUnwrap(second.fragment.cells.dropFirst(j).first).source.range
+                let x = try XCTUnwrap(host.tableScrollOffset(for: a.lowerBound, onPage: last))
+                let y = try XCTUnwrap(next.tableScrollOffset(for: b.lowerBound, onPage: 0))
+                XCTAssertEqual(direct.tableScrollOffset(for: b.lowerBound, onPage: 0), y)
+                let leading = EBookNativePage(layout: host, index: last, selection: start..<host.chapter.text.length,
+                                              tableOffset: x)
+                let following = EBookNativePage(layout: next, index: 0, selection: 0..<end, fillsPaper: false,
+                                                tableOffset: y)
+                let spread = try XCTUnwrap(EBookTextSpreadSnapshot(leading: leading, following: following))
+                if let previous {
+                    XCTAssertEqual(previous.chapterSelection?.start.cfi, spread.chapterSelection?.start.cfi)
+                    XCTAssertEqual(previous.chapterSelection?.end.cfi, spread.chapterSelection?.end.cfi)
+                    for k in 0...1 {
+                        let old = previous.leaves[k], new = spread.leaves[k]
+                        XCTAssertEqual(old.frame, new.frame)
+                        XCTAssertEqual(old.tableViewport?.offset != new.tableViewport?.offset, previousCells[k] != [i, j][k])
+                        if old.tableViewport?.offset == new.tableViewport?.offset {
+                            XCTAssertEqual(old.selectionRects, new.selectionRects)
+                        }
+                    }
+                }
+                previousCells = [i, j]
+                previous = spread
+                if i == 0 {
+                    // Both selection endpoints are scrolled out of sight.
+                    let tail = try XCTUnwrap(first.fragment.cells.last).source.range.lowerBound
+                    let head = try XCTUnwrap(second.fragment.cells.first).source.range.upperBound
+                    let hidden = try XCTUnwrap(EBookTextSpreadSnapshot(
+                        leading: EBookNativePage(layout: host, index: last, selection: tail..<host.chapter.text.length),
+                        following: EBookNativePage(layout: next, index: 0, selection: 0..<head,
+                                                   tableOffset: try XCTUnwrap(next.tableScrollOffset(for: end - 1, onPage: 0)))))
+                    XCTAssertTrue(hidden.leaves.allSatisfy { $0.selectionRects.isEmpty })
+                    XCTAssertEqual(hidden.chapterSelection?.start.offset, tail)
+                    XCTAssertEqual(hidden.chapterSelection?.end.offset, head)
+                }
+                try await checkSpread(leading, following, rtl: rtl, mixed: false, direction: "nested \(mode) \(i)-\(j)",
+                                      leadingSpeech: a, followingSpeech: b)
+                if i == 17 { try await checkSpreadFallback(leading: leading, following: following) }
+            }
+        }
+    }
+
+    @MainActor
     func testCrossChapterVerticalTables() async throws {
         for mode in ["vertical-rl", "vertical-lr"] {
             for count in [2, 26] {
@@ -517,7 +595,8 @@ extension LayoutTests {
         func page(_ native: EBookNativePage, speaking range: Range<Int>?) -> EBookNativePage {
             let marks: [EBookLayout.Highlight] = range.map { [.init(markID: nil, range: $0, color: .blue)] } ?? []
             return .init(layout: native.layout, index: native.index, selection: native.selection,
-                         highlights: marks, fillsPaper: native.fillsPaper)
+                         highlights: marks, fillsPaper: native.fillsPaper,
+                         tableOffset: native.tableViewport?.offset ?? 0)
         }
         let readingFirst = page(leading, speaking: leadingSpeech)
         let readingNext = page(following, speaking: followingSpeech)
@@ -553,7 +632,22 @@ extension LayoutTests {
             XCTAssertEqual(nativeChapter.logicalRange(for: try XCTUnwrap(leaf.selectionCFI)), range)
             XCTAssertEqual(nativeChapter.logicalPoint(for: try XCTUnwrap(leaf.pageStartCFI), affinity: .after),
                            native.layout.logicalRange(onPage: native.index)?.lowerBound)
-            let actual = native.layout.selectionRects(for: range, onPage: native.index)
+            let actual: [CGRect]
+            if let window = native.tableViewport, native.layout.pages[native.index].table?.needsScroll == true {
+                XCTAssertEqual(leaf.tableViewport?.offset, window.offset)
+                actual = native.layout.tableSelectionRects(for: range, onPage: native.index)
+                    .map(window.pageRect).filter { !$0.isEmpty }
+                let mark = try XCTUnwrap((i == 0 ? full : advanced).leaves[i].highlightRects.first?.first)
+                let position = try XCTUnwrap(cropped.locate(CGPoint(x: mark.midX - crop.minX, y: mark.midY - crop.minY)))
+                let local = try XCTUnwrap(position.tablePoint)
+                let offset = try XCTUnwrap(native.layout.tableHit(at: local, onPage: native.index)).logicalOffset
+                XCTAssertTrue((i == 0 ? leadingSpeech : followingSpeech).contains(offset))
+                let cfi = try XCTUnwrap(nativeChapter.pointSelector(at: offset, affinity: .after))
+                XCTAssertEqual(native.layout.pageIndex(forSelector: cfi), native.index)
+                XCTAssertEqual(nativeChapter.logicalPoint(for: cfi, affinity: .after), offset)
+            } else {
+                actual = native.layout.selectionRects(for: range, onPage: native.index)
+            }
             XCTAssertEqual(leaf.selectionRects, actual.map { $0.intersection(leaf.frame) }.filter { !$0.isEmpty })
             let anchorRect = try XCTUnwrap(leaf.selectionRects.first)
             let point = CGPoint(x: anchorRect.midX, y: anchorRect.midY)
@@ -562,7 +656,8 @@ extension LayoutTests {
             XCTAssertEqual(hit.leaf.pageIndex, native.index)
             XCTAssertEqual(hit.pagePoint.x, point.x, accuracy: 0.01)
             XCTAssertEqual(hit.pagePoint.y, point.y, accuracy: 0.01)
-            let text = try XCTUnwrap(native.layout.hit(at: hit.pagePoint, onPage: hit.leaf.pageIndex))
+            let text = try XCTUnwrap(hit.tablePoint.map { native.layout.tableHit(at: $0, onPage: native.index) }
+                                     ?? native.layout.hit(at: hit.pagePoint, onPage: hit.leaf.pageIndex))
             XCTAssertTrue(range.contains(text.logicalOffset))
         }
         XCTAssertFalse(full.leaves[0].highlightRects.flatMap { $0 }.isEmpty)
@@ -729,15 +824,16 @@ extension LayoutTests {
         XCTAssertEqual(try rgba(actual.output), expected)
 
         let metal = EBookMetalPageRenderer(renderer: try MVGRenderer(device: device))
-        let clip = try XCTUnwrap(leading.layout.pages[leading.index].continuation?.frame)
-        let readyLeaf = try XCTUnwrap(EBookTextPageSnapshot(following, crop: clip))
-        let renderer = EBookTextSpreadRenderer(system: { try system.render($0) }, mvg: { _ in
-            _ = try await metal.render(readyLeaf)
-            throw EBookFallbackReason.unsupported
-        })
-        let result = try await renderer.render(spread)
-        guard case .fallback(.unsupported) = result.path else { return XCTFail("Expected a whole-spread fallback") }
-        XCTAssertEqual(try rgba(result.output), expected)
+        // Fail either leaf after its sibling has completed. No partial result may escape.
+        for readyLeaf in [spread.leading, spread.following] {
+            let renderer = EBookTextSpreadRenderer(system: { try system.render($0) }, mvg: { _ in
+                _ = try await metal.render(readyLeaf)
+                throw EBookFallbackReason.unsupported
+            })
+            let result = try await renderer.render(spread)
+            guard case .fallback(.unsupported) = result.path else { return XCTFail("Expected a whole-spread fallback") }
+            XCTAssertEqual(try rgba(result.output), expected)
+        }
     }
 
     private func scrollLayouts(_ fixture: String, paths: [String]) throws -> [EBookLayout] {
