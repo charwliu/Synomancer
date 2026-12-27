@@ -730,6 +730,14 @@ public final class EBookLayout {
         let item: EmbeddedFormula
         /// @brief 公式在栏坐标系下缩放后的绘制与命中矩形。
         let rect: CGRect
+        let vertical: Bool
+
+        /// 公式局部坐标映射到栏坐标。竖排以右上角为原点，顺时针旋转四分之一圈。
+        var transform: CGAffineTransform {
+            vertical
+                ? CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: rect.maxX, ty: rect.minY)
+                : CGAffineTransform(translationX: rect.minX, y: rect.minY)
+        }
     }
 
     /**
@@ -3266,7 +3274,7 @@ public final class EBookLayout {
         }
         let tables = dedicated.map { [$0] } ?? page.inlineTables
         let verticalProse = writingMode != .horizontal
-            && !pairedChapter && tables.isEmpty && !containsTableOrInlineArtwork(onPage: index)
+            && !pairedChapter && tables.isEmpty
         let allowsVertical = verticalProse || page.table?.needsVerticalScroll == true
         guard !chapter.isFixedPage, page.fixedDrawing == nil, page.image == nil,
               page.floatingImages.isEmpty, page.spanningImages.isEmpty, page.followingIllustration == nil,
@@ -3358,14 +3366,18 @@ public final class EBookLayout {
             for row in inlineObjects {
                 for placement in row.formulas {
                     let item = placement.item
+                    builder.commands += [.save, .transform(placement.transform)]
                     switch item.drawing {
                     case .math(let math):
-                        let baseline = CGPoint(x: placement.rect.minX, y: placement.rect.minY + item.ascent * item.pageScale)
+                        let baseline = CGPoint(x: 0, y: item.ascent * item.pageScale)
                         try math.appendArtwork(to: &builder, baseline: baseline, scale: item.pageScale,
                                                extractor: extractor, fontIDs: &fontIDs)
                     case .image(let reference):
-                        try appendArtworkImage(.init(reference: reference, rect: placement.rect), to: &builder, followsTheme: false)
+                        let size = CGSize(width: item.width * item.pageScale, height: item.size.height * item.pageScale)
+                        try appendArtworkImage(.init(reference: reference, rect: CGRect(origin: .zero, size: size)),
+                                               to: &builder, followsTheme: false)
                     }
+                    builder.commands.append(.restore)
                 }
                 for image in row.images { try appendArtworkImage(image, to: &builder) }
             }
@@ -3568,12 +3580,7 @@ public final class EBookLayout {
             for note in rubyPlacements(on: line) { drawRuby(note, mode: line.mode, in: context) }
             for placement in formulaPlacements(on: line) {
                 context.saveGState()
-                if line.mode == .horizontal {
-                    context.translateBy(x: placement.rect.minX, y: placement.rect.minY)
-                } else {
-                    context.translateBy(x: placement.rect.maxX, y: placement.rect.minY)
-                    context.rotate(by: .pi / 2)
-                }
+                context.concatenate(placement.transform)
                 drawFormulaFragment(placement.item, in: context, scale: placement.item.pageScale)
                 context.restoreGState()
             }
@@ -3666,7 +3673,7 @@ public final class EBookLayout {
                 rect = CGRect(x: line.baseline.x - item.descent * scale, y: line.baseline.y + start,
                               width: item.size.height * scale, height: item.width * scale)
             }
-            return FormulaPlacement(item: item, rect: rect)
+            return FormulaPlacement(item: item, rect: rect, vertical: line.mode != .horizontal)
         }
     }
 

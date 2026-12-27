@@ -78,10 +78,14 @@ private struct FileLayoutBook: ChapterFlowPublication {
     }
 
     func chapter(at index: Int) throws -> ParsedChapter {
+        try chapter(at: index, transform: { $0 })
+    }
+
+    func chapter(at index: Int, transform: (Data) -> Data) throws -> ParsedChapter {
         let path = paths[index]
         let bytes = try XCTUnwrap(data(for: .init(path: path), limit: LayoutResourceLimit.bytes))
         var builder = EBookChapterBuilder(support: TestStyles.self, reference: .init(path: path))
-        try builder.read(Markup.read(bytes), publicationLanguage: language, fixedMarkup: fixed != nil,
+        try builder.read(Markup.read(transform(bytes)), publicationLanguage: language, fixedMarkup: fixed != nil,
                          stylesheetPublication: self, fixedPageSize: fixed)
         return builder.finish(spineIndex: index, packageSteps: spine[index].cfiSteps, imagePage: nil,
                               fixedMarkup: fixed != nil, fixedPageSize: fixed)
@@ -719,14 +723,28 @@ extension LayoutTests {
         XCTAssertEqual(try rgba(recovered.output), expected)
     }
 
-    private func inlineArtworkLayout(pendingImage: Bool = false) throws -> EBookLayout {
+    private func inlineArtworkLayout(pendingImage: Bool = false, direction: String? = nil) throws -> EBookLayout {
         let url = try XCTUnwrap(Bundle.module.url(forResource: "inline-artwork", withExtension: "epub",
                                                   subdirectory: "Fixtures"))
         let book = try FileLayoutBook(source: .archive(Archive(file: url)), paths: ["chapter.xhtml"])
-        let chapter = try book.chapter(at: 0)
+        // Reuse the same four objects in both vertical flows, with ordinary CJK prose.
+        let chapter = try book.chapter(at: 0) { bytes in
+            guard let direction else { return bytes }
+            let source = String(decoding: bytes, as: UTF8.self)
+                .replacingOccurrences(of: "<body>", with: "<body style=\"writing-mode: \(direction)\">")
+                .replacingOccurrences(of: "The chart shows a ", with: "码头旁有")
+                .replacingOccurrences(of: " beside the pier.\nCheck the ", with: "，请核对")
+                .replacingOccurrences(of: " before crossing.", with: "再渡河。")
+                .replacingOccurrences(of: "Start the calculation with ", with: "开始计算")
+                .replacingOccurrences(of: " and read the result aloud.", with: "并读出结果。")
+                .replacingOccurrences(of: "The printed legend uses ", with: "图例使用")
+                .replacingOccurrences(of: " as a reference. The final note stays in place.", with: "作为参照。")
+            return Data(source.utf8)
+        }
         var appearance = LayoutAppearance()
         appearance.theme = .paper
-        let configuration = EBookLayout.Configuration(viewport: CGSize(width: 500, height: 250), appearance: appearance)
+        let viewport = CGSize(width: 500, height: direction == nil ? 250 : 480)
+        let configuration = EBookLayout.Configuration(viewport: viewport, appearance: appearance)
         var images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
         if pendingImage { images[.init(path: "flag.png")] = .pending }
         return try EBookLayout(package: book, chapter: chapter, configuration: configuration, imageDimensions: images)
@@ -734,7 +752,20 @@ extension LayoutTests {
 
     @MainActor
     func testInlineArtworkSharedPageSnapshots() async throws {
-        let layout = try inlineArtworkLayout()
+        try await checkInlineArtwork(direction: nil)
+    }
+
+    @MainActor
+    func testVerticalInlineArtworkSnapshots() async throws {
+        for direction in ["vertical-rl", "vertical-lr"] {
+            try await checkInlineArtwork(direction: direction)
+            try await checkInlineFallback(direction: direction)
+        }
+    }
+
+    @MainActor
+    private func checkInlineArtwork(direction: String?) async throws {
+        let layout = try inlineArtworkLayout(direction: direction)
         XCTAssertEqual(layout.pages.count, 1)
         let chapter = layout.chapter
         let size = layout.pages[0].size
@@ -744,6 +775,11 @@ extension LayoutTests {
         let dial = try XCTUnwrap(blocks.first { $0.isImage && $0.label == "Tide dial" })
         let formula = try XCTUnwrap(blocks.first { $0.formula != nil && $0.label == "Root fraction" })
         let fallbackImage = try XCTUnwrap(blocks.first { $0.formula != nil && $0.label == "Printed symbol" })
+        if let direction {
+            XCTAssertEqual(layout.writingMode, direction == "vertical-rl" ? .verticalRightToLeft : .verticalLeftToRight)
+            XCTAssertEqual(flag.frame.midX > fallbackImage.frame.midX, direction == "vertical-rl")
+            XCTAssertLessThan(flag.frame.midY, dial.frame.midY)
+        }
         for (image, filename) in [(flag, "flag.png"), (dial, "dial.svg")] {
             let point = CGPoint(x: image.frame.midX, y: image.frame.midY)
             XCTAssertEqual(layout.imagePreview(at: point, onPage: 0)?.reference.path, filename)
@@ -755,8 +791,8 @@ extension LayoutTests {
         }
 
         let text = chapter.text.string as NSString
-        let before = try XCTUnwrap(Range(text.range(of: "calculation")))
-        let after = try XCTUnwrap(Range(text.range(of: "read the result")))
+        let before = try XCTUnwrap(Range(text.range(of: direction == nil ? "calculation" : "计算")))
+        let after = try XCTUnwrap(Range(text.range(of: direction == nil ? "read the result" : "读出结果")))
         let selection = before.lowerBound..<after.upperBound
         let highlight = EBookLayout.Highlight(markID: nil, range: formula.source, color: .blue)
         let marked = EBookNativePage(layout: layout, index: 0, selection: selection, highlights: [highlight])
@@ -786,7 +822,7 @@ extension LayoutTests {
             system.draw(marked, in: context)
         }
         let base = try rgba(normal.output)
-        assertFixedPixels(native, base, label: "inline artwork native")
+        assertFixedPixels(native, base, label: "\(direction ?? "horizontal") inline artwork native")
         let paintedPage = try rgba(width, height) { context in
             context.translateBy(x: 0, y: CGFloat(height))
             context.scaleBy(x: 1, y: -1)
@@ -794,6 +830,16 @@ extension LayoutTests {
         }
         XCTAssertTrue(base == paintedPage, "Native backing receives the completed snapshot")
 
+        if let direction {
+            // Check the formula regions independently so blank paper cannot hide rotation errors.
+            for object in [formula, fallbackImage] {
+                let detail = try XCTUnwrap(EBookTextPageSnapshot(marked, crop: object.frame.integral, pixelsPerPoint: 2))
+                let output = try await coordinator.render(detail)
+                guard case .mvg = output.path else { return XCTFail("Unexpected formula fallback") }
+                assertFixedPixels(try rgba(system.render(detail)), try rgba(output.output),
+                                  label: "\(direction) \(object.label) detail 2×")
+            }
+        }
         let quietGPU = try await coordinator.render(noSpeech)
         guard case .mvg = quietGPU.path else { return XCTFail("Unexpected inline page fallback") }
         let systemBaseline = try rgba(system.render(noSpeech)), metalBaseline = try rgba(quietGPU.output)
@@ -802,7 +848,7 @@ extension LayoutTests {
             guard case .mvg = output.path else { return XCTFail("Unexpected inline object fallback") }
             let metalBytes = try rgba(output.output)
             assertFixedPixels(try rgba(system.render(snapshot)), metalBytes,
-                              label: "inline artwork \(snapshot.pixelsPerPoint)× system/Metal")
+                              label: "\(direction ?? "horizontal") inline artwork \(snapshot.pixelsPerPoint)× system/Metal")
             guard snapshot.crop == full.crop else { continue }
             let objectInk: [(EBookLayout.AccessibilityBlock, (UInt8, UInt8, UInt8) -> Bool)] = [
                 (flag, { r, g, b in Int(r) > Int(g) + 65 && Int(r) > Int(b) + 65 }),
@@ -836,10 +882,15 @@ extension LayoutTests {
 
     @MainActor
     func testInlineArtworkWholePageFallback() async throws {
-        let pending = try inlineArtworkLayout(pendingImage: true)
+        try await checkInlineFallback(direction: nil)
+    }
+
+    @MainActor
+    private func checkInlineFallback(direction: String?) async throws {
+        let pending = try inlineArtworkLayout(pendingImage: true, direction: direction)
         XCTAssertNil(try EBookTextPageSnapshot(EBookNativePage(layout: pending, index: 0)),
                      "Do not publish a snapshot with a missing pending object")
-        let layout = try inlineArtworkLayout()
+        let layout = try inlineArtworkLayout(direction: direction)
         let page = try XCTUnwrap(EBookTextPageSnapshot(EBookNativePage(layout: layout, index: 0), pixelsPerPoint: 2))
         let system = SystemPageRenderer()
         let expected = try rgba(system.render(page))
