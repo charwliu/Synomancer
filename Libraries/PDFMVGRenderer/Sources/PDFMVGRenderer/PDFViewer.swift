@@ -17,6 +17,7 @@ import UniformTypeIdentifiers
     @State private var scope = UUID()
     @State private var exporting = false
     @State private var confirming = false
+    @State private var showOutline = false
     @State private var showAnnotations = false
 
     public init(
@@ -77,6 +78,11 @@ import UniformTypeIdentifiers
                 get: { model.note != nil || model.active != nil || model.textBox != nil },
                 set: { if !$0 { closeNote() } })
         ) { notePanel }
+        .sheet(isPresented: $showOutline) {
+            if let revision = model.current {
+                ViewerOutline(reader: revision.reader) { model.jump = $0 }
+            }
+        }
         .sheet(isPresented: $showAnnotations) {
             if let revision = model.current {
                 ViewerAnnotations(model: model, revision: revision, page: model.displayPage)
@@ -136,6 +142,11 @@ import UniformTypeIdentifiers
                 } label: {
                     Label("Selection", systemImage: "highlighter")
                 }.disabled(model.selection.isEmpty)
+                Button {
+                    showOutline = true
+                } label: {
+                    Label("Contents", systemImage: "list.bullet.indent")
+                }
                 Button {
                     showAnnotations = true
                 } label: {
@@ -368,6 +379,56 @@ private struct ViewerAnnotations: View {
                 do { items = try await revision.reader.annotations(page) } catch {
                     model.error = String(describing: error)
                 }
+            }
+    }
+}
+
+private struct ViewerOutline: View {
+    let reader: PDFReadingDocument
+    let jump: (Int) -> Void
+    @State private var entries: [PDFOutlineEntry]?
+    @State private var error: String?
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        VStack {
+            Text("Contents").font(.headline)
+            if let error {
+                Text(error)
+            } else if let entries {
+                if entries.isEmpty {
+                    Text("No table of contents")
+                } else {
+                    List(entries) { item in
+                        Group {
+                            switch item.link {
+                            case .page(let number):
+                                Button {
+                                    dismiss()
+                                    jump(number)
+                                } label: {
+                                    HStack {
+                                        Text(item.title)
+                                        Spacer()
+                                        Text(verbatim: String(number)).foregroundStyle(.secondary)
+                                    }
+                                }
+                            case .web(let url):
+                                Link(item.title, destination: url)
+                            case nil:
+                                Text(item.title)
+                            }
+                        }.padding(.leading, CGFloat(min(10, item.level)) * 12)
+                    }
+                }
+            } else {
+                ProgressView()
+            }
+            Button("Close") { dismiss() }
+        }.padding().frame(minWidth: 300, idealWidth: 440, minHeight: 280, idealHeight: 480)
+            .task {
+                do { entries = try await reader.outline() }
+                catch is CancellationError {} catch { self.error = String(describing: error) }
             }
     }
 }

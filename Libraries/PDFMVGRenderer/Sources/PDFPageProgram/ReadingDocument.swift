@@ -5,6 +5,7 @@ import Foundation
 /// scoped to this instance. No display driver is created for text operations.
 public actor PDFReadingDocument {
     let document: CGPDFDocument
+    var namedTargets: [Data: List]?
     var pageNumbers: [Dict: Int]?
     public nonisolated let count: Int
     private let identity = UUID()

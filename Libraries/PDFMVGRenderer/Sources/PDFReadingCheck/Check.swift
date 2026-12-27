@@ -31,6 +31,8 @@ import PDFPageProgram
                 }
                 previous = page
             }
+            let outline = try await doc.outline()
+            print("outline", outline.count, "resolved", outline.filter { $0.link != nil }.count)
             let hits = try await doc.find(term)
             guard let hit = hits.first, try await !doc.selection(from: hit.start, to: hit.end).isEmpty else {
                 throw PDFUnsupported("search")
@@ -81,7 +83,8 @@ import PDFPageProgram
                 try await editor.save(to: dest, expected: editor.revision)
                 let edited = try PDFReadingDocument(data: Data(contentsOf: dest))
                 let updated = try await edited.annotations(page.number)
-                guard updated.count == old.count + 4, updated.last?.contents == "注释 PDF", updated[old.count + 1].contents == "复核 ✓",
+                guard try await edited.outline() == outline,
+                    updated.count == old.count + 4, updated.last?.contents == "注释 PDF", updated[old.count + 1].contents == "复核 ✓",
                     try await edited.text(page.number).text == page.text
                 else { throw PDFUnsupported("saved edit") }
                 print("verified page order and saved annotations", page.number)

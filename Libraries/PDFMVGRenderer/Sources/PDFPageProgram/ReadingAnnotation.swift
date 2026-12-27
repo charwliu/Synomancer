@@ -26,9 +26,9 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let link: PDFReadingLink?
 }
 
-private func string(_ d: Dict, _ key: String) -> String? {
+func string(_ d: Dict, _ key: String, limit: Int = 1 << 20) -> String? {
     var item: CGPDFStringRef?
-    guard CGPDFDictionaryGetString(d, key, &item), let item, CGPDFStringGetLength(item) <= 1 << 20,
+    guard CGPDFDictionaryGetString(d, key, &item), let item, CGPDFStringGetLength(item) <= limit,
         let value = CGPDFStringCopyTextString(item)
     else { return nil }
     return value as String
@@ -64,7 +64,7 @@ private func widget(_ d: Dict) throws -> PDFReadingField {
 }
 
 extension PDFReadingDocument {
-    private func target(_ d: Dict) -> PDFReadingLink? {
+    func target(_ d: Dict) -> PDFReadingLink? {
         let target: List?
         if let action = dict(d, "A") {
             switch name(action, "S") {
@@ -74,11 +74,11 @@ extension PDFReadingDocument {
                     url.host?.isEmpty == false, url.user == nil, url.password == nil
                 else { return nil }
                 return .web(url)
-            case "GoTo": target = list(action, "D")
+            case "GoTo": target = destination(action, "D")
             default: return nil
             }
         } else {
-            target = list(d, "Dest")
+            target = destination(d, "Dest")
         }
         var destination: Dict?
         guard let target, CGPDFArrayGetDictionary(target, 0, &destination), let destination else { return nil }

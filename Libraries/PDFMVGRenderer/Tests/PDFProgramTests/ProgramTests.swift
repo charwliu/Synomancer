@@ -7,7 +7,8 @@ import XCTest
 
 private func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
-    mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false
+    mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
+    catalog: String = ""
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
         "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
@@ -15,7 +16,7 @@ private func fixture(
     let hex = Array("0123456789ABCDEF".utf8)
     let encoded = String(decoding: font.flatMap { [hex[Int($0 >> 4)], hex[Int($0 & 15)]] }, as: UTF8.self) + ">"
     var objects = [
-        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Catalog /Pages 2 0 R \(catalog) >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F 6 0 R /G 9 0 R >> /XObject << /Fm 5 0 R /Im 8 0 R >> /ExtGState << /A << /ca 0.5 >> >> >> >>",
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /CropBox [8 10 88 70] /Rotate \(rotation) /Contents 4 0 R \(annotation) >>",
         stream(content),
@@ -411,6 +412,28 @@ final class ProgramTests: XCTestCase {
         } catch {}
         let unchanged = await linked.data
         XCTAssertEqual(unchanged,protected)
+    }
+
+    @MainActor func testOutlineAndNamedLinks() async throws {
+        let data = fixture("",annotation:"/Annots [<< /Subtype /Link /Dest <410042> /Rect [12 12 44 44] >>]",
+            second:"",catalog:"""
+                /Names << /Dests << /Kids [<< /Names [<410042> << /D [10 0 R /Fit] >>] >>] >> >>
+                /Dests << /first [3 0 R /Fit] >>
+                /Outlines << /First << /Title (Top) /Dest /first
+                    /First << /Title (Nested) /A << /S /GoTo /D <410042> >> >>
+                    /Next << /Title (Ignored) /A << /S /Launch /F (untrusted) >> >> >> >>
+                """)
+        let reader = try PDFReadingDocument(data:data)
+        let entries = try await reader.outline()
+        XCTAssertEqual(entries.map(\.level),[0,1,0])
+        XCTAssertEqual(entries.map(\.link),[.page(1),.page(2),nil])
+        let links = try await reader.annotations(1)
+        XCTAssertEqual(links.first?.link,.page(2))
+        let editor = try PDFEditingDocument(data:data)
+        try await editor.organize(.moveLater,page:1,expected:editor.revision)
+        let moved = try PDFReadingDocument(data:await editor.data)
+        let revised = try await moved.outline()
+        XCTAssertEqual(revised.map(\.link),[.page(2),.page(1),nil])
     }
 
     func testStrictRejection() {
