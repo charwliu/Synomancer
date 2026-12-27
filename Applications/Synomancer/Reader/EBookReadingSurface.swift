@@ -100,7 +100,8 @@ struct EBookReadingSurface: View {
     private func metalRequest(size: CGSize) -> MetalRequest? {
         guard metalEnabled, scenePhase == .active, let layout = session.layout,
               layout.pages.indices.contains(session.pageIndex), session.readingCursor == nil,
-              !userScrolling, continuousScrollPhase == .idle, fixedScrollPhase == .idle,
+              (!pageMode && !session.fixed) || (!userScrolling && continuousScrollPhase == .idle),
+              fixedScrollPhase == .idle,
               magnification == nil, size.width > 0, size.height > 0 else { return nil }
         let mode: MetalRequest.Mode = session.fixed ? .fixed : pageMode ? .paged : .continuous
         let bounds = CGRect(origin: .zero, size: size)

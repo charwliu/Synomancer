@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 import EBookLayout
 import enum GraphicsCore.FontError
 import enum GraphicsCore.TextIndexError
@@ -7,6 +8,8 @@ import enum GraphicsCore.TextIndexError
 @_spi(Reader) public struct EBookTextPageSnapshot: Sendable {
     package let surface: EBookArtworkSurface
     package let staticPaper: Bool
+    package let captureID = UUID()
+    package let staticContent: Bool
     public var crop: CGRect { surface.crop }
     public var pixelsPerPoint: CGFloat { surface.pixelsPerPoint }
     package let writingMode: EBookWritingMode
@@ -74,8 +77,9 @@ import enum GraphicsCore.TextIndexError
             return nil
         }
         try Task.checkCancellation()
-        staticPaper = page.fillsPaper && !page.tableOnly && page.tableViewport == nil
-            && page.selection == nil && page.highlights.isEmpty && page.rubyMatch == nil
+        staticContent = page.fillsPaper && !page.tableOnly && page.selection == nil
+            && page.highlights.isEmpty && page.rubyMatch == nil
+        staticPaper = staticContent && page.tableViewport == nil
         surface = EBookArtworkSurface(artwork: capture.artwork, viewport: viewport)
         tableViewport = page.tableViewport
         writingMode = layout.writingMode

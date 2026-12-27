@@ -936,6 +936,33 @@ extension LayoutTests {
     }
 
     @MainActor
+    private func checkScrollStrips(_ placements: [EBookTextViewportSnapshot.Placement],
+                                   viewport: CGRect, alongX: Bool, label: String) async throws {
+        let engine = try EBookMetalPageRenderer.makeDefault()
+        let window = EBookMetalWindow(renderer: engine)
+        let system = SystemPageRenderer()
+        // First reverse uses the nearer of the two previous viewports. The repeat must reuse all pixels.
+        let moves: [(delta: CGFloat, exposed: Int?)] = [(0, nil), (17, 34), (-9, 18), (-9, 0), (0.25, nil)]
+        for (delta, exposed) in moves {
+            let crop = viewport.offsetBy(dx: alongX ? delta : 0, dy: alongX ? 0 : delta)
+            let view = try EBookTextViewportSnapshot(placements: placements, viewport: crop, pixelsPerPoint: 2)
+            let image = try await window.display(.viewport(view))
+            let pixels = try rgba(image)
+            let full = try rgba(await engine.render(view))
+            let length = alongX ? image.width : image.height
+            let breadth = alongX ? image.height : image.width
+            XCTAssertEqual(window.reusedPixels, (length - (exposed ?? length)) * breadth, label)
+            assertFixedPixels(try rgba(system.render(view)), pixels, label: label)
+            // Compare the entire reconstructed viewport, including both sides of the join.
+            XCTAssertTrue(pixels == full, "strip seam: \(label) \(delta)")
+        }
+        await window.releaseResources().value
+        XCTAssertEqual(window.cachedBytes, 0)
+        let usage = await engine.usage()
+        XCTAssertEqual(usage.gpuBytes + usage.cpuBytes + usage.inFlight, 0)
+    }
+
+    @MainActor
     func testContinuousTextViewportSnapshots() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let system = SystemPageRenderer()
@@ -982,6 +1009,7 @@ extension LayoutTests {
             let seam = before[1].origin.y
             let viewport = CGRect(x: 3, y: seam - 80, width: 400, height: 156)
             let direction = acrossChapter ? "across chapters" : "within chapter"
+            try await checkScrollStrips(before, viewport: viewport, alongX: false, label: direction)
             let initial = try EBookTextViewportSnapshot(placements: before, viewport: viewport)
             XCTAssertEqual(initial.fragments.count, 2)
             XCTAssertEqual(initial.fragments.map(\.placement.page.spineIndex), acrossChapter ? [0, 1] : [0, 0])
@@ -1944,9 +1972,10 @@ extension LayoutTests {
             let times = work.milliseconds
             let counters = work.counters
             let hit = window.pageHits > hits
-            if hit {
+            let reused = window.reusedPixels
+            if hit || reused == result.width * result.height {
                 XCTAssertEqual(counters.submissions, 0)
-                XCTAssertNotEqual(kind, "scroll")
+                XCTAssertEqual(hit, kind != "scroll")
             } else {
                 XCTAssertEqual(counters.submissions, work.overflows.count + 1)
                 XCTAssertGreaterThan(times[.gpu] ?? 0, 0)
@@ -1957,7 +1986,7 @@ extension LayoutTests {
             print("Book42 \(name) \(kind) index=\(index) total=\(elapsed) system=\(cpu) " + fields.joined(separator: " ")
                   + " bytes=\(counters.atlasBytes) attempts=\(counters.submissions)"
                   + " positioned=\(repeats.positioned) buffered=\(repeats.buffered) queries=\(repeats.boundsQueries)"
-                  + " cache=\(hit ? 1 : 0) promoted=\(promoted ? 1 : 0) direct=\(work.directGlyphBatches) compiled=\(reuse.compiled) plans=\(reuse.plans) prepared=\(reuse.prepared) groups=\(reuse.groups)")
+                  + " reused=\(reused) cache=\(hit ? 1 : 0) promoted=\(promoted ? 1 : 0) direct=\(work.directGlyphBatches) compiled=\(reuse.compiled) plans=\(reuse.plans) prepared=\(reuse.prepared) groups=\(reuse.groups)")
             adjacent = nil
             if kind != "scroll" {
                 let next = index + (index > previous ? 1 : -1)
@@ -2677,6 +2706,7 @@ extension LayoutTests {
                 }
             }
             let pages = try placements(speaking: first)
+            try await checkScrollStrips(pages, viewport: viewport, alongX: true, label: direction)
             let initial = try EBookTextViewportSnapshot(placements: pages, viewport: viewport)
             XCTAssertEqual(initial.fragments.map(\.placement.page.pageIndex), [first, last])
             XCTAssertThrowsError(try EBookTextViewportSnapshot(placements: pages.reversed(), viewport: viewport))
@@ -3030,6 +3060,24 @@ extension LayoutTests {
                                                  tableOffset: offset)
                     return try XCTUnwrap(EBookTextPageSnapshot(continuous: native))
                 }
+                let scrolling = EBookMetalWindow()
+                let reference = try EBookMetalPageRenderer.makeDefault()
+                func staticPage(_ index: Int, _ offset: CGFloat) throws -> EBookTextPageSnapshot {
+                    try XCTUnwrap(EBookTextPageSnapshot(continuous: .init(layout: layout, index: index,
+                                                                         tableOffset: offset)))
+                }
+                let tableSize = CGSize(width: 220, height: 220)
+                for (inner, outer, reuse) in [(CGFloat(0), CGFloat(0), false), (0, 12, true),
+                                               (table.maximumScrollOffset, 12, false),
+                                               (table.maximumScrollOffset, 8, true)] {
+                    let view = try EBookTextViewportSnapshot(pages: [staticPage(index, inner), staticPage(after, 0)],
+                                                               leadingOffset: outer, size: tableSize, pixelsPerPoint: 2)
+                    let image = try await scrolling.display(.viewport(view))
+                    XCTAssertEqual(scrolling.reusedPixels > 0, reuse, direction)
+                    let full = try await reference.render(view)
+                    XCTAssertTrue(try rgba(image) == rgba(full), "table strip \(direction)")
+                }
+                await scrolling.releaseResources().value
                 // Reuse the prose page while only the inner table moves.
                 let prose = try capture(after, 0, nil)
                 let spokenProse = try capture(after, 0, text)

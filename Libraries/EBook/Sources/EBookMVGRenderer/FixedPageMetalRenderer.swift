@@ -123,7 +123,13 @@ import EBookLayout
     }
 
     public func render(_ snapshot: EBookTextViewportSnapshot) async throws -> CGImage {
-        try await render(viewport: snapshot.viewport, nativeCoreText: true) {
+        try await scrollOutput(snapshot, update: nil).image
+    }
+
+    fileprivate func scrollOutput(_ snapshot: EBookTextViewportSnapshot,
+                                  update: ScrollFrame.Update?) async throws -> Output {
+        if let exact = update?.exact { return Output(image: exact.image, tile: nil, scroll: exact) }
+        return try await output(viewport: snapshot.viewport, nativeCoreText: true, update: update) {
             let root = try viewportRecorder(crop: snapshot.viewport.crop)
             for fragment in snapshot.fragments {
                 let origin = fragment.originInViewport
@@ -239,6 +245,7 @@ import EBookLayout
     fileprivate struct Output: Sendable {
         let image: CGImage
         let tile: RenderedTile?
+        var scroll: ScrollFrame?
     }
 
     fileprivate func pageOutput(_ page: EBookTextPageSnapshot) async throws -> Output {
@@ -251,6 +258,7 @@ import EBookLayout
     }
 
     private func output(viewport: EBookArtworkSurface.Viewport, nativeCoreText: Bool,
+                        update: ScrollFrame.Update? = nil,
                         record: () throws -> DisplayList) async throws -> Output {
         do {
             try Task.checkCancellation()
@@ -259,7 +267,9 @@ import EBookLayout
             let transform = CGAffineTransform(a: scale, b: 0, c: 0, d: scale,
                                               tx: -viewport.crop.minX * scale, ty: -viewport.crop.minY * scale)
             let matrix = try GraphicsCG.transform(transform)
-            let region = try PixelRegion(x: 0, y: 0, width: width, height: height)
+            let strip = update?.exposed ?? CGRect(x: 0, y: 0, width: width, height: height)
+            let region = try PixelRegion(x: Int(strip.minX), y: Int(strip.minY),
+                                         width: Int(strip.width), height: Int(strip.height))
             let request = nativeCoreText ? try RenderRequest.coreTextPage(pageToPixels: matrix, region: region)
                 : try RenderRequest(pageToPixels: matrix, region: region)
             let trace = MVGFrameTrace.current
@@ -274,9 +284,13 @@ import EBookLayout
             var pixels = Data(count: width * height * 4)
             trace?.mark(.pixels)
             let start = CFAbsoluteTimeGetCurrent()
-            pixels.withUnsafeMutableBytes { buffer in
-                tile.texture.getBytes(buffer.baseAddress!, bytesPerRow: width * 4,
-                                      from: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0)
+            var slices = update?.retained ?? []
+            slices.append(.init(tile: tile, source: CGRect(origin: .zero, size: strip.size), origin: strip.origin))
+            try pixels.withUnsafeMutableBytes { buffer in
+                for slice in slices {
+                    try Task.checkCancellation()
+                    slice.read(into: buffer.baseAddress!, stride: width * 4)
+                }
             }
             let elapsed = CFAbsoluteTimeGetCurrent() - start
             trace?.mark(.readback)
@@ -289,7 +303,8 @@ import EBookLayout
             else { throw EBookFallbackReason.gpu }
             try Task.checkCancellation()
             trace?.mark(.image)
-            return Output(image: image, tile: tile)
+            let scroll = update.map { ScrollFrame(geometry: $0.geometry, slices: slices, image: image) }
+            return Output(image: image, tile: tile, scroll: scroll)
         } catch let error as MVGError {
             try Task.checkCancellation()
             switch error {
@@ -316,11 +331,11 @@ import EBookLayout
         case viewport(EBookTextViewportSnapshot)
         case fixed(EBookFixedViewportSnapshot)
 
-        fileprivate func draw(_ renderer: EBookMetalPageRenderer) async throws -> EBookMetalPageRenderer.Output {
+        fileprivate func draw(_ renderer: EBookMetalPageRenderer, update: ScrollFrame.Update?) async throws -> EBookMetalPageRenderer.Output {
             switch self {
             case .page(let page): try await renderer.pageOutput(page)
             case .spread(let spread): .init(image: try await renderer.render(spread), tile: nil)
-            case .viewport(let viewport): .init(image: try await renderer.render(viewport), tile: nil)
+            case .viewport(let viewport): try await renderer.scrollOutput(viewport, update: update)
             case .fixed(let viewport): .init(image: try await renderer.render(viewport), tile: nil)
             }
         }
@@ -328,8 +343,8 @@ import EBookLayout
 
     // Scope belongs to one immutable layout (including paper, typography and book).
     // Bitmap IDs alone are local to a capture. Compare the actual decoded pixels.
-    private struct Key: Equatable {
-        struct Bitmap: Equatable {
+    struct Key: Equatable, Sendable {
+        struct Bitmap: Equatable, Sendable {
             let rect: CGRect
             let width, height: Int
             let bytes: [UInt8]
@@ -341,8 +356,13 @@ import EBookLayout
         let imageBytes: Int
         let bitmaps: [Bitmap]
 
-        init?(_ frame: Frame) {
-            guard case .page(let page) = frame, page.staticPaper else { return nil }
+        let capture: UUID?
+        let tableOrigin: CGPoint?
+
+        init?(_ frame: Frame, continuous: Bool = false) {
+            guard case .page(let page) = frame, continuous || page.staticPaper else { return nil }
+            capture = page.staticContent ? nil : page.captureID
+            tableOrigin = page.tableViewport?.contentOrigin
             let art = page.surface.artwork
             scope = art.resources.scope
             index = page.pageIndex
@@ -389,18 +409,35 @@ import EBookLayout
         cachedBytes += cost
     }
 
+    private var history = [ScrollFrame]()
+    public private(set) var reusedPixels = 0
+
+    private func retain(_ frame: ScrollFrame) {
+        let cost = frame.cost
+        guard cost <= limit else { return }
+        // Bound the two most recent device-pixel phases. Shared tiles are charged conservatively.
+        history.removeAll { $0.image === frame.image }
+        cachedBytes = history.reduce(0) { $0 + $1.cost }
+        while history.count >= 2 || cachedBytes > limit - cost {
+            cachedBytes -= history.removeFirst().cost
+        }
+        history.append(frame)
+        cachedBytes += cost
+    }
+
     private func purge() {
+        history.removeAll()
         entries.removeAll()
         cachedBytes = 0
     }
 
     private func submit(_ frame: Frame, on renderer: EBookMetalPageRenderer,
-                        priority: TaskPriority? = nil) -> Job {
+                        priority: TaskPriority? = nil, update: ScrollFrame.Update? = nil) -> Job {
         let id = UUID()
         let task = Task(priority: priority) { [weak self] in
             defer { self?.active[id] = nil }
             try Task.checkCancellation()
-            return try await frame.draw(renderer)
+            return try await frame.draw(renderer, update: update)
         }
         active[id] = task
         return task
@@ -439,7 +476,7 @@ import EBookLayout
     }
 
     public func prefetch(_ frame: Frame) {
-        guard let engine, pending == nil, let key = Key(frame),
+        guard let engine, pending == nil, history.isEmpty, let key = Key(frame),
               !entries.contains(where: { $0.key == key }), speculative?.key != key else { return }
         speculative?.job.cancel()
         let token = generation
@@ -459,6 +496,14 @@ import EBookLayout
     /// Promote an exact neighbor request. All other speculative work is superseded.
     public func display(_ frame: Frame) async throws -> CGImage {
         try Task.checkCancellation()
+        reusedPixels = 0
+        var update: ScrollFrame.Update?
+        if case .viewport(let viewport) = frame, limit > 0 {
+            if !entries.isEmpty { purge() }
+            if let geometry = ScrollFrame.Geometry(viewport) {
+                update = ScrollFrame.Update(geometry, history: history)
+            }
+        } else if !history.isEmpty { purge() }
         let key = limit > 0 ? Key(frame) : nil
         var promoted: Job?
         if let key, speculative?.key == key {
@@ -490,11 +535,17 @@ import EBookLayout
             }
             let output: Output
             do {
-                output = try await run(promoted ?? submit(frame, on: renderer))
-            } catch EBookFallbackReason.budget where generation == token && !entries.isEmpty {
+                output = try await run(promoted ?? submit(frame, on: renderer, update: update))
+            } catch EBookFallbackReason.budget where generation == token && cachedBytes > 0 {
                 try Task.checkCancellation()
+                update = nil
                 purge()
                 output = try await run(submit(frame, on: renderer))
+            }
+            if let scroll = output.scroll, let update {
+                let bounds = scroll.geometry.bounds
+                reusedPixels = Int(bounds.width * bounds.height - update.exposed.width * update.exposed.height)
+                retain(scroll)
             }
             if let key { store(output, for: key, adjacent: false) }
             path = .mvg
