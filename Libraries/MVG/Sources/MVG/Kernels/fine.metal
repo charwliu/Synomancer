@@ -642,9 +642,8 @@ inline float edge_area(float lo, float hi) {
 // Integrate the signed winding on [0,cut]. A doubly wound strip must
 // saturate before adding the rest of the pixel, not after it.
 inline float folded_coverage(CmdFill fill, float2 xy, float cut, const device Segment* segments,
-                             long total, float coverage) {
+                             long total, float coverage, bool crosses) {
     constexpr long unit = 1L << 30;
-    bool crosses = false;
     long area = long(fill.backdrop) * long(rint(cut * float(unit)));
     for (uint i = 0; i < (fill.size_and_rule >> 1u); ++i) {
         Segment seg = segments[fill.seg_data + i];
@@ -671,6 +670,36 @@ inline float folded_coverage(CmdFill fill, float2 xy, float cut, const device Se
     return min(cut, upper) + min(1.0f - cut, lower);
 }
 
+// Two opposite edges spanning the row may exchange order inside
+// a pixel. Only one side of their intersection can be doubly wound.
+// Split there before saturation, just as for a horizontal return.
+inline float crossing_cut(CmdFill fill, float2 xy, const device Segment* segments) {
+    float2 up = 0, down = 0;
+    uint seen = 0;
+    for (uint i = 0; i < (fill.size_and_rule >> 1u); ++i) {
+        Segment seg = segments[fill.seg_data + i];
+        float2 p = seg.point0 - xy;
+        float2 q = seg.point1 - xy;
+        if (min(p.y, q.y) >= 1 || max(p.y, q.y) <= 0 ||
+            min(p.x, q.x) >= 1 || max(p.x, q.x) <= 0) continue;
+        if (p.y == q.y) return 1;
+        float2 xs = p.x + (float2(0, 1) - p.y) * ((q.x - p.x) / (q.y - p.y));
+        if (min(xs.x, xs.y) >= 1 || max(xs.x, xs.y) <= 0) continue;
+        if (min(p.y, q.y) > 0 || max(p.y, q.y) < 1) return 1;
+        uint bit = p.y < q.y ? 1u : 2u;
+        if (seen & bit) return 1;
+        seen |= bit;
+        if (bit == 1u) down = xs;
+        else up = xs;
+    }
+    float2 gap = down - up;
+    if (seen != 3u || gap.x * gap.y >= 0) return 1;
+    float t = gap.x / (gap.x - gap.y);
+    // The intersection may fall just outside this column while both
+    // edges enter the pixel on opposite sides of the cut.
+    return t;
+}
+
 /**
  * @brief 计算路径覆盖区域。
  *
@@ -692,7 +721,7 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
     // 30 fractional bits leave room for a signed backdrop and 31-bit count.
     constexpr long unit = 1L << 30;
     long area[PIXELS_PER_THREAD];
-    uint crossing = 0;
+    uint crossing = 0, ascending = 0, descending = 0;
     float4 cuts = float4(1.0f);
     uint n_segs = fill.size_and_rule >> 1u;
     bool even_odd = (fill.size_and_rule & 1u) != 0u;
@@ -723,7 +752,11 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
                 // 对每个像素计算线段下方的面积。
                 float i_f = static_cast<float>(j);
                 float a = edge_area(xmin0_ - i_f, xmax0_ - i_f);
-                if (delta.x != 0.0f && a > 0.0f && a < 1.0f) crossing |= 1u << j;
+                if (a > 0.0f && a < 1.0f) {
+                    if (delta.x != 0.0f) crossing |= 1u << j;
+                    if (dy == 1) ascending |= 1u << j;
+                    if (dy == -1) descending |= 1u << j;
+                }
                 area[j] += int(rint((a * dy) * float(unit)));
             }
         }
@@ -755,8 +788,12 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
             if (value > unit) value = 2 * unit - value;
         }
         float coverage = saturate(abs(float(value)) / float(unit));
+        bool opposed = !even_odd && cuts[i] == 1 && (ascending & descending & crossing & (1u << i));
+        if (opposed) {
+            cuts[i] = crossing_cut(fill, xy + float2(float(i), 0), segments);
+        }
         if (cuts[i] < 1.0f && (crossing & (1u << i))) {
-            coverage = folded_coverage(fill, xy + float2(float(i), 0), cuts[i], segments, value, coverage);
+            coverage = folded_coverage(fill, xy + float2(float(i), 0), cuts[i], segments, value, coverage, opposed);
         }
         result[i] = coverage;
     }

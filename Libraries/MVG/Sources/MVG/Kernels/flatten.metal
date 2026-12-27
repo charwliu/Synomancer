@@ -684,7 +684,9 @@ void flatten_euler(CubicPoints cubic,
                 } else {
                     float knot = float(i + 1u) - float(head);
                     if (i < head) knot = float(i + 1u) * 0.25f;
-                    if (count - i <= tail) knot = n - float(count - i - 1u) * 0.25f;
+                    // Include the first quarter of the last chord. Emitting n
+                    // here would reach the endpoint before the remaining knots.
+                    if (tail != 0u && count - i <= tail + 1u) knot = n - float(count - i - 1u) * 0.25f;
                     float t = knot / n;
                     // s 是经过弧长参数化校正后的参数，确保线段在视觉上分布更均匀。
                     float s = t;

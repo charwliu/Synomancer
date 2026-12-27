@@ -6309,6 +6309,111 @@ extension ComparisonTests {
         }
     }
 
+    func testCubicCornerIntersectionsAndTerminalKnots() async throws {
+        // Device coordinates. In these windows the offset is monotone in y.
+        // Solve for x directly on the cubic, independent of Euler subdivision.
+        typealias Point = SIMD2<Double>
+        func offsetX(_ p: [Point], _ radius: Double, _ y: Double) -> Double {
+            var lo = 0.0, hi = 0.25, x = 0.0
+            for _ in 0..<36 {
+                let t = (lo + hi) / 2, u = 1 - t
+                let a = u * p[0] + t * p[1]
+                let b = u * p[1] + t * p[2]
+                let c = u * p[2] + t * p[3]
+                let d = u * a + t * b, e = u * b + t * c
+                let tangent = e - d
+                let normal = Point(-tangent.y, tangent.x) / hypot(tangent.x, tangent.y)
+                let edge = (u * d + t * e) + radius * normal
+                x = edge.x
+                if (edge.y < y) == (p[3].y > p[0].y) { lo = t } else { hi = t }
+            }
+            return x
+        }
+        func integral(_ row: Int, _ width: (Double) -> Double) -> Double {
+            var area = 0.0
+            for i in 0..<512 {
+                area += max(0, min(1, width(Double(row) + (Double(i) + 0.5) / 512)))
+            }
+            return area / 512
+        }
+        func check(_ pixels: [UInt8], _ x: Int, _ y: Int, _ rgba: [Double]) {
+            for channel in 0..<4 {
+                let actual = Int(pixels[(500 * y + x) * 4 + channel])
+                XCTAssertLessThanOrEqual(abs(actual - Int(rgba[channel].rounded())), 1,
+                                         "(\(x),\(y)) channel \(channel), got \(actual), expected \(rgba)")
+            }
+        }
+
+        // orient=auto-on-M-L-C and M-C-C-3. Integrate the uncovered gap
+        // between the offsets, so that overlapping stroke area counts once.
+        let lineCurve = [Point(250, 150), Point(250, 275), Point(300, 350), Point(425, 350)]
+        let slope = 70.0 / 80
+        let lc = 1 - integral(153) { y in
+            let line = 250 - slope * (y - 150) + 1.25 * hypot(1, slope)
+            return min(249, offsetX(lineCurve, 1.25, y)) - max(248, line)
+        }
+        let left = [Point(250, 100), Point(237.5, 262.5), Point(237.5, 350), Point(100, 387.5)]
+        let right = [Point(250, 100), Point(262.5, 262.5), Point(262.5, 350), Point(400, 400)]
+        for marked in [false, true] {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <marker id="m" refX="10" refY="10" markerWidth="20" markerHeight="20" orient="auto">
+                <path d="M20 10L0 16V4Z" fill="blue" opacity=".5"/>
+              </marker>
+              <g stroke="green" fill="none" marker-mid="\(marked ? "url(#m)" : "none")">
+                <path d="M30 140L100 60C100 110 120 140 170 140"/>
+                <path d="M40 155C95 140 95 105 100 40C105 105 105 140 160 160"/>
+              </g>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "cubic-marker-\(marked)")
+            // The blue marker covers all of (248,153) and none of row 116.
+            let blue = marked ? 0.5 : 0.0
+            check(pixels, 248, 153, [0, 128 * lc * (1 - blue), 255 * blue, 255 * (blue + lc * (1 - blue))])
+            for x in [249, 250] {
+                let area = 1 - integral(116) { y in
+                    min(Double(x + 1), offsetX(right, 1.25, y)) - max(Double(x), offsetX(left, -1.25, y))
+                }
+                check(pixels, x, 116, [0, 128 * area, 0, 255 * area])
+            }
+        }
+
+        // The changed outlier in all three embedded variants is the S
+        // terminal at (201,306). This row lies above the horizontal stroke.
+        let terminal = [Point(202.952, 308.696), Point(202.952, 282.908),
+                        Point(182.068, 262.008), Point(156.284, 262.008)]
+        let white = integral(306) { y in offsetX(terminal, -1.007, y) - 201 }
+        let icon = try scene("""
+        <svg width="500" height="500">
+          <rect width="500" height="500" fill="white"/>
+          <path d="M156.284 262.008C182.068 262.008 202.952 282.908 202.952 308.696H175.624"
+                fill="none" stroke="black" stroke-width="2.014"/>
+        </svg>
+        """)
+        let gray = white * 255
+        let iconPixels = try await compare(icon, label: "icon-s-terminal")
+        check(iconPixels, 201, 306, [gray, gray, gray, 255])
+
+        // Upper right of G in resources/image.svg. Reverse the cubic to
+        // exercise the same corner at both ends of the subdivision sequence.
+        let g = [Point(389.744, 308.704), Point(389.744, 282.904), Point(368.848, 262), Point(343.012, 262)]
+        for path in ["M343.012 262C368.848 262 389.744 282.904 389.744 308.704H362.348",
+                     "M362.348 308.704H389.744C389.744 282.904 368.848 262 343.012 262"] {
+            let drawing = try scene("""
+            <svg width="500" height="500">
+              <path d="\(path)" fill="none" stroke="green" stroke-width="2.014"/>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "icon-terminal-\(path.prefix(4))")
+            for row in [306, 307] {
+                let area = 1 - integral(row) { y in
+                    y < 308.704 - 1.007 ? offsetX(g, -1.007, y) - 388 : 0
+                }
+                check(pixels, 388, row, [0, 128 * area, 0, 255 * area])
+            }
+        }
+    }
+
     func testInnerStrokeCornersAndStarCoverage() async throws {
         // The five image.svg / image.svgz variants map the 100-unit icon
         // to [50,450]². Isolate the inner corners of the S and V in device
