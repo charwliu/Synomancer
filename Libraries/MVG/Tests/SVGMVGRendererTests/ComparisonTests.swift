@@ -6309,6 +6309,65 @@ extension ComparisonTests {
         }
     }
 
+    func testFoldedStrokeCoverage() async throws {
+        // control-points-clamping-1.svg, measured in the 500 × 500 reference grid.
+        let bends: [(Double, Double, Double)] = [
+            (175, 175, 20), (140, 140, 10), (120, 115, 5),
+            (100, 95, 2.5), (85, 80, 1), (70, 65, 0.5)
+        ]
+        let paths = bends.map { x, y, width in
+            "<path d='M\(x) 15 C\(x) 30 \(x + 0.1) \(y) \(x) \(y) H15' stroke-width='\(width)'/>"
+        }.joined()
+        // Above the return's horizontal edge, intersect the incoming cubic's
+        // inner normal offset with a scanline. Below it, the return already
+        // covers the whole pixel, regardless of the overlapping winding.
+        func coverage(_ x: Double, _ y: Double, _ r: Double) -> Double {
+            func inner(_ t: Double) -> (Double, Double) {
+                let u = 1 - t
+                let px = x + 0.75 * u * t * t
+                let py = 37.5 * u * u * u + 225 * t * u * u + y * t * t * (3 - 2 * t)
+                let dx = 0.25 * t * (2 - 3 * t)
+                let dy = 37.5 * u * u + 2 * (y - 75) * u * t
+                let k = r / hypot(dx, dy)
+                return (px - k * dy, py + k * dx)
+            }
+            let height = y - r - floor(y - r)
+            var area = 1 - height
+            for i in 0..<128 {
+                let row = floor(y - r) + height * (Double(i) + 0.5) / 128
+                var lo = 0.0, hi = 0.99
+                for _ in 0..<40 {
+                    let mid = (lo + hi) / 2
+                    if inner(mid).1 < row { lo = mid } else { hi = mid }
+                }
+                let length = floor(x - r) + 1 - inner(lo).0
+                area += height * max(0, min(1, length)) / 128
+            }
+            return area
+        }
+        for flip in [false, true] {
+            let transform = flip ? "translate(200 200) scale(-1 -1)" : "translate(0)"
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <g transform="\(transform)" fill="none" stroke="green" stroke-linejoin="bevel">\(paths)</g>
+            </svg>
+            """)
+            let metal = try await compare(drawing, label: "folded-stroke-\(flip)")
+            for (x, y, width) in bends {
+                let r = 1.25 * width
+                let area = coverage(2.5 * x, 2.5 * y, r)
+                let col = Int(2.5 * x - r), row = Int(2.5 * y - r)
+                let i = 4 * (flip ? 499 - row : row) * 500 + 4 * (flip ? 499 - col : col)
+                let expected = [0, Int((128 * area).rounded()), 0, Int((255 * area).rounded())]
+                let actual = metal[i..<(i + 4)].map(Int.init)
+                for c in 0..<4 {
+                    XCTAssertLessThanOrEqual(abs(actual[c] - expected[c]), [0, 1, 0, 1][c],
+                                             "width=\(width), flipped=\(flip), channel=\(c)")
+                }
+            }
+        }
+    }
+
     func testRoundStrokeArcCoverage() async throws {
         // The three windows are wholly within exposed sweeps of the start cap
         // and the two joins of control-points-clamping-2, away from the body.

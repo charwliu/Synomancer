@@ -620,6 +620,57 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
 }
 
 
+inline float edge_area(float lo, float hi) {
+    // Integrate clamp(1-x, 0, 1) on the segment. The old
+    // epsilon denominator lost precision on vertical CSS borders.
+    // Inside one pixel the trapezoid average is exact at zero width too.
+    float a;
+    if (hi <= 0.0f) {
+        a = 1.0f;
+    } else if (lo >= 1.0f) {
+        a = 0.0f;
+    } else if (lo >= 0.0f && hi <= 1.0f) {
+        a = 1.0f - 0.5f * (lo + hi);
+    } else {
+        float l = max(lo, 0.0f);
+        float r = min(hi, 1.0f);
+        a = ((l - lo) + (r - l) * (1.0f - 0.5f * (l + r))) / (hi - lo);
+    }
+    return a;
+}
+
+// Integrate the signed winding on [0,cut]. A doubly wound strip must
+// saturate before adding the rest of the pixel, not after it.
+inline float folded_coverage(CmdFill fill, float2 xy, float cut, const device Segment* segments,
+                             long total, float coverage) {
+    constexpr long unit = 1L << 30;
+    bool crosses = false;
+    long area = long(fill.backdrop) * long(rint(cut * float(unit)));
+    for (uint i = 0; i < (fill.size_and_rule >> 1u); ++i) {
+        Segment seg = segments[fill.seg_data + i];
+        float2 d = seg.point1 - seg.point0;
+        float2 p = seg.point0 - xy;
+        float y0 = clamp(p.y, 0.0f, cut);
+        float y1 = clamp(p.y + d.y, 0.0f, cut);
+        if (y0 != y1) {
+            float x0 = p.x + (y0 - p.y) * (d.x / d.y);
+            float x1 = p.x + (y1 - p.y) * (d.x / d.y);
+            if ((y0 == cut || y1 == cut) && min(p.y, p.y + d.y) < cut && max(p.y, p.y + d.y) >= cut) {
+                float x = y0 == cut ? x0 : x1;
+                crosses |= d.x != 0.0f && x > 0.0f && x < 1.0f;
+            }
+            float a = edge_area(min(x0, x1), max(x0, x1));
+            area += int(rint(a * (y0 - y1) * float(unit)));
+        }
+        float edge = copysign(1.0f, d.x) * clamp((xy.y - seg.y_edge) + cut, 0.0f, cut);
+        area += int(rint(edge * float(unit)));
+    }
+    float upper = abs(float(area)) / float(unit);
+    float lower = abs(float(total - area)) / float(unit);
+    if (!crosses || (upper <= cut && lower <= 1.0f - cut)) return coverage;
+    return min(cut, upper) + min(1.0f - cut, lower);
+}
+
 /**
  * @brief 计算路径覆盖区域。
  *
@@ -641,6 +692,8 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
     // 30 fractional bits leave room for a signed backdrop and 31-bit count.
     constexpr long unit = 1L << 30;
     long area[PIXELS_PER_THREAD];
+    uint crossing = 0;
+    float4 cuts = float4(1.0f);
     uint n_segs = fill.size_and_rule >> 1u;
     bool even_odd = (fill.size_and_rule & 1u) != 0u;
     for (uint i = 0u; i < PIXELS_PER_THREAD; ++i) {
@@ -669,25 +722,19 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
             for (uint j = 0u; j < PIXELS_PER_THREAD; j += 1u) {
                 // 对每个像素计算线段下方的面积。
                 float i_f = static_cast<float>(j);
-                // Integrate clamp(1-x, 0, 1) on the segment. The old
-                // epsilon denominator lost precision on vertical CSS borders.
-                // Inside one pixel the trapezoid average is exact at zero width too.
-                float lo = xmin0_ - i_f;
-                float hi = xmax0_ - i_f;
-                float a;
-                if (hi <= 0.0f) {
-                    a = 1.0f;
-                } else if (lo >= 1.0f) {
-                    a = 0.0f;
-                } else if (lo >= 0.0f && hi <= 1.0f) {
-                    a = 1.0f - 0.5f * (lo + hi);
-                } else {
-                    float l = max(lo, 0.0f);
-                    float r = min(hi, 1.0f);
-                    a = ((l - lo) + (r - l) * (1.0f - 0.5f * (l + r))) / (hi - lo);
-                }
+                float a = edge_area(xmin0_ - i_f, xmax0_ - i_f);
+                if (delta.x != 0.0f && a > 0.0f && a < 1.0f) crossing |= 1u << j;
                 area[j] += int(rint((a * dy) * float(unit)));
             }
+        }
+        // A horizontal return can cross the inner offset of a tight bend.
+        // Select cuts per pixel in geometric order, independent of segment
+        // slots and lane alignment. Account for path_tiling's integer bias.
+        if (!even_odd && delta.y == 0.0f && y > 0.0f && y < 1.0f) {
+            float4 left = xy.x + float4(0, 1, 2, 3);
+            bool4 spans = (min(segment.point0.x, segment.point1.x) <= left)
+                        & (max(segment.point0.x, segment.point1.x) >= left + 1.0f - 1e-6f);
+            cuts = select(cuts, min(cuts, float4(y)), spans);
         }
         // 处理与瓦片左边缘相交的线段的特殊情况。
         // 与 Rust f32::signum / CPU std::copysign 保持一致：+0.0 的符号也必须贡献 +1。
@@ -707,7 +754,11 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
             value &= 2 * unit - 1;
             if (value > unit) value = 2 * unit - value;
         }
-        result[i] = saturate(abs(float(value)) / float(unit));
+        float coverage = saturate(abs(float(value)) / float(unit));
+        if (cuts[i] < 1.0f && (crossing & (1u << i))) {
+            coverage = folded_coverage(fill, xy + float2(float(i), 0), cuts[i], segments, value, coverage);
+        }
+        result[i] = coverage;
     }
 }
 
