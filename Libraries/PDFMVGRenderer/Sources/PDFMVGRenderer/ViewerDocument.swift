@@ -4,6 +4,19 @@ import PDFPageProgram
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// The host coordinates writes and verifies that the current file still
+/// matches the bytes which were opened (or most recently saved).
+public struct PDFViewerFileAccess: Sendable {
+    let read: @Sendable () async throws -> Data
+    let write: @Sendable (Data, Data, Int) async throws -> Void
+
+    public init(read: @escaping @Sendable () async throws -> Data,
+                write: @escaping @Sendable (_ previous: Data, _ edited: Data, _ pages: Int) async throws -> Void) {
+        self.read = read
+        self.write = write
+    }
+}
+
 struct PDFCopy: FileDocument {
     static var readableContentTypes: [UTType] { [.pdf] }
     let data: Data
@@ -26,8 +39,9 @@ struct ViewerRevision: Sendable {
     let copy: PDFCopy
     let canUndo, canRedo: Bool
 
-    static func open(_ file: URL) async throws -> Self {
-        let data = try Data(contentsOf: file)
+    static func open(_ file: URL, access: PDFViewerFileAccess? = nil) async throws -> Self {
+        let data: Data
+        if let access { data = try await access.read() } else { data = try Data(contentsOf: file) }
         return try await load(PDFEditingDocument(data: data))
     }
 
@@ -85,6 +99,8 @@ struct ViewerRevision: Sendable {
     var operation = false
     var searching = false
     var dirty = false
+    private var baseline: Data?
+    private(set) var canWrite = false
     var jump: Int?
     var displayPage = 1
     var active: (Int, PDFReadingAnnotation)?
@@ -100,9 +116,11 @@ struct ViewerRevision: Sendable {
         searching = false
     }
 
-    func open(_ url: URL, initial: Int) async {
+    func open(_ url: URL, initial: Int, access: PDFViewerFileAccess? = nil) async {
         cancel()
         current = nil
+        baseline = nil
+        canWrite = false
         dirty = false
         active = nil
         note = nil
@@ -111,12 +129,28 @@ struct ViewerRevision: Sendable {
         hits = []
         error = nil
         do {
-            let loaded = try await ViewerRevision.open(url)
+            let loaded = try await ViewerRevision.open(url, access: access)
             try Task.checkCancellation()
             current = loaded
+            if access != nil { baseline = loaded.copy.data }
             displayPage = min(max(1, initial), loaded.reader.count)
             jump = displayPage
         } catch is CancellationError {} catch { self.error = String(describing: error) }
+    }
+
+    func save(_ access: PDFViewerFileAccess) async {
+        guard !operation, canWrite, let revision = current, let baseline else { return }
+        operation = true
+        defer { operation = false }
+        do {
+            try await access.write(baseline, revision.copy.data, revision.reader.count)
+            guard current?.id == revision.id else { return }
+            self.baseline = revision.copy.data
+            canWrite = false
+            dirty = false
+        } catch {
+            if current?.id == revision.id { self.error = error.localizedDescription }
+        }
     }
 
     func change(target: Int? = nil, _ action: @Sendable @escaping (ViewerRevision) async throws -> Void) {
@@ -133,6 +167,7 @@ struct ViewerRevision: Sendable {
                 hits = []
                 current = updated
                 dirty = true
+                canWrite = baseline != nil
                 displayPage = min(updated.reader.count, max(1, target ?? displayPage))
                 jump = displayPage
             } catch { self.error = String(describing: error) }

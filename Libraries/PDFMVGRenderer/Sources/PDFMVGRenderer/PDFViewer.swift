@@ -2,10 +2,11 @@ import PDFPageProgram
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// An independent MVG reading and annotation surface. The source file is
-/// immutable. Exports go through the platform document picker.
+/// A standalone viewer exports through the document picker. A host may
+/// additionally supply coordinated access for explicit in-place saves.
 @MainActor public struct PDFViewer: View {
     let file: URL
+    let access: PDFViewerFileAccess?
     let initialPage: Int
     let onPage: (Int, Int) -> Void
     let onClose: (Int) -> Void
@@ -17,15 +18,17 @@ import UniformTypeIdentifiers
     @State private var scope = UUID()
     @State private var exporting = false
     @State private var confirming = false
+    @State private var confirmingWrite = false
     @State private var showCorrections = false
     @State private var showOutline = false
     @State private var showAnnotations = false
 
     public init(
-        file: URL, initialPage: Int = 1, onPage: @escaping (Int, Int) -> Void = { _, _ in },
+        file: URL, initialPage: Int = 1, access: PDFViewerFileAccess? = nil, onPage: @escaping (Int, Int) -> Void = { _, _ in },
         onClose: @escaping (Int) -> Void
     ) {
         self.file = file
+        self.access = access
         self.initialPage = initialPage
         self.onPage = onPage
         self.onClose = onClose
@@ -63,9 +66,17 @@ import UniformTypeIdentifiers
                 ContentUnavailableView("Cannot open PDF", systemImage: "doc")
             }
         }
-        .task(id: file) { await model.open(file, initial: initialPage) }
+        .task(id: file) { await model.open(file, initial: initialPage, access: access) }
         .onDisappear { model.cancel() }
-        .confirmationDialog("Close without exporting changes?", isPresented: $confirming) {
+        .confirmationDialog("Replace the PDF file with this version?", isPresented: $confirmingWrite, titleVisibility: .visible) {
+            if let access {
+                Button("Save PDF") { Task { await model.save(access) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This writes the edited pages to the original file. Library annotations are separate. Earlier content remains recoverable.")
+        }
+        .confirmationDialog("Close without saving changes?", isPresented: $confirming) {
             Button("Discard edits", role: .destructive) { onClose(model.displayPage) }
             Button("Save a copy") { exporting = true }
         }
@@ -190,6 +201,13 @@ import UniformTypeIdentifiers
                     Label("Redo", systemImage: "arrow.uturn.forward")
                 }
                 .disabled(!revision.canRedo)
+                if access != nil {
+                    Button {
+                        confirmingWrite = true
+                    } label: {
+                        Label("Save PDF", systemImage: "square.and.arrow.down")
+                    }.disabled(!model.canWrite)
+                }
                 Button {
                     exporting = true
                 } label: {

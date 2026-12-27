@@ -1,6 +1,6 @@
 import CoreGraphics
 import Metal
-import PDFMVGRenderer
+@testable import PDFMVGRenderer
 import XCTest
 
 @testable import PDFPageProgram
@@ -520,6 +520,42 @@ final class ProgramTests: XCTestCase {
             XCTAssertEqual(string(fields,"P"),position == 2 ? nil : "test")
         }
         withExtendedLifetime(doc) {}
+    }
+
+    @MainActor func testHostedSaveAndStaleWindow() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try fixture("").write(to: url)
+        let access = PDFViewerFileAccess {
+            try Data(contentsOf: url)
+        } write: { previous, edited, count in
+            guard try Data(contentsOf: url) == previous, try PDFReadingDocument(data: edited).count == count else {
+                throw PDFUnsupported("stale file")
+            }
+            try edited.write(to: url, options: .atomic)
+        }
+        let first = ViewerModel()
+        let stale = ViewerModel()
+        await first.open(url, initial: 1, access: access)
+        await stale.open(url, initial: 1, access: access)
+        XCTAssertFalse(first.canWrite)
+        func edit(_ model: ViewerModel) async throws {
+            model.organize(.insertBlank)
+            for _ in 0..<500 where model.operation { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertTrue(model.canWrite && model.dirty)
+        }
+        try await edit(first)
+        await first.save(access)
+        XCTAssertFalse(first.canWrite || first.dirty)
+        try await edit(first)
+        await first.save(access)
+        let reopened = try await ViewerRevision.open(url, access: access)
+        XCTAssertEqual(reopened.reader.count, 3)
+        try await edit(stale)
+        await stale.save(access)
+        XCTAssertTrue(stale.dirty && stale.canWrite)
+        XCTAssertNotNil(stale.error)
+        XCTAssertEqual(try Data(contentsOf: url), reopened.copy.data)
     }
 
     func testStrictRejection() {
