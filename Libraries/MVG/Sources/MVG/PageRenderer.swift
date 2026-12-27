@@ -74,7 +74,8 @@ public actor MVGRenderer {
         // Release the old charge before admission. In-flight work and any
         // prepared scene held by the caller still own their lease.
         recentVector = nil
-        let work = try build(scene, options: request.options(), indexed: true, wide: request.output != .sRGB)
+        let work = try build(scene, options: request.options(), indexed: true, wide: request.output != .sRGB,
+                             directText: request.nativeCoreText)
         let result = PreparedScene(request: request, work: work, owner: backend.pool)
         if work.plan.surfaces.isEmpty, work.plan.batches.count == 1,
            work.plan.batches[0].encoding.draws.count >= 1024,
@@ -116,7 +117,8 @@ public actor MVGRenderer {
         hints.removeAll()
     }
 
-    func build(_ scene: CompiledScene, options: RenderOptions, indexed: Bool?, wide: Bool = false) throws -> PreparedWork {
+    func build(_ scene: CompiledScene, options: RenderOptions, indexed: Bool?, wide: Bool = false,
+               directText: Bool = false) throws -> PreparedWork {
         try Task.checkCancellation()
         try options.validatePage()
         guard let page = scene.storage as? PagePlan else { throw MVGError.invalidResource }
@@ -126,7 +128,7 @@ public actor MVGRenderer {
         let trace = MVGFrameTrace.current
         let before = (atlas.hits, atlas.misses, atlas.reused, atlas.queries)
         let plan = try RasterPlan(page, options: options, indexed: indexed, atlas: atlas, wide: wide,
-                                  cpuLimit: backend.pool.budget.cpuBytes)
+                                  cpuLimit: backend.pool.budget.cpuBytes, directText: directText)
         let bytes = plan.storageBytes
         var images = [ObjectIdentifier: CGImage]()
         for surface in plan.surfaces {

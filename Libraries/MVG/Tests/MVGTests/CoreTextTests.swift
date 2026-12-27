@@ -57,6 +57,41 @@ private func reference(_ line: CTLine) throws -> [UInt8] {
 }
 
 final class CoreTextTests: XCTestCase, @unchecked Sendable {
+    func testBookTextScissorAndFractionalFallback() async throws {
+        let renderer = try MVGRenderer()
+        let child = try recordLine(text("Ordinary paragraph"), provider: CoreTextFontProvider())
+        let page = try RenderRequest.coreTextPage(pageToPixels: .identity,
+            region: .init(x: 0, y: 0, width: 384, height: 80))
+        func render(_ left: Double, opacity: Double = 1) async throws -> ([UInt8], Int) {
+            let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+            try recorder.save()
+            try recorder.clip(Rect2D(x: left, y: 0, width: 320, height: 80).mvgPath, rule: .nonZero)
+            try recorder.draw(list: child, transform: .identity, opacity: opacity)
+            try recorder.restore()
+            let scene = try await renderer.compile(recorder.finish())
+            let trace = MVGFrameTrace()
+            let tile = try await MVGFrameTrace.$current.withValue(trace) {
+                try await renderer.render(scene, request: page)
+            }
+            return (pixels(tile.texture), trace.directGlyphBatches)
+        }
+        let full = try await render(0)
+        let clipped = try await render(60)
+        XCTAssertGreaterThan(full.1, 0)
+        XCTAssertGreaterThan(clipped.1, 0)
+        var expected = full.0
+        for row in 0..<80 {
+            let start = row * 384 * 4
+            expected[start..<(start + 60 * 4)] = ArraySlice(repeating: 0, count: 60 * 4)
+        }
+        XCTAssertTrue(expected != full.0 && expected.contains { $0 > 0 })
+        XCTAssertTrue(clipped.0 == expected)
+        let fractional = try await render(60.5)
+        let translucent = try await render(60, opacity: 0.5)
+        XCTAssertEqual(fractional.1, 0)
+        XCTAssertEqual(translucent.1, 0)
+    }
+
     func testDocumentScopeAndFrozenOutlineCache() throws {
         let ct = CTFontCreateWithName("Helvetica" as CFString, 24, nil)
         let a = CoreTextFontProvider(), b = CoreTextFontProvider()

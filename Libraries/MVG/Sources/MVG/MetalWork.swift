@@ -59,7 +59,11 @@ struct AllocationPlan {
             guard n > 0, n <= Int.max - total else { throw MVGError.capacityExceeded }
             total += n
         }
-        if request != nil { try add(size(surface)) }
+        if plan.textPass != nil {
+            guard request?.format == plan.glyphFormat else { throw MVGError.invalidState }
+        } else if request != nil {
+            try add(size(surface))
+        }
         for surface in plan.surfaces { try add(size(surface)) }
         for atlas in plan.atlases {
             let bytes = device.heapBufferSizeAndAlign(length: atlas.page.bufferLength, options: .storageModeShared).size
@@ -129,13 +133,13 @@ final class MetalWork: @unchecked Sendable {
             return texture
         }
         if let destination = allocation.destination {
-            working = try make(allocation.working)
             if let target { output = target }
             else {
                 guard let texture = device.makeTexture(descriptor: destination) else { throw MVGError.capacityExceeded }
                 try charge(texture.allocatedSize)
                 output = texture
             }
+            working = try plan.textPass == nil ? make(allocation.working) : output
         } else {
             output = try target ?? make(plan.output)
             working = output
@@ -235,24 +239,47 @@ final class MetalWork: @unchecked Sendable {
 
     func encode(_ plan: RasterPlan, allocation: AllocationPlan, command: any MTLCommandBuffer,
                 pipelines: inout Pipelines) throws {
-        for (i, atlas) in plan.atlases.enumerated() {
-            let state = try pipelines.atlasState(wide: plan.wide)
-            let target = textures[atlas.target]
+        func begin(_ target: any MTLTexture, _ clear: RGBA) throws -> any MTLRenderCommandEncoder {
             let pass = MTLRenderPassDescriptor()
             pass.colorAttachments[0].texture = target
             pass.colorAttachments[0].loadAction = .clear
-            pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+            let c = clear.value
+            pass.colorAttachments[0].clearColor = MTLClearColorMake(Double(c.x), Double(c.y), Double(c.z), Double(c.w))
             pass.colorAttachments[0].storeAction = .store
             guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw MVGError.gpuFailure }
-            var size = SIMD2<Float>(Float(target.width), Float(target.height))
+            return encoder
+        }
+        func draw(_ i: Int, _ encoder: any MTLRenderCommandEncoder) {
+            let atlas = plan.atlases[i]
+            var size = SIMD2<Float>(Float(atlas.page.bounds.width), Float(atlas.page.bounds.height))
             var color: UInt32 = (atlas.page.color ? 1 : 0) | (plan.wide ? 2 : 0)
-            encoder.setRenderPipelineState(state)
             encoder.setVertexBuffer(glyphBuffers[i], offset: 0, index: 0)
             encoder.setVertexBytes(&size, length: MemoryLayout.size(ofValue: size), index: 1)
             encoder.setFragmentTexture(textures[atlas.source], index: 0)
             encoder.setFragmentBytes(&color, length: 4, index: 0)
             encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4,
                                    instanceCount: atlas.page.instances.count)
+        }
+        if let text = plan.textPass {
+            let state = try pipelines.atlasState(format: plan.glyphFormat)
+            let encoder = try begin(output, text.paper)
+            encoder.setRenderPipelineState(state)
+            for (i, clip) in text.scissors.enumerated() {
+                // Instances remain atlas-local, including on a cache hit.
+                let b = plan.atlases[i].page.bounds
+                encoder.setViewport(.init(originX: b.minX, originY: b.minY, width: b.width,
+                                          height: b.height, znear: 0, zfar: 1))
+                encoder.setScissorRect(.init(x: clip.x, y: clip.y, width: clip.width, height: clip.height))
+                draw(i, encoder)
+            }
+            encoder.endEncoding()
+            return
+        }
+        for (i, atlas) in plan.atlases.enumerated() {
+            let state = try pipelines.atlasState(format: plan.glyphFormat)
+            let encoder = try begin(textures[atlas.target], .clear)
+            encoder.setRenderPipelineState(state)
+            draw(i, encoder)
             encoder.endEncoding()
         }
         for (i, batch) in plan.batches.enumerated() {

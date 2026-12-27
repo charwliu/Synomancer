@@ -11,6 +11,7 @@ import os
     }
 
     private struct State {
+        var direct = 0
         var overflowMasks = [UInt32]()
         var retryGPU = 0.0
         var last = DispatchTime.now().uptimeNanoseconds
@@ -84,6 +85,9 @@ import os
     public var reuseCounters: (compiled: Int, plans: Int, prepared: Int, groups: Int) {
         state.withLock { ($0.compiled, $0.reusedPlans, $0.prepared, $0.reusedGroups) }
     }
+
+    func directDraws(_ count: Int) { state.withLock { $0.direct = count } }
+    public var directGlyphBatches: Int { state.withLock { $0.direct } }
 
     public var overflows: [UInt32] { state.withLock { $0.overflowMasks } }
     public var discardedGPUTimeMS: Double { state.withLock { $0.retryGPU } }

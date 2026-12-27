@@ -1255,6 +1255,7 @@ extension LayoutTests {
                 try await coordinator.render(snapshot)
             }
             guard case .mvg = output.path else { return XCTFail("Unexpected inline object fallback") }
+            XCTAssertEqual(trace.directGlyphBatches, 0)
             XCTAssertGreaterThan(metal.statistics.hits, captured.hits)
             XCTAssertEqual(metal.statistics.misses, captured.misses)
             XCTAssertEqual(metal.statistics.bytes, captured.bytes)
@@ -1944,7 +1945,7 @@ extension LayoutTests {
             print("Book42 \(name) \(kind) index=\(index) total=\(elapsed) system=\(cpu) " + fields.joined(separator: " ")
                   + " bytes=\(counters.atlasBytes) attempts=\(counters.submissions)"
                   + " positioned=\(repeats.positioned) buffered=\(repeats.buffered) queries=\(repeats.boundsQueries)"
-                  + " compiled=\(reuse.compiled) plans=\(reuse.plans) prepared=\(reuse.prepared) groups=\(reuse.groups)")
+                  + " direct=\(trace.directGlyphBatches) compiled=\(reuse.compiled) plans=\(reuse.plans) prepared=\(reuse.prepared) groups=\(reuse.groups)")
             let a = try rgba(image), b = try rgba(result)
             assertFixedPixels(a, b, label: "\(name) \(kind) \(index)")
             #if FIXED_PAGE_QA

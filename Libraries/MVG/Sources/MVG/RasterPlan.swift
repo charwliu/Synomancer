@@ -97,8 +97,12 @@ struct RasterPlan: Sendable {
     private(set) var surfaces = [Surface]()
     private(set) var batches = [RasterBatch]()
     var atlases = [(page: AtlasPage, target: Int, source: Int)]()
+    private(set) var textPass: DirectText?
     let output: Surface
     var wide: Bool { output.floating }
+    var glyphFormat: MTLPixelFormat {
+        textPass != nil ? .bgra8Unorm : (wide ? .rgba16Float : .rgba8Unorm)
+    }
 
     private var remainingStreamBytes: Int
 
@@ -109,7 +113,7 @@ struct RasterPlan: Sendable {
     }
 
     init(_ page: PagePlan, options: RenderOptions, indexed: Bool?, atlas: GlyphAtlasCache,
-         wide: Bool = false, cpuLimit: Int = .max) throws {
+         wide: Bool = false, cpuLimit: Int = .max, directText: Bool = false) throws {
         remainingStreamBytes = cpuLimit - MemoryLayout<Self>.stride
         let sample = options.sample
         output = Surface(width: sample.width, height: sample.height, floating: wide)
@@ -129,6 +133,17 @@ struct RasterPlan: Sendable {
                                     wide: wide, atlas: atlas,
                                     patternFallbackBudget: patternFallbackBudget)
             try replay.record(page)
+            if directText, !wide, part == sample, options.textRasterization == .nativeBitmap,
+               let pass = DirectText(replay.scene, sources: replay.textures, width: part.width, height: part.height) {
+                textPass = pass
+                for source in replay.textures {
+                    guard case .atlas(let page) = source else { throw MVGError.invalidState }
+                    atlases.append((page, -1, surfaces.count))
+                    surfaces.append(.init(width: page.width, height: page.height, coverageOnly: !page.color))
+                }
+                MVGFrameTrace.current?.directDraws(atlases.count)
+                return
+            }
             try append(replay.scene, sources: replay.textures, aa: options.antialiasing,
                        target: -1, rect: .init(x: 0, y: y, width: part.width, height: part.height))
         }
@@ -547,6 +562,7 @@ extension RasterPlan {
         for batch in batches {
             bytes += batch.encoding.storageBytes + batch.inputs.storageBytes
         }
+        bytes += textPass?.scissors.storageBytes ?? 0
         for atlas in atlases { bytes += atlas.page.storageBytes }
         for passes in effects.values {
             bytes += passes.storageBytes

@@ -32,7 +32,7 @@ final class MetalSubmission: @unchecked Sendable {
     func warm(_ plan: RasterPlan) throws {
         try lock.withLock {
             if pipelines == nil { pipelines = try Pipelines(device: device) }
-            if !plan.atlases.isEmpty { _ = try pipelines?.atlasState(wide: plan.wide) }
+            if !plan.atlases.isEmpty { _ = try pipelines?.atlasState(format: plan.glyphFormat) }
             for batch in plan.batches { _ = try pipelines?.state(for: batch.aa.kernel) }
         }
     }
@@ -67,8 +67,8 @@ final class MetalSubmission: @unchecked Sendable {
                         command: any MTLCommandBuffer) throws -> Submission {
         try lock.withLock {
             if pipelines == nil { pipelines = try Pipelines(device: device) }
-            if !plan.atlases.isEmpty { _ = try pipelines?.atlasState(wide: plan.wide) }
-            if let request = allocation.request { _ = try pipelines?.outputState(request.format) }
+            if !plan.atlases.isEmpty { _ = try pipelines?.atlasState(format: plan.glyphFormat) }
+            if plan.textPass == nil, let request = allocation.request { _ = try pipelines?.outputState(request.format) }
             for arena in allocation.arenas {
                 for pass in arena.passes { _ = try pipelines?.state(for: pass.name) }
             }
