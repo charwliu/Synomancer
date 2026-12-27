@@ -6309,6 +6309,76 @@ extension ComparisonTests {
         }
     }
 
+    func testInnerStrokeCornersAndStarCoverage() async throws {
+        // The five image.svg / image.svgz variants map the 100-unit icon
+        // to [50,450]². Isolate the inner corners of the S and V in device
+        // coordinates, independently of image decoding and the fixed PNG.
+        let radius = 0.5035 * 4 / 2
+        let corners = """
+          <path d="M203 308.696 H175.624 C175.624 298 166.952 289.348 156.284 289.348"/>
+          <path d="M296.352 262.02 L263.376 421.416 H235.976"/>
+        """
+        // Above the S terminal, integrate the exposed width to the right
+        // of its cubic offset. The horizontal stroke covers the lower strip.
+        func boundary(_ t: Double) -> (Double, Double) {
+            let u = 1 - t
+            let x = 175.624 - 3 * u * t * t * 8.672 - 19.34 * t * t * t
+            let y = 308.696 - 3 * t * u * u * 10.696 - 19.348 * t * t * (3 - 2 * t)
+            let dx = -2 * u * t * 8.672 - t * t * 10.668
+            let dy = -u * u * 10.696 - 2 * u * t * 8.652
+            let scale = radius / hypot(dx, dy)
+            return (x - dy * scale, y + dx * scale)
+        }
+        let height = 308.696 - radius - 307
+        var sArea = 0.0
+        for row in 0..<128 {
+            let y = 307 + (Double(row) + 0.5) * height / 128
+            var lo = 0.0, hi = 0.125
+            for _ in 0..<36 {
+                let mid = (lo + hi) / 2
+                if boundary(mid).1 > y { lo = mid } else { hi = mid }
+            }
+            sArea += (177 - boundary(lo).0) * height / 128
+        }
+        // The V has a straight offset. Its mean x is exactly the x at mid-height.
+        let slope = 8.244 / 39.849
+        let h = 421.416 - radius - 420
+        let vArea = h * (1.376 + slope * (radius + h / 2) - radius * hypot(1, slope))
+        for white in [false, true] {
+            let drawing = try scene("""
+            <svg width="500" height="500">
+              \(white ? "<rect width='500' height='500' fill='white'/>" : "")
+              <g stroke="black" stroke-width="2.014" fill="none">\(corners)</g>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "icon-inner-corners-\(white)")
+            for (x, y, area) in [(176, 307, sArea), (262, 420, vArea)] {
+                let index = (y * 500 + x) * 4
+                let gray = Int((area * 255).rounded())
+                let expected = white ? [gray, gray, gray, 255] : [0, 0, 0, 255 - gray]
+                for c in 0..<4 {
+                    XCTAssertLessThanOrEqual(abs(Int(pixels[index + c]) - expected[c]), 1,
+                                             "white=\(white), x=\(x), channel=\(c)")
+                }
+            }
+        }
+
+        // Shared by the clipPath and marker cases. The transparent trapezoid
+        // in each crossing pixel has height 1/2 and widths 9/32 and 1/8.
+        let star = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <path fill="green" d="M100 15 l50 160 -130 -100 160 0 -130 100z"/>
+        </svg>
+        """)
+        let pixels = try await compare(star, label: "star-winding")
+        let area = 1 - (9.0 / 32 + 0.125) / 4
+        for x in [203, 296] {
+            let i = (187 * 500 + x) * 4
+            XCTAssertEqual(pixels[i..<(i + 4)].map(Int.init),
+                           [0, Int((128 * area).rounded()), 0, Int((255 * area).rounded())])
+        }
+    }
+
     func testFoldedStrokeCoverage() async throws {
         // control-points-clamping-1.svg, measured in the 500 × 500 reference grid.
         let bends: [(Double, Double, Double)] = [

@@ -522,7 +522,8 @@ void flatten_euler(CubicPoints cubic,
                    const device Config& config,
                    device BumpAllocators& bump,
                    device LineSoup* lines,
-                   thread float4& bbox) {
+                   thread float4& bbox,
+                   float2 cornerTurn) {
     float2 p0 = {};
     float2 p1 = {};
     float2 p2 = {};
@@ -667,15 +668,24 @@ void flatten_euler(CubicPoints cubic,
             float n = clamp(ceil(n_frac * scale_multiplier), 1.0f, 100.0f);
 
             const uint n_u = static_cast<uint>(n);
-            // 循环生成 n_u 条直线段。
-            for (uint i = 0u; i < n_u; ++i) {
+            // At the inside of a turn the end chord can intersect the
+            // adjoining offset within one pixel. Quarter only that interval
+            // in the existing subdivision parameter, preserving interior knots.
+            bool curvedStroke = offset != 0.0f && n_u > 1u;
+            uint head = curvedStroke && t0 == 0.0f && offset * cornerTurn.x > 0.0f ? 3u : 0u;
+            uint tail = curvedStroke && t1 == 1.0f && offset * cornerTurn.y > 0.0f ? 3u : 0u;
+            uint count = n_u + head + tail;
+            for (uint i = 0u; i < count; ++i) {
                 float2 lp1;
 
                 // 如果是最后一条线段且曲线到达终点，直接使用精确的终点坐标，避免浮点误差。
-                if (((i + 1u) == n_u) && (t1 == 1.0f)) {
+                if (((i + 1u) == count) && (t1 == 1.0f)) {
                     lp1 = t_end;
                 } else {
-                    float t = static_cast<float>(i + 1u) / n;
+                    float knot = float(i + 1u) - float(head);
+                    if (i < head) knot = float(i + 1u) * 0.25f;
+                    if (count - i <= tail) knot = n - float(count - i - 1u) * 0.25f;
+                    float t = knot / n;
                     // s 是经过弧长参数化校正后的参数，确保线段在视觉上分布更均匀。
                     float s = t;
 
@@ -1206,10 +1216,28 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
                 write_line_with_transform(first + 1u, path_ix, pts.p3 - n_prev, pts.p0 - n_start,
                                           transform, config, lines, bbox, true);
             } else {
+                // Only the inner offset at a sharp cubic junction
+                // needs the extra knots. Never look across subpath markers.
+                float2 cornerTurn = float2(0);
+                if (seg_type == PATH_TAG_CUBICTO) {
+                    if (ix > 0u) {
+                        PathTagData prior = compute_tag_monoid(ix - 1u, config, scene, tag_monoids);
+                        if ((prior.tag_byte & PATH_TAG_SEG_TYPE) != 0u &&
+                            (prior.tag_byte & PATH_TAG_SUBPATH_END) == 0u &&
+                            prior.monoid.path_ix == path_ix) {
+                            CubicPoints prev = read_path_segment(prior, true, scene, pathdata_base);
+                            float2 dir = cubic_end_tangent(prev.p0, prev.p1, prev.p2, prev.p3);
+                            if (dot(dir, tan_start) <= 0.0f) cornerTurn.x = dir.x * tan_start.y - dir.y * tan_start.x;
+                        }
+                    }
+                    if (neighbor.do_join && dot(tan_prev, tan_next) <= 0.0f) {
+                        cornerTurn.y = tan_prev.x * tan_next.y - tan_prev.y * tan_next.x;
+                    }
+                }
                 flatten_euler(
-                    pts, path_ix, transform, offset, pts.p0 + n_start, pts.p3 + n_prev, config, bump, lines, bbox);
+                    pts, path_ix, transform, offset, pts.p0 + n_start, pts.p3 + n_prev, config, bump, lines, bbox, cornerTurn);
                 flatten_euler(
-                    pts, path_ix, transform, -(offset), pts.p0 - n_start, pts.p3 - n_prev, config, bump, lines, bbox);
+                    pts, path_ix, transform, -(offset), pts.p0 - n_start, pts.p3 - n_prev, config, bump, lines, bbox, cornerTurn);
             }
             if (neighbor.do_join) {
                 draw_join(path_ix,
@@ -1240,7 +1268,7 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
         }
     } else {
         // 填充逻辑
-        flatten_euler(pts, path_ix, transform, 0.0, pts.p0, pts.p3, config, bump, lines, bbox);
+        flatten_euler(pts, path_ix, transform, 0.0, pts.p0, pts.p3, config, bump, lines, bbox, float2(0));
     }
 
     // 如果边界框有效，则原子性地更新全局边界框
