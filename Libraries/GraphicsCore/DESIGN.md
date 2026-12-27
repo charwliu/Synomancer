@@ -8,9 +8,9 @@
 
 ## 包边界
 
-目标为一个包提供三个独立产品及同名 Target。GraphicsCore 使用 Swift 标准库和系统数学函数，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
+包提供四个独立产品及同名 Target。GraphicsCore 公开接口仅依赖 Swift 标准库，内部使用 Foundation 和系统数学函数，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
 
-GraphicsCoreHB 是独立的塑形与排版产品，使用包内 CHarfBuzz、CTextBoundary 和共享 GraphicsCore 类型。它随 SwiftPM 构建，接口暂未纳入下文的冻结清单。[HarfBuzz 来源与许可证](Sources/CHarfBuzz/README.md)
+GraphicsCoreHB 是独立的塑形与排版产品，使用包内 CHarfBuzz、CTextBoundary 和共享 GraphicsCore 类型。它随 SwiftPM 构建。九包校验从两个 SDK 的实际公开符号图计算接口指纹，另用宿主传入的字体请求、字体集合和路径编译下列两个示例。[HarfBuzz 来源与许可证](Sources/CHarfBuzz/README.md)
 
 [HBFonts.layout](Sources/GraphicsCoreHB/Typesetter.swift) 支持统一样式和富文本两种入口。
 调用方传入字体文件，系统 ICU 通过 CTextBoundary 提供双向算法和断行机会。
@@ -35,7 +35,7 @@ OpenType 特性、字距、基线偏移、前景色、背景色、下划线、�
 这里使用 GraphicsCore 值类型，不会把系统 CTFont、NSFont 或平台段落对象自动转成 HB 样式。
 以下示例中的 `fonts` 为已加载字体文件的 `HBFonts`，`body` 和 `heading` 为 `FontRequest`。
 
-```swift
+```swift-example
 let text = NSMutableAttributedString(string: "标题\n正文")
 text.addAttributes([.hbFont: heading, .hbUnderline: true], range: NSRange(location: 0, length: 2))
 let snapshot = try HBAttributedText(text, defaultStyle: .init(font: body))
@@ -64,7 +64,7 @@ let page = try setter.frame(capacity: 480)
 异形框换页时保持原始输入和样式，用 `visibleRange.bounds.upperBound` 作为 `startingAt`。
 空范围表示没有进展，须停止或更换文本框。
 
-```swift
+```swift-example
 let source = TextIndexMap("漢字 typography")
 let input = try source.range(0..<source.text.utf16.count, in: .utf16)
 var annotated = HBTextStyle(font: body)
@@ -96,7 +96,7 @@ HarfBuzz 的粗斜体请求优先选用可用的粗斜体字面或字重轴。�
 可用假名确定日文回退。地区候选同时识别 Noto CJK 字族名与独立发布的地区短字族名。
 [HarfBuzz 选面与轮廓实现](Sources/GraphicsCoreHB/HBFonts.swift)
 
-SVGSystemRenderer 可经包间 SPI 将本地补充字体关联到现有资源作用域。
+SVGHBRenderer 通过共享目录或指定的本地文件集提供字体。
 共享作用域中的实例 ID 独立分配，字体资源仍由实际塑形后端持有。
 受限塑形入口只接受首选字族，并在覆盖不足或输出缺字时返回空结果，让调用方保留原有回退链。
 
@@ -110,8 +110,8 @@ PostScript 名称，或按请求的字体族顺序查找实例的子族名称。
 | --- | --- | --- |
 | GraphicsCore | 无 | 颜色、几何、绘制样式、字体与已定位文字 |
 | [CSS](../CSS/DESIGN.md) | GraphicsCore | CSS 语法、值、层叠 |
-| [SVG](../SVG/DESIGN.md) | GraphicsCore、CSS | 静态场景、系统绘制 |
-| [MVG](../MVG/DESIGN.md) | GraphicsCore、SVG | 仅 SVGMVGRenderer 依赖 SVG，核心只依赖共享值 |
+| [SVG](../SVG/DESIGN.md) | GraphicsCore、CSS | 静态场景、HarfBuzz 塑形、系统绘制 |
+| [MVG](../MVG/DESIGN.md) | GraphicsCore、SVG | 仅 SVGMVGRenderer 依赖 SVG，核心使用共享值和 GraphicsCoreHB |
 | [SwiftMath](../SwiftMath/DESIGN.md) | GraphicsCore、可选 MVG | 数学语法、布局与绘制 |
 | [SwiftMarkdown](../SwiftMarkdown/DESIGN.md) | GraphicsCore、SwiftMath、可选 MVG | 源码编辑与预览 |
 | [PDF](../PDF/DESIGN.md) | GraphicsCore | 固定页、原生交互和独立 Metal 呈现 |

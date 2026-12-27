@@ -52,8 +52,8 @@ final class ResidentInstances {
     private let pool: ResourcePool
     let bytes: Int
 
-    init?(buffer: any MTLBuffer, pool: ResourcePool) {
-        bytes = buffer.allocatedSize
+    init?(buffer: any MTLBuffer, bytes: Int, pool: ResourcePool) {
+        self.bytes = bytes
         guard pool.pinAtlas(bytes) else { return nil }
         self.pool = pool
         self.buffer = buffer
@@ -112,11 +112,19 @@ final class ResidentGlyphSheet {
     func retain(_ buffer: any MTLBuffer, for page: AtlasPage) -> ResidentInstances? {
         instanceLock.withLock {
             let limit = min(pool.budget.gpuBytes / 32, 1 << 20)
-            guard buffers[page.id] == nil, buffer.allocatedSize > 0, buffer.allocatedSize <= limit else { return nil }
-            while order.count >= 32 || bufferedBytes + buffer.allocatedSize > limit {
+            // Some simulator drivers omit allocation telemetry. Charge the
+            // same page-rounded estimate as the transient plan in that case.
+            var bytes = buffer.allocatedSize
+            if bytes == 0 {
+                let heap = buffer.device.heapBufferSizeAndAlign(length: buffer.length, options: .storageModeShared)
+                guard let estimate = try? pageAlignedAllocation(max(heap.size, buffer.length)) else { return nil }
+                bytes = estimate
+            }
+            guard buffers[page.id] == nil, bytes > 0, bytes <= limit else { return nil }
+            while order.count >= 32 || bufferedBytes + bytes > limit {
                 if let old = buffers.removeValue(forKey: order.removeFirst()) { bufferedBytes -= old.bytes }
             }
-            guard let entry = ResidentInstances(buffer: buffer, pool: pool) else { return nil }
+            guard let entry = ResidentInstances(buffer: buffer, bytes: bytes, pool: pool) else { return nil }
             buffers[page.id] = entry
             order.append(page.id)
             bufferedBytes += entry.bytes

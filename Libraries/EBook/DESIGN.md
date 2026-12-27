@@ -16,24 +16,24 @@
 
 ## 模块依赖
 
-以下按模块列出迁移目标。当前 [包清单](Package.swift) 中 EBookStyles 和 EBookLayout 直接依赖 SwiftMath 和 CSS。EBookLayout 还使用 GraphicsCore、GraphicsCoreCG 和 SVG 将书内图形转换为场景，EBookSystemRenderer 已接入 SVGSystemRenderer，详见[书内 SVG](#书内-svg)。[CSS 第三阶段](../CSS/DESIGN.md) 统一解析颜色、数值、声明、媒体查询和选择器，负责规则匹配、排序、语言范围与自定义属性展开。EBookStyles 通过原文 CFI 提供可见和隐藏节点、实例根及作者 URL，保留书内导入、资源授权、属性校验、简写扩展及布局特有的继承处理。布局层复用 CSS 的背景、圆角、边框、字体和文字装饰简写、字体特性解析与渐变色标分配。逻辑位置按阅读方向校验，平台颜色、原生字体、度量和绘制策略留在适配层。MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../GraphicsCore/DESIGN.md)。
+以下按模块列出迁移目标。当前 [包清单](Package.swift) 中 EBookStyles 和 EBookLayout 直接依赖 SwiftMathCore 和 CSS。EBookLayout 通过 GraphicsCoreHB 排版，使用 GraphicsCore、GraphicsCoreCG 和 SVG 将书内图形转换为场景，EBookSystemRenderer 已接入 SVGHBRenderer，详见[书内 SVG](#书内-svg)。[CSS 第三阶段](../CSS/DESIGN.md) 统一解析颜色、数值、声明、媒体查询和选择器，负责规则匹配、排序、语言范围与自定义属性展开。EBookStyles 通过原文 CFI 提供可见和隐藏节点、实例根及作者 URL，保留书内导入、资源授权、属性校验、简写扩展及布局特有的继承处理。布局层复用 CSS 的背景、圆角、边框、字体和文字装饰简写、字体特性解析与渐变色标分配。逻辑位置按阅读方向校验，平台颜色、原生字体、度量和绘制策略留在适配层。MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../GraphicsCore/DESIGN.md)。
 
 | Target | 共享依赖 | 交接边界 |
 | --- | --- | --- |
 | EBook | GraphicsCore、SVG、SwiftMath | 公开会话、布局和页面输入 |
 | PublicationCore | GraphicsCore | 使用共享位置、范围和亲和性，不持有设备 |
 | EBookStyles | CSS、GraphicsCore | 以原始标记树提供元素视图，注入阅读偏好、样式来源和书内资源。通用解析与层叠交给 [CSS](../CSS/DESIGN.md) |
-| EBookLayout | GraphicsCore、GraphicsCoreCT、CSS、SVG、SwiftMath | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SVG/DESIGN.md) 及节点到出版物的映射 |
+| EBookLayout | GraphicsCore、GraphicsCoreCG、GraphicsCoreHB、CSS、SVG、SwiftMathCore | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SVG/DESIGN.md) 及节点到出版物的映射 |
 | EBookRenderer | EBook | 协调整组页面请求和取消，不导入具体后端 |
-| EBookSystemRenderer | EBook、EBookRenderer、MathSystemRenderer、SVGSystemRenderer、GraphicsCore、GraphicsCoreCG、GraphicsCoreCT | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
+| EBookSystemRenderer | EBook、EBookRenderer、MathSystemRenderer、SVGHBRenderer、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
 | EBookMVGRenderer | EBook、EBookRenderer、MathMVGRenderer、SVG、GraphicsCore、MVG、SVGMVGRenderer | 将相同场景交给 MVG 录制，禁止重新解析或重新塑形 |
 
-PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 协调整组绘制。Core Text 与 CG 入口通过平台适配文件衔接， EBookLayout 若直接转换 CG 值也须声明 GraphicsCoreCG。场景不得反向持有会话、书包或排版器。
+PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 协调整组绘制。排版通过 GraphicsCoreHB 读取字形和度量，平台几何转换通过 GraphicsCoreCG 完成。场景不得反向持有会话、书包或排版器。
 
 ## 共享字体与文字接入
 
-- **打开与匹配**　每次打开创建一个 GraphicsCoreCT 注册表，供正文、固定页和书内 SVG 共享。EBookStyles 将 CSS 字体规则与原始资源来源传给布局服务。宿主校验书包权限、解混淆及字节预算后按面注册，禁止全局注册。系统字体回退按实际 CTRun 分段。私有字体在不同书中即使同名也不得互换。
-- **排版与提取**　EBookLayout 继续控制段落、分页、Ruby、双向顺序、[竖排与原文映射](#文字与注音)。从已排 CTLine 一次提取共享 GlyphRun，保留簇、行原点及命中数据，完整布局域内冻结字体。包内绘制片段组合 TextBlob 与 Paint。不同画刷沿原有绘制边界分段，不能拆散连字或重塑文本。CSS 文本装饰和书内高亮仍按原层次插入。
+- **打开与匹配**　通过 HBSystemFonts 选择系统字面并载入书内字体，供正文、固定页和书内 SVG 共享。EBookStyles 将 CSS 字体规则与原始资源来源传给布局服务。宿主校验书包权限、解混淆及字节预算后按面加载，禁止全局注册。字体回退按字素匹配后按字面分段。私有字体在不同书中即使同名也不得互换。
+- **排版与提取**　EBookLayout 继续控制段落、分页、Ruby、双向顺序、[竖排与原文映射](#文字与注音)。从 HBLine 的 TextBlob 读取共享 GlyphRun，保留簇、行原点及命中数据，完整布局域内冻结字体。包内绘制片段组合 TextBlob 与 Paint。不同画刷沿原有绘制边界分段，不能拆散连字或重塑文本。CSS 文本装饰和书内高亮仍按原层次插入。
 - **绘制**　直接向系统后端与 MVG 交付共享 TextBlob 和 `GraphicsCore.Paint`。书内 SVG 场景使用 `GraphicsCore.Gradient`，布局层无需构造设备色带。后端切换复用布局。
 - **失效与释放**　切换字体、轴、语言、字号或实际回退面时，重新计算受影响的行和后续分页。单改前景色复用定位，描边改变时复核墨迹边界与命中。未改变原文的样式切换不改写 CFI、批注和续读数据。会话关闭后已发布快照保留字体租约，最后一帧完成再回收。先双路径对照字形、页界、命中、颜色和资源释放，再按页面类型启用。
 
@@ -247,7 +247,7 @@ public struct CompiledInput: Sendable {
 
 1. 文档会话按出版物修订、版本和书脊项管理逻辑 TextIndexMap。每个 EBookSpan 必须绑定该项当前的逻辑域。位置用空范围，非空选区按书脊、逻辑偏移排序，跨章分段。跨单位先精确换算，跨域必须走投影；错误修订不能复用索引。固定页归一化位置验证在单位方框内。
 2. 格式层在解码实体、折叠空白和重组节点时保存双向投影，见[原文坐标](#出版物与原文映射)。章节逻辑域与带属性排版域可不同。排版层仅对同一文本换算单位。增删、正规化、注音、附件及合成断字需要单独的多段投影。合成字形定位到真实源锚点，不增加正文长度。CFI、KF8 和 MOBI 原始位置不可直接作为逻辑偏移。
-3. Core Text 只在平台桥内读写原生 UTF-16。宿主传入排版字符串的完整映射，切片与整行分别核对基准。输出 caret、cluster 和 coverage 的单位由请求确定。跨字体连字、竖排、RTL 和同一字素跨样式均保留实际位置。显示片段强持有字体租约，交互片段必须有 mapping。
+3. GraphicsCoreHB 通过 TextIndexMap 在原文和布局单位间换算。宿主传入排版字符串的完整映射，切片与整行分别核对基准。输出 caret、cluster 和 coverage 的单位由请求确定。跨字体连字、竖排、RTL 和同一字素跨样式均保留实际位置。显示片段强持有字体租约，交互片段必须有 mapping。
 4. 点击时逆变换到文字坐标，先找实际插入点或字形簇，再投影到章节，按字素与亲和性消歧。拖选按逻辑序向外扩到完整字素。高亮反向投影到所有相交片段，经 clusters 取可见几何，不能将不连续命中合成一个包围盒。朗读、搜索、复制和无障碍共用投影。视觉顺序不能决定选区端点。
 5. EBookMVGRenderer 直接将片段的 toPage、text、paint 交给 MVGContext，变换只应用一次。系统路径保持独立，后端能力不足时按完整显示单元切换系统绘制。
 
@@ -331,7 +331,7 @@ schemaVersion 为 1。以 UTF-8 JSON 编码 BookLocator 与 SavedSelection，字
 
 **定位单位与边界。** 解析输出须标明偏移的单位和起算位置。EPUB 文本偏移在 CFI 指向的源文本节点内计 UTF-16 单元。MOBI6 在解压后的正文流中计字节，跨记录解码时保留文字首尾对应的字节边界。KF8 在指定骨架或片段内计源位置，重组次序由原书决定。举例，UTF-8 文本片段 `甲🙂乙` 中，「乙」的起点距片段开头 7 字节，在解码文本中为 UTF-16 偏移 3。序列化与反序列化必须经格式映射往返，不能直接互用这两个数值。
 
-Core Text 命中得到的是当前排版字符串中的位置。布局层先将触点逆变换到对应栏和行，确认排版字符串的索引基准。若输入是段落切片，将命中索引加上切片在逻辑段落内的起点。若输入是整段，直接使用段内索引。随后用映射表还原源边界。实体展开、空白折叠或 Unicode 组合可能产生多对一映射，须同时保存覆盖的源区间。选区按逻辑阅读顺序采用含起点、不含终点的范围。点击视觉换行和双向文字交界处时保存边界亲和性，即归属前一字符末端还是后一字符起端。遇到自动断字等没有原文的字形，取相邻的真实源边界。重画高亮时按本机行和文字方向分别生成可见片段。[Core Text 行内命中接口](https://developer.apple.com/documentation/coretext/ctlinegetstringindexforposition%28_%3A_%3A%29)
+HBLine 命中得到的是当前排版字符串中的位置。布局层先将触点逆变换到对应栏和行，确认排版字符串的索引基准。若输入是段落切片，将命中索引加上切片在逻辑段落内的起点。若输入是整段，直接使用段内索引。随后用映射表还原源边界。实体展开、空白折叠或 Unicode 组合可能产生多对一映射，须同时保存覆盖的源区间。选区按逻辑阅读顺序采用含起点、不含终点的范围。点击视觉换行和双向文字交界处时保存边界亲和性，即归属前一字符末端还是后一字符起端。遇到自动断字等没有原文的字形，取相邻的真实源边界。重画高亮时按本机行和文字方向分别生成可见片段。[HarfBuzz 行内命中接口](https://developer.apple.com/documentation/coretext/ctlinegetstringindexforposition%28_%3A_%3A%29)
 
 ### 搜索结果与可见性
 
@@ -411,11 +411,11 @@ XHTML 与 SVG 样式可通过属性是否存在、值相等、词项、语言前
 
 ### 分页和相邻章节
 
-**重排与固定版式。** Swift 排版层将段落转换为带属性文本，由阅读设置选择 Core Text 或 GraphicsCoreHB 生成行和字形，并将行分配到栏、页或连续滚动区域。图片和表格由布局层测量并预留区域，表格单元格、图注和固定页文本框沿用同一排版后端。HB 使用栏位减去浮动排斥区域后的路径排版，并将局部字形位置映射回章节 UTF-16 索引。固定版式 EPUB 按原书 viewport 组合文字框、图片和静态矢量图形，再整体缩放。实现须覆盖[文字规范](#文字与注音)中的中文竖排、注音、双向文字、嵌入字体和跨章脚注。对未识别的样式保留可读正文与原文位置。[Apple Core Text 排版指南](https://developer.apple.com/library/archive/documentation/StringsTextFonts/Conceptual/CoreText_Programming/LayoutOperations/LayoutOperations.html)
+**重排与固定版式。** Swift 排版层将段落转换为带属性文本，由 GraphicsCoreHB 生成行和字形，并将行分配到栏、页或连续滚动区域。图片和表格由布局层测量并预留区域，表格单元格、图注和固定页文本框沿用同一排版后端。HB 使用栏位减去浮动排斥区域后的路径排版，并将局部字形位置映射回章节 UTF-16 索引。固定版式 EPUB 按原书 viewport 组合文字框、图片和静态矢量图形，再整体缩放。实现须覆盖[文字规范](#文字与注音)中的中文竖排、注音、双向文字、嵌入字体和跨章脚注。对未识别的样式保留可读正文与原文位置。[HarfBuzz 排版](../GraphicsCore/DESIGN.md#graphicscorehb-富文本)
 
 **连续滚动。** 原生重排阅读器预排相邻线性章节，在同一滚动区域中双向接续。每章末页只保留有内容的区域和页边距。横排沿纵向滚动，竖排沿列的阅读方向横向滚动。续读记录视口中主要可见页的首个可见正文位置。重新打开、按锚点跳转或重排时，将对应的正文行定位到阅读方向的视口起始边。相邻章节异步载入时，按实际绘制的页面坐标校准位置，用户开始滚动后交还位置控制。找不到正文行的图像或表格位置沿用页级定位。滚到全书最后一个线性章节的实际末端才记为已读，竖排从右向左时书末位于视口左侧。
 
-竖排正文中的横排脚注在沿行裁切时，保存第一处实际可见的字素。Core Text 回归分别覆盖左起和右起竖排，保存被裁切脚注的可见位置，再以较窄视口和 150% 字号确认该字可见。Mac Release 另用竖排样本实测调至 120% 字号、改为单栏、缩窄窗口和关签重开，记录的原文选择器、引文和阅读版本保持一致。 iPad 模拟器用左起竖排样本从目录打开横排脚注，改字号并在横竖方向间切换，核对脚注原文仍位于阅读视口。
+竖排正文中的横排脚注在沿行裁切时，保存第一处实际可见的字素。竖排回归分别覆盖左起和右起竖排，保存被裁切脚注的可见位置，再以较窄视口和 150% 字号确认该字可见。Mac Release 另用竖排样本实测调至 120% 字号、改为单栏、缩窄窗口和关签重开，记录的原文选择器、引文和阅读版本保持一致。 iPad 模拟器用左起竖排样本从目录打开横排脚注，改字号并在横竖方向间切换，核对脚注原文仍位于阅读视口。
 
 连续阅读按视口两端可见的章节准备前后相邻章节。几章正文不足以填满首屏时，继续向后准备；向任一方向滚动时，已就绪的章节按阅读顺序接入，已显示的正文保持视口位置。预载本身不会更新续读位置。
 
@@ -527,7 +527,7 @@ XHTML 与 SVG 样式可通过属性是否存在、值相等、词项、语言前
 
 ### 文档、资源与文字定位
 
-**原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。Core Text 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的坐标、基线、路径和变换摆放这些字形。普通实色文字在定位后可交由系统绘字，渐变、图案、描边及裁剪使用定位后的字形轮廓，通过同一套 SVG 图形绘制规则处理。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)
+**原生 SVG 绘制。** Mac 与 iPad 共用 Swift SVG 解析和绘制逻辑。SVG 层可直接处理独立 SVG 书页、XHTML 内嵌 SVG 和书包内的 SVG 资源，解释图元、坐标系、变换、引用和绘制顺序。Core Graphics 按解析后的几何绘制路径、填充、描边和渐变，并合成裁剪、透明度分组及蒙版。HarfBuzz 处理 `text`、`tspan` 和 `textPath` 的字体匹配、双向文字和字形塑形。SVG 层根据作者指定的坐标、基线、路径和变换摆放这些字形。普通实色文字在定位后可交由系统绘字，渐变、图案、描边及裁剪使用定位后的字形轮廓，通过同一套 SVG 图形绘制规则处理。绘制与命中共用最终几何，文字保留原文范围，可搜索、选择、朗读和批注。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html) · [SVG 绘制规范](https://www.w3.org/TR/SVG2/painting.html)
 
 独立 SVG 作为书页时，XML 根元素前的 `xml-stylesheet` 可关联书包内的 CSS。按声明顺序载入默认样式，再处理页内样式。CSS 的相对地址以样式表所在文件为基准，可引用同书内嵌字体和其他样式表。打印样式、备选样式和书包外地址跳过。处理指令不进入正文，也不改变 CFI 节点路径。原书的空白规则参与正文提取，已有索引在下次检索时重新生成。 [XML 样式表规范](https://www.w3.org/TR/xml-stylesheet/)
 
@@ -583,17 +583,17 @@ SVG 路径支持紧凑数字、指数和相邻弧标志。路径数据遇到语�
 
 固定版式书页和书包内独立 SVG 支持 `switch` 条件分支。阅读器按文档顺序选取符合系统语言和所需扩展的第一个图形分支。语言支持区域和文字子标签匹配，扩展支持静态 XHTML 与 MathML。绘制、选区、链接和正文检索共用选中的分支，保留该分支在原件中的 CFI 路径。重启后系统语言发生变化时，阅读器按当前语言重新建立正文索引。 [SVG 条件处理](https://www.w3.org/TR/SVG2/struct.html#ConditionalProcessing)
 
-固定版式 EPUB 的原生阅读器支持 SVG `text` 和 `tspan` 的基线坐标、文字对齐、字体、填色和图形变换，以及逐字 `x`、`y`、`dx`、`dy` 和 `rotate` 列表。列表按 Unicode 码点及嵌套关系应用，组合字符和连字保留 Core Text 的塑形结果。绘制、选字、书内链接和高亮共用坐标变换，固定页缩放后仍能用原 CFI 返回同一段文字。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html)
+固定版式 EPUB 的原生阅读器支持 SVG `text` 和 `tspan` 的基线坐标、文字对齐、字体、填色和图形变换，以及逐字 `x`、`y`、`dx`、`dy` 和 `rotate` 列表。列表按 Unicode 码点及嵌套关系应用，组合字符和连字保留 HarfBuzz 的塑形结果。绘制、选字、书内链接和高亮共用坐标变换，固定页缩放后仍能用原 CFI 返回同一段文字。 [SVG 文字规范](https://www.w3.org/TR/SVG2/text.html)
 
-固定页横排 SVG 使用 `dominant-baseline` 与 `alignment-baseline` 指定字母、居中、悬挂、表意文字和数学基线，以及文字顶边或底边。Core Text 提供字形与字体基线度量，旧版 SVG 的 `text-before-edge` 和 `text-after-edge` 分别对齐文字顶边和底边。`baseline-shift` 支持上标、下标、长度与基于行高的百分比。嵌套偏移相加，后续文字沿用各自的基线。路径文字沿曲线法线应用偏移，绘制、裁剪、选区和链接共用位移后的字形几何。 [SVG 基线规则](https://www.w3.org/TR/SVG2/text.html#DominantBaselineProperty) · [CSS 基线偏移](https://www.w3.org/TR/css-inline-3/#baseline-shift-property)
+固定页横排 SVG 使用 `dominant-baseline` 与 `alignment-baseline` 指定字母、居中、悬挂、表意文字和数学基线，以及文字顶边或底边。HarfBuzz 提供字形与字体基线度量，旧版 SVG 的 `text-before-edge` 和 `text-after-edge` 分别对齐文字顶边和底边。`baseline-shift` 支持上标、下标、长度与基于行高的百分比。嵌套偏移相加，后续文字沿用各自的基线。路径文字沿曲线法线应用偏移，绘制、裁剪、选区和链接共用位移后的字形几何。 [SVG 基线规则](https://www.w3.org/TR/SVG2/text.html#DominantBaselineProperty) · [CSS 基线偏移](https://www.w3.org/TR/css-inline-3/#baseline-shift-property)
 
 `textLength` 按作者指定的长度调整固定页文字。默认的 `spacing` 调节字形间距，`spacingAndGlyphs` 同时沿行进方向缩放字形。嵌套片段先计算自己的长度，再作为整体参与外层调整。排版使用字形簇的前进距离，重音和连字保留原有塑形。调整后的几何用于文字对齐、路径排字、字形裁剪、选区和链接命中。Mac 适页与原尺寸回归核对了两种调整方式、嵌套片段、从右到左的文字、组合重音及 CFI。iPad 模拟器从书库打开样书，按截图核对字形和裁剪，并长按调整后的文字打开选区菜单。 [SVG 文字长度与定位](https://www.w3.org/TR/SVG2/text.html#TextElement)
 
-SVG 文字的填色和描边支持实色、渐变及重复图案，各自应用透明度。Core Text 提供塑形后的字形及原文范围，SVG 层沿用图形的渐变、图案和描边规则绘制定位后的字形轮廓。`objectBoundingBox` 使用整个 `text` 元素的字形盒，单独定位的 `tspan` 和 `textPath` 也共用这个坐标系。渐变和图案可引用当前文档或 EPUB 书包内的定义，来自样式表的相对引用按样式表位置解析。失效引用沿用作者指定的后备颜色，无后备时保留文字几何。`paint-order` 决定描边位于填色上方或下方，线宽、接角、虚线和 `non-scaling-stroke` 沿用图形的描边计算。选区、链接及 CFI 继续采用字形对应的原文范围。 [SVG 文字绘制](https://www.w3.org/TR/SVG2/text.html#TextRenderingOrder) · [字形包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
+SVG 文字的填色和描边支持实色、渐变及重复图案，各自应用透明度。HarfBuzz 提供塑形后的字形及原文范围，SVG 层沿用图形的渐变、图案和描边规则绘制定位后的字形轮廓。`objectBoundingBox` 使用整个 `text` 元素的字形盒，单独定位的 `tspan` 和 `textPath` 也共用这个坐标系。渐变和图案可引用当前文档或 EPUB 书包内的定义，来自样式表的相对引用按样式表位置解析。失效引用沿用作者指定的后备颜色，无后备时保留文字几何。`paint-order` 决定描边位于填色上方或下方，线宽、接角、虚线和 `non-scaling-stroke` 沿用图形的描边计算。选区、链接及 CFI 继续采用字形对应的原文范围。 [SVG 文字绘制](https://www.w3.org/TR/SVG2/text.html#TextRenderingOrder) · [字形包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
 
 原生 `textPath` 的对齐排版支持内联路径，也支持引用同页或书包内独立 SVG 的路径及基本图形。引用形状按文字所在视口解释长度和百分比，应用形状自身的变换。独立 SVG 资源以静态方式解析，使用该文件内嵌的样式，只提取被引用形状的几何。按路径长度计算起始偏移，以字形中心处的切线和法线确定位置和朝向，支持反向行进、单闭合路径绕行及开放路径裁切。同一个字形变换用于绘制、命中、选区、高亮和书内链接。路径定义可放在 `defs` 内，局部几何可通过 `use` 实例化。 [SVG 路径文字规范](https://www.w3.org/TR/SVG2/text.html#TextPathElement)
 
-`textPath method="stretch"` 取 Core Text 塑形后的字形轮廓，将轮廓各点沿路径的法线重新定位，再由 Core Graphics 填充。选区底色、高亮、文字命中、裁剪和蒙版复用同一套曲线映射，书内链接与批注继续使用原文字范围。一个字形组没有可用轮廓时沿用切线定位。 [SVG 拉伸排版规则](https://www.w3.org/TR/SVG2/text.html#TextPathElementMethodAttribute)
+`textPath method="stretch"` 取 HarfBuzz 塑形后的字形轮廓，将轮廓各点沿路径的法线重新定位，再交给绘制后端填充。选区底色、高亮、文字命中、裁剪和蒙版复用同一套曲线映射，书内链接与批注继续使用原文字范围。一个字形组没有可用轮廓时沿用切线定位。 [SVG 拉伸排版规则](https://www.w3.org/TR/SVG2/text.html#TextPathElementMethodAttribute)
 
 ### 图像、实例和嵌套视口
 
@@ -659,7 +659,7 @@ SVG 图表的 `marker-start`、`marker-mid` 和 `marker-end` 按原路径顶点�
 
 图形填充和描边支持引用同一文档或书包内独立 SVG 的 `pattern`。图案按 `patternUnits` 计算起点和单元尺寸，按 `patternContentUnits` 或 `viewBox` 排布单元内的图形，并应用 `patternTransform`。图案可继承模板，独立 SVG 内的样式和引用按该文件解析。Core Graphics 按绘制密度生成单个图案单元，再重复绘制并裁在填充或描边轮廓内。单元内的图形、文字和图片按原绘制顺序合成，装饰文字不进入书页的可选正文。无效或循环引用沿用作者提供的后备颜色。 [SVG 图案规范](https://www.w3.org/TR/SVG2/pservers.html#Patterns)
 
-固定页支持引用同一文档或 EPUB 书包内独立 SVG 的 `clipPath`。裁剪以引用处的 SVG 坐标或目标图形及图形组的未裁剪包围盒计算。CSS 相对地址基于声明所在的样式表。独立 SVG 以静态方式解析，形状与裁剪文字使用定义所在文件的内嵌样式，其内部引用在同文件内解析。引用失效时绘制原图形。裁剪定义内的形状、文字和直连 `use` 实例按各自填充规则求并集，嵌套裁剪按交集生效。文字轮廓沿用原生排版的字体、逐字变换和 `textPath`，并按 `use` 实例的样式继承规则排版。裁剪使用字形轮廓，文字的填色、描边和透明度不参与计算。正文绘制、图文链接、图片预览、文字选区和图形书签使用同一裁剪路径。字形的镂空处没有墨迹，也没有链接热区。完全不可见的图形没有可跳转位置。对于彩色 Emoji 等仅含位图的字形，阅读器从 Core Text 绘出的字形覆盖率提取裁剪轮廓。采样按字形自身尺寸进行，适用于 `objectBoundingBox`、`use` 和沿路径拉伸的文字。位图中的镂空保留为透明区域，绘制、链接命中与图形锚点共用同一轮廓。 [SVG 裁剪规则](https://www.w3.org/TR/css-masking-1/#svg-clipping-paths) · [SVG 静态资源](https://www.w3.org/TR/SVG2/linking.html#processingSubresourceDocument)
+固定页支持引用同一文档或 EPUB 书包内独立 SVG 的 `clipPath`。裁剪以引用处的 SVG 坐标或目标图形及图形组的未裁剪包围盒计算。CSS 相对地址基于声明所在的样式表。独立 SVG 以静态方式解析，形状与裁剪文字使用定义所在文件的内嵌样式，其内部引用在同文件内解析。引用失效时绘制原图形。裁剪定义内的形状、文字和直连 `use` 实例按各自填充规则求并集，嵌套裁剪按交集生效。文字轮廓沿用原生排版的字体、逐字变换和 `textPath`，并按 `use` 实例的样式继承规则排版。裁剪使用字形轮廓，文字的填色、描边和透明度不参与计算。正文绘制、图文链接、图片预览、文字选区和图形书签使用同一裁剪路径。字形的镂空处没有墨迹，也没有链接热区。完全不可见的图形没有可跳转位置。对于彩色 Emoji 等仅含位图的字形，阅读器从字形位图覆盖率提取裁剪轮廓。采样按字形自身尺寸进行，适用于 `objectBoundingBox`、`use` 和沿路径拉伸的文字。位图中的镂空保留为透明区域，绘制、链接命中与图形锚点共用同一轮廓。 [SVG 裁剪规则](https://www.w3.org/TR/css-masking-1/#svg-clipping-paths) · [SVG 静态资源](https://www.w3.org/TR/SVG2/linking.html#processingSubresourceDocument)
 
 ### 裁剪与引用
 
@@ -732,7 +732,7 @@ SVG 图形和已有独立布局盒的固定 XHTML 元素都可以使用 CSS `fil
 
 下述恢复策略由宿主组织。包内 resolve 只执行严格校验，reanchor 只接受唯一匹配。目录、旧版摘要、进度近似恢复与持久化写入保留在宿主。
 
-**续读、书签和批注的恢复。** 用户完成一次翻页或滚动后，续读记录按阅读顺序获取活动视口内首个可见正文行的可见原文起点，附短引文。跨页续读落在新布局中包含该起点的页面即可。位置书签保存创建时的原文点，文字批注保存两个完整源端点。跨段或跨资源范围分别记录两个端点所属的阅读顺序项、资源与位置。只有两端点都可还原、顺序有效，且两端点之间的完整原文通过引文校验，才能精确恢复该批注。纯图像固定页使用资源 ID 和书页内归一化坐标。接收端校验书目代次、原件指纹及正文分支，把锚点还原为本机的行范围或图像区域，文字选区核对首尾及引文后才绘制高亮。页号、像素和 Core Text 字形索引只用于本机呈现。
+**续读、书签和批注的恢复。** 用户完成一次翻页或滚动后，续读记录按阅读顺序获取活动视口内首个可见正文行的可见原文起点，附短引文。跨页续读落在新布局中包含该起点的页面即可。位置书签保存创建时的原文点，文字批注保存两个完整源端点。跨段或跨资源范围分别记录两个端点所属的阅读顺序项、资源与位置。只有两端点都可还原、顺序有效，且两端点之间的完整原文通过引文校验，才能精确恢复该批注。纯图像固定页使用资源 ID 和书页内归一化坐标。接收端校验书目代次、原件指纹及正文分支，把锚点还原为本机的行范围或图像区域，文字选区核对首尾及引文后才绘制高亮。页号、像素和 HarfBuzz 字形索引只用于本机呈现。
 
 同一原件、同一正文分支内，结构地址有效且引文吻合时，即使同一句在别处重复，也优先采用该地址。只有结构地址失效才按引文回退。解析器升级导致章节标识变化时，可在同一原件内按唯一的目录标题路径定位章节。引文回退优先在同一资源或已映射的章节中，将原文及前后文按同一 Unicode NFC 和空白折叠规则匹配。回退匹配需保留规范化字符到源区间的映射，并结合阅读顺序项、前后文和完整范围消歧。只有唯一匹配时才自动重定位。匹配有歧义或章节缺失时保留笔记和原锚点，提示用户重新定位。精确续读定位失败时，先在已映射的章节内按原来的相对位置打开；章节无法映射或旧记录缺少章内比例时，再按全书进度打开。近似续读保留原候选，书签和批注仍要求精确定位。重排 EPUB、AZW3 和 MOBI 以最后一个线性章节的末页或滚动末端作为自动读完的条件，固定版式以最后一张线性页面为准。
 

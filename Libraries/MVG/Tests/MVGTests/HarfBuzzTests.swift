@@ -178,6 +178,32 @@ final class HarfBuzzTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testResidentInstanceChargeAndReuse() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MVGRenderer(device: device)
+        let compiled = try await renderer.compile(recordLine("Book"))
+        let prepared = try await renderer.prepare(compiled, options: request())
+        let work = try XCTUnwrap(prepared.storage as? PreparedWork)
+        let page = try XCTUnwrap(work.plan.atlases.first?.page)
+        let pool = try ResourcePool(MVGBudget(cpuBytes: 8 << 20, gpuBytes: 32 << 20, inFlight: 1))
+        let buffer = try XCTUnwrap(device.makeBuffer(length: page.bufferLength, options: .storageModeShared))
+        let heap = device.heapBufferSizeAndAlign(length: buffer.length, options: .storageModeShared)
+        let estimate = try pageAlignedAllocation(max(heap.size, buffer.length))
+        let charge = buffer.allocatedSize > 0 ? buffer.allocatedSize : estimate
+        do {
+            let sheet = try XCTUnwrap(ResidentGlyphSheet(device: device, pool: pool, page: page))
+            let before = pool.usage.pinned
+            let entry = try XCTUnwrap(sheet.retain(buffer, for: page))
+            XCTAssertGreaterThanOrEqual(entry.bytes, buffer.length)
+            XCTAssertEqual(pool.usage.pinned, before + charge)
+            XCTAssertTrue(sheet.bind(page, writable: false)?.instances === entry)
+            XCTAssertNil(sheet.retain(buffer, for: page))
+            XCTAssertEqual(pool.usage.pinned, before + charge)
+        }
+        XCTAssertEqual(pool.usage.pinned, 0)
+        XCTAssertThrowsError(try pageAlignedAllocation(Int.max))
+    }
+
     func testResidentAtlasIncrementalComputeAndTrim() async throws {
         let renderer = try MVGRenderer()
         func draw(_ word: String) async throws -> (Int, [UInt8]) {

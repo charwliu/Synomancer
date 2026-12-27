@@ -1,5 +1,6 @@
 """Check the nine package specifications and compare implemented public APIs."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from graphlib import TopologicalSorter
 import hashlib
 import json
@@ -45,17 +46,23 @@ MODULES = {
     "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MVG MathMVGRenderer"),
     "EBookMVGRenderer": ("EBook", "EBookRenderer EBook GraphicsCore MVG SVGMVGRenderer MathMVGRenderer"),
 }
+# These SwiftPM modules are checked from their real SDK symbol graphs. Their
+# public APIs include Clang-backed types which are not stubbed in the models.
+SHIPPED = {
+    "GraphicsCoreHB": ("GraphicsCore", "GraphicsCore"),
+    "SVGHBRenderer": ("SVG", "SVG GraphicsCore GraphicsCoreCG GraphicsCoreHB"),
+}
 # Additional local dependencies behind public products, including internal targets.
 INTERNAL = {
     "GraphicsCoreCT": {"GraphicsCoreCG"},
     "MVG": {"GraphicsCoreCG"},
-    "SVGSystemRenderer": {"GraphicsCore", "GraphicsCoreCG"},
+    "SVGSystemRenderer": {"SVGHBRenderer"},
     "MathSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "SwiftMarkdown": {"GraphicsCoreCT"},
     "MarkdownSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "PDF": {"GraphicsCoreCG"},
-    "EBook": {"CSS", "GraphicsCoreCT"},
-    "EBookSystemRenderer": {"SVGSystemRenderer", "GraphicsCoreCG", "GraphicsCoreCT"},
+    "EBook": {"CSS", "GraphicsCoreHB", "GraphicsCoreCG"},
+    "EBookSystemRenderer": {"SVGHBRenderer", "GraphicsCoreCG", "GraphicsCoreHB"},
     "EBookMVGRenderer": {"SVG"},
 }
 TARGETS = [
@@ -139,7 +146,8 @@ def check_products():
         if not (root / "Package.swift").is_file():
             continue
         manifest = json.loads(subprocess.check_output(
-            ["swift", "package", "--package-path", root, "dump-package"]))
+            ["swift", "package", "--package-path", root, "--scratch-path",
+             ROOT / ".build" / "contracts-manifests" / name, "dump-package"]))
         if manifest["name"] != name:
             raise ValueError(f"{root}: unexpected package name {manifest['name']}")
         dependencies = []
@@ -156,12 +164,19 @@ def check_products():
 
 
 def check_graph():
-    owners = {name: entry[0] for name, entry in MODULES.items()}
+    products = {}
+    for name, entry in MODULES.items():
+        products[name] = entry
+        if name == "GraphicsCoreCG":
+            products["GraphicsCoreHB"] = SHIPPED["GraphicsCoreHB"]
+        elif name == "SVG":
+            products["SVGHBRenderer"] = SHIPPED["SVGHBRenderer"]
+    owners = {name: entry[0] for name, entry in products.items()}
     graph = {package: set() for package in owners.values()}
     seen = set()
     if INTERNAL.keys() - owners.keys():
         raise ValueError("Unknown internal product")
-    for name, (package, allowed) in MODULES.items():
+    for name, (package, allowed) in products.items():
         imports = set(allowed.split())
         local = (imports & owners.keys()) | INTERNAL.get(name, set())
         if local - seen:
@@ -263,6 +278,22 @@ def compare_mvg(name, expected, actual):
         raise ValueError(f"{name} public API mismatch:\n" + "\n".join(changes))
 
 
+def graph_fingerprint(graph):
+    symbols, edges = graph
+    data = json.dumps([sorted(symbols.items()), sorted(edges)], separators=(",", ":"))
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
+def clang_imports(work):
+    clang = work / "hb-imports"
+    clang.mkdir()
+    for name in ("CHarfBuzz", "CTextBoundary"):
+        header = LIB / "GraphicsCore" / "Sources" / name / "include" / f"{name}.h"
+        (clang / name).mkdir()
+        (clang / name / "module.modulemap").write_text(f'module {name} {{ header "{header}" export * }}\n')
+    return clang
+
+
 def verify_mvg(work, sdk_dir, target, cmd):
     # Build the package as shipped, including its resource accessor and package-scoped SPI.
     flags = ["--package-path", str(LIB / "MVG"), "--scratch-path", str(ROOT / ".build" / "mvg-contracts"),
@@ -271,13 +302,7 @@ def verify_mvg(work, sdk_dir, target, cmd):
     product = Path(subprocess.check_output(["swift", "build", *flags, "--show-bin-path"], text=True).strip())
     paths = [product, product / "Modules"]
     # Both interface models use the shipped HarfBuzz types and their Clang imports.
-    clang = work / "hb-imports"
-    clang.mkdir()
-    for name in ("CHarfBuzz", "CTextBoundary"):
-        header = LIB / "GraphicsCore" / "Sources" / name / "include" / f"{name}.h"
-        (clang / name).mkdir()
-        (clang / name / "module.modulemap").write_text(f'module {name} {{ header "{header}" export * }}\n')
-    paths.append(clang)
+    paths.append(clang_imports(work))
     model = work / "mvg-model"
     model.mkdir()
 
@@ -303,7 +328,30 @@ def verify_mvg(work, sdk_dir, target, cmd):
     subprocess.run([*cmd, *[arg for folder in paths for arg in ("-I", folder)],
                     "-parse-as-library", "-typecheck", CLIENT.with_name("MVGResourceTests.swift")],
                    cwd=work, check=True)
-    return paths
+    # Compile the rich text examples separately from the declaration models.
+    doc = (LIB / "GraphicsCore" / "DESIGN.md").read_text()
+    examples = re.findall(r"^```swift-example\n(.*?)^```$", doc, re.M | re.S)
+    if len(examples) < 2 or len(examples) != doc.count("```swift-example\n"):
+        raise ValueError("Missing or malformed GraphicsCore examples")
+    for index, example in enumerate(examples):
+        path = work / f"RichText{index}.swift"
+        path.write_text("import Foundation\nimport GraphicsCore\nimport GraphicsCoreHB\n"
+                        "func example(fonts: HBFonts, body: FontRequest, heading: FontRequest, "
+                        "reading: FontRequest, outline: [PathElement2D]) throws {\n"
+                        + example + "\n_ = page\n}\n")
+        subprocess.run([*cmd, *[arg for folder in paths for arg in ("-I", folder)],
+                        "-typecheck", path], cwd=work, check=True)
+    shipped = {}
+    for name in SHIPPED:
+        graph = extract_graph(name, "product", paths)
+        shipped[name] = graph_fingerprint(graph)
+        print(f"{target}: {name} exported {len(graph[0])} symbols and {len(graph[1])} relationships", flush=True)
+    return paths, shipped
+
+
+def synthesized_error_description(symbol):
+    return (symbol["pathComponents"][-1:] == ["localizedDescription"]
+            and "::SYNTHESIZED::" in symbol["identifier"]["precise"])
 
 
 def verify(sdk, target, modules, root):
@@ -324,12 +372,10 @@ def verify(sdk, target, modules, root):
               "-emit-symbol-graph", "-emit-symbol-graph-dir", directory, *sources)
         graph = json.loads((directory / f"{name}.symbols.json").read_text())
         symbols = graph["symbols"]
-        if name == "CSS":
-            # Foundation adds this synthesized Error extension to the symbol graph
-            # when used privately by the numeric parser. Keep checking declared members.
-            symbols = [s for s in symbols if not (
-                s["pathComponents"] == ["CSSError", "localizedDescription"]
-                and "::SYNTHESIZED::" in s["identifier"]["precise"])]
+        # Private Foundation imports add Error.localizedDescription to the
+        # implementation graph. Keep explicitly declared members, even on errors.
+        if name in {"GraphicsCore", "CSS"}:
+            symbols = [s for s in symbols if not synthesized_error_description(s)]
         return {symbol["identifier"]["precise"]: "".join(
             part["spelling"] for part in symbol["declarationFragments"]
         ) for symbol in symbols}
@@ -340,7 +386,8 @@ def verify(sdk, target, modules, root):
         if name == "MVG":
             continue  # Compile both declarations together before loading either product.
         if name == "SVGMVGRenderer":
-            for folder in verify_mvg(work, sdk_dir, target, base_cmd):
+            folders, shipped = verify_mvg(work, sdk_dir, target, base_cmd)
+            for folder in folders:
                 cmd.extend(["-I", str(folder)])
         elif name in {"GraphicsCore", "GraphicsCoreCG", "GraphicsCoreCT", "CSS", "SVG"}:
             # Leave the shipping module in the search path for all downstream clients.
@@ -373,6 +420,7 @@ def verify(sdk, target, modules, root):
             raise RuntimeError(f"Unexpected result for {expression}: {run.stderr}")
     print(f"{target}: {len(modules)} modules, system-only, PDF Metal, combined and SwiftText clients, "
           f"{len(PROBES)} boundary probes passed", flush=True)
+    return shipped
 
 
 def implementation_hashes():
@@ -387,16 +435,16 @@ def check_behavior():
     ios = ["--triple", TARGETS[1][1], "--sdk", sdk]
 
     def build_and_test(root):
-        flags = ["--package-path", str(root), "--scratch-path", str(ROOT / ".build" / root.name.lower()), "-j", "6"]
+        flags = ["--package-path", str(root), "--scratch-path", str(ROOT / ".build" / root.name.lower()), "-j", "3"]
         subprocess.run(["swift", "test", *flags], check=True)
         subprocess.run(["swift", "build", *flags, *ios], check=True)
         return flags
 
-    build_and_test(LIB / "GraphicsCore")
-    build_and_test(LIB / "CSS")
-    build_and_test(LIB / "SVG")
-    build_and_test(LIB / "MVG")
-    build_and_test(LIB / "EBook")
+    # The two longest suites have independent build trees. Keep the total
+    # SwiftPM job count bounded while exercising their Metal clients.
+    names = {owner for owner, _ in MODULES.values()} - {package.name}
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        list(workers.map(build_and_test, (LIB / name for name in sorted(names))))
     options = build_and_test(package)
     # These examples import the shipping PDFKit and Reader SPI adapters, not the stubs.
     text = (package / "DESIGN.md").read_text()
@@ -407,6 +455,7 @@ def check_behavior():
     if len(examples) < 2 or not adapters <= imports or len(examples) != text.count("```swift-example\n"):
         raise ValueError("Missing or malformed SwiftText examples")
     with tempfile.TemporaryDirectory(prefix="swifttext-examples-") as folder:
+        clang = clang_imports(Path(folder))
         for platform, target in TARGETS:
             flags = ios if platform == "iphoneos" else []
             output = Path(subprocess.check_output(
@@ -416,7 +465,7 @@ def check_behavior():
                 path = Path(folder) / f"Example{index}.swift"
                 path.write_text(example)
                 subprocess.run(["xcrun", "swiftc", "-typecheck", "-swift-version", "6", "-warnings-as-errors",
-                                "-target", target, "-sdk", sdk_path, "-I", output, "-I", output / "Modules",
+                                "-target", target, "-sdk", sdk_path, "-I", output, "-I", output / "Modules", "-I", clang,
                                 path], check=True)
             print(f"{target}: {len(examples)} SwiftText examples checked", flush=True)
 
@@ -424,11 +473,11 @@ def check_behavior():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--freeze", action="store_true", help="Write reviewed fingerprints after both SDKs pass")
-    parser.add_argument("--behavior", action="store_true", help="Also test GraphicsCore, CSS, SVG, MVG, EBook and SwiftText and build their iOS products")
+    parser.add_argument("--behavior", action="store_true", help="Also run all nine macOS package test suites and build their iOS products")
     args = parser.parse_args()
     check_products()
     sources = extract()
-    baseline = {"version": 3, "swiftTextFiles": implementation_hashes(), "modules": {
+    baseline = {"version": 4, "swiftTextFiles": implementation_hashes(), "modules": {
         name: {"package": MODULES[name][0], "imports": sorted(MODULES[name][1].split()),
                "internal": sorted(INTERNAL.get(name, set())),
                "sha256": hashlib.sha256(code.encode()).hexdigest()}
@@ -436,18 +485,27 @@ def main():
     }}
     if not args.freeze:
         frozen = json.loads(LOCK.read_text())
-        if frozen != baseline:
+        if {k: v for k, v in frozen.items() if k != "shipped"} != baseline:
             old, new = frozen["modules"], baseline["modules"]
             changed = sorted(key for key in old.keys() | new.keys() if old.get(key) != new.get(key))
             before, after = frozen.get("swiftTextFiles", {}), baseline["swiftTextFiles"]
             changed += sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
             raise ValueError(f"Review interface changes before freezing: {changed}")
+    baseline["shipped"] = {
+        name: {"package": owner, "dependencies": sorted(deps.split()), "symbols": {}}
+        for name, (owner, deps) in SHIPPED.items()
+    }
     with tempfile.TemporaryDirectory(prefix="graphics-contracts-") as folder:
         for sdk, target in TARGETS:
-            verify(sdk, target, sources, Path(folder))
+            values = verify(sdk, target, sources, Path(folder))
+            for name, digest in values.items():
+                baseline["shipped"][name]["symbols"][target] = digest
+    if not args.freeze and frozen != baseline:
+        raise ValueError("HarfBuzz public interfaces or dependencies changed. Review before freezing.")
     if args.freeze or args.behavior:
         check_behavior()
     if args.freeze:
+        check_products()
         if extract() != sources or implementation_hashes() != baseline["swiftTextFiles"]:
             raise RuntimeError("Declarations changed during validation")
         with tempfile.NamedTemporaryFile(mode="w", dir=LIB, delete=False) as pending:

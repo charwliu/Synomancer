@@ -118,8 +118,8 @@ public enum MathRecorder {
 
 ## 迁移验收
 
-在已迁入的 [LaTeX 解析器](Sources/SwiftMath/LaTeXMath.swift) 和 [表达式模型](Sources/SwiftMath/EBookMathExpression.swift) 上接入原文范围，再迁入 MathML 前端与公式布局。分别验证电子书和 Markdown 调用方。用等义的两种输入核对分数线、上下标、矩阵、中文和缺字。固定字体比较基线和墨迹边界，允许光栅边缘差一设备像素。覆盖超宽、截断、恶意嵌套、零预算、替代朗读与原文命中，保留编辑中的不完整源码。
+在已迁入的 [LaTeX 解析器](Sources/SwiftMath/LaTeXMath.swift) 和 [表达式模型](Sources/SwiftMathCore/EBookMathExpression.swift) 上接入原文范围，再迁入 MathML 前端与公式布局。分别验证电子书和 Markdown 调用方。用等义的两种输入核对分数线、上下标、矩阵、中文和缺字。固定字体比较基线和墨迹边界，允许光栅边缘差一设备像素。覆盖超宽、截断、恶意嵌套、零预算、替代朗读与原文命中，保留编辑中的不完整源码。
 
 ## 实施进展
 
-[SwiftMath](Package.swift) 承接共享的 EBookMathExpression、LaTeX 解析和笔记字体选择。EBook 的 EBookStyles 负责 MathML 解析，EBookLayout 继续负责电子书公式布局。宿主提供字体资源。冻结声明描述目标分层，现有包尚未完成全部产品拆分。
+[SwiftMathCore](Package.swift) 承接共享的 EBookMathExpression。SwiftMath 导出核心模块并负责 LaTeX 解析和笔记字体选择。EBook 的 EBookStyles 负责 MathML 解析，EBookLayout 继续负责电子书公式布局。宿主提供字体资源。冻结声明描述目标分层，现有包尚未完成全部产品拆分。

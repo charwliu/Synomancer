@@ -1,8 +1,17 @@
 import GraphicsCore
+import GraphicsCoreHB
+import SVGHBRenderer
 import MVG
 import Metal
 import SVG
 import SVGMVGRenderer
+
+private func recordHarfBuzz(_ source: SVGDocument, text: String, request: FontRequest) throws {
+    let fonts = try HBSystemFonts.shared.fonts(for: text, families: request.descriptor.families)
+    _ = try VectorPath.text(text, request: request, fonts: fonts)
+    _ = try SVGMVGDocument(document: source)
+    _ = try SVGMVGDocument(document: source, text: SVGHarfBuzzProvider())
+}
 
 private func inspectDocument(_ scene: SVGScene, path: String) async throws {
     let document: any MVGDocument = try SVGMVGDocument(scene: scene)

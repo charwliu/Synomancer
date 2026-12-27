@@ -14,6 +14,13 @@ extension MVGError {
     }
 }
 
+// Heap suballocations can be smaller than standalone shared allocations.
+func pageAlignedAllocation(_ n: Int) throws -> Int {
+    let mask = Int(getpagesize()) - 1
+    guard n > 0, n <= Int.max - mask else { throw MVGError.capacityExceeded }
+    return (n + mask) & ~mask
+}
+
 struct AllocationPlan {
     let arenas: [Arena]
     let palettes: [Surface]
@@ -29,15 +36,9 @@ struct AllocationPlan {
     init(_ plan: RasterPlan, device: any MTLDevice, growth: Int, external: Bool,
          request: RenderRequest? = nil, history: ScratchHistory? = nil) throws {
         self.history = history
-        // Heap suballocations can be smaller than standalone shared allocations.
-        func aligned(_ n: Int) throws -> Int {
-            let mask = Int(getpagesize()) - 1
-            guard n > 0, n <= Int.max - mask else { throw MVGError.capacityExceeded }
-            return (n + mask) & ~mask
-        }
         func size(_ surface: Surface) throws -> Int {
             let n = device.heapTextureSizeAndAlign(descriptor: surface.descriptor).size
-            return try aligned(n)
+            return try pageAlignedAllocation(n)
         }
         self.request = request
         let surface = plan.output
@@ -53,7 +54,7 @@ struct AllocationPlan {
             // rows. Keep external targets and general vector surfaces tiled.
             let stride = surface.width * 4
             let length = stride * surface.height
-            let tiled = external ? 0 : try aligned(device.heapTextureSizeAndAlign(descriptor: d).size)
+            let tiled = external ? 0 : try pageAlignedAllocation(device.heapTextureSizeAndAlign(descriptor: d).size)
             if !external, plan.textPass != nil, request.format == .bgra8Unorm,
                request.pageAtlas == .outlines || request.pageAtlas == .quarterPixelOutlines,
                device.hasUnifiedMemory, device.supportsFamily(.apple4),
@@ -85,11 +86,11 @@ struct AllocationPlan {
         for surface in plan.surfaces { try add(size(surface)) }
         for atlas in plan.atlases {
             let bytes = device.heapBufferSizeAndAlign(length: atlas.page.bufferLength, options: .storageModeShared).size
-            try add(aligned(bytes))
+            try add(pageAlignedAllocation(bytes))
             let length = atlas.page.computeLength
             if length > 0 {
                 guard length <= device.maxBufferLength else { throw MVGError.capacityExceeded }
-                try add(aligned(device.heapBufferSizeAndAlign(length: length, options: .storageModeShared).size))
+                try add(pageAlignedAllocation(device.heapBufferSizeAndAlign(length: length, options: .storageModeShared).size))
             }
         }
         var scratch = [Arena]()
@@ -99,7 +100,7 @@ struct AllocationPlan {
             let arena = try batch.arena(growth: growth, capacityHint: estimate)
             guard arena.length <= device.maxBufferLength else { throw MVGError.capacityExceeded }
             let bytes = device.heapBufferSizeAndAlign(length: arena.length, options: .storageModeShared).size
-            try add(aligned(bytes))
+            try add(pageAlignedAllocation(bytes))
             let palette = Surface(width: 512, height: max(1, batch.encoding.rampRows), floating: plan.wide)
             try add(size(palette))
             scratch.append(arena)
