@@ -28,6 +28,7 @@ public final class PDFReadingSnapshot {
     private let cache = PageFontCache()
     var namedTargets: [Data: List]?
     var pageNumbers: [Dict: Int]?
+    private lazy var structure = ReadingStructure(document)
     private var recent = [PDFReadingPage]()
 
     public let isEncrypted: Bool
@@ -62,7 +63,7 @@ public final class PDFReadingSnapshot {
             let engine = try PageProgram.interpret(page, geometry, cache, nil, reading: true)
             return try PDFReadingPage(
                 number: number, size: geometry.size, identity: identity,
-                records: engine.records, spans: engine.spans)
+                records: engine.records, spans: engine.spans, order: structure.order(page, engine))
         }
         try Task.checkCancellation()
         if recent.count == 4 { recent.removeFirst() }

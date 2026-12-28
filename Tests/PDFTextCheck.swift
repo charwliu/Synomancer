@@ -1,10 +1,40 @@
 import Foundation
+import PDFCore
 import SwiftText
 import SwiftTextPDF
 
+enum ReaderFailure: Error { case unsupportedPDFEdit, pdfRevisionChanged }
+
 @main struct PDFTextCheck {
+    @MainActor static func checkTaggedOrder(_ path: String) async throws {
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let rich = try DocumentText.pdf(data: data, identity: path, revision: "1")
+        let body = try await rich.fullText()
+        precondition(body == "Body\nCaption")
+        let chunks = try await rich.chunks(in: 0, maxUTF8Bytes: 512)
+        for chunk in chunks {
+            let resolved = try await rich.resolve(chunk.anchor)
+            precondition(resolved == chunk.text)
+        }
+        let reader = try PDFReadingDocument(data: data)
+        let speech = try ReaderPDFNarration(document: reader, page: 1, selection: nil, wholeParagraphs: true).stream()
+        guard let first = try await speech.load(speech.position), let second = try await speech.load(first.end),
+              let a = first.pageRegions.first, let b = second.pageRegions.first else { fatalError("Missing tagged passages") }
+        precondition(first.text == "Body" && second.text == "Caption" && a.midY > b.midY)
+        let done = try await speech.load(second.end)
+        precondition(done == nil)
+        let page = try await reader.text(1)
+        let range = (page.text as NSString).range(of: "ody")
+        let fragments = try page.passage(utf16: [range.location..<NSMaxRange(range)])
+        let selected = try ReaderPDFNarration(document: reader, page: 1, selection: fragments, wholeParagraphs: true).stream()
+        let segment = try await selected.load(selected.position)
+        precondition(segment?.text == "ody" && segment?.pageRegions.first?.midY == a.midY)
+        print("Verified tagged extraction, speech order and selection geometry")
+    }
+
     static func main() async throws {
-        for path in CommandLine.arguments.dropFirst() {
+        try await checkTaggedOrder(CommandLine.arguments[1])
+        for path in CommandLine.arguments.dropFirst(2) {
             let data = try Data(contentsOf: URL(fileURLWithPath: path))
             let rich = try DocumentText.pdf(data: data, identity: path, revision: "1")
             let plain = try DocumentText.pdf(data: data, identity: path, revision: "1", formatting: false)

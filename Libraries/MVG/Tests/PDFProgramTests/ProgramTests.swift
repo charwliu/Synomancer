@@ -2591,6 +2591,54 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(doc.dataRepresentation(), source)
     }
 
+    func testTaggedFormAndPageHaveIndependentIdentifiers() throws {
+        let source = fixture("""
+            /P << /MCID 0 >> BDC BT /F 8 Tf 12 50 Td (Page) Tj ET EMC
+            /Fm Do
+            """, form: "/P << /MCID 0 /ActualText (Form) >> BDC BT /F 6 Tf 1 3 Td (A) Tj ET EMC",
+            catalog: "/StructTreeRoot 10 0 R", baseFont: "Helvetica", extraObjects: [
+                "<< /Type /StructTreeRoot /K 11 0 R >>",
+                "<< /Type /StructElem /S /P /Pg 3 0 R /P 10 0 R /K [<< /Type /MCR /Stm 5 0 R /MCID 0 >> 0] >>"
+            ])
+        let snapshot = try PDFReadingSnapshot(data: source)
+        let page = try snapshot.text(1)
+        let runs = try XCTUnwrap(page.taggedRuns)
+        XCTAssertEqual(runs.map { (page.text as NSString).substring(with: NSRange($0.range)) }, ["Form", "Page"])
+        XCTAssertEqual(Set(runs.map(\.paragraph)).count, 1)
+    }
+
+    func testTaggedReadingOrderWithArtifactsAndInvalidMappings() throws {
+        let content = """
+        /Caption << /MCID 0 >> BDC BT /F 8 Tf 12 58 Td (Caption) Tj ET EMC
+        /Artifact BMC BT /F 8 Tf 12 44 Td (Header) Tj ET EMC
+        /P << /MCID 1 >> BDC BT /F 8 Tf 12 28 Td (Body) Tj ET EMC
+        """
+        func tagged(_ ids: String, extra: String = "") -> Data {
+            fixture(content + extra, catalog: "/StructTreeRoot 10 0 R", baseFont: "Helvetica", extraObjects: [
+                "<< /Type /StructTreeRoot /K [\(ids)] /RoleMap << /BodyText /P >> >>",
+                "<< /Type /StructElem /S /BodyText /Pg 3 0 R /P 10 0 R /K 1 >>",
+                "<< /Type /StructElem /S /Caption /Pg 3 0 R /P 10 0 R /K << /Type /MCR /MCID 0 >> >>"
+            ])
+        }
+        let data = tagged("11 0 R 12 0 R")
+        let page = try PDFReadingSnapshot(data: data).text(1)
+        let raw = page.text as NSString
+        let runs = try XCTUnwrap(page.taggedRuns)
+        XCTAssertEqual(runs.map { raw.substring(with: NSRange($0.range)) }, ["Body", "Caption"])
+        XCTAssertEqual(Set(runs.map(\.paragraph)).count, 2)
+        XCTAssertTrue(page.text.hasPrefix("Caption"))
+        XCTAssertTrue(page.text.contains("Header"))
+        for bad in [tagged("11 0 R"), tagged("11 0 R 12 0 R 11 0 R"),
+                    tagged("11 0 R 12 0 R", extra: " BT /F 8 Tf 12 14 Td (Extra) Tj ET")] {
+            let fallback = try PDFReadingSnapshot(data: bad).text(1)
+            XCTAssertNil(fallback.taggedRuns)
+            XCTAssertTrue(fallback.text.contains("Caption"))
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("tagged-order.pdf"))
+        }
+    }
+
     func testAttributedSelectionKeepsPageLocalLinks() throws {
         let data = fixture(
             "BT /F 8 Tf 12 54 Td (AB) Tj ET",

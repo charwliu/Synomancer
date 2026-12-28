@@ -150,6 +150,8 @@ public struct PDFReadingPage: Sendable {
     let identity: UUID
     private let overprints: [Range<Int>]
     let styles: [ReadingStyleRun]
+    /// Authored order, expressed in UTF-16 offsets into the unchanged page string.
+    public let taggedRuns: [PDFTaggedRun]?
 
     /// A legacy view can expose several physical ranges for one reading position.
     @_spi(PDFRendering) public func isOverprinted(atUTF16 offset: Int) -> Bool {
@@ -160,7 +162,7 @@ public struct PDFReadingPage: Sendable {
         return overprints.contains { $0.contains(position) }
     }
 
-    init(number: Int, size: CGSize, identity: UUID, records: [ReadingGlyph], spans: [PageSpan]) throws {
+    init(number: Int, size: CGSize, identity: UUID, records: [ReadingGlyph], spans: [PageSpan], order: ReadingStructure.Order?) throws {
         self.number = number
         self.size = size
         self.identity = identity
@@ -234,6 +236,7 @@ public struct PDFReadingPage: Sendable {
                 merged.append(entry)
             }
         }
+        taggedRuns = try order?.runs(in: result, clusters: merged, spans: spans)
         self.styles = styles
         self.overprints = overprints
         clusters = merged

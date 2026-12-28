@@ -46,7 +46,9 @@ for module in SwiftText SwiftTextPDF; do
         Libraries/SwiftText/Sources/"$module"/*.swift -o "$out/lib$module.a"
 done
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
-    -I "$bin" -I "$out" "${flags[@]}" Tests/PDFTextCheck.swift "$out"/libSwiftText{PDF,}.a \
+    -I "$bin" -I "$out" "${flags[@]}" -D READER_LIBRARY_TESTS \
+    Applications/Synomancer/Services/SpeechReadingStream.swift Applications/Synomancer/Reader/ReaderPDFNarration.swift \
+    Tests/PDFTextCheck.swift "$out"/libSwiftText{PDF,}.a \
     "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFTextCheck"
 # One Swift caller compiled against the SDK and the independent module.
 xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
@@ -71,7 +73,7 @@ diff -u "$out/reference/system.txt" "$out/reference/client.txt"
 "$bin/PDFKitReference" "$out/navigation.pdf" --navigation --verify
 "$bin/PDFAPIClient" "$out/reference/system.pdf" --verify
 echo "Verified shared Swift API and reciprocal annotation edits"
-"$bin/PDFTextCheck" "${files[@]}"
+"$bin/PDFTextCheck" "$out/tagged-order.pdf" "${files[@]}"
 "$bin/PDFScriptCheck" "$out" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFRecognitionCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"

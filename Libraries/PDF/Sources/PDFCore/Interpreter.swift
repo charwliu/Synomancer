@@ -46,6 +46,7 @@ final class Interpreter {
     var glyphCount: Int { reading ? records.count : glyphs.count }
     var glyphs = [PageGlyph]()
     var spans = [PageSpan]()
+    var spanStreams = [Int: Stream]()
     var images = [ImageResource]()
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [Dict: PageFont]()
@@ -63,16 +64,16 @@ final class Interpreter {
     }
     var ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
 
-    func run(_ data: Data, _ resources: Dict?, depth: Int) throws {
+    func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil) throws {
         contentBytes += data.count
         guard contentBytes <= 64 << 20 else { throw PDFUnsupported("expanded Form budget") }
         guard depth <= 16 else { throw PDFUnsupported("Form depth") }
         try data.withUnsafeBytes { bytes in
-            try interpret(bytes, resources, depth: depth)
+            try interpret(bytes, resources, depth: depth, formStream: formStream)
         }
     }
 
-    private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: Dict?, depth: Int) throws {
+    private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: Dict?, depth: Int, formStream: Stream?) throws {
         var lexer = Lexer(data: bytes)
         var args = [Operand]()
         var stack = [State]()
@@ -381,6 +382,7 @@ final class Interpreter {
                         default: throw PDFUnsupported("BDC properties")
                         }
                     }
+                    if reading, mcid != nil, let formStream { spanStreams[spans.count] = formStream }
                     marked.append(spans.count)
                     spans.append(
                         PageSpan(tag: tag, mcid: mcid, actualText: actual, glyphRange: glyphCount..<glyphCount))

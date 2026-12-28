@@ -21,6 +21,15 @@ struct PageLine {
         let reading = try page.readingPage()
         let raw = reading.text
         let styles = formatting ? pageStyles(page, raw: raw) : []
+        if recognized.isEmpty, let runs = reading.taggedRuns {
+            var previous: PDFTaggedRun?
+            let ordered = runs.map { run -> (Range<Int>, String) in
+                defer { previous = run }
+                guard previous?.paragraph == run.paragraph else { return (run.range, "\n") }
+                return (run.range, previous?.range.upperBound == run.range.lowerBound ? "" : " ")
+            }
+            return try TextUnit(raw, origin: .pdfPage, lines: ordered, policy: "pdfcore/tagged/1", styles: styles)
+        }
         func fallback() throws -> TextUnit {
             // Without native geometry, do not guess how to combine overlapping OCR.
             if !recognized.isEmpty { throw TextExtractionError.invalidRange }

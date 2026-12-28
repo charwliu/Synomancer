@@ -29,6 +29,7 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - `PDFPage` 的点和矩形使用未旋转的 PDF 用户空间。字符位置和 `NSRange` 按 UTF-16 计数。选区按页面对象身份匹配。字符、单词、行和矩形选择均使用原生文字层。跨页选择支持字符索引和坐标两种形式。
 - `PDFPage.transform(for:)` 和 `transform(_:for:)` 将 PDF 用户空间映射到指定页面框的旋转后坐标。调用 `draw(with:to:)` 时无需预先应用此变换。绘制会裁切到页面框，保留背景和调用方图形状态。`thumbnail(of:for:)` 按比例生成白底缩略图。
 - `displaysAnnotations` 默认为真，绘制时包含当前页可序列化的未保存批注。若无法生成批注外观，绘制仅保留页面正文。预览不会写入文件。以上接口使用 Core Graphics，Metal 绘制继续使用独立的 `PDFRenderer`。
+- `PDFReadingPage.taggedRuns` 按结构树顺序返回本页的段落标识和原始 UTF-16 范围。读取时区分页面与 Form 内的同名 MCID，跳过明确标记的 Artifact。结构缺失、标识冲突或正文映射不完整时返回 `nil`，仍可按几何行读取。独立阅读器按页朗读，跨页仍沿用物理页序。
 - `PDFPage.attributedString` 和 `PDFSelection.attributedString` 按 UTF-16 范围提供字体和允许打开的链接。跨页选区用 U+000C 分隔。缺少本机字体时使用系统字体，并尝试保留粗体、斜体和字号。SwiftTextPDF 从 PDFCore 提取原生行，独立样书测试逐页核对纯文本、富文本、分块和锚点。
 - `PDFSelection(document:)` 创建空选区。用 `add(_:)` 合并同文档选区，重叠和相邻范围合并，间隔保留。支持 `copy()`、`color`、`extend(atStart:)`、`extend(atEnd:)` 和 `extendForLineBoundaries()`。正数可跨页扩选，负数按已选 UTF-16 单元缩选。全文选择使用 `selectionForEntireDocument`。
 - 选区的 `string` 在不同页之间插入换行符，`attributedString` 使用换页符 U+000C，暂未还原字体、字号或颜色属性。

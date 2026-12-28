@@ -36,7 +36,8 @@ extension PDFReadingPage {
         let geometry = try PageGeometry(source)
         let engine = try PageProgram.interpret(source, geometry, PageFontCache(), nil, reading: true)
         return try PDFReadingPage(number: source.pageNumber, size: geometry.size, identity: UUID(),
-                                  records: engine.records, spans: engine.spans)
+                                  records: engine.records, spans: engine.spans,
+                                  order: ReadingStructure(document).order(source, engine))
     }
 
     public func lines(geometry: PageGeometry) throws -> [PDFReadingLine] {

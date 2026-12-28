@@ -29,6 +29,63 @@ actor ReaderPDFNarration {
                 limits = 0..<page.text.utf16.count
             }
 
+            let crop = CGRect(origin: .zero, size: page.size)
+            var result = [Glyph]()
+            var cursor = 0
+            var offset = 0
+            for (index, cluster) in page.clusters.enumerated() {
+                if index.isMultiple(of: 256) { try Task.checkCancellation() }
+                offset += String(decoding: bytes[cursor..<cluster.utf8.lowerBound], as: UTF8.self).utf16.count
+                let start = offset
+                offset += String(decoding: bytes[cluster.utf8], as: UTF8.self).utf16.count
+                cursor = cluster.utf8.upperBound
+                guard (start..<offset).overlaps(limits) else { continue }
+                for quad in cluster.quads {
+                    let box = quad.points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.intersection(crop)
+                    let vertical = abs(quad.topRight.y - quad.topLeft.y) > abs(quad.topRight.x - quad.topLeft.x)
+                    if !box.isEmpty { result.append(.init(range: start..<offset, bounds: box, vertical: vertical)) }
+                }
+            }
+            if let runs = page.taggedRuns {
+                // Speech cursors advance in authored order. Remap each glyph into that
+                // domain while keeping the page rectangles in their original positions.
+                let raw = page.text as NSString
+                var ordered = ""
+                var orderedGlyphs = [Glyph]()
+                var ranges = [Range<Int>]()
+                var previous: PDFTaggedRun?
+                var length = 0
+                for run in runs {
+                    try Task.checkCancellation()
+                    let source = run.range.clamped(to: limits)
+                    guard !source.isEmpty else { continue }
+                    let continues = previous?.paragraph == run.paragraph
+                    if let previous, !continues || previous.range.upperBound != source.lowerBound {
+                        ordered += continues ? " " : "\n"
+                        length += 1
+                    }
+                    let start = length
+                    ordered += raw.substring(with: NSRange(source))
+                    length += source.count
+                    if continues, let last = ranges.last {
+                        ranges[ranges.count - 1] = last.lowerBound..<length
+                    } else {
+                        ranges.append(start..<length)
+                    }
+                    previous = run
+                    let shift = start - source.lowerBound
+                    for item in result[Self.firstGlyph(result, at: source.lowerBound)...] {
+                        if item.range.lowerBound >= source.upperBound { break }
+                        let clipped = item.range.clamped(to: source)
+                        let range = (clipped.lowerBound + shift)..<(clipped.upperBound + shift)
+                        orderedGlyphs.append(.init(range: range, bounds: item.bounds, vertical: item.vertical))
+                    }
+                }
+                glyphs = orderedGlyphs
+                segmenter = try TextSegmenter(TextUnit(ordered, origin: .pdfPage, visibleUTF16: ranges,
+                                                       policy: "independent-pdf-tagged-speech/1"))
+                return
+            }
             let lines = try page.lines(geometry: geometry)
             var passages = [Range<Int>]()
             var previous: CGRect?
@@ -51,34 +108,22 @@ actor ReaderPDFNarration {
             }
             segmenter = try TextSegmenter(TextUnit(page.text, origin: .pdfPage, visibleUTF16: passages,
                                                    policy: "independent-pdf-speech/1"))
-            let crop = CGRect(origin: .zero, size: page.size)
-            var result = [Glyph]()
-            var cursor = 0
-            var offset = 0
-            for (index, cluster) in page.clusters.enumerated() {
-                if index.isMultiple(of: 256) { try Task.checkCancellation() }
-                offset += String(decoding: bytes[cursor..<cluster.utf8.lowerBound], as: UTF8.self).utf16.count
-                let start = offset
-                offset += String(decoding: bytes[cluster.utf8], as: UTF8.self).utf16.count
-                cursor = cluster.utf8.upperBound
-                guard (start..<offset).overlaps(limits) else { continue }
-                for quad in cluster.quads {
-                    let box = quad.points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.intersection(crop)
-                    let vertical = abs(quad.topRight.y - quad.topLeft.y) > abs(quad.topRight.x - quad.topLeft.x)
-                    if !box.isEmpty { result.append(.init(range: start..<offset, bounds: box, vertical: vertical)) }
-                }
-            }
             glyphs = result
         }
 
-        func regions(in range: Range<Int>) -> [CGRect] {
+        private static func firstGlyph(_ glyphs: [Glyph], at offset: Int) -> Int {
             var low = 0
             var high = glyphs.count
             while low < high {
                 let mid = (low + high) / 2
-                if glyphs[mid].range.upperBound <= range.lowerBound { low = mid + 1 }
+                if glyphs[mid].range.upperBound <= offset { low = mid + 1 }
                 else { high = mid }
             }
+            return low
+        }
+
+        func regions(in range: Range<Int>) -> [CGRect] {
+            let low = Self.firstGlyph(glyphs, at: range.lowerBound)
             var boxes = [CGRect]()
             var vertical: Bool?
             for glyph in glyphs[low...] {

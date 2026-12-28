@@ -23,7 +23,7 @@ extension Interpreter {
             var t = state.ctm
             commands.append(.save)
             commands.append(.clip(try GraphicsCG.path(CGPath(rect: rect, transform: &t)), .nonZero))
-            try run(decoded(s), dict(d, "Resources") ?? resources, depth: depth + 1)
+            try run(decoded(s), dict(d, "Resources") ?? resources, depth: depth + 1, formStream: s)
             commands.append(.restore)
             return rect.applying(t)
         case "Image":
