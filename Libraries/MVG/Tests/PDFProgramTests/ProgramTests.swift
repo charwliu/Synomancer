@@ -7557,6 +7557,93 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testKnockoutSubgroupKeepsInternalOverlapAndClips() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func cut(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 21, y: 34, width: 2, height: 3)]], style: .blackout).data
+        }
+        for isolated in [false, true] {
+            for masked in [false, true] {
+                func sample(_ knockout: Bool) -> Data {
+                    let mask = masked ? "/SMask << /S /Alpha /G 11 0 R >>" : ""
+                    let fields = """
+                        /Group << /S /Transparency /K \(knockout) /CS /DeviceRGB >>
+                        /Resources << /ExtGState << /Half << /ca .5 \(mask) >> /Inner << /ca .5 >> /Last << /ca .25 >> >>
+                        /XObject << /Layer 10 0 R >> >>
+                        """
+                    func layer(_ ink: String, _ isolated: Bool) -> String {
+                        """
+                        << /Type /XObject /Subtype /Form /BBox [0 0 30 20] /Length \(ink.utf8.count)
+                        /Group << /S /Transparency /I \(isolated) /CS /DeviceRGB >> >>
+                        stream
+                        \(ink)
+                        endstream
+                        """
+                    }
+                    // The reference cuts the backdrop once for both children,
+                    // and removes a later sibling's stripe from both children.
+                    let red = knockout ? "f" : "4 4 22 12 re f*"
+                    let stripe = knockout ? "" : "0 0 30 20 re 14 4 2 12 re W* n"
+                    let body = """
+                        1 0 0 1 18 25 cm 1 0 0 rg 0 0 30 20 re \(red)
+                        q \(stripe) /Half gs /Layer Do Q
+                        /Last gs 0 g 14 4 2 12 re f
+                        """
+                    let ink = "4 4 22 12 re W n 0 0 1 rg 0 0 18 20 re f /Inner gs 0 1 0 rg 12 0 18 20 re f"
+                    return fixture(body, annotation: fields, extraObjects: [
+                        layer(ink, isolated), layer("1 g 10 0 10 20 re f", true)
+                    ])
+                }
+                let original = sample(true), reference = sample(false)
+                let actual = try await pixels(original), expected = try await pixels(reference)
+                XCTAssertEqual(actual, expected, "isolated \(isolated), masked \(masked)")
+                let saved = try cut(original)
+                let reopened = try await pixels(saved), control = try await pixels(cut(reference))
+                XCTAssertEqual(reopened, control)
+                if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("subgroup-\(isolated)-\(masked).pdf"))
+                }
+            }
+        }
+    }
+
+    @MainActor func testKnockoutSubgroupDoesNotHoistUniformChildOpacity() async throws {
+        let ink = "/Half gs 1 0 0 rg 0 0 20 20 re f 0 1 0 rg 10 0 20 20 re f"
+        for isolated in [false, true] {
+            func pixels(_ knockout: Bool) async throws -> Data {
+                let data = transparencyPage("1 0 0 1 18 25 cm /Layer Do", pageGroup: "/K \(knockout)",
+                    group: "/I \(isolated)", state: "/ca .5", form: ink)
+                let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+                return try XCTUnwrap(image.dataProvider?.data) as Data
+            }
+            let actual = try await pixels(true), expected = try await pixels(false)
+            XCTAssertEqual(actual, expected)
+        }
+    }
+
+    @MainActor func testKnockoutSubgroupRedactionRemovesGlyphBeforeUnion() async throws {
+        func cut(_ omit: Bool, x: CGFloat) async throws -> Data {
+            let body = "0 g 8 10 80 60 re f q 1 0 0 1 18 25 cm /Half gs /Layer Do Q"
+            let first = omit ? "" : "(H) Tj"
+            let ink = "1 g BT /F 16 Tf 1 0 0 1 1 3 Tm \(first) 1 0 0 1 16 3 Tm (H) Tj ET"
+            let data = transparencyPage(body, pageGroup: "/K true", state: "/ca .5", form: ink)
+            let saved = try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: x, y: 34, width: 1, height: 1)]], style: .blackout).data
+            let image = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        // Redaction takes PDF user coordinates. The crop starts at x=8.
+        // A cut outside both letters must preserve the first H.
+        let untouched = try await cut(false, x: 13), omitted = try await cut(true, x: 13)
+        XCTAssertNotEqual(untouched, omitted)
+        let actual = try await cut(false, x: 21), expected = try await cut(true, x: 21)
+        XCTAssertEqual(actual, expected)
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
         for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
@@ -7565,15 +7652,11 @@ final class ProgramTests: XCTestCase {
             let overlap = "0 0 20 20 re f /Half gs 1 0 0 rg 10 0 20 20 re B"
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: "/K true", state: state, form: overlap)))
         }
-        XCTAssertThrowsError(try program(transparencyPage("0 0 30 30 re f /Half gs /Layer Do", pageGroup: "/K true")))
+        XCTAssertThrowsError(try program(transparencyPage("0 0 30 30 re f /Half gs /Layer Do",
+            pageGroup: "/K true", state: "/BM /Multiply")))
         let masked = fixture("0 0 40 40 re f 20 0 0 20 10 15 cm /Im Do",
                              annotation: "/Group << /S /Transparency /K true >>", mask: "/Mask [0 0]")
         XCTAssertThrowsError(try program(masked)) { error in
-            XCTAssertTrue(String(describing: error).contains("knockout"), "\(error)")
-        }
-        let soft = transparencyPage("/Half gs /Layer Do", pageGroup: "/K true",
-                                    state: "/SMask << /S /Alpha /G 10 0 R >>")
-        XCTAssertThrowsError(try program(soft)) { error in
             XCTAssertTrue(String(describing: error).contains("knockout"), "\(error)")
         }
         for state in ["/BM /Unknown", "/SMask << /S /Alpha >>", "/AIS true", "/TK false", "/OP true"] {

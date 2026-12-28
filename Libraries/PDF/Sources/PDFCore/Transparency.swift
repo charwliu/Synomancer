@@ -140,7 +140,7 @@ extension Interpreter {
         guard case .solid(let color) = state.fill else { throw PDFUnsupported("group opacity") }
         let opacity = color.components.w
         let blend = state.blend
-        let layer = isolated || knockout || state.softMask != nil || opacity != 1 || blend != .normal
+        let layer = isolated || knockout || state.insideKnockout || state.softMask != nil || opacity != 1 || blend != .normal
         if layer {
             guard !needsBackdrop || blend == .normal else { throw PDFUnsupported("group backdrop blend") }
             commands.append(.beginTransparency(opacity, blend))
@@ -151,7 +151,9 @@ extension Interpreter {
         let result = TransparencyGroup(layer: layer, masked: state.softMask != nil,
                                        knockoutStart: knockout && !reading ? commands.count : nil)
         try state.resetGroupPaint()
-        state.knockout = knockout
+        // An enclosing knockout group still needs separate outlines and
+        // glyph removal before its children contribute to the group shape.
+        state.insideKnockout = state.insideKnockout || knockout
         return result
     }
 
@@ -171,6 +173,7 @@ extension Interpreter {
         let unsupported = PDFUnsupported("unsupported knockout paint")
         var alpha: Double?
         var mixed = false
+        var grouped = false
         func check(_ brush: Brush?) throws {
             guard let brush else { return }
             guard case .solid(let color) = brush else { throw unsupported }
@@ -182,7 +185,9 @@ extension Interpreter {
             switch commands[index].drawing.command {
             case .save, .restore, .clip, .endTransparency: break
             case .beginTransparency(let opacity, let blend):
-                guard opacity == 1, blend == .normal else { throw unsupported }
+                guard blend == .normal else { throw unsupported }
+                grouped = true
+                if opacity != 1 { mixed = true }
             case .path(_, let paint), .text(_, let paint):
                 try check(paint.fill)
                 try check(paint.stroke)
@@ -206,7 +211,11 @@ extension Interpreter {
             case .transformedStroke: throw unsupported
             }
         }
-        if mixed { return try resolveKnockoutFills(start: start) }
+        // Equal child opacities cannot be hoisted across a source-over
+        // subgroup: the overlap there must retain both contributions.
+        if mixed || (grouped && (alpha ?? 1) < 1) {
+            return try resolveKnockoutFills(start: start)
+        }
         guard let alpha, alpha != 1 else { return }
         guard case .beginTransparency(let opacity, let blend) = commands[layer] else { throw unsupported }
         commands[layer] = .beginTransparency(opacity * alpha, blend)
@@ -291,6 +300,7 @@ extension Interpreter {
         var stack = [RedactionClip]()
         var shapes = [Int: CGPath]()
         var masked = false
+        var groups = [Int]()
         var budget = 500_000
         func charge(_ path: CGPath) throws {
             path.applyWithBlock { _ in budget -= 1 }
@@ -318,16 +328,9 @@ extension Interpreter {
                 commands[i] = .path(outline, try Paint(fill: paint.stroke))
             }
             switch commands[i] {
-            case .beginSoftMask:
-                // appendPaint wraps one object. A masked subgroup would
-                // require the combined shape of all its children.
-                guard !masked, i + 2 < commands.count, case .endSoftMask = commands[i + 2] else {
-                    throw PDFUnsupported("knockout mask group")
-                }
-                switch commands[i + 1].drawing.command {
-                case .path, .text: masked = true
-                default: throw PDFUnsupported("knockout mask object")
-                }
+            case .beginTransparency: groups.append(i)
+            case .endTransparency: _ = try require(groups.popLast(), "knockout group")
+            case .beginSoftMask: masked = true
             case .endSoftMask: masked = false
             case .save: stack.append(clip)
             case .restore: clip = try require(stack.popLast(), "knockout clip")
@@ -346,20 +349,31 @@ extension Interpreter {
                 }
                 // AIS is false. The mask changes opacity only, so even
                 // fully masked parts of the shape erase earlier paint.
-                if masked || color.components.w < 1 {
+                if !groups.isEmpty || masked || color.components.w < 1 {
                     let ink = try shape(path, paint.rule)
                     let clipped = try clip.intersect(ink, rule: .nonZero, budget: &budget)
                     try charge(clipped)
-                    shapes[i] = clipped
+                    // A nested group knocks out its backdrop once. Defer
+                    // adding its union until the reverse walk has passed
+                    // every child, preserving normal blending inside it.
+                    let owner = groups.first ?? i
+                    shapes[owner] = try adding(clipped, to: shapes[owner])
                 }
             default: throw PDFUnsupported("mixed knockout objects")
             }
         }
+        func adding(_ ink: CGPath, to previous: CGPath?) throws -> CGPath {
+            guard let previous else { return ink }
+            if ink.isEmpty { return previous }
+            try charge(previous)
+            let union = previous.union(ink)
+            try charge(union)
+            return union
+        }
         var covered: CGPath?
         for i in (start..<commands.count).reversed() {
-            guard case .path(let path, let paint) = commands[i] else { continue }
             try Task.checkCancellation()
-            if let covered {
+            if let covered, case .path(let path, let paint) = commands[i] {
                 let original = try shape(path, paint.rule)
                 if original.boundingBox.intersects(covered.boundingBox) {
                     try charge(covered)
@@ -369,12 +383,7 @@ extension Interpreter {
                 }
             }
             if let ink = shapes[i], !ink.isEmpty {
-                if let previous = covered {
-                    try charge(previous)
-                    let union = previous.union(ink)
-                    try charge(union)
-                    covered = union
-                } else { covered = ink }
+                covered = try adding(ink, to: covered)
             }
         }
     }

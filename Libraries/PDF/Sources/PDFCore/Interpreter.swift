@@ -16,7 +16,7 @@ struct State {
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
     var softMask: Int?
-    var knockout = false
+    var insideKnockout = false
     var adjustStroke = false
     var blend = PDFPaintBlend.normal
     mutating func lineParameter(_ key: String, _ value: Double) throws {
@@ -228,7 +228,7 @@ final class Interpreter {
             let batch: OutlineBatch?
             // A knockout group can need outlines at group close, before the
             // page's deferred CID batch resolves. Keep screen hinting intact.
-            if visible, !vector, !state.knockout, scale != nil, !font.simple {
+            if visible, !vector, !state.insideKnockout, scale != nil, !font.simple {
                 if batches[face] == nil { batches[face] = OutlineBatch(font, darken: darken) }
                 batch = batches[face]
             } else {
@@ -247,7 +247,7 @@ final class Interpreter {
                 let stroke = state.strokesText
                 let pen = stroke ? try strokeStyle() : nil
                 var fill = state.textMode & 3 == 1 ? nil : state.fill
-                if state.knockout, stroke, let brush = fill {
+                if state.insideKnockout, stroke, let brush = fill {
                     try appendDrawing(.text(run, Paint(fill: brush)), space: nil)
                     fill = nil
                 }
@@ -364,7 +364,7 @@ final class Interpreter {
                             // A later knockout can carve a readable silhouette into
                             // earlier paint. Remove hit glyphs before that operation,
                             // using the same bounds as the native redaction writer.
-                            if state.knockout, !redactionCuts.isEmpty, let outline {
+                            if state.insideKnockout, !redactionCuts.isEmpty, let outline {
                                 knockoutCutBudget -= redactionCuts.count
                                 guard knockoutCutBudget >= 0 else { throw PDFUnsupported("knockout cut budget") }
                                 var placement = t
@@ -552,7 +552,7 @@ final class Interpreter {
                         let rule: FillRule = op.hasSuffix("*") ? .evenOdd : .nonZero
                         // Reserve separate command slots before recording clip
                         // and glyph indices. The stroke can knock out its fill.
-                        let separate = state.knockout && fill && stroke
+                        let separate = state.insideKnockout && fill && stroke
                         if separate {
                             try appendDrawing(.path(elements, Paint(fill: state.fill, rule: rule)), space: nil)
                         }
