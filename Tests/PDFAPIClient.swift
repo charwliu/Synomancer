@@ -7,13 +7,13 @@ import PDFCore
 
 // Keep all calls below identical for the system and independent clients.
 @main struct PDFAPIClient {
-    static func fixture() -> Data {
-        let text = "BT /F 13 Tf 30 90 Td (Alpha beta) Tj 0 -26 Td (Gamma) Tj ET"
+    static func fixture(rotation: Int = 90) -> Data {
+        let text = "0 0 5 5 re f 30 27 8 8 re f BT /F 13 Tf 30 90 Td (Alpha beta) Tj 0 -26 Td (Gamma) Tj ET"
         let other = "BT /F 13 Tf 30 90 Td (Delta) Tj ET"
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 200 150] /Resources << /Font << /F 5 0 R >> >> >>",
-            "<< /Type /Page /Parent 2 0 R /CropBox [10 15 190 130] /Rotate 90 /Contents 6 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /CropBox [10 15 190 130] /Rotate \(rotation) /Contents 6 0 R >>",
             "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream",
@@ -27,6 +27,49 @@ import PDFCore
         }
         data.append(Data("\(xref)trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n\(data.count)\n%%EOF\n".utf8))
         return data
+    }
+
+    static func pixels(_ page: PDFPage, box: PDFDisplayBox = .cropBox) -> Data {
+        let context = CGContext(data: nil, width: 240, height: 240, bitsPerComponent: 8, bytesPerRow: 960,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.translateBy(x: 20, y: 20)
+        let initial = context.ctm
+        let clip = context.boundingBoxOfClipPath
+        page.draw(with: box, to: context)
+        precondition(context.ctm == initial && context.boundingBoxOfClipPath == clip)
+        return Data(bytes: context.data!, count: 960 * 240)
+    }
+
+    static func checkDrawing() {
+        for angle in [0, 90, 180, 270] {
+            let doc = PDFDocument(data: fixture(rotation: angle))!
+            let page = doc.page(at: 0)!
+            precondition(page.displaysAnnotations)
+            let context = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.scaleBy(x: 2, y: 3)
+            let matrix = page.transform(for: .cropBox)
+            let expected = matrix.concatenating(context.ctm)
+            page.transform(context, for: .cropBox)
+            precondition(context.ctm == expected)
+            let frame = page.bounds(for: .cropBox).applying(matrix)
+            precondition(frame.origin == .zero)
+            let image = page.thumbnail(of: CGSize(width: 107, height: 90), for: .cropBox)
+            precondition(image.size == (angle % 180 == 0 ? CGSize(width: 107, height: 68)
+                                                         : CGSize(width: 57, height: 90)))
+            for box in [PDFDisplayBox.cropBox, .mediaBox] {
+                let data = pixels(page, box: box)
+                func alpha(_ x: CGFloat, _ y: CGFloat) -> UInt8 {
+                    let point = CGPoint(x: x, y: y).applying(page.transform(for: box))
+                    return data[(239 - (Int(point.y) + 20)) * 960 + (Int(point.x) + 20) * 4 + 3]
+                }
+                precondition(alpha(34, 31) == 255 && alpha(80, 31) == 0)
+                if angle == 0 { precondition(alpha(2, 2) == (box == .cropBox ? 0 : 255)) }
+            }
+            print(angle, matrix, image.size)
+        }
     }
 
     static func verify(_ file: URL, navigation: Bool) {
@@ -49,10 +92,16 @@ import PDFCore
             child.label = "Edited"
             child.destination = PDFDestination(page: first, at: CGPoint(x: 42, y: 67))
         }
+        let visible = pixels(first)
+        first.displaysAnnotations = false
+        let hidden = pixels(first)
+        precondition(visible != hidden)
+        first.displaysAnnotations = true
         annotation.contents = "Updated"
         let edited = PDFDocument(data: doc.dataRepresentation()!)!
         precondition(edited.page(at: 0)!.annotations.contains { $0.contents == "Updated" })
         first.removeAnnotation(annotation)
+        precondition(pixels(first) == hidden)
         let removed = PDFDocument(data: doc.dataRepresentation()!)!
         precondition(removed.page(at: 0)!.annotations.isEmpty)
     }
@@ -62,6 +111,7 @@ import PDFCore
         let output = URL(fileURLWithPath: args[1])
         let navigation = args.contains("--navigation")
         if args.contains("--verify") { verify(output, navigation: navigation); return }
+        checkDrawing()
         let doc = PDFDocument(data: fixture())!
         precondition(doc.pageCount == 2 && !doc.isLocked && doc.allowsCopying)
         let first = doc.page(at: 0)!, last = doc.page(at: 1)!
@@ -118,7 +168,12 @@ import PDFCore
         let mark = PDFAnnotation(bounds: bounds, forType: .highlight, withProperties: nil)
         mark.color = .yellow
         mark.contents = "Review 复核"
+        let clean = pixels(first)
         first.addAnnotation(mark)
+        precondition(pixels(first) != clean)
+        first.displaysAnnotations = false
+        precondition(pixels(first) == clean)
+        first.displaysAnnotations = true
         precondition(first.annotations.contains { $0 === mark })
         if navigation {
             let root = PDFOutline()

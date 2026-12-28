@@ -1,0 +1,82 @@
+import CoreGraphics
+import Foundation
+#if os(macOS)
+import AppKit
+public typealias PDFThumbnailImage = NSImage
+#else
+import UIKit
+public typealias PDFThumbnailImage = UIImage
+#endif
+
+extension PDFPage {
+    public func transform(for box: PDFDisplayBox) -> CGAffineTransform {
+        let rect = bounds(for: box)
+        guard !rect.isEmpty, !rect.isInfinite else { return .identity }
+        switch rotation {
+        case 90: return .init(a: 0, b: -1, c: 1, d: 0, tx: -rect.minY, ty: rect.maxX)
+        case 180: return .init(a: -1, b: 0, c: 0, d: -1, tx: rect.maxX, ty: rect.maxY)
+        case 270: return .init(a: 0, b: 1, c: -1, d: 0, tx: rect.maxY, ty: -rect.minX)
+        default: return .init(translationX: -rect.minX, y: -rect.minY)
+        }
+    }
+
+    public func transform(_ context: CGContext, for box: PDFDisplayBox) {
+        context.concatenate(transform(for: box))
+    }
+
+    public func draw(with box: PDFDisplayBox, to context: CGContext) {
+        let rect = bounds(for: box)
+        guard let pageRef, !rect.isEmpty, !rect.isInfinite else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        transform(context, for: box)
+        context.clip(to: rect)
+        if displaysAnnotations {
+            do {
+                let (bytes, pdf) = try drawingRevision()
+                try drawQuartzPage(index + 1, bytes: bytes, document: pdf, in: context, annotations: .screen)
+                return
+            } catch {
+                // A malformed or unsupported appearance must not hide the page body.
+            }
+        }
+        context.drawPDFPage(pageRef)
+    }
+
+    // Limit the preview to this page so a pending edit elsewhere cannot affect it.
+    private func drawingRevision() throws -> (Data, CGPDFDocument) {
+        var edits = [PDFEdit]()
+        var added = [PDFSnapshotAnnotation]()
+        try collect(edits: &edits, added: &added)
+        if edits.isEmpty && added.isEmpty { return (source, reader.document) }
+        let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
+        let data = try added.isEmpty ? base : PDFEditingDocument.snapshotting(base, removing: [:], adding: added)
+        return (data, try PDFEditingDocument.open(data))
+    }
+
+    public func thumbnail(of size: CGSize, for box: PDFDisplayBox) -> PDFThumbnailImage {
+        let rect = bounds(for: box).applying(transform(for: box))
+        guard size.width.isFinite, size.height.isFinite, size.width >= 1, size.height >= 1,
+              !rect.isEmpty, !rect.isInfinite else { return PDFThumbnailImage() }
+        let fit = min(size.width / rect.width, size.height / rect.height)
+        let width = max(1, (rect.width * fit).rounded(.down))
+        let height = max(1, (rect.height * fit).rounded(.down))
+        // Bound backing storage independently of the requested logical size.
+        let scale = min(2, 8192 / max(width, height), sqrt(12_000_000 / (width * height)))
+        guard scale.isFinite, scale > 0 else { return PDFThumbnailImage() }
+        let w = max(1, Int(width * scale)), h = max(1, Int(height * scale))
+        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return PDFThumbnailImage() }
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        context.scaleBy(x: CGFloat(w) / rect.width, y: CGFloat(h) / rect.height)
+        draw(with: box, to: context)
+        guard let image = context.makeImage() else { return PDFThumbnailImage() }
+        #if os(macOS)
+        return NSImage(cgImage: image, size: CGSize(width: width, height: height))
+        #else
+        return UIImage(cgImage: image, scale: scale, orientation: .up)
+        #endif
+    }
+}

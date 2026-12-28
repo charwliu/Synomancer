@@ -2410,6 +2410,18 @@ final class ProgramTests: XCTestCase {
     }
 
     func testDocumentAPISampleSaveAndReopen() throws {
+        func preview(_ page: PDFPage) throws -> Data {
+            let side = 768
+            let context = try XCTUnwrap(CGContext(data: nil, width: side, height: side,
+                bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            let rect = page.bounds(for: .cropBox).applying(page.transform(for: .cropBox))
+            let scale = CGFloat(side) / max(rect.width, rect.height)
+            context.scaleBy(x: scale, y: scale)
+            page.draw(with: .cropBox, to: context)
+            return Data(bytes: try XCTUnwrap(context.data), count: side * side * 4)
+        }
+
         let env = ProcessInfo.processInfo.environment
         guard let source = env["PDF_PRINT_SAMPLES"], let output = env["PDF_PRINT_OUTPUT"] else { return }
         let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
@@ -2432,7 +2444,10 @@ final class ProgramTests: XCTestCase {
             XCTAssertTrue(match.pages.first === first)
             let annotation = PDFAnnotation(bounds: match.bounds(for: first), forType: .highlight, withProperties: nil)
             annotation.contents = "API 批注"
+            let before = try preview(first)
             first.addAnnotation(annotation)
+            let annotated = try preview(first)
+            XCTAssertNotEqual(before, annotated)
             let root = document.outlineRoot ?? PDFOutline()
             let count = root.numberOfChildren
             let chapter = PDFOutline()
@@ -2444,6 +2459,11 @@ final class ProgramTests: XCTestCase {
             XCTAssertTrue(document.write(to: target))
             let reopened = try XCTUnwrap(PDFDocument(url: target))
             XCTAssertEqual(reopened.pageCount, document.pageCount)
+            let saved = try XCTUnwrap(reopened.page(at: 0))
+            XCTAssertEqual(try preview(saved), annotated)
+            saved.displaysAnnotations = false
+            first.displaysAnnotations = false
+            XCTAssertEqual(try preview(saved), try preview(first))
             XCTAssertEqual(reopened.page(at: 0)?.string, text)
             XCTAssertEqual(reopened.page(at: 0)?.annotations.last?.contents, annotation.contents)
             XCTAssertEqual(try Data(contentsOf: file), original)

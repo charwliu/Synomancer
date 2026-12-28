@@ -27,6 +27,8 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 
 - 文档、页面、选区和批注在同一隔离域内同步使用。通过 `page(at:)` 和 `index(for:)` 使用从零开始的页索引。保留文档以维持页面与文档之间的关系。加密文件可通过 `unlock(withPassword:)` 解锁阅读，当前编辑器拒绝写入加密文件的修改。
 - `PDFPage` 的点和矩形使用未旋转的 PDF 用户空间。字符位置和 `NSRange` 按 UTF-16 计数。选区按页面对象身份匹配。字符、单词、行和矩形选择均使用原生文字层。跨页选择支持字符索引和坐标两种形式。
+- `PDFPage.transform(for:)` 和 `transform(_:for:)` 将 PDF 用户空间映射到指定页面框的旋转后坐标。调用 `draw(with:to:)` 时无需预先应用此变换。绘制会裁切到页面框，保留背景和调用方图形状态。`thumbnail(of:for:)` 按比例生成白底缩略图。
+- `displaysAnnotations` 默认为真，绘制时包含当前页可序列化的未保存批注。若无法生成批注外观，绘制仅保留页面正文。预览不会写入文件。以上接口使用 Core Graphics，Metal 绘制继续使用独立的 `PDFRenderer`。
 - `PDFSelection(document:)` 创建空选区。用 `add(_:)` 合并同文档选区，重叠和相邻范围合并，间隔保留。支持 `copy()`、`color`、`extend(atStart:)`、`extend(atEnd:)` 和 `extendForLineBoundaries()`。正数可跨页扩选，负数按已选 UTF-16 单元缩选。全文选择使用 `selectionForEntireDocument`。
 - 选区的 `string` 在不同页之间插入换行符，`attributedString` 使用换页符 U+000C，暂未还原字体、字号或颜色属性。
 - `findString` 逐页搜索。`findString(_:fromSelection:withOptions:)` 从已选范围之后查找首个匹配，指定 `.backwards` 时从范围之前向前查找。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。

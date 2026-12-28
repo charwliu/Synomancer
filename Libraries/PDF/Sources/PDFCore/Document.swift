@@ -30,7 +30,7 @@ public final class PDFDocument {
         }
     }
 
-    private let source: Data
+    fileprivate let source: Data
     private let reference: CGPDFDocument
     private var reader: PDFReadingSnapshot?
     private var pages = [Int: PDFPage]()
@@ -211,6 +211,8 @@ public final class PDFPage: NSObject {
     public private(set) weak var document: PDFDocument?
     let reader: PDFReadingSnapshot
     private let ref: CGPDFPage
+    let source: Data
+    public var displaysAnnotations = true
     let index: Int
     var marks: [PDFAnnotation]?
     var removed = [Int]()
@@ -219,6 +221,7 @@ public final class PDFPage: NSObject {
         self.document = document
         self.reader = reader
         self.ref = ref
+        source = document.source
         self.index = index
     }
 
