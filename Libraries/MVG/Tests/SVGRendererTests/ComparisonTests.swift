@@ -9136,3 +9136,47 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testDeviceCurveFilterAndPaintPrecision() async throws {
+        for radius in [11, 12, 15, 24] {
+            func drawing(_ paint: String, _ filter: String = "") throws -> SVGScene {
+                try scene("""
+                <svg width="64" height="64">
+                  <defs>
+                    <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="64">
+                      <stop stop-color="#f00"/><stop offset="1" stop-color="#fff"/>
+                    </linearGradient>
+                    <filter id="pass" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+                            color-interpolation-filters="sRGB">
+                      <feOffset dx="0" dy="0" result="original"/>
+                      <feFlood flood-color="blue"/>
+                      <feComposite in="original" in2="SourceGraphic" operator="arithmetic" k2="1"/>
+                    </filter>
+                  </defs>
+                  <circle cx="32" cy="32" r="\(radius)" fill="\(paint)" \(filter)/>
+                </svg>
+                """)
+            }
+            let color = try await compare(drawing("#39d"), label: "curve-solid-\(radius)")
+            let gradient = try await compare(drawing("url(#g)"), label: "curve-gradient-\(radius)")
+            let filtered = try await compare(drawing("#39d", #"filter="url(#pass)""#),
+                                             label: "curve-filter-\(radius)")
+            XCTAssertTrue(color == filtered, "filtered RGBA r=\(radius)")
+            var peak = 0
+            for y in 0..<64 {
+                for x in 0..<64 {
+                    let i = 4 * (64 * y + x)
+                    let area = diskCoverage(radius: Double(radius), left: abs(Double(x) - 31.5) - 0.5,
+                                            bottom: abs(Double(y) - 31.5) - 0.5)
+                    for (c, level) in [51, 153, 221, 255].enumerated() {
+                        peak = max(peak, abs(Int(color[i+c]) - Int((Double(level) * area).rounded())))
+                    }
+                    XCTAssertEqual(color[i+3], gradient[i+3], "r=\(radius) x=\(x) y=\(y)")
+                }
+            }
+            print("Device disk peak", radius, peak)
+            XCTAssertLessThanOrEqual(peak, Int(ceil(255.0 * sqrt(2.0) / 16)))
+        }
+    }
+}

@@ -111,9 +111,6 @@ struct Encoding {
         self.wide = wide
         if wide { _ = try colorWord(scene.background) }
         var depth = 0
-        // A solid paint can still feed a translucent group. Only the
-        // outermost such scope matters, including across nested clips.
-        var translucentDepth: Int?
         for (index, draw) in scene.draws.enumerated() {
             if index.isMultiple(of: 256) {
                 try Task.checkCancellation()
@@ -124,7 +121,6 @@ struct Encoding {
                 tags.append(0x10)
                 draws.append(33)
                 clips += 1
-                if depth == translucentDepth { translucentDepth = nil }
                 depth -= 1
                 continue
             }
@@ -148,26 +144,8 @@ struct Encoding {
                     .rawValue << 24 | UInt32(Float16(stroke.miterLimit).bitPattern)
             } else if draw.path.circularDash {
                 flags |= 0x0008_0000 // STYLE_FLAGS_CIRCULAR_DASH
-            } else if draw.path.patternFill {
-                flags |= 0x0001_0000 // STYLE_FLAGS_PATTERN_FILL
-            } else {
-                switch draw.operation {
-                case .paint(.solid(let color)) where color.value.w == 1:
-                    if translucentDepth != nil {
-                        flags |= draw.path.ovalStyle(transform: t, usage: .translucentGroup)
-                    } else {
-                        flags |= draw.path.curveStyle(transform: t, isClip: false)
-                    }
-                case .paint(.solid) where draw.path.pageFill || draw.path.coverageInput:
-                    flags |= draw.path.ovalStyle(transform: t, usage: .translucentFill)
-                case .clip(.clip, 1):
-                    if translucentDepth != nil {
-                        flags |= draw.path.ovalStyle(transform: t, usage: .translucentGroup)
-                    } else {
-                        flags |= draw.path.curveStyle(transform: t, isClip: true)
-                    }
-                default: break
-                }
+            } else if !draw.path.expandedOutline {
+                flags |= draw.path.curveStyle(transform: t)
             }
             let width = (draw.stroke?.width ?? 0).bitPattern
             if draw.path.expandedOutline { flags |= 0x0020_0000 } // STYLE_FLAGS_EXPANDED_OUTLINE
@@ -183,7 +161,6 @@ struct Encoding {
             case .clip(let blend, let opacity):
                 guard (0...1).contains(opacity), depth < 255 else { throw VectorError.invalidClip }
                 depth += 1
-                if opacity < 1, translucentDepth == nil { translucentDepth = depth }
                 clipDepth = max(clipDepth, depth)
                 clips += 1
                 // Two payload words and one info word for the clip's winding rule.
@@ -454,23 +431,17 @@ struct Encoding {
 }
 
 private extension VectorPath {
-    // Use the same corner tessellation for an opaque fill and its clip.
-    // Elongated ovals and partial arc contours retain their fill-only hints.
-    func curveStyle(transform t: Transform, isClip: Bool) -> UInt32 {
-        let oval = ovalStyle(transform: t, usage: isClip ? .clip : .fill)
+    // Geometry alone selects the plan, before shading or layer composition.
+    func curveStyle(transform t: Transform) -> UInt32 {
+        let oval = ovalStyle(transform: t)
         if oval != 0 { return oval }
-        if hasRoundedCorners(transform: t, requireCircular: isClip) {
-            return 0x0010_0000 // STYLE_FLAGS_ROUNDED_CORNERS
-        }
-        if !isClip && hasShallowArcs(transform: t) { return 0x0002_0000 } // STYLE_FLAGS_OVAL_FILL
+        if hasRoundedCorners(transform: t) { return 0x0010_0000 }
+        if hasShallowArcs(transform: t) { return 0x0002_0000 }
         return 0
     }
 
-    enum OvalUsage { case fill, clip, translucentGroup, translucentFill }
-
-    // Only refine a complete four-arc contour. A path with independent
-    // subpaths or straight edges must keep its existing winding coverage.
-    func ovalStyle(transform: Transform, usage: OvalUsage) -> UInt32 {
+    // Recognize quarter arcs only on a complete closed ellipse.
+    func ovalStyle(transform: Transform) -> UInt32 {
         guard commands.count == 6, case .move(let start) = commands[0],
               case .close = commands[5] else { return 0 }
         func squaredSpan(_ v: Point) -> Float {
@@ -479,13 +450,7 @@ private extension VectorPath {
         }
         let minimumChord: Float = 224
         var longChords = true
-        // Limit new page and translucent disk refinements to 1/32 pixel
-        // cubic radial overshoot. Opaque masks retain large oval coverage.
-        let boundedDisk = usage == .translucentFill || (usage == .fill && pageFill)
-        // Mask and clip coverage needs the same small chords as page fills.
-        // Ordinary offscreen filter inputs still skip this refinement.
-        let minCircularChord: Float = 16
-        var circularCoverage = usage != .fill || coverageInput || pageFill
+        var circularCoverage = true
         var from = start
         for command in commands[1...4] {
             guard case .cubic(let a, let b, let end) = command else { return 0 }
@@ -497,26 +462,15 @@ private extension VectorPath {
             let span2 = squaredSpan(chord)
             if span2 < minimumChord * minimumChord { longChords = false }
             if circularCoverage {
-                circularCoverage = span2 >= minCircularChord * minCircularChord && (!boundedDisk || span2 <= 160 * 160)
+                circularCoverage = span2 <= 160 * 160
                     && circularHandles(a - from, end - b, transform)
             }
             from = end
         }
         guard from == start else { return 0 }
-        if usage == .translucentFill { return circularCoverage ? 0x0010_0000 : 0 }
-        // Only refine mid-sized disks in translucent groups. Keep their
-        // existing large-oval and noncircular coverage paths unchanged.
-        if usage == .translucentGroup && longChords { return 0 }
         if longChords { return 0x0002_0000 } // STYLE_FLAGS_OVAL_FILL
         if circularCoverage { return 0x0010_0000 } // STYLE_FLAGS_ROUNDED_CORNERS
-        // A circle's diameter is sqrt(2) times its quarter chord. Check
-        // both opposite vertex pairs so shortening the minor axis cannot
-        // coarsen a long ellipse.
-        guard usage == .fill, case .cubic(_, _, let first) = commands[1],
-              case .cubic(_, _, let second) = commands[2],
-              case .cubic(_, _, let third) = commands[3] else { return 0 }
-        let diameter2 = max(squaredSpan(second - start), squaredSpan(third - first))
-        return diameter2 >= 2 * minimumChord * minimumChord ? 0x0004_0000 : 0 // STYLE_FLAGS_ECCENTRIC_OVAL
+        return 0
     }
 
     // Object-bounding-box mapping can turn equal radii into unequal
@@ -532,7 +486,7 @@ private extension VectorPath {
     // A rounded rectangle alternates straight sides and quarter ellipses.
     // Check the incoming tangent and the quarter-arc handle sum.
     // Small corners need no extra subdivision.
-    func hasRoundedCorners(transform t: Transform, requireCircular: Bool) -> Bool {
+    func hasRoundedCorners(transform t: Transform) -> Bool {
         guard commands.count == 10, case .move(let start) = commands[0],
               case .close = commands[9] else { return false }
         var from = start
@@ -544,7 +498,6 @@ private extension VectorPath {
             let span = t.x * chord.x + t.y * chord.y
             guard (span * span).sum() >= 32 * 32 else { return false }
             let u = a - p, v = end - b
-            if requireCircular && !circularHandles(u, v, t) { return false }
             let error = u + v - chord * 0.55228475
             let cross = side.x * u.y - side.y * u.x
             guard (error * error).sum() <= (chord * chord).sum() * 1e-8,

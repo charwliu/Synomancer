@@ -665,7 +665,13 @@ void flatten_euler(CubicPoints cubic,
             }
 
             // 最终确定线段数量，至少为1，最多为100。
-            float n = clamp(ceil(n_frac * scale_multiplier), 1.0f, 100.0f);
+            float required = ceil(n_frac * scale_multiplier);
+            if (offset == 0.0f && required > 100.0f && dt > SUBDIV_LIMIT) {
+                t0_u *= 2u;
+                dt *= 0.5f;
+                continue;
+            }
+            float n = clamp(required, 1.0f, 100.0f);
 
             const uint n_u = static_cast<uint>(n);
             // At the inside of a turn the end chord can intersect the
@@ -1279,18 +1285,25 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             }
         }
     } else {
-        // A tile repeats the same chord deficit at every period.
-        float tolerance = (style_flags & STYLE_FLAGS_PATTERN_FILL) ? 0.015625f : 0.25f;
-        // Long oval chords need a tighter fit to retain edge coverage.
-        if (style_flags & STYLE_FLAGS_OVAL_FILL) tolerance = 0.0078125f;
+        // Keep compact quadratic runs on the same Euler plan as their
+        // TrueType outlines, including outlines replayed as explicit paths.
+        bool outline = (style_flags & STYLE_FLAGS_EXPANDED_OUTLINE) != 0;
+        bool compactQuad = false;
+        if (seg_type == PATH_TAG_QUADTO) {
+            float2 p = transform_apply(transform, pts.p0);
+            float2 span = max(abs(transform_apply(transform, pts.p1) - p),
+                              abs(transform_apply(transform, pts.p2) - p));
+            span = max(span, abs(transform_apply(transform, pts.p3) - p));
+            compactQuad = max(span.x, span.y) <= 32.0f;
+        }
+        bool longArc = (style_flags & STYLE_FLAGS_OVAL_FILL) != 0;
         if ((style_flags & STYLE_FLAGS_CIRCULAR_DASH) && seg_type == PATH_TAG_LINETO) {
             // The annular sector is already subdivided. Intersect in tile
             // coordinates so a crop cannot change the coverage of a cap.
             uint ix = atomic_fetch_add_explicit(&bump.lines, 1u, memory_order_relaxed);
             write_line(ix, path_ix, transform_apply(transform, pts.p0),
                        transform_apply(transform, pts.p3), config, lines, bbox, true);
-        } else if ((style_flags & (STYLE_FLAGS_ECCENTRIC_OVAL | STYLE_FLAGS_ROUNDED_CORNERS))
-                   && seg_type == PATH_TAG_CUBICTO) {
+        } else if (seg_type >= PATH_TAG_QUADTO && !outline && !compactQuad && !longArc) {
             // Keep the same subpixel grid when a replay changes the viewport origin.
             float2 start = transform_apply(transform, pts.p0);
             float2 origin = floor(start);
@@ -1300,12 +1313,21 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             float2 d = rint((transform_apply(transform, pts.p3) - origin) * 4096.0f) / 4096.0f;
             // A cubic's second derivative is bounded by 6m. Equal parameter
             // intervals therefore have chord error <= 3m/(4n²). Target
-            // 1/32 pixel for rounded corners and 3/32 for elongated ovals,
-            // within the existing 100-segment limit.
+            // 1/32 pixel for round corners and 1/64 for general curves.
             float m = max(length(a - 2.0f * b + c), length(b - 2.0f * c + d));
-            float factor = (style_flags & STYLE_FLAGS_ROUNDED_CORNERS) ? 24.0f : 8.0f;
-            uint n = uint(clamp(ceil(sqrt(factor * m)), 1.0f, 100.0f));
+            float factor = (style_flags & STYLE_FLAGS_ROUNDED_CORNERS) ? 24.0f : 48.0f;
+            // Halving a cubic quarters the second-difference bound.
+            // Use the same count in every dyadic interval and evaluate in
+            // the parent basis so adjacent intervals share exact endpoints.
+            float required = sqrt(factor * m);
+            uint pieces = 1u;
+            while (required > 100.0f && pieces < 65536u) {
+                required *= 0.5f;
+                pieces *= 2u;
+            }
+            uint n = pieces * uint(clamp(ceil(required), 1.0f, 100.0f));
             uint first = atomic_fetch_add_explicit(&bump.lines, n, memory_order_relaxed);
+            if (first >= config.lines_size || n > config.lines_size - first) return;
             float2 prev = a + origin;
             for (uint i = 1; i <= n; ++i) {
                 float t = float(i) / float(n), u = 1.0f - t;
@@ -1316,7 +1338,7 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             }
         } else {
             flatten_euler(pts, path_ix, transform, 0.0, pts.p0, pts.p3,
-                          config, bump, lines, bbox, float2(0), tolerance);
+                          config, bump, lines, bbox, float2(0), longArc ? 0.0078125f : 0.25f);
         }
     }
 

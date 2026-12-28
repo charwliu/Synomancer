@@ -69,7 +69,6 @@ extension PageReplay {
                                         antialiasing: .area, textRasterization: self.options.textRasterization,
                                         textAntialiasing: self.options.textAntialiasing)
             let replay = PageReplay(options: options, wide: wide, atlas: atlasCache, patternFallbackBudget: patternFallbackBudget)
-            replay.isPatternTile = true
             try replay.record(child)
             index = textures.count
             textures.append(.pattern(.init(scene: replay.scene, inputs: replay.textures), size))

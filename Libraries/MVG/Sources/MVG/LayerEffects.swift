@@ -165,63 +165,9 @@ package enum LayerFilter: Sendable {
     case matrix([Double], linear: Bool, clamp: Bool = false)
     case flood(Rect2D, SIMD4<Float>)
     case blend(Int, Blend, linear: Bool, savedIsFront: Bool)
-
-    // Blend modes change color at a sample, not the positions of the samples.
-    fileprivate var combinesInputsPointwise: Bool {
-        switch self {
-        case .blend: return true
-        case .composite(let pass, _):
-            guard pass.area == nil, pass.inputCrop == nil else { return false }
-            guard pass.operation == .arithmetic else { return true }
-            // A constant term can paint outside both inputs. Single-input
-            // attenuation is handled separately by scaledInput.
-            let k = pass.coefficients
-            return k.w == 0 && (k.x != 0 || (k.y != 0 && k.z != 0))
-        default: return false
-        }
-    }
 }
 
 extension Collection where Element == LayerFilter {
-    fileprivate var usesPageInputPrecision: Bool {
-        guard !isEmpty else { return false }
-        if isOffsetChain {
-            return contains {
-                guard case .offset(let dx, let dy, _, let passthrough) = $0 else { return false }
-                return passthrough || dx != 0 || dy != 0
-            }
-        }
-        return allSatisfy {
-            switch $0 {
-            case .matrix, .componentTransfer, .reference: return true
-            // Min/max selects existing sample values. A coarse source edge
-            // can propagate to an entire row or column of the output.
-            case .morphology: return true
-            // Convolution weights the same source samples. Keep their edge coverage
-            // independent of the convolution radius and offscreen padding.
-            case .gaussian, .convolve: return true
-            // Flood and turbulence generate pixels without sampling the source.
-            // Later primitives can still read SourceGraphic alongside their result.
-            case .flood, .turbulence: return true
-            // Displacement resamples the source. Its sampling border must
-            // not change the curve coverage of the pixels it reads.
-            case .displace: return true
-            // Lighting differentiates source alpha, amplifying edge errors.
-            case .lighting: return true
-            // Tiling repeats the input edge coverage across the output.
-            case .tile: return true
-            case .composite(let pass, _):
-                // A primitive subregion is encoded as a cropped identity copy.
-                // Retain source precision without bypassing the crop itself.
-                if pass.operation == .arithmetic, pass.area != nil, pass.source == pass.backdrop,
-                   !pass.sourceAlpha, pass.coefficients == SIMD4<Float>(0, 1, 0, 0) { return true }
-                return pass.scaledInput != nil || $0.combinesInputsPointwise
-            case .offset(let dx, let dy, _, let passthrough): return passthrough || dx != 0 || dy != 0
-            case .blend: return true
-            }
-        }
-    }
-
     var isOffsetChain: Bool {
         !isEmpty && allSatisfy {
             switch $0 {
@@ -408,13 +354,10 @@ extension PageReplay {
         let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                   textAntialiasing: options.textAntialiasing)
-        func raster(_ list: DisplayList, crop: Rect2D?, isCoverage: Bool = false,
-                    pagePrecision: Bool = false) throws -> LayerRaster {
+        func raster(_ list: DisplayList, crop: Rect2D?) throws -> LayerRaster {
             guard let child = plan.children[list.id] else { throw MVGError.invalidResource }
             let replay = PageReplay(options: local, wide: wide, atlas: atlasCache,
                                     patternFallbackBudget: patternFallbackBudget)
-            replay.isCoverageInput = isCoverage
-            replay.usesPageFillPrecision = pagePrecision
             if let crop, crop != list.bounds {
                 let path = try RecordedPath(crop.mvgPath).vectorPath(toPixels, canvas: replay.canvas)
                 replay.scene.beginClip(path)
@@ -425,50 +368,13 @@ extension PageReplay {
             }
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
-        // Output clips and masks run after filtering, so neither should
-        // change the curve precision of the source or named filter inputs.
-        // A replacement installs a surface, not a zero-offset filter.
-        // Skip later placeholders without renumbering saved operands.
-        let operationsAfter = { (slot: Int) in
-            layer.filters.indices.dropFirst(slot + 1).lazy
-                .filter { layer.inputs[$0] == nil }
-                .map { layer.filters[$0] }
-        }
-        // Displacement, blending and compositing can read retained content before
-        // a later offset or tile consumes the combined result.
-        let preciseContent: Bool
-        if let slot = layer.inputs.keys.min(), layer.filters.indices.contains(slot) {
-            let remaining = operationsAfter(slot)
-            let finalPair = layer.inputs.count == 1 && remaining.last?.combinesInputsPointwise == true
-            let readsContent = finalPair || remaining.contains {
-                switch $0 {
-                // A blend reads its saved operand by index. The current
-                // operand can also be restored by a preceding reference.
-                case .blend(let saved, _, _, _), .reference(let saved):
-                    return saved < slot
-                case .displace(let pass, _):
-                    return pass.source < slot || pass.map < slot
-                case .composite(let pass, _) where $0.combinesInputsPointwise:
-                    return pass.source < slot || pass.backdrop < slot
-                default: return false
-                }
-            }
-            preciseContent = readsContent && layer.filters.prefix(slot).usesPageInputPrecision
-                && remaining.usesPageInputPrecision
-        } else {
-            preciseContent = layer.inputs.isEmpty && layer.filters.usesPageInputPrecision
-        }
-        let content = try raster(layer.content, crop: layer.inputClips == nil ? region : layer.inputClips?.source,
-                                 pagePrecision: preciseContent)
-        let clip = try layer.clip.map { try raster($0, crop: $0.bounds, isCoverage: true) }
-        let mask = try layer.mask.map { try raster($0, crop: $0.bounds, isCoverage: true) }
+        let content = try raster(layer.content, crop: layer.inputClips == nil ? region : layer.inputClips?.source)
+        let clip = try layer.clip.map { try raster($0, crop: $0.bounds) }
+        let mask = try layer.mask.map { try raster($0, crop: $0.bounds) }
         var inputs: [Int: LayerRaster] = [:]
         for (slot, list) in layer.inputs {
             guard layer.filters.indices.contains(slot) else { throw MVGError.invalidResource }
-            // The input slot replaces its placeholder. Only subsequent steps act on this surface.
-            let precise = operationsAfter(slot).usesPageInputPrecision
-            inputs[slot] = try raster(list, crop: layer.inputClips == nil ? region : layer.inputClips?.inputs[slot],
-                                      pagePrecision: precise)
+            inputs[slot] = try raster(list, crop: layer.inputClips == nil ? region : layer.inputClips?.inputs[slot])
         }
         var fixedImageSampling: FixedImageSampling?
         if sharedSamplingGrid {
