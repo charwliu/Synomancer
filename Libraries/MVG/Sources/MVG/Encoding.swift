@@ -153,16 +153,9 @@ struct Encoding {
             } else if translucentDepth == nil {
                 switch draw.operation {
                 case .paint(.solid(let color)) where color.value.w == 1:
-                    let oval = draw.path.ovalStyle(transform: t)
-                    if oval != 0 {
-                        flags |= oval
-                    } else if draw.path.hasRoundedCorners(transform: t) {
-                        flags |= 0x0010_0000 // STYLE_FLAGS_ROUNDED_CORNERS
-                    } else if draw.path.hasShallowArcs(transform: t) {
-                        flags |= 0x0002_0000 // STYLE_FLAGS_OVAL_FILL
-                    }
+                    flags |= draw.path.curveStyle(transform: t, isClip: false)
                 case .clip(.clip, 1):
-                    flags |= draw.path.ovalStyle(transform: t, allowEccentric: false)
+                    flags |= draw.path.curveStyle(transform: t, isClip: true)
                 default: break
                 }
             }
@@ -450,9 +443,21 @@ struct Encoding {
 }
 
 private extension VectorPath {
+    // Use the same corner tessellation for an opaque fill and its clip.
+    // Elongated ovals and partial arc contours retain their fill-only hints.
+    func curveStyle(transform t: Transform, isClip: Bool) -> UInt32 {
+        let oval = ovalStyle(transform: t, allowEccentric: !isClip)
+        if oval != 0 { return oval }
+        if hasRoundedCorners(transform: t, requireCircular: isClip) {
+            return 0x0010_0000 // STYLE_FLAGS_ROUNDED_CORNERS
+        }
+        if !isClip && hasShallowArcs(transform: t) { return 0x0002_0000 } // STYLE_FLAGS_OVAL_FILL
+        return 0
+    }
+
     // Only refine a complete four-arc contour. A path with independent
     // subpaths or straight edges must keep its existing winding coverage.
-    func ovalStyle(transform: Transform, allowEccentric: Bool = true) -> UInt32 {
+    func ovalStyle(transform: Transform, allowEccentric: Bool) -> UInt32 {
         guard commands.count == 6, case .move(let start) = commands[0],
               case .close = commands[5] else { return 0 }
         func squaredSpan(_ v: Point) -> Float {
@@ -487,7 +492,7 @@ private extension VectorPath {
     // A rounded rectangle alternates straight sides and quarter ellipses.
     // Check the incoming tangent and the quarter-arc handle sum.
     // Small corners need no extra subdivision.
-    func hasRoundedCorners(transform t: Transform) -> Bool {
+    func hasRoundedCorners(transform t: Transform, requireCircular: Bool) -> Bool {
         guard commands.count == 10, case .move(let start) = commands[0],
               case .close = commands[9] else { return false }
         var from = start
@@ -499,6 +504,15 @@ private extension VectorPath {
             let span = t.x * chord.x + t.y * chord.y
             guard (span * span).sum() >= 32 * 32 else { return false }
             let u = a - p, v = end - b
+            if requireCircular {
+                // Object-bounding-box mapping can turn equal SVG radii into
+                // unequal device radii. Only refine circular clip corners.
+                let x = t.x * u.x + t.y * u.y
+                let y = t.x * v.x + t.y * v.y
+                let xx = (x * x).sum(), yy = (y * y).sum()
+                let epsilon = max(xx, yy) * 1e-4
+                guard abs(xx - yy) <= epsilon, abs((x * y).sum()) <= epsilon else { return false }
+            }
             let error = u + v - chord * 0.55228475
             let cross = side.x * u.y - side.y * u.x
             guard (error * error).sum() <= (chord * chord).sum() * 1e-8,

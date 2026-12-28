@@ -6797,34 +6797,64 @@ extension ComparisonTests {
             let metal = try await compare(drawing, label: "rounded-\(name)", replayRegions: [
                 PixelRegion(x: 327, y: 17, width: 145, height: height - 33)
             ])
-            // Fold all four corners onto a quarter disk. Integrate the disk
-            // across each pixel, including the fully covered part of a row.
-            let r = Double(radius)
-            func edge(_ y: Double) -> Double { sqrt(max(0, r*r - y*y)) }
-            func integral(_ x: Double) -> Double { (x * edge(x) + r*r * asin(x / r)) / 2 }
-            var peak = [Int](repeating: 0, count: 4)
-            for y in 0..<height {
-                for x in 0..<500 {
-                    let u = Double(50 + radius - 1 - min(x, 499 - x))
-                    let v = Double(height / 10 + radius - 1 - min(y, height - 1 - y))
-                    let area: Double
-                    if u >= r || v >= r { area = 0 }
-                    else if u < 0 || v < 0 { area = 1 }
-                    else {
-                        let a = min(u + 1, max(u, edge(v + 1)))
-                        let b = min(u + 1, max(u, edge(v)))
-                        area = a - u + integral(b) - integral(a) - v * (b - a)
-                    }
-                    for (c, value) in [51.0, 153, 221, 255].enumerated() {
-                        let expected = Int((value * area).rounded())
-                        peak[c] = max(peak[c], abs(Int(metal[4 * (500*y + x) + c]) - expected))
-                    }
+            checkRoundedCoverage(metal, name: name, height: height, insetX: 50,
+                                 insetY: height / 10, radius: radius)
+        }
+    }
+
+    func testRoundedCornerClipCoverage() async throws {
+        // masking/clipPath/clipPathUnits=objectBoundingBox.svg without the frame.
+        // Both descriptions give a 300 x 300 clip with 50-pixel corner radii.
+        var first: [UInt8]?
+        for (units, attributes) in [
+            ("objectBoundingBox", #"x=".2" y=".2" width=".6" height=".6" rx=".1" ry=".1""#),
+            ("userSpaceOnUse", #"x="40" y="40" width="120" height="120" rx="20" ry="20""#)
+        ] {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <clipPath id="c" clipPathUnits="\(units)"><rect \(attributes)/></clipPath>
+              <rect width="200" height="200" fill="#39d" clip-path="url(#c)"/>
+            </svg>
+            """)
+            let metal = try await compare(drawing, label: "rounded-clip-\(units)", replayRegions: [
+                PixelRegion(x: 87, y: 91, width: 89, height: 318),
+                PixelRegion(x: 331, y: 79, width: 83, height: 342)
+            ])
+            checkRoundedCoverage(metal, name: units, height: 500, insetX: 100, insetY: 100, radius: 50)
+            if let first { XCTAssertTrue(metal == first, "clip coordinate systems differ") }
+            else { first = metal }
+        }
+    }
+
+    private func checkRoundedCoverage(_ metal: [UInt8], name: String, height: Int,
+                                      insetX: Int, insetY: Int, radius: Int) {
+        // Fold all four corners onto a quarter disk. Integrate the disk
+        // across each pixel, including the fully covered part of a row.
+        let r = Double(radius)
+        func edge(_ y: Double) -> Double { sqrt(max(0, r*r - y*y)) }
+        func integral(_ x: Double) -> Double { (x * edge(x) + r*r * asin(x / r)) / 2 }
+        var peak = [Int](repeating: 0, count: 4)
+        for y in 0..<height {
+            for x in 0..<500 {
+                let u = Double(insetX + radius - 1 - min(x, 499 - x))
+                let v = Double(insetY + radius - 1 - min(y, height - 1 - y))
+                let area: Double
+                if u >= r || v >= r { area = 0 }
+                else if u < 0 || v < 0 { area = 1 }
+                else {
+                    let a = min(u + 1, max(u, edge(v + 1)))
+                    let b = min(u + 1, max(u, edge(v)))
+                    area = a - u + integral(b) - integral(a) - v * (b - a)
+                }
+                for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                    let expected = Int((value * area).rounded())
+                    peak[c] = max(peak[c], abs(Int(metal[4 * (500*y + x) + c]) - expected))
                 }
             }
-            print("rounded corner peak", name, peak)
-            for (c, value) in [51.0, 153, 221, 255].enumerated() {
-                XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 16)), "channel \(c)")
-            }
+        }
+        print("rounded corner peak", name, peak)
+        for (c, value) in [51.0, 153, 221, 255].enumerated() {
+            XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 16)), "channel \(c)")
         }
     }
 
