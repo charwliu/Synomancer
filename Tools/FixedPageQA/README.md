@@ -467,3 +467,20 @@ macOS 的 ReaderLibraryTests 通过了 --epub-backends、--epub-narration 和 --
 GraphicsCoreHB 的 20 项 RichTextTests 和 EBook 的 12 项 testReflow 测试通过。另用 PBRT 第四版原书通过 testPBRT4ChapterOpeningAndCode 和 testPBRT4MetalHighlightColors。原书两项使用默认排版设置，开关效果用中英文短段落单独测量。
 
 外观中的“两端对齐”控制可重排横排正文。未设偏好时采用原书，显式关闭时取消正文的两端对齐，恢复原书排版会清除该偏好。保留居中、右对齐和预格式化内容。默认末行靠行首，作者可用 text-align-last 指定。开启时按语言尝试自动断字，缺少语言标记时使用英语，支持 hyphens 的 auto、manual、none。自动断字依赖本机可用词典。测试覆盖中英文行宽、全角标点挤压、断字开关、继承和末行样式。
+
+### iPad EPUB 色板触控和呈现
+
+只在隔离的 iPad 测试副本中使用。沿用 motion.sh 的 PBRT4.epub 和独立 formula.qa 签名配置，在 prepare_formula.sh 之后执行
+`python3 Tools/FixedPageQA/prepare_pad_marks.py`，再构建 Release。探针用临时书库打开第四版第一章 GetCommandLineArguments 段落，建立黄色高亮，自动重新打开色板。不要将测试入口、书籍或日志打入正式应用。结束后卸载 com.synomancer.ebook.formula.qa。
+
+| 启动参数 | 操作 | 检查 devicectl --console 日志 |
+| --- | --- | --- |
+| highlight fast | 自动模拟按下并在 90 ms 后确认，循环六轮 | python3 Tools/FixedPageQA/check_pad_marks.py run.log --prepared |
+| highlight manual fast | 依次手点绿、蓝、粉、紫、黄，等菜单重新出现再点 | python3 Tools/FixedPageQA/check_pad_marks.py run.log --manual |
+| highlight | 另启逐帧检查，截取高亮上部 48 点宽条，排除截图对性能统计的干扰 | python3 Tools/FixedPageQA/check_pad_marks.py run.log --screen --prepared |
+
+基线无预绘时省略 --prepared。Metal 提交前复制最终纹理的高亮区，检查实际 BGRA 主色。时间为零的 presentedTime 不参与呈现延迟分位数。屏幕检查要求每次出现目标色，允许切换前保留上一次颜色，拒绝消失、混色或回退。覆盖范围限于采样区和采样时刻。
+
+2026-12-28，iPad Pro 13 英寸 M5，1d7fd686 隔离副本。自动改色前后各 30 次，每轮首个呈现时间为零。回调到发布 P50/P95 从 6.88/7.79 ms 到 1.54/1.89 ms，回调到有效呈现从 19.87/23.70 ms 到 15.20/19.19 ms。偏好写入基线中位 0.21 ms，保留同步写入。优化版 30 次均复用预绘。独立屏幕轮次 2,483 个采样，30 次预期变色，未见缺色或回退，最大采样间隔 10.75 ms。
+
+手动两轮前四次为相同颜色，松手到发布中位从 15.02 ms 到 9.40 ms。优化后末次为下划线，按非配对样本排除。可用呈现时间在共同的粉、紫两次均约 25.12 ms，样本不足以证明真实触控到显示有提速。

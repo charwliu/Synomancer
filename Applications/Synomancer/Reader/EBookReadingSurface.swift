@@ -114,7 +114,7 @@ struct EBookReadingSurface: View {
         let layout: EBookLayout
         let index: Int
         let selection: Range<Int>?
-        let highlights: [EBookLayout.Highlight]
+        var highlights: [EBookLayout.Highlight]
         let ruby: EBookChapter.RubySearchMatch?
         let offset: CGFloat
         var origin: CGPoint
@@ -138,7 +138,7 @@ struct EBookReadingSurface: View {
         let presentation: UUID
         let scale: CGFloat
         let bounds: CGRect
-        let sheets: [Sheet]
+        var sheets: [Sheet]
 
         func capture(region: CGRect? = nil) throws -> EBookMetalWindow.Frame {
             guard let first = sheets.first else { throw EBookFallbackReason.unsupported }
@@ -308,7 +308,7 @@ struct EBookReadingSurface: View {
 
     // The base texture is immutable. Replay the marked region with paper and ink
     // so switching to an underline also erases the old fill, including overlaps.
-    private func repaintMarks(_ request: DisplayRequest) async throws -> Bool {
+    private func repaintMarks(_ request: DisplayRequest, preparing: Bool = false) async throws -> Bool {
         guard request.mode != .fixed, bridgesHighlight(to: request), var output = published,
               output.raster.posterInset == 0 else { return false }
         let scale = request.scale
@@ -337,10 +337,23 @@ struct EBookReadingSurface: View {
         }
         let retained = output.edits.reduce(0) { $0 + $1.frame.width * $1.frame.height }
         guard output.edits.count < 8, retained + Int(pixels.width * pixels.height) < output.raster.width * output.raster.height else { return false }
+        #if os(iOS)
+        if !preparing, palettePatch.confirmed, let ready = palettePatch.ready, ready.base === output.raster,
+           ready.previous == output.request, ready.request == request {
+            palettePatch.clear()
+            published = ready.output
+            return true
+        }
+        if preparing, pixels.width * pixels.height > 2_000_000 { return false }
+        #endif
         let player = EBookImagePlayback()
         let frame = try player.capture { try request.capture(region: region) }
         guard !player.hasAnimations else { return false }
+        #if os(iOS)
+        let patch = try await preparing ? metalWindow.prepareHighlight(frame) : metalWindow.displayFrame(frame)
+        #else
         let patch = try await metalWindow.displayFrame(frame)
+        #endif
         try Task.checkCancellation()
         guard patch.width == Int(pixels.width), patch.height == Int(pixels.height) else { return false }
         #if os(macOS)
@@ -349,6 +362,14 @@ struct EBookReadingSurface: View {
         let image: CGImage? = nil
         #endif
         output.edits.append(EBookMetalPatch(preparedImage: image, origin: region.origin, frame: patch))
+        #if os(iOS)
+        if preparing {
+            let previous = output.request
+            output.request = request
+            palettePatch.ready = (output.raster, previous, request, output)
+            return true
+        }
+        #endif
         output.request = request
         published = output
         return true
@@ -356,6 +377,9 @@ struct EBookReadingSurface: View {
 
     private func renderVisiblePages(_ request: DisplayRequest?) async {
         guard !Task.isCancelled else { return }
+        #if os(iOS)
+        if palettePatch.ready?.request != request { palettePatch.clear() }
+        #endif
         if request?.mode != .paged || request?.animates != true { pageClock.next = nil }
         let previous = published?.request.sheets.first
         failedRequest = nil
@@ -1298,6 +1322,18 @@ struct EBookReadingSurface: View {
         }
     }
 
+    // Resolving the same localized resource on every popover refresh can
+    // reload the string table while the Metal patch waits for the main actor.
+    @MainActor private static var paletteNames: [AppInterfaceLanguage: [ReaderTextMark.Color: String]] = [:]
+
+    private static func paletteName(_ color: ReaderTextMark.Color) -> String {
+        let language = AppInterfaceLanguageSettings.shared.language
+        if let name = paletteNames[language]?[color] { return name }
+        let name = color.name
+        paletteNames[language, default: [:]][color] = name
+        return name
+    }
+
     #if os(macOS)
     @ViewBuilder
     private var selectionActionsPopover: some View {
@@ -1355,18 +1391,6 @@ struct EBookReadingSurface: View {
         .frame(idealWidth: 270, maxWidth: 300, alignment: .leading)
         .padding(12)
         .accessibilityIdentifier("ReaderEbookHighlightChooser")
-    }
-
-    // Resolving the same localized resource on every popover refresh can
-    // reload the string table while the Metal patch waits for the main actor.
-    @MainActor private static var paletteNames: [AppInterfaceLanguage: [ReaderTextMark.Color: String]] = [:]
-
-    private static func paletteName(_ color: ReaderTextMark.Color) -> String {
-        let language = AppInterfaceLanguageSettings.shared.language
-        if let name = paletteNames[language]?[color] { return name }
-        let name = color.name
-        paletteNames[language, default: [:]][color] = name
-        return name
     }
 
     private func selectionActions(for mark: ReaderTextMark?) -> some View {
@@ -1791,6 +1815,49 @@ struct EBookReadingSurface: View {
         .accessibilityIdentifier("ReaderEPUBExpandedAnnotationMenu")
     }
 
+    // One unpublished candidate per surface. A press never edits the model.
+    @MainActor private final class PalettePatch {
+        var confirmed = false
+        var task: Task<Void, Never>?
+        var ready: (base: EBookMetalFrame, previous: DisplayRequest, request: DisplayRequest, output: PublishedPage)?
+        func clear() {
+            confirmed = false
+            task?.cancel()
+            task = nil
+            ready = nil
+        }
+    }
+
+    @State private var palettePatch = PalettePatch()
+
+    private func preparePadColor(_ color: ReaderTextMark.Color, for mark: ReaderTextMark?) {
+        palettePatch.clear()
+        guard let mark, mark.color != color || mark.style == .underline,
+              var request = published?.request, request.mode == .paged, request.usesMetal else { return }
+        for i in request.sheets.indices {
+            request.sheets[i].highlights = request.sheets[i].highlights.map { old in
+                guard old.markID == mark.id else { return old }
+                return .init(markID: old.markID, range: old.range, color: color,
+                             style: old.style == .underline ? .highlight : old.style)
+            }
+        }
+        palettePatch.task = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            _ = try? await repaintMarks(request, preparing: true)
+        }
+    }
+
+    private struct PadColorButton: ButtonStyle {
+        let prepare: @MainActor () -> Void
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
+                .opacity(configuration.isPressed ? 0.7 : 1)
+                .onChange(of: configuration.isPressed) { _, down in
+                    if down { prepare() }
+                }
+        }
+    }
+
     private func padPalette(_ mark: ReaderTextMark?) -> some View {
         HStack(spacing: 3) {
             ForEach(ReaderTextMark.Color.allCases) { color in
@@ -1807,7 +1874,8 @@ struct EBookReadingSurface: View {
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
-                .accessibilityLabel(Text(color.name))
+                .buttonStyle(PadColorButton { preparePadColor(color, for: mark) })
+                .accessibilityLabel(Text(Self.paletteName(color)))
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
             Divider().frame(height: 24)
@@ -1825,9 +1893,16 @@ struct EBookReadingSurface: View {
         .buttonStyle(.plain)
         .fixedSize()
         .accessibilityIdentifier("ReaderEPUBAnnotationPalette")
+        .onDisappear { if !palettePatch.confirmed { palettePatch.clear() } }
     }
 
     private func applyPadMarkup(to mark: ReaderTextMark?, color: ReaderTextMark.Color?) {
+        if let ready = palettePatch.ready, let mark, let color,
+           ready.previous == published?.request, ready.base === published?.raster,
+           ready.request.sheets.contains(where: { $0.highlights.contains { $0.markID == mark.id && $0.color == color } }) {
+            // Keep the result until the confirmed display request consumes it.
+            palettePatch.confirmed = true
+        }
         padMenuTarget = nil
         if let mark {
             if let color {

@@ -706,6 +706,22 @@ import EBookLayout
         }
     }
 
+    #if os(iOS)
+    /// A pressed palette button can be cancelled. Never evict a visible or adjacent page
+    /// for this work, and discard results if the window changed while drawing.
+    public func prepareHighlight(_ frame: Frame) async throws -> EBookMetalFrame {
+        guard pending == nil, let engine else { throw CancellationError() }
+        let token = generation
+        let job = submit(frame, on: engine, priority: .userInitiated)
+        let result = try await withTaskCancellationHandler {
+            try await job.value
+        } onCancel: { job.cancel() }
+        try Task.checkCancellation()
+        guard token == generation else { throw CancellationError() }
+        return result.image
+    }
+    #endif
+
     public func prefetch(_ frame: Frame) {
         guard let engine, pending == nil, history.isEmpty, let key = Key(frame),
               !entries.contains(where: { $0.key == key }), speculative?.key != key else { return }
