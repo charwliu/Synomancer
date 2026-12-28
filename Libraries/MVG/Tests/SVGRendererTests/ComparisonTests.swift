@@ -6742,6 +6742,85 @@ extension ComparisonTests {
         return a - left + integral(b) - integral(a) - bottom * (b - a)
     }
 
+    func testClipIgnoresGroupButKeepsChildReference() async throws {
+        // g-is-not-a-valid-child.svg: only the direct rect contributes.
+        // Its sibling group's circle remains available to an external use.
+        let drawing = try scene("""
+        <svg width="96" height="48">
+          <clipPath id="c">
+            <rect x="4" y="4" width="24" height="40"/>
+            <g><circle id="disk" cx="48" cy="24" r="12"/></g>
+          </clipPath>
+          <rect width="96" height="48" fill="#39d" clip-path="url(#c)"/>
+          <use href="#disk" x="32" fill="#39d"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "invalid-clip-group")
+        for pixels in [try system(drawing, 96, 48), metal] {
+            for y in 0..<48 {
+                for x in 0..<64 {
+                    let i = 4 * (96*y + x)
+                    let inside = (4..<28).contains(x) && (4..<44).contains(y)
+                    XCTAssertEqual(Array(pixels[i..<i+4]), inside ? [51, 153, 221, 255] : [0, 0, 0, 0])
+                }
+            }
+            let center = 4 * (96*24 + 80)
+            XCTAssertEqual(Array(pixels[center..<center+4]), [51, 153, 221, 255])
+        }
+    }
+
+    func testOverlappingCircleClipCoverage() async throws {
+        // overlapped-shapes-with-evenodd.svg. Each child's rule applies to
+        // its own contour; the clip is the union of the three disks.
+        let drawing = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <clipPath id="c" clip-rule="evenodd">
+            <circle cx="100" cy="70" r="40"/>
+            <circle cx="70" cy="110" r="40"/>
+            <circle cx="130" cy="110" r="40"/>
+          </clipPath>
+          <rect width="200" height="200" fill="#39d" clip-path="url(#c)"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "disk-clip-union", replayRegions: [
+            PixelRegion(x: 93, y: 69, width: 318, height: 145),
+            PixelRegion(x: 77, y: 211, width: 342, height: 176)
+        ])
+        // Integrate the union of horizontal chords. Merge intervals before
+        // accumulating area so overlap never contributes twice.
+        let centers = [(250.0, 175.0), (175.0, 275.0), (325.0, 275.0)]
+        var peak = [Int](repeating: 0, count: 4)
+        for y in 0..<500 {
+            var row = [Double](repeating: 0, count: 500)
+            for sample in 0..<128 {
+                let sy = Double(y) + (Double(sample) + 0.5) / 128
+                var intervals = [(Double, Double)]()
+                for (cx, cy) in centers where abs(sy - cy) < 100 {
+                    let dx = sqrt(10000 - (sy - cy) * (sy - cy))
+                    intervals.append((cx - dx, cx + dx))
+                }
+                var right = 0.0
+                for (a, b) in intervals.sorted(by: { $0.0 < $1.0 }) where b > right {
+                    let left = max(a, right)
+                    for x in Int(left)..<Int(ceil(b)) {
+                        row[x] += (min(Double(x+1), b) - max(Double(x), left)) / 128
+                    }
+                    right = b
+                }
+            }
+            for x in row.indices {
+                for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                    let expected = Int((value * row[x]).rounded())
+                    peak[c] = max(peak[c], abs(Int(metal[4 * (500*y + x) + c]) - expected))
+                }
+            }
+        }
+        print("disk union peak", peak)
+        for (c, value) in [51.0, 153, 221, 255].enumerated() {
+            XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 16)), "channel \(c)")
+        }
+    }
+
     func testLargeCircularClipCoverage() async throws {
         // For the viewport disk, the intersections with the square have
         // offsets 150 and 200 from its center (a 3:4:5 triangle).

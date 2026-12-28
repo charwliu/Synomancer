@@ -290,7 +290,7 @@ extension PageReplay {
         if axisAligned {
             box = try aligned.applying(placement.inverted())
             // Keep the integer device extent. Rounding again after the inverse can add a pixel.
-            if !layer.filters.isEmpty { pixels = aligned.size }
+            if !layer.filters.isEmpty || layer.clip != nil { pixels = aligned.size }
         }
         let w = pixels?.width ?? ceil(box.width * hypot(placement.a, placement.b))
         let h = pixels?.height ?? ceil(box.height * hypot(placement.c, placement.d))
@@ -333,10 +333,11 @@ extension PageReplay {
         let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                   textAntialiasing: options.textAntialiasing)
-        func raster(_ list: DisplayList, crop: Rect2D?) throws -> LayerRaster {
+        func raster(_ list: DisplayList, crop: Rect2D?, isClip: Bool = false) throws -> LayerRaster {
             guard let child = plan.children[list.id] else { throw MVGError.invalidResource }
             let replay = PageReplay(options: local, wide: wide, atlas: atlasCache,
                                     patternFallbackBudget: patternFallbackBudget)
+            replay.isClipInput = isClip
             if let crop, crop != list.bounds {
                 let path = try RecordedPath(crop.mvgPath).vectorPath(toPixels, canvas: replay.canvas)
                 replay.scene.beginClip(path)
@@ -348,7 +349,7 @@ extension PageReplay {
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
         let content = try raster(layer.content, crop: layer.inputClips == nil ? region : layer.inputClips?.source)
-        let clip = try layer.clip.map { try raster($0, crop: $0.bounds) }
+        let clip = try layer.clip.map { try raster($0, crop: $0.bounds, isClip: true) }
         let mask = try layer.mask.map { try raster($0, crop: $0.bounds) }
         var inputs: [Int: LayerRaster] = [:]
         for (slot, list) in layer.inputs {

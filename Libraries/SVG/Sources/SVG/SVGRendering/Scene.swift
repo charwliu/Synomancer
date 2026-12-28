@@ -455,6 +455,10 @@ final class SceneBuilder {
             let index = stack.count - 1
             if let child = stack[index].children.popFirst() {
                 let frame = stack[index]
+                // A direct group is not a clip silhouette. Skip traversal
+                // here so its descendants remain addressable by ID elsewhere.
+                if output.clipping, document.nodes[frame.id].name == "clipPath",
+                   document.nodes[child].name == "g" { continue }
                 try visit(child, root: frame.root, parent: frame.style, user: frame.user,
                           transform: frame.world, chain: frame.chain, link: frame.link)
             } else {

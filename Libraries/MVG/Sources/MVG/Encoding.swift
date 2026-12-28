@@ -466,6 +466,9 @@ private extension VectorPath {
         }
         let minimumChord: Float = 224
         var longChords = true
+        // Sibling clip shapes are rasterized as separate opaque fills.
+        // Refine each disk before the clip layer takes their union.
+        var circularClip = clipInput
         var from = start
         for command in commands[1...4] {
             guard case .cubic(let a, let b, let end) = command else { return 0 }
@@ -474,11 +477,16 @@ private extension VectorPath {
             let chord = end - from
             let error = (a - from) + (end - b) - chord * 0.55228475
             guard (error * error).sum() <= (chord * chord).sum() * 1e-8 else { return 0 }
-            if squaredSpan(chord) < minimumChord * minimumChord { longChords = false }
+            let span2 = squaredSpan(chord)
+            if span2 < minimumChord * minimumChord { longChords = false }
+            if circularClip {
+                circularClip = span2 >= 32 * 32 && circularHandles(a - from, end - b, transform)
+            }
             from = end
         }
         guard from == start else { return 0 }
         if longChords { return 0x0002_0000 } // STYLE_FLAGS_OVAL_FILL
+        if circularClip { return 0x0010_0000 } // STYLE_FLAGS_ROUNDED_CORNERS
         // A circle's diameter is sqrt(2) times its quarter chord. Check
         // both opposite vertex pairs so shortening the minor axis cannot
         // coarsen a long ellipse.
@@ -487,6 +495,16 @@ private extension VectorPath {
               case .cubic(_, _, let third) = commands[3] else { return 0 }
         let diameter2 = max(squaredSpan(second - start), squaredSpan(third - first))
         return diameter2 >= 2 * minimumChord * minimumChord ? 0x0004_0000 : 0 // STYLE_FLAGS_ECCENTRIC_OVAL
+    }
+
+    // Object-bounding-box mapping can turn equal radii into unequal
+    // device radii. Test the two quarter-arc handles in device space.
+    func circularHandles(_ u: Point, _ v: Point, _ t: Transform) -> Bool {
+        let x = t.x * u.x + t.y * u.y
+        let y = t.x * v.x + t.y * v.y
+        let xx = (x * x).sum(), yy = (y * y).sum()
+        let epsilon = max(xx, yy) * 1e-4
+        return abs(xx - yy) <= epsilon && abs((x * y).sum()) <= epsilon
     }
 
     // A rounded rectangle alternates straight sides and quarter ellipses.
@@ -504,15 +522,7 @@ private extension VectorPath {
             let span = t.x * chord.x + t.y * chord.y
             guard (span * span).sum() >= 32 * 32 else { return false }
             let u = a - p, v = end - b
-            if requireCircular {
-                // Object-bounding-box mapping can turn equal SVG radii into
-                // unequal device radii. Only refine circular clip corners.
-                let x = t.x * u.x + t.y * u.y
-                let y = t.x * v.x + t.y * v.y
-                let xx = (x * x).sum(), yy = (y * y).sum()
-                let epsilon = max(xx, yy) * 1e-4
-                guard abs(xx - yy) <= epsilon, abs((x * y).sum()) <= epsilon else { return false }
-            }
+            if requireCircular && !circularHandles(u, v, t) { return false }
             let error = u + v - chord * 0.55228475
             let cross = side.x * u.y - side.y * u.x
             guard (error * error).sum() <= (chord * chord).sum() * 1e-8,
