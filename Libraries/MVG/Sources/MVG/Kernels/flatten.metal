@@ -1147,22 +1147,17 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
     uint trans_ix = tag.monoid.trans_ix;
     uint seg_type = tag.tag_byte & PATH_TAG_SEG_TYPE;
 
-    if (seg_type == 0u) {
-        if ((tag.tag_byte & PATH_TAG_PATH) != 0u) {
-            uint style_flags = scene[config.style_base + style_ix];
-            uint draw_flags = ((style_flags & STYLE_FLAGS_FILL) == 0u) ? 0u : DRAW_INFO_FLAGS_FILL_RULE_BIT;
-            path_bboxes[path_ix].draw_flags = draw_flags | ((style_flags & (STYLE_FLAGS_STYLE | STYLE_FLAGS_EXPANDED_OUTLINE)) ? DRAW_INFO_FLAGS_OUTLINE_BIT : 0u);
-            path_bboxes[path_ix].trans_ix = trans_ix;
-        }
-        return;
-    }
-
+    if (seg_type == 0u && (tag.tag_byte & PATH_TAG_PATH) == 0u) return;
     uint style_flags = scene[config.style_base + style_ix];
-    uint draw_flags = ((style_flags & STYLE_FLAGS_FILL) == 0u) ? 0u : DRAW_INFO_FLAGS_FILL_RULE_BIT;
     if ((tag.tag_byte & PATH_TAG_PATH) != 0u) {
-        path_bboxes[path_ix].draw_flags = draw_flags | ((style_flags & (STYLE_FLAGS_STYLE | STYLE_FLAGS_EXPANDED_OUTLINE)) ? DRAW_INFO_FLAGS_OUTLINE_BIT : 0u);
+        uint flags = (style_flags & STYLE_FLAGS_FILL) ? DRAW_INFO_FLAGS_FILL_RULE_BIT : 0u;
+        if (style_flags & (STYLE_FLAGS_STYLE | STYLE_FLAGS_EXPANDED_OUTLINE))
+            flags |= DRAW_INFO_FLAGS_OUTLINE_BIT;
+        if (style_flags & STYLE_FLAGS_JOINED) flags |= DRAW_INFO_FLAGS_JOINED_BIT;
+        path_bboxes[path_ix].draw_flags = flags;
         path_bboxes[path_ix].trans_ix = trans_ix;
     }
+    if (seg_type == 0u) return;
 
     bool is_stroke = (style_flags & STYLE_FLAGS_STYLE) != 0u;
 

@@ -75,7 +75,8 @@ void write_path(Tile tile,
         alloc_cmd(4u, config, bump, ptcl, cmd_offset, cmd_limit);
         // Native strokes and glyphs retain their outline coverage. Keep the
         // distinction from user fill contours without changing command size.
-        ptcl[cmd_offset] = (draw_flags & DRAW_INFO_FLAGS_OUTLINE_BIT) ? CMD_STROKE : CMD_FILL;
+        ptcl[cmd_offset] = (draw_flags & DRAW_INFO_FLAGS_JOINED_BIT) ? CMD_JOINED_STROKE :
+            (draw_flags & DRAW_INFO_FLAGS_OUTLINE_BIT) ? CMD_STROKE : CMD_FILL;
         bool even_odd = (draw_flags & DRAW_INFO_FLAGS_FILL_RULE_BIT) != 0u;
         uint size_and_rule = (n_segs << 1u) | static_cast<uint>(even_odd);
         CmdFill fill = CmdFill{size_and_rule, seg_ix, tile.backdrop};

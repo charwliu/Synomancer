@@ -9466,3 +9466,43 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testOrthogonalStrokeFoldsAndSaturatedDodge() async throws {
+        let drawing = try scene("""
+        <svg width="500" height="500">
+          <defs><linearGradient id="g">
+            <stop stop-color="white" stop-opacity="0"/>
+            <stop offset="1" stop-color="yellow"/>
+          </linearGradient></defs>
+          <rect x="50" y="50" width="350" height="350" fill="green"/>
+          <rect x="100" y="100" width="350" height="350" fill="url(#g)"
+                style="mix-blend-mode:color-dodge"/>
+          <rect x="5" y="5" width="490" height="490" fill="none" stroke="blue" stroke-width="5"/>
+        </svg>
+        """)
+        let windows = try [
+            PixelRegion(x: 3, y: 4, width: 493, height: 491),
+            PixelRegion(x: 97, y: 79, width: 320, height: 240)
+        ]
+        let bytes = try await compare(drawing, label: "orthogonal-dodge", replayRegions: windows)
+        // The inner boundary cuts each corner pixel in half on both axes.
+        // Three quarters, not the sum of two half strips, belong to the stroke.
+        for y in [7, 492] {
+            for x in [7, 492] {
+                let i = (y * 500 + x) * 4
+                XCTAssertEqual(Array(bytes[i..<(i + 4)]), [0, 0, 191, 191])
+            }
+        }
+        // Green saturates under dodge. Red and blue have zero backdrop.
+        // Test the complete first row of the overlap, including tile seams.
+        for x in 100..<400 {
+            let opacity = (Double(x) + 0.5 - 100) / 350
+            let i = (100 * 500 + x) * 4
+            XCTAssertEqual(bytes[i], 0)
+            XCTAssertEqual(Double(bytes[i + 1]), 128 + 127 * opacity, accuracy: 1, "x=\(x)")
+            XCTAssertEqual(bytes[i + 2], 0)
+            XCTAssertEqual(bytes[i + 3], 255)
+        }
+    }
+}

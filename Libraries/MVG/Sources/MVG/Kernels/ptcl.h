@@ -93,6 +93,7 @@ constant uint PTCL_HEADROOM = 2u;
 constant uint CMD_END = 0u;
 constant uint CMD_FILL = 1u;
 constant uint CMD_STROKE = 2u;
+constant uint CMD_JOINED_STROKE = 4u;
 constant uint CMD_SOLID = 3u;
 constant uint CMD_COLOR = 5u;
 constant uint CMD_STABLE_COLOR = 14u;

@@ -1665,7 +1665,43 @@ final class ResvgSuiteTests: XCTestCase {
                 try await checkNearestFilterImage(data, filtered: bytes, renderer: renderer, text: text)
             }
             if w == 500 && h == 500 {
+                func checkPixel(_ x: Int, _ y: Int, _ rgba: [Double]) {
+                    for (channel, value) in rgba.enumerated() {
+                        XCTAssertEqual(Double(bytes[(y * w + x) * 4 + channel]), value, accuracy: 1,
+                                       "\(name) (\(x),\(y)) channel \(channel)")
+                    }
+                }
                 switch name {
+                case "painting/fill-opacity/on-text.svg", "painting/paint-order/on-text.svg",
+                     "painting/paint-order/on-tspan.svg":
+                    // Noto Sans T at 160 px/em. The diagonal opposite the
+                    // inner corner is empty, even for fill after stroke.
+                    let centered = name == "painting/fill-opacity/on-text.svg"
+                    let x = centered ? 149 : 137
+                    let y = centered ? 199 : 154
+                    let radius = centered ? 1.25 : 6.25
+                    let origin = centered ? 250 - 1920 * 0.08 : 80
+                    let vertical = origin + 323 * 0.16 + radius - Double(x)
+                    let horizontal = (centered ? 300.0 : 250.0) - 635 * 0.16 + radius - Double(y)
+                    let area = 1 - (1 - vertical) * (1 - horizontal)
+                    checkPixel(x, y, centered ? [0, 128 * area, 0, 255 * area] : [0, 0, 255 * area, 255 * area])
+                case "text/text-decoration/tspan-decoration.svg":
+                    // Yellow n under a red stroke. The exposed green channel
+                    // measures the part outside both the stem and bottom edge.
+                    let origin = 250 - 10111 * 0.02
+                    let left = origin + 4226 * 0.04 + 0.625
+                    let right = origin + 4313 * 0.04 - 0.625
+                    checkPixel(217, 249, [255, 255 * (218 - left) * 0.375, 0, 255])
+                    checkPixel(219, 249, [255, 255 * (right - 219) * 0.375, 0, 255])
+                case Self.colorDodge:
+                    for x in 100..<400 {
+                        let t = (Double(x) + 0.5 - 100) / 350
+                        checkPixel(x, 100, [0, 128 + 127 * t, 0, 255])
+                    }
+                case "structure/image/image-with-float-size-scaling.svg":
+                    for y in [7, 492] {
+                        for x in [7, 492] { checkPixel(x, y, [0, 0, 0, 255 * 0.75]) }
+                    }
                 case "painting/stroke/linear-gradient-on-text.svg", "painting/stroke/radial-gradient-on-text.svg":
                     // Pinned Noto Sans x: the right diagonal starts at font x=1157
                     // relative to the centered word, at 150 px/em and 1000 units/em.

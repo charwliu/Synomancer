@@ -44,7 +44,8 @@ inline float color_dodge(float cb, float cs) {
     if (cb == 0.0) {
         return 0.0;
     } else {
-        if (cs == 1.0) {
+        // Unpremultiplication can round a saturated channel above one.
+        if (cs >= 1.0) {
             return 1.0;
         } else {
             return metal::min(1.0, cb / (1.0 - cs));

@@ -142,6 +142,18 @@ struct Encoding {
                 flags =
                     0x8000_0000 | stroke.join.rawValue << 28 | stroke.startCap.rawValue << 26 | stroke.endCap
                     .rawValue << 24 | UInt32(Float16(stroke.miterLimit).bitPattern)
+                // Separate open one-segment subpaths (e.g. crosshairs) have
+                // no stroke join, even when their projections intersect.
+                var previousSegment = false
+                for command in draw.path.commands {
+                    switch command {
+                    case .move, .close: previousSegment = false
+                    case .line, .quad, .cubic:
+                        if previousSegment { flags |= 0x0004_0000 } // STYLE_FLAGS_JOINED
+                        previousSegment = true
+                    }
+                    if flags & 0x0004_0000 != 0 { break }
+                }
             } else if draw.path.circularDash {
                 flags |= 0x0008_0000 // STYLE_FLAGS_CIRCULAR_DASH
             } else if !draw.path.expandedOutline {

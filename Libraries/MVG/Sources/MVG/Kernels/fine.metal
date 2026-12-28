@@ -17,7 +17,7 @@ constant uchar pattern16[16] = {1, 8, 4, 11, 15, 7, 3, 12, 0, 9, 5, 13, 2, 10, 6
 
 template <uint N>
 struct MsaaFiller {
-    static void fill(CmdFill fill, uint2 local, thread float* result, const device Segment* segments, bool) {
+    static void fill(CmdFill fill, uint2 local, thread float* result, const device Segment* segments, uint) {
         // Each lane handles four adjacent pixels. Only coverage is multisampled.
         const float4 columns = float(local.x * PIXELS_PER_THREAD) + float4(0, 1, 2, 3);
         const float row = float(local.y);
@@ -225,12 +225,13 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             break;
         }
         switch (tag) {
+        case CMD_JOINED_STROKE:
         case CMD_STROKE:
         case CMD_FILL:
         {
             // 计算路径覆盖区域 - 委托给模板化的 Filler。
             CmdFill fill = read_fill(cmd_ix, ptcl);
-            Filler::fill(fill, local_id.xy, area, segments, tag == CMD_STROKE);
+            Filler::fill(fill, local_id.xy, area, segments, tag);
             cmd_ix += 4u;
             break;
         }
@@ -654,6 +655,7 @@ inline float edge_area(float lo, float hi) {
 inline float folded_coverage(CmdFill fill, float2 xy, float cut, const device Segment* segments,
                              long total, float coverage, bool crosses) {
     constexpr long unit = 1L << 30;
+    bool vertical = false;
     long area = long(fill.backdrop) * long(rint(cut * float(unit)));
     for (uint i = 0; i < (fill.size_and_rule >> 1u); ++i) {
         Segment seg = segments[fill.seg_data + i];
@@ -666,7 +668,10 @@ inline float folded_coverage(CmdFill fill, float2 xy, float cut, const device Se
             float x1 = p.x + (y1 - p.y) * (d.x / d.y);
             if ((y0 == cut || y1 == cut) && min(p.y, p.y + d.y) < cut && max(p.y, p.y + d.y) >= cut) {
                 float x = y0 == cut ? x0 : x1;
-                crosses |= d.x != 0.0f && x > 0.0f && x < 1.0f;
+                if (x > 0.0f && x < 1.0f) {
+                    crosses |= d.x != 0.0f;
+                    vertical |= d.x == 0.0f;
+                }
             }
             float a = edge_area(min(x0, x1), max(x0, x1));
             area += int(rint(a * (y0 - y1) * float(unit)));
@@ -676,6 +681,9 @@ inline float folded_coverage(CmdFill fill, float2 xy, float cut, const device Se
     }
     float upper = abs(float(area)) / float(unit);
     float lower = abs(float(total - area)) / float(unit);
+    // Resolve dense orthogonal folds where overlap can saturate the
+    // signed area. Keep sparse contributions on the existing Q30 path.
+    crosses |= vertical && coverage > 0.5f;
     if (!crosses || (upper <= cut && lower <= 1.0f - cut)) return coverage;
     return min(cut, upper) + min(1.0f - cut, lower);
 }
@@ -849,7 +857,8 @@ inline float winding_coverage(CmdFill fill, float2 xy, const device Segment* seg
  * @param result [输出] 存储每个像素覆盖率的数组指针。
  * @param segments 全局线段缓冲区。
  */
-void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segment* segments, bool outline) {
+void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segment* segments, uint tag) {
+    bool outline = tag != CMD_FILL;
     // path_count assigns segment slots atomically. A float sum in slot order
     // can round the same contour to different bytes on successive draws.
     // Each segment contributes at most two units including its left edge.
@@ -891,7 +900,7 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
                 float i_f = static_cast<float>(j);
                 float a = edge_area(xmin0_ - i_f, xmax0_ - i_f);
                 if (outline && a > 0.0f && a < 1.0f) {
-                    if (delta.x != 0.0f) crossing |= 1u << j;
+                    if (delta.x != 0.0f || tag == CMD_JOINED_STROKE) crossing |= 1u << j;
                     if (abs(dy) == 1 || spans_row(segment, xy.y)) {
                         paired |= spanning & (1u << j);
                         spanning |= 1u << j;
@@ -963,10 +972,10 @@ struct AreaFiller {
      * @param result [输出] 存储每个像素覆盖率的数组指针。
      * @param segments 全局线段缓冲区。
      */
-    static void fill(CmdFill fill, uint2 local_xy_uint, thread float* result, const device Segment* segments, bool outline) {
+    static void fill(CmdFill fill, uint2 local_xy_uint, thread float* result, const device Segment* segments, uint tag) {
         float2 local_xy =
             float2(static_cast<float>(local_xy_uint.x * PIXELS_PER_THREAD), static_cast<float>(local_xy_uint.y));
-        fill_path(fill, local_xy, result, segments, outline);
+        fill_path(fill, local_xy, result, segments, tag);
     }
 };
 
