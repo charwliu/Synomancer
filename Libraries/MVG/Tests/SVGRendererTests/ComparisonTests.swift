@@ -7469,6 +7469,17 @@ extension ComparisonTests {
         ])
     }
 
+    func testSmallDisplacementTileDiskCoverage() async throws {
+        // SourceAlpha has zero red and green even inside the disk. Sampling
+        // at -scale/2 on both axes moves the image by +scale/2 before tiling.
+        let pass = "feDisplacementMap in='SourceGraphic' in2='SourceAlpha' xChannelSelector='R' yChannelSelector='G'"
+        try await checkTiledDisks("displacement-tile", [
+            (0, 0, "\(pass) scale='0'"),
+            (8, 8, "\(pass) scale='16'"),
+            (-8, -8, "\(pass) scale='-16'")
+        ])
+    }
+
     private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)]) async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]
         for alpha in [1.0, 0.8] {

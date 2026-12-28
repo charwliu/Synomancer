@@ -200,6 +200,9 @@ extension Collection where Element == LayerFilter {
             // Convolution weights the same source samples. Keep their edge coverage
             // independent of the convolution radius and offscreen padding.
             case .gaussian, .convolve: return true
+            // Displacement resamples the source. Its sampling border must
+            // not change the curve coverage of the pixels it reads.
+            case .displace: return true
             // Lighting differentiates source alpha, amplifying edge errors.
             case .lighting: return true
             // Tiling repeats the input edge coverage across the output.
