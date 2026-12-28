@@ -33,6 +33,38 @@ public final class PDFAnnotation {
     public let type: String?
     public var contents: String?
     public var bounds: CGRect
+    /// Top left, top right, bottom left, bottom right in annotation-local coordinates.
+    public var quadrilateralPoints: [NSValue]?
+    fileprivate var originalPoints: [NSValue]?
+
+    fileprivate static func value(_ point: CGPoint) -> NSValue {
+        #if os(macOS)
+        NSValue(point: point)
+        #else
+        NSValue(cgPoint: point)
+        #endif
+    }
+
+    private func markupPoints() throws -> [CGPoint] {
+        guard let quadrilateralPoints else {
+            return [CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.maxY),
+                    CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY)]
+        }
+        guard (4...32768).contains(quadrilateralPoints.count), quadrilateralPoints.count.isMultiple(of: 4)
+        else { throw PDFUnsupported("annotation quad count") }
+        let encoding = String(cString: Self.value(.zero).objCType)
+        return try quadrilateralPoints.map { value in
+            guard String(cString: value.objCType) == encoding else { throw PDFUnsupported("annotation point type") }
+            #if os(macOS)
+            let point = value.pointValue
+            #else
+            let point = value.cgPointValue
+            #endif
+            guard point.x.isFinite, point.y.isFinite else { throw PDFUnsupported("annotation point") }
+            return CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y)
+        }
+    }
+
     public var color: PDFAnnotationColor = .yellow
     fileprivate let navigation = NavigationAction()
     public var action: PDFAction? {
@@ -66,9 +98,7 @@ public final class PDFAnnotation {
         var alpha = components[3]
         let action: PDFPageEdit
         if let style = PDFMarkupStyle(rawValue: type) {
-            let points = [CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.maxY),
-                          CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY)]
-            action = try PDFSnapshotAnnotation.markup(style, points: points, color: ink)
+            action = try PDFSnapshotAnnotation.markup(style, points: markupPoints(), color: ink)
             if style == .highlight { alpha *= 0.32 }
         } else {
             switch type {
@@ -99,6 +129,15 @@ extension PDFPage {
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
             let mark = PDFAnnotation(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
             mark.page = self
+            if PDFMarkupStyle(rawValue: kind) != nil, let array = list(item, "QuadPoints") {
+                let count = CGPDFArrayGetCount(array)
+                if (8...65536).contains(count), count.isMultiple(of: 8), let values = try? numbers(array, count) {
+                    mark.quadrilateralPoints = stride(from: 0, to: count, by: 2).map { offset in
+                        PDFAnnotation.value(CGPoint(x: values[offset] - box.minX, y: values[offset + 1] - box.minY))
+                    }
+                    mark.originalPoints = mark.quadrilateralPoints
+                }
+            }
             mark.contents = PDFCore.string(item, "Contents")
             if let rgb = try? numbers(list(item, "C"), 3) {
                 mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
@@ -141,6 +180,11 @@ extension PDFPage {
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation]) throws {
         for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
         for mark in marks ?? [] {
+            if mark.original != nil || PDFMarkupStyle(rawValue: mark.type ?? "") == nil {
+                guard mark.quadrilateralPoints == mark.originalPoints else {
+                    throw PDFUnsupported("changing imported or non-markup quads")
+                }
+            }
             if mark.type == "Link" {
                 let target = try mark.navigation.value(in: require(document))
                 let changed = target != mark.navigation.original
@@ -164,11 +208,23 @@ extension PDFPage {
             }
             guard mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
             if let original = mark.original {
-                guard mark.bounds == original.bounds, mark.color == original.color else {
-                    throw PDFUnsupported("changing imported annotation bounds or color")
+                guard mark.bounds.size == original.bounds.size, mark.color == original.color else {
+                    throw PDFUnsupported("changing imported annotation size or color")
+                }
+                var translation: CGSize?
+                if original.bounds.origin != mark.bounds.origin {
+                    let transform = try reader.geometry(index + 1).userToPage
+                    let dx = mark.bounds.minX - original.bounds.minX
+                    let dy = mark.bounds.minY - original.bounds.minY
+                    translation = CGSize(width: transform.a * dx + transform.c * dy,
+                                         height: transform.b * dx + transform.d * dy)
                 }
                 if original.contents != mark.contents {
-                    edits.append(.init(page: index + 1, action: .comment(index: original.index, text: mark.contents ?? "")))
+                    var edit = PDFEdit(page: index + 1, action: .comment(index: original.index, text: mark.contents ?? ""))
+                    edit.commentTranslation = translation
+                    edits.append(edit)
+                } else if let translation {
+                    edits.append(.init(page: index + 1, action: .move(index: original.index, by: translation)))
                 }
             } else {
                 added.append(try mark.snapshot(index + 1))

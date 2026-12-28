@@ -55,6 +55,8 @@ public enum PDFPageEdit: Sendable {
 public struct PDFEdit: Sendable {
     let page: Int
     let action: PDFPageEdit
+    // A comment and translation must replace the same Annots slot atomically.
+    var commentTranslation: CGSize?
     var landing: CGPoint?
     var zoom: CGFloat = 0
     public init(page: Int, action: PDFPageEdit) {
@@ -653,7 +655,14 @@ public actor PDFEditingDocument {
                         } else if let appearance = try missingAppearance() {
                             changes["AP"] = appearance
                         }
-                        let updated = try PDFObjectStore.encode(annotation, replacing: changes)
+                        let updated: Data
+                        if let delta = edit.commentTranslation {
+                            guard flags & (1 | 2 | 32) == 0 else { throw PDFUnsupported("hidden annotation") }
+                            updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
+                                size: geometry.size, appearance: nil, metadata: changes)
+                        } else {
+                            updated = try PDFObjectStore.encode(annotation, replacing: changes)
+                        }
                         if let id = relations.refs[i] {
                             try store.replace(id, with: updated)
                         } else {

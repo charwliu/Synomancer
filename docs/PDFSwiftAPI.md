@@ -36,7 +36,8 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - 读取文字时，若同一组可见字形连续叠印以模拟粗体，`PDFCore` 按文字、变换矩阵和位置合并重复项。单次匹配最多检查 128 个字形。搜索、复制和选区共用合并后的文本位置，原始绘制指令保持不变。不同位置的同名标签、不可见 OCR 层和 `ActualText` 替代文本保留独立内容。系统 PDFKit 的字符偏移可能不同，跨引擎定位需结合页面坐标核对。
 - `findString` 逐页搜索。`findString(_:fromSelection:withOptions:)` 从已选范围之后查找首个匹配，指定 `.backwards` 时从范围之前向前查找。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。
 - `PDFPage.annotations` 包含暂存的修改。`dataRepresentation()` 和 `write(to:)` 合并批注后生成增量更新。`pageRef` 和 `documentRef` 仍指向打开时的页面与文档。重新打开保存的结果可读取新原始对象。增量保存保留历史字节，不适用于安全涂黑。
-- 支持新建文本便签、自由文本、矩形、圆形及高亮、下划线、删除线和波浪线。已有批注支持修改备注和移除，受原文件权限及关联对象限制。除链接矩形外，修改已有批注的颜色或矩形会导致序列化失败。需要详细错误时使用 `try document.serialized()`。
+- 支持新建文本便签、自由文本、矩形、圆形及高亮、下划线、删除线和波浪线。已有可编辑批注支持修改备注、平移和移除，受原文件权限及关联对象限制。给 `bounds` 赋值时保持尺寸不变，可同时修改 `contents`。平移会同步更新页面坐标中的顶点和笔迹。移动到页面外、修改已有非链接批注尺寸或颜色时，序列化失败。需要详细错误时使用 `try document.serialized()`。
+- 新建文字标记时可设置 `PDFAnnotation.quadrilateralPoints`。每组四个 `NSValue` 按左上、右上、左下、右下排列，坐标相对批注矩形左下角。未设置时使用整个矩形。重新打开后可读取各行顶点，平移时相对坐标不变。暂不支持直接改写已有批注的顶点列表。
 - 可通过 `PDFDocument.outlineRoot` 读取或替换目录，用 `PDFOutline` 编辑标题、折叠状态和子节点。移动时先调用 `removeFromParent()`，再调用 `insertChild(_:at:)`。目录根节点作为容器使用。目录项和链接批注支持 `PDFDestination(page:at:)`、`PDFActionGoTo` 和 `PDFActionURL`。目标页须属于当前文档，网址限无凭据的 HTTP 和 HTTPS。
 - `.link` 批注支持新增、调整矩形、更换目标、移除。链接的颜色和备注暂不支持修改。保留未改动的命名目标和适配模式，显式设置新坐标时写入 XYZ 目标。读取时缺省坐标按页面显示原点推算。
 - `PDFDisplayMode` 的四个枚举值与系统一致。SwiftUI 端使用 `PDFViewer.displayMode($mode).displaysAsBook($cover)` 绑定单页、双页、连续滚动及封面选项。默认单页连续滚动。双页模式下前后翻页按页组移动，跳转和编辑仍按物理页定位。

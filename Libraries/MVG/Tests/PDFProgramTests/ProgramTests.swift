@@ -2839,8 +2839,51 @@ final class ProgramTests: XCTestCase {
             let added = try XCTUnwrap(reopened.outlineRoot?.child(at: count))
             XCTAssertEqual(added.label, chapter.label)
             XCTAssertTrue(added.destination?.page === reopened.page(at: 0))
+            let mark = try XCTUnwrap(saved.annotations.last)
+            let originalQuads = try XCTUnwrap(mark.quadrilateralPoints)
+            XCTAssertEqual(originalQuads.count, 4)
+            let crop = saved.bounds(for: .cropBox)
+            let targetBox = mark.bounds.offsetBy(dx: mark.bounds.midX < crop.midX ? 4 : -4,
+                                                dy: mark.bounds.midY < crop.midY ? 3 : -3)
+            mark.bounds = targetBox
+            mark.contents = "移动后批注"
+            let movedURL = URL(fileURLWithPath: output).appendingPathComponent("translated-" + file.lastPathComponent)
+            XCTAssertTrue(reopened.write(to: movedURL))
+            let moved = try XCTUnwrap(PDFDocument(url: movedURL))
+            let movedPage = try XCTUnwrap(moved.page(at: 0))
+            let movedMark = try XCTUnwrap(movedPage.annotations.last)
+            XCTAssertEqual(movedMark.bounds.minX, targetBox.minX, accuracy: 0.00001)
+            XCTAssertEqual(movedMark.bounds.minY, targetBox.minY, accuracy: 0.00001)
+            XCTAssertEqual(movedMark.contents, mark.contents)
+            XCTAssertEqual(movedMark.quadrilateralPoints?.count, 4)
+            XCTAssertNotEqual(try preview(movedPage), annotated)
+            XCTAssertEqual(movedPage.string, text)
+            XCTAssertEqual(try Data(contentsOf: file), original)
             print("Verified Swift document API", file.lastPathComponent, document.pageCount)
         }
+    }
+
+    func testPublicAnnotationMoveRejectsInvalidGeometry() throws {
+        let document = try XCTUnwrap(PDFDocument(data: fixture("")))
+        let page = try XCTUnwrap(document.page(at: 0))
+        let box = CGRect(x: 20, y: 20, width: 20, height: 10)
+        let mark = PDFAnnotation(bounds: box, forType: .highlight, withProperties: nil)
+        page.addAnnotation(mark)
+        mark.quadrilateralPoints = []
+        XCTAssertThrowsError(try document.serialized())
+        mark.quadrilateralPoints = Array(repeating: NSNumber(value: 1), count: 4)
+        XCTAssertThrowsError(try document.serialized())
+        mark.quadrilateralPoints = nil
+        let saved = try XCTUnwrap(PDFDocument(data: document.serialized()))
+        let loaded = try XCTUnwrap(saved.page(at: 0)?.annotations.first)
+        loaded.bounds = box.offsetBy(dx: 1, dy: 2)
+        let moved = try XCTUnwrap(PDFDocument(data: saved.serialized()))
+        XCTAssertEqual(moved.page(at: 0)?.annotations.first?.bounds, loaded.bounds)
+        loaded.bounds = box.offsetBy(dx: -100, dy: 0)
+        XCTAssertThrowsError(try saved.serialized())
+        loaded.bounds = box
+        loaded.quadrilateralPoints = nil
+        XCTAssertThrowsError(try saved.serialized())
     }
 
     @MainActor func testPasswordProtectedReadOnlySession() async throws {

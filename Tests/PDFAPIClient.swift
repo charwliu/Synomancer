@@ -106,6 +106,31 @@ import PDFCore
         precondition(removed.page(at: 0)!.annotations.isEmpty)
     }
 
+    static func checkMarkup() {
+        for rotation in [0, 90, 180, 270] {
+            let doc = PDFDocument(data: fixture(rotation: rotation))!
+            let page = doc.page(at: 0)!
+            let box = CGRect(x: 29, y: 60, width: 74, height: 45)
+            let mark = PDFAnnotation(bounds: box, forType: .highlight, withProperties: nil)
+            let points = [CGPoint(x: 0, y: 45), CGPoint(x: 74, y: 45),
+                          CGPoint(x: 0, y: 28), CGPoint(x: 74, y: 28),
+                          CGPoint(x: 0, y: 17), CGPoint(x: 46, y: 17),
+                          CGPoint(x: 0, y: 0), CGPoint(x: 46, y: 0)]
+            mark.quadrilateralPoints = points.map { NSValue(point: $0) }
+            page.addAnnotation(mark)
+            let saved = PDFDocument(data: doc.dataRepresentation()!)!
+            let loaded = saved.page(at: 0)!.annotations.first!
+            precondition(loaded.quadrilateralPoints?.map(\.pointValue) == points)
+            let moved = loaded.bounds.offsetBy(dx: 8, dy: -6)
+            loaded.bounds = moved
+            loaded.contents = "Moved"
+            let reopened = PDFDocument(data: saved.dataRepresentation()!)!
+            let updated = reopened.page(at: 0)!.annotations.first!
+            precondition(updated.bounds == moved && updated.contents == "Moved")
+            precondition(updated.quadrilateralPoints?.map(\.pointValue) == points)
+        }
+    }
+
     static func main() {
         let modes: [PDFDisplayMode] = [.singlePage, .singlePageContinuous, .twoUp, .twoUpContinuous]
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
@@ -114,6 +139,7 @@ import PDFCore
         let navigation = args.contains("--navigation")
         if args.contains("--verify") { verify(output, navigation: navigation); return }
         checkDrawing()
+        checkMarkup()
         let doc = PDFDocument(data: fixture())!
         precondition(doc.pageCount == 2 && !doc.isLocked && doc.allowsCopying)
         _ = NSApplication.shared
