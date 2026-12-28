@@ -65,32 +65,50 @@ extension Interpreter {
                 return nil
             }
             guard type3Stencil != true else { throw PDFUnsupported("color image in Type 3 stencil") }
-            guard w > 0, h > 0, w <= (16 << 20) / h, w <= ((256 << 20) - sourcePixels) / h, try integer(d, "BitsPerComponent") == 8,
-                !["Mask", "OC"].contains(where: { has(d, $0) })
+            let bits = try integer(d, "BitsPerComponent")
+            guard w > 0, h > 0, w <= (16 << 20) / h, w <= ((256 << 20) - sourcePixels) / h,
+                  [1, 2, 4, 8, 16].contains(bits), !has(d, "OC"),
+                  !has(d, "Mask") || (list(d, "Mask") != nil && !has(d, "SMask"))
             else { throw PDFUnsupported("image mask, bits or budget") }
             guard case .solid(let color) = state.fill else {
                 throw PDFUnsupported("image opacity")
             }
             var profile: PDFColorProfile?
             let channels: Int
+            var indexed: Operand?
             switch name(d, "ColorSpace") {
             case "DeviceRGB": channels = 3
             case "DeviceGray": channels = 1
             case "DeviceCMYK": channels = 4
             default:
                 var tag: UnsafePointer<CChar>?
-                var icc: Stream?
-                guard let space = list(d, "ColorSpace"), CGPDFArrayGetName(space, 0, &tag), let tag,
-                    String(cString: tag) == "ICCBased", CGPDFArrayGetStream(space, 1, &icc), let icc
-                else { throw PDFUnsupported("image color space") }
-                profile = try iccProfile(icc)
-                channels = profile?.space.numberOfComponents ?? 0
-                guard channels == 1 || channels == 3 || channels == 4 else { throw PDFUnsupported("ICC components") }
+                guard let space = list(d, "ColorSpace"), CGPDFArrayGetName(space, 0, &tag), let tag else {
+                    throw PDFUnsupported("image color space")
+                }
+                switch String(cString: tag) {
+                case "Indexed":
+                    indexed = try indexedImageSpace(space)
+                    channels = 1
+                case "ICCBased":
+                    var icc: Stream?
+                    guard bits == 8, !has(d, "Mask"), CGPDFArrayGetCount(space) == 2,
+                          CGPDFArrayGetStream(space, 1, &icc), let icc else { throw PDFUnsupported("ICC image") }
+                    profile = try iccProfile(icc)
+                    channels = profile?.space.numberOfComponents ?? 0
+                    guard channels == 1 || channels == 3 || channels == 4 else { throw PDFUnsupported("ICC components") }
+                default: throw PDFUnsupported("image color space")
+                }
             }
-            let ranges =
-                has(d, "Decode")
-                ? try numbers(list(d, "Decode"), channels * 2)
-                : profile?.limits ?? Array(repeating: [0.0, 1.0], count: channels).flatMap { $0 }
+            let decode = try has(d, "Decode") ? numbers(list(d, "Decode"), channels * 2) : nil
+            let ranges = decode ?? profile?.limits ?? Array(repeating: [0.0, 1.0], count: channels).flatMap { $0 }
+            let colorKey = try list(d, "Mask").map { values -> [ClosedRange<Int>] in
+                let pairs = try numbers(values, channels * 2)
+                return try (0..<channels).map { c in
+                    guard let lo = Int(exactly: pairs[2 * c]), let hi = Int(exactly: pairs[2 * c + 1]),
+                          lo >= 0, lo <= hi, hi < 1 << bits else { throw PDFUnsupported("image color key") }
+                    return lo...hi
+                }
+            }
             var interpolate: CGPDFBoolean = 0
             CGPDFDictionaryGetBoolean(d, "Interpolate", &interpolate)
             // Keep native samples for semantic programs, nearest sampling and zoomed views.
@@ -110,22 +128,25 @@ extension Interpreter {
             var format = CGPDFDataFormat.raw
             let samples = try require(CGPDFStreamCopyData(s, &format))
             imageBytes += width * height * 4
-            var rgba = channels == 4 && profile == nil ? [] : [UInt8](repeating: 255, count: w * h * 4)
-            if channels == 4 && profile == nil {
-                let raster = try PDFDeviceRaster(width: w, bits: 8, space: .name("DeviceCMYK"),
-                                                 decode: ranges, resources: nil)
+            let expand = profile == nil && (bits != 8 || channels == 4 || indexed != nil || colorKey != nil)
+            var rgba = expand ? [] : [UInt8](repeating: 255, count: w * h * 4)
+            if expand {
+                let space = try indexed ?? .name(require(name(d, "ColorSpace")))
+                let raster = try PDFDeviceRaster(width: w, bits: bits, space: space, decode: decode, resources: nil)
                 var ink = samples as Data
                 if format == .jpegEncoded {
+                    let components = try require(raster.jpegComponents, "JPEG image components")
                     let params = dict(d, "DecodeParms")
                     let transform = try params.flatMap { try has($0, "ColorTransform") ? integer($0, "ColorTransform") : nil }
                     let decoded = ink.withUnsafeBytes {
-                        RasterDecoder.jpegSamples($0, width: w, height: h, components: 4, transform: transform)
+                        RasterDecoder.jpegSamples($0, width: w, height: h, components: components, transform: transform)
                     }
-                    ink = try require(decoded, "CMYK JPEG").samples
+                    ink = try require(decoded, "image JPEG").samples
                 } else if format != .raw {
-                    throw PDFUnsupported("CMYK image encoding")
+                    throw PDFUnsupported("device image encoding")
                 }
-                rgba = try raster.expand(ink, width: w, height: h, intent: name(d, "Intent").map(renderingIntent) ?? state.intent)
+                let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
+                rgba = try raster.expand(ink, width: w, height: h, intent: intent, colorKey: colorKey)
             } else if format == .jpegEncoded || profile != nil {
                 let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
                 guard profile != nil || !has(d, "Decode"), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
@@ -213,15 +234,17 @@ extension Interpreter {
                 guard let mask = stream(d, "SMask"), let info = CGPDFStreamGetDictionary(mask),
                       name(info, "Subtype") == "Image", name(info, "ColorSpace") == "DeviceGray",
                       try integer(info, "Width") == w, try integer(info, "Height") == h,
-                      try integer(info, "BitsPerComponent") == 8,
                       !["Matte", "SMask", "Mask", "ImageMask", "OC"].contains(where: { has(info, $0) })
                 else { throw PDFUnsupported("image soft mask") }
                 let range = has(info, "Decode") ? try numbers(list(info, "Decode"), 2) : [0, 1]
+                let depth = try integer(info, "BitsPerComponent")
+                let plane = try PDFDeviceRaster(width: w, bits: depth, space: .name("DeviceGray"),
+                                                decode: range, resources: nil)
                 let alpha = try decoded(mask)
-                guard alpha.count == w * h else { throw PDFUnsupported("image mask length") }
+                guard alpha.count == plane.rowBytes * h else { throw PDFUnsupported("image mask length") }
                 for i in 0..<(w * h) {
                     if i.isMultiple(of: 16384) { try Task.checkCancellation() }
-                    let x = Double(alpha[i]) / 255
+                    let x = Double(plane.rawSample(alpha, row: i / w, index: i % w)) / Double((1 << depth) - 1)
                     let a = Int((255 * min(1, max(0, range[0] * (1 - x) + range[1] * x))).rounded())
                     for j in 0..<3 { rgba[4 * i + j] = UInt8((Int(rgba[4 * i + j]) * a + 127) / 255) }
                     rgba[4 * i + 3] = UInt8(a)
@@ -347,4 +370,27 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
         return .form(normal, stateName, transform.concatenating(upright).concatenating(geometry.userToPage.inverted()))
     }
     return .form(normal, stateName, transform)
+}
+
+private func indexedImageSpace(_ space: List) throws -> Operand {
+    var base: UnsafePointer<CChar>?
+    var last = 0
+    guard CGPDFArrayGetCount(space) == 4, CGPDFArrayGetName(space, 1, &base), let base,
+          CGPDFArrayGetInteger(space, 2, &last), (0...255).contains(last) else {
+        throw PDFUnsupported("indexed image space")
+    }
+    var string: CGPDFStringRef?
+    var stream: Stream?
+    let lookup: [UInt8]
+    if CGPDFArrayGetString(space, 3, &string), let string {
+        let length = CGPDFStringGetLength(string)
+        guard length <= 1024, let bytes = CGPDFStringGetBytePtr(string) else { throw PDFUnsupported("image palette") }
+        lookup = Array(UnsafeBufferPointer(start: bytes, count: length))
+    } else {
+        guard CGPDFArrayGetStream(space, 3, &stream), let stream else { throw PDFUnsupported("image palette") }
+        let table = try decoded(stream)
+        guard table.count <= 1024 else { throw PDFUnsupported("image palette size") }
+        lookup = Array(table)
+    }
+    return .array([.name("Indexed"), .name(String(cString: base)), .value(Double(last)), .bytes(lookup)])
 }

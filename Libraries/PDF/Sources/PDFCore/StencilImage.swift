@@ -197,20 +197,23 @@ struct PDFDeviceRaster {
         self.decode = ranges
     }
 
-    func expand(_ data: Data, width: Int, height: Int, intent: CGColorRenderingIntent) throws -> [UInt8] {
+    /// Rows are byte-aligned. Color keys compare the original integers,
+    /// before Decode, palette lookup or color conversion.
+    func rawSample(_ data: Data, row: Int, index: Int) -> Int {
+        let offset = data.startIndex + row * rowBytes + index * bits / 8
+        if bits == 16 { return Int(data[offset]) * 256 + Int(data[offset + 1]) }
+        return (Int(data[offset]) >> (8 - bits - index * bits % 8)) & ((1 << bits) - 1)
+    }
+
+    func expand(_ data: Data, width: Int, height: Int, intent: CGColorRenderingIntent,
+                colorKey: [ClosedRange<Int>]? = nil) throws -> [UInt8] {
         guard data.count == rowBytes * height else { throw PDFUnsupported("image sample length") }
         let maximum = (1 << bits) - 1
         var rgba = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
             if y % 128 == 0 { try Task.checkCancellation() }
             func component(_ index: Int, _ channel: Int, limit: Int) -> Int {
-                let offset = y * rowBytes + index * bits / 8
-                let sample: Int
-                if bits == 16 {
-                    sample = Int(data[offset]) * 256 + Int(data[offset + 1])
-                } else {
-                    sample = (Int(data[offset]) >> (8 - bits - index * bits % 8)) & maximum
-                }
+                let sample = rawSample(data, row: y, index: index)
                 let t = Double(sample) / Double(maximum)
                 let value = decode[2 * channel] * (1 - t) + decode[2 * channel + 1] * t
                 return Int(min(Double(limit), max(0, palette == nil ? value * 255 : value)).rounded())
@@ -250,6 +253,20 @@ struct PDFDeviceRaster {
                                           width: vImagePixelCount(width), rowBytes: width * 4)
                 guard vImageBuffer_InitWithCGImage(&buffer, &target, nil, input, vImage_Flags(kvImageNoAllocate))
                         == kvImageNoError else { throw PDFUnsupported("CMYK image conversion") }
+            }
+        }
+        if let colorKey {
+            let n = palette == nil ? channels : 1
+            guard colorKey.count == n else { throw PDFUnsupported("color key components") }
+            for y in 0..<height {
+                if y.isMultiple(of: 128) { try Task.checkCancellation() }
+                for x in 0..<width {
+                    guard colorKey.indices.allSatisfy({ c in
+                        colorKey[c].contains(rawSample(data, row: y, index: x * n + c))
+                    }) else { continue }
+                    let dest = (y * width + x) * 4
+                    for c in 0..<4 { rgba[dest + c] = 0 }
+                }
             }
         }
         return rgba

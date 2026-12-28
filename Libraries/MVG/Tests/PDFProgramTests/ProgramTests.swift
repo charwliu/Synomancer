@@ -2482,6 +2482,72 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testPackedImageXObjects() async throws {
+        func sample(_ space: String, _ bits: Int, _ hex: String, _ fields: String = "",
+                    palette: String = "FF0000FF00000000FF") -> Data {
+            func stream(_ attributes: String, _ data: String) -> String {
+                "<< \(attributes) /Filter /ASCIIHexDecode /Length \(data.count + 1) >>\nstream\n\(data)>\nendstream"
+            }
+            let image = "/Type /XObject /Subtype /Image /Width 3 /Height 2"
+            return fixture("q 48 0 0 32 16 22 cm /P Do Q",
+                annotation: "/Resources << /XObject << /P 10 0 R >> >>", extraObjects: [
+                    stream("\(image) /ColorSpace \(space) /BitsPerComponent \(bits) \(fields)", hex),
+                    stream("", palette),
+                    stream("\(image) /ColorSpace /DeviceGray /BitsPerComponent 2 /Decode [1 0]", "1BE4")
+                ])
+        }
+        func rgba(_ data: Data) throws -> [UInt8] {
+            try XCTUnwrap(program(data).resources.images.values.first).bytes
+        }
+        let gray = sample("/DeviceGray", 2, "1BE4", "/Decode [1 0]")
+        XCTAssertEqual(try rgba(gray), [255,170,85,0,85,170].flatMap { (v: UInt8) in [v,v,v,255] })
+        let packed = sample("/DeviceRGB", 4, "F000F000FF00F0F0F000")
+        XCTAssertEqual(Array(try rgba(packed).prefix(12)), [255,0,0,255, 0,255,0,255, 0,0,255,255])
+        let rgb = sample("/DeviceRGB", 16, String(repeating: "FFFF80000000", count: 6),
+                         "/SMask 12 0 R")
+        XCTAssertEqual(Array(try rgba(rgb).prefix(12)), [255,128,0,255, 170,85,0,170, 85,43,0,85])
+        let red = sample("/DeviceRGB", 8, String(repeating: "FF0000FF0001", count: 3),
+                         "/Mask [255 255 0 0 0 0] /Decode [1 0 1 0 1 0]")
+        XCTAssertEqual(Array(try rgba(red).prefix(8)), [0,0,0,0, 0,255,254,255])
+        let indexed = "[/Indexed /DeviceRGB 2 11 0 R]"
+        let source = sample(indexed, 2, "1B90", "/Mask [1 1]")
+        let literal = sample("[/Indexed /DeviceRGB 2 <FF0000FF00000000FF>]", 2, "1B90", "/Mask [1 1]")
+        let expected: [UInt8] = [255,0,0,255, 0,0,0,0, 0,0,255,255, 0,0,255,255, 0,0,0,0, 255,0,0,255]
+        XCTAssertEqual(try rgba(source), expected)
+        XCTAssertEqual(try rgba(literal), expected)
+        let editor = try PDFEditingDocument(data: source)
+        let images = try await editor.pageImages(page: 1)
+        let item = try XCTUnwrap(images.first)
+        try await editor.updatePageImage(item, offset: CGSize(width: 4, height: 3))
+        let moved = await editor.data
+        XCTAssertEqual(try rgba(moved), expected)
+        let reopened = try PDFEditingDocument(data: moved)
+        let updated = try await reopened.pageImages(page: 1)
+        XCTAssertEqual(updated.first?.bounds, item.bounds.offsetBy(dx: 4, dy: 3))
+        let image = try await PDFMetalDocument(data: source).pageImage(page: 1, width: 240)
+        let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+        func pixel(_ x: Int) -> [UInt8] {
+            let i = ((70 - 46) * 3 * 240 + (x - 8) * 3) * 4
+            return [pixels[i + 2], pixels[i + 1], pixels[i]]
+        }
+        XCTAssertEqual(pixel(24), [255,0,0])
+        XCTAssertEqual(pixel(40), [255,255,255])
+        XCTAssertEqual(pixel(56), [0,0,255])
+        let clean = try PDFRedactedCopy(source: source, pageCount: 1,
+            regions: [1: [CGRect(x: 14, y: 20, width: 52, height: 36)]], style: .erase).data
+        XCTAssertTrue(try program(clean).resources.images.isEmpty)
+        XCTAssertNil(clean.range(of: Data("FF0000FF00000000FF".utf8)))
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try moved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("indexed-moved.pdf"))
+            try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("indexed-erased.pdf"))
+        }
+        XCTAssertThrowsError(try program(sample(indexed, 2, "1B90", palette: "FF0000")))
+        XCTAssertThrowsError(try program(sample(indexed, 2, "1B90", "/Mask [3 4]")))
+        XCTAssertThrowsError(try program(sample(indexed, 2, "1B90", "/Mask [1 0]")))
+        XCTAssertThrowsError(try program(sample("/DeviceRGB", 4, "F000F000F")))
+        XCTAssertThrowsError(try program(sample("/DeviceGray", 3, "1B90")))
+    }
+
     func testInlineRasterSamplesAndBoundaries() throws {
         func pixels(_ body: String) throws -> [UInt8] {
             let scene = try program(fixture("q 20 0 0 20 20 30 cm BI \(body) EI Q"))
