@@ -147,6 +147,7 @@ final class EBookSession: ReaderReflowSession {
     @ObservationIgnored private var continuousConfiguration: EBookLayout.Configuration?
     @ObservationIgnored private var continuousCache: [Int: EBookLayout] = [:]
     @ObservationIgnored private var continuousLoads: [Int: Task<Void, Never>] = [:]
+    @ObservationIgnored private var upcoming: (section: Int, source: ObjectIdentifier, task: Task<Void, Never>)?
     @ObservationIgnored private var recentPageLayouts: [EBookLayout] = []
     private(set) var fixed = false
     private(set) var ready = false
@@ -587,6 +588,8 @@ final class EBookSession: ReaderReflowSession {
     func stop() {
         stopReading()
         cancelNavigation()
+        upcoming?.task.cancel()
+        upcoming = nil
         chapterLoader?.close()
         chapterLoader = nil
         textIndex.stop()
@@ -763,6 +766,7 @@ final class EBookSession: ReaderReflowSession {
         updateProgressPagination()
         probeImages(in: layout)
         prefetchIllustrations(around: pageIndex, in: layout)
+        prepareNeighbor(of: layout, forward: true)
     }
 
     private func clearContinuousLayouts() {
@@ -1131,6 +1135,7 @@ final class EBookSession: ReaderReflowSession {
     private func setPage(_ index: Int, reading: Bool, programmatic: Bool = true, preservingSelection: Bool = false) {
         guard let layout, layout.pages.indices.contains(index) else { return }
         if !preservingSelection { clearSelection() }
+        let advancing = index >= pageIndex
         pageIndex = index
         let offset = layout.logicalRange(onPage: index)?.lowerBound ?? 0
         address = Address(section: layout.chapter.spineIndex, offset: offset)
@@ -1141,7 +1146,50 @@ final class EBookSession: ReaderReflowSession {
             updateContinuousLayouts(layout)
         }
         prefetchIllustrations(around: index, in: layout)
+        prepareNeighbor(of: layout, forward: advancing)
         publish(reading: reading)
+    }
+
+    // Transfer the completed layout once. Neither the renderer nor mutable
+    // layout caches are shared between the worker and the reading surface.
+    @concurrent private static func paginateNeighbor(_ chapter: EBookChapter, in book: any ReaderReflowPublication,
+                                                     settings: EBookLayout.Configuration,
+                                                     lease: ReaderReadingLease?) async throws -> sending EBookLayout {
+        defer { withExtendedLifetime(lease) {} }
+        try Task.checkCancellation()
+        let sizes = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+        try Task.checkCancellation()
+        return try EBookLayout.paginatedSection(package: book, chapter: chapter, configuration: settings,
+                                               imageDimensions: sizes)
+    }
+
+    private func prepareNeighbor(of current: EBookLayout, forward: Bool) {
+        let source = ObjectIdentifier(current)
+        if upcoming?.source != source {
+            upcoming?.task.cancel()
+            upcoming = nil
+        }
+        let settings = current.configuration
+        guard settings.appearance.flow == .paginated, !current.chapter.isFixedPage,
+              current.pages.count > 1, let package, let loader = chapterLoader,
+              forward ? pageIndex >= current.pages.count - 2 : pageIndex <= 1,
+              let section = neighbor(forward: forward), upcoming?.section != section,
+              !recentPageLayouts.contains(where: { $0.chapter.spineIndex == section && $0.configuration == settings })
+        else { return }
+        upcoming?.task.cancel()
+        let task = Task(priority: .utility) { [weak self, weak current, readingLease] in
+            defer { if !Task.isCancelled { self?.upcoming = nil } }
+            guard let chapter = try? await loader.chapter(at: section), !chapter.isFixedPage,
+                  !Task.isCancelled, current != nil,
+                  let prepared = try? await Self.paginateNeighbor(chapter, in: package, settings: settings, lease: readingLease),
+                  !Task.isCancelled, let self, let current, self.layout === current,
+                  self.layoutConfiguration == settings else { return }
+            // Reserve the last cache slot for speculative work. Keep both
+            // the current chapter and its immediate predecessor available.
+            if recentPageLayouts.count == 3 { recentPageLayouts.removeLast() }
+            recentPageLayouts.append(prepared)
+        }
+        upcoming = (section, source, task)
     }
 
     private func prefetchIllustrations(around index: Int, in layout: EBookLayout) {
@@ -1187,6 +1235,10 @@ final class EBookSession: ReaderReflowSession {
     }
 
     private func chapterForPageTurn(to section: Int, forward: Bool) async throws -> EBookChapter {
+        if let pending = upcoming, pending.section == section {
+            await pending.task.value
+            try Task.checkCancellation()
+        }
         let target = try await chapter(for: section)
         guard !forward, appearance.flow == .paginated, let package else { return target }
         if let flowBook = package as? any ChapterFlowPublication, layoutConfiguration.columnCount == 2 {
@@ -2114,6 +2166,7 @@ final class EBookSession: ReaderReflowSession {
     private func retainedChapter(for index: Int) -> EBookChapter? {
         if let chapter, chapter.spineIndex == index { return chapter }
         if let companionChapter, companionChapter.spineIndex == index { return companionChapter }
+        if let retained = recentPageLayouts.first(where: { $0.chapter.spineIndex == index }) { return retained.chapter }
         return fixedSpread?.layouts[index]?.chapter ?? continuousCache[index]?.chapter
     }
 

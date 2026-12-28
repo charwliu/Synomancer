@@ -1421,6 +1421,7 @@ extension LayoutTests {
             XCTAssertTrue(player.hasAnimations)
             let poster = try await window.display(.page(first))
             let animation = try window.animation(.page(first), player: player)
+            var firstTile: EBookMetalFrame?
             for index in 1...4 {
                 let advanced = try await player.advance()
                 XCTAssertTrue(advanced)
@@ -1430,6 +1431,9 @@ extension LayoutTests {
                 let patch = try XCTUnwrap(patches.first)
                 let image = try patch.image.systemImage()
                 let endPatch = CACurrentMediaTime()
+                if index == 1 { firstTile = patch.image }
+                if index == 2 { XCTAssertFalse(firstTile === patch.image) }
+                if index == 3, firstTile?.isShared == true { XCTAssertTrue(firstTile === patch.image) }
                 let full = try await metal.render(frame)
                 let endFull = CACurrentMediaTime()
                 let native = try system.render(frame)
@@ -1459,10 +1463,14 @@ extension LayoutTests {
                 let advanced = try await live.advance()
                 XCTAssertTrue(advanced)
                 let start = CACurrentMediaTime()
-                let updates = try await plan.draw()
+                let trace = MVGFrameTrace()
+                let updates = try await MVGFrameTrace.$current.withValue(trace) { try await plan.draw() }
                 let tile = try XCTUnwrap(updates.first)
                 let bitmap = try tile.image.systemImage()
                 let shown = CACurrentMediaTime()
+                if shown - start > 0.025 {
+                    print("Slow tile \(format) frame=\(index) trace=\(trace.milliseconds)")
+                }
                 intervals.append((shown - previous) * 1000)
                 previous = shown
                 let reference = try live.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }

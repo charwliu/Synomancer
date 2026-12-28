@@ -75,7 +75,7 @@ import EBookLayout
 @_spi(Reader) public struct EBookMetalPageRenderer: EBookPageFrames {
     private let renderer: MVGRenderer
     private let quantizeHB: Bool
-    fileprivate var patch: (rect: Rect2D, player: EBookImagePlayback,
+    fileprivate var patch: (rect: Rect2D, pixels: [EBookDecodedImages.Request: RasterPixels],
                             scene: OSAllocatedUnfairLock<CompiledScene?>)?
 
     private let cache: BodyCache
@@ -236,7 +236,7 @@ import EBookLayout
 
     private func record(_ snapshot: EBookArtworkSurface, atlas: EBookPageArtwork.HBAtlas? = nil) throws -> DisplayList {
         let base = atlas?.resources ?? snapshot.artwork.resources
-        let resources = try patch.map { try snapshot.artwork.updating(base, with: $0.player) } ?? base
+        let resources = try patch.map { try snapshot.artwork.updating(base, with: $0.pixels) } ?? base
         let pageCommands = atlas?.commands ?? snapshot.artwork.commands
         let recorder = try MVGRecorder(bounds: coreRect(snapshot.artwork.bounds),
                                        resources: resources)
@@ -760,6 +760,24 @@ private func rectanglePath(_ rect: Rect2D) throws -> [PathElement2D] {
         }
         fileprivate let regions: [Region]
 
+        // The plan owns immutable geometry, clipping and foreground content.
+        // Only reuse patches from this plan and compare composited pixels,
+        // not indices (disposal and loop boundaries can change the result).
+        private struct Entry: Sendable {
+            let pixels: [EBookDecodedImages.Request: RasterPixels]
+            let patch: Patch
+
+            func matches(_ inputs: [EBookDecodedImages.Request: RasterPixels]) -> Bool {
+                pixels.count == inputs.count && pixels.allSatisfy { key, old in
+                    guard let new = inputs[key] else { return false }
+                    return old === new || (old.width == new.width && old.height == new.height
+                        && old.bytesPerRow == new.bytesPerRow && old.bytes == new.bytes)
+                }
+            }
+        }
+
+        private let recent = OSAllocatedUnfairLock(initialState: [Int: [Entry]]())
+
         /// All potential changes, including animations that have not advanced yet.
         /// Keep the partition stable across frame delays and finite loops.
         public var pixelBounds: Rect2D? {
@@ -775,12 +793,28 @@ private func rectanglePath(_ rect: Rect2D) throws -> [PathElement2D] {
             // Only the pixel region changes within this tick. Share the exact
             // captured resources across tiles, never across player advances.
             let scene = OSAllocatedUnfairLock<CompiledScene?>(initialState: nil)
-            for (index, region) in regions.enumerated() where player.changed(region.keys) {
+            let updates = player.snapshotUpdates()
+            let budget = (16 << 20) / max(1, regions.count) / 2
+            for (index, region) in regions.enumerated() where !updates.changed.isDisjoint(with: region.keys) {
                 let rect = region.rect
                 try Task.checkCancellation()
-                local.patch = (rect, player, scene)
+                let inputs = updates.pixels.filter { region.keys.contains($0.key) }
+                let bytes = inputs.values.reduce(0) { $0 + $1.bytes.count }
+                if bytes <= budget, let hit = recent.withLock({ $0[index] })?.first(where: { $0.matches(inputs) }) {
+                    result.append(hit.patch)
+                    continue
+                }
+                local.patch = (rect, updates.pixels, scene)
                 let image = try await frame.draw(local, update: nil).image
-                result.append(Patch(index: index, x: Int(rect.minX), y: Int(rect.minY), image: image))
+                let patch = Patch(index: index, x: Int(rect.minX), y: Int(rect.minY), image: image)
+                // Bound retained pixel and texture storage across all regions.
+                if let texture = image.texture, bytes + (texture.buffer?.allocatedSize ?? texture.allocatedSize) <= budget {
+                    let entry = Entry(pixels: inputs, patch: patch)
+                    recent.withLock { cache in
+                        cache[index] = [entry] + (cache[index]?.prefix(1) ?? [])
+                    }
+                }
+                result.append(patch)
             }
             return result
         }

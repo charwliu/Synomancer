@@ -896,7 +896,11 @@ struct EBookTurnOverlay: UIViewRepresentable {
                   previous.layout.pages[previous.index].size == next.layout.pages[next.index].size else { return }
             // A snapshot curl obscures the incoming drawable and renders
             // both pages again. Keep the live Metal leaf visible instead.
-            if previous.playback?.hasAnimations == true || previous.hasMetalSurface {
+            // Also avoid two synchronous full-page redraws on a chapter
+            // boundary, where the incoming prose has just been paginated.
+            let changingProse = previous.layout.chapter.spineIndex != next.layout.chapter.spineIndex
+                && !previous.layout.chapter.isFixedPage && !next.layout.chapter.isFixedPage
+            if changingProse || previous.playback?.hasAnimations == true || previous.hasMetalSurface {
                 revealLivePage(right: right)
                 return
             }

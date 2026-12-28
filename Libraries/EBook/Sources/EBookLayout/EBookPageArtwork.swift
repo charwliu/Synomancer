@@ -74,10 +74,10 @@ package struct EBookPageArtwork: Sendable {
     package let resources: ResourceTable
     let hits: [Hit]
 
-    package func updating(_ base: ResourceTable, with player: EBookImagePlayback) throws -> ResourceTable {
+    package func updating(_ base: ResourceTable, with updates: [EBookDecodedImages.Request: RasterPixels]) throws -> ResourceTable {
         guard !animations.isEmpty else { return base }
         let images = try base.images.values.map { image -> ImageResource in
-            guard let key = animations[image.id], let pixels = player.pixels(for: key) else { return image }
+            guard let key = animations[image.id], let pixels = updates[key] else { return image }
             return try ImageResource(id: image.id, width: pixels.width, height: pixels.height,
                                      rowBytes: pixels.bytesPerRow, format: .premultipliedRGBA8,
                                      space: .sRGB, orientation: .up, bytes: Array(pixels.bytes))

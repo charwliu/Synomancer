@@ -90,8 +90,11 @@ public final class EBookImagePlayback: Sendable {
 
     public var hasAnimations: Bool { state.withLock { !$0.tracks.isEmpty } }
 
-    package func changed(_ keys: Set<EBookDecodedImages.Request>) -> Bool {
-        state.withLock { !$0.changed.isDisjoint(with: keys) }
+    // Bind dirty regions and their input pixels to the same generation,
+    // even if another task advances the player during a GPU submission.
+    package func snapshotUpdates() -> (changed: Set<EBookDecodedImages.Request>,
+                                        pixels: [EBookDecodedImages.Request: RasterPixels]) {
+        state.withLock { ($0.changed, $0.tracks.mapValues(\.pixels)) }
     }
 
     func pixels(for request: Key) -> RasterPixels? {

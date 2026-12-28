@@ -188,3 +188,42 @@ extension LayoutTests {
         }
     }
 }
+
+extension LayoutTests {
+    // Keep the repeated-color fixture but bypass the per-plan history.
+    // Each presentation must submit real GPU work even on a loop.
+    @MainActor
+    func testFreshAnimationTiles() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let window = EBookMetalWindow(renderer: try EBookMetalPageRenderer.makeDefault())
+        defer { window.releaseResources() }
+        for (format, data) in try largeAnimations() {
+            let input = try animationPage(format, data: data, directory: directory)
+            let player = EBookImagePlayback()
+            let page = try player.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }
+            _ = try await window.display(.page(page))
+            var last = CACurrentMediaTime()
+            for index in 1...120 {
+                let plan = try window.animation(.page(page), player: player)
+                let advanced = try await player.advance()
+                XCTAssertTrue(advanced)
+                let trace = MVGFrameTrace()
+                let start = CACurrentMediaTime()
+                let patches = try await MVGFrameTrace.$current.withValue(trace) { try await plan.draw() }
+                let tile = try XCTUnwrap(patches.first)
+                let image = try tile.image.systemImage()
+                let end = CACurrentMediaTime()
+                let center = CGRect(x: image.width / 2, y: image.height / 2, width: 1, height: 1)
+                let pixel = try XCTUnwrap(image.cropping(to: center))
+                let expected: [UInt8] = index.isMultiple(of: 2) ? [255, 0, 0, 255] : [0, 0, 255, 255]
+                XCTAssertEqual(try rgba(pixel), expected)
+                XCTAssertGreaterThan(trace.counters.submissions, 0)
+                print("Fresh \(format) frame=\(index) draw=\((end - start) * 1000) gap=\((end - last) * 1000)")
+                if end - start > 0.025 { print("Slow fresh tile \(trace.milliseconds)") }
+                last = end
+            }
+        }
+    }
+}
