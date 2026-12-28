@@ -648,6 +648,9 @@ struct ReaderLibraryView: View {
 
     var body: some View {
         libraryContent
+            #if os(macOS)
+            .modifier(EBookMediaWindow())
+            #endif
             .sheet(item: $pdfMergeRequest, onDismiss: beginPDFMerge) { request in
                 ReaderPDFMergeOrder(books: request.books) { ordered in
                     orderedPDFsToMerge = ordered

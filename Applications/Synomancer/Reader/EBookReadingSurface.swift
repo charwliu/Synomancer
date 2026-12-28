@@ -536,6 +536,9 @@ struct EBookReadingSurface: View {
     @State private var userScrolling = false
     @State private var expandedFormula: EBookFormulaDetail?
     @State private var expandedMedia: EBookMediaDetail?
+    #if os(macOS)
+    @Environment(\.ebookMediaHost) private var mediaHost
+    #endif
     @State private var showingTranslation = false
     @State private var translationText = ""
     @State private var translationAnchor = UnitPoint.bottom
@@ -827,7 +830,7 @@ struct EBookReadingSurface: View {
         #endif
         .coordinateSpace(name: Self.selectionSpace)
         .onDisappear { finishDrag(cancelled: true) }
-        .modifier(ReaderPageArrowKeys(enabled: acceptsArrows && !usesUIKitPageKeys,
+        .modifier(ReaderPageArrowKeys(enabled: acceptsArrows && expandedMedia == nil && !usesUIKitPageKeys,
                                       spaceTurnsRight: spaceTurnsRight, turn: session.turnWithArrow))
         #if os(iOS)
         .background { pageKeyboard }
@@ -846,7 +849,17 @@ struct EBookReadingSurface: View {
         .translationPresentation(isPresented: usesPadTextSelection ? .constant(false) : $showingTranslation,
                                  text: translationText, attachmentAnchor: .point(translationAnchor))
         #else
-        .sheet(item: $expandedMedia) { $0 }
+        .onChange(of: expandedMedia?.id) { old, new in
+            if new != nil { mediaHost?.wrappedValue = expandedMedia }
+            else if mediaHost?.wrappedValue?.id == old { mediaHost?.wrappedValue = nil }
+        }
+        .onDisappear {
+            if let id = expandedMedia?.id, mediaHost?.wrappedValue?.id == id { mediaHost?.wrappedValue = nil }
+            expandedMedia = nil
+        }
+        .overlay {
+            if mediaHost == nil, let expandedMedia { expandedMedia }
+        }
         .translationPresentation(isPresented: $showingTranslation, text: translationText,
                                  attachmentAnchor: .point(translationAnchor))
         #endif
@@ -879,9 +892,14 @@ struct EBookReadingSurface: View {
         .onChange(of: session.hasCompletedSelection) { _, completed in
             if !completed, highlightActionIDs.isEmpty { hideSelectionActions() }
         }
-        .onChange(of: acceptsArrows) { _, active in if !active { hideSelectionActions() } }
+        .onChange(of: acceptsArrows) { _, active in
+            if !active {
+                hideSelectionActions()
+                expandedMedia = nil
+            }
+        }
         .background {
-            if acceptsArrows {
+            if acceptsArrows, expandedMedia == nil {
                 EBookMouseSelection(progressOverlayVisible: progressOverlayVisible,
                                          contextAnchor: contextAnchor,
                                          began: beginMouseSelection,
@@ -895,7 +913,7 @@ struct EBookReadingSurface: View {
             }
         }
         .background {
-            ReaderTrackpadPageInput(enabled: acceptsArrows && transitionScene(viewport: surfaceSize) == nil
+            ReaderTrackpadPageInput(enabled: acceptsArrows && expandedMedia == nil && transitionScene(viewport: surfaceSize) == nil
                                     && (session.continuousWritingMode == nil || session.isReadingPanels)
                                     && (session.fixed ? fixedFitsHorizontally || session.isReadingPanels : pageMode),
                                     canTurn: { session.selectedLocation == nil && !currentTableScrolls }, turn: session.turnWithArrow)
@@ -1012,9 +1030,9 @@ struct EBookReadingSurface: View {
         page.onBlankHit = { session.tapBlank() }
         page.onOpenFormula = { formula in expandedFormula = EBookFormulaDetail(layout: layout, formula: formula) }
         if acceptsArrows {
-            page.onOpenImage = { image in expandedMedia = .image(EBookImageDetail(preview: image)) }
+            page.onOpenImage = { image in expandedMedia = .image(EBookImageDetail(preview: image, close: { expandedMedia = nil })) }
             page.onOpenTable = { table in
-                expandedMedia = .table(EBookTableDetail(layout: layout, table: table) { hit in
+                expandedMedia = .table(EBookTableDetail(layout: layout, table: table, close: { expandedMedia = nil }) { hit in
                     expandedMedia = nil
                     if continuous { session.interactWithContinuousPage(layout, index: index) }
                     session.dismissSelection()
@@ -1024,7 +1042,7 @@ struct EBookReadingSurface: View {
         }
         #if os(macOS)
         if acceptsArrows {
-            page.onArrowKey = session.turnWithArrow
+            if expandedMedia == nil { page.onArrowKey = session.turnWithArrow }
             if session.hasCompletedSelection { page.onCopySelection = copySelection }
             page.spaceTurnsRight = spaceTurnsRight
             page.onShowContextActions = presentContextActions
@@ -1398,6 +1416,7 @@ struct EBookReadingSurface: View {
             if !session.readOnly {
                 ForEach(ReaderTextMark.Color.allCases) { color in
                     let name = Text(Self.paletteName(color))
+                    let selected = mark?.style != .underline && color == mark?.color
                     Button {
                         if let mark {
                             if color != mark.color || mark.style == .underline { session.updateTextMark(mark.id, note: nil, color: color) }
@@ -1407,14 +1426,17 @@ struct EBookReadingSurface: View {
                         Circle().fill(Color(cgColor: color.epubColor().systemColor))
                             .frame(width: 15, height: 15)
                             .overlay {
-                                if mark?.style != .underline, color == mark?.color {
-                                    Circle().strokeBorder(.primary.opacity(0.8))
+                                if selected {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.black)
                                 }
                             }
                             .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
                     .accessibilityLabel(name)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                     .help(name)
                 }
                 Button("Underline", systemImage: "underline") {
@@ -2708,6 +2730,82 @@ struct EBookReadingSurface: View {
     }
 }
 
+#if os(macOS)
+private extension EnvironmentValues {
+    @Entry var ebookMediaHost: Binding<EBookMediaDetail?>? = nil
+}
+
+/// Cover just this reader window, including its sidebar, page arrows and footer.
+struct EBookMediaWindow: ViewModifier {
+    @State private var detail: EBookMediaDetail?
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.ebookMediaHost, $detail)
+            .disabled(detail != nil)
+            .accessibilityHidden(detail != nil)
+            .overlay {
+                if let detail {
+                    detail
+                        .id(detail.id)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .ignoresSafeArea()
+                        .toolbarVisibility(.hidden, for: .windowToolbar)
+                }
+            }
+    }
+}
+
+private struct EBookMediaControls: ViewModifier {
+    let title: LocalizedStringKey
+    @Binding var immersive: Bool
+    let close: () -> Void
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if !immersive {
+                    EBookMediaHeader(title: title, close: close)
+                }
+            }
+            .focusable()
+            .focusEffectDisabled()
+            .focused($focused)
+            .onAppear { focused = true }
+            .onExitCommand {
+                if immersive { immersive = false }
+                else { close() }
+            }
+    }
+}
+#endif
+
+private struct EBookMediaHeader: View {
+    let title: LocalizedStringKey
+    let close: () -> Void
+
+    var body: some View {
+        Text(title)
+            .font(.headline)
+            .foregroundStyle(.black)
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity)
+            .frame(height: 54)
+            .overlay(alignment: .trailing) {
+                Button("Done", systemImage: "checkmark", action: close)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.circle)
+                    .tint(.black)
+                    .controlSize(.large)
+                    .padding(.trailing, 12)
+            }
+            .background(Color.white)
+            .environment(\.colorScheme, .light)
+    }
+}
+
 private enum EBookMediaDetail: View, Identifiable {
     case image(EBookImageDetail)
     case table(EBookTableDetail)
@@ -2778,9 +2876,10 @@ private struct EBookDetailImage: View {
 private struct EBookTableDetail: View {
     let layout: EBookLayout
     let table: EBookTableLayout.Fragment
+    let close: () -> Void
     let onLink: (EBookLayout.Hit) -> Void
     nonisolated let id = UUID()
-    @Environment(\.dismiss) private var dismiss
+    @State private var immersive = false
     @State private var expandedFormula: EBookFormulaDetail?
 
     @State private var renderer = EBookDetailRenderer()
@@ -2788,63 +2887,78 @@ private struct EBookTableDetail: View {
     private let margin: CGFloat = 16
 
     var body: some View {
+        #if os(macOS)
+        tableContent
+            .modifier(EBookMediaControls(title: "Table", immersive: $immersive, close: close))
+            .accessibilityAction(named: immersive ? Text("Show or Hide Reading Controls") : Text("Show Full Screen")) {
+                immersive.toggle()
+            }
+            .sheet(item: $expandedFormula) { $0 }
+        #else
         NavigationStack {
-            GeometryReader { geometry in
-                let scale = min(1.75, max(1, (geometry.size.width - 2 * margin) / table.width))
-                ScrollView([.horizontal, .vertical]) {
-                    LazyVStack(spacing: 0) {
-                        ForEach(0..<Int(ceil(table.height / tileHeight)), id: \.self) { index in
-                            tile(at: CGFloat(index) * tileHeight, scale: scale)
-                        }
+            tableContent
+                .navigationTitle("Table")
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done", systemImage: "checkmark", action: close)
+                            .labelStyle(.iconOnly)
                     }
-                    .accessibilityElement(children: .contain)
-                    .accessibilityChildren {
-                        let blocks = layout.accessibilityTableBlocks(table)
-                        ZStack(alignment: .topLeading) {
-                            ForEach(Array(blocks.enumerated()), id: \.element.id) { order, block in
-                                let element = Color.clear
-                                    .frame(width: block.frame.width * scale, height: block.frame.height * scale)
-                                    .accessibilityElement()
-                                    .accessibilityLabel(Text(verbatim: block.label))
-                                    .accessibilitySortPriority(Double(blocks.count - order))
-                                    .position(x: block.frame.midX * scale, y: block.frame.midY * scale)
-                                let formula = block.formula.flatMap { $0.canExpand ? $0 : nil }
-                                if let link = block.link, case .text(let hit) = link.activation {
-                                    element.accessibilityAddTraits(.isLink)
-                                        .accessibilityAction { onLink(hit) }
-                                        .accessibilityActions {
-                                            if let formula { Button("Open Formula") { openFormula(formula) } }
-                                        }
-                                } else if let formula {
-                                    element.accessibilityAddTraits(.isButton).accessibilityAction { openFormula(formula) }
-                                } else {
-                                    element.accessibilityAddTraits(.isStaticText)
-                                }
-                            }
-                        }
-                        .frame(width: table.width * scale, height: table.height * scale, alignment: .topLeading)
-                    }
-                    .padding(margin)
-                    .frame(minWidth: geometry.size.width)
                 }
-            }
-            .background(Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme).systemColor))
-            .navigationTitle("Table")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done", systemImage: "checkmark") { dismiss() }
-                        .labelStyle(.iconOnly)
-                }
-            }
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
+                .navigationBarTitleDisplayMode(.inline)
         }
         .sheet(item: $expandedFormula) { $0 }
-        #if os(macOS)
-        .frame(minWidth: 640, minHeight: 480)
-        .onExitCommand { dismiss() }
         #endif
+    }
+
+    private var tableContent: some View {
+        GeometryReader { geometry in
+            let margin = immersive ? 0 : self.margin
+            let scale = min(1.75, max(1, (geometry.size.width - 2 * margin) / table.width))
+            ScrollView([.horizontal, .vertical]) {
+                LazyVStack(spacing: 0) {
+                    ForEach(0..<Int(ceil(table.height / tileHeight)), id: \.self) { index in
+                        tile(at: CGFloat(index) * tileHeight, scale: scale)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityChildren {
+                    let blocks = layout.accessibilityTableBlocks(table)
+                    ZStack(alignment: .topLeading) {
+                        ForEach(Array(blocks.enumerated()), id: \.element.id) { order, block in
+                            let element = Color.clear
+                                .frame(width: block.frame.width * scale, height: block.frame.height * scale)
+                                .accessibilityElement()
+                                .accessibilityLabel(Text(verbatim: block.label))
+                                .accessibilitySortPriority(Double(blocks.count - order))
+                                .position(x: block.frame.midX * scale, y: block.frame.midY * scale)
+                            let formula = block.formula.flatMap { $0.canExpand ? $0 : nil }
+                            if let link = block.link, case .text(let hit) = link.activation {
+                                element.accessibilityAddTraits(.isLink)
+                                    .accessibilityAction { onLink(hit) }
+                                    .accessibilityActions {
+                                        if let formula { Button("Open Formula") { openFormula(formula) } }
+                                    }
+                            } else if let formula {
+                                element.accessibilityAddTraits(.isButton).accessibilityAction { openFormula(formula) }
+                            } else {
+                                element.accessibilityAddTraits(.isStaticText)
+                            }
+                        }
+                    }
+                    .frame(width: table.width * scale, height: table.height * scale, alignment: .topLeading)
+                }
+                .padding(margin)
+                #if os(macOS)
+                .frame(minWidth: geometry.size.width, minHeight: geometry.size.height, alignment: .top)
+                .background {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { immersive.toggle() }
+                }
+                #else
+                .frame(minWidth: geometry.size.width)
+                #endif
+            }
+        }
+        .background(Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme).systemColor))
     }
 
     private func tile(at y: CGFloat, scale: CGFloat) -> some View {
@@ -2862,9 +2976,14 @@ private struct EBookTableDetail: View {
                 openFormula(formula)
                 return
             }
-            guard let hit = layout.tableHit(at: point.bookPoint, in: table),
-                  layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) != nil else { return }
-            onLink(hit)
+            if let hit = layout.tableHit(at: point.bookPoint, in: table),
+               layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) != nil {
+                onLink(hit)
+                return
+            }
+            #if os(macOS)
+            immersive.toggle()
+            #endif
         }
     }
 
@@ -2876,7 +2995,7 @@ private struct EBookTableDetail: View {
 private struct EBookImageDetail: View, Identifiable {
     let preview: EBookLayout.ImagePreview
     nonisolated let id = UUID()
-    @Environment(\.dismiss) private var dismiss
+    let close: () -> Void
     @State private var image: CGImage?
     @State private var finished = false
     @State private var isFullScreen = false
@@ -2913,26 +3032,14 @@ private struct EBookImageDetail: View, Identifiable {
             }
         }
         .foregroundStyle(isFullScreen ? Color.white : Color.black)
+        #if os(macOS)
+        .modifier(EBookMediaControls(title: "Image", immersive: $isFullScreen, close: close))
+        #else
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !isFullScreen {
-                Text("Image")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 54)
-                    .overlay(alignment: .trailing) {
-                        Button("Done", systemImage: "checkmark") { dismiss() }
-                            .labelStyle(.iconOnly)
-                            .buttonStyle(.borderedProminent)
-                            .buttonBorderShape(.circle)
-                            .tint(.black)
-                            .controlSize(.large)
-                            .padding(.trailing, 12)
-                    }
-                    .background(Color.white)
-            }
+            if !isFullScreen { EBookMediaHeader(title: "Image", close: close) }
         }
         .preferredColorScheme(isFullScreen ? .dark : .light)
+        #endif
         .task {
             image = await preview.load()?.systemImage
             finished = true
@@ -2940,12 +3047,6 @@ private struct EBookImageDetail: View, Identifiable {
         #if os(iOS)
         .statusBarHidden(isFullScreen)
         .persistentSystemOverlays(isFullScreen ? .hidden : .automatic)
-        #elseif os(macOS)
-        .frame(minWidth: 640, minHeight: 480)
-        .onExitCommand {
-            if isFullScreen { isFullScreen = false }
-            else { dismiss() }
-        }
         #endif
     }
 }
