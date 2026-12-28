@@ -27,12 +27,13 @@ case "$mode" in
     --profile)
         copy_fixture Bench.otf
         testsToRun=(testRealBookSinglePageProfile testRealBookWindowProfile testMatchedProseProfile
-                    testAnimatedInlinePlayback testAnimatedFinitePlaybackAndCancellation testAnimationDecodeProfile testAnimatedLargeSequence testAnimatedLargePlayback)
+                    testAnimatedInlinePlayback testAnimatedFinitePlaybackAndCancellation testAnimationDecodeProfile testAnimatedLargeSequence testAnimatedLargePlayback testAnimatedScreen)
         ;;
     *) echo "Unknown mode: $mode" >&2; exit 2 ;;
 esac
 cat "$tests/ProseFixture.swift" "$src/Review.swift" "$src/Live.swift" "$src/Host.swift" > "$qa/Host.swift"
-cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" Libraries/GraphicsCore/Tests/GraphicsCoreTests/RasterDecoderTests.swift "$src/Review.swift" "$src/Capture.swift" > "$qa/LayoutTests.swift"
+cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" Libraries/GraphicsCore/Tests/GraphicsCoreTests/RasterDecoderTests.swift "$src/Review.swift" "$src/Capture.swift" \
+    Applications/Synomancer/Reader/EBookAnimationSurface.swift "$src/AnimationScreen.swift" > "$qa/LayoutTests.swift"
 xcodebuild -project "$project" -scheme FixedPageQA -configuration Release \
     -destination generic/platform=iOS -xcconfig "$PWD/Configurations/Signing.local.xcconfig" \
     ENABLE_TESTABILITY=YES -derivedDataPath "$qa/device-hb-bridge" build-for-testing

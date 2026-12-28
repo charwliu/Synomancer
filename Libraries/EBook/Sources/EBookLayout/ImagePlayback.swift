@@ -94,10 +94,21 @@ public final class EBookImagePlayback: Sendable {
     /// One consumer per viewport. Decode off the UI actor, then commit all
     /// simultaneous changes together at the authored presentation deadline.
     @concurrent public func advance() async throws -> Bool {
+        try await advance(preparing: false) != nil
+    }
+
+    /// A Metal viewport owns its cursor exclusively. It can render into a private
+    /// tile immediately, then publish it at the deadline. Native views read the
+    /// cursor during drawing and must keep the old pixels until the deadline.
+    @_spi(Reader) @concurrent public func prepareNext() async throws -> ContinuousClock.Instant? {
+        try await advance(preparing: true)
+    }
+
+    @concurrent private func advance(preparing: Bool) async throws -> ContinuousClock.Instant? {
         while true {
             try Task.checkCancellation()
             let tracks = state.withLock { $0.tracks }
-            guard let deadline = tracks.values.compactMap(\.deadline).min() else { return false }
+            guard let deadline = tracks.values.compactMap(\.deadline).min() else { return nil }
             let cutoff = max(deadline, .now)
             var updates: [Key: Track] = [:]
             for (key, var track) in tracks {
@@ -132,17 +143,23 @@ public final class EBookImagePlayback: Sendable {
                     delay = BookRasterAsset.delay(next.durationMilliseconds)
                 }
                 track.index = index
-                track.deadline = max(due, .now) + delay
+                // Keep the authored phase through small overruns. Rebase only
+                // when a whole additional frame would already be overdue.
+                let nextDue = due + delay
+                track.deadline = nextDue > .now ? nextDue : .now + delay
                 updates[key] = track
             }
-            try await ContinuousClock().sleep(until: deadline)
+            let changed = updates.values.contains { $0.deadline != nil }
+            if !preparing || !changed {
+                try await ContinuousClock().sleep(until: deadline, tolerance: .milliseconds(1))
+            }
             try Task.checkCancellation()
             let ready = updates
             state.withLock { state in
                 state.changed = Set(ready.compactMap { $0.value.deadline == nil ? nil : $0.key })
                 state.tracks.merge(ready) { _, new in new }
             }
-            if ready.values.contains(where: { $0.deadline != nil }) { return true }
+            if changed { return deadline }
         }
     }
 }

@@ -47,12 +47,70 @@ The indexed API remains available for random access.
 
 ## iPad Pro 13-inch M5 · iPadOS 27.3 · Release
 
-On 2026-12-28, FixedPageQA ran on the physical device using an isolated
-copy of 501e0f5a with the incremental playback changes. All 30 distinct tests passed.
-Three runs repeated eight tests each. Seven raster tests in the first run
-and 15 separate rendering checks brought the total to 46 executions, with
-no failures or skips.
-The harness exercises snapshot, playback and rendering APIs directly.
+On 2026-12-28, FixedPageQA ran on the device using an isolated copy of
+cbd8fc0b plus the playback scheduling and presentation test changes.
+The three sample profiles repeated eight tests each. The suite included
+seven raster tests, 15 additional rendering checks and three on-screen
+playback passes. All 49 executions of 31 distinct tests passed without skips.
+The macOS Release suite passed all 123 tests with three book fixtures.
+The strict audit passed for the 20 objects and linked products. The reader
+surface and shared playback code also passed targeted iOS type checking.
+
+### SwiftUI presentation and GIF pacing
+
+The previous 141.93 ms GIF sample measured the interval between two
+renderer outputs. Its log had no stage timestamps. It cannot distinguish
+a slow decode, executor scheduling, a late timer or a delayed draw.
+Previously the Metal path waited for the deadline before drawing. It now
+decodes and renders one tile set ahead, off the main actor, and waits to
+publish the prepared images with 1 ms timer tolerance. A small overrun
+keeps the original schedule. A full frame of accumulated debt resets the
+schedule to avoid issuing a burst of updates. The native path keeps its
+current pixels visible until the deadline.
+
+FixedPageQA hosts the reader's EBookAnimationSurface in a foreground
+UIWindow via UIHostingController. The Metal test uses the reader's
+EBookMetalPlayback. The comparison publishes whole SystemPageRenderer
+images to the same SwiftUI surface. This isolates the page from the app's
+library, controls and native page-view invalidation. Each test plays 120
+transitions at 70 ms, including the return to the poster. A CADisplayLink
+samples the flag center from the window's Core Animation presentation
+layer. Only an observed red/blue change counts as an animation transition.
+This measures on-device presentation, without an external measurement of
+panel scanout. Display callbacks can vary with the system refresh rate.
+A long callback gap alone does not imply a dropped animation frame.
+
+The table pools transition counts across three passes per backend and
+format. P95 is the median of the per-pass 95th percentiles. Maxima include
+the first interval from starting playback. Callback gaps include the short
+poster and final-frame observation windows. All intervals are in ms.
+
+| Format | Backend | Changes | Period p95 / max | Max callback gap |
+| --- | --- | ---: | ---: | ---: |
+| GIF | Metal | 360 / 360 | 75.00 / 81.86 | 16.99 |
+| GIF | Core Graphics | 360 / 360 | 75.00 / 81.84 | 8.37 |
+| Animated WebP | Metal | 360 / 360 | 75.00 / 81.84 | 13.04 |
+| Animated WebP | Core Graphics | 360 / 360 | 75.00 / 86.30 | 18.45 |
+| APNG | Metal | 360 / 360 | 75.00 / 81.82 | 8.37 |
+| APNG | Core Graphics | 360 / 360 | 75.00 / 81.77 | 18.25 |
+
+All 2,160 expected color transitions were observed. No samples were
+unclassifiable. The median callback interval was 8.33 ms in every pass.
+Some gaps spanned more than one nominal 120 Hz refresh. None exceeded
+25 ms. No 70 ms animation frames were missed in these runs. Longer stalls
+remain possible under different workloads.
+
+Metal timing peaks are taken independently over all three runs. Decode
+includes cursor preparation and playback bookkeeping. Drawing includes
+image creation. Minimum lead is the shortest time between the completed
+tile set and its target deadline. Wake measures timer return relative to
+the deadline before hopping to the UI actor.
+
+| Format | Max decode | Max draw | Min lead | Max wake delay |
+| --- | ---: | ---: | ---: | ---: |
+| GIF | 38.05 | 5.74 | 26.13 | 1.25 |
+| Animated WebP | 25.45 | 6.96 | 39.26 | 1.27 |
+| APNG | 31.26 | 6.41 | 33.59 | 1.26 |
 
 ### English and Chinese EPUB samples
 
@@ -69,16 +127,16 @@ MAE below 3 and fewer than 5.5% of pixels above 32.
 
 | Page | Metal first / warm, ms | Core Graphics first / warm, ms | MAE | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English 2 | 7.40 / 2.08 | 11.02 / 9.27 | 0.8443 | 0.4449% |
-| Chinese 1 | 10.70 / 1.91 | 20.81 / 14.54 | 0.2836 | 0.0419% |
+| English 2 | 7.44 / 1.99 | 10.86 / 8.97 | 0.8443 | 0.4449% |
+| Chinese 1 | 10.55 / 1.91 | 20.72 / 14.58 | 0.2836 | 0.0419% |
 
 The scroll test includes cached pixels and strip updates. Values are
 medians of 36 viewport renders per book.
 
 | Scroll sequence | Metal, ms | Core Graphics, ms | MAE | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English | 9.14 | 8.92 | 0.6496 | 0.3467% |
-| Chinese | 4.05 | 17.69 | 0.3216 | 0.0544% |
+| English | 9.07 | 8.35 | 0.6496 | 0.3467% |
+| Chinese | 3.94 | 17.18 | 0.3216 | 0.0544% |
 
 ### Animated inline artwork
 
@@ -112,9 +170,9 @@ Full renders alternate the two snapshots and vary backend order.
 
 | Format | Decode 0 | Decode 1 | Metal tile | Metal full | Core Graphics full |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| GIF | 0.153 | 0.257 | 1.190 | 2.105 | 0.533 |
-| Animated WebP | 0.073 | 0.096 | 1.597 | 2.091 | 0.533 |
-| APNG | 0.080 | 0.108 | 1.712 | 2.192 | 0.644 |
+| GIF | 0.154 | 0.259 | 1.237 | 2.008 | 0.463 |
+| Animated WebP | 0.075 | 0.097 | 1.497 | 2.089 | 0.545 |
+| APNG | 0.080 | 0.108 | 1.726 | 2.184 | 0.631 |
 
 Both frames in all three formats had MAE 0.2866 and 0.0544% of pixels
 above 32 against Core Graphics.
@@ -130,14 +188,18 @@ the median of 12 calls per format, in tile, full Metal, Core Graphics order.
 
 | Format | Metal tile | Metal full | Core Graphics full | Metal time saved |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 3.157 | 7.843 | 2.631 | 59.8% |
-| Animated WebP | 3.129 | 7.974 | 2.596 | 60.8% |
-| APNG | 3.081 | 7.949 | 2.619 | 61.2% |
+| GIF | 3.185 | 7.920 | 2.618 | 59.8% |
+| Animated WebP | 3.100 | 7.974 | 2.680 | 61.1% |
+| APNG | 3.105 | 7.839 | 2.589 | 60.4% |
 
 For both sizes the regional Metal path reduced draw time compared with
 full Metal. Core Graphics remained faster on these sparse pages.
 
-#### Sequential playback and decode
+#### Renderer control and sequential decode
+
+The original renderer benchmark still waits before drawing, using the
+updated timer tolerance and phase rules. This control excludes SwiftUI
+and measures a different boundary from the screen test above.
 
 For each format, a separate pass advances from the poster through frames
 1–119 and back to the poster at the authored 70 ms interval. The test checks
@@ -150,18 +212,15 @@ and the maximum is over all three runs. Loop times are medians against an 8.40 s
 
 | Format | Loop, s | Period p95 / max, ms | Metal tile, ms | Core Graphics full, ms |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 8.409 | 72.39 / 141.93 | 4.355 | 5.188 |
-| Animated WebP | 8.411 | 72.34 / 77.63 | 6.311 | 7.191 |
-| APNG | 8.410 | 72.58 / 76.80 | 4.865 | 5.994 |
+| GIF | 8.406 | 70.87 / 73.85 | 4.354 | 5.177 |
+| Animated WebP | 8.408 | 71.11 / 73.89 | 6.066 | 6.860 |
+| APNG | 8.408 | 70.98 / 73.86 | 4.753 | 5.795 |
 
-All 1,080 transitions produced the expected color on both paths. One
-interval in the third GIF run exceeded two nominal frame periods
-(141.93 ms). The logs do not isolate the cause of that delay. Metal tiles
-were faster than full Core Graphics pages in this paced test. The short,
-back-to-back comparison above had a different draw order and no pacing.
-
-The harness checks image delivery and timing at the renderer boundary.
-It does not measure physical display refresh or SwiftUI scheduling.
+All 1,080 transitions produced the expected color on both paths. The
+longest GIF interval in this control was 73.85 ms. The previous spike
+did not recur even here, so the measurements cannot attribute it solely
+to rendering after the deadline. The short, back-to-back comparison above
+had a different draw order and no pacing.
 
 The standalone sequential benchmark creates a fresh decoder per run and
 times each call to `next()`, including compositing and RGBA output. It
@@ -171,9 +230,9 @@ and p95 pool 360 calls per format. All values are milliseconds.
 
 | Format | Setup | Frame 0 | Frame 60 | Frame 119 | Median | P95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| GIF | 0.114 | 12.547 | 7.849 | 7.819 | 7.876 | 8.068 |
-| Animated WebP | 0.079 | 3.097 | 3.007 | 2.968 | 3.018 | 3.155 |
-| APNG | 0.044 | 4.445 | 4.461 | 4.490 | 4.455 | 4.551 |
+| GIF | 0.098 | 12.453 | 7.880 | 7.909 | 7.888 | 8.323 |
+| Animated WebP | 0.079 | 3.121 | 3.019 | 3.005 | 3.033 | 3.129 |
+| APNG | 0.043 | 4.545 | 4.436 | 4.457 | 4.456 | 4.539 |
 
 Independent indexed decodes use the same in-memory inputs. Values are
 medians of three calls per index. The final column compares the indexed
@@ -181,15 +240,15 @@ and sequential medians at frame 119. Indices are zero-based.
 
 | Format | Indexed 0 | Indexed 60 | Indexed 119 | Speedup at 119 |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 8.028 | 333.653 | 653.390 | 83.6× |
-| Animated WebP | 3.065 | 35.557 | 67.296 | 22.7× |
-| APNG | 4.559 | 119.590 | 232.161 | 51.7× |
+| GIF | 7.938 | 333.115 | 654.210 | 82.7× |
+| Animated WebP | 3.094 | 35.622 | 67.441 | 22.4× |
+| APNG | 4.581 | 119.198 | 232.710 | 52.2× |
 
 The decoder no longer replays earlier frames on each sequential advance.
 Solid-color images exercise full-canvas work but cannot predict the cost
 of complex photographs or multiple simultaneous animations.
 
-## macOS Release · sequential playback
+## Earlier macOS Release · sequential playback
 
 The full Release suite passed 123 tests with three books. The strict audit
 passed all 20 objects and linked products. All 79 GraphicsCore tests passed,
@@ -226,13 +285,13 @@ For each format, both animation frames on the 500 × 250 page had a mean
 absolute RGBA channel difference of 0.3640 between the two renderers.
 The fraction of pixels with any channel differing by more than 32 was 0.2016%.
 
-The playback build also ran the English and Chinese benchmarks on macOS
-at 2064 × 2752. The macOS and iPad samples were measured separately.
+Historical macOS sample values below are from c300ea0b. Later report
+updates had copied iPad timings into this table.
 
 | macOS sample | Metal first / warm, ms | Core Graphics first / warm, ms | Mean absolute RGBA difference | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English 2 | 7.40 / 2.08 | 11.02 / 9.27 | 0.8443 | 0.4449% |
-| Chinese 1 | 10.70 / 1.91 | 20.81 / 14.54 | 0.2836 | 0.0419% |
+| English 2 | 12.69 / 2.03 | 12.46 / 2.66 | 0.8443 | 0.4449% |
+| Chinese 1 | 15.64 / 1.60 | 44.83 / 43.13 | 0.3300 | 0.0837% |
 
 Scroll medians over 36 frames per book were 8.45 / 4.45 ms for English and
 5.89 / 47.28 ms for Chinese (Metal / Core Graphics). Concurrent MVG work was

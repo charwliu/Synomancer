@@ -1246,6 +1246,24 @@ extension LayoutTests {
     }
 
     @MainActor
+    private func animationPage(_ format: String, data: Data, directory: URL) throws -> EBookNativePage {
+        let markup = """
+            <html xmlns="http://www.w3.org/1999/xhtml"><body>
+            <p>Signal flags</p><p><img src="flag.\(format)" width="512" height="384" alt="flag"/></p>
+            <p>Read the next signal.</p></body></html>
+            """
+        try Data(markup.utf8).write(to: directory.appendingPathComponent("chapter.xhtml"))
+        try data.write(to: directory.appendingPathComponent("flag.\(format)"))
+        let book = FileLayoutBook(source: .directory(directory), paths: ["chapter.xhtml"])
+        let chapter = try book.chapter(at: 0)
+        let images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+        let config = EBookLayout.Configuration(viewport: CGSize(width: 1032, height: 1376).bookSize,
+                                                appearance: LayoutAppearance())
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: config, imageDimensions: images)
+        return EBookNativePage(layout: layout, index: 0)
+    }
+
+    @MainActor
     func testAnimatedLargePlayback() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1255,20 +1273,7 @@ extension LayoutTests {
         defer { window.releaseResources() }
         let system = SystemPageRenderer()
         for (format, data) in try largeAnimations() {
-            let markup = """
-                <html xmlns="http://www.w3.org/1999/xhtml"><body>
-                <p>Signal flags</p><p><img src="flag.\(format)" width="512" height="384" alt="flag"/></p>
-                <p>Read the next signal.</p></body></html>
-                """
-            try Data(markup.utf8).write(to: directory.appendingPathComponent("chapter.xhtml"))
-            try data.write(to: directory.appendingPathComponent("flag.\(format)"))
-            let book = FileLayoutBook(source: .directory(directory), paths: ["chapter.xhtml"])
-            let chapter = try book.chapter(at: 0)
-            let images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
-            let config = EBookLayout.Configuration(viewport: CGSize(width: 1032, height: 1376).bookSize,
-                                                    appearance: LayoutAppearance())
-            let layout = try EBookLayout(package: book, chapter: chapter, configuration: config, imageDimensions: images)
-            let input = EBookNativePage(layout: layout, index: 0)
+            let input = try animationPage(format, data: data, directory: directory)
             let player = EBookImagePlayback()
             func snapshot() throws -> EBookTextPageSnapshot {
                 try player.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }

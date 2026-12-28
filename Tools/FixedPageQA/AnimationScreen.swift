@@ -1,0 +1,138 @@
+
+/// Sample the visible hosting window's presentation tree at display-link ticks.
+/// The synthetic flag alternates red and blue. A callback alone is not a frame.
+@MainActor private final class FlagProbe: NSObject {
+    let window: UIWindow
+    let point: CGPoint
+    let pixel: CGContext
+    var ticks = [Double]()
+    var changes = [Double]()
+    var lastBlue: Bool?
+    var invalid = 0
+
+    init(window: UIWindow, point: CGPoint) throws {
+        self.window = window
+        self.point = point
+        pixel = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8,
+            bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        super.init()
+        pixel.translateBy(x: -point.x, y: -point.y)
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let layer = window.layer.presentation(), let data = pixel.data else { return }
+        ticks.append(link.timestamp)
+        pixel.clear(CGRect(origin: point, size: CGSize(width: 1, height: 1)))
+        layer.render(in: pixel)
+        let bytes = data.assumingMemoryBound(to: UInt8.self)
+        guard max(bytes[0], bytes[2]) > 180, min(bytes[0], bytes[2]) < 80 else {
+            invalid += 1
+            return
+        }
+        let blue = bytes[2] > bytes[0]
+        if let lastBlue, lastBlue != blue { changes.append(link.timestamp) }
+        lastBlue = blue
+    }
+}
+
+@MainActor private final class FlagPage: ObservableObject {
+    @Published var image: CGImage
+    @Published var patches = [EBookMetalPatch]()
+    init(_ image: CGImage) { self.image = image }
+}
+
+private struct FlagView: View {
+    @ObservedObject var page: FlagPage
+    var body: some View {
+        EBookAnimationSurface(image: page.image, patches: page.patches, scale: 2)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .ignoresSafeArea()
+    }
+}
+
+extension LayoutTests {
+    @MainActor
+    func testAnimatedScreen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+            .first { $0.activationState == .foregroundActive })
+        let screen = UIWindow(windowScene: scene)
+        screen.windowLevel = .normal + 1
+        let previous = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer {
+            screen.isHidden = true
+            UIApplication.shared.isIdleTimerDisabled = previous
+        }
+        let metal = EBookMetalWindow(renderer: try EBookMetalPageRenderer.makeDefault())
+        defer { metal.releaseResources() }
+        for (format, data) in try largeAnimations() {
+            let input = try animationPage(format, data: data, directory: directory)
+            let warm = EBookImagePlayback()
+            let first = try warm.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }
+            let poster = try await metal.display(.page(first))
+            let plan = try metal.animation(.page(first), player: warm)
+            _ = try await warm.advance()
+            let tiles = try await plan.draw()
+            let tile = try XCTUnwrap(tiles.first)
+            let point = CGPoint(x: (tile.x + tile.image.width / 2) / 2,
+                                y: (tile.y + tile.image.height / 2) / 2)
+            for backend in ["Metal", "System"] {
+                let page = FlagPage(poster)
+                screen.rootViewController = UIHostingController(rootView: FlagView(page: page))
+                screen.isHidden = false
+                try await Task.sleep(for: .milliseconds(200))
+                let probe = try FlagProbe(window: screen, point: point)
+                let link = CADisplayLink(target: probe, selector: #selector(FlagProbe.tick))
+                link.add(to: .main, forMode: .common)
+                defer { link.invalidate() }
+                try await Task.sleep(for: .milliseconds(120))
+                print("Screen probe \(format) \(backend) point=\(point) ticks=\(probe.ticks.count) invalid=\(probe.invalid)")
+                guard probe.lastBlue == false else { return XCTFail("Red poster not visible") }
+                let player = EBookImagePlayback()
+                func snapshot() throws -> EBookTextPageSnapshot {
+                    try player.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }
+                }
+                let frame = try snapshot()
+                var playback = EBookMetalPlayback(animation: try metal.animation(.page(frame), player: player),
+                                                   player: player, scale: 2)
+                let system = SystemPageRenderer()
+                let start = CACurrentMediaTime()
+                var times = [[Double]]()
+                func ms(_ d: Duration) -> Double { d / .milliseconds(1) }
+                for index in 1...120 {
+                    if backend == "Metal" {
+                        let patches = try await playback.next()
+                        page.patches = try XCTUnwrap(patches)
+                        let t = try XCTUnwrap(playback.timing)
+                        times.append([ms(t.decode), ms(t.draw), ms(t.ready), ms(t.wake)])
+                    } else {
+                        let advanced = try await player.advance()
+                        XCTAssertTrue(advanced)
+                        page.image = try system.render(snapshot())
+                    }
+                    if index == 120 { try await Task.sleep(for: .milliseconds(100)) }
+                }
+                link.invalidate()
+                func gaps(_ values: [Double]) -> [Double] {
+                    zip(values, values.dropFirst()).map { ($1 - $0) * 1000 }.sorted()
+                }
+                let ticks = gaps(probe.ticks)
+                let periods = gaps([start] + probe.changes)
+                guard !periods.isEmpty, !ticks.isEmpty else { return XCTFail("No visible transitions") }
+                let count = probe.changes.count
+                let gapsOverBudget = zip(probe.ticks, probe.ticks.dropFirst()).filter { $1 - $0 > 0.025 }.count
+                print("Screen pass \(format) \(backend) changes=\(count) invalid=\(probe.invalid) ticks=\(ticks.count) tickMedian=\(ticks[ticks.count / 2]) tickMax=\(ticks.last!) ticksOver25=\(gapsOverBudget) p95=\(periods[(count * 95 - 1) / 100]) max=\(periods.last!) seconds=\(probe.changes.last! - start)")
+                if !times.isEmpty {
+                    let peaks = (0..<4).map { column in times.map { $0[column] }.max()! }
+                    print("Screen stages \(format) decodeMax=\(peaks[0]) drawMax=\(peaks[1]) readyMax=\(peaks[2]) wakeMax=\(peaks[3])")
+                }
+                XCTAssertEqual(count, 120)
+                XCTAssertEqual(probe.lastBlue, false)
+            }
+        }
+    }
+}

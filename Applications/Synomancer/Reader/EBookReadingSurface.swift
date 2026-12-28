@@ -188,16 +188,10 @@ struct EBookReadingSurface: View {
             Self.renderLog.debug("MVG generation \(metalWindow.generation) \(String(describing: request.mode))")
             if request.animates && player.hasAnimations {
                 let animation = try metalWindow.animation(frame, player: player)
-                var visible = [Int: EBookMetalPatch]()
-                while try await player.advance() {
-                    let updates = try await animation.draw()
-                    guard !updates.isEmpty else { continue }
-                    for patch in updates {
-                        let origin = CGPoint(x: CGFloat(patch.x) / request.scale, y: CGFloat(patch.y) / request.scale)
-                        visible[patch.index] = EBookMetalPatch(image: try patch.image.systemImage(), origin: origin)
-                    }
+                var playback = EBookMetalPlayback(animation: animation, player: player, scale: request.scale)
+                while let patches = try await playback.next() {
                     try Task.checkCancellation()
-                    published = (request, image, visible.keys.sorted().compactMap { visible[$0] })
+                    published = (request, image, patches)
                 }
                 return
             }
@@ -2822,11 +2816,6 @@ private struct EBookSelectionHandle: View {
 }
 #endif
 
-private struct EBookMetalPatch: Sendable {
-    let image: CGImage
-    let origin: CGPoint
-}
-
 private struct EBookMetalOutput: Sendable {
     let image: CGImage
     let patches: [EBookMetalPatch]
@@ -2848,16 +2837,7 @@ private struct EBookMetalSlice: View {
     var body: some View {
         if let output, let origin = output.origins[address] {
             GeometryReader { _ in
-                Image(decorative: output.image, scale: output.scale)
-                    .fixedSize()
-                    .overlay(alignment: .topLeading) {
-                        ForEach(output.patches.indices, id: \.self) { index in
-                            let patch = output.patches[index]
-                            Image(decorative: patch.image, scale: output.scale)
-                                .fixedSize()
-                                .offset(x: patch.origin.x, y: patch.origin.y)
-                        }
-                    }
+                EBookAnimationSurface(image: output.image, patches: output.patches, scale: output.scale)
                     .offset(x: -origin.x - (crop?.minX ?? 0), y: -origin.y - (crop?.minY ?? 0))
             }
             .clipped()
