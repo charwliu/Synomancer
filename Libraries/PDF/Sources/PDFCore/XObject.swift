@@ -294,8 +294,6 @@ extension Interpreter {
                      displayZoom: CGFloat?) throws {
         let viewport = displayZoom.map { (geometry, $0) }
         guard CGPDFArrayGetCount(annotations) <= 4096 else { throw PDFUnsupported("annotation count") }
-        commands.insert(.save, at: 0)
-        commands.append(.restore)
         for i in 0..<CGPDFArrayGetCount(annotations) {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }

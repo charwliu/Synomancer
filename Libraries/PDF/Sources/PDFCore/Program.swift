@@ -127,10 +127,11 @@ public struct PageProgram: Sendable {
     init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
          annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect]) throws {
         self.geometry = geometry
-        let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts,
-                                        printing: annotations == .print)
         let d = try require(page.dictionary)
-        if annotations != .omitted, has(d, "Annots") {
+        let hasAnnotations = annotations != .omitted && has(d, "Annots")
+        let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts,
+                                        printing: annotations == .print, isolateBody: hasAnnotations)
+        if hasAnnotations {
             try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
                                    defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
                                    displayZoom: annotations == .screen ? displayZoom : nil)
@@ -176,7 +177,7 @@ public struct PageProgram: Sendable {
     static func interpret(_ page: CGPDFPage, _ geometry: PageGeometry, _ cache: PageFontCache,
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
                           movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
-                          printing: Bool = false) throws -> Interpreter {
+                          printing: Bool = false, isolateBody: Bool = false) throws -> Interpreter {
         let d = try require(page.dictionary)
         var parent: Dict? = d
         for _ in 0..<64 {
@@ -216,9 +217,13 @@ public struct PageProgram: Sendable {
         corrections?.source = content
         movement?.source = content
         let resources = parent.flatMap { dict($0, "Resources") }
+        // Reserve the save before recording command-indexed glyph clips and
+        // procedure ranges. Inserting it afterwards would shift their indices.
+        if isolateBody { engine.commands.append(.save) }
         let grouped = try engine.beginTransparency(d, resources: resources, pageGroup: true)
         try engine.run(content, resources, depth: 0)
         try engine.endTransparency(grouped)
+        if isolateBody { engine.commands.append(.restore) }
         return engine
     }
 }

@@ -289,10 +289,10 @@ final class Interpreter {
                         let dx = vertical ? 0 : advance * state.horizontal
                         let dy = vertical ? advance : 0
                         text = text.translatedBy(x: dx, y: dy)
-                        if hiddenAt != nil {
-                            guard !state.clipsText else { throw PDFUnsupported("hidden text clipping") }
-                            continue
-                        }
+                        // Optional content suppresses paint and extraction, but
+                        // clipping is graphics state. Accumulate hidden outlines
+                        // with the visible ones until ET installs their union.
+                        if hiddenAt != nil, reading || !clips { continue }
                         if reading {
                             let width = font.width(for: code) / 1000
                             records.append(try ReadingGlyph(text: font.text(code), face: font.readingFace, transform: textPlacement, width: width,
@@ -324,7 +324,9 @@ final class Interpreter {
                         }
                         segments += outline?.count ?? 0
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
-                        glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: id, transform: t, visible: visible))
+                        if hiddenAt == nil {
+                            glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: id, transform: t, visible: visible))
+                        }
                         var clipOutline = outline
                         var bitmapBounds: CGRect?
                         // Screen fills can choose their strike at replay time. For clipping,
@@ -369,7 +371,7 @@ final class Interpreter {
                                 if scale == nil {
                                     var transform = t
                                     let glyph = try require(path.copy(using: &transform))
-                                    let pen = state.strokesText ? try strokeStyle() : nil
+                                    let pen = visible && state.strokesText ? try strokeStyle() : nil
                                     clipGlyphs.append(TextClipGlyph(bitmapBounds: bitmapBounds,
                                                                     path: try GraphicsCG.path(glyph),
                                                                     pen: pen?.style, space: pen?.space))

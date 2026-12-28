@@ -398,6 +398,22 @@ content = b" ".join(decoded(path, ref) for ref in page["contents"])
 assert b"<434142> Tj" in content and b"(XYZ) Tj" in content and b"(HIDE) Tj" in content
 print("Verified saved View and Print rules and original non-view layer streams")
 
+# A hidden glyph must constrain subsequent paint without contributing
+# text. Redacting one point in that outline removes the entire silhouette.
+for suffix, ink in (("print", 0), ("erased", 255)):
+    path = Path(sys.argv[1]) / f"hidden-clip-{suffix}.pdf"
+    doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+    objects = doc["qpdf"][1]
+    assert "/OCProperties" not in layer_object(objects["trailer"]["value"]["/Root"])
+    if shutil.which("pdftoppm"):
+        ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(path)])
+        magic, size, depth, samples = ppm.split(b"\n", 3)
+        assert (magic, size, depth) == (b"P6", b"320 240", b"255")
+        def value(x, y):
+            return samples[3 * (4 * (70 - y) * 320 + 4 * (x - 8))]
+        assert value(18, 52) == ink and value(26, 52) == 255 and value(66, 20) == 0, suffix
+print("Verified hidden glyph clipping and whole-glyph removal from printed and redacted pages")
+
 # ActualText alone can make extraction appear correct. Check both the
 # edited code sequence and the expanded parent and child mappings.
 path = Path(sys.argv[1]) / "rectangular-cmap.pdf"

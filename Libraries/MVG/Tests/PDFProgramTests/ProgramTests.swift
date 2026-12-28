@@ -299,6 +299,22 @@ final class ProgramTests: XCTestCase {
                     try removed.write(to: URL(fileURLWithPath: dir).appendingPathComponent("strike-\(stem)-removed.pdf"))
                 }
                 let a = cid ? "<0024>" : "(A)"
+                if kind.isEmpty {
+                    let hidden = fixture("""
+                        BT /F 16 Tf 6 Tr 20 30 Td /OC /Hide BDC \(a) Tj EMC ET
+                        0 g 8 10 80 60 re f
+                        """, annotation: "/Resources << /Font << /F 6 0 R >> /Properties << /Hide 10 0 R >> >>",
+                        font: font, cid: cid, catalog: "/OCProperties << /OCGs [10 0 R] /D << /BaseState /OFF >> >>",
+                        extraObjects: ["<< /Type /OCG /Name (Clip) >>"])
+                    let scene = try program(hidden)
+                    XCTAssertTrue(scene.glyphs.isEmpty)
+                    XCTAssertNotNil(scene.textClips.values.first?.first?.bitmapBounds)
+                    let shown = try await counts(hidden)
+                    XCTAssertEqual(shown.red, 0)
+                    XCTAssertGreaterThan(shown.black, 500)
+                    let erased = try await counts(redact(hidden, hit))
+                    XCTAssertEqual(erased.black, 0)
+                }
                 for mode in [1, 2, 4, 5, 6, 7] {
                     let source = fixture("""
                         q 2 w BT /F 16 Tf \(mode) Tr 20 30 Td \(a) Tj ET
@@ -9377,21 +9393,89 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture("/Pattern cs /Unknown scn")))
     }
 
-    private func textModeFixture(_ body: String, angle: Int = 0, knockout: Bool = false) throws -> Data {
+    private func textModeFixture(_ body: String, angle: Int = 0, knockout: Bool = false,
+                                 hiddenLayer: Bool = false, marks: String = "") throws -> Data {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
         let font = try Data(contentsOf: root.appendingPathComponent("Tests/Fixtures/PDFVariableCFF2.otf"))
         let group = knockout ? "/Group << /S /Transparency /K true /CS /DeviceRGB >>" : ""
         let alpha = knockout ? "/ExtGState << /Half << /ca .5 /CA .25 >> >>" : ""
+        let properties = hiddenLayer ? "/Properties << /Hide 11 0 R >>" : ""
+        let layers = hiddenLayer ? "/OCProperties << /OCGs [11 0 R] /D << /OFF [11 0 R] >> >>" : ""
         return fixture(body, rotation: angle,
-            annotation: "\(group) /Resources << \(alpha) /Font << /T 10 0 R >> /XObject << /Im 8 0 R >> >>",
-            font: font, openType: true, rgb: true, extraObjects: ["""
+            annotation: "\(marks) \(group) /Resources << \(properties) \(alpha) /Font << /T 10 0 R >> /XObject << /Im 8 0 R >> >>",
+            font: font, openType: true, rgb: true, catalog: layers, extraObjects: ["""
             << /Type /Font /Subtype /Type1 /BaseFont /PDFTest-Regular /Encoding /WinAnsiEncoding
             /FirstChar 65 /LastChar 66 /Widths [600 600]
             /FontDescriptor << /Type /FontDescriptor /FontName /PDFTest-Regular /Flags 32
             /FontBBox [0 0 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200
             /CapHeight 700 /StemV 80 /FontFile3 7 0 R >> >>
-            """])
+            """] + (hiddenLayer ? ["<< /Type /OCG /Name (Hidden) >>"] : []))
+    }
+
+    @MainActor func testHiddenTextClipStateAndPaint() async throws {
+        let expected = try textModeFixture("13 50 8 6 re f 25 50 8 6 re f 65 22 5 5 re f")
+        let control = try await ViewerRevision.load(PDFEditingDocument(data: expected))
+        func pixels(_ image: CGImage) throws -> Data { try XCTUnwrap(image.dataProvider?.data) as Data }
+        for mode in 4...7 {
+            let source = try textModeFixture("""
+                q 1 0 0 rg 0 0 1 RG 4 w BT /T 20 Tf \(mode) Tr 12 42 Td
+                /OC /Hide BDC /Span << /ActualText (Secret) >> BDC (B) Tj EMC EMC 7 Tr (B) Tj ET
+                0 g 8 50 50 10 re f Q 0 g 65 22 5 5 re f
+                """, hiddenLayer: true)
+            let scene = try program(source)
+            XCTAssertEqual(scene.glyphs.map(\.code), [66])
+            XCTAssertEqual(scene.glyphs.first?.transform.tx ?? 0, 16, accuracy: 1e-8)
+            let clips = try XCTUnwrap(scene.textClips.values.first)
+            XCTAssertEqual(clips.count, 2)
+            XCTAssertNil(clips.first?.pen)
+            let text = try PDFReadingSnapshot(data: source).text(1)
+            XCTAssertEqual(text.text, "B")
+            let revision = try await ViewerRevision.load(PDFEditingDocument(data: source))
+            for backend in [PDFDrawingBackend.quartz, .mvg] {
+                let actual = try await revision.image(1, width: 320, backend: backend)
+                let reference = try await control.image(1, width: 320, backend: backend)
+                XCTAssertEqual(try pixels(actual), try pixels(reference), "\(mode) \(backend)")
+            }
+        }
+    }
+
+    @MainActor func testHiddenTextClipEditingAndRedaction() async throws {
+        let marks = "/Annots [<< /Subtype /Square /Rect [62 16 74 28] /C [0 0 0] /IC [0 0 0] /F 4 >>]"
+        let source = try textModeFixture("""
+            q BT /T 20 Tf 7 Tr 12 42 Td /OC /Hide BDC (B) Tj EMC ET
+            0 g 8 10 80 60 re f Q BT /T 12 Tf 0 Tr 38 30 Td (AB) Tj ET
+            """, hiddenLayer: true, marks: marks)
+        let scene = try program(source)
+        let index = try XCTUnwrap(scene.textClips.keys.first)
+        guard case .clip = scene.commands[index] else { return XCTFail("annotation displaced the text clip") }
+        let editor = try PDFEditingDocument(data: source)
+        let runs = try await editor.bodyRuns(page: 1)
+        XCTAssertEqual(runs.map(\.text), ["AB"])
+        let objects = try await editor.pageObjects(page: 1)
+        XCTAssertEqual(objects.count, 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "BA")
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        let cut = CGRect(x: 14, y: 46, width: 1, height: 1)
+        let clean = try PDFRedactedCopy(source: saved, pageCount: 1, regions: [1: [cut]], style: .erase)
+        let reference = try textModeFixture("BT /T 12 Tf 0 Tr 38 30 Td (BA) Tj ET", marks: marks)
+        let control = try PDFRedactedCopy(source: reference, pageCount: 1, regions: [1: [cut]], style: .erase)
+        let actual = try await PDFMetalDocument(data: clean.data).pageImage(page: 1, width: 320)
+        let expected = try await PDFMetalDocument(data: control.data).pageImage(page: 1, width: 320)
+        XCTAssertEqual(try XCTUnwrap(actual.dataProvider?.data) as Data, try XCTUnwrap(expected.dataProvider?.data) as Data)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try clean.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("hidden-clip-erased.pdf"))
+            try vectorPrintSource(saved).write(to: URL(fileURLWithPath: dir).appendingPathComponent("hidden-clip-print.pdf"))
+        }
+    }
+
+    @MainActor func testHiddenSpaceInstallsEmptyTextClip() async throws {
+        let source = layered("BT /F 20 Tf 7 Tr 12 42 Td /OC /Hide BDC ( ) Tj EMC ET 0 g 8 10 80 60 re f")
+        let image = try await PDFMetalDocument(data: source).pageImage(page: 1, width: 160)
+        XCTAssertTrue((try XCTUnwrap(image.dataProvider?.data) as Data).allSatisfy { $0 == 255 })
+        XCTAssertTrue(try program(source).glyphs.isEmpty)
+        XCTAssertTrue(try PDFReadingSnapshot(data: source).text(1).text.isEmpty)
     }
 
     @MainActor func testTextRenderModesAndAccumulatedClips() async throws {
