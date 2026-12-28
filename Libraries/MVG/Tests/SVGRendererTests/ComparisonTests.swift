@@ -7238,6 +7238,57 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallBackgroundMergeDiskCoverage() async throws {
+        // Each third contains one disjoint disk. Neither source-over order
+        // nor reading the background should change its pixel coverage.
+        for alpha in [1.0, 0.8] {
+            for input in ["BackgroundImage", "BackgroundAlpha"] {
+                let drawing = try scene("""
+                <svg width="192" height="64">
+                  <filter id="combine" filterUnits="userSpaceOnUse" x="0" y="0" width="192" height="64">
+                    <feOffset in="\(input)" dx="64" result="copy"/>
+                    <feMerge><feMergeNode in="copy"/><feMergeNode in="SourceGraphic"/></feMerge>
+                  </filter>
+                  <g style="isolation:isolate">
+                    <circle cx="32" cy="32" r="15" fill="#39d" fill-opacity="\(alpha)"/>
+                    <circle cx="160" cy="32" r="15" fill="#39d" fill-opacity="\(alpha)" filter="url(#combine)"/>
+                  </g>
+                </svg>
+                """)
+                let label = "small-background-merge-\(input)-\(alpha)"
+                let metal = try await compare(drawing, label: label, replayRegions: [
+                    PixelRegion(x: 77, y: 21, width: 92, height: 29)
+                ])
+                for pixels in [try system(drawing, 192, 64), metal] {
+                    for column in [1, 2] {
+                        let alphaOnly = column == 1 && input == "BackgroundAlpha"
+                        let ink: SIMD4<Double> = alphaOnly ? [0, 0, 0, 255] : [51, 153, 221, 255]
+                        var peak = [Int](repeating: 0, count: 4)
+                        var changes = 0
+                        for y in 0..<64 {
+                            for x in 0..<64 {
+                                let coverage = diskCoverage(radius: 15, left: abs(Double(x) - 31.5) - 0.5,
+                                                            bottom: abs(Double(y) - 31.5) - 0.5)
+                                let source = (y * 192 + x) * 4
+                                for c in ink.indices {
+                                    let value = Int(pixels[source + column * 64 * 4 + c])
+                                    let expected = Int((ink[c] * alpha * coverage).rounded())
+                                    peak[c] = max(peak[c], abs(value - expected))
+                                    if value != (alphaOnly && c != 3 ? 0 : Int(pixels[source + c])) { changes += 1 }
+                                }
+                            }
+                        }
+                        print(label, column, "peak", peak, "changes", changes)
+                        XCTAssertEqual(changes, 0, label)
+                        for c in ink.indices {
+                            XCTAssertLessThanOrEqual(peak[c], Int(ceil(ink[c] * alpha * sqrt(2.0) / 16)), label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testSmallArithmeticCopyDiskCoverage() async throws {
         // A lone k2 or k3 selects exactly one surface. Make the other
         // transparent so selecting the wrong input also fails at the center.

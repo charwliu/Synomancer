@@ -179,7 +179,8 @@ extension Collection where Element == LayerFilter {
         return allSatisfy {
             switch $0 {
             case .matrix, .componentTransfer, .reference: return true
-            case .composite(let pass, _): return pass.scaledInput != nil
+            case .composite(let pass, _):
+                return pass.scaledInput != nil || (pass.operation == .over && pass.area == nil && pass.inputCrop == nil)
             case .offset(let dx, let dy, _, let passthrough): return passthrough || dx != 0 || dy != 0
             default: return false
             }
@@ -393,8 +394,19 @@ extension PageReplay {
             }
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
+        // A replacement slot is not a transform. When the two branches
+        // merge pointwise, check the retained source and input separately.
+        let preciseContent: Bool
+        if unclipped, layer.inputs.count == 1, let slot = layer.inputs.keys.first,
+           layer.filters.indices.contains(slot), case .composite(let merge, _) = layer.filters.last,
+           merge.operation == .over {
+            preciseContent = layer.filters.prefix(slot).preservesSourceGeometry
+                && layer.filters.dropFirst(slot + 1).preservesSourceGeometry
+        } else {
+            preciseContent = unclipped && layer.inputs.isEmpty && layer.filters.preservesSourceGeometry
+        }
         let content = try raster(layer.content, crop: layer.inputClips == nil ? region : layer.inputClips?.source,
-                                 pagePrecision: unclipped && layer.inputs.isEmpty && layer.filters.preservesSourceGeometry)
+                                 pagePrecision: preciseContent)
         let clip = try layer.clip.map { try raster($0, crop: $0.bounds, isCoverage: true) }
         let mask = try layer.mask.map { try raster($0, crop: $0.bounds, isCoverage: true) }
         var inputs: [Int: LayerRaster] = [:]
