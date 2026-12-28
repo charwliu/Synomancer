@@ -865,6 +865,12 @@ struct EBookReadingSurface: View {
                                     for: address.presentation)
             }
         }
+        #if os(iOS)
+        if let output = published, !output.patches.isEmpty,
+           output.request.sheets.contains(where: { $0.layout === layout && $0.index == index }) {
+            page.hasMetalAnimation = true
+        }
+        #endif
         return page
             .overlay {
                 if metalEnabled && !artworkDrawnBySpread {
@@ -873,6 +879,15 @@ struct EBookReadingSurface: View {
                         .accessibilityHidden(true)
                 }
             }
+            #if os(iOS)
+            .overlay {
+                if pageMode && !joinsSpread && !session.fixed && session.curlsPages {
+                    EBookTurnOverlay(page: page)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            #endif
             .background {
                 GeometryReader { geometry in
                     // Page frames use uncropped page coordinates for selection and reading positions.

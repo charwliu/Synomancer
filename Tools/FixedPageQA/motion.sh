@@ -31,12 +31,18 @@ Path("Applications/Synomancer/Synomancer-iOS.entitlements").write_text('<plist v
 PY
 # Count actual publications and viewport restarts, including native fallback.
 sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/a\
-        MotionCounters.starts += 1
+        MotionCounters.starts += 1\
+        MotionCounters.started = CACurrentMediaTime()
 /animationRevision &+= 1/a\
-                MotionCounters.native += 1
+                MotionCounters.native += 1\
+                MotionCounters.published()
 /published = (request, image, patches)/a\
-                    MotionCounters.metal += 1
+                    MotionCounters.metal += 1\
+                    MotionCounters.published()
 ' Applications/Synomancer/Reader/EBookReadingSurface.swift
+sed -i '' '/private func revealLivePage(right: Bool) {/a\
+            MotionCounters.liveTurns += 1
+' Applications/Synomancer/Reader/EBookPageView.swift
 xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-iPad-Release \
     -configuration Release -destination generic/platform=iOS -derivedDataPath .build/DerivedData/iPad \
     -clonedSourcePackagesDirPath .build/SourcePackages/iPad -disableAutomaticPackageResolution \

@@ -455,6 +455,9 @@ import EBookLayout
 
         init?(_ frame: Frame, continuous: Bool = false) {
             guard case .page(let page) = frame, continuous || page.staticPaper else { return nil }
+            // An animated poster belongs to its live player. Retaining the
+            // backing tile in the neighbor cache duplicates the working set.
+            guard page.surface.artwork.animations.isEmpty else { return nil }
             capture = page.staticContent ? nil : page.captureID
             tableOrigin = page.tableViewport?.contentOrigin
             let art = page.surface.artwork

@@ -1294,6 +1294,7 @@ extension LayoutTests {
         defer { window.releaseResources() }
         let first = try capture()
         let poster = try await window.display(.page(first))
+        XCTAssertEqual(window.cachedBytes, 0, "Animated posters should not occupy the neighbor cache")
         let plan = try window.animation(.page(first), player: player)
         for index in 1...2 {
             let advanced = try await player.advance()

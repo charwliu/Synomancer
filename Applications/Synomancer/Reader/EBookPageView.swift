@@ -132,6 +132,7 @@ struct EBookPageView: View {
     var onSelectLookupWord: ((Range<Int>) -> Void)?
     #endif
     var onSwipe: ((Bool) -> Void)?
+    var hasMetalAnimation = false
     var curlRight: Bool?
     var tableFocus: Int?
     var frameAddress: EBookPageFrames.Address?
@@ -838,6 +839,88 @@ private struct EBookPlatformPage: NSViewRepresentable {
 #elseif os(iOS)
 import UIKit
 
+/// Keep the transition above both the native responder and Metal tiles.
+struct EBookTurnOverlay: UIViewRepresentable {
+    let page: EBookPageView
+
+    func makeUIView(context: Context) -> Surface {
+        let view = Surface()
+        view.isUserInteractionEnabled = false
+        view.clipsToBounds = true
+        return view
+    }
+
+    func updateUIView(_ view: Surface, context: Context) {
+        view.configure(page)
+    }
+
+    final class Surface: UIView {
+        private var page: EBookPageView?
+        private weak var curl: ReaderWebPageCurl?
+        private let fold = CAGradientLayer()
+
+        // Sweep a narrow paper edge over the live destination. The compositor
+        // moves the shadow without freezing either page into a full-size image.
+        private func revealLivePage(right: Bool) {
+            let width = min(bounds.width * 0.12, 100)
+            let start = -width / 2, end = bounds.width + width / 2
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if fold.superlayer == nil { layer.addSublayer(fold) }
+            fold.colors = [UIColor.clear.cgColor, UIColor.black.withAlphaComponent(0.15).cgColor,
+                           UIColor.white.withAlphaComponent(0.18).cgColor, UIColor.clear.cgColor]
+            fold.locations = [0, 0.55, 0.58, 1]
+            fold.startPoint = CGPoint(x: right ? 1 : 0, y: 0.5)
+            fold.endPoint = CGPoint(x: right ? 0 : 1, y: 0.5)
+            fold.bounds = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+            // Keep the model layer outside the view even when the window grows.
+            fold.position = CGPoint(x: start, y: bounds.midY)
+            let sweep = CABasicAnimation(keyPath: "position.x")
+            sweep.fromValue = right ? end : start
+            sweep.toValue = right ? start : end
+            sweep.duration = 0.30
+            sweep.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            fold.add(sweep, forKey: "turn")
+            CATransaction.commit()
+        }
+
+        func configure(_ next: EBookPageView) {
+            let previous = page
+            page = next
+            guard let previous, previous.index != next.index || previous.layout.chapter.spineIndex != next.layout.chapter.spineIndex else { return }
+            curl?.finish()
+            fold.removeAllAnimations()
+            guard let right = next.curlRight, window != nil, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled,
+                  previous.spreadCompanion == nil, next.spreadCompanion == nil,
+                  previous.layout.pages[previous.index].size == next.layout.pages[next.index].size else { return }
+            if previous.playback?.hasAnimations == true || previous.hasMetalAnimation {
+                revealLivePage(right: right)
+                return
+            }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = min(traitCollection.displayScale, 4096 / max(bounds.width, bounds.height))
+            let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
+            func snapshot(_ value: EBookPageView) -> UIImage {
+                renderer.image { context in
+                    value.draw(in: context.cgContext)
+                }
+            }
+            // On entry from a static page the new player may not have
+            // registered its images yet. Inspect the ordinary target draw.
+            let probe = next.playback ?? EBookImagePlayback()
+            let target = probe.capture { snapshot(next) }
+            if probe.hasAnimations {
+                revealLivePage(right: right)
+                return
+            }
+            let overlay = ReaderWebPageCurl(image: snapshot(previous), covering: self)
+            curl = overlay
+            overlay?.reveal(target, sweep: right ? .left : .right,
+                            paper: UIColor(cgColor: EBookTypography.background(next.layout.configuration.appearance.theme).systemColor))
+        }
+    }
+}
+
 private struct EBookPlatformPage: UIViewRepresentable {
     let page: EBookPageView
 
@@ -893,7 +976,6 @@ private struct EBookPlatformPage: UIViewRepresentable {
         private var selectedWord: (word: Range<Int>, displayed: Range<Int>)?
         private var press: PadPress?
         private var movingCursor = false
-        private weak var curl: ReaderWebPageCurl?
 
         func configure(_ next: EBookPageView) {
             let previous = page
@@ -908,23 +990,6 @@ private struct EBookPlatformPage: UIViewRepresentable {
             for gesture in gestureRecognizers ?? [] where gesture is UISwipeGestureRecognizer {
                 gesture.isEnabled = next.onSwipe != nil && next.table?.needsHorizontalScroll != true
             }
-            guard let previous, previous.index != next.index || previous.layout.chapter.spineIndex != next.layout.chapter.spineIndex else { return }
-            curl?.finish()
-            guard let right = next.curlRight, window != nil, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled,
-                  previous.spreadCompanion == nil, next.spreadCompanion == nil,
-                  previous.layout.pages[previous.index].size == next.layout.pages[next.index].size else { return }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(traitCollection.displayScale, 4096 / max(bounds.width, bounds.height))
-            let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
-            func snapshot(_ value: EBookPageView) -> UIImage {
-                renderer.image { context in
-                    value.draw(in: context.cgContext)
-                }
-            }
-            let overlay = ReaderWebPageCurl(image: snapshot(previous), covering: self)
-            curl = overlay
-            overlay?.reveal(snapshot(next), sweep: right ? .left : .right,
-                            paper: UIColor(cgColor: EBookTypography.background(next.layout.configuration.appearance.theme).systemColor))
         }
 
         override func draw(_ rect: CGRect) {

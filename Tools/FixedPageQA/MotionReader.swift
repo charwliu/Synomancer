@@ -7,6 +7,15 @@ import Darwin
     static var metal = 0
     static var native = 0
     static var starts = 0
+    static var liveTurns = 0
+    static var firstUpdates = [Double]()
+    static var started: CFTimeInterval?
+
+    static func published() {
+        guard let start = started else { return }
+        firstUpdates.append((CACurrentMediaTime() - start) * 1000)
+        started = nil
+    }
 }
 
 struct MotionReader: App {
@@ -133,6 +142,9 @@ private func footprint() -> Int {
         MotionCounters.metal = 0
         MotionCounters.native = 0
         MotionCounters.starts = 0
+        MotionCounters.liveTurns = 0
+        MotionCounters.firstUpdates.removeAll()
+        MotionCounters.started = nil
         ticks.removeAll()
         changes = Array(repeating: 0, count: 6)
         previous = Array(repeating: CACurrentMediaTime(), count: 6)
@@ -143,6 +155,9 @@ private func footprint() -> Int {
     }
 
     func report(_ stage: String) {
+        if stage == "motion" {
+            print("MOTION transitions live=\(MotionCounters.liveTurns) firstUpdateMS=\(MotionCounters.firstUpdates)")
+        }
         let gaps = zip(ticks, ticks.dropFirst()).map { ($1 - $0) * 1000 }.sorted()
         guard let maximum = gaps.last else { return }
         let span = ticks.last! - ticks.first!

@@ -48,7 +48,7 @@ The indexed API remains available for random access.
 ## iPad Pro 13-inch M5 · iPadOS 27.3 · Release
 
 On 2026-12-28, FixedPageQA ran on the device using an isolated copy of
-663a1516 plus the simultaneous playback and scrolling changes.
+663a1516 with the EPUB changes through 6a34215c and this page-turn fix.
 The three sample profiles repeated eight tests each. The suite included
 seven raster tests, 15 additional rendering checks, a six-image comparison
 and a single-image screen test. All 48 executions of 32 distinct tests
@@ -74,7 +74,7 @@ of the window presentation layer. Sampling adds work. The figures cannot
 measure physical panel scanout or distinguish obscured artwork from a
 missed update during page turns.
 
-The second pass reversed test order before the retry described below. Changes are the range
+The second pass reversed test order. Changes are the range
 per band across both runs. Window edges can shift counts by one. Gap is
 the longest observed interval ending in a color change. The callback columns
 give the worse run's p95 and overall maximum, then the pooled number over
@@ -85,41 +85,53 @@ does not isolate GPU allocations. All intervals are in ms.
 
 | Mode / backend | Phase | Changes | Gap | Callback p95 / max | >25 | Unknown / callbacks | Peak MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| scroll / Metal | steady | 120 | 84.58 | 23.13 / 24.76 | 0 | 0 / 1008 | 486.1–640.0 |
-| scroll / Metal | motion | 48 | 87.50 | 22.39 / 24.28 | 0 | 0 / 388 | 469.8–604.8 |
-| scroll / Metal | settled | 20 | 83.66 | 22.69 / 23.88 | 0 | 0 / 170 | 467.2–604.0 |
-| scroll / CG | steady | 120 | 75.84 | 16.13 / 17.04 | 0 | 0 / 1777 | 356.3–375.9 |
-| scroll / CG | motion | 48 | 77.35 | 16.91 / 20.37 | 0 | 0 / 696 | 348.0–367.8 |
-| scroll / CG | settled | 20 | 75.86 | 16.07 / 25.00 | 1 | 0 / 298 | 348.0–367.3 |
-| page / Metal | steady | 121 | 88.83 | 21.79 / 25.03 | 9 | 0 / 1030 | 498.5–625.2 |
-| page / Metal | motion | 45–48 | 174.26 | 34.62 / 68.49 | 78 | 0 / 311 | 786.7–864.2 |
-| page / Metal | settled | 21 | 88.15 | 21.83 / 22.49 | 0 | 0 / 174 | 552.6–679.2 |
-| page / CG | steady | 120 | 83.33 | 8.33 / 16.67 | 0 | 0 / 1991 | 486.2 |
-| page / CG | motion | 29–32 | 433.33 | 29.69 / 52.20 | 50 | 19 / 527 | 738.6–739.6 |
-| page / CG | settled | 20 | 83.33 | 8.33 / 16.67 | 0 | 0 / 333 | 522.1–523.0 |
+| scroll / Metal | steady | 120–121 | 91.67 | 22.71 / 24.04 | 0 | 0 / 1013 | 624.7–639.8 |
+| scroll / Metal | motion | 48 | 90.30 | 22.53 / 24.86 | 0 | 0 / 396 | 607.8–609.4 |
+| scroll / Metal | settled | 20 | 91.00 | 22.63 / 23.81 | 0 | 0 / 170 | 607.8–607.9 |
+| scroll / CG | steady | 120 | 76.00 | 16.24 / 17.29 | 0 | 0 / 1782 | 375.7–503.8 |
+| scroll / CG | motion | 48 | 77.58 | 17.32 / 21.06 | 0 | 0 / 697 | 369.2–496.0 |
+| scroll / CG | settled | 20 | 75.81 | 16.21 / 16.67 | 0 | 0 / 297 | 368.7–495.6 |
+| page / Metal | steady | 120 | 91.67 | 22.09 / 25.00 | 2 | 0 / 1010 | 474.8–604.8 |
+| page / Metal | motion | 45–47 | 158.33 | 22.62 / 33.33 | 10 | 0 / 392 | 595.2–702.2 |
+| page / Metal | settled | 20 | 91.67 | 21.87 / 22.87 | 0 | 0 / 170 | 517.9–647.4 |
+| page / CG | steady | 120 | 75.00 | 8.33 / 16.67 | 0 | 0 / 2017 | 486.1–486.2 |
+| page / CG | motion | 48 | 82.96 | 8.33 / 25.00 | 1 | 0 / 775 | 485.3–485.6 |
+| page / CG | settled | 20 | 75.00 | 8.33 / 16.67 | 0 | 0 / 339 | 484.9–485.0 |
 
-One Core Graphics scroll launch returned no measurements and was repeated
-after the sample profiles. Only complete logs enter the table. Publication
-counters confirmed the requested backend. The original build showed only
-15 changes per image over a scroll sequence, with gaps of 413.26 ms on
-Metal and 408.52 ms on Core Graphics. Each scroll offset had been treated
-as a new playback request, resetting decoders to the poster.
+The earlier reader rendered two full-page snapshots on the main thread
+and generated a page curl over frozen content. Animated turns now use a
+300 ms moving paper edge above the live view. This covers both renderers.
+Static pages keep the snapshot curl. When entering from a static page, the
+target draw checks for animations before committing to the curl. Animated
+Metal posters bypass the adjacent-page cache. The six-image test checks
+zero retained cache bytes on a fresh window and verifies two states byte
+for byte against full Metal. Both had zero MAE against Core Graphics.
 
-Native page views now keep the same player while their origins move.
-Metal anchors animation tiles to the visible sheets and translates the
-result with the view. This is bounded to 16 Mi pixels and 16,384 pixels
-per edge. Larger unions retain viewport rendering. Changing visible sheets
-can still restart playback. Simultaneously registered images share a first
-paint time, avoiding redundant native redraws. Neither scroll run on either
-backend restarted playback. In a separate six-image pixel test both sampled
-states matched full Metal exactly and had zero MAE against Core Graphics.
+The comparison uses the largest sampled turn footprint across two final runs
+of each build. Allocation and refresh scheduling vary across launches.
+First update measures the new display task's start to the first Metal
+patch publication or native redraw request, excluding chapter loading and
+subsequent display latency. There were eight turns per backend.
 
-Every turn reached its destination, with one new display request per turn.
-Core Graphics showed fewer visible color changes and more unreadable bands
-during turns. Both paths still have longer callback gaps during transitions.
-The old and new chapters start distinct timelines and the turning sheet can
-cover the new one. A count deficit here cannot be converted into an exact
-animation drop rate. Neither path showed a persistent stall after turning.
+| Backend | Previous MiB | Current MiB | Reduction | First update median / max, ms |
+| --- | ---: | ---: | ---: | ---: |
+| Metal | 864.2 | 702.2 | 18.7% | 76.60 / 82.48 |
+| Core Graphics | 739.6 | 485.6 | 34.3% | 78.56 / 80.34 |
+
+Two earlier engineering runs per backend before first-update instrumentation
+also showed no unreadable bands. Their worst turn gaps were 138.74 ms on
+Metal and 158.33 ms on Core Graphics, with peak footprints of 719.1 and
+486.0 MiB. The shorter final Core Graphics gap is not a hard upper bound.
+
+All four turns per session used the live transition and reached the expected
+chapter with one display request each. Each chapter starts a fresh timeline.
+The poster may match the previous chapter's last color. This can lengthen
+the observed color interval across a boundary even when the player updates.
+The earlier worst color gaps were 174.26 ms on Metal and 433.33 ms on Core
+Graphics, with 19 unclassifiable Core Graphics samples. The regression check
+requires all six bands, a first update within two nominal periods and no
+color gap above three periods. These tests do not establish zero physical
+display drops. Neither scroll pass restarted playback on either backend.
 
 ### SwiftUI presentation and GIF pacing
 
@@ -151,12 +163,12 @@ poster and final-frame observation windows. All intervals are in ms.
 
 | Format | Backend | Changes | Period p95 / max | Max callback gap |
 | --- | --- | ---: | ---: | ---: |
-| GIF | Metal | 120 / 120 | 75.00 / 81.75 | 8.37 |
-| GIF | Core Graphics | 120 / 120 | 75.00 / 83.29 | 8.37 |
-| Animated WebP | Metal | 120 / 120 | 75.00 / 81.82 | 8.37 |
-| Animated WebP | Core Graphics | 120 / 120 | 75.00 / 81.71 | 18.21 |
-| APNG | Metal | 120 / 120 | 75.00 / 81.78 | 8.33 |
-| APNG | Core Graphics | 120 / 120 | 75.00 / 81.73 | 17.65 |
+| GIF | Metal | 120 / 120 | 75.00 / 81.37 | 8.37 |
+| GIF | Core Graphics | 120 / 120 | 75.00 / 81.89 | 8.37 |
+| Animated WebP | Metal | 120 / 120 | 75.00 / 81.80 | 8.37 |
+| Animated WebP | Core Graphics | 120 / 120 | 75.00 / 83.33 | 18.76 |
+| APNG | Metal | 120 / 120 | 75.00 / 81.75 | 8.33 |
+| APNG | Core Graphics | 120 / 120 | 75.00 / 81.80 | 17.90 |
 
 All 720 expected color transitions were observed. No samples were
 unclassifiable. The median callback interval was 8.33 ms in every pass.
@@ -172,9 +184,9 @@ the deadline before hopping to the UI actor.
 
 | Format | Max decode | Max draw | Min lead | Max wake delay |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 37.50 | 4.97 | 27.51 | 1.25 |
-| Animated WebP | 25.38 | 7.12 | 39.08 | 1.25 |
-| APNG | 29.74 | 6.61 | 35.06 | 1.26 |
+| GIF | 37.30 | 5.07 | 27.06 | 1.26 |
+| Animated WebP | 24.80 | 7.54 | 39.55 | 1.26 |
+| APNG | 31.60 | 6.05 | 33.03 | 1.27 |
 
 ### English and Chinese EPUB samples
 
@@ -191,16 +203,16 @@ MAE below 3 and fewer than 5.5% of pixels above 32.
 
 | Page | Metal first / warm, ms | Core Graphics first / warm, ms | MAE | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English 2 | 7.36 / 2.02 | 10.72 / 8.64 | 0.8443 | 0.4449% |
-| Chinese 1 | 10.87 / 1.91 | 20.77 / 14.51 | 0.2836 | 0.0419% |
+| English 2 | 7.46 / 2.02 | 11.39 / 9.27 | 0.8443 | 0.4449% |
+| Chinese 1 | 10.69 / 1.94 | 21.01 / 14.64 | 0.2836 | 0.0419% |
 
 The scroll test includes cached pixels and strip updates. Values are
 medians of 36 viewport renders per book.
 
 | Scroll sequence | Metal, ms | Core Graphics, ms | MAE | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English | 9.07 | 8.43 | 0.6496 | 0.3467% |
-| Chinese | 3.94 | 17.35 | 0.3216 | 0.0544% |
+| English | 8.97 | 8.79 | 0.6496 | 0.3467% |
+| Chinese | 3.85 | 17.60 | 0.3216 | 0.0544% |
 
 ### Animated inline artwork
 
@@ -234,9 +246,9 @@ Full renders alternate the two snapshots and vary backend order.
 
 | Format | Decode 0 | Decode 1 | Metal tile | Metal full | Core Graphics full |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| GIF | 0.157 | 0.261 | 1.375 | 2.174 | 0.608 |
-| Animated WebP | 0.074 | 0.097 | 1.793 | 2.165 | 0.588 |
-| APNG | 0.083 | 0.112 | 1.760 | 2.184 | 0.590 |
+| GIF | 0.154 | 0.258 | 1.386 | 2.249 | 0.610 |
+| Animated WebP | 0.074 | 0.097 | 1.637 | 2.181 | 0.585 |
+| APNG | 0.079 | 0.108 | 1.763 | 2.156 | 0.558 |
 
 Both frames in all three formats had MAE 0.2866 and 0.0544% of pixels
 above 32 against Core Graphics.
@@ -252,9 +264,9 @@ the median of 12 calls per format, in tile, full Metal, Core Graphics order.
 
 | Format | Metal tile | Metal full | Core Graphics full | Metal time saved |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 3.133 | 7.725 | 2.678 | 59.4% |
-| Animated WebP | 3.091 | 7.890 | 2.555 | 60.8% |
-| APNG | 3.086 | 7.860 | 2.620 | 60.7% |
+| GIF | 3.120 | 7.794 | 2.670 | 60.0% |
+| Animated WebP | 3.100 | 7.985 | 2.622 | 61.2% |
+| APNG | 3.133 | 7.932 | 2.623 | 60.5% |
 
 For both sizes the regional Metal path reduced draw time compared with
 full Metal. Core Graphics remained faster on these sparse pages.
@@ -276,9 +288,9 @@ and the maximum is over all three runs. Loop times are medians against an 8.40 s
 
 | Format | Loop, s | Period p95 / max, ms | Metal tile, ms | Core Graphics full, ms |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 8.406 | 70.68 / 73.88 | 4.287 | 5.165 |
-| Animated WebP | 8.408 | 70.95 / 73.84 | 6.024 | 6.838 |
-| APNG | 8.407 | 70.85 / 73.72 | 4.703 | 5.851 |
+| GIF | 8.399 | 70.72 / 72.20 | 4.297 | 5.187 |
+| Animated WebP | 8.401 | 71.18 / 72.31 | 6.043 | 6.901 |
+| APNG | 8.400 | 71.04 / 73.99 | 4.724 | 5.810 |
 
 All 1,080 transitions produced the expected color on both paths. The
 control measures renderer completion independently of display timing.
@@ -293,9 +305,9 @@ and p95 pool 360 calls per format. All values are milliseconds.
 
 | Format | Setup | Frame 0 | Frame 60 | Frame 119 | Median | P95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| GIF | 0.106 | 12.938 | 7.890 | 7.854 | 7.880 | 8.372 |
-| Animated WebP | 0.079 | 3.080 | 3.040 | 3.043 | 3.057 | 3.179 |
-| APNG | 0.046 | 4.505 | 4.483 | 4.473 | 4.485 | 4.575 |
+| GIF | 0.108 | 13.132 | 7.912 | 7.933 | 7.906 | 8.250 |
+| Animated WebP | 0.075 | 3.155 | 3.030 | 3.090 | 3.057 | 3.166 |
+| APNG | 0.043 | 4.505 | 4.513 | 4.507 | 4.493 | 4.584 |
 
 Independent indexed decodes use the same in-memory inputs. Values are
 medians of three calls per index. The final column compares the indexed
@@ -303,9 +315,9 @@ and sequential medians at frame 119. Indices are zero-based.
 
 | Format | Indexed 0 | Indexed 60 | Indexed 119 | Speedup at 119 |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 8.061 | 333.414 | 653.177 | 83.2× |
-| Animated WebP | 3.183 | 35.501 | 66.945 | 22.0× |
-| APNG | 4.637 | 119.193 | 231.806 | 51.8× |
+| GIF | 7.975 | 333.847 | 653.125 | 82.3× |
+| Animated WebP | 3.170 | 35.556 | 67.569 | 21.9× |
+| APNG | 4.617 | 119.230 | 232.538 | 51.6× |
 
 The decoder no longer replays earlier frames on each sequential advance.
 Solid-color images exercise full-canvas work but cannot predict the cost
