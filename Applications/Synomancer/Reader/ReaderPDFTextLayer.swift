@@ -512,15 +512,6 @@ enum ReaderPDFExportData {
         }
     }
 
-    // Some PDFKit versions write the /DA content string as a PDF name.
-    // Share the decoder with the incremental writer for older revisions.
-    static func legacyFreeTextAppearance(in dictionary: CGPDFDictionaryRef?) -> String? {
-        var name: UnsafePointer<CChar>?
-        guard let dictionary, CGPDFDictionaryGetName(dictionary, "DA", &name), let name,
-              let bytes = IncrementalPDF.appearanceBytes(String(cString: name)) else { return nil }
-        return String(bytes: bytes, encoding: .utf8)
-    }
-
     static func restoringAnnotationProperties(in bytes: Data, from source: PDFDocument) throws -> Data {
         let bytes = try restoringMarkupGeometry(in: bytes, from: source)
         let named = try restoringStampNames(in: bytes, from: source)
@@ -559,7 +550,7 @@ enum ReaderPDFExportData {
                 guard CGPDFArrayGetDictionary(array, position, &entry), let entry,
                       CGPDFDictionaryGetName(entry, "Subtype", &subtype), let subtype,
                       String(cString: subtype) == "FreeText",
-                      let appearance = legacyFreeTextAppearance(in: entry) else { continue }
+                      let appearance = ReaderPDFAnnotations.legacyFreeTextAppearance(in: entry) else { continue }
                 let hex = appearance.utf8.map { String(format: "%02X", $0) }.joined()
                 changes[index, default: [:]][position, default: [:]]["DA"] = "<\(hex)>"
             }
@@ -2633,12 +2624,13 @@ private struct IncrementalPDF {
     private func hasButtonAppearance(_ widget: [String: PDFValue], named name: String) -> Bool {
         guard let entry = widget["AP"], let appearance = try? dictionary(entry),
               let normal = appearance["N"], let states = try? dictionary(normal) else { return false }
-        return states.keys.contains { Self.decodeName(Array($0.utf8)) == Self.decodeName(Array(name.utf8)) }
+        let decoded = ReaderPDFAnnotations.decodeName(Array(name.utf8))
+        return states.keys.contains { ReaderPDFAnnotations.decodeName(Array($0.utf8)) == decoded }
     }
 
     private func matchesName(_ value: PDFValue?, _ name: String) -> Bool {
         guard let value, case .name(let current) = value.kind else { return false }
-        return Self.decodeName(Array(current.utf8)) == Self.decodeName(Array(name.utf8))
+        return ReaderPDFAnnotations.decodeName(Array(current.utf8)) == ReaderPDFAnnotations.decodeName(Array(name.utf8))
     }
 
     private func bounds(in entries: [String: PDFValue]) -> CGRect? {
@@ -2923,36 +2915,10 @@ private struct IncrementalPDF {
         }
     }
 
-    static func appearanceBytes(_ name: String) -> [UInt8]? {
-        guard name.utf8.count <= 8192 else { return nil }
-        // PDFKit can serialize /DA as a Name and escape already-escaped text a second time.
-        var decoded = Self.decodeName(Array(name.utf8))
-        if !String(decoding: decoded, as: UTF8.self).contains(" Tf") { decoded = Self.decodeName(decoded) }
-        guard String(decoding: decoded, as: UTF8.self).contains(" Tf") else { return nil }
-        if decoded.first != 47 { decoded.insert(47, at: 0) }
-        return decoded
-    }
-
     private func appearanceString(_ name: String) -> Data? {
-        guard let decoded = Self.appearanceBytes(name) else { return nil }
+        guard let decoded = ReaderPDFAnnotations.appearanceBytes(name) else { return nil }
         let hex = decoded.map { String(format: "%02X", $0) }.joined()
         return Data("<\(hex)>".utf8)
-    }
-
-    private static func decodeName(_ escaped: [UInt8]) -> [UInt8] {
-        var decoded: [UInt8] = []
-        var index = 0
-        while index < escaped.count {
-            if escaped[index] == 35, index + 2 < escaped.count,
-               let byte = UInt8(String(decoding: escaped[(index + 1)...(index + 2)], as: UTF8.self), radix: 16) {
-                decoded.append(byte)
-                index += 3
-            } else {
-                decoded.append(escaped[index])
-                index += 1
-            }
-        }
-        return decoded
     }
 
     private func uncompressedFont(after value: PDFValue, entries: [String: PDFValue]) -> Data? {

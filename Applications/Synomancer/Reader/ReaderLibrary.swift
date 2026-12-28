@@ -1860,68 +1860,20 @@ actor ReaderLibrary {
         guard state.versions == (try annotationVersions(scope, in: database)) else { throw ReaderFailure.pdfMarkChanged }
         let selected = try book.pdfRevisionID.flatMap { try pdfRevision($0, for: book.id) }
         let indices = try PDFEditingDocument.sourcePageOrder(in: data, editionLength: prefix)
-        guard indices.count == catalog.pageCount, indices.count <= ReaderPDFRevision.maximumPages else {
+        let changes: ReaderPDFAnnotationChanges
+        do {
+            changes = try ReaderPDFAnnotationChanges(catalog: catalog, scope: scope, indices: indices,
+                selected: selected?.pages, entries: entries, versions: state.versions,
+                marks: pdfMarks(for: scope, database: database)) { id in
+                try database.pdfAnnotationVersion(id) != nil || database.read(.pdfMark, id: id, as: ReaderPDFMark.self) != nil
+            }
+        } catch ReaderPDFAnnotationChanges.Failure.invalid {
             throw ReaderFailure.unsupportedPDFEdit
+        } catch ReaderPDFAnnotationChanges.Failure.conflict {
+            throw ReaderFailure.pdfMarkChanged
         }
-        let marks = try pdfMarks(for: scope, database: database)
-        let byID = Dictionary(uniqueKeysWithValues: marks.map { ($0.id, $0) })
-        var byName = [String: ReaderPDFEmbeddedAnnotation]()
-        var embedded = [String: ReaderPDFEmbeddedAnnotation]()
-        for entry in entries {
-            guard entry.isValid, byName.updateValue(entry, forKey: entry.name) == nil,
-                  embedded.updateValue(entry, forKey: entry.id) == nil else {
-                throw ReaderFailure.unsupportedPDFEdit
-            }
-        }
-        var pages = Set<String>()
-        var names = Set<String>()
-        var seen = Set<String>()
-        var edits = [ReaderPDFMarkEdit]()
-        var budget = 1_000_000
-        for (offset, number) in indices.enumerated() {
-            try Task.checkCancellation()
-            guard let number else { continue }
-            let pageID: String
-            if let selected {
-                guard selected.pages.indices.contains(number - 1) else { throw ReaderFailure.unsupportedPDFEdit }
-                pageID = selected.pages[number - 1]
-            } else { pageID = ReaderPDFAnchor.originalID(at: number - 1) }
-            guard pages.insert(pageID).inserted else { throw ReaderFailure.unsupportedPDFEdit }
-            try catalog.forEachAnnotation(on: offset + 1, inspectName: { name in
-                budget -= 1
-                guard budget >= 0 else { throw ReaderFailure.unsupportedPDFEdit }
-                if byName[name] != nil || UUID(uuidString: name) != nil {
-                    guard names.insert(name).inserted else { throw ReaderFailure.unsupportedPDFEdit }
-                }
-            }) { record, dictionary in
-                guard let name = record.name else { return }
-                if let entry = byName[name] {
-                    guard entry.pageID == pageID, seen.insert(name).inserted else { throw ReaderFailure.unsupportedPDFEdit }
-                    guard let mark = byID[entry.id], state.versions[entry.id] == entry.version else { return }
-                    guard (mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)) == pageID else {
-                        throw ReaderFailure.pdfMarkChanged
-                    }
-                    if let updated = ReaderPDFAnnotations.fileRevision(of: mark, record: record), updated != mark {
-                        edits.append(.init(before: mark, after: updated))
-                    }
-                } else if let mark = ReaderPDFAnnotations.newFileMark(record, in: dictionary, pageID: pageID,
-                              index: ReaderPDFAnchor.originalIndex(of: pageID) ?? number - 1, scope: scope) {
-                    guard embedded[mark.id] == nil, byID[mark.id] == nil, try database.pdfAnnotationVersion(mark.id) == nil,
-                          try database.read(.pdfMark, id: mark.id, as: ReaderPDFMark.self) == nil else {
-                        throw ReaderFailure.pdfMarkChanged
-                    }
-                    edits.append(.init(before: nil, after: mark))
-                }
-            }
-        }
-        for entry in entries where pages.contains(entry.pageID) && !seen.contains(entry.name) {
-            // A protected or malformed annotation filtered by the catalog is
-            // not a deletion. Never infer deletion from an unreadable entry.
-            guard !names.contains(entry.name) else { throw ReaderFailure.unsupportedPDFEdit }
-            if let mark = byID[entry.id], state.versions[entry.id] == entry.version {
-                edits.append(.init(before: mark, after: nil))
-            }
-        }
+        let edits = changes.edits
+        let embedded = changes.embedded
         guard !edits.isEmpty else { return 0 }
         let record = try pdfSaveDirectory(book).appending(path: "saved.json")
         let previous = try Data(contentsOf: record)

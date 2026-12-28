@@ -1,19 +1,6 @@
 import Foundation
 import Synchronization
 
-struct ReaderBookGeneration: Codable, Equatable, Hashable, Sendable {
-    let bookID: String
-    let number: Int
-
-    var key: String { "\(bookID):\(number)" }
-
-    var isValid: Bool {
-        ReaderCloudMerge.isFingerprint(bookID) && (0...Int(Int32.max)).contains(number)
-    }
-
-    var originalFilenameStem: String { number == 0 ? bookID : "\(bookID).\(number)" }
-}
-
 /// An edition identity explicitly copied by a library backup restore.
 /// The owning book or revision also supplies the book ID and file fingerprint.
 struct ReaderRestoredBookSource: Codable, Hashable, Sendable {

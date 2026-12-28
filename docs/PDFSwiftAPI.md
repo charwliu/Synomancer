@@ -83,6 +83,14 @@ macOS 客户端可以在主线程调用 `document.printOperation(for: info, scal
 
 文档锁定、禁止打印或无法构建打印外观时，上述接口返回 `nil`。已解锁的加密文档可按权限逐页栅格化打印。加密页含需打印的批注时，直接调用上述接口返回 `nil`，请使用独立阅读器的打印入口绘制批注。普通文档的只读预览也使用矢量打印。独立阅读器对受保护的未加密表单使用 300 DPI 位图，避免把表单对象传给打印系统。对已解锁且允许打印的加密文件，阅读器从原文件核对标准安全处理程序的打印权限。允许高质量打印时按 300 DPI 生成位图，仅允许低质量打印或无法确认质量时按 150 DPI 生成。宿主使用所有者权限打开时按 300 DPI 生成。位图长边最多 4096 像素，大幅面页面的实际分辨率可能更低。打印中间数据可能含有历史内容，只能用于绘制，不能作为导出或涂黑副本。
 
+## 书库批注回写
+
+独立阅读器从打开时的书库快照生成可编辑副本。保存文件和把批注更新到书库是两步操作。回写前，宿主核对保存文件、书籍版本和批注版本，再由 `ReaderPDFAnnotationChanges` 按原始页标识与批注名称比较记录。页面重排后批注跟随原页，删除整页不会删除书库中的批注。文件中仍有同名条目却无法读取、名称重复或新标识已被占用时，宿主拒绝回写。
+
+`ReaderPDFMarks`、`ReaderPDFAnnotations` 和 `ReaderPDFAnnotationChanges` 这三个源文件可以独立于系统 PDFKit 编译。旧阅读器使用的系统批注对象和页面适配保留在 `ReaderPDFKitAnnotations.swift`。宿主应用仍链接 PDFKit。
+
 ## 验证
 
 在 macOS 项目根目录执行 `bash Tests/run-pdf-core.sh`，用仅包含 PDF 和 GraphicsCore 两个包的客户端验证选区、搜索、批注和目录保存重开。执行 `bash Tests/run-pdf-independent.sh` 可继续验证渲染器和样书。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。目录与链接使用独立模块写入，再由两个客户端分别检查层级、跳转坐标及网址。本机系统 PDFKit 在测试文件中未保存新建目录，未将系统写入目录列为通过项。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。
+
+`Tests/PDFLibraryMarksCheck.swift` 由独立测试脚本编译并检查链接。它使用三本测试书中写入的高亮、便签、墨迹、文本框、椭圆、箭头、折线和多边形，验证导入、编码、保存重开、审阅状态和冲突处理。数据库事务及书库重开另由 `Tests/run-reader-library-tests.sh` 的 `--pdf-native-import`、`--pdf-annotation-snapshots` 和 `--pdf-save` 用例验证。

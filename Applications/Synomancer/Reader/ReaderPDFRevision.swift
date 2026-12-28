@@ -32,47 +32,10 @@ struct ReaderPDFRevision: Codable, Equatable, Identifiable, Sendable {
     var retired: Bool?
     var details: ReaderRevisionDetails?
 
-    static let maximumPages = 12_000
+    static let maximumPages = ReaderPDFAnchor.maximumPages
 }
 
-struct ReaderPDFEmbeddedAnnotation: Codable, Hashable, Sendable {
-    let id: String
-    let pageID: String
-    let version: String
-    var nativeOriginID: String?
-    var embeddedID: String?
-
-    var name: String { embeddedID ?? id }
-
-    var isValid: Bool {
-        (UUID(uuidString: id) != nil || ReaderCloudMerge.isFingerprint(id))
-            && (UUID(uuidString: name) != nil || ReaderCloudMerge.isFingerprint(name))
-            && (nativeOriginID.map(ReaderCloudMerge.isFingerprint) ?? true)
-            && ReaderPDFAnnotationVersion.counter(of: version) != nil
-    }
-
-    static func valid(_ entries: [Self], on pages: [String]) -> Bool {
-        entries.isEmpty || valid(entries, on: ReaderPDFPageOrder(pages))
-    }
-
-    static func valid(_ entries: [Self], on order: ReaderPDFPageOrder) -> Bool {
-        var ids = Set<String>()
-        var names = Set<String>()
-        return entries.allSatisfy {
-            $0.isValid && order.indices[$0.pageID] != nil &&
-                ids.insert($0.id).inserted && names.insert($0.name).inserted
-        }
-    }
-}
-
-enum ReaderPDFAnnotationVersion {
-    static func counter(of version: String) -> UInt64? {
-        guard version.utf8.count == 54, version.hasPrefix("p"), version.dropFirst(17).first == "-",
-              UUID(uuidString: String(version.dropFirst(18))) != nil,
-              let count = UInt64(version.dropFirst().prefix(16), radix: 16), count > 0 else { return nil }
-        return count
-    }
-
+extension ReaderPDFAnnotationVersion {
     static func next(after versions: [String]) throws -> String {
         let count = versions.compactMap(counter(of:)).max() ?? 0
         guard count < UInt64.max else { throw ReaderFailure.invalidCloudData }
@@ -141,29 +104,13 @@ struct ReaderFileIdentity: Codable, Equatable, Sendable {
     }
 }
 
-/// Keep the ordered IDs and their reverse lookup together across revision changes.
-struct ReaderPDFPageOrder: Sendable {
-    let ids: [String]
-    let indices: [String: Int]
-
-    init(_ ids: [String]) {
-        self.ids = ids
-        indices = Dictionary(ids.enumerated().lazy.map { ($0.element, $0.offset) },
-                             uniquingKeysWith: { first, _ in first })
-    }
-
+extension ReaderPDFPageOrder {
     func index(for location: ReaderLocation) -> Int? {
         ReaderPDFAnchor.pageID(for: location).flatMap { indices[$0] }
     }
-
-    func index(for mark: ReaderPDFMark) -> Int? {
-        indices[mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)]
-    }
 }
 
-enum ReaderPDFAnchor {
-    static func originalID(at index: Int) -> String { "original-\(index)" }
-
+extension ReaderPDFAnchor {
     static func originalPages(count: Int) -> [String] {
         (0..<count).map(originalID(at:))
     }
@@ -184,13 +131,6 @@ enum ReaderPDFAnchor {
             return max(0, Int(ceil(fraction * Double(pages.count))) - 1)
         }
         return min(max(0, location.pageIndex ?? 0), pages.count - 1)
-    }
-
-    static func originalIndex(of value: String) -> Int? {
-        if let number = value.split(separator: "-").last, value.hasPrefix("original-"),
-           let index = Int(number), index >= 0, index < ReaderPDFRevision.maximumPages,
-           value == originalID(at: index) { return index }
-        return nil
     }
 
     static func valid(_ value: String) -> Bool {

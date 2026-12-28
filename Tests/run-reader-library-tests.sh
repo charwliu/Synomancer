@@ -22,14 +22,14 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 
 sources=(
-    ReaderAIAnswer ReaderAIAnswerTitleDraft ReaderAIBookSummary ReaderAICitation ReaderAIConversationHistory ReaderAINoteProvenance ReaderAIPDFCitation ReaderAIQuestion ReaderBackup ReaderBookGeneration ReaderCitedPDFView ReaderCitedPDFResolution ReaderCloudAssetJournal ReaderCloudAssets ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase ReaderGitHubNotes
+    ReaderAIAnswer ReaderAIAnswerTitleDraft ReaderAIBookSummary ReaderAICitation ReaderAIConversationHistory ReaderAINoteProvenance ReaderAIPDFCitation ReaderAIQuestion ReaderBackup ReaderBookGeneration ReaderBookIdentity ReaderCitedPDFView ReaderCitedPDFResolution ReaderCloudAssetJournal ReaderCloudAssets ReaderCloudMerge ReaderCloudRetry ReaderCollectionOrder ReaderDatabase ReaderGitHubNotes
     ReaderEbookPageFooter ReaderEbookPosition ReaderMacWindowSlot EBookAnchor EPUBArchive EBookChapter EBookCSS EPUBImport
     EPUBPackage EBookPageView EBookSession EBookSpeech EBookSpineSelection EBookSpread EBookText ReaderReflowSession
     KF8ReflowPublication KindleFile
     ReaderCodeHighlighter ReaderModules
     MOBI6Publication
     ReaderBookFolder ReaderKnowledge ReaderKnowledgeExport ReaderKnowledgeQuestion ReaderPARA ReaderLibrary ReaderMarkdownDocument ReaderMarkdownNotes ReaderMarkdownTable ReaderMarkdownWorkspace ReaderModels ReaderNoteAppendGraph ReaderNoteAttachment ReaderNotebook ReaderNoteExcerpt ReaderNoteLifecycle ReaderNoteSearch ReaderNoteTag ReaderPersonalNote
-    ReaderPDFAnnotations ReaderPDFBodyText ReaderPDFEditing ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageContent ReaderPDFPageLabels ReaderPDFPrinting ReaderPDFScript
+    ReaderPDFAnnotationChanges ReaderPDFAnnotations ReaderPDFKitAnnotations ReaderPDFMarks ReaderPDFBodyText ReaderPDFEditing ReaderPDFNavigation ReaderPDFOCRWordSelection ReaderPDFPageContent ReaderPDFPageLabels ReaderPDFPrinting ReaderPDFScript
     ReaderPDFNarration ReaderPDFRecognition ReaderPDFRevision ReaderPDFSearch ReaderPDFSpeech ReaderPDFTextLayer ReaderPDFTrackpadSlide ReaderPDFTranslation ReaderPDFKitSelection ReaderPDFWordSelection ReaderReadingPositionWriter
     ReaderNoteEmbed ReaderNoteGraph ReaderNoteLinkCompletion ReaderNoteLinkIndex ReaderNoteLinkPreview ReaderNoteViewport ReaderNoteWikiLink ReaderRawMarkdownEditor ReaderStickyTextEditor
     ReaderHomeIndex ReaderLANWire ReaderPublicationValidation ReaderSearch ReaderHandoff ReaderTabs ReaderTranslationText ReaderWebAppearance ReaderWordSelection
@@ -68,7 +68,10 @@ extension Bundle { static var module: Bundle { .main } }
 SWIFT
 build_reader_module "$module_dir" MVG MVG "${module_flags[@]}" "$module_dir/MVGResources.swift"
 build_reader_module "$module_dir" MVG PDFRenderer "${module_flags[@]}"
-ebook_flags+=("$module_dir/libMVG.a" "$module_dir/libPDFRenderer.a")
+build_reader_module "$module_dir" MVG SVGRenderer "${module_flags[@]}"
+build_reader_module "$module_dir" EBook EBookMVGRenderer "${module_flags[@]}"
+ebook_flags+=("$module_dir/libMVG.a" "$module_dir/libPDFRenderer.a"
+              "$module_dir/libSVGRenderer.a" "$module_dir/libEBookMVGRenderer.a")
 for module in SwiftMarkdown PDF; do
     build_reader_module "$module_dir" "$module" "$module" "${module_flags[@]}"
     ebook_flags+=("$module_dir/lib$module.a")

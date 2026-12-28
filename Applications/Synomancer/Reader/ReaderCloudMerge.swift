@@ -639,7 +639,7 @@ enum ReaderCloudMerge {
     }
 
     static func isFingerprint(_ id: String) -> Bool {
-        id.utf8.count == 64 && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+        ReaderBookGeneration.isFingerprint(id)
     }
 
     private static func dictionary(_ bytes: Data) throws -> [String: NSObject] {

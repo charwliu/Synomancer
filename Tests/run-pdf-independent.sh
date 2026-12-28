@@ -54,12 +54,16 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
     -I "$bin" "${flags[@]}" Libraries/PDF/Sources/PDF/PDFRendering.swift \
     Applications/Synomancer/Reader/ReaderPDFPrinting.swift Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
     Tests/PDFPrintCheck.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFPrintCheck"
+xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
+    -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/{ReaderBookIdentity,ReaderPDFMarks,ReaderPDFAnnotations,ReaderPDFAnnotationChanges}.swift \
+    Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
+    Tests/PDFLibraryMarksCheck.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFLibraryMarksCheck"
 # One Swift caller compiled against the SDK and the independent module.
 xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
     Tests/PDFAPIClient.swift -o "$bin/PDFKitReference"
 xcrun swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Tests/PDFAPIClient.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFAPIClient"
-for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck,PDFTextCheck,PDFPrintCheck,PDFAPIClient}; do
+for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck,PDFTextCheck,PDFPrintCheck,PDFLibraryMarksCheck,PDFAPIClient}; do
     links=$(otool -L "$client")
     symbols=$(nm -u "$client")
     if grep -Eq 'PDFKit|OBJC_CLASS_\$_PDF(Document|Page|View|Selection|Annotation)' <<<"$links $symbols"; then
@@ -83,6 +87,7 @@ echo "Verified shared Swift API and reciprocal annotation edits"
 PDF_READING_OUTPUT="$out" "$bin/PDFRecognitionCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFCatalogCheck" "${files[@]}"
+"$bin/PDFLibraryMarksCheck" "$out" "${files[@]}"
 for file in "${files[@]}"; do
     test -s "$out/print-${file##*/}"
     "$bin/PDFViewerSmoke" --shapes "$out/${file##*/}"
