@@ -7656,11 +7656,14 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture("/Pattern cs /Unknown scn")))
     }
 
-    private func textModeFixture(_ body: String, angle: Int = 0) throws -> Data {
+    private func textModeFixture(_ body: String, angle: Int = 0, knockout: Bool = false) throws -> Data {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
         let font = try Data(contentsOf: root.appendingPathComponent("Tests/Fixtures/PDFVariableCFF2.otf"))
-        return fixture(body, rotation: angle, annotation: "/Resources << /Font << /T 10 0 R >> /XObject << /Im 8 0 R >> >>",
+        let group = knockout ? "/Group << /S /Transparency /K true /CS /DeviceRGB >>" : ""
+        let alpha = knockout ? "/ExtGState << /Half << /ca .5 /CA .25 >> >>" : ""
+        return fixture(body, rotation: angle,
+            annotation: "\(group) /Resources << \(alpha) /Font << /T 10 0 R >> /XObject << /Im 8 0 R >> >>",
             font: font, openType: true, rgb: true, extraObjects: ["""
             << /Type /Font /Subtype /Type1 /BaseFont /PDFTest-Regular /Encoding /WinAnsiEncoding
             /FirstChar 65 /LastChar 66 /Widths [600 600]
@@ -8112,6 +8115,59 @@ extension ProgramTests {
             return false
         }
         XCTAssertEqual(rectangles.count, 3)
+    }
+
+    @MainActor func testMixedKnockoutTextClipsRemoveEntireGlyphBeforeSubtracting() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for mode in 4...7 {
+            for rotation in [0, 90, 180, 270] {
+                func document(_ body: String) throws -> Data {
+                    try textModeFixture("""
+                        0 g 8 10 80 60 re f
+                        q 10 40 50 18 re W n /Half gs 1 0 0 rg 0 1 0 RG 2 w
+                        BT /T 20 Tf \(mode) Tr \(body) ET
+                        0 0 1 rg 8 10 80 60 re f Q
+                        """, angle: rotation, knockout: true)
+                }
+                let source = try document("12 42 Td (B) Tj [(A)] TJ")
+                let info = try program(source)
+                XCTAssertEqual(info.glyphs.count, 2)
+                XCTAssertEqual(info.textClips.values.first?.count, 2)
+                let before = try await pixels(source)
+                XCTAssertTrue(before.contains(127))
+                let hits = try await PDFReadingDocument(data: source).find("BA")
+                XCTAssertEqual(hits.count, 1)
+                // For Tr 5 and 6 hit only the stroke of B. A shares the ET clip.
+                let mark = CGRect(x: mode == 5 || mode == 6 ? 12.2 : 14, y: 46, width: 0.3, height: 2)
+                func cut(_ bytes: Data) throws -> Data {
+                    try PDFRedactedCopy(source: bytes, pageCount: 1, regions: [1: [mark]], style: .blackout).data
+                }
+                let saved = try cut(source)
+                let actual = try await pixels(saved)
+                let expected = try await pixels(cut(document("24 42 Td (A) Tj")))
+                XCTAssertEqual(actual, expected, "mode \(mode), rotation \(rotation)")
+                XCTAssertNotEqual(actual, before)
+                XCTAssertTrue(actual.contains(127))
+                let single = try document("12 42 Td (B) Tj")
+                let empty = try await pixels(cut(single))
+                let paper = try textModeFixture("0 g 8 10 80 60 re f", angle: rotation, knockout: true)
+                let blank = try await pixels(cut(paper))
+                XCTAssertEqual(empty, blank, "empty clip, mode \(mode), rotation \(rotation)")
+                // The writer expands the mask by 0.01 pt. Align its outer
+                // edges to avoid antialiasing the cut and the patch separately.
+                let aligned = CGRect(x: 14.01, y: 46.01, width: 0.98, height: 1.98)
+                let clean = try PDFRedactedCopy(source: single, pageCount: 1, regions: [1: [aligned]], style: .blackout)
+                let black = try await pixels(clean.data)
+                XCTAssertTrue(black.indices.allSatisfy { black[$0] == ($0 % 4 == 3 ? 255 : 0) })
+                XCTAssertTrue(try program(saved).glyphs.isEmpty)
+                if rotation == 0, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("text-clip-knockout-\(mode).pdf"))
+                }
+            }
+        }
     }
 
     @MainActor func testNativeRedactionRemovesTextClipGlyphs() async throws {

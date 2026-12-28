@@ -76,7 +76,27 @@ struct TextClipGlyph: Sendable {
     let pen: StrokeStyle?
     let space: PDFStrokeSpace?
 
-    func geometry(stroke: (CGPath, StrokeStyle, PDFStrokeSpace?) throws -> CGPath) throws -> (CGPath, CGRect) {
+    // ET installs a single clip for the whole text object. Remove hit
+    // glyphs before using that union to cut holes in any earlier paint.
+    static func retainedPath(_ glyphs: [TextClipGlyph], cuts: [CGRect], budget: inout Int,
+                             excluded: CGMutablePath? = nil,
+                             stroke: (CGPath, StrokeStyle, PDFStrokeSpace?) throws -> CGPath) throws -> CGPath {
+        let retained = CGMutablePath()
+        for glyph in glyphs {
+            try Task.checkCancellation()
+            budget -= cuts.count + glyph.path.count + 1
+            guard budget >= 0 else { throw PDFUnsupported("text clip budget") }
+            let (outline, bounds) = try glyph.geometry(stroke: stroke)
+            if cuts.contains(where: { $0.intersects(bounds) }) {
+                excluded?.addRect(bounds)
+            } else {
+                retained.addPath(outline)
+            }
+        }
+        return retained
+    }
+
+    private func geometry(stroke: (CGPath, StrokeStyle, PDFStrokeSpace?) throws -> CGPath) throws -> (CGPath, CGRect) {
         let outline = try GraphicsCG.path(path)
         var bounds = outline.boundingBoxOfPath.union(bitmapBounds ?? .null)
         if let pen { bounds = try bounds.union(stroke(outline, pen, space).boundingBoxOfPath) }

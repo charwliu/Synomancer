@@ -348,21 +348,8 @@ struct RedactionMask {
             case .clip(let path, let rule):
                 let shape: CGPath
                 if let glyphs = mask.textClips[current] {
-                    // ET installs one clip for the entire text object. Remove
-                    // whole glyphs before intersecting with earlier clips.
-                    let retained = CGMutablePath()
-                    for glyph in glyphs {
-                        try Task.checkCancellation()
-                        budget -= cuts.count + glyph.path.count + 1
-                        guard budget >= 0 else { throw PDFUnsupported("soft mask text clip budget") }
-                        let (outline, bounds) = try glyph.geometry(stroke: stroke)
-                        if cuts.contains(where: { $0.intersects(bounds) }) {
-                            excluded.addRect(bounds)
-                        } else {
-                            retained.addPath(outline)
-                        }
-                    }
-                    shape = retained
+                    shape = try TextClipGlyph.retainedPath(glyphs, cuts: cuts, budget: &budget,
+                                                           excluded: excluded, stroke: stroke)
                 } else {
                     shape = try GraphicsCG.path(path)
                 }

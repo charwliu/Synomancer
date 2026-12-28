@@ -474,7 +474,7 @@ for kind in strikes:
             assert not page["images"] and b'"/Image"' not in doc, path
 print("Verified whole bitmap glyph deletion and retained native RGB strikes")
 
-for suffix in ("4", "5", "6", "7", "image"):
+for suffix in ("4", "5", "6", "7", "image", *(f"knockout-{i}" for i in range(4, 8))):
     path = Path(sys.argv[1]) / f"text-clip-{suffix}.pdf"
     doc = subprocess.check_output(["qpdf", "--json", str(path)])
     assert all(token not in doc for token in (b'"/Prev"', b'"/Font"', b'"/ToUnicode"', b'PDFTest-Regular')), path

@@ -305,8 +305,15 @@ extension Interpreter {
             switch commands[i] {
             case .save: stack.append(clip)
             case .restore: clip = try require(stack.popLast(), "knockout clip")
-            case .clip(let path, let rule) where textClips[i] == nil:
-                try clip.constrain(GraphicsCG.path(path), rule: rule, budget: &budget)
+            case .clip(let path, let rule):
+                let boundary: CGPath
+                if !redactionCuts.isEmpty, let glyphs = textClips[i] {
+                    boundary = try TextClipGlyph.retainedPath(glyphs, cuts: redactionCuts, budget: &budget,
+                                                             stroke: strokePath)
+                } else {
+                    boundary = try GraphicsCG.path(path)
+                }
+                try clip.constrain(boundary, rule: rule, budget: &budget)
             case .path(let path, let paint):
                 guard paint.stroke == nil, case .solid(let color) = paint.fill else {
                     throw PDFUnsupported("mixed knockout stroke")

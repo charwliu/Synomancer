@@ -429,13 +429,8 @@ extension PageProgram {
                 case .clip(let elements, let rule):
                     var next = current
                     if let glyphs = textClips[currentIndex] {
-                        // Remove complete glyphs before applying the clipping path
-                        // to any later artwork, including the unpainted Tr 7 case.
-                        let retained = CGMutablePath()
-                        for glyph in glyphs {
-                            let (path, bounds) = try glyph.geometry(stroke: strokePath)
-                            if try hits(bounds).isEmpty { retained.addPath(path) }
-                        }
+                        let retained = try TextClipGlyph.retainedPath(glyphs, cuts: masks, budget: &budget,
+                                                                      stroke: strokePath)
                         try next.constrain(retained, rule: rule, budget: &budget)
                     } else if let rectangles = try disjointRectangles(elements) {
                         budget -= current.rectangles.count * rectangles.count
