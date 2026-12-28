@@ -7056,6 +7056,49 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallCircularClipCoverage() async throws {
+        // Scale the circle() and stroke-box fixtures down to a 15 px radius.
+        // A separate clipPath cuts an oversized fill at the same boundary.
+        let cases = [
+            #"<rect x="17" y="17" width="30" height="30" clip-path="circle()"/>"#,
+            ##"<rect x="19" y="19" width="26" height="26" stroke="#39d" stroke-width="4" clip-path="circle() stroke-box"/>"##,
+            """
+            <clipPath id="c"><circle cx="32" cy="32" r="15"/></clipPath>
+            <rect width="64" height="64" clip-path="url(#c)"/>
+            """
+        ]
+        // Analytic disk area in the first quadrant, reflected across both axes.
+        for (index, body) in cases.enumerated() {
+            for alpha in [1.0, 0.8] {
+                let drawing = try scene("""
+                <svg width="64" height="64"><g fill="#39d" opacity="\(alpha)">\(body)</g></svg>
+                """)
+                let label = "small-clip-\(index)-\(alpha)"
+                let metal = try await compare(drawing, label: label, replayRegions: [
+                    PixelRegion(x: 13, y: 21, width: 26, height: 29)
+                ])
+                for pixels in [try system(drawing, 64, 64), metal] {
+                    var peak = [Int](repeating: 0, count: 4)
+                    let rgba = [51.0, 153, 221, 255]
+                    for y in 0..<64 {
+                        for x in 0..<64 {
+                            let coverage = diskCoverage(radius: 15, left: abs(Double(x) - 31.5) - 0.5,
+                                                        bottom: abs(Double(y) - 31.5) - 0.5)
+                            for c in rgba.indices {
+                                let expected = Int((rgba[c] * alpha * coverage).rounded())
+                                peak[c] = max(peak[c], abs(Int(pixels[4 * (64 * y + x) + c]) - expected))
+                            }
+                        }
+                    }
+                    print(label, "peak", peak)
+                    for c in rgba.indices {
+                        XCTAssertLessThanOrEqual(peak[c], Int(ceil(rgba[c] * alpha * sqrt(2.0) / 16)), label)
+                    }
+                }
+            }
+        }
+    }
+
     func testLargeCircularClipCoverage() async throws {
         // For the viewport disk, the intersections with the square have
         // offsets 150 and 200 from its center (a 3:4:5 triangle).
