@@ -1411,7 +1411,7 @@ struct EBookReadingSurface: View {
                     }
                 }
                 .buttonStyle(.plain)
-                .accessibilityValue(Text(mark.color.name))
+                .accessibilityValue(Text(Self.paletteName(mark.color)))
             }
         }
         .frame(idealWidth: 270, maxWidth: 300, alignment: .leading)
@@ -1419,10 +1419,23 @@ struct EBookReadingSurface: View {
         .accessibilityIdentifier("ReaderEbookHighlightChooser")
     }
 
+    // Resolving the same localized resource on every popover refresh can
+    // reload the string table while the Metal patch waits for the main actor.
+    @MainActor private static var paletteNames: [AppInterfaceLanguage: [ReaderTextMark.Color: String]] = [:]
+
+    private static func paletteName(_ color: ReaderTextMark.Color) -> String {
+        let language = AppInterfaceLanguageSettings.shared.language
+        if let name = paletteNames[language]?[color] { return name }
+        let name = color.name
+        paletteNames[language, default: [:]][color] = name
+        return name
+    }
+
     private func selectionActions(for mark: ReaderTextMark?) -> some View {
         HStack(spacing: 9) {
             if !session.readOnly {
                 ForEach(ReaderTextMark.Color.allCases) { color in
+                    let name = Text(Self.paletteName(color))
                     Button {
                         if let mark {
                             if color != mark.color || mark.style == .underline { session.updateTextMark(mark.id, note: nil, color: color) }
@@ -1439,8 +1452,8 @@ struct EBookReadingSurface: View {
                             .frame(width: 24, height: 24)
                             .contentShape(Rectangle())
                     }
-                    .accessibilityLabel(Text(color.name))
-                    .help(Text(color.name))
+                    .accessibilityLabel(name)
+                    .help(name)
                 }
                 Button("Underline", systemImage: "underline") {
                     if let mark {

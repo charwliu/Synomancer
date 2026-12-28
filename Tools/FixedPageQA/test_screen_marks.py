@@ -11,12 +11,23 @@ FRAMES = "FRAME green 0.9\nFRAME blue 1.60\n"
 
 
 class ScreenMarksTests(unittest.TestCase):
-    def measure(self, events, frames):
+    def measure(self, events, frames, phases=None):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             (folder / "events.log").write_text(events)
             (folder / "frames.log").write_text(frames)
-            return list(intervals(folder))
+            return list(intervals(folder, phases))
+
+    def test_phase_markers_belong_to_one_click(self):
+        events = ("PHASE render 0.8\n" + CLICK + "PHASE action 1.56\nPHASE dismiss 1.57\n"
+                  "PHASE dismiss 1.58\nPUBLISHED blue 1.59\nPHASE render 1.65\n"
+                  "EVENT 3 2\nEVENT 1 2.5\nEVENT 2 2.55\nPHASE render 2.56\nPUBLISHED pink 2.59\n")
+        phases = []
+        self.measure(events, FRAMES + "FRAME pink 2.60\n", phases)
+        self.assertEqual(phases, [
+            {"up": 1.55, "action": 1.56, "dismiss": 1.57, "published": 1.59},
+            {"up": 2.55, "render": 2.56, "published": 2.59},
+        ])
 
     def test_first_visible_frame(self):
         [(name, publication, visible, total)] = self.measure("PUBLISHED yellow 0.1\n" + CHANGE, FRAMES + "FRAME blue 1.9\n")

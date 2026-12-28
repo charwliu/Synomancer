@@ -6,15 +6,18 @@ import sys
 from pathlib import Path
 
 
-def intervals(folder):
+def intervals(folder, phases=None):
     frames = []
     for line in (folder / "frames.log").read_text().splitlines():
         fields = line.split()
         if fields and fields[0] == "FRAME":
             frames.append((float(fields[2]), fields[1]))
     events = []
+    markers = []
     for line in (folder / "events.log").read_text().splitlines():
         fields = line.split()
+        if fields and fields[0] == "PHASE":
+            markers.append((fields[1], float(fields[2])))
         if not events and fields[:2] == ["PUBLISHED", "yellow"]:
             continue  # Initial asynchronous publication may follow SEED.
         if fields and fields[0] in ("EVENT", "PUBLISHED"):
@@ -41,11 +44,27 @@ def intervals(folder):
                 required = old if stamp < match else target
                 if name != required:
                     raise ValueError(f"Unstable highlight at {stamp}: expected {required}, saw {name}")
+        if phases is not None and markers:
+            # The popover can dismiss again on disappearance. Keep only the first
+            # dismissal after the model change, and never borrow from another tap.
+            steps = {"up": up}
+            for key, stamp in markers:
+                if up <= stamp <= published:
+                    steps.setdefault(key, stamp)
+            steps["published"] = published
+            phases.append(steps)
         yield target, (published - up) * 1000, (match - up) * 1000, (match - down) * 1000
 
 
+def report(label, values):
+    values.sort()
+    print(label, "median/p95/max", *(round(t, 2) for t in
+          (statistics.median(values), values[math.ceil(len(values) * .95) - 1], max(values))))
+
+
 def main():
-    rows = list(intervals(Path(sys.argv[1])))
+    phases = []
+    rows = list(intervals(Path(sys.argv[1]), phases))
     if not rows:
         raise ValueError("No complete right-click sequences")
     print("style mouseUp-publication mouseUp-frame mouseDown-frame (ms)")
@@ -59,9 +78,15 @@ def main():
             ("down-frame", [row[3] for row in selected]),
             ("publication-frame", [row[2] - row[1] for row in selected]),
         ]:
-            values.sort()
-            print(target, len(values), label, "median/p95/max", *(round(t, 2) for t in
-                  (statistics.median(values), values[math.ceil(len(values) * .95) - 1], max(values))))
+            report(f"{target} {len(values)} {label}", values)
+    if phases:
+        names = "up dispatch action model dismiss render capture submit job worker done resume raster published".split()
+        for a, b in [*zip(names, names[1:]), ("submit", "raster")]:
+            values = [(p[b] - p[a]) * 1000 for p in phases if a in p and b in p and p[a] <= p[b]]
+            if values:
+                report(f"phase {len(values)}/{len(rows)} {a}-{b}", values)
+            else:
+                print(f"phase 0/{len(rows)} {a}-{b} unavailable")
 
 
 if __name__ == "__main__":

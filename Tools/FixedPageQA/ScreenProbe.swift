@@ -10,6 +10,7 @@
         let end = text.range(of: "preceding few pages.)")
         guard begin.location < end.location, end.location != NSNotFound else { return }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .rightMouseDown]) { event in
+            if event.type == .leftMouseUp { print("PHASE dispatch", CACurrentMediaTime()) }
             print("EVENT", event.type.rawValue, event.timestamp, event.locationInWindow)
             return event
         }

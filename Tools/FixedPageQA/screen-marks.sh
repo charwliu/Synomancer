@@ -13,10 +13,35 @@ qa="$work/Tools/FixedPageQA"
 target="$work/Applications/Synomancer"
 cp "$fixture" "$target/PBRT4.epub"
 cp "$qa/MouseReader.swift" "$target/SynomancerApp.swift"
-cat "$qa/PBRTNavigation.swift" "$qa/ScreenProbe.swift" >> "$target/Reader/EBookSession.swift"
+cat "$qa/PBRTNavigation.swift" "$PWD/Tools/FixedPageQA/ScreenProbe.swift" >> "$target/Reader/EBookSession.swift"
 sed -i '' '/NSApp.activate/a\
         Task { await ScreenProbe.prepare(reader) }
 ' "$target/SynomancerApp.swift"
+# These timestamps are injected only into the isolated macOS test bundle.
+sed -i '' '1i\
+import Dispatch
+/return try await frame.draw(renderer, update: update)/i\
+            print("PHASE job", Double(DispatchTime.now().uptimeNanoseconds) / 1e9)\
+            defer { print("PHASE resume", Double(DispatchTime.now().uptimeNanoseconds) / 1e9) }
+/let width = viewport.pixelWidth, height = viewport.pixelHeight/i\
+            print("PHASE worker", Double(DispatchTime.now().uptimeNanoseconds) / 1e9)\
+            defer { print("PHASE done", Double(DispatchTime.now().uptimeNanoseconds) / 1e9) }
+' "$work/Libraries/EBook/Sources/EBookMVGRenderer/FixedPageMetalRenderer.swift"
+sed -i '' '/func updateTextMark(.*style: ReaderTextMark.Style?) {/a\
+        print("PHASE action", CACurrentMediaTime())\
+        defer { print("PHASE model", CACurrentMediaTime()) }
+' "$target/Reader/EBookSession.swift"
+sed -i '' '/private func renderVisiblePages(.*async {/a\
+        print("PHASE render", CACurrentMediaTime())
+/let frame = try player.capture { try request.capture(region: region) }/i\
+        print("PHASE capture", CACurrentMediaTime())
+/let patch = try await metalWindow.displayFrame(frame)/i\
+        print("PHASE submit", CACurrentMediaTime())
+/let patch = try await metalWindow.displayFrame(frame)/a\
+        print("PHASE raster", CACurrentMediaTime())
+/private func hideSelectionActions() {/a\
+        defer { print("PHASE dismiss", CACurrentMediaTime()) }
+' "$target/Reader/EBookReadingSurface.swift"
 sed -i '' '/^ *published = output$/a\
             ScreenProbe.published(request.sheets.flatMap { $0.highlights })
 ' "$target/Reader/EBookReadingSurface.swift"
