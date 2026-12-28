@@ -156,6 +156,8 @@ struct Encoding {
                     let oval = draw.path.ovalStyle(transform: t)
                     if oval != 0 {
                         flags |= oval
+                    } else if draw.path.hasRoundedCorners(transform: t) {
+                        flags |= 0x0010_0000 // STYLE_FLAGS_ROUNDED_CORNERS
                     } else if draw.path.hasShallowArcs(transform: t) {
                         flags |= 0x0002_0000 // STYLE_FLAGS_OVAL_FILL
                     }
@@ -480,6 +482,31 @@ private extension VectorPath {
               case .cubic(_, _, let third) = commands[3] else { return 0 }
         let diameter2 = max(squaredSpan(second - start), squaredSpan(third - first))
         return diameter2 >= 2 * minimumChord * minimumChord ? 0x0004_0000 : 0 // STYLE_FLAGS_ECCENTRIC_OVAL
+    }
+
+    // A rounded rectangle alternates straight sides and quarter ellipses.
+    // Check the incoming tangent and the quarter-arc handle sum.
+    // Small corners need no extra subdivision.
+    func hasRoundedCorners(transform t: Transform) -> Bool {
+        guard commands.count == 10, case .move(let start) = commands[0],
+              case .close = commands[9] else { return false }
+        var from = start
+        for i in stride(from: 1, through: 7, by: 2) {
+            guard case .line(let p) = commands[i],
+                  case .cubic(let a, let b, let end) = commands[i + 1] else { return false }
+            let side = p - from
+            let chord = end - p
+            let span = t.x * chord.x + t.y * chord.y
+            guard (span * span).sum() >= 32 * 32 else { return false }
+            let u = a - p, v = end - b
+            let error = u + v - chord * 0.55228475
+            let cross = side.x * u.y - side.y * u.x
+            guard (error * error).sum() <= (chord * chord).sum() * 1e-8,
+                  (side * u).sum() > 0,
+                  cross * cross <= (side * side).sum() * (u * u).sum() * 1e-8 else { return false }
+            from = end
+        }
+        return from == start
     }
 
     // A disk intersected with straight edges can also arrive as an

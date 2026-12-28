@@ -1289,7 +1289,8 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             uint ix = atomic_fetch_add_explicit(&bump.lines, 1u, memory_order_relaxed);
             write_line(ix, path_ix, transform_apply(transform, pts.p0),
                        transform_apply(transform, pts.p3), config, lines, bbox, true);
-        } else if ((style_flags & STYLE_FLAGS_ECCENTRIC_OVAL) && seg_type == PATH_TAG_CUBICTO) {
+        } else if ((style_flags & (STYLE_FLAGS_ECCENTRIC_OVAL | STYLE_FLAGS_ROUNDED_CORNERS))
+                   && seg_type == PATH_TAG_CUBICTO) {
             // Keep the same subpixel grid when a replay changes the viewport origin.
             float2 start = transform_apply(transform, pts.p0);
             float2 origin = floor(start);
@@ -1299,9 +1300,11 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             float2 d = rint((transform_apply(transform, pts.p3) - origin) * 4096.0f) / 4096.0f;
             // A cubic's second derivative is bounded by 6m. Equal parameter
             // intervals therefore have chord error <= 3m/(4n²). Target
-            // 3/32 device pixel within the existing 100-segment limit.
+            // 1/32 pixel for rounded corners and 3/32 for elongated ovals,
+            // within the existing 100-segment limit.
             float m = max(length(a - 2.0f * b + c), length(b - 2.0f * c + d));
-            uint n = uint(clamp(ceil(sqrt(8.0f * m)), 1.0f, 100.0f));
+            float factor = (style_flags & STYLE_FLAGS_ROUNDED_CORNERS) ? 24.0f : 8.0f;
+            uint n = uint(clamp(ceil(sqrt(factor * m)), 1.0f, 100.0f));
             uint first = atomic_fetch_add_explicit(&bump.lines, n, memory_order_relaxed);
             float2 prev = a + origin;
             for (uint i = 1; i <= n; ++i) {

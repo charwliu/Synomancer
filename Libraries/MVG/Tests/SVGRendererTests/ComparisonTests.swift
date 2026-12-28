@@ -6783,6 +6783,51 @@ extension ComparisonTests {
         }
     }
 
+    func testRoundedCornerFillCoverage() async throws {
+        // shapes/rect/em-values and percentage-values-2, without the frame.
+        for (name, height, attributes, radius) in [
+            ("em", 500, #"x="1em" y="1em" width="8em" height="8em" rx="2em""#, 100),
+            ("percent", 250, #"x="10%" y="10%" width="80%" height="80%" ry="20%""#, 50)
+        ] {
+            let drawing = try scene("""
+            <svg width="500" height="\(height)" viewBox="0 0 200 \(height * 2 / 5)">
+              <rect font-size="20" \(attributes) fill="#39d"/>
+            </svg>
+            """)
+            let metal = try await compare(drawing, label: "rounded-\(name)", replayRegions: [
+                PixelRegion(x: 327, y: 17, width: 145, height: height - 33)
+            ])
+            // Fold all four corners onto a quarter disk. Integrate the disk
+            // across each pixel, including the fully covered part of a row.
+            let r = Double(radius)
+            func edge(_ y: Double) -> Double { sqrt(max(0, r*r - y*y)) }
+            func integral(_ x: Double) -> Double { (x * edge(x) + r*r * asin(x / r)) / 2 }
+            var peak = [Int](repeating: 0, count: 4)
+            for y in 0..<height {
+                for x in 0..<500 {
+                    let u = Double(50 + radius - 1 - min(x, 499 - x))
+                    let v = Double(height / 10 + radius - 1 - min(y, height - 1 - y))
+                    let area: Double
+                    if u >= r || v >= r { area = 0 }
+                    else if u < 0 || v < 0 { area = 1 }
+                    else {
+                        let a = min(u + 1, max(u, edge(v + 1)))
+                        let b = min(u + 1, max(u, edge(v)))
+                        area = a - u + integral(b) - integral(a) - v * (b - a)
+                    }
+                    for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                        let expected = Int((value * area).rounded())
+                        peak[c] = max(peak[c], abs(Int(metal[4 * (500*y + x) + c]) - expected))
+                    }
+                }
+            }
+            print("rounded corner peak", name, peak)
+            for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 16)), "channel \(c)")
+            }
+        }
+    }
+
     func testLargeEllipticalFillCoverage() async throws {
         try await checkEllipseCoverage(#"<ellipse cx="90" cy="100" rx="80" ry="60"/>"#,
                                        cx: 225, cy: 250, ry: 150, label: "large-ellipse")
