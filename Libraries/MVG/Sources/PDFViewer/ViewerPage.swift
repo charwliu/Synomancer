@@ -268,7 +268,7 @@ struct ViewerPage: View {
             error = nil
             if text?.size != revision.sizes[page - 1] { text = nil }
             do {
-                let rendered = try await revision.image(page, width: width * displayScale, backend: backend)
+                let rendered = try await revision.displayImage(page, width: width * displayScale, displayScale: displayScale, backend: backend).image
                 try Task.checkCancellation()
                 image = rendered
             } catch is CancellationError { return } catch {

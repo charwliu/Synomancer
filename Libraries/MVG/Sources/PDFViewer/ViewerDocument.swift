@@ -1,6 +1,7 @@
 import PDFRenderer
 import Foundation
 import ImageIO
+import os
 @_spi(PDFRendering) import PDFCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -156,11 +157,38 @@ struct ViewerRevision: Sendable {
         return PDFOCRInput(page: page, image: bitmap, geometry: geometry, words: words)
     }
 
+    private static let displayLog = Logger(subsystem: "Synomancer", category: "PDFViewer")
+
+    // Only interactive pages and thumbnails may retry. Keep OCR, print,
+    // export and explicit backend comparisons on their requested renderer.
+    func displayImage(_ number: Int, width: CGFloat, displayScale: CGFloat = 1, backend: PDFDrawingBackend = .mvg) async throws
+        -> (image: CGImage, backend: PDFDrawingBackend) {
+        try Task.checkCancellation()
+        guard number > 0, number <= sizes.count, width.isFinite, width > 0, displayScale.isFinite, displayScale > 0 else {
+            throw PDFUnsupported("display page or width")
+        }
+        do {
+            let page = try await image(number, width: width, backend: backend, displayScale: displayScale)
+            try Task.checkCancellation()
+            return (page, backend)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            try Task.checkCancellation()
+            guard backend == .mvg else { throw error }
+            Self.displayLog.notice("MVG page \(number) retrying with Quartz: \(String(describing: error), privacy: .private)")
+            let page = try await image(number, width: width, backend: .quartz, displayScale: displayScale)
+            try Task.checkCancellation()
+            return (page, .quartz)
+        }
+    }
+
     func image(_ number: Int, width: CGFloat, annotations: AnnotationMode = .screen,
-               backend: PDFDrawingBackend = .mvg) async throws -> CGImage {
+               backend: PDFDrawingBackend = .mvg, displayScale: CGFloat? = nil) async throws -> CGImage {
         guard (1...sizes.count).contains(number) else { throw PDFUnsupported("page index") }
         return try await renderer.pageImage(page: number, width: width, size: sizes[number - 1],
-                                            annotations: annotations, quartzSource: backend == .quartz ? copy.data : nil)
+                                            annotations: annotations, quartzSource: backend == .quartz ? copy.data : nil,
+                                            displayScale: displayScale)
     }
 }
 

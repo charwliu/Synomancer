@@ -34,12 +34,13 @@ import PDFObjectStore
 /// Draw only the requested page. Visibility flags differ between print and screen.
 /// This temporary revision must never become an editing or export baseline.
 @_spi(PDFRendering) public func drawQuartzPage(_ number: Int, bytes: Data, document: CGPDFDocument,
-                            in context: CGContext, annotations: AnnotationMode) throws {
+                            in context: CGContext, annotations: AnnotationMode, displayZoom: CGFloat? = nil) throws {
     guard (1...document.numberOfPages).contains(number) else { throw PDFUnsupported("page index") }
     if annotations == .print, !document.allowsPrinting { throw PDFUnsupported("printing denied") }
     var source = document
     if annotations != .omitted {
-        if let flattened = try drawingSource(bytes, document: document, pages: number...number, printing: annotations == .print) {
+        if let flattened = try drawingSource(bytes, document: document, pages: number...number, printing: annotations == .print,
+                                             displayZoom: annotations == .screen ? displayZoom : nil) {
             source = try PDFEditingDocument.open(flattened)
         }
     }
@@ -48,7 +49,8 @@ import PDFObjectStore
     context.drawPDFPage(page)
 }
 
-func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<Int>, printing: Bool) throws -> Data? {
+func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<Int>, printing: Bool,
+                   displayZoom: CGFloat? = nil) throws -> Data? {
     let defaults = document.catalog.flatMap { dict($0, "AcroForm") }
     var store: PDFObjectStore?
     for n in pages {
@@ -59,11 +61,14 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
         let count = CGPDFArrayGetCount(annotations)
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
         if count == 0 { continue }
+        let viewport = try displayZoom.map { zoom in
+            (try PageGeometry(require(document.page(at: n))), zoom)
+        }
         var visible = [(Int, AnnotationAppearance)]()
         for i in 0..<count {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults) else { continue }
+            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults, viewport: viewport) else { continue }
             visible.append((i, appearance))
         }
         if visible.isEmpty && !printing { continue }

@@ -246,7 +246,7 @@ private struct ViewerThumbnail: View {
                 let size = revision.sizes[page - 1]
                 let width = min(106, 140 * size.width / size.height) * scale
                 try Task.checkCancellation()
-                let rendered = try await revision.image(page, width: width, backend: backend)
+                let rendered = try await revision.displayImage(page, width: width, displayScale: scale, backend: backend).image
                 try Task.checkCancellation()
                 image = rendered
             } catch {

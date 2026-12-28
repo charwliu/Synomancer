@@ -226,7 +226,8 @@ enum AnnotationAppearance {
     case generated(GeneratedAppearance)
 }
 
-func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?) throws -> AnnotationAppearance? {
+func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
+                          viewport: (PageGeometry, CGFloat)? = nil) throws -> AnnotationAppearance? {
     let flags = has(item, "F") ? try integer(item, "F") : 0
     if printing {
         guard flags & 6 == 4 else { return nil }
@@ -237,7 +238,14 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?) throws 
     {
         return nil
     }
-    guard flags & 0x118 == 0, !has(item, "OC"), !has(item, "BM") else {
+    // A transparent link with an empty appearance dictionary is hit-only.
+    // Do not suppress a supplied appearance or synthesize a border.
+    if viewport != nil, name(item, "Subtype") == "Link",
+       let ap = dict(item, "AP"), CGPDFDictionaryGetCount(ap) == 0,
+       let color = list(item, "C"), CGPDFArrayGetCount(color) == 0 { return nil }
+    let fixedNote = viewport != nil && flags & 0x118 == 0x18
+        && name(item, "Subtype") == "Text" && has(item, "AP")
+    guard (flags & 0x118 == 0 || fixedNote), !has(item, "OC"), !has(item, "BM") else {
         throw PDFUnsupported("annotation visibility or blending")
     }
     if !has(item, "AP") { return .generated(try GeneratedAppearance(item, defaults: defaults)) }
@@ -265,5 +273,15 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?) throws 
     let transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
         .scaledBy(x: rect.width / mapped.width, y: rect.height / mapped.height)
         .translatedBy(x: -mapped.minX, y: -mapped.minY)
+    if fixedNote, let (geometry, zoom) = viewport {
+        // NoZoom + NoRotate. Keep the upper-left anchor in page space and
+        // draw the normal appearance upright at its original point size.
+        guard zoom.isFinite, zoom > 0, (1 / zoom).isFinite else { throw PDFUnsupported("note zoom") }
+        let anchor = CGPoint(x: rect.minX, y: rect.maxY).applying(geometry.userToPage)
+        let upright = CGAffineTransform(translationX: anchor.x, y: anchor.y)
+            .scaledBy(x: 1 / zoom, y: -1 / zoom)
+            .translatedBy(x: -rect.minX, y: -rect.maxY)
+        return .form(normal, stateName, transform.concatenating(upright).concatenating(geometry.userToPage.inverted()))
+    }
     return .form(normal, stateName, transform)
 }

@@ -85,7 +85,7 @@ struct ReaderBookView: View {
     @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @AppStorage("reader.pdf.independentDisplayMode") private var pdfMode = PDFDisplayMode.singlePageContinuous
     @AppStorage("reader.pdf.showsFirstPageAlone") private var pdfCover = false
-    @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
+    @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.mvg
     @Environment(\.readerPDFPane) private var pdfPane
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @State private var independentBook: ReaderBook?

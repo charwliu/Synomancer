@@ -8,15 +8,21 @@ swift test --scratch-path .build/unified -c release
 bash Tests/audit-graphics-dependencies.sh
 ```
 
-The strict audit checks 20 Release objects including CRasterCodec, EBookLayout,
-GraphicsCoreHB, MVG and SVGRenderer. All 20 report zero references. It also
-checks undefined symbols and direct framework links in both the layout dynamic
-library and the independent HBLayoutProbe executable. Both pass. The audit also checks SVGCGRenderer,
-EBookSystemRenderer, libEBookRendering and HBRenderProbe for ImageIO,
-CGImageSource, ColorSync and Core Text. These four drawing targets allow
-Core Graphics. Both layout and drawing products reject dynamic links to
-external JPEG, TIFF, WebP and Little CMS libraries. The audit excludes Apple
-frameworks’ internal dependencies.
+Layout and SVG modules must not call platform text layout or graphics APIs.
+GraphicsCoreHB alone may use the listed Core Text font discovery and trait
+symbols. The linked products may include Core Graphics and Core Text through
+the vendored CHarfBuzz font bridge. The audit checks project objects separately,
+subtracts the vendor object’s exact imported symbols from the linked products
+and checks the OT-only shaper entry point. Quartz drawing targets may use Core
+Graphics. External image codecs, ImageIO and ColorSync remain excluded.
+
+## Reader integration
+
+EPUB defaults to MVG Metal when a book has no renderer preference. An explicit
+Core Graphics (Quartz) choice remains in that book’s settings. The macOS and
+physical iPad checks rendered one horizontal text fixture and three pages
+each of the Chinese and English samples on both backends. The checks required
+nonblank output and an actual MVG result on the Metal path.
 
 ## Rendering boundaries
 

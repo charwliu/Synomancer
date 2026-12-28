@@ -273,7 +273,7 @@ public typealias PDFReplayTile = RenderedTile
 
 extension PDFMetalDocument {
     package func pageImage(page number: Int, width: CGFloat, size: CGSize, annotations: AnnotationMode,
-                   quartzSource: Data? = nil) async throws -> CGImage {
+                           quartzSource: Data? = nil, displayScale: CGFloat? = nil) async throws -> CGImage {
         try Task.checkCancellation()
         guard width.isFinite, width > 0 else { throw PDFUnsupported("image width") }
         let scale = min(
@@ -283,11 +283,12 @@ extension PDFMetalDocument {
         let h = max(1, Int((size.height * scale).rounded(rounding)))
         let pixels = CGSize(width: w, height: h)
         return try await pageRegion(page: number, size: size, pixels: pixels,
-            region: CGRect(origin: .zero, size: pixels), annotations: annotations, quartzSource: quartzSource)
+            region: CGRect(origin: .zero, size: pixels), annotations: annotations, quartzSource: quartzSource,
+            displayZoom: displayScale.map { width / size.width / $0 })
     }
 
     package func pageRegion(page number: Int, size: CGSize, pixels full: CGSize, region: CGRect,
-                            annotations: AnnotationMode, quartzSource: Data? = nil) async throws -> CGImage {
+                            annotations: AnnotationMode, quartzSource: Data? = nil, displayZoom: CGFloat? = nil) async throws -> CGImage {
         try Task.checkCancellation()
         guard full.width > 0, full.height > 0, max(full.width, full.height) < 1e7,
               size.width > 0, size.height > 0, !region.isEmpty, region == region.integral,
@@ -308,7 +309,8 @@ extension PDFMetalDocument {
             context.translateBy(x: -region.minX, y: -region.minY)
             context.scaleBy(x: full.width / size.width, y: full.height / size.height)
             context.concatenate(try PageGeometry(page).userToPage)
-            try drawQuartzPage(number, bytes: quartzSource, document: document, in: context, annotations: annotations)
+            try drawQuartzPage(number, bytes: quartzSource, document: document, in: context, annotations: annotations,
+                               displayZoom: displayZoom)
             try Task.checkCancellation()
             guard let image = context.makeImage() else { throw PDFUnsupported("Quartz pixels") }
             return image
