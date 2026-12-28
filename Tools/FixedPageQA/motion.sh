@@ -91,6 +91,9 @@ SWIFT
 if [[ -n ${fixtures:-} ]]; then
     cp "$fixtures/English.epub" "$fixtures/Chinese.epub" Applications/Synomancer/
 fi
+sed -i '' '/^ *presentation = UUID()/a\
+            Burst.commit(presentation, section: layout.chapter.spineIndex, page: pageIndex)
+' Applications/Synomancer/Reader/EBookSession.swift
 # Only the QA app samples the drawable. Read one column after all blits.
 sed -i '' '/^        blit.endEncoding()/i\
         MotionColumn.record(view.submission == 0, retry, view.base, frame, visible, leaf, changes, scale)\
@@ -115,6 +118,7 @@ sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/
 /if raster.texture == nil/a\
             if request.mode == .paged && !player.hasAnimations { print("BOOK cache hits=\\(metalWindow.pageHits) promoted=\\(metalWindow.promotions) prefetched=\\(metalWindow.prefetches) bytes=\\(metalWindow.cachedBytes)") }\
             if player.hasAnimations { print("MOTION poster width=\\(raster.width) height=\\(raster.height) margin=\\(margin)") }\
+            Burst.target = request.presentation\
             MotionCounters.targetFrame = ObjectIdentifier(raster)\
             MotionCounters.poster()\
             MotionCounters.pages += 1\
@@ -129,6 +133,7 @@ sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/
 sed -i '' '/page?.draw(in: context)/a\
             if let page {\
                 let key = String(page.layout.chapter.spineIndex) + "/" + String(page.index)\
+                Burst.output(page.frameAddress?.presentation, at: CACurrentMediaTime())\
                 if MotionCounters.firstDraw[key] == nil { MotionCounters.firstDraw[key] = CACurrentMediaTime() }\
             }
 ' Applications/Synomancer/Reader/EBookPageView.swift
@@ -173,5 +178,20 @@ if [[ -n ${fixtures:-} ]]; then
         done
         diff <(grep 'BOOK turn' "$base/$book-metal.log" | cut -d ' ' -f 3-4) \
              <(grep 'BOOK turn' "$base/$book-system.log" | cut -d ' ' -f 3-4)
+    done
+fi
+
+# Schedule a separate open-loop run against the individually verified route.
+if [[ $pace == rapid ]]; then
+    cases=(page)
+    if [[ -n ${fixtures:-} ]]; then cases+=(English Chinese); fi
+    for mode in "${cases[@]}"; do
+        for backend in metal system; do
+            log="$base/burst-$mode-$backend.log"
+            xcrun devicectl device process launch --device "$device" --console \
+                com.synomancer.ebook.motion.qa "$mode" "$backend" burst 2>&1 | tee "$log"
+            grep -q 'BURST inputs=24 commits=24 ' "$log"
+            python3 Tools/FixedPageQA/check_motion.py "$log" "$mode" "$backend" "$base/$mode-$backend.log"
+        done
     done
 fi

@@ -89,6 +89,182 @@ These checks do not measure display scanout or iPad process memory.
 | Animated WebP | 3.487 / 3.584 | 2.204 | 2.635 |
 | APNG | 5.444 / 5.590 | 2.257 | 2.676 |
 
+## iPad Pro M5 · queued turns and streaming animated posters · 2026-12-28
+
+Release on iPadOS 27.3 in landscape. The same isolated QA builds as the
+previous run use the original English and Chinese EPUBs, full TTC fonts
+and earlier SVG module names. The macOS package suite uses the isolated
+49c899de checkout with cumulative EBook changes. These results exclude
+concurrent PDF and unrelated MVG work in the main checkout.
+
+### Repeated input without waiting for a page
+
+The probe schedules eight groups 210 ms apart before sending the first
+arrow command. Each group makes three calls on the main thread. The
+books advance twelve pages and reverse twelve. With the previous reader
+(046d2130) Metal committed only 20 of 24 English turns. It reversed at
+5/3 instead of 6/0 but still ended at 3/0. A later relative command could
+cancel an in-flight crossing or use the page being left as its origin.
+A single navigation task now resolves pending commands in order against
+the latest committed layout. An absolute jump cancels the sequence.
+
+All six runs committed 24 commands in order. Both books matched their
+individually rendered routes, including all intermediate addresses.
+The six-image test alternates direction on each command. Three commands
+per group produced one visible chapter change. The probe matches output
+by presentation UUID, so returning to the same page requires new output.
+
+Dispatch, page commit and final output are measured from each group's
+scheduled time in ms. Pending counts dispatched commands still awaiting
+commit at the end of each call. It excludes main-queue delay. Outputs
+count distinct commits observed before sampling stopped. The UI may
+combine intermediate pages. Metal uses drawable presentation and CG uses
+UIView draw completion. Neither is physical scanout. Peak is sampled
+process footprint during input and drain, which can miss short spikes.
+
+| Input | Backend | Max dispatch | Peak pending | Crossings · median / max commit | Outputs | Last output | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| English | Metal | 99.09 | 3 | 6 · 39.93 / 170.97 | 9 | 17.26 | 427.6 |
+| English | CG | 307.76 | 4 | 6 · 111.56 / 532.96 | 9 | 332.56 | 395.6 |
+| Chinese | Metal | 6.17 | 2 | 2 · 8.96 / 10.66 | 8 | 26.67 | 464.5 |
+| Chinese | CG | 468.98 | 8 | 2 · 306.93 / 469.03 | 7 | 634.78 | 418.6 |
+| Six animations | Metal | 5.93 | 3 | 24 · 3.68 / 6.20 | 8 | 44.37 | 156.9 |
+| Six animations | CG | 7.75 | 3 | 24 · 16.48 / 38.25 | 8 | 16.67 | 95.1 |
+
+The largest English Metal commit delay was entry to 6/0. The first
+reverse group reached the main thread 99 ms late. CG accumulated up to
+eight pending commands in Chinese. Ordering is fixed but both paths can
+still stall. This test exercises the reader's arrow entry point and
+does not include hardware input delivery or gesture recognition.
+
+### Individually rendered rapid turns
+
+The separate 150 ms minimum dwell test waits for the target output
+before proceeding. Both backends followed the same path through 13
+distinct pages per book with zero missing glyph IDs. Output time starts
+at invocation. Callback gaps measure display callbacks, in ms.
+
+| Book | Backend | Same chapter median / max ms | Crossings · median / max ms | Max callback gap ms | Peak MiB | Hits / 24 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| English | Metal | 19.20 / 23.61 | 6 · 18.44 / 22.33 | 15.91 | 409.4 | 24 |
+| English | CG | 285.67 / 509.64 | 6 · 13.07 / 14.03 | 974.17 | 398.2 | — |
+| Chinese | Metal | 16.59 / 20.20 | 2 · 17.92 / 18.46 | 12.99 | 426.0 | 24 |
+| Chinese | CG | 246.49 / 532.29 | 2 · 98.69 / 168.06 | 913.04 | 432.0 | — |
+
+### Six simultaneous animations
+
+For eligible animated posters MVG now reuses a full-width scratch band
+of at most 1,048,576 pixels. Each completed row must repeat the retained
+boundary pixel on each side. A GPU copy places the center into the final
+texture before scratch reuse. A failed check, even on the last band,
+discards the partial result and renders at full width. No decoder changed.
+At 2,752 × 2,064 this replaces a 21.67 MiB full-width intermediate with
+about 4 MiB of scratch, excluding alignment and renderer working memory.
+The retained poster is still 688 columns wide. Regression tests compare
+the center and reconstructed pixels and exercise left-aligned content
+and a late nonuniform footer.
+
+Two GIFs, two animated WebPs and two APNGs each change 120 times before
+motion. Normal paging uses four turns 800 ms apart, rapid uses twenty
+150 ms apart, and burst includes 150 ms after the final output. Turns
+count incoming display tasks. First update starts at task entry and
+can include a handoff on the outgoing poster. Gap is the longest interval
+between observed color changes during motion. Metal samples presented
+drawable columns and CG samples the presentation layer. Times are ms.
+The two memory columns below use display callbacks, unlike the input
+probe above which also samples inside command dispatch.
+
+| Mode | Backend | Turns | Publications | Cursor errors | First update median / max | Gap | Callback max | Callbacks >25 ms | Steady / motion peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| normal-page | Metal | 4 | 47 | 0 | 52.54 / 66.08 | 83.33 | 8.37 | 0 | 158.1 / 148.2 |
+| normal-page | CG | 4 | 47 | 0 | 40.11 / 55.59 | 83.33 | 19.67 | 0 | 97.0 / 94.5 |
+| normal-scroll | Metal | 0 | 47 | 0 | — | 75.00 | 8.37 | 0 | 167.4 / 94.9 |
+| normal-scroll | CG | 0 | 48 | 0 | — | 77.30 | 21.48 | 0 | 114.7 / 106.2 |
+| rapid-page | Metal | 20 | 45 | 0 | 39.68 / 67.53 | 83.33 | 8.37 | 0 | 158.1 / 153.8 |
+| rapid-page | CG | 20 | 45 | 0 | 27.09 / 74.55 | 94.76 | 25.00 | 3 | 96.5 / 95.0 |
+| burst-page | Metal | 8 | 24 | 0 | 12.27 / 13.99 | 75.00 | 8.33 | 0 | 158.4 / 146.7 |
+| burst-page | CG | 8 | 24 | 0 | 53.15 / 68.06 | 83.33 | 20.37 | 0 | 96.5 / 95.1 |
+
+Across three launches the Metal motion peaks were 153.8, 154.7 and
+158.6 MiB for rapid paging. The median was 11.1 MiB below the previous
+paired run's 165.8 MiB. Normal paging reached 148.2, 150.5 and 145.4 MiB
+versus 145.7 MiB previously. Scrolling reached 94.9 versus 94.8 MiB.
+Only rapid paging showed a consistent reduction in this sample. Metal
+still used more memory than CG while paging. The four additional paging
+runs had no cursor errors and their longest color gap was 75.03 ms.
+
+### Rendering the same HarfBuzz snapshots
+
+First / warm median draw and scroll times are in ms, excluding layout.
+The samples cover three independent profiles, with nine warm page draws
+and 36 viewport draws per book. All 72 scroll traces reported zero explicit
+readback time. MAE is mean absolute channel error on a 0–255 scale. The
+percentage counts pixels differing by more than 32 in any channel.
+
+| Page | Metal | Core Graphics | MAE | Outliers | Scroll Metal | Scroll CG | Scroll MAE | Outliers |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| English | 7.53 / 2.01 | 11.83 / 9.32 | 0.8443 | 0.4449% | 6.71 | 8.65 | 0.6496 | 0.3467% |
+| Chinese | 11.49 / 1.89 | 71.23 / 16.03 | 0.3973 | 0.1111% | 3.55 | 18.16 | 0.4320 | 0.1248% |
+
+### Single-image screen playback
+
+Each format ran in a fresh foreground test host with a separate key window
+per backend. The shared-image SwiftUI control samples a presentation-layer
+pixel at display callbacks. This measures color changes, not physical scanout.
+Each pass starts with a red poster, advances through 119 frames, then loops
+to the poster. The target is 70 ms per change. All times are ms.
+
+| Format | Backend | Changes | Invalid | Period p95 / max | Callback max | Callbacks over 25 ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| GIF | Metal | 120 | 0 | 75.00 / 82.03 | 8.37 | 0 |
+| GIF | CG | 120 | 0 | 75.00 / 81.94 | 8.37 | 0 |
+| WebP | Metal | 120 | 0 | 75.00 / 81.15 | 8.37 | 0 |
+| WebP | CG | 120 | 0 | 75.00 / 81.70 | 17.51 | 0 |
+| APNG | Metal | 120 | 0 | 75.00 / 80.81 | 8.37 | 0 |
+| APNG | CG | 120 | 0 | 75.00 / 81.72 | 17.46 | 0 |
+
+### Decoder and renderer controls
+
+The 1024 × 768 inputs alternate between two solid colors. The decoder
+runs independently on in-memory bytes, including compositing and RGBA
+output. Each format contributes 360 sequential calls and 360 paced
+renderer updates over three launches. The renderer measures Metal tile
+availability after the player's wait, followed by a full native render.
+Checks compare center pixels at every step. The first four updates of a
+separate comparison also match full Metal byte for byte. The test asserts
+distinct outputs for different colors and reuse when the first recurs.
+
+A separate 120-update pass per format creates a fresh plan every time
+and verifies an actual GPU submission and the expected color for every
+tile. This excludes tile reuse and omits the subsequent native draw.
+Medians for alternating tiles do not predict timings for novel frames.
+Times are in ms. Gaps are maxima between renderer outputs.
+
+| Format | Decode median / p95 | Metal tile median | CG page median | Metal gap | Fresh tile median / p95 | Fresh gap |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| GIF | 7.914 / 8.337 | 0.232 | 5.196 | 70.99 | 4.206 / 4.638 | 71.39 |
+| WebP | 3.061 / 3.155 | 0.553 | 7.867 | 72.06 | 5.716 / 6.205 | 71.95 |
+| APNG | 4.496 / 4.571 | 0.464 | 7.011 | 72.31 | 5.211 / 6.631 | 147.53 |
+
+In the forced fresh-tile control APNG frame 80 took 147.53 ms between
+outputs. The wake deadline was missed by 1.04 ms, then returning to the
+main actor took 77.38 ms. The tile draw itself took 4.38 ms. The next
+output followed 25.16 ms later. A second 120-frame APNG control peaked at 72.43 ms. This spike did not occur in the
+120-change screen test. The measurements do not identify what occupied
+the main actor. Decoder initialization medians were 0.116 / 0.076 /
+0.043 ms for GIF / WebP / APNG respectively. Maximum isolated frame
+decode times were 13.336 / 3.245 / 4.663 ms.
+
+### Validation
+
+The macOS Release suite passed 126 tests. The strict dependency audit
+reported zero violations across 20 modules. The paired iPad XCTest
+matrix passed 55 executions of 39 distinct tests, including the new
+poster comparisons. All 16 instrumented reader configurations passed
+route or playback checks. The first CG scroll launch returned without
+measurement lines and was excluded. The table uses the complete rerun.
+The playback paths use GraphicsCore decoders throughout.
+
 ## iPad Pro M5 · short chapters and compact animated posters · 2026-12-28
 
 Release, iPadOS 27.3, landscape. The comparison uses 9a4bd72c as

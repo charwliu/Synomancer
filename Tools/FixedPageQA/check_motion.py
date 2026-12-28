@@ -3,8 +3,26 @@ import re
 import sys
 from pathlib import Path
 
-log, mode, backend = sys.argv[1:]
+log, mode, backend = sys.argv[1:4]
 text = Path(log).read_text(errors="replace")
+burst = "BURST inputs=" in text
+if burst:
+    if "BURST inputs=24 commits=24 " not in text or "MOTION failure" in text:
+        sys.exit("A burst input was lost or duplicated")
+    if f"MOTION start metal={str(backend == 'metal').lower()}" not in text:
+        sys.exit("Wrong burst backend")
+    events = re.findall(r"BURST step=(\d+) address=(\d+/\d+) .*? shown=([-\d.eE+]+)", text)
+    if [int(step) for step, _, _ in events] != list(range(24)) or float(events[-1][2]) <= 0:
+        sys.exit("Incomplete burst or no matching final output")
+    route = [address for _, address, _ in events]
+    if mode in ("English", "Chinese"):
+        reference = Path(sys.argv[4]).read_text()
+        if "BOOK done" not in reference or route != re.findall(r"BOOK turn step=\d+ address=(\d+/\d+)", reference):
+            sys.exit("Queued turns diverged from the individually rendered route")
+        sys.exit(0)
+    if route != ["1/0", "0/0"] * 12:
+        sys.exit("Queued animation commands changed order")
+
 if mode == "English" and backend == "metal":
     if "BOOK done" not in text or "BOOK rapid=true" not in text:
         sys.exit("Rapid English run incomplete")
@@ -34,7 +52,7 @@ if "MOTION done" not in text or "MOTION failure" in text:
 if f"MOTION start metal={str(backend == 'metal').lower()} scroll={str(mode == 'scroll').lower()}" not in text:
     sys.exit("Wrong reader configuration")
 active, inactive = ("metal", "native") if backend == "metal" else ("native", "metal")
-turns = 20 if "MOTION rapid=true" in text else 4
+turns = 8 if burst else 20 if "MOTION rapid=true" in text else 4
 for stage in ("steady", "motion", "settled"):
     lines = [line for line in text.splitlines() if line.startswith(f"MOTION {stage} ")]
     if len(lines) != 1:
@@ -49,7 +67,7 @@ for stage in ("steady", "motion", "settled"):
     if stage == "motion" and mode == "page":
         if int(fields["starts"]) != turns:
             sys.exit("Expected one display task per chapter change")
-        if re.findall(r"MOTION turn section=(\d+)", text) != ["1", "0"] * (turns // 2):
+        if not burst and re.findall(r"MOTION turn section=(\d+)", text) != ["1", "0"] * (turns // 2):
             sys.exit("Did not reach each page-turn destination")
         timing = re.search(r"MOTION transitions live=(\d+) observed=(\d+) discontinuities=(\d+) firstUpdateMS=\[([^]]*)\]", text)
         if not timing or int(timing[1]) != turns:
@@ -81,7 +99,9 @@ drawables = re.search(r"MOTION drawables presented=(\d+)", text)
 if not drawables or (backend == "system" and int(drawables[1])):
     sys.exit("Missing or unexpected drawable telemetry")
 if backend == "metal":
-    if int(drawables[1]) < 180:
+    # Burst motion lasts ~1.65 s in addition to 120 steady and 20 settled frames.
+    minimum = 160 if burst else 180
+    if int(drawables[1]) < minimum:
         sys.exit("Expected direct Metal presentations throughout playback")
     stages = re.search(r"MOTION timing bridges=(\d+) deadlineMax=([-\d.eE+]+) presentMax=([\d.eE+]+) decodeMax=([\d.eE+]+) drawMax=([\d.eE+]+) posterMS=\[([^]]*)\]", text)
     if not stages or not all(float(stages[i]) > 0 for i in (3, 4, 5)):
@@ -98,7 +118,7 @@ if backend == "metal":
     # This centered six-flag fixture fits inside one narrow strip per leaf.
     # Static sides share the poster. Only the moving center needs a drawable.
     layers = 1 if mode == "page" else 2
-    if refreshes < 180 or not 0 < pixels < full / 2 or not 0 < initial <= layers:
+    if refreshes < minimum or not 0 < pixels < full / 2 or not 0 < initial <= layers:
         sys.exit("Expected persistent drawable layers and localized animation blits")
     storage = re.search(r"MOTION storage pages=(\d+) sharedPages=(\d+) patches=(\d+) sharedPatches=(\d+)", text)
     if not storage:

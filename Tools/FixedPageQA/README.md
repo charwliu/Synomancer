@@ -186,3 +186,19 @@ EBOOK_RAPID=1 EBOOK_REAL_PROFILE_DIR="<样书目录>" bash Tools/FixedPageQA/mot
 ```sh
 python3 Tools/FixedPageQA/check_motion.py "<English-metal.log>" English metal
 ```
+
+快速模式还会为两种后端各启动一次独立的连续输入测试。有原书时分别测试中英文，
+无论是否提供原书都测试六图动画。探针在主队列预先安排 8 组指令，相隔 210 ms，
+每组连续调用 3 次翻页入口，不等上一页显示。原书先前翻 12 次再回翻 12 次，
+将每次页码提交与上面的逐页日志比对。六图交替前翻、回翻，一共 24 次提交，
+每组三次输入合并显示为一次换页，最后再观察 150 ms 的动画更新。
+
+`BURST step` 的 `dispatch`、`commit`、`shown` 均为从该组计划时间起算的毫秒数。
+`shown=-1` 表示没有采到该次提交的单独输出。Metal 记录 drawable 呈现，
+Core Graphics 记录视图绘制。用 presentation UUID 区分重复访问同一页。
+`backlog` 是翻页入口返回时已调用但尚未提交的最大指令数，不含仍在主队列等待的调用。
+可用同一后端、同一本书的逐页日志核验连续输入路径。
+
+```sh
+python3 Tools/FixedPageQA/check_motion.py "<burst-English-metal.log>" English metal "<English-metal.log>"
+```

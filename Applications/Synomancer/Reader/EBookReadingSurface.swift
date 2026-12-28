@@ -219,6 +219,15 @@ struct EBookReadingSurface: View {
         #endif
     }
 
+    private func renderPoster(_ frame: EBookMetalWindow.Frame, player: EBookImagePlayback,
+                              animates: Bool) async throws -> EBookMetalFrame {
+        #if os(iOS)
+        return try await metalWindow.displayFrame(frame, compactingFor: animates ? player : nil)
+        #else
+        return try await metalWindow.displayFrame(frame)
+        #endif
+    }
+
     // A prepared frame belongs to the outgoing geometry only. Capture the
     // incoming poster from the same cursor generation and overlap its render
     // with the remaining wait. Never let a cancelled task publish either one.
@@ -227,7 +236,8 @@ struct EBookReadingSurface: View {
         -> (EBookImagePlayback, EBookMetalWindow.Frame, EBookMetalFrame) {
         let player = prepared.player.nextPage()
         let frame = try player.capture { try request.capture() }
-        async let poster = metalWindow.displayFrame(frame)
+        let animates = request.animates
+        async let poster = renderPoster(frame, player: player, animates: animates)
         try await prepared.wait()
         try Task.checkCancellation()
         guard published?.updates === outgoing, outgoing.pending != nil else { throw CancellationError() }
@@ -285,15 +295,17 @@ struct EBookReadingSurface: View {
                     }
                 }
                 if request.mode == .paged { pageClock.publish(player) }
-                raster = try await metalWindow.displayFrame(frame)
+                raster = try await renderPoster(frame, player: player, animates: request.animates)
             }
             try Task.checkCancellation()
             let animation = request.animates && player.hasAnimations
                 ? try metalWindow.animation(frame, player: player) : nil
-            var margin = 0
+            var margin = raster.posterInset
             var edgeImage: CGImage?
             #if os(iOS)
-            if let animation, let compact = try? await animation.compactPoster(raster),
+            if margin > 0 {
+                edgeImage = try raster.systemImage()
+            } else if let animation, let compact = try? await animation.compactPoster(raster),
                let image = try? compact.image.systemImage() {
                 raster = compact.image
                 margin = compact.inset

@@ -13,6 +13,7 @@ import EBookLayout
 @_spi(Reader) public final class EBookMetalFrame: EBookRasterFrame {
     public let width: Int
     public let height: Int
+    public let posterInset: Int
     public var bytesPerRow: Int { width * 4 }
     public var texture: (any MTLTexture)? { tile?.texture }
     fileprivate let tile: RenderedTile?
@@ -21,9 +22,10 @@ import EBookLayout
     private let readback: @Sendable (Double) -> Void
 
     fileprivate init(width: Int, height: Int, tile: RenderedTile? = nil,
-                     pixels: Data? = nil, readback: @escaping @Sendable (Double) -> Void = { _ in }) {
+                     pixels: Data? = nil, posterInset: Int = 0, readback: @escaping @Sendable (Double) -> Void = { _ in }) {
         self.width = width
         self.height = height
+        self.posterInset = posterInset
         self.tile = tile
         self.pixels = pixels
         self.readback = readback
@@ -75,6 +77,7 @@ import EBookLayout
 @_spi(Reader) public struct EBookMetalPageRenderer: EBookPageFrames {
     fileprivate let renderer: MVGRenderer
     private let quantizeHB: Bool
+    fileprivate var animatedBounds: Rect2D?
     fileprivate var patch: (rect: Rect2D, pixels: [EBookDecodedImages.Request: RasterPixels],
                             scene: OSAllocatedUnfairLock<CompiledScene?>)?
 
@@ -402,8 +405,18 @@ import EBookLayout
             } else if banded || patch != nil || update?.retained.isEmpty == true {
                 bands.append(request)
             }
+            // Never sacrifice a live patch destination to compact a poster.
+            // A nonuniform row makes MVG discard this attempt and render full width.
+            let margin = width * 3 / 8
+            var compact: RenderedTile?
+            if banded, bands.count > 1, let bounds = animatedBounds,
+               bounds.minX > Double(margin), bounds.maxX < Double(width - margin) {
+                compact = try await renderer.renderShared(compiled, bands: bands, repeatingMargin: margin)
+            }
             let tile: RenderedTile
-            if !bands.isEmpty, let shared = try await renderer.renderShared(compiled, bands: bands) {
+            if let compact {
+                tile = compact
+            } else if !bands.isEmpty, let shared = try await renderer.renderShared(compiled, bands: bands) {
                 tile = shared
             } else if bands.count > 1 {
                 var bytes = Data(count: width * height * 4)
@@ -437,7 +450,8 @@ import EBookLayout
             if let tile = composed {
                 let shared = EBookMetalFrame.shared(tile.texture)
                 if shared { cache.state.withLock { $0.stats.sharedImages += 1 } }
-                let image = EBookMetalFrame(width: tile.texture.width, height: tile.texture.height, tile: tile) { [cache] elapsed in
+                let image = EBookMetalFrame(width: tile.texture.width, height: tile.texture.height, tile: tile,
+                                            posterInset: compact == nil ? 0 : margin) { [cache] elapsed in
                     cache.state.withLock { $0.stats.readbacks += 1; $0.stats.readbackSeconds += elapsed }
                 }
                 trace?.mark(.image)
@@ -659,6 +673,10 @@ import EBookLayout
 
     /// Promote an exact neighbor request. All other speculative work is superseded.
     public func displayFrame(_ frame: Frame) async throws -> EBookMetalFrame {
+        try await displayFrame(frame, compactingFor: nil)
+    }
+
+    public func displayFrame(_ frame: Frame, compactingFor player: EBookImagePlayback?) async throws -> EBookMetalFrame {
         try Task.checkCancellation()
         reusedPixels = 0
         var update: ScrollFrame.Update?
@@ -692,8 +710,11 @@ import EBookLayout
             return hit.output.image
         }
         do {
-            let renderer = try engine ?? EBookMetalPageRenderer.makeDefault()
+            var renderer = try engine ?? EBookMetalPageRenderer.makeDefault()
             engine = renderer
+            if let player, player.hasAnimations {
+                renderer.animatedBounds = try animation(frame, player: player).pixelBounds
+            }
             func run(_ task: Job) async throws -> Output {
                 pending = task
                 let output = try await withTaskCancellationHandler {

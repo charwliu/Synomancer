@@ -223,6 +223,9 @@ final class EBookSession: ReaderReflowSession {
     private var updateLocation: ((ReaderLocation, Bool, Bool) -> Void)?
     private var didRestorePosition: (() -> Void)?
     private var openExternal: ((URL) -> Void)?
+    // Non-nil only while a relative turn is crossing a chapter. Absolute
+    // navigation still supersedes the entire sequence.
+    @ObservationIgnored private var pendingTurns: ArraySlice<(forward: Bool, right: Bool?)>?
     @ObservationIgnored private var navigationTask: Task<Void, Never>?
     private var searchNavigation: UUID?
     @ObservationIgnored private var pendingJumpOrigin: JumpOrigin?
@@ -900,16 +903,35 @@ final class EBookSession: ReaderReflowSession {
             }
             return
         }
-        if let next = nextPage(in: layout, forward: advance) {
+        if pendingTurns != nil {
+            pendingTurns?.append((advance, right))
+        } else if let next = nextPage(in: layout, forward: advance) {
             cancelNavigation()
             pageTurnRight = right
             setPage(next, reading: true)
-        } else if let section = neighbor(forward: advance) {
+        } else if neighbor(forward: advance) != nil {
             enqueue { session, token, _ in
-                let chapter = try await session.chapterForPageTurn(to: section, forward: advance)
-                let offset = session.pageTurnOffset(to: chapter.spineIndex, forward: advance)
-                try await session.move(to: Address(section: chapter.spineIndex, offset: offset),
-                                       chapter: chapter, token: token, reading: true, right: right)
+                try await session.drainPageTurns(token: token)
+            }
+            pendingTurns = [(advance, right)]
+        }
+    }
+
+    // Resolve each direction against the result of the previous command.
+    // A burst can cross a boundary and immediately reverse across it.
+    private func drainPageTurns(token: UUID) async throws {
+        defer { if navigationID == token { pendingTurns = nil } }
+        while navigationID == token, !Task.isCancelled, ready, let layout,
+              let turn = pendingTurns?.popFirst() {
+            if let next = nextPage(in: layout, forward: turn.forward) {
+                pageTurnRight = turn.right
+                setPage(next, reading: true)
+            } else if let section = neighbor(forward: turn.forward) {
+                let chapter = try await chapterForPageTurn(to: section, forward: turn.forward)
+                guard navigationID == token, !Task.isCancelled else { return }
+                let offset = pageTurnOffset(to: chapter.spineIndex, forward: turn.forward)
+                guard try await move(to: Address(section: chapter.spineIndex, offset: offset),
+                                     chapter: chapter, token: token, reading: true, right: turn.right) != nil else { return }
             }
         }
     }
@@ -1346,6 +1368,7 @@ final class EBookSession: ReaderReflowSession {
 
     private func cancelNavigation(preservingRestoration: Bool = false) {
         if !preservingRestoration { cancelPositionRestoration() }
+        pendingTurns = nil
         navigationTask?.cancel()
         navigationTask = nil
         navigationID = UUID()

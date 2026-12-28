@@ -1273,10 +1273,11 @@ extension LayoutTests {
     func testAnimatedSimultaneousPlayback() async throws {
         try await checkSixImages(centered: false)
         try await checkSixImages(centered: true)
+        try await checkSixImages(centered: true, footer: true)
     }
 
     @MainActor
-    private func checkSixImages(centered: Bool) async throws {
+    private func checkSixImages(centered: Bool, footer: Bool = false) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1288,6 +1289,8 @@ extension LayoutTests {
             try data.write(to: directory.appendingPathComponent(path))
             body += "<p><img src=\"\(path)\" width=\"160\" height=\"96\" alt=\"Signal \(i)\"/></p>"
         }
+        // Force rejection after earlier bands have already passed validation.
+        if footer { body += "<p style='text-align:left'>Keep this margin</p>" }
         let style = centered ? "<head><style>p {text-align:center}</style></head>" : ""
         let markup = "<html xmlns=\"http://www.w3.org/1999/xhtml\">\(style)<body>\(body)</body></html>"
         try Data(markup.utf8).write(to: directory.appendingPathComponent("chapter.xhtml"))
@@ -1324,11 +1327,20 @@ extension LayoutTests {
         let banded = try bandFrame.systemImage()
         let full = try await metal.render(large)
         XCTAssertTrue(try rgba(banded) == rgba(full), "Banded poster must match a single Metal render")
+        let streamed = try await window.displayFrame(.page(large), compactingFor: player)
+        try verifyStorage(streamed)
+        if footer || !centered || !bandFrame.isShared {
+            XCTAssertEqual(streamed.posterInset, 0)
+            XCTAssertTrue(try rgba(streamed.systemImage()) == rgba(full))
+            if footer { return }
+        }
         let largePlan = try window.animation(.page(large), player: player)
         let compact = try await largePlan.compactPoster(bandFrame)
         if centered, bandFrame.isShared {
             let result = try XCTUnwrap(compact)
             let center = try result.image.systemImage()
+            XCTAssertEqual(streamed.posterInset, result.inset)
+            XCTAssertTrue(try rgba(streamed.systemImage()) == rgba(center))
             XCTAssertEqual(center.width + 2 * result.inset, full.width)
             XCTAssertEqual(center.height, full.height)
             let rebuilt = try rgba(full.width, full.height) { context in

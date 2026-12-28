@@ -227,8 +227,10 @@ extension MVGRenderer {
 
     /// Render adjacent horizontal bands into a single immutable linear
     /// texture. Each view has local coordinates and the same padded stride.
-    /// Return nil before submission when a shared target is unavailable.
-    @_spi(EBook) public func renderShared(_ scene: CompiledScene, bands: [RenderRequest]) async throws -> RenderedTile? {
+    /// With a repeating margin, reuse one full-width scratch band. Return
+    /// nil if storage is unavailable or any row fails the repetition check.
+    @_spi(EBook) public func renderShared(_ scene: CompiledScene, bands: [RenderRequest],
+                                         repeatingMargin margin: Int = 0) async throws -> RenderedTile? {
         try Task.checkCancellation()
         let device = backend.device
         guard device.hasUnifiedMemory, device.supportsFamily(.apple4),
@@ -241,14 +243,25 @@ extension MVGRenderer {
                   band.region.height <= 16384 - height else { return nil }
             height += band.region.height
         }
-        guard let output = try linearOutput(width: width, height: height) else { return nil }
-        let texture = output.texture
+        guard width <= 16384, width * height <= 16 << 20, margin >= 0, margin <= (width - 1) / 2 else { return nil }
+        let kept = width - margin * 2
+        guard let output = try linearOutput(width: kept, height: height) else { return nil }
+        let scratch: PageOutput
+        if margin == 0 {
+            scratch = output
+        } else {
+            let rows = bands.reduce(0) { max($0, $1.region.height) }
+            guard let band = try linearOutput(width: width, height: rows) else { return nil }
+            scratch = band
+        }
+        let texture = scratch.texture
         guard let buffer = texture.buffer else { return nil }
         var targets = [Destination]()
         for band in bands {
-            guard let target = bands.count == 1 ? texture :
+            let y = margin == 0 ? band.region.y - first.region.y : 0
+            guard let target = band.region.height == texture.height ? texture :
                     linearView(buffer, width: width, stride: texture.bufferBytesPerRow,
-                               y: band.region.y - first.region.y, rows: band.region.height) else { return nil }
+                               y: y, rows: band.region.height) else { return nil }
             targets.append(Destination(texture: target))
         }
         for (band, target) in zip(bands, targets) {
@@ -259,8 +272,32 @@ extension MVGRenderer {
             _ = try await withTaskCancellationHandler {
                 try await ticket.result()
             } onCancel: { ticket.cancel() }
+            guard margin > 0 else { continue }
+            try Task.checkCancellation()
+            for row in 0..<band.region.height {
+                let left = buffer.contents().advanced(by: row * texture.bufferBytesPerRow)
+                let right = left.advanced(by: (width - margin - 1) * 4)
+                if memcmp(left, left + 4, margin * 4) != 0 || memcmp(right, right + 4, margin * 4) != 0 {
+                    return nil
+                }
+            }
+            // Finish the copy before the next band can overwrite the scratch buffer.
+            guard let command = backend.queue.makeCommandBuffer(),
+                  let blit = command.makeBlitCommandEncoder() else { return nil }
+            blit.copy(from: texture, sourceSlice: 0, sourceLevel: 0,
+                      sourceOrigin: MTLOrigin(x: margin, y: 0, z: 0),
+                      sourceSize: MTLSize(width: kept, height: band.region.height, depth: 1),
+                      to: output.texture, destinationSlice: 0, destinationLevel: 0,
+                      destinationOrigin: MTLOrigin(x: 0, y: band.region.y - first.region.y, z: 0))
+            blit.endEncoding()
+            let completed = await withCheckedContinuation { continuation in
+                command.addCompletedHandler { continuation.resume(returning: $0.status == .completed) }
+                command.commit()
+            }
+            try Task.checkCancellation()
+            guard completed else { throw MVGError.gpuFailure }
         }
-        let region = try PixelRegion(x: first.region.x, y: first.region.y, width: width, height: height)
+        let region = try PixelRegion(x: first.region.x + margin, y: first.region.y, width: kept, height: height)
         return RenderedTile(region: region, output: output)
     }
 

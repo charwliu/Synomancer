@@ -41,6 +41,7 @@ private final class ColumnBytes: @unchecked Sendable {
 
     static func capture(_ frame: EBookMetalFrame, _ published: Double?, _ layer: CAMetalLayer, _ drawable: any CAMetalDrawable, _ blit: any MTLBlitCommandEncoder) {
         let frameID = ObjectIdentifier(frame)
+        let target = MotionCounters.targetFrame == frameID ? Burst.target : nil
         let t = drawable.texture
         guard let bytes = t.device.makeBuffer(length: t.height * 256, options: .storageModeShared) else { return }
         blit.copy(from: t, sourceSlice: 0, sourceLevel: 0,
@@ -55,6 +56,7 @@ private final class ColumnBytes: @unchecked Sendable {
             guard let layer else { return }
             columns.setObject(column, forKey: layer)
             presented += 1
+            Burst.output(target, at: shown)
             if MotionCounters.targetFrame == frameID, MotionCounters.firstShown == nil {
                 MotionCounters.firstShown = shown
             }
@@ -208,7 +210,11 @@ private func footprint() -> Int {
         print("MOTION start metal=\(metal) scroll=\(scroll) size=\(size) pages=\(reader.layout?.pages.count ?? 0) baseline=\(baseline)")
         print("MOTION memory imported=\(imported) opened=\(opened) visible=\(footprint())")
         if let sample {
-            try await BookTurnProbe(reader).run(sample, metal: metal)
+            if Burst.enabled {
+                try await Burst.run(reader, animated: false)
+            } else {
+                try await BookTurnProbe(reader).run(sample, metal: metal)
+            }
             reader.stop()
             session = nil
             return
@@ -231,6 +237,8 @@ private func footprint() -> Int {
                 view.setContentOffset(start, animated: true)
                 try await Task.sleep(for: .milliseconds(400))
             }
+        } else if Burst.enabled {
+            try await Burst.run(reader, animated: true)
         } else {
             let rapid = CommandLine.arguments.contains("rapid")
             print("MOTION rapid=\(rapid)")
@@ -451,5 +459,63 @@ private func footprint() -> Int {
         }
         guard glyphs > 0, missing == 0 else { throw CocoaError(.fileReadCorruptFile) }
         print("BOOK done glyphs=\(glyphs) missing=\(missing) address=\(address) footprint=\(footprint())")
+    }
+}
+
+// Enqueue all deadlines before the first command. Never wait for a page
+// between inputs. A return to the original address needs a new presentation.
+@MainActor enum Burst {
+    static let enabled = CommandLine.arguments.contains("burst")
+    static var commits = [(id: UUID, address: String, time: Double)]()
+    static var outputs = [UUID: Double]()
+    static var target: UUID?
+    static var active = false
+
+    static func commit(_ id: UUID, section: Int, page: Int) {
+        guard active else { return }
+        commits.append((id, "\(section)/\(page)", CACurrentMediaTime()))
+    }
+
+    static func output(_ id: UUID?, at time: Double) {
+        guard active, let id else { return }
+        outputs[id] = min(outputs[id] ?? time, time)
+    }
+
+    static func run(_ reader: EBookSession, animated: Bool) async throws {
+        active = true
+        defer { active = false }
+        let start = CACurrentMediaTime()
+        let clock = DispatchTime.now()
+        var inputs = [(due: Double, sent: Double)]()
+        var backlog = 0
+        var peak = footprint()
+        for batch in 0..<8 {
+            let delay = 210 * batch
+            DispatchQueue.main.asyncAfter(deadline: clock + .milliseconds(delay)) {
+                guard active else { return }
+                for _ in 0..<3 {
+                    let i = inputs.count
+                    inputs.append((start + Double(delay) / 1000, CACurrentMediaTime()))
+                    reader.turnWithArrow(animated ? i.isMultiple(of: 2) : i < 12)
+                    backlog = max(backlog, inputs.count - commits.count)
+                    peak = max(peak, footprint())
+                }
+            }
+        }
+        while CACurrentMediaTime() - start < 20 {
+            peak = max(peak, footprint())
+            if inputs.count == 24, commits.count == 24, outputs[reader.presentation] != nil { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Include two frame deadlines after the last poster in the motion window.
+        if animated { try await Task.sleep(for: .milliseconds(150)) }
+        for (i, item) in commits.enumerated() where i < inputs.count {
+            let input = inputs[i]
+            let shown = outputs[item.id].map { ($0 - input.due) * 1000 } ?? -1
+            print("BURST step=\(i) address=\(item.address) dispatch=\((input.sent-input.due)*1000) commit=\((item.time-input.due)*1000) shown=\(shown)")
+        }
+        print("BURST inputs=\(inputs.count) commits=\(commits.count) backlog=\(backlog) peak=\(peak)")
+        guard inputs.count == 24, commits.count == 24, commits.last?.id == reader.presentation,
+              outputs[reader.presentation] != nil else { throw CocoaError(.fileReadUnknown) }
     }
 }
