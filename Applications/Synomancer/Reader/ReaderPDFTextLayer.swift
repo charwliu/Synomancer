@@ -2,6 +2,8 @@ import CoreGraphics
 import CoreText
 import Foundation
 import PDFKit
+import struct PDFPageProgram.PageGeometry
+import class PDFPageProgram.PDFReadingSnapshot
 import struct PDFPageProgram.PDFOCRLine
 import enum PDFPageProgram.PDFOCRTextLayer
 
@@ -1783,31 +1785,38 @@ extension ReaderPDFPageContent {
 
     static func writeImage(_ edit: Image, on index: Int, into file: URL) throws {
         let source = try Data(contentsOf: file, options: .mappedIfSafe)
-        guard let document = PDFDocument(data: source), let page = document.page(at: index),
-              let pageRef = page.pageRef else { throw ReaderFailure.unsupportedPDFEdit }
+        guard let provider = CGDataProvider(data: source as CFData), let document = CGPDFDocument(provider),
+              (0..<document.numberOfPages).contains(index), let pageRef = document.page(at: index + 1),
+              let catalog = PDFCatalogSource(url: file, data: source), try catalog.inspection().allowsEditing
+        else { throw ReaderFailure.unsupportedPDFEdit }
+        defer { withExtendedLifetime(document) {} }
+        let geometry = try PageGeometry(pageRef)
+        let before = try PDFReadingSnapshot(data: source).text(index + 1).text
         let bytes: Data
         if edit.removesTarget == true {
             guard let target = edit.target else { throw ReaderFailure.unsupportedPDFEdit }
             bytes = try removingImage(target, on: index, page: pageRef, source: source)
         } else {
-            bytes = try writingImage(edit, on: index, page: page, pageRef: pageRef, source: source)
+            bytes = try writingImage(edit, on: index, geometry: geometry, pageRef: pageRef, source: source)
         }
-        guard let proof = PDFDocument(data: bytes), proof.pageCount == document.pageCount,
-              proof.page(at: index)?.string == page.string else { throw ReaderFailure.unsupportedPDFEdit }
+        let proof = try PDFReadingSnapshot(data: bytes)
+        guard proof.count == document.numberOfPages,
+              try proof.text(index + 1).text.utf8.elementsEqual(before.utf8)
+        else { throw ReaderFailure.unsupportedPDFEdit }
         try bytes.write(to: file, options: .atomic)
     }
 
-    private static func writingImage(_ edit: Image, on index: Int, page: PDFPage, pageRef: CGPDFPage,
+    private static func writingImage(_ edit: Image, on index: Int, geometry: PageGeometry, pageRef: CGPDFPage,
                                      source: Data) throws -> Data {
         let content = try ReaderPDFBodyText.pageContent(pageRef)
-        let region = try edit.region.clipped(to: page)
+        let region = try edit.region.clipped(to: geometry.userBounds)
         var output = try IncrementalPDF(source: source)
         if let target = edit.target {
             try updateImage(edit, target: target, region: region, content: content, page: pageRef,
                             on: index, output: &output)
         } else {
             let image = try edit.graphicsImage()
-            try output.replaceBodyContent(content, generated: imagePDF(image, in: region, page: page),
+            try output.replaceBodyContent(content, generated: imagePDF(image, in: region, geometry: geometry),
                                           on: index, imageName: edit.name ?? ImageID.makeName())
         }
         return try output.finish()
@@ -1830,7 +1839,7 @@ extension ReaderPDFPageContent {
         var updated = content
         updated.replaceSubrange(draw.range, with: Data("q \(transform) cm /\(name) Do Q".utf8))
         if let bitmap {
-            let newImage = try imagePDF(bitmap, in: PlacedImage.unitSquare, page: nil)
+            let newImage = try imagePDF(bitmap, in: PlacedImage.unitSquare, geometry: nil)
             guard let provider = CGDataProvider(data: newImage as CFData), let pdf = CGPDFDocument(provider),
                   let page = pdf.page(at: 1), let resources = imageResources(on: page),
                   let draw = try imageDraws(in: ReaderPDFBodyText.pageContent(page), resources: resources).first
@@ -1843,8 +1852,8 @@ extension ReaderPDFPageContent {
         }
     }
 
-    private static func imagePDF(_ image: CGImage, in region: CGRect, page: PDFPage?) throws -> Data {
-        let rotation = page?.rotation ?? 0
+    private static func imagePDF(_ image: CGImage, in region: CGRect, geometry: PageGeometry?) throws -> Data {
+        let rotation = geometry?.rotation ?? 0
         let sideways = !rotation.isMultiple(of: 180)
         let width = CGFloat(image.width)
         let height = CGFloat(image.height)
@@ -1852,7 +1861,7 @@ extension ReaderPDFPageContent {
                         (sideways ? region.width : region.height) / height)
         let imageSize = CGSize(width: width * scale, height: height * scale)
         let generated = NSMutableData()
-        var box = page?.bounds(for: .cropBox) ?? region
+        var box = geometry?.userBounds ?? region
         guard let consumer = CGDataConsumer(data: generated as CFMutableData),
               let context = CGContext(consumer: consumer, mediaBox: &box, nil)
         else { throw ReaderFailure.unsupportedPDFEdit }

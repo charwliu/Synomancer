@@ -203,6 +203,7 @@ final class Interpreter {
                     corrections.record(args[0], font: font, bytes: operandStart..<lexer.i, start: glyphCount)
                 }
             }
+            let start = operandStart
             operandStart = lexer.i
             ordinal += 1
             if ordinal % 256 == 0 { try Task.checkCancellation() }
@@ -387,7 +388,12 @@ final class Interpreter {
                 case "Do":
                     try arity(1)
                     let table = try require(dict(require(resources), "XObject"))
-                    try object(require(stream(table, args[0].key())), resources, depth)
+                    let resource = try require(stream(table, args[0].key()))
+                    if depth == 0, let corrections, let info = CGPDFStreamGetDictionary(resource),
+                        name(info, "Subtype") == "Image" {
+                        corrections.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm))
+                    }
+                    try object(resource, resources, depth)
                 default:
                     guard op.count <= 4, op.utf8.allSatisfy({ $0 < 128 && $0 > 32 }) else {
                         throw PDFUnsupported("unknown content")

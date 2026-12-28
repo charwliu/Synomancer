@@ -13,6 +13,12 @@ public struct PDFBodyRun: Identifiable, Sendable {
 /// Only top-level text operators can be changed. A Form may be shared
 /// by other pages and ActualText overrides the meaning of the glyphs.
 final class CorrectionIndex {
+    struct Image {
+        let bytes: Range<Int>
+        let matrix: CGAffineTransform
+    }
+    var images = [Image]()
+
     struct Run {
         let bytes: Range<Int>
         let start: Int
@@ -98,7 +104,7 @@ final class CorrectionIndex {
 }
 
 extension PDFEditingDocument {
-    private func indexed(_ doc: CGPDFDocument, _ number: Int) throws -> (CorrectionIndex, [ReadingGlyph]) {
+    func indexed(_ doc: CGPDFDocument, _ number: Int) throws -> (CorrectionIndex, [ReadingGlyph]) {
         guard doc.allowsCopying, (1...doc.numberOfPages).contains(number), let page = doc.page(at: number) else {
             throw PDFUnsupported("body page")
         }

@@ -10,9 +10,13 @@ enum ReaderPDFPageContent {
         let bounds: CGRect
 
         func clipped(to page: PDFPage) throws -> CGRect {
+            try clipped(to: page.bounds(for: .cropBox))
+        }
+
+        func clipped(to crop: CGRect) throws -> CGRect {
             guard [bounds.minX, bounds.minY, bounds.width, bounds.height].allSatisfy({ $0.isFinite && abs($0) <= 1e7 }),
                   !bounds.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
-            let region = bounds.intersection(page.bounds(for: .cropBox))
+            let region = bounds.intersection(crop)
             guard region.width >= 1, region.height >= 1 else { throw ReaderFailure.unsupportedPDFEdit }
             return region
         }

@@ -410,6 +410,11 @@ extension PDFMetalDocument {
     }
 
     nonisolated static func imageAction(_ url: URL, pageSize: CGSize, signature: Bool) throws -> PDFPageEdit {
+        let (box, image) = try importImage(url, pageSize: pageSize)
+        return .imageStamp(in: box, image: image, signature: signature, rotation: 0)
+    }
+
+    nonisolated static func importImage(_ url: URL, pageSize: CGSize) throws -> (CGRect, PDFStampImage) {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         guard url.isFileURL, let count = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
@@ -420,13 +425,13 @@ extension PDFMetalDocument {
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: 2048
-              ] as CFDictionary) else { throw PDFUnsupported("Cannot load stamp image") }
+              ] as CFDictionary) else { throw PDFUnsupported("Cannot load image") }
         let scale = min(min(pageSize.width * 0.4, 180) / CGFloat(image.width),
                         min(pageSize.height * 0.3, 120) / CGFloat(image.height))
         let w = CGFloat(image.width) * scale
         let h = CGFloat(image.height) * scale
         let box = CGRect(x: (pageSize.width - w) / 2, y: (pageSize.height - h) / 2, width: w, height: h)
-        return .imageStamp(in: box, image: try PDFStampImage(image), signature: signature, rotation: 0)
+        return (box, try PDFStampImage(image))
     }
 
     func edit(_ commands: [PDFEdit]) {

@@ -1813,6 +1813,48 @@ final class ProgramTests: XCTestCase {
         _ = try await PDFMetalDocument(data:data).render(page:1,pixels:CGSize(width:160,height:120))
     }
 
+    @MainActor func testPageImageEditsPreserveSharedResources() async throws {
+        let draw = "q 10 0 0 20 14 18 cm /Im Do Q"
+        let source = fixture(draw + " q 20 0 0 12 48 26 cm /Im Do Q BT /G 12 Tf 20 52 Td (ABC) Tj ET",
+                             rotation: 90, second: draw, baseFont: "Helvetica")
+        let editor = try PDFEditingDocument(data: source)
+        let original = try await editor.pageImages(page: 1)
+        let second = try await editor.pageImages(page: 2)
+        XCTAssertEqual(original.count, 2)
+        XCTAssertEqual(original[0].bounds, CGRect(x: 8, y: 6, width: 20, height: 10))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 8, height: 8, bitsPerComponent: 8, bytesPerRow: 32,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 8, height: 8))
+        let image = try PDFStampImage(XCTUnwrap(context.makeImage()))
+        try await editor.updatePageImage(original[0], replacement: image, offset: CGSize(width: 2, height: 3),
+                                         scale: 0.5, clockwiseTurns: 1)
+        do { try await editor.deletePageImage(original[1]); XCTFail("stale image") } catch {}
+        let moved = try await editor.pageImages(page: 1)
+        XCTAssertEqual(moved[0].bounds, CGRect(x: 17.5, y: 9, width: 5, height: 10))
+        XCTAssertEqual(moved[1].bounds, original[1].bounds)
+        let frame = CGRect(x: 35, y: 60, width: 10, height: 12)
+        try await editor.insertPageImage(image, page: 1, in: frame, expected: editor.revision)
+        let inserted = try await editor.pageImages(page: 1)
+        XCTAssertEqual(inserted.last?.bounds, frame)
+        try await editor.deletePageImage(inserted[1])
+        await editor.undo()
+        let undone = try await editor.pageImages(page: 1)
+        XCTAssertEqual(undone.map(\.bounds), inserted.map(\.bounds))
+        await editor.redo()
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await editor.save(to: file, expected: editor.revision)
+        let saved = try Data(contentsOf: file)
+        let reopened = try PDFEditingDocument(data: saved)
+        let first = try await reopened.pageImages(page: 1)
+        let other = try await reopened.pageImages(page: 2)
+        XCTAssertEqual(first.map(\.bounds), [moved[0].bounds, frame])
+        XCTAssertEqual(other.map(\.bounds), second.map(\.bounds))
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "ABC")
+        _ = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 120, height: 160))
+    }
+
     @MainActor func testCorrectTextKeepsGeometryAndSharedPage() async throws {
         let original = fixture("BT /G 12 Tf 12 35 Td [(AB) 30 (C)] TJ (D) Tj /Span << /ActualText (X) >> BDC (E) Tj EMC ET",baseFont:"Helvetica")
         let editor = try PDFEditingDocument(data:original)
@@ -2360,6 +2402,52 @@ extension ProgramTests {
                 catch is PDFUnsupported {}
             }
             XCTAssertEqual(try Data(contentsOf: url), original)
+        }
+    }
+
+    @MainActor func testPageImagesOnSampleBooks() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let source = env["PDF_PRINT_SAMPLES"], let output = env["PDF_PRINT_OUTPUT"] else { return }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
+            includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }
+        XCTAssertFalse(files.isEmpty)
+        let context = try XCTUnwrap(CGContext(data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 64,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let image = try PDFStampImage(XCTUnwrap(context.makeImage()))
+        for file in files {
+            let original = try Data(contentsOf: file)
+            let editor = try PDFEditingDocument(data: original)
+            let before = try await editor.pageImages(page: 1)
+            let rect = CGRect(x: 24, y: 24, width: 36, height: 36)
+            try await editor.insertPageImage(image, page: 1, in: rect, expected: editor.revision)
+            let inserted = try await editor.pageImages(page: 1)
+            try await editor.updatePageImage(XCTUnwrap(inserted.last), offset: CGSize(width: 12, height: 10))
+            let url = URL(fileURLWithPath: output).appendingPathComponent("image-" + file.lastPathComponent)
+            try await editor.save(to: url, expected: editor.revision)
+            let revision = try await ViewerRevision.open(url)
+            let reopened = try XCTUnwrap(revision.editor)
+            let actual = try await reopened.pageImages(page: 1)
+            XCTAssertEqual(actual.count, before.count + 1)
+            let item = try XCTUnwrap(actual.last)
+            XCTAssertEqual(item.bounds.minX, 36, accuracy: 0.01)
+            XCTAssertEqual(item.bounds.minY, 34, accuracy: 0.01)
+            for backend in [PDFDrawingBackend.quartz, .mvg] {
+                let rendered = try await revision.image(1, width: 640, backend: backend)
+                let pixels = try XCTUnwrap(rendered.dataProvider?.data)
+                let bytes = try XCTUnwrap(CFDataGetBytePtr(pixels))
+                let k = CGFloat(rendered.width) / revision.sizes[0].width
+                let index = Int(item.bounds.midY * k) * rendered.bytesPerRow + Int(item.bounds.midX * k) * 4
+                guard index >= 0, index + 2 < CFDataGetLength(pixels) else { return XCTFail("image sample bounds") }
+                XCTAssertLessThan(bytes[index + 1], 20)
+                XCTAssertGreaterThan(max(bytes[index], bytes[index + 2]), 230)
+            }
+            try await reopened.deletePageImage(item)
+            let remaining = try await reopened.pageImages(page: 1)
+            XCTAssertEqual(remaining.map(\.bounds), before.map(\.bounds))
+            XCTAssertEqual(try Data(contentsOf: file), original)
+            print("Verified page image save, move and deletion", file.lastPathComponent)
         }
     }
 

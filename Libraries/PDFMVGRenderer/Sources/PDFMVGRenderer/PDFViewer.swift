@@ -235,6 +235,7 @@ private struct ViewerScroll: Equatable {
     @State private var confirming = false
     @State private var confirmingWrite = false
     @State private var confirmingLibrary = false
+    @State private var showImages = false
     @State private var showCorrections = false
     @State private var showPages = false
     @State private var resizeRequest: ViewerPaperRequest?
@@ -285,7 +286,7 @@ private struct ViewerScroll: Equatable {
         guard let current = model.current else { return nil }
         let id = current.id
         let blocked = model.operation || exporting || importingImage || stampTarget != nil
-            || resizeRequest != nil || showCorrections || showOutline || showPages || showAnnotations || confirming || confirmingWrite
+            || resizeRequest != nil || showImages || showCorrections || showOutline || showPages || showAnnotations || confirming || confirmingWrite
             || confirmingLibrary || !model.canClose(revision: id, discarding: true)
         let live: @MainActor (Bool) -> Bool = { [weak model] discard in
             !blocked && model?.canClose(revision: id, discarding: discard) == true
@@ -472,6 +473,13 @@ private struct ViewerScroll: Equatable {
                 get: { model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil || stampTarget != nil },
                 set: { if !$0 { closeNote() } })
         ) { notePanel }
+        .sheet(isPresented: $showImages) {
+            if let revision = model.current, let editor = revision.editor,
+               revision.sizes.indices.contains(model.displayPage - 1) {
+                ViewerImages(model: model, editor: editor, page: model.displayPage, revision: revision.id,
+                             size: revision.sizes[model.displayPage - 1])
+            }
+        }
         .sheet(isPresented: $showCorrections) {
             if let editor = model.current?.editor {
                 ViewerCorrections(model: model, editor: editor, page: model.displayPage)
@@ -648,6 +656,11 @@ private struct ViewerScroll: Equatable {
                         }
                     } label: {
                         Label("Stamps and signatures", systemImage: "signature")
+                    }
+                    Button {
+                        showImages = true
+                    } label: {
+                        Label("Edit page images", systemImage: "photo")
                     }
                     Button {
                         showCorrections = true
@@ -1172,6 +1185,97 @@ private struct ViewerOutline: View {
                 do { entries = try await reader.outline() }
                 catch is CancellationError {} catch { self.error = String(describing: error) }
             }
+    }
+}
+
+private struct ViewerImages: View {
+    let model: ViewerModel
+    let editor: PDFEditingDocument
+    let page: Int
+    let revision: UUID
+    let size: CGSize
+    @Environment(\.dismiss) var dismiss
+    @State private var items: [PDFPageImage]?
+    @State private var selected: PDFPageImage?
+    @State private var x = 0.0
+    @State private var y = 0.0
+    @State private var scale = 1.0
+    @State private var turns = 0
+    @State private var importing = false
+    @State private var replacing = false
+    @State private var deleting = false
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section("Page \(page) · Direct images") {
+                if let error {
+                    Text(error)
+                } else if let items {
+                    Button("Insert image…") { replacing = false; importing = true }
+                    if items.isEmpty { Text("No editable images on this page.") }
+                    ForEach(items) { item in
+                        Button {
+                            selected = item
+                            x = 0; y = 0; scale = 1; turns = 0
+                        } label: {
+                            let b = item.bounds
+                            HStack {
+                                Text(verbatim: String(format: "#%d   %.1f × %.1f   (%.1f, %.1f)",
+                                                      item.id + 1, b.width, b.height, b.minX, b.minY))
+                                if selected?.id == item.id { Image(systemName: "checkmark") }
+                            }
+                        }
+                    }
+                } else { ProgressView() }
+            }
+            if let selected {
+                Section("Image \(selected.id + 1) · Offset in points") {
+                    Stepper("Right \(x, specifier: "%.0f")", value: $x, in: -Double(size.width)...Double(size.width))
+                    Stepper("Down \(y, specifier: "%.0f")", value: $y, in: -Double(size.height)...Double(size.height))
+                    Stepper("Scale \(scale * 100, specifier: "%.0f")%", value: $scale, in: 0.05...5, step: 0.05)
+                    Button("Rotate clockwise · \(turns * 90)°") { turns = (turns + 1) % 4 }
+                    Button("Apply changes") { apply(selected, nil) }
+                        .disabled(x == 0 && y == 0 && scale == 1 && turns == 0)
+                    Button("Replace in frame…") { replacing = true; importing = true }
+                    Button("Delete image", role: .destructive) { deleting = true }
+                        .confirmationDialog("Remove this drawing? Previous content remains in the file.",
+                                            isPresented: $deleting, titleVisibility: .visible) {
+                            Button("Remove", role: .destructive) {
+                                dismiss()
+                                model.change { editor, _ in try await editor.deletePageImage(selected) }
+                            }
+                        }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .safeAreaInset(edge: .bottom) { Button("Close") { dismiss() }.padding() }
+        .frame(minWidth: 300, idealWidth: 480, minHeight: 360, idealHeight: 580)
+        .task {
+            do { items = try await editor.pageImages(page: page) }
+            catch is CancellationError {} catch { self.error = String(describing: error) }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.png, .jpeg, .heic, .tiff]) { result in
+            do { apply(replacing ? selected : nil, try result.get()) }
+            catch { self.error = String(describing: error) }
+        }
+    }
+
+    private func apply(_ item: PDFPageImage?, _ url: URL?) {
+        let offset = CGSize(width: x, height: y), scale = scale, turns = turns
+        let page = page, size = size, revision = revision
+        dismiss()
+        model.change(target: page) { editor, id in
+            guard revision == id else { throw PDFUnsupported("stale image") }
+            let imported = try url.map { try ViewerModel.importImage($0, pageSize: size) }
+            if let item {
+                try await editor.updatePageImage(item, replacement: imported?.1, offset: offset,
+                                                 scale: scale, clockwiseTurns: turns)
+            } else if let (frame, image) = imported {
+                try await editor.insertPageImage(image, page: page, in: frame, expected: id)
+            }
+        }
     }
 }
 
