@@ -287,7 +287,29 @@ public actor PDFMetalDocument {
         var masks = [DisplayList]()
         for mask in program.masks {
             let child = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
-            masks.append(try replay(mask.commands, program, pixels, child, masks, grid: nil))
+            let raw = try replay(mask.commands, program, pixels, child, masks, grid: nil)
+            guard let transfer = mask.transfer else {
+                masks.append(raw)
+                continue
+            }
+            // Extract coverage first. TR acts on the final scalar mask, not
+            // on unpremultiplied RGB or on each individual object.
+            let white = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
+            try white.draw(path: paper, paint: Paint(fill: .solid(SRGBA(1, 1, 1))))
+            let coverage = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
+            try coverage.composite(white.finish(), filters: [], clip: nil, mask: raw,
+                                   mode: mask.luminosity ? .pdfLuminosity : .alpha, opacity: 1)
+            let function: LayerChannelFunction
+            switch transfer {
+            case .exponential(let start, let end, let n):
+                function = .gamma(Float(end - start), Float(n), Float(start))
+            case .samples(let values):
+                function = .table(values.map(Float.init), discrete: false)
+            }
+            let mapped = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
+            let filter = LayerFilter.componentTransfer([.identity, .identity, .identity, function], linear: false)
+            try mapped.composite(coverage.finish(), filters: [filter], clip: nil, mask: nil, mode: .alpha, opacity: 1)
+            masks.append(try mapped.finish())
         }
         return try replay(program.commands, program, pixels, recorder, masks,
                           grid: mosaicGrid(program, pixels: pixels))
@@ -406,7 +428,7 @@ public actor PDFMetalDocument {
             case .endSoftMask:
                 guard let (parent, id) = stack.popLast() else { throw PDFUnsupported("soft mask stack") }
                 try parent.composite(recorder.finish(), filters: [], clip: nil, mask: masks[id],
-                                     mode: program.masks[id].luminosity ? .pdfLuminosity : .alpha, opacity: 1)
+                                     mode: program.masks[id].luminosity && program.masks[id].transfer == nil ? .pdfLuminosity : .alpha, opacity: 1)
                 recorder = parent
             case .beginTransparency(let opacity, let blend):
                 let mode: MVG.Blend = switch blend {

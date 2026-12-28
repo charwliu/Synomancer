@@ -1,5 +1,6 @@
 import CoreGraphics
 import GraphicsCore
+import GraphicsCoreCG
 
 public enum PDFPaintBlend: String, Sendable {
     case normal = "Normal", multiply = "Multiply", screen = "Screen"
@@ -96,6 +97,23 @@ extension State {
 }
 
 extension Interpreter {
+    private func groupSpace(_ group: Dict, _ resources: Dict?) throws -> PaintSpace {
+        let space: PaintSpace
+        if let key = name(group, "CS") {
+            space = try paintSpace(key, resources: resources)
+        } else {
+            var tag: UnsafePointer<CChar>?
+            var profile: Stream?
+            guard let array = list(group, "CS"), CGPDFArrayGetCount(array) == 2,
+                  CGPDFArrayGetName(array, 0, &tag), let tag, strcmp(tag, "ICCBased") == 0,
+                  CGPDFArrayGetStream(array, 1, &profile), let profile else {
+                throw PDFUnsupported("group color space")
+            }
+            space = .profile(try iccProfile(profile))
+        }
+        return space
+    }
+
     /// Non-isolated source-over groups can be flattened at unit opacity.
     /// With partial opacity isolation is equivalent only for normal blending.
     func beginTransparency(_ container: Dict, resources: Dict?, pageGroup: Bool) throws -> Bool {
@@ -105,19 +123,7 @@ extension Interpreter {
             throw PDFUnsupported("unsupported group or knockout")
         }
         if has(group, "CS") {
-            let space: PaintSpace
-            if let key = name(group, "CS") {
-                space = try paintSpace(key, resources: resources)
-            } else {
-                var tag: UnsafePointer<CChar>?
-                var profile: Stream?
-                guard let array = list(group, "CS"), CGPDFArrayGetCount(array) == 2,
-                      CGPDFArrayGetName(array, 0, &tag), let tag, strcmp(tag, "ICCBased") == 0,
-                      CGPDFArrayGetStream(array, 1, &profile), let profile else {
-                    throw PDFUnsupported("group color space")
-                }
-                space = .profile(try iccProfile(profile))
-            }
+            let space = try groupSpace(group, resources)
             switch space {
             case .gray where maskDepth > 0: break
             case .rgb: break
@@ -151,9 +157,65 @@ extension Interpreter {
     }
 }
 
+@_spi(PDFRendering) public enum PDFMaskTransfer: Sendable {
+    case exponential(Double, Double, Double)
+    case samples([Double])
+
+    static func parse(_ mask: Dict) throws -> Self? {
+        if !has(mask, "TR") || name(mask, "TR") == "Identity" { return nil }
+        let source = stream(mask, "TR")
+        let fn = try require(dict(mask, "TR") ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "mask transfer")
+        guard try numbers(list(fn, "Domain"), 2) == [0, 1],
+              try !has(fn, "Range") || numbers(list(fn, "Range"), 2) == [0, 1] else {
+            throw PDFUnsupported("mask transfer domain or range")
+        }
+        switch try integer(fn, "FunctionType") {
+        case 2:
+            let start = try has(fn, "C0") ? numbers(list(fn, "C0"), 1)[0] : 0
+            let end = try has(fn, "C1") ? numbers(list(fn, "C1"), 1)[0] : 1
+            var n: CGFloat = 0
+            guard CGPDFDictionaryGetNumber(fn, "N", &n), n > 0, n <= 1e6,
+                  (0...1).contains(start), (0...1).contains(end) else { throw PDFUnsupported("mask transfer exponent") }
+            if start == 0 && end == 1 && n == 1 { return nil }
+            return .exponential(start, end, n)
+        case 0:
+            let count = try numbers(list(fn, "Size"), 1)[0]
+            let bits = try integer(fn, "BitsPerSample")
+            guard let source, let size = Int(exactly: count), (1...1000).contains(size),
+                  bits == 8 || bits == 16, has(fn, "Range"),
+                  try !has(fn, "Order") || integer(fn, "Order") == 1,
+                  try !has(fn, "Encode") || numbers(list(fn, "Encode"), 2) == [0, count - 1],
+                  try !has(fn, "Decode") || numbers(list(fn, "Decode"), 2) == [0, 1] else {
+                throw PDFUnsupported("sampled mask transfer")
+            }
+            let bytes = try decoded(source)
+            guard bytes.count == size * (bits / 8) else { throw PDFUnsupported("mask transfer samples") }
+            if bits == 8 { return .samples(bytes.map { Double($0) / 255 }) }
+            var values = [Double]()
+            for i in stride(from: 0, to: bytes.count, by: 2) {
+                values.append(Double(Int(bytes[i]) * 256 + Int(bytes[i + 1])) / 65535)
+            }
+            return .samples(values)
+        default: throw PDFUnsupported("mask transfer function")
+        }
+    }
+
+    func evaluate(_ input: Double) -> Double {
+        let x = min(1, max(0, input))
+        switch self {
+        case .exponential(let start, let end, let n): return start + (end - start) * pow(x, n)
+        case .samples(let values):
+            let position = x * Double(values.count - 1)
+            let i = Int(position), j = min(i + 1, values.count - 1)
+            return values[i] + (values[j] - values[i]) * (position - Double(i))
+        }
+    }
+}
+
 public struct PDFSoftMask: Sendable {
     public let commands: [PageCommand]
     public let luminosity: Bool
+    @_spi(PDFRendering) public let transfer: PDFMaskTransfer?
     let hasCompositeGlyphs: Bool
 }
 
@@ -166,19 +228,19 @@ extension Interpreter {
         let mask = try require(dict(fields, "SMask"), "soft mask dictionary")
         let mode = try require(name(mask, "S"), "soft mask mode")
         guard mode == "Alpha" || mode == "Luminosity",
-              !has(mask, "TR") || name(mask, "TR") == "Identity",
               let form = stream(mask, "G"), let d = CGPDFStreamGetDictionary(form),
               name(d, "Subtype") == "Form", let group = dict(d, "Group"),
               name(group, "S") == "Transparency", maskDepth < 8 else {
             throw PDFUnsupported("soft mask group or transfer")
         }
+        let transfer = try PDFMaskTransfer.parse(mask)
+        var background: Brush?
         if mode == "Luminosity" {
             guard has(group, "CS") else { throw PDFUnsupported("luminosity mask color space") }
             if has(mask, "BC") {
-                let count = name(group, "CS") == "DeviceGray" ? 1 : 3
-                guard try numbers(list(mask, "BC"), count).allSatisfy({ $0 == 0 }) else {
-                    throw PDFUnsupported("soft mask backdrop")
-                }
+                let space = try groupSpace(group, dict(d, "Resources") ?? resources)
+                let values = try numbers(list(mask, "BC"), space.count)
+                background = try space.brush(values, alpha: 1, intent: state.intent)
             }
         }
         let saved = state, backdrop = needsBackdrop, stencil = type3Stencil
@@ -197,10 +259,15 @@ extension Interpreter {
         state = State(ctm: saved.ctm)
         needsBackdrop = false
         type3Stencil = nil
+        // BC covers the entire mask, including space outside the form BBox.
+        if let background {
+            let paper = try GraphicsCG.path(CGPath(rect: pageRect, transform: nil))
+            commands.append(.path(paper, try Paint(fill: background)))
+        }
         try object(form, resources, depth)
         let id = masks.count
         masks.append(PDFSoftMask(commands: Array(commands[first...]), luminosity: mode == "Luminosity",
-                                 hasCompositeGlyphs: composites != compositeMaskGlyphs))
+                                 transfer: transfer, hasCompositeGlyphs: composites != compositeMaskGlyphs))
         return id
     }
 }

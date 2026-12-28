@@ -243,18 +243,31 @@ struct RedactionMask {
         // Merge equal coverage before replay to avoid seams where two
         // adjacent opaque shapes meet and to keep the copy compact.
         var combined = [Double: CGPath]()
-        for region in regions where region.coverage > 0 {
-            if let old = combined[region.coverage] {
+        // A transfer can make untouched pixels visible, including outside
+        // the Form BBox. Resolve the complement before removing redactions.
+        if let transfer = mask.transfer, transfer.evaluate(0) > 0 {
+            var remaining = clip
+            for region in regions {
+                try charge(remaining)
+                try charge(region.path)
+                remaining = remaining.subtracting(region.path)
+            }
+            if !remaining.isEmpty { combined[transfer.evaluate(0)] = remaining }
+        }
+        for region in regions {
+            let opacity = mask.transfer?.evaluate(region.coverage) ?? region.coverage
+            guard opacity > 0 else { continue }
+            if let old = combined[opacity] {
                 try charge(old)
-                combined[region.coverage] = old.union(region.path)
+                combined[opacity] = old.union(region.path)
             } else {
-                combined[region.coverage] = region.path
+                combined[opacity] = region.path
             }
         }
         var result = [Region]()
         for opacity in combined.keys.sorted() {
             var path = try require(combined[opacity])
-            if luminosity && !excluded.isEmpty {
+            if (luminosity || mask.transfer != nil) && !excluded.isEmpty {
                 try charge(path)
                 try charge(excluded)
                 path = path.subtracting(excluded)

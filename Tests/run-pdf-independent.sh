@@ -275,6 +275,12 @@ for filename in ("mask-overlap.pdf", "mask-redacted.pdf", "nested-mask.pdf"):
         assert not subprocess.check_output(["pdftotext", str(path), "-"]).strip()
 print("Verified native and nested soft mask coverage, sanitized image data and removed fonts")
 
+for label in ("rgb", "square", "inverse", "inverse-gray", "sample8", "sample16"):
+    path = Path(sys.argv[1]) / f"transfer-{label}.pdf"
+    raw = subprocess.check_output(["qpdf", "--json", str(path)])
+    assert all(key not in raw for key in (b'"/SMask"', b'"/TR"', b'"/FunctionType"', b'"/Image"', b'"/Prev"'))
+print("Verified removal of mask transfer functions and backdrop resources after native redaction")
+
 for mode in ("Alpha", "Luminosity"):
     # The PDF writer serializes /ca to four decimal places.
     expected = [round(128 / 255, 4)] if mode == "Alpha" else [0.11, round(0.59 * 128 / 255, 4), 0.30]

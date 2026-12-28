@@ -4466,6 +4466,63 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testSoftMaskBackdropAndTransfer() async throws {
+        func source(_ mode: String, _ options: String, bits: Int = 8) -> Data {
+            let color = options.contains("[1 0 0]") ? "DeviceRGB" : "DeviceGray"
+            let ink = "0 g 20 25 10 20 re f q /Half gs 1 g 30 25 10 20 re f Q 1 g 40 25 10 20 re f"
+            let bytes = bits == 16 ? "0000FFFF0000>" : "00FF00>"
+            return fixture("/M gs 0 g 8 10 80 60 re f", annotation: """
+                /Resources << /ExtGState << /M << /SMask << /S /\(mode) /G 10 0 R \(options) >> >>
+                /Half << /ca .5 >> >> >>
+                """, extraObjects: [
+                    """
+                    << /Type /XObject /Subtype /Form /BBox [18 20 58 50] /Length \(ink.utf8.count)
+                    /Group << /S /Transparency /I true /CS /\(color) >> >>
+                    stream
+                    \(ink)
+                    endstream
+                    """,
+                    """
+                    << /FunctionType 0 /Domain [0 1] /Range [0 1] /Size [3] /BitsPerSample \(bits)
+                    /Length \(bytes.utf8.count) /Filter /ASCIIHexDecode >>
+                    stream
+                    \(bytes)
+                    endstream
+                    """
+                ])
+        }
+        func check(_ data: Data, _ expected: [Double], _ label: String, cut: Bool) async throws {
+            let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 160, height: 120))
+            var row = [UInt8](repeating: 0, count: 640)
+            tile.texture.getBytes(&row, bytesPerRow: 640, from: MTLRegionMake2D(0, 70, 160, 1), mipmapLevel: 0)
+            for (x, coverage) in zip([15, 25, 35, 45, 55, 65], expected + [cut ? 0 : expected[0]]) {
+                XCTAssertEqual(Double(row[(x - 8) * 8]), (1 - coverage) * 255, accuracy: 2, "\(label) x=\(x) cut=\(cut)")
+            }
+        }
+        let invert = "/TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>"
+        let square = "/TR << /FunctionType 2 /Domain [0 1] /N 2 >>"
+        let cases: [(String, Data, [Double])] = [
+            ("rgb", source("Luminosity", "/BC [1 0 0]"), [0.3, 0, 0.65, 1, 0.3]),
+            ("square", source("Luminosity", "/BC [.5] " + square), [0.25, 0, 0.5625, 1, 0.25]),
+            ("inverse", source("Alpha", invert), [1, 0, 0.5, 0, 1]),
+            ("inverse-gray", source("Luminosity", "/BC [1] " + invert), [0, 1, 0, 0, 0]),
+            ("sample8", source("Alpha", "/TR 11 0 R"), [0, 0, 1, 0, 0]),
+            ("sample16", source("Luminosity", "/TR 11 0 R", bits: 16), [0, 0, 1, 0, 0])
+        ]
+        for (label, data, expected) in cases {
+            try await check(data, expected, label, cut: false)
+            let copy = try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 62, y: 30, width: 6, height: 10)]], style: .erase)
+            try await check(copy.data, expected, label, cut: true)
+            XCTAssertTrue(try program(copy.data).masks.isEmpty)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("transfer-\(label).pdf"))
+            }
+        }
+        XCTAssertThrowsError(try program(source("Alpha", "/TR 11 0 R", bits: 4)))
+        XCTAssertThrowsError(try program(source("Alpha", "/TR << /FunctionType 2 /Domain [0 1] /N -1 >>")))
+    }
+
     @MainActor func testSoftMaskNestedNativeGroups() async throws {
         func form(_ body: String) -> String {
             """
@@ -4701,7 +4758,7 @@ final class ProgramTests: XCTestCase {
         if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
             try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-redacted.pdf"))
         }
-        for options in ["/TR /Unknown", "/BC [1]"] {
+        for options in ["/TR /Unknown", "/BC [1 0]", "/BC [1.5]"] {
             XCTAssertThrowsError(try program(softMaskPage(body, mode: "Luminosity", options: options)))
         }
         XCTAssertThrowsError(try program(softMaskPage(body, mask: "/Mask gs")))

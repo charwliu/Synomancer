@@ -130,7 +130,8 @@ public struct PageProgram: Sendable {
         commands = try emptyFaces.isEmpty ? engine.commands : engine.commands.compactMap(filtered)
         masks = try engine.masks.map { mask in
             try emptyFaces.isEmpty ? mask : PDFSoftMask(commands: mask.commands.compactMap(filtered),
-                                                       luminosity: mask.luminosity, hasCompositeGlyphs: mask.hasCompositeGlyphs)
+                                                       luminosity: mask.luminosity, transfer: mask.transfer,
+                                                       hasCompositeGlyphs: mask.hasCompositeGlyphs)
         }
         glyphs = engine.glyphs
         resources = try ResourceTable(
