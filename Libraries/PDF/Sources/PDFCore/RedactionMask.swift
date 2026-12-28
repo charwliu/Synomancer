@@ -383,7 +383,7 @@ struct RedactionMask {
             }
         }
         guard stack.isEmpty, layers.isEmpty else { throw PDFUnsupported("soft mask stack") }
-        guard ramps.isEmpty || (regions.isEmpty && mask.transfer == nil) else {
+        guard ramps.isEmpty || regions.isEmpty else {
             throw PDFUnsupported("combined luminosity gradient")
         }
         // Merge equal coverage before replay to avoid seams where two
@@ -393,10 +393,10 @@ struct RedactionMask {
         // the Form BBox. Resolve the complement before removing redactions.
         if let outside = try mask.transfer?.evaluate(0, budget: &budget), outside > 0 {
             var remaining = clip
-            for region in regions {
+            for path in regions.map(\.path) + ramps.map(\.path) {
                 try charge(remaining)
-                try charge(region.path)
-                remaining = remaining.subtracting(region.path)
+                try charge(path)
+                remaining = remaining.subtracting(path)
             }
             if !remaining.isEmpty { combined[outside] = remaining }
         }
@@ -413,7 +413,7 @@ struct RedactionMask {
         }
         var result = [Region]()
         let flat = try combined.keys.sorted().map { Region(path: try require(combined[$0]), opacity: $0) }
-        for area in ramps + flat {
+        for (index, area) in (ramps + flat).enumerated() {
             var path = area.path
             if (luminosity || mask.transfer != nil) && !excluded.isEmpty {
                 try charge(path)
@@ -428,9 +428,66 @@ struct RedactionMask {
                 try charge(path)
                 path = path.subtracting(CGPath(rect: cut, transform: nil))
             }
-            if !path.isEmpty { result.append(Region(path: path, opacity: area.opacity, ramp: area.ramp)) }
+            guard !path.isEmpty else { continue }
+            // Flat patches already include the transfer. Nested masks may
+            // also contribute constant regions alongside a varying ramp.
+            if index < ramps.count, let transfer = mask.transfer {
+                if let ramp = area.ramp {
+                    let visible = try ramp.retainingColors(in: path, rule: .winding, budget: &budget)
+                    let gray = try transformed(visible, opacity: area.opacity, transfer: transfer)
+                    result.append(Region(path: path, opacity: 1, ramp: gray))
+                } else {
+                    let value = try transfer.evaluate(area.opacity, budget: &budget)
+                    if value > 0 { result.append(Region(path: path, opacity: value)) }
+                }
+            } else {
+                result.append(Region(path: path, opacity: area.opacity, ramp: area.ramp))
+            }
         }
         return (Resolved(regions: result, excluded: excluded), budget)
+    }
+
+    // Sample each linear light interval at up to 8-bit input spacing.
+    // Keep the source discontinuities and merge spans only when every
+    // interior sample agrees with the chord to within 1/2048 coverage.
+    private mutating func transformed(_ ramp: Gradient, opacity: Double, transfer: PDFMaskTransfer) throws -> Gradient {
+        func light(_ stop: ColorStop) -> Double {
+            let v = stop.color.channels
+            return min(1, max(0, SIMD3(v.x, v.y, v.z).pdfLight * v.w * opacity))
+        }
+        var stops = [ColorStop]()
+        func append(_ offset: Double, _ value: Double) throws {
+            let gray = try ColorValue(SIMD4(value, value, value, 1), in: .sRGB)
+            stops.append(try ColorStop(offset: offset, color: gray))
+        }
+        let first = try require(ramp.stops.first)
+        try append(first.offset, transfer.evaluate(light(first), budget: &budget))
+        for (a, b) in zip(ramp.stops, ramp.stops.dropFirst()) {
+            try Task.checkCancellation()
+            let start = light(a), delta = light(b) - start
+            let count = a.offset == b.offset ? 1 : max(1, Int(ceil(abs(delta) * 256)))
+            budget -= count * 10
+            guard budget >= 0 else { throw PDFUnsupported("gradient transfer budget") }
+            var samples = [try require(stops.last).color.channels.x]
+            for i in 1...count {
+                let x = i == count ? light(b) : start + delta * Double(i) / Double(count)
+                samples.append(try transfer.evaluate(x, budget: &budget))
+            }
+            func emit(_ lo: Int, _ hi: Int) throws {
+                let slope = (samples[hi] - samples[lo]) / Double(hi - lo)
+                for i in (lo + 1)..<hi where abs(samples[lo] + slope * Double(i - lo) - samples[i]) > 1.0 / 2048 {
+                    let mid = (lo + hi) / 2
+                    try emit(lo, mid)
+                    try emit(mid, hi)
+                    return
+                }
+                let t = hi == count ? b.offset : a.offset + (b.offset - a.offset) * Double(hi) / Double(count)
+                try append(t, samples[hi])
+            }
+            try emit(0, count)
+        }
+        return Gradient(geometry: ramp.geometry, stops: stops, interpolation: ramp.interpolation,
+                        spread: ramp.spread, toUser: ramp.toUser)
     }
 }
 

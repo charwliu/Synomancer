@@ -189,6 +189,11 @@ for label in ("axial", "radial", "hidden", "nested-Alpha", "nested-Luminosity"):
             # 0.18 and 0.066. The hidden green segment would contribute 0.354.
             assert 0.066 <= light <= 0.18, (path, light)
     assert segments[0]["/C0"] == [0.18] and segments[-1]["/C1"] == [0.066]
+for label in ("inverse", "square"):
+    path = Path(sys.argv[1]) / f"ramp-transfer-{label}.pdf"
+    raw = subprocess.check_output(["qpdf", "--json", str(path)])
+    assert b'"/ShadingType"' in raw and b'"/DeviceGray"' in raw, path
+    assert all(key not in raw for key in (b'"/TR"', b'"/Image"', b'"/Prev"', b'"/OCProperties"', b'"/FunctionType": 4')), path
 for label in ("child", "group", "both"):
     path = Path(sys.argv[1]) / f"ramp-layer-{label}.pdf"
     raw = subprocess.check_output(["qpdf", "--json", str(path)])

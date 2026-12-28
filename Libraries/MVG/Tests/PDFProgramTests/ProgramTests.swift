@@ -8932,6 +8932,69 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testGradientMaskTransfers() async throws {
+        func erase(_ source: Data) throws -> Data {
+            try PDFRedactedCopy(source: source, pageCount: 1,
+                regions: [1: [CGRect(x: 53, y: 36, width: 6, height: 8)]], style: .erase).data
+        }
+        for label in ["inverse", "square"] {
+            let inverse = label == "inverse"
+            let geometry = inverse ? "/ShadingType 2 /Coords [16 40 80 40]" : "/ShadingType 3 /Coords [48 40 0 48 40 32]"
+            let body = "/Half gs /Ramp sh"
+            let calculator = "{ dup mul }"
+            let transfer = inverse ? "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>" : """
+                << /FunctionType 4 /Domain [0 1] /Range [0 1] /Length \(calculator.utf8.count) >>
+                stream
+                \(calculator)
+                endstream
+                """
+            let data = fixture("/OC /Ink BDC q /M gs 8 10 80 60 re f Q EMC", annotation: """
+                /Resources << /Properties << /Ink 12 0 R >>
+                /ExtGState << /M << /SMask << /S /Luminosity /G 10 0 R /TR 11 0 R >> >> >> >>
+                """, catalog: "/OCProperties << /OCGs [12 0 R] /D << /BaseState /ON >> >>", extraObjects: ["""
+                << /Type /XObject /Subtype /Form /BBox [8 10 88 70] /Length \(body.utf8.count)
+                /Group << /S /Transparency /I true /CS /DeviceRGB >>
+                /Resources << /ExtGState << /Half << /ca .5 >> >>
+                /Shading << /Ramp << \(geometry) /ColorSpace /DeviceGray
+                /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >> >> >>
+                stream
+                \(body)
+                endstream
+                """, transfer, "<< /Type /OCG /Name (Print) >>"])
+            func gray(_ x: Double) -> Double {
+                let t = inverse ? (x - 16) / 64 : abs(x - 48) / 32
+                let input = (0...1).contains(t) ? t * 0.5 : 0
+                return (inverse ? input : 1 - input * input) * 255
+            }
+            let clean = try erase(data)
+            let again = try erase(clean)
+            for (version, page) in [data, clean, again].enumerated() {
+                let parsed = try program(page)
+                XCTAssertTrue(parsed.resources.images.isEmpty)
+                XCTAssertEqual(parsed.masks.count, 1)
+                let image = try await PDFMetalDocument(data: page).pageImage(page: 1, width: 160)
+                let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                for x in [12, 24, 40, 56, 72, 84] {
+                    let expected = version != 0 && x == 56 ? 255 : gray(Double(x) + 0.25)
+                    XCTAssertEqual(Double(bytes[60 * image.bytesPerRow + (x - 8) * 8]), expected,
+                                   accuracy: 2, "\(label) version \(version) x=\(x)")
+                }
+            }
+            #if os(macOS)
+            try checkProtectedBitmapPrint(data) { image, _ in
+                let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                for x in [12, 24, 40, 56, 72, 84] {
+                    let index = (image.height / 2) * image.bytesPerRow + (x - 8) * image.width / 80 * 4
+                    XCTAssertEqual(Double(bytes[index]), gray(Double(x)), accuracy: 2, "\(label) print x=\(x)")
+                }
+            }
+            #endif
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ramp-transfer-\(label).pdf"))
+            }
+        }
+    }
+
     @MainActor func testNativeGradientSoftMasks() async throws {
         func ramp(_ a: String, _ b: String) -> String {
             "<< /FunctionType 2 /Domain [0 1] /C0 [\(a)] /C1 [\(b)] /N 1 >>"
