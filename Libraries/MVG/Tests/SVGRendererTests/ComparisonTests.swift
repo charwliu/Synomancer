@@ -7181,10 +7181,10 @@ extension ComparisonTests {
     }
 
     func testSmallArithmeticCopyDiskCoverage() async throws {
-        // A unit k2 or k3 selects exactly one surface. Make the other
+        // A lone k2 or k3 selects exactly one surface. Make the other
         // transparent so selecting the wrong input also fails at the center.
         let clear = #"<feComponentTransfer result="empty"><feFuncA type="linear" slope="0"/></feComponentTransfer>"#
-        for alpha in [1.0, 0.8] {
+        for (alpha, weight) in [(1.0, 1.0), (0.8, 1.0), (1.0, 0.5), (0.8, 0.5)] {
             for alphaOnly in [false, true] {
                 let input = alphaOnly ? "SourceAlpha" : "SourceGraphic"
                 let color = alphaOnly ? "black" : "#39d"
@@ -7192,20 +7192,23 @@ extension ComparisonTests {
                 var direct = [UInt8]()
                 for (name, steps) in [
                     ("direct", ""),
-                    ("front", clear + #"<feComposite in="\#(input)" in2="empty" operator="arithmetic" k2="1"/>"#),
-                    ("back", clear + #"<feComposite in="empty" in2="\#(input)" operator="arithmetic" k3="1"/>"#)
+                    ("front", clear + #"<feComposite in="\#(input)" in2="empty" operator="arithmetic" k2="\#(weight)"/>"#),
+                    ("back", clear + #"<feComposite in="empty" in2="\#(input)" operator="arithmetic" k3="\#(weight)"/>"#)
                 ] {
                     let paint = steps.isEmpty ? "fill='\(color)'" : "fill='#39d' filter='url(#copy)'"
+                    // Attenuate after rasterizing the paint, just as the filter does.
+                    let disk = #"<circle cx="32" cy="32" r="15" \#(paint) fill-opacity="\#(alpha)"/>"#
+                    let content = steps.isEmpty && weight < 1 ? #"<g opacity="\#(weight)">\#(disk)</g>"# : disk
                     let drawing = try scene("""
                     <svg width="64" height="64">
                       <filter id="copy" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
                         \(steps)
                       </filter>
-                      <circle cx="32" cy="32" r="15" \(paint) fill-opacity="\(alpha)"/>
+                      \(content)
                     </svg>
                     """)
-                    let label = "small-copy-\(input)-\(name)-\(alpha)"
-                    let pixels = try await checkSmallDisk(drawing, label: label, alpha: alpha, rgba: rgba)
+                    let label = "small-copy-\(input)-\(name)-\(alpha)-\(weight)"
+                    let pixels = try await checkSmallDisk(drawing, label: label, alpha: alpha * weight, rgba: rgba)
                     if steps.isEmpty { direct = pixels }
                     else { XCTAssertTrue(pixels == direct, label) }
                 }

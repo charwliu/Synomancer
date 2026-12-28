@@ -202,7 +202,7 @@ struct RasterPlan: Sendable {
                 ids[ids.count - 1] = try appendEffect(layer, aa: aa, preserveCoverage: preserveCoverage)
             case .pattern(let tile, let size):
                 // A periodic texture is part of the vector input. Do not round
-                // its opacity to bytes before a biased convolution reads it.
+                // its opacity to bytes before a precision-sensitive filter reads it.
                 surfaces.append(.init(width: size.width, height: size.height,
                                       floating: wide || preciseInput))
                 try append(tile.scene, sources: tile.inputs, aa: .area, target: id, rect: size, preciseInput: preciseInput)
@@ -319,16 +319,15 @@ extension RasterPlan {
         let floatOffset = preserveCoverage && layer.clip == nil && layer.mask == nil &&
             layer.filters.isOffsetChain
         let rect = PixelRect(x: 0, y: 0, width: layer.width, height: layer.height)
-        func raster(_ input: LayerRaster, _ plan: inout RasterPlan, biased: Bool = false) throws -> Int {
+        func raster(_ input: LayerRaster, _ plan: inout RasterPlan, precise: Bool = false) throws -> Int {
             let id = plan.surfaces.count
             plan.surfaces.append(Surface(width: rect.width, height: rect.height,
-                                         floating: plan.wide || floatOffset || biased))
-            try plan.append(input.scene, sources: input.inputs, aa: aa, target: id, rect: rect, preciseInput: biased)
+                                         floating: plan.wide || floatOffset || precise))
+            try plan.append(input.scene, sources: input.inputs, aa: aa, target: id, rect: rect, preciseInput: precise)
             return id
         }
-        // Subtracting from alpha exposes premature coverage rounding.
-        // Keep the working color space
-        // unchanged and charge the floating input through the surface plan.
+        // Both negative bias and attenuation expose premature coverage rounding.
+        // Charge the floating input without changing the working color space.
         // Walk aliases backwards so unrelated branches keep their original
         // storage. Index -1 is the initial content before primitive zero.
         var preciseInputs = Set<Int>()
@@ -336,6 +335,10 @@ extension RasterPlan {
             switch layer.filters[index] {
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
                 preciseInputs.insert(index - 1)
+            case .composite(let pass, _):
+                if let input = pass.scaledInput, input.weight < 1 {
+                    preciseInputs.insert(input.index)
+                }
             case .reference(let source) where preciseInputs.contains(index):
                 preciseInputs.insert(source)
             case .offset(0, 0, _, _) where preciseInputs.contains(index):
@@ -343,7 +346,7 @@ extension RasterPlan {
             default: break
             }
         }
-        var output = try raster(layer.content, &self, biased: preciseInputs.contains(-1))
+        var output = try raster(layer.content, &self, precise: preciseInputs.contains(-1))
         var results: [Int] = []
         // Compute jobs execute immediately before the next vector batch. Every
         // intermediate is an ordinary budgeted surface retained by MetalWork.
@@ -374,7 +377,7 @@ extension RasterPlan {
         }
         for (index, filter) in layer.filters.enumerated() {
             if let input = layer.filterInputs[index] {
-                output = try raster(input, &self, biased: preciseInputs.contains(index))
+                output = try raster(input, &self, precise: preciseInputs.contains(index))
                 results.append(output)
                 continue
             }
@@ -512,7 +515,10 @@ extension RasterPlan {
                 let box = pass.area.map(pixelBounds) ?? SIMD4<Float>(0, 0, Float(rect.width), Float(rect.height))
                 let k = pass.coefficients
                 output = results[pass.source]
-                var values: [Float] = [12, Float(pass.operation.rawValue), transfer(linear),
+                // Scaling premultiplied RGBA preserves straight RGB. A transfer
+                // round trip can move exact half-byte ties across the boundary.
+                let attenuated = (pass.scaledInput?.weight ?? 1) < 1
+                var values: [Float] = [12, Float(pass.operation.rawValue), attenuated ? 0 : transfer(linear),
                     pass.sourceAlpha ? 1 : 0, pass.backdropAlpha ? 1 : 0,
                     k.x, k.y, k.z, k.w, box.x, box.y, box.z, box.w, pass.inputCrop == nil ? 0 : 1]
                 if let inputCrop = pass.inputCrop {

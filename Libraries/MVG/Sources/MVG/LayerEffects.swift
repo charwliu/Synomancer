@@ -21,11 +21,14 @@ package struct LayerComposite: Sendable {
     let coefficients: SIMD4<Float>
     let inputCrop: Rect2D?
 
-    // Unit k2 or k3 copies one input, including its alpha-only projection.
-    // The unused slot can refer to a different surface.
-    var copiesSingleInput: Bool {
-        guard operation == .arithmetic, area == nil, inputCrop == nil else { return false }
-        return coefficients == SIMD4<Float>(0, 1, 0, 0) || coefficients == SIMD4<Float>(0, 0, 1, 0)
+    // A single attenuated input scales premultiplied color and alpha together.
+    var scaledInput: (index: Int, weight: Float)? {
+        guard operation == .arithmetic, area == nil, inputCrop == nil,
+              coefficients.x == 0, coefficients.w == 0 else { return nil }
+        let k2 = coefficients.y, k3 = coefficients.z
+        if k3 == 0, k2 > 0, k2 <= 1 { return (source, k2) }
+        if k2 == 0, k3 > 0, k3 <= 1 { return (backdrop, k3) }
+        return nil
     }
 
     package init(source: Int, backdrop: Int, sourceAlpha: Bool, backdropAlpha: Bool,
@@ -176,7 +179,7 @@ extension Array where Element == LayerFilter {
         return allSatisfy {
             switch $0 {
             case .matrix, .componentTransfer, .reference: return true
-            case .composite(let pass, _): return pass.copiesSingleInput
+            case .composite(let pass, _): return pass.scaledInput != nil
             case .offset(let dx, let dy, _, let passthrough): return passthrough || dx != 0 || dy != 0
             default: return false
             }
