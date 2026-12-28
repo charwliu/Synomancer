@@ -19,7 +19,7 @@ struct RedactionMask {
     // still cover the entire backdrop. Retain alpha until the group closes.
     private struct Patch {
         let path: CGPath
-        let coverage: Double
+        let rgb: SIMD3<Double> // premultiplied
         let alpha: Double
     }
 
@@ -28,12 +28,14 @@ struct RedactionMask {
         let clip: CGPath
         let opacity: Double
         let mask: Resolved?
+        let blend: PDFPaintBlend
     }
 
     private var regions = [Patch]()
     private var clip: CGPath
     private var budget: Int
     private let luminosity: Bool
+    private var needsRGB = false
 
     init(paper: CGRect, luminosity: Bool, budget: Int) {
         clip = CGPath(rect: paper, transform: nil)
@@ -52,14 +54,11 @@ struct RedactionMask {
         guard case .solid(let color) = brush else { throw PDFUnsupported("nonuniform soft mask ink") }
         let v = color.components
         guard v.w > 0 else { return }
-        // Preserve exact neutral values. In particular, white should not
-        // force an extra transparency group because the weights round down.
-        let luma = v.x == v.y && v.y == v.z ? v.x : 0.30 * v.x + 0.59 * v.y + 0.11 * v.z
-        let intensity = luminosity ? luma : 1
+        let rgb = SIMD3(v.x, v.y, v.z)
         try charge(path)
         try charge(clip)
         let ink = path.normalized(using: rule == .evenOdd ? .evenOdd : .winding).intersection(clip)
-        try composite(ink, coverage: intensity * v.w, alpha: v.w)
+        try composite(ink, rgb: rgb * v.w, alpha: v.w)
     }
 
     /// Nearest-neighbor samples cover exact pixel cells. Coalesce equal
@@ -75,13 +74,16 @@ struct RedactionMask {
             throw PDFUnsupported("soft mask image budget or format")
         }
         let bytes = image.bytes
-        let useLuma = luminosity
+        let useLuma = luminosity, color = needsRGB
         func sample(_ i: Int) -> Int {
             let alpha = Int(bytes[i + 3])
             // RGB is already premultiplied. Preserve alpha separately so a
             // dark sample can still obscure the mask's previous content.
+            if color {
+                return alpha << 24 | Int(bytes[i]) << 16 | Int(bytes[i + 1]) << 8 | Int(bytes[i + 2])
+            }
             let light = useLuma ? 30 * Int(bytes[i]) + 59 * Int(bytes[i + 1]) + 11 * Int(bytes[i + 2]) : 100 * alpha
-            return alpha << 16 | light
+            return alpha << 24 | light
         }
         var paths = [Int: CGMutablePath]()
         var open = [Run: Int]()
@@ -104,7 +106,7 @@ struct RedactionMask {
                 let start = x, key = sample(row + 4 * x)
                 guard nearest || key == first else { throw PDFUnsupported("interpolated soft mask image") }
                 repeat { x += 1 } while x < width && sample(row + 4 * x) == key
-                if key >> 16 == 0 { continue }
+                if key >> 24 == 0 { continue }
                 let run = Run(start: start, end: x, sample: key)
                 current[run] = open.removeValue(forKey: run) ?? y
                 guard current.count <= 50_000 else { throw PDFUnsupported("soft mask image row") }
@@ -119,19 +121,23 @@ struct RedactionMask {
             try charge(clip)
             try charge(path)
             let ink = path.normalized(using: .winding).intersection(clip)
-            try composite(ink, coverage: Double(key & 65535) / 25500, alpha: Double(key >> 16) / 255)
+            let rgb = color
+                ? SIMD3(Double((key >> 16) & 255), Double((key >> 8) & 255), Double(key & 255)) / 255
+                : SIMD3(repeating: Double(key & 65535) / 25500)
+            try composite(ink, rgb: rgb, alpha: Double(key >> 24) / 255)
         }
     }
 
-    private mutating func composite(_ ink: CGPath, coverage: Double, alpha: Double) throws {
+    private mutating func composite(_ ink: CGPath, rgb: SIMD3<Double>, alpha: Double,
+                                    blend: PDFPaintBlend = .normal) throws {
         guard alpha > 0, !ink.isEmpty else { return }
         var next = [Patch]()
         var fresh = ink
-        func add(_ shape: CGPath, _ value: Double, _ opacity: Double) throws {
+        func add(_ shape: CGPath, _ value: SIMD3<Double>, _ opacity: Double) throws {
             guard opacity > 0, !shape.isEmpty else { return }
             try charge(shape)
             guard next.count < 256 else { throw PDFUnsupported("soft mask regions") }
-            next.append(Patch(path: shape, coverage: min(1, value), alpha: min(1, opacity)))
+            next.append(Patch(path: shape, rgb: value, alpha: min(1, opacity)))
         }
         for region in regions {
             guard region.path.boundingBox.intersects(ink.boundingBox) else {
@@ -140,15 +146,21 @@ struct RedactionMask {
             }
             try charge(ink)
             try charge(region.path)
-            try add(region.path.subtracting(ink), region.coverage, region.alpha)
-            if alpha < 1 {
+            try add(region.path.subtracting(ink), region.rgb, region.alpha)
+            if alpha < 1 || blend != .normal {
                 try charge(fresh)
-                try add(region.path.intersection(ink), coverage + (1 - alpha) * region.coverage,
-                        alpha + (1 - alpha) * region.alpha)
+                var result = rgb + region.rgb * (1 - alpha)
+                if blend != .normal {
+                    // Only the overlap of both alphas uses the blend function.
+                    let source = rgb / alpha
+                    let mixed = blend.mix(backdrop: region.rgb / region.alpha, source: source)
+                    result += (mixed - source) * (alpha * region.alpha)
+                }
+                try add(region.path.intersection(ink), result, alpha + (1 - alpha) * region.alpha)
                 fresh = fresh.subtracting(region.path)
             }
         }
-        try add(fresh, coverage, alpha)
+        try add(fresh, rgb, alpha)
         guard next.count <= 256 else { throw PDFUnsupported("soft mask regions") }
         regions = next
     }
@@ -169,10 +181,11 @@ struct RedactionMask {
                     try charge(patch.path)
                     try charge(area.path)
                     let shape = patch.path.intersection(area.path)
-                    try composite(shape, coverage: patch.coverage * area.opacity, alpha: patch.alpha * area.opacity)
+                    try composite(shape, rgb: patch.rgb * area.opacity, alpha: patch.alpha * area.opacity)
                 }
             } else {
-                try composite(patch.path, coverage: patch.coverage * layer.opacity, alpha: patch.alpha * layer.opacity)
+                try composite(patch.path, rgb: patch.rgb * layer.opacity, alpha: patch.alpha * layer.opacity,
+                              blend: layer.blend)
             }
         }
     }
@@ -182,6 +195,12 @@ struct RedactionMask {
                           glyph: (PositionedGlyph, GlyphRun, Paint, PDFStrokeSpace?) throws -> (CGPath, CGPath?, CGRect),
                           procedureBounds: (ArraySlice<PageCommand>) throws -> CGRect)
         throws -> (mask: Resolved, remaining: Int) {
+        // Alpha masks are independent of blend color. Preserve coalescing
+        // of equal-luminance image cells for ordinary source-over masks.
+        needsRGB = luminosity && mask.commands.contains {
+            if case .beginTransparency(_, let mode) = $0 { return mode != .normal }
+            return false
+        }
         var stack = [CGPath]()
         var layers = [Layer]()
         let excluded = CGMutablePath()
@@ -211,8 +230,8 @@ struct RedactionMask {
             case .save: stack.append(clip)
             case .restore: clip = try require(stack.popLast())
             case .beginTransparency(let opacity, let blend):
-                guard blend == .normal else { throw PDFUnsupported("soft mask blend") }
-                layers.append(Layer(parent: regions, clip: clip, opacity: opacity, mask: nil))
+                layers.append(Layer(parent: regions, clip: clip, opacity: opacity, mask: nil,
+                                    blend: luminosity ? blend : .normal))
                 regions = []
             case .beginSoftMask(let id):
                 let child = try require(nested[id], "nested soft mask")
@@ -220,7 +239,7 @@ struct RedactionMask {
                     try charge(child.excluded)
                     excluded.addPath(child.excluded)
                 }
-                layers.append(Layer(parent: regions, clip: clip, opacity: 1, mask: child))
+                layers.append(Layer(parent: regions, clip: clip, opacity: 1, mask: child, blend: .normal))
                 regions = []
             case .endTransparency, .endSoftMask:
                 try finish(require(layers.popLast()))
@@ -290,7 +309,8 @@ struct RedactionMask {
             if !remaining.isEmpty { combined[transfer.evaluate(0)] = remaining }
         }
         for region in regions {
-            let opacity = mask.transfer?.evaluate(region.coverage) ?? region.coverage
+            let coverage = luminosity ? min(1, max(0, region.rgb.pdfLight)) : region.alpha
+            let opacity = mask.transfer?.evaluate(coverage) ?? coverage
             guard opacity > 0 else { continue }
             if let old = combined[opacity] {
                 try charge(old)
@@ -318,5 +338,65 @@ struct RedactionMask {
             if !path.isEmpty { result.append(Region(path: path, opacity: opacity)) }
         }
         return (Resolved(regions: result, excluded: excluded), budget)
+    }
+}
+
+private extension SIMD3 where Scalar == Double {
+    var pdfLight: Double {
+        if x == y && y == z { return x }
+        return 0.30 * x + 0.59 * y + 0.11 * z
+    }
+
+    var chroma: Double { max() - min() }
+
+    func withChroma(_ value: Double) -> Self {
+        let span = chroma
+        return span > 0 ? (self - min()) * (value / span) : .zero
+    }
+
+    func withLight(_ value: Double) -> Self {
+        let delta = self - pdfLight
+        // Scale all three deviations together to preserve hue at the gamut boundary.
+        let low = delta.min(), high = delta.max()
+        var factor = 1.0
+        if low < -value { factor = value / -low }
+        if high > 1 - value { factor = Swift.min(factor, (1 - value) / high) }
+        return delta * factor + value
+    }
+}
+
+private extension PDFPaintBlend {
+    func mix(backdrop b: SIMD3<Double>, source s: SIMD3<Double>) -> SIMD3<Double> {
+        func channels(_ f: (Double, Double) -> Double) -> SIMD3<Double> {
+            SIMD3(f(b.x, s.x), f(b.y, s.y), f(b.z, s.z))
+        }
+        func hardLight(_ x: Double, _ y: Double) -> Double {
+            y <= 0.5 ? 2 * x * y : 1 - 2 * (1 - x) * (1 - y)
+        }
+        switch self {
+        case .normal: return s
+        case .multiply: return b * s
+        case .screen: return b + s - b * s
+        case .overlay: return channels { hardLight($1, $0) }
+        case .darken: return channels(min)
+        case .lighten: return channels(max)
+        case .colorDodge:
+            return channels { x, y in x <= 0 ? 0 : y >= 1 ? 1 : min(1, x / (1 - y)) }
+        case .colorBurn:
+            return channels { x, y in x >= 1 ? 1 : y <= 0 ? 0 : max(0, 1 - (1 - x) / y) }
+        case .hardLight: return channels(hardLight)
+        case .softLight:
+            return channels { x, y in
+                if y <= 0.5 { return x - (1 - 2 * y) * x * (1 - x) }
+                let d = x <= 0.25 ? ((16 * x - 12) * x + 4) * x : sqrt(x)
+                return x + (2 * y - 1) * (d - x)
+            }
+        case .difference: return channels { abs($0 - $1) }
+        case .exclusion: return b + s - b * s * 2
+        case .hue: return s.withChroma(b.chroma).withLight(b.pdfLight)
+        case .saturation: return b.withChroma(s.chroma).withLight(b.pdfLight)
+        case .color: return s.withLight(b.pdfLight)
+        case .luminosity: return b.withLight(s.pdfLight)
+        }
     }
 }

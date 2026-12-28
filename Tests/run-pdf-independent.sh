@@ -115,6 +115,18 @@ for filename in ("hairline-redacted.pdf", "hairline-cut-black.pdf", "hairline-cu
         raise SystemExit(f"Unexpected intermediate revision in {filename}")
 print("Verified single-revision hairline redaction")
 
+for mode in ("Normal", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",
+             "HardLight", "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminosity"):
+    path = Path(sys.argv[1]) / f"mask-blend-{mode}.pdf"
+    raw = subprocess.check_output(["qpdf", "--json", str(path)])
+    assert all(key not in raw for key in (b'"/SMask"', b'"/Image"', b'"/Prev"')), mode
+    objects = json.loads(raw)["qpdf"][1]
+    for obj in objects.values():
+        value = obj.get("value")
+        if isinstance(value, dict):
+            assert value.get("/BM", "/Normal") == "/Normal", mode
+print("Verified native soft mask removal for all sixteen PDF blend modes")
+
 for mode in ("ColorDodge", "ColorBurn", "HardLight", "SoftLight", "Difference", "Exclusion",
              "Hue", "Saturation", "Color", "Luminosity"):
     path = Path(sys.argv[1]) / f"blend-{mode}.pdf"

@@ -5060,16 +5060,66 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(gray.last, 255)
     }
 
-    @MainActor func testAdvancedPDFBlendModesAndNativeExport() async throws {
+    private var blendSamples: [(String, [Double])] {
         // Opaque RGB backdrop (0.2, 0.6, 0.8) and source (0.8, 0.4, 0.4).
         // Their luminosities are 0.502 and 0.52, saturations 0.6 and 0.4.
-        let modes: [(String, [Double])] = [
+        return [
+            ("Normal", [0.8, 0.4, 0.4]), ("Multiply", [0.16, 0.24, 0.32]),
+            ("Screen", [0.84, 0.76, 0.88]), ("Overlay", [0.32, 0.52, 0.76]),
+            ("Darken", [0.2, 0.4, 0.4]), ("Lighten", [0.8, 0.6, 0.8]),
             ("ColorDodge", [1, 1, 1]), ("ColorBurn", [0, 0, 0.5]),
             ("HardLight", [0.68, 0.48, 0.64]), ("SoftLight", [0.3488, 0.552, 0.768]),
             ("Difference", [0.6, 0.2, 0.4]), ("Exclusion", [0.68, 0.52, 0.56]),
             ("Hue", [0.922, 0.322, 0.322]), ("Saturation", [0.30066667, 0.56733333, 0.70066667]),
             ("Color", [0.782, 0.382, 0.382]), ("Luminosity", [0.218, 0.618, 0.818])
         ]
+    }
+
+    @MainActor func testSoftMaskBlendRedaction() async throws {
+        // Adjacent fields exercise opaque, chained, partial and absent backdrops.
+        let ink = """
+            .2 .6 .8 rg 10 20 30 30 re f q /Half gs 40 20 10 30 re f Q
+            .8 .4 .4 rg q /Mix gs 20 20 20 30 re f Q q /Partial gs 40 20 30 30 re f Q
+            /Multiply gs .4 .8 .2 rg 30 20 10 30 re f
+            """
+        for (mode, rgb) in blendSamples {
+            for kind in ["Alpha", "Luminosity"] {
+                let source = fixture("q /M gs 8 10 80 60 re f Q", annotation: """
+                    /Resources << /ExtGState << /M << /SMask << /S /\(kind) /G 10 0 R >> >>
+                    /Half << /ca .5 >> /Mix << /BM /\(mode) >> /Partial << /BM /\(mode) /ca .6 >>
+                    /Multiply << /BM /Multiply >> >> >>
+                    """, extraObjects: ["""
+                    << /Type /XObject /Subtype /Form /BBox [8 10 88 70] /Length \(ink.utf8.count)
+                    /Group << /S /Transparency /I true /CS /DeviceRGB >> >>
+                    stream
+                    \(ink)
+                    endstream
+                    """])
+                let clean = try PDFRedactedCopy(source: source, pageCount: 1,
+                    regions: [1: [CGRect(x: 62, y: 30, width: 6, height: 10)]], style: .erase).data
+                XCTAssertTrue(try program(clean).masks.isEmpty)
+                let light = 0.30 * rgb[0] + 0.59 * rgb[1] + 0.11 * rgb[2]
+                let chained = 0.12 * rgb[0] + 0.472 * rgb[1] + 0.022 * rgb[2]
+                let partial = 0.2 * 0.502 + 0.3 * 0.52 + 0.3 * light
+                let expected = kind == "Alpha" ? [1, 1, 1, 0.8, 0.6] : [0.502, light, chained, partial, 0.312]
+                for (data, cut) in [(source, false), (clean, true)] {
+                    let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 80, height: 60))
+                    var row = [UInt8](repeating: 0, count: 320)
+                    tile.texture.getBytes(&row, bytesPerRow: 320, from: MTLRegionMake2D(0, 35, 80, 1), mipmapLevel: 0)
+                    for (i, value) in (expected + [cut ? 0 : expected[4]]).enumerated() {
+                        XCTAssertEqual(Double(row[4 * (7 + i * 10)]), (1 - value) * 255, accuracy: 2,
+                                       "\(kind) \(mode) field \(i) cut \(cut)")
+                    }
+                }
+                if kind == "Luminosity", let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-blend-\(mode).pdf"))
+                }
+            }
+        }
+    }
+
+    @MainActor func testAdvancedPDFBlendModesAndNativeExport() async throws {
+        let modes = blendSamples
         func check(_ data: Data, _ rgb: [Double], _ label: String) async throws {
             let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 80, height: 60))
             var bgra = [UInt8](repeating: 0, count: 4)
