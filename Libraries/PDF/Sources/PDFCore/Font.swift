@@ -14,6 +14,7 @@ final class PageFont {
     private(set) var outlineTransform = CGAffineTransform.identity
     private(set) var subfonts: CIDFont.Subfonts?
     private var cff2 = false
+    private(set) var simpleCFF2: Data?
     private var cffIDs: [UInt16: UInt16]?
     private var cidMap: Data?
     var cidEncoding: CIDEncoding?
@@ -264,6 +265,7 @@ final class PageFont {
             var cff = try CIDFont(data: container.map(CIDFont.openTypeTable) ?? data)
             if let container, cff.data.first == 2 {
                 cff2 = true
+                if simple { simpleCFF2 = container }
                 bytes = container
             } else {
                 (bytes, cffIDs) = try cff.unpack(simple: simple, container: container)

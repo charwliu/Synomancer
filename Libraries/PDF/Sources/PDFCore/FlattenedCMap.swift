@@ -2,10 +2,12 @@ import Foundation
 import PDFObjectStore
 
 extension PDFObjectStore {
-    /// Some readers resolve usecmap only against installed maps. Give edited
-    /// fonts standalone maps and leave the original shared resources intact.
-    func flattenedCMaps(_ page: Int, runs: [CorrectionIndex.Run]) throws -> [String: Data] {
-        let selected = runs.filter { $0.font.inheritedUnicode || $0.font.cidEncoding?.inherited == true }
+    /// Give edited fonts local maps and glyph names without changing
+    /// the font programs or resource dictionaries shared by other pages.
+    func editedFontResources(_ page: Int, runs: [CorrectionIndex.Run]) throws -> [String: Data] {
+        let selected = runs.filter {
+            $0.font.inheritedUnicode || $0.font.cidEncoding?.inherited == true || $0.font.simpleCFF2 != nil
+        }
         guard !selected.isEmpty else { return [:] }
         var ancestor = try require(object(pages[page - 1]).dictionary)
         var depth = 0
@@ -22,7 +24,8 @@ extension PDFObjectStore {
             let entries = try dictionary(require(resources[kind.rawValue]))
             var replacements = [String: Data]()
             var localFonts = [PDFObjectReference: Data]()
-            for run in group where replacements[run.resource.name] == nil {
+            var visited = Set<String>()
+            for run in group where visited.insert(run.resource.name).inserted {
                 let key = run.resource.name
                 let resource = try require(entries[key])
                 if kind == .font, let original = resource.reference, localFonts[original] != nil { continue }
@@ -44,6 +47,16 @@ extension PDFObjectStore {
                 if run.font.inheritedUnicode {
                     patch["ToUnicode"] = try standaloneMap(run.font, unicode: true)
                 }
+                if let bytes = try run.font.namedCFF2() {
+                    let descriptor = try dictionary(require(fields["FontDescriptor"]))
+                    let file = try allocate()
+                    var body = Data("<< /Subtype /OpenType /Length \(bytes.count) >>\nstream\n".utf8)
+                    body.append(bytes)
+                    body.append(Data("\nendstream".utf8))
+                    try replace(file, with: body)
+                    patch["FontDescriptor"] = try Self.encode(descriptor, replacing: ["FontFile3": Data(file.token.utf8)])
+                }
+                guard !patch.isEmpty else { continue }
                 let ref = try allocate()
                 try replace(ref, with: Self.encode(fields, replacing: patch))
                 if let size {
@@ -65,8 +78,9 @@ extension PDFObjectStore {
                     }
                 }
             }
-            updates[kind.rawValue] = try Self.encode(entries, replacing: replacements)
+            if !replacements.isEmpty { updates[kind.rawValue] = try Self.encode(entries, replacing: replacements) }
         }
+        guard !updates.isEmpty else { return [:] }
         return ["Resources": try Self.encode(resources, replacing: updates)]
     }
 

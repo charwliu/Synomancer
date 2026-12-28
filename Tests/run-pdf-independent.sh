@@ -228,6 +228,28 @@ for path in cff2_files:
     if embedded != original:
         raise SystemExit(f"Edited CFF2 font changed in {path.name}")
 print("Verified unchanged embedded CFF2 programs after body edits")
+simple = cff2_files[0]
+objects = json.loads(subprocess.check_output(["qpdf", "--json", str(simple)]))["qpdf"][1]
+binding = objects["obj:3 0 R"]["value"]["/Resources"]["/Font"]["/T"]
+ref = objects["obj:" + binding]["value"]["/FontDescriptor"]["/FontFile3"]
+named = subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(simple)])
+def sfnt_tables(blob):
+    def integer(i, n=4):
+        return int.from_bytes(blob[i:i+n], "big")
+    return {blob[i:i+4]: blob[integer(i+8):integer(i+8)+integer(i+12)]
+            for i in range(12, 12 + 16 * integer(4, 2), 16)}
+old, new = sfnt_tables(original), sfnt_tables(named)
+assert old.keys() == new.keys() and new[b"post"][:4] == bytes([0, 2, 0, 0])
+assert old[b"head"][:8] == new[b"head"][:8] and old[b"head"][12:] == new[b"head"][12:]
+for tag in old.keys() - {b"head", b"post"}:
+    assert old[tag] == new[tag], tag
+assert sum(int.from_bytes(named[i:i+4], "big") for i in range(0, len(named), 4)) % (1 << 32) == 0xb1b0afba
+if shutil.which("pdftoppm"):
+    ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(simple)])
+    magic, size, depth, samples = ppm.split(b"\n", 3)
+    assert (magic, size, depth) == (b"P6", b"320 240", b"255")
+    assert samples[3 * (66 * 320 + 25)] == 255 and samples[3 * (66 * 320 + 73)] == 0
+    print("Verified named CFF2 triangle and rectangle with Poppler")
 
 if shutil.which("pdftotext"):
     sample = Path(sys.argv[1]) / "inherited-map.pdf"

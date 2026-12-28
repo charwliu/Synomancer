@@ -1284,6 +1284,23 @@ final class ProgramTests: XCTestCase {
             let saved = await editor.data
             XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "AB")
             XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, reversed ? [2, 1] : [1, 2])
+            if kind == "Type1" {
+                let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: saved as CFData)!))
+                try withExtendedLifetime(doc) {
+                    let resources = try XCTUnwrap(dict(XCTUnwrap(doc.page(at: 1)?.dictionary), "Resources"))
+                    let fonts = try XCTUnwrap(dict(resources, "Font"))
+                    let descriptor = try XCTUnwrap(dict(XCTUnwrap(dict(fonts, "T")), "FontDescriptor"))
+                    let named = try decoded(XCTUnwrap(stream(descriptor, "FontFile3")))
+                    XCTAssertEqual(try CIDFont.openTypeTable(named), table)
+                    XCTAssertNotEqual(named, bytes)
+                }
+                let repeatEdit = try PDFEditingDocument(data: saved)
+                let lines = try await repeatEdit.bodyRuns(page: 1)
+                try await repeatEdit.replaceBodyText([(XCTUnwrap(lines.first), "BA")])
+                let next = await repeatEdit.data
+                XCTAssertEqual(try PDFReadingSnapshot(data: next).text(1).text, "BA")
+                XCTAssertEqual(try program(next).glyphs.map { $0.id.value }, [2, 1])
+            }
             let tile = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 320, height: 240))
             func intensity(_ x: Int, _ y: Int) -> UInt8 {
                 var pixel = [UInt8](repeating: 0, count: 4)
