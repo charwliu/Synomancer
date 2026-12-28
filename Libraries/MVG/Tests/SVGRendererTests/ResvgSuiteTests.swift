@@ -1664,6 +1664,29 @@ final class ResvgSuiteTests: XCTestCase {
             if name == "painting/image-rendering/on-feImage.svg" {
                 try await checkNearestFilterImage(data, filtered: bytes, renderer: renderer, text: text)
             }
+            if w == 500 && h == 500 {
+                switch name {
+                case "painting/stroke/linear-gradient-on-text.svg", "painting/stroke/radial-gradient-on-text.svg":
+                    // Pinned Noto Sans x: the right diagonal starts at font x=1157
+                    // relative to the centered word, at 150 px/em and 1000 units/em.
+                    let slope = 138.0 / 202.0
+                    let left = 250 - 1920 * 0.15 / 2
+                    let corner = left + 1157 * 0.15 + 5 * slope - 5 * hypot(1, slope)
+                    let gap = 277 - corner
+                    let coverage = 0.6 + gap * gap / (2 * slope)
+                    XCTAssertEqual(Double(bytes[(199 * w + 276) * 4 + 3]), coverage * 255, accuracy: 1, name)
+                case "text/tspan/mixed-xml-space-2.svg":
+                    // The red e's bar covers 0.26 of this row (321/1000 em
+                    // at 60 px/em). The gray guide covers 5/8 of the column.
+                    let red = 321 * 0.06 - 19
+                    let gray = (1 - red) * 0.625
+                    let expected = [255 * red + 128 * gray, 128 * gray, 128 * gray, 255 * (red + gray)]
+                    for (channel, value) in expected.enumerated() {
+                        XCTAssertEqual(Double(bytes[(230 * w + 249) * 4 + channel]), value, accuracy: 1, name)
+                    }
+                default: break
+                }
+            }
             var result = try compare(bytes, reference: reference, name: name, backend: "metal",
                                      filterAlphaProbes: filterAlphaProbes)
             try checkControl(bytes, result: &result)

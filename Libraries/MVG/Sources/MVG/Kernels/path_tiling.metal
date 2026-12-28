@@ -24,6 +24,10 @@ using namespace metal;
 // Always evaluate from the top endpoint, including on reversed edges.
 // Adjacent tiles use the same source edge for entry and exit.
 inline float crossing(float2 a, float2 b, float boundary) {
+    // A constant coordinate is already exact. Quantizing only the clipped
+    // endpoint tilts an axis-aligned edge and hides horizontal stroke returns
+    // from folded_coverage. The side crossing uses this same rule via yx.
+    if (a.x == b.x) return a.x;
     float p = a.x + (b.x - a.x) * (boundary - a.y) / (b.y - a.y);
     // A pair of Q12 vertices already shares the subdivision grid. Avoid
     // rounding their interpolant twice (notably at half-byte alpha ties).

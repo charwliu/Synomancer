@@ -144,7 +144,9 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
                 auto p0 = as_type<float2>(uint2(scene[dd + 1u], scene[dd + 2u]));
                 auto p1 = as_type<float2>(uint2(scene[dd + 3u], scene[dd + 4u]));
                 // Project in gradient space. Shear and anisotropic scaling do not
-                // preserve the perpendicular to the gradient axis.
+                // preserve the perpendicular to the gradient axis. Compute
+                // the constant in the same device frame as the pixel center.
+                transform.translate += float2(config.grid_x, config.grid_y);
                 Transform inv = transform_inverse(transform);
                 float2 dxy = p1 - p0;
                 float2 axis = dxy / dot(dxy, dxy);

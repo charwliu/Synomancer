@@ -9427,3 +9427,42 @@ extension ComparisonTests {
         _ = try await compare(mixed, label: "grid-mixed", replayRegions: windows)
     }
 }
+
+extension ComparisonTests {
+    func testAxisAlignedStrokeReturnAcrossTile() async throws {
+        // Two sloping sides of a letter meet a horizontal bar. At y = 199.6
+        // the bar's inner edge crosses x = 272 (tile boundary). Its right
+        // intersection with the inset diagonal lies in column 276.
+        let slope = 138.0 / 202.0
+        let inset = 5 * hypot(1.0, slope)
+        let x = 279.55 + 5 * slope - inset
+        let gap = 277 - x
+        XCTAssertTrue((0...0.4).contains(gap / slope))
+        // Above the return the bar covers the full pixel. Below it, only
+        // the triangle to the right of the diagonal is inside the stroke.
+        let alpha = 255 * (0.6 + gap * gap / (2 * slope))
+        let windows = try [
+            PixelRegion(x: 251, y: 177, width: 77, height: 81),
+            PixelRegion(x: 272, y: 192, width: 32, height: 32)
+        ]
+        for kind in ["linear", "radial"] {
+            let coordinates = kind == "linear"
+                ? "x1=\"200\" x2=\"353\"" : "cx=\"200\" cy=\"199.5\" r=\"153\""
+            let drawing = try scene("""
+            <svg width="360" height="260">
+              <defs><\(kind)Gradient id="g" gradientUnits="userSpaceOnUse" \(coordinates)>
+                <stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/>
+              </\(kind)Gradient></defs>
+              <path d="M292.3 233.9 L264.55 194.6 H279.55 L300.25 224.9"
+                    fill="none" stroke="url(#g)" stroke-width="10"/>
+            </svg>
+            """)
+            let bytes = try await compare(drawing, label: "axis-return-\(kind)", replayRegions: windows)
+            let index = (199 * 360 + 276) * 4
+            // Both gradients are halfway between the two stops at pixel center.
+            for (c, expected) in [alpha / 2, 0, alpha / 2, alpha].enumerated() {
+                XCTAssertEqual(Double(bytes[index + c]), expected, accuracy: 1, "\(kind) channel \(c)")
+            }
+        }
+    }
+}
