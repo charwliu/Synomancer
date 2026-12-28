@@ -245,3 +245,45 @@ final class CascadeTests: XCTestCase {
         catch is CancellationError {}
     }
 }
+
+extension CascadeTests {
+    func testSVGSystemPaintCascade() throws {
+        let sheet = try cascade("""
+            p { --surface: WiNdOw; fill: var(--surface); color: MenuText;
+                stroke: url('#ink') ButtonShadow; stop-color: Highlight;
+                flood-color: InfoBackground; lighting-color: CaptionText; font-family: Menu }
+            p { fill: WindowTypo }
+            """, profile: .svg)
+        let style = try sheet.style(for: 3, in: Tree())
+        XCTAssertEqual(style["fill"]?.tokens, "#ffffff")
+        XCTAssertEqual(style["--surface"]?.tokens, "WiNdOw")
+        XCTAssertEqual(style["color"]?.tokens, "#000000")
+        XCTAssertEqual(style["stroke"]?.tokens.split(separator: " "), ["url('#ink')", "#808080"])
+        XCTAssertEqual(style["stop-color"]?.tokens, "#badcff")
+        XCTAssertEqual(style["flood-color"]?.tokens, "#ffffe0")
+        XCTAssertEqual(style["lighting-color"]?.tokens, "#ffffff")
+        XCTAssertEqual(style["font-family"]?.tokens, "Menu")
+        let html = try cascade("p { color: WindowText }").style(for: 3, in: Tree())
+        XCTAssertEqual(html["color"]?.tokens, "WindowText")
+    }
+
+    func testSVGSystemColorPairsRemainLegible() throws {
+        func luminance(_ name: String) throws -> Double {
+            let style = try cascade("p { fill: \(name) }", profile: .svg).style(for: 3, in: Tree())
+            let hex = try XCTUnwrap(style["fill"]?.tokens)
+            let rgb = try XCTUnwrap(Int(hex.dropFirst(), radix: 16))
+            func channel(_ shift: Int) -> Double {
+                let v = Double((rgb >> shift) & 255) / 255
+                return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
+        }
+        for (ink, surface) in [("WindowText", "Window"), ("MenuText", "Menu"), ("CaptionText", "ActiveCaption"),
+                               ("ButtonText", "ButtonFace"), ("HighlightText", "Highlight"),
+                               ("HighlightText", "ThreeDFace"), ("MenuText", "ThreeDFace"),
+                               ("InactiveCaptionText", "InactiveCaption"), ("InfoText", "InfoBackground")] {
+            let a = try luminance(ink), b = try luminance(surface)
+            XCTAssertGreaterThanOrEqual((max(a, b) + 0.05) / (min(a, b) + 0.05), 4.5, "\(ink) on \(surface)")
+        }
+    }
+}

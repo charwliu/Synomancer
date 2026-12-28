@@ -448,13 +448,42 @@ private enum Properties {
         }
     }
 
+    // CSS2 system colors for static SVG. Keep a deterministic light palette
+    // independent of UI framework availability, appearance and display gamut.
+    private static let svgSystemColors: [String: String] = [
+        "activeborder": "#808080", "activecaption": "#0050a0", "appworkspace": "#b0b0b0",
+        "background": "#607080", "buttonface": "#e0e0e0", "buttonhighlight": "#ffffff",
+        "buttonshadow": "#808080", "buttontext": "#000000", "captiontext": "#ffffff",
+        "graytext": "#606060", "highlight": "#badcff", "highlighttext": "#003366",
+        "inactiveborder": "#a0a0a0", "inactivecaption": "#d0d0d0", "inactivecaptiontext": "#303030",
+        "infobackground": "#ffffe0", "infotext": "#000000", "menu": "#f0f0f0",
+        "menutext": "#000000", "scrollbar": "#d0d0d0", "threeddarkshadow": "#404040",
+        "threedface": "#e0e0e0", "threedhighlight": "#ffffff", "threedlightshadow": "#f8f8f8",
+        "threedshadow": "#808080", "window": "#ffffff", "windowframe": "#404040", "windowtext": "#000000"
+    ]
+
+    private static func svgSystemPaint(_ name: String, tokens: String, keyword: String) -> String? {
+        switch name {
+        case "fill", "stroke":
+            if keyword.hasPrefix("url("), let address = CSSSyntax.address(tokens[...], quoted: false),
+               let color = svgSystemColors[address.rest.lowercased()] {
+                return String(tokens[..<address.rest.startIndex]) + " " + color
+            }
+        case "color", "stop-color", "flood-color", "lighting-color": break
+        default: return nil
+        }
+        return svgSystemColors[keyword]
+    }
+
     private static func invalidSVGPaintValue(_ name: String, _ value: String) -> Bool {
         let tokens = value.trimmingCharacters(in: .whitespacesAndNewlines)
         if CSSSyntax.wide(tokens) { return false }
         let keyword = tokens.lowercased()
         func isPaintColor(_ token: String) -> Bool {
             let color = CSSSyntax.svgColorFallback(token)
-            return color.lowercased() == "none" || CSSColorParser.isCurrent(color) || CSSColorParser.resolve(color) != nil
+            let lower = color.lowercased()
+            return lower == "none" || svgSystemColors[lower] != nil ||
+                CSSColorParser.isCurrent(color) || CSSColorParser.resolve(color) != nil
         }
         func isLength(_ token: String, nonnegative: Bool) -> Bool {
             if let number = Double(token) { return number.isFinite && (!nonnegative || number >= 0) }
@@ -546,7 +575,8 @@ private enum Properties {
             } else if inherit || keyword == "initial" || keyword == "unset" {
                 output[key] = defaultValue(key).map { ($0, item.source) }
             } else {
-                output[key] = (tokens, item.source)
+                let paint = svg ? svgSystemPaint(key, tokens: tokens, keyword: keyword) : nil
+                output[key] = (paint ?? tokens, item.source)
             }
         }
         if output["color"] == nil { output["color"] = ("black", "") }

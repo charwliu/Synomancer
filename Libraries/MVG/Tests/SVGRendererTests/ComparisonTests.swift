@@ -10012,3 +10012,39 @@ extension ComparisonTests {
         XCTAssertNil(zip(actual, expected).enumerated().first { $0.element.0 != $0.element.1 })
     }
 }
+
+extension ComparisonTests {
+    func testSVGSystemColorPixels() throws {
+        // Simulate UI foregrounds with solid bars to exclude font and hinting differences.
+        let xml = ##"""
+        <svg version="1.1" width="48" height="16">
+          <style>.menu { fill:var(--panel); color:MenuText; --panel: Menu }</style>
+          <rect width="12" height="12" fill="Window"/>
+          <rect x="2" y="4" width="8" height="4" fill="WindowText"/>
+          <g class="menu">
+            <rect x="12" width="12" height="12"/>
+            <rect x="14" y="4" width="8" height="4" fill="currentColor"/>
+          </g>
+          <rect x="24" width="12" height="12" fill="ActiveCaption"/>
+          <rect x="26" y="4" width="8" height="4" fill="CaptionText"/>
+          <rect x="36" width="12" height="12" fill="url(#missing) BUTTONFACE"/>
+          <path d="M38 6h8" stroke="ButtonText" stroke-width="4"/>
+        </svg>
+        """##
+        let actual = try bitmapPixels(scene(xml), 48, 16)
+        let backgrounds: [[UInt8]] = [[255,255,255], [240,240,240], [0,80,160], [224,224,224]]
+        var expected = [UInt8](repeating: 0, count: 48 * 16 * 4)
+        for y in 0..<12 {
+            for x in 0..<48 {
+                let index = (48 * y + x) * 4
+                let bar = (2..<10).contains(x % 12) && (4..<8).contains(y)
+                for c in 0..<3 {
+                    expected[index + c] = bar ? (x / 12 == 2 ? 255 : 0) : backgrounds[x / 12][c]
+                }
+                expected[index + 3] = 255
+            }
+        }
+        XCTAssertEqual(actual.count, expected.count)
+        XCTAssertNil(zip(actual, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+}

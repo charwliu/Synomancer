@@ -200,3 +200,9 @@ CSSSheet.imports 的 byteOffset 仅指原样式表 UTF-8 字节位置。它和�
 - [独立行为测试](Tests/CSSTests/CascadeTests.swift) 通过公开接口验证声明恢复、来源、优先级、字体与预算。[章节测试](../EBook/Tests/EBookTests/ChapterTests.swift) 验证共享解析与匹配。macOS 另运行 `bash Tests/run-reader-library-tests.sh --epub-render` 覆盖原生 EPUB 与内嵌 SVG 的显示、命中和文字位置。
 
 - [类型测试](Tests/CSSTests/StyleTests.swift) 从样式表走到绘制参数，覆盖声明优先级、来源、尺寸、周期、装饰传播、字体继承与失败路径。[EBook 适配测试](../EBook/Tests/EBookTests/LayoutTests.swift) 另检查章节简写与逻辑位置。两端运行 CSS 与 EBook 包测试。macOS 额外运行上述两组阅读器回归。
+
+### SVG 静态输出的系统颜色
+
+SVG 配置支持 CSS2 的 28 个系统颜色关键字。静态输出使用固定的浅色 sRGB 调色板，避免依赖 UI 线程、设备外观和动态系统色。级联先允许系统色参与 fill 与 stroke 的候选竞争，再在变量替换后将有效颜色转换为六位 RGB。URL 仅转换备用色，保留片段引用。color、stop-color、flood-color 和 lighting-color 共用此规则。自定义属性原值、字体名、XHTML 配置和通用绝对颜色解析器保持不变。
+
+测试按线性化 sRGB 相对亮度核算九组界面文字和底色的对比度，包含高亮文字在普通三维控件表面的组合。4.5 的下限用于调色板可读性检查，与 W3C 整图像素验收独立。
