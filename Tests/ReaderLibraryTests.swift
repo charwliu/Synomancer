@@ -15481,10 +15481,17 @@ struct ReaderLibraryTests {
         let store = session.appearanceStore
         var settings = await store.load(for: book.generation, epub: true)
         precondition(settings.epubDrawingBackend == .metal)
-        store.save(.init(theme: .paper, columns: .single), for: book.generation)
+        settings = .init(theme: .paper, columns: .single)
+        settings.epubDrawingBackend = .coreGraphics
+        store.save(settings, for: book.generation)
         settings = await store.load(for: book.generation, epub: true)
         precondition(settings.theme == .paper && settings.columns == .single)
         precondition(settings.epubDrawingBackend == .metal)
+        let unsupported = EBookSession(library: library, readingLease: nil, metalAvailable: { false })
+        await unsupported.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
+                               location: { _, _, _ in }, restored: nil, external: { _ in })
+        precondition(!unsupported.ready && unsupported.layout == nil && unsupported.error?.contains("Metal") == true)
+        unsupported.stop()
         session.setViewport(CGSize(width: 480, height: 600))
         await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
                            location: { _, _, _ in }, restored: nil, external: { _ in })
@@ -15494,12 +15501,12 @@ struct ReaderLibraryTests {
         for drawing in [ReaderWebAppearance.DrawingBackend.coreGraphics, .metal] {
             settings.epubDrawingBackend = drawing
             session.applyAppearance(settings)
-            precondition(session.epubDrawingBackend == drawing)
+            precondition(session.requiresMetal)
             precondition(session.layout === layout && session.presentation == presentation)
             let reopened = await ReaderWebAppearanceStore(library: library).load(for: book.generation, epub: true)
-            precondition(reopened == settings)
+            precondition(reopened == settings.resolvedForEPUB())
         }
-        print("EPUB defaults, legacy settings, drawing backend selection and persistence passed")
+        print("EPUB defaults, legacy settings, Metal enforcement and persistence passed")
     }
 
     @MainActor
@@ -17160,7 +17167,10 @@ struct ReaderLibraryTests {
         let first = session.layout!
         var body = EBookPageView(layout: first, index: 0)
         body.overlaysSelection = true
+        body.metalOnly = true
         var drag = body
+        drag.readingCaret = CGRect(x: 15, y: 24, width: 2, height: 16)
+        precondition(drag.updateKind(comparedTo: body) == .unchanged)
         for end in 1...5 {
             drag.selection = 0..<end
             precondition(drag.updateKind(comparedTo: body) == .unchanged)

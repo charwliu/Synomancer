@@ -21,13 +21,12 @@ ln -s "$PWD/../kernstride" "$base/kernstride"
 ln -s "$PWD/Configurations/Signing.local.xcconfig" "$work/Configurations/Signing.local.xcconfig"
 cp -cR .build/SourcePackages/iPad "$work/.build/SourcePackages/"
 KS_IOS_BUILD="$work/.build/speech" bash ../kernstride/packaging/ios/build.sh
+if [[ -n ${EBOOK_PBRT4_FIXTURE:-} ]]; then
+    cp "$EBOOK_PBRT4_FIXTURE" "$work/Applications/Synomancer/PBRT4.epub"
+fi
 cd "$work"
 # Keep the real reader and its dependencies, with a QA-only entry point,
 # library, bundle identifier and no cloud or File Provider capabilities.
-cp Tools/FixedPageQA/MotionReader.swift Applications/Synomancer/
-python3 Tools/FixedPageQA/motion_book.py Applications/Synomancer/signals.epub
-sed -i '' 's/        SynomancerApp.main()/        MotionReader.main()/' Applications/Synomancer/SynomancerApp.swift
-sed -i '' 's/com.synomancer.notebook$/com.synomancer.ebook.motion.qa/' Configurations/App.xcconfig
 sed -i '' '/A70000000000000000000007 .*,$/d; /A7000000000000000000000A .*,$/d' Synomancer.xcodeproj/project.pbxproj
 # The unrelated PDF replay code sets a macOS-only MTKView property.
 sed -i '' '/view.colorspace = CGColorSpace/d' Applications/Synomancer/Reader/ReaderPDFReplay.swift
@@ -40,6 +39,13 @@ s=re.sub(r'(?m)^.*CODE_SIGN_ENTITLEMENTS = .*;\n','',s)
 p.write_text(s)
 Path("Applications/Synomancer/Synomancer-iOS.entitlements").write_text('<plist version="1.0"><dict/></plist>')
 PY
+if [[ -n ${EBOOK_PBRT4_FIXTURE:-} ]]; then
+    bash Tools/FixedPageQA/prepare_formula.sh
+else
+cp Tools/FixedPageQA/MotionReader.swift Applications/Synomancer/
+python3 Tools/FixedPageQA/motion_book.py Applications/Synomancer/signals.epub
+sed -i '' 's/        SynomancerApp.main()/        MotionReader.main()/' Applications/Synomancer/SynomancerApp.swift
+sed -i '' 's/com.synomancer.notebook$/com.synomancer.ebook.motion.qa/' Configurations/App.xcconfig
 # Inspect the six cursors in the isolated build only. Colors repeat every
 # two frames, so sampling the screen alone cannot detect a rewind by two.
 cat >> Libraries/EBook/Sources/EBookLayout/ImagePlayback.swift <<'SWIFT'
@@ -140,6 +146,7 @@ sed -i '' '/page?.draw(in: context)/a\
 sed -i '' '/private func revealLivePage(right: Bool) {/a\
             MotionCounters.liveTurns += 1
 ' Applications/Synomancer/Reader/EBookPageView.swift
+fi
 xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-iPad-Release \
     -configuration Release -destination generic/platform=iOS -derivedDataPath .build/DerivedData/iPad \
     -clonedSourcePackagesDirPath .build/SourcePackages/iPad -disableAutomaticPackageResolution \
@@ -147,6 +154,19 @@ xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-iPad-Release \
     CODE_SIGN_IDENTITY="Apple Development" SWIFT_COMPILATION_MODE=incremental \
     SWIFT_OPTIMIZATION_LEVEL=-O KS_IOS_BUILD="$PWD/.build/speech" build
 app=.build/DerivedData/iPad/Build/Products/Release-iphoneos/Synomancer.app
+if [[ -n ${EBOOK_PBRT4_FIXTURE:-} ]]; then
+    id=com.synomancer.ebook.formula.qa
+    test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$id"
+    test -s "$app/PBRT4.epub"
+    xcrun devicectl device install app --device "$device" "$app"
+    xcrun devicectl device process launch --terminate-existing --device "$device" --console "$id" metal | tee "$base/formula.log"
+    grep -q 'FORMULA done' "$base/formula.log"
+    xcrun devicectl device copy from --device "$device" --domain-type appDataContainer \
+        --domain-identifier "$id" --source Library/Caches/Formula --destination "$base/screens"
+    echo "Formula screenshots in $base/screens"
+    exit 0
+fi
+backend=metal
 test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.synomancer.ebook.motion.qa
 test -f "$app/signals.epub"
 xcrun devicectl device install app --device "$device" "$app"
@@ -157,27 +177,21 @@ if [[ ${EBOOK_RAPID:-0} == 1 ]]; then
     modes=(page)
 fi
 for mode in "${modes[@]}"; do
-    for backend in metal system; do
-        log="$base/$mode-$backend.log"
-        xcrun devicectl device process launch --device "$device" --console \
-            com.synomancer.ebook.motion.qa "$mode" "$backend" "$pace" 2>&1 | tee "$log"
-        python3 Tools/FixedPageQA/check_motion.py "$log" "$mode" "$backend"
-    done
+    log="$base/$mode-$backend.log"
+    xcrun devicectl device process launch --device "$device" --console \
+        com.synomancer.ebook.motion.qa "$mode" "$backend" "$pace" 2>&1 | tee "$log"
+    python3 Tools/FixedPageQA/check_motion.py "$log" "$mode" "$backend"
 done
 
 if [[ -n ${fixtures:-} ]]; then
     for book in English Chinese; do
-        for backend in metal system; do
-            log="$base/$book-$backend.log"
-            xcrun devicectl device process launch --device "$device" --console \
-                com.synomancer.ebook.motion.qa "$book" "$backend" "$pace" 2>&1 | tee "$log"
-            grep -q 'BOOK done' "$log"
-            if [[ $pace == rapid && $book == English && $backend == metal ]]; then
-                python3 Tools/FixedPageQA/check_motion.py "$log" "$book" "$backend"
-            fi
-        done
-        diff <(grep 'BOOK turn' "$base/$book-metal.log" | cut -d ' ' -f 3-4) \
-             <(grep 'BOOK turn' "$base/$book-system.log" | cut -d ' ' -f 3-4)
+        log="$base/$book-$backend.log"
+        xcrun devicectl device process launch --device "$device" --console \
+            com.synomancer.ebook.motion.qa "$book" "$backend" "$pace" 2>&1 | tee "$log"
+        grep -q 'BOOK done' "$log"
+        if [[ $pace == rapid && $book == English ]]; then
+            python3 Tools/FixedPageQA/check_motion.py "$log" "$book" "$backend"
+        fi
     done
 fi
 
@@ -186,12 +200,10 @@ if [[ $pace == rapid ]]; then
     cases=(page)
     if [[ -n ${fixtures:-} ]]; then cases+=(English Chinese); fi
     for mode in "${cases[@]}"; do
-        for backend in metal system; do
-            log="$base/burst-$mode-$backend.log"
-            xcrun devicectl device process launch --device "$device" --console \
-                com.synomancer.ebook.motion.qa "$mode" "$backend" burst 2>&1 | tee "$log"
-            grep -q 'BURST inputs=24 commits=24 ' "$log"
-            python3 Tools/FixedPageQA/check_motion.py "$log" "$mode" "$backend" "$base/$mode-$backend.log"
-        done
+        log="$base/burst-$mode-$backend.log"
+        xcrun devicectl device process launch --device "$device" --console \
+            com.synomancer.ebook.motion.qa "$mode" "$backend" burst 2>&1 | tee "$log"
+        grep -q 'BURST inputs=24 commits=24 ' "$log"
+        python3 Tools/FixedPageQA/check_motion.py "$log" "$mode" "$backend" "$base/$mode-$backend.log"
     done
 fi

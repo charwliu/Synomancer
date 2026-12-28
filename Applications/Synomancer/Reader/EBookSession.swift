@@ -3,6 +3,7 @@ import struct GraphicsCore.Size2D
 import struct GraphicsCore.Point2D
 import EBookLayout
 import EBookStyles
+import Metal
 import Observation
 import SwiftUI
 import OSLog
@@ -210,7 +211,7 @@ final class EBookSession: ReaderReflowSession {
     #endif
     private var openingSection: Int?
     private var appearance = ReaderWebAppearance()
-    private(set) var epubDrawingBackend: ReaderWebAppearance.DrawingBackend?
+    private(set) var requiresMetal = false
     private var fixedMagnification: CGFloat = 1
     private var zoomFocus: CGPoint?
     private var companionChapter: EBookChapter?
@@ -274,7 +275,11 @@ final class EBookSession: ReaderReflowSession {
     @ObservationIgnored private var illustrationPrefetch: Task<Void, Never>?
     @ObservationIgnored private var coverProbe: Task<Void, Never>?
 
-    init(library: ReaderLibrary, readingLease: ReaderReadingLease?, readOnly: Bool = false) {
+    private let metalAvailable: () -> Bool
+
+    init(library: ReaderLibrary, readingLease: ReaderReadingLease?, readOnly: Bool = false,
+         metalAvailable: @escaping () -> Bool = { MTLCreateSystemDefaultDevice() != nil }) {
+        self.metalAvailable = metalAvailable
         self.library = library
         self.appearanceStore = ReaderWebAppearanceStore(library: library)
         self.readingLease = readingLease
@@ -423,7 +428,11 @@ final class EBookSession: ReaderReflowSession {
         let id = sessionID
         revision = edition?.file.fingerprint ?? book.id
         self.appearance = appearance.layoutSettings
-        epubDrawingBackend = appearance.epubDrawingBackend
+        requiresMetal = edition != nil || book.format == .epub
+        if requiresMetal, !metalAvailable() {
+            error = String(localized: "Opening EPUB books requires a Metal device.")
+            return
+        }
         updateLocation = location
         didRestorePosition = restored
         openExternal = external
@@ -3207,11 +3216,8 @@ final class EBookSession: ReaderReflowSession {
     func applyAppearance(_ settings: ReaderWebAppearance) {
         guard let book else { return }
         let layoutSettings = settings.layoutSettings
-        guard appearance != layoutSettings || epubDrawingBackend != settings.epubDrawingBackend else { return }
-        epubDrawingBackend = settings.epubDrawingBackend
-        if !readOnly { appearanceStore.save(settings, for: book.generation) }
-        // A renderer switch keeps the live layout, selection, caches and pending navigation.
         guard appearance != layoutSettings else { return }
+        if !readOnly { appearanceStore.save(requiresMetal ? settings.resolvedForEPUB() : settings, for: book.generation) }
         let wasReadingPanels = isReadingPanels
         if fixed, settings.columns != appearance.columns || settings.fixedZoom != appearance.fixedZoom {
             retainVisibleFixedPanFocus()

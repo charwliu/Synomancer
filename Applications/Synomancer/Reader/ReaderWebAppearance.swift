@@ -5,9 +5,8 @@ import Observation
 typealias ReaderWebAppearance = LayoutAppearance
 
 extension ReaderWebAppearance {
-    /// Old book preferences may omit the drawing mode.
+    /// Normalize both absent and obsolete Core Graphics choices for existing EPUBs.
     func resolvedForEPUB() -> Self {
-        guard epubDrawingBackend == nil else { return self }
         var result = self
         result.epubDrawingBackend = .metal
         return result

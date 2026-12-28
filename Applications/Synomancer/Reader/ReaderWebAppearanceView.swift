@@ -42,12 +42,6 @@ struct ReaderWebAppearanceView: View {
             }
             .disabled(!fixed && appearance.flow == .scrolled)
         }
-        if appearance.epubDrawingBackend != nil {
-            Picker("Page Renderer", selection: $appearance.epubDrawingBackend) {
-                Text(verbatim: "Metal").tag(Optional(ReaderWebAppearance.DrawingBackend.metal))
-                Text(verbatim: "Core Graphics").tag(Optional(ReaderWebAppearance.DrawingBackend.coreGraphics))
-            }
-        }
         if fixed {
             if showsFixedSpreads {
                 Picker("Page Layout", selection: $appearance.columns) {

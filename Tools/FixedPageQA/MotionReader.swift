@@ -196,11 +196,12 @@ private func footprint() -> Int {
         let imported = footprint()
         let reader = EBookSession(library: library, readingLease: nil)
         var settings = ReaderWebAppearance(flow: scroll ? .scrolled : .paginated, columns: .single)
-        settings.epubDrawingBackend = metal ? .metal : .coreGraphics
+        guard metal else { throw CocoaError(.featureUnsupported) }
+        settings.epubDrawingBackend = .metal
         reader.setViewport(size)
         await reader.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
                           location: { _, _, _ in }, restored: nil, external: { _ in })
-        guard reader.ready else { throw CocoaError(.fileReadCorruptFile) }
+        guard reader.ready, reader.requiresMetal else { throw CocoaError(.fileReadCorruptFile) }
         if let sample { try await reader.startSample(section: sample == "English" ? 3 : 12) }
         let opened = footprint()
         session = reader

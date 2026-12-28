@@ -270,3 +270,27 @@ Core Graphics 记录视图绘制。用 presentation UUID 区分重复访问同�
 ```sh
 python3 Tools/FixedPageQA/check_motion.py "<burst-English-metal.log>" English metal "<English-metal.log>"
 ```
+
+## EPUB 阅读器的 Metal 页面、公式与拖选
+
+2026-12-28 在 13 英寸 iPad Pro 横屏上测试《Physically Based Rendering》第四版第一章。以下命令使用当前提交，需先将修改提交到本地。完整阅读器的 motion.sh 只测 Metal。上方独立预览工具仍可对照两个绘制库。
+
+```sh
+EBOOK_PBRT4_FIXTURE="/path/to/book.epub" bash Tools/FixedPageQA/motion.sh "<iPad UDID>"
+```
+
+隔离的 Release 应用使用临时书库和生产版 EBookSession、SwiftUI 阅读界面，跳过书架。测试按公式文本定位，以单栏 1376 × 1032 点显示。脚本调用与点击相同的页面命中函数，再按 CADisplayLink 节奏向拖选处理器发送位置，结束选择并取消。它没有模拟蓝牙鼠标硬件或测试系统输入分发。四张窗口截图保存在脚本输出的 screens 目录。自动检查要求旧的 Core Graphics 偏好不能改变绘制方式，光标和选区必须生效，静态页面的 Metal 提交数和原生重绘数必须保持不变。
+
+原书 chapter001.xhtml 对球面方程的四个 2 使用 sup，代入射线后的公式还使用 sub 标出坐标分量。初始、点击、选中和取消四张截图中均能辨认上下标，未发现需要修改的基线或字号。按原书标记核验，未取得 Apple Books 同一公式截图。
+
+| 单次同页对照 | 修改前 | 修改后 |
+| --- | ---: | ---: |
+| 点击后 Metal 页面 | 退出 | 保留 |
+| 初始到选中时原生页面累计绘制次数 | 1 → 3 | 0 → 0 |
+| 点击后相对初始截图变化的 RGB 像素数 | 4,827,673 | 218 |
+| 拖选位置更新次数 / 采样次数 | 97 / 98 | 98 / 98 |
+| 主线程采样间隔中位数 / P95 / 最大值（ms） | 8.33 / 8.40 / 17.77 | 8.33 / 8.40 / 8.46 |
+
+逐次比较同一次运行内的 2752 × 2064 截图。修复后四个阶段均仅提交一次 Metal 底图。点击和取消后的差异都在光标范围内（x 1246–1250，y 1107–1150）。选中时差异限于选区、手柄和菜单所在区域（x 64–1550，y 1090–1444）。像素数含背景，不代表字形误差。采样间隔反映主线程回调，不能据此断言每个选区更新都实际显示了一帧。
+
+macOS ReaderLibraryTests 的 `--epub-backends`、`--epub-highlights` 和 `--epub-css-values` 通过。无 Metal 分支由注入的设备检测结果模拟，已检查错误消息、未就绪状态和空布局。未在无 Metal 硬件上运行。

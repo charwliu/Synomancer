@@ -9803,6 +9803,16 @@
         }
       }
     },
+    "Metal couldn’t render this EPUB page." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Metal 无法绘制此 EPUB 页面。"
+          }
+        }
+      }
+    },
     "Model" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -11692,6 +11702,16 @@
         }
       }
     },
+    "Opening EPUB books requires a Metal device." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此设备不支持 Metal，无法打开 EPUB 图书。"
+          }
+        }
+      }
+    },
     "Open…" : {
       "localizations" : {
         "zh-Hans" : {
@@ -12171,16 +12191,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "页面缩略图"
-          }
-        }
-      }
-    },
-    "Page Renderer" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "页面绘制引擎"
           }
         }
       }

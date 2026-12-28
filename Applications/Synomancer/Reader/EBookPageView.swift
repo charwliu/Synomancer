@@ -94,6 +94,7 @@ struct EBookPageView: View {
     // Keep selection available to the responder and accessibility without
     // invalidating the backing page when only the overlay moves.
     var overlaysSelection = false
+    var metalOnly = false
     var paintedSelection: Range<Int>? { overlaysSelection ? nil : selection }
     var rubyMatch: EBookChapter.RubySearchMatch?
     var highlights: [EBookLayout.Highlight] = []
@@ -161,7 +162,8 @@ struct EBookPageView: View {
             || previous.spreadTableOffset != spreadTableOffset
             || previous.spreadCompanion != spreadCompanion || previous.artworkDrawnExternally != artworkDrawnExternally
             || previous.usesContinuousArtwork != usesContinuousArtwork
-            || previous.readingCaret != readingCaret || previous.paintedSelection != paintedSelection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
+            || previous.metalOnly != metalOnly || (!metalOnly && previous.readingCaret != readingCaret)
+            || previous.paintedSelection != paintedSelection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
             return .redraw
         }
         return .unchanged
@@ -182,14 +184,14 @@ struct EBookPageView: View {
                 ZStack(alignment: .topLeading) {
                     // The table surface stays fragment-local for gestures and accessibility.
                     // Paint the shared page or spread behind the transparent interaction surface.
-                    if let spreadCompanion {
+                    if let spreadCompanion, !metalOnly {
                         Canvas { graphics, _ in
                             graphics.withCGContext { context in
                                 capturingImages { drawSpread(spreadCompanion, in: context, fillsPaper: true) }
                             }
                         }
                         .allowsHitTesting(false)
-                    } else if usesContinuousTableSnapshot, let viewportCrop {
+                    } else if !metalOnly, usesContinuousTableSnapshot, let viewportCrop {
                         let offset = table.contentOffset(tableViewport.bookRect)
                         Canvas { graphics, _ in
                             graphics.withCGContext { context in
@@ -204,7 +206,7 @@ struct EBookPageView: View {
                         }
                         .allowsHitTesting(false)
                     }
-                    (artworkDrawnExternally || spreadCompanion != nil || usesContinuousTableSnapshot ? Color.clear
+                    (metalOnly || artworkDrawnExternally || spreadCompanion != nil || usesContinuousTableSnapshot ? Color.clear
                         : Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme).systemColor))
                         .contentShape(Rectangle())
                         .onTapGesture { onBlankHit?() }
@@ -469,6 +471,7 @@ struct EBookPageView: View {
     }
 
     fileprivate func draw(in context: CGContext, fillsPaper: Bool = true) {
+        guard !metalOnly else { return }
         capturingImages { drawContents(in: context, fillsPaper: fillsPaper) }
     }
 
@@ -652,7 +655,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
 
     func updateNSView(_ view: Surface, context: Context) {
         let update = page.updateKind(comparedTo: view.page)
-        let covered = self.covered
+        let covered = page.metalOnly || self.covered
         let fillsPaper = !covered && !page.artworkDrawnExternally && (!usesSharedPaper || page.table != nil)
         let paperChanged = view.fillsPaper != fillsPaper || view.covered != covered
         view.covered = covered
@@ -928,7 +931,7 @@ struct EBookTurnOverlay: UIViewRepresentable {
             // boundary, where the incoming prose has just been paginated.
             let changingProse = previous.layout.chapter.spineIndex != next.layout.chapter.spineIndex
                 && !previous.layout.chapter.isFixedPage && !next.layout.chapter.isFixedPage
-            if changingProse || previous.playback?.hasAnimations == true || previous.hasMetalSurface {
+            if next.metalOnly || changingProse || previous.playback?.hasAnimations == true || previous.hasMetalSurface {
                 revealLivePage(right: right)
                 return
             }
@@ -1009,7 +1012,7 @@ private struct EBookPlatformPage: UIViewRepresentable {
     }
 
     func updateUIView(_ view: Surface, context: Context) {
-        view.configure(page, covered: covered)
+        view.configure(page, covered: page.metalOnly || covered)
     }
 
     final class PageLayer: CALayer {
