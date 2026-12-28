@@ -2859,7 +2859,58 @@ final class ProgramTests: XCTestCase {
             XCTAssertNotEqual(try preview(movedPage), annotated)
             XCTAssertEqual(movedPage.string, text)
             XCTAssertEqual(try Data(contentsOf: file), original)
+            let beforeColor = try preview(movedPage)
+            movedMark.color = .red
+            let styledURL = URL(fileURLWithPath: output).appendingPathComponent("restyled-" + file.lastPathComponent)
+            XCTAssertTrue(moved.write(to: styledURL))
+            let styled = try XCTUnwrap(PDFDocument(url: styledURL))
+            let styledPage = try XCTUnwrap(styled.page(at: 0))
+            let styledMark = try XCTUnwrap(styledPage.annotations.last)
+            XCTAssertEqual(styledMark.contents, movedMark.contents)
+            XCTAssertEqual(styledMark.bounds, movedMark.bounds)
+            XCTAssertEqual(styledMark.quadrilateralPoints, movedMark.quadrilateralPoints)
+            XCTAssertNotEqual(try preview(styledPage), beforeColor)
+            XCTAssertEqual(styledPage.string, text)
+            XCTAssertEqual(try Data(contentsOf: file), original)
             print("Verified Swift document API", file.lastPathComponent, document.pageCount)
+        }
+    }
+
+    @MainActor func testPublicShapeRedrawKeepsDiscussionAndOriginalMetadata() async throws {
+        let list = "/Annots [12 0 R 13 0 R 14 0 R]"
+        for kind in ["Square", "Circle"] {
+            let data = fixture("", annotation: list, second: "", secondAnnotation: list, extraObjects: [
+                "<< /Subtype /\(kind) /Rect [10 12 25 27] /Contents (Root) /Popup 13 0 R /T (Ada) /NM (a1) /CA 0.6 /BS << /W 2 >> >>",
+                "<< /Subtype /Popup /Parent 12 0 R /Rect [30 40 64 66] >>",
+                "<< /Subtype /Text /IRT 12 0 R /Contents (Reply) /Rect [30 32 44 46] >>"
+            ])
+            let doc = try XCTUnwrap(PDFDocument(data: data))
+            let mark = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+            mark.bounds = CGRect(x: 12, y: 14, width: 28, height: 21)
+            mark.color = .red
+            mark.contents = "Updated"
+            let bytes = try doc.serialized()
+            let reader = try PDFReadingDocument(data: bytes)
+            for n in 1...2 {
+                let items = try await reader.annotations(n)
+                XCTAssertEqual(items.map(\.contents), [n == 1 ? "Updated" : "Root", "Reply"])
+                XCTAssertNotNil(items.first?.popupBounds)
+                XCTAssertEqual(items.last?.replyTo, 0)
+            }
+            let saved = try XCTUnwrap(PDFDocument(data: bytes))
+            let page = try XCTUnwrap(saved.page(at: 0))
+            XCTAssertEqual(page.annotations.first?.bounds, mark.bounds)
+            let entries = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.pageRef?.dictionary), "Annots"))
+            var raw: CGPDFDictionaryRef?
+            XCTAssertTrue(CGPDFArrayGetDictionary(entries, 0, &raw))
+            let fields = try XCTUnwrap(raw)
+            XCTAssertEqual(PDFCore.string(fields, "T"), "Ada")
+            XCTAssertEqual(PDFCore.string(fields, "NM"), "a1")
+            var alpha: CGFloat = 0
+            XCTAssertTrue(CGPDFDictionaryGetNumber(fields, "CA", &alpha))
+            XCTAssertEqual(alpha, 0.6, accuracy: 0.00001)
+            XCTAssertNotNil(dict(fields, "AP"))
+            XCTAssertEqual(try integer(XCTUnwrap(dict(fields, "BS")), "W"), 2)
         }
     }
 

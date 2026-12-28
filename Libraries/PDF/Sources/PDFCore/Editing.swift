@@ -57,6 +57,7 @@ public struct PDFEdit: Sendable {
     let action: PDFPageEdit
     // A comment and translation must replace the same Annots slot atomically.
     var commentTranslation: CGSize?
+    var redraw: PDFSnapshotAnnotation?
     var landing: CGPoint?
     var zoom: CGFloat = 0
     public init(page: Int, action: PDFPageEdit) {
@@ -111,7 +112,9 @@ struct AnnotationWriter {
 
     func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil,
               reply: (parent: PDFObjectReference, author: String, popup: PDFObjectReference)? = nil,
-              replacing: (ref: PDFObjectReference, fields: PDFDictionary, subtype: String)? = nil) throws -> Data {
+              replacing: (ref: PDFObjectReference, fields: PDFDictionary, subtype: String)? = nil,
+              preserveMetadata: Bool = false) throws -> Data {
+        var quadPoints: Data?
         var bounds = CGRect.null
         func convert(_ p: CGPoint) throws -> CGPoint {
             let q = p.applying(map)
@@ -155,6 +158,7 @@ struct AnnotationWriter {
             }
             if style == .highlight { body += "f\n" }
             extra = "/QuadPoints [\(points)]"
+            if preserveMetadata { quadPoints = Data("[\(points)]".utf8) }
         case .ink(let paths, let width, let tint):
             guard (0.01...100).contains(width), (1...2048).contains(paths.count) else { throw PDFUnsupported("ink") }
             color = tint
@@ -313,6 +317,23 @@ struct AnnotationWriter {
         }
         if snapshot == nil { extra += " /SynomancerFileMark true" }
         let annotation = try replacing?.ref ?? store.allocate()
+        if preserveMetadata {
+            guard let replacing, replacing.subtype == kind, let snapshot,
+                  quadPoints != nil || kind == "Square" || kind == "Circle" else {
+                throw PDFUnsupported("annotation redraw type")
+            }
+            // Keep the cloned discussion references, identifier, author and unknown extension keys.
+            var patch = [
+                "Rect": Data(box.utf8), "C": Data("[\(rgb)]".utf8),
+                "CA": try Data(numberString(snapshot.opacity).utf8),
+                "Contents": try Data(stringToken(snapshot.contents).utf8),
+                "AP": Data("<< /N \(appearance.token) >>".utf8), "P": Data(page.token.utf8)
+            ]
+            if let quadPoints { patch["QuadPoints"] = quadPoints }
+            let updated = try PDFObjectStore.encode(replacing.fields, replacing: patch)
+            try store.replace(annotation, with: updated)
+            return Data(annotation.token.utf8)
+        }
         let description = """
             << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM \(identifier)
             /Rect \(box) /C [\(styled?.background ?? (snapshot?.drawing?.stroked == false ? "" : rgb))] \(extra) /AP << /N \(appearance.token) >>
@@ -629,6 +650,15 @@ public actor PDFEditingDocument {
                                                                 size: PageGeometry(page).size, appearance: missingAppearance())
                         if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
+                        if let mark = edit.redraw {
+                            guard flags & (1 | 2 | 32) == 0, let ref = relations.refs[i],
+                                  !["A", "AA", "AS", "RC", "Rotate", "Path", "Measure"].contains(where: { annotation[$0] != nil })
+                            else { throw PDFUnsupported("protected or complex annotation appearance") }
+                            let redraw = AnnotationWriter(store: store, page: writer.page, map: .identity)
+                            entries[i] = try redraw.make(mark.action, snapshot: mark,
+                                replacing: (ref, annotation, subtype), preserveMetadata: true)
+                            continue
+                        }
                         var changes = try ["Contents": Data(stringToken(text).utf8)]
                         if subtype == "Stamp", annotation["SynomancerStampAngle"] != nil {
                             var nativeStamp: Dict?

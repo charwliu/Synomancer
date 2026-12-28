@@ -36,6 +36,9 @@ public final class PDFAnnotation {
     /// Top left, top right, bottom left, bottom right in annotation-local coordinates.
     public var quadrilateralPoints: [NSValue]?
     fileprivate var originalPoints: [NSValue]?
+    fileprivate var originalOpacity: CGFloat?
+    fileprivate var borderWidth: CGFloat = 1
+    fileprivate var supportsRedraw = true
 
     fileprivate static func value(_ point: CGPoint) -> NSValue {
         #if os(macOS)
@@ -104,11 +107,12 @@ public final class PDFAnnotation {
             switch type {
             case "Text": action = .note(at: CGPoint(x: bounds.midX, y: bounds.midY), text: contents ?? "", color: ink)
             case "FreeText": action = .freeText(in: bounds, text: contents ?? "", size: 12, color: ink)
-            case "Square": action = .square(bounds, width: 1, color: ink)
-            case "Circle": action = .ellipse(bounds, width: 1, color: ink)
+            case "Square": action = .square(bounds, width: borderWidth, color: ink)
+            case "Circle": action = .ellipse(bounds, width: borderWidth, color: ink)
             default: throw PDFUnsupported("annotation subtype")
             }
         }
+        if let originalOpacity, components[3] == 1 { alpha = originalOpacity }
         return PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                      author: "", modified: nil, opacity: alpha, action: action)
     }
@@ -137,6 +141,23 @@ extension PDFPage {
                     }
                     mark.originalPoints = mark.quadrilateralPoints
                 }
+            }
+            mark.supportsRedraw = PDFMarkupStyle(rawValue: kind) != nil || kind == "Square" || kind == "Circle"
+            if has(item, "QuadPoints"), mark.originalPoints == nil { mark.supportsRedraw = false }
+            if has(item, "CA") {
+                var opacity: CGFloat = 0
+                if CGPDFDictionaryGetNumber(item, "CA", &opacity), (0...1).contains(opacity) {
+                    mark.originalOpacity = opacity
+                } else { mark.supportsRedraw = false }
+            }
+            if kind == "Square" || kind == "Circle" {
+                if has(item, "IC") || has(item, "BE") || has(item, "Border") { mark.supportsRedraw = false }
+                if let border = dict(item, "BS") {
+                    if (name(border, "S") ?? "S") != "S" || has(border, "D") { mark.supportsRedraw = false }
+                    if has(border, "W"), !CGPDFDictionaryGetNumber(border, "W", &mark.borderWidth) {
+                        mark.supportsRedraw = false
+                    }
+                } else if has(item, "BS") { mark.supportsRedraw = false }
             }
             mark.contents = PDFCore.string(item, "Contents")
             if let rgb = try? numbers(list(item, "C"), 3) {
@@ -180,10 +201,9 @@ extension PDFPage {
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation]) throws {
         for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
         for mark in marks ?? [] {
-            if mark.original != nil || PDFMarkupStyle(rawValue: mark.type ?? "") == nil {
-                guard mark.quadrilateralPoints == mark.originalPoints else {
-                    throw PDFUnsupported("changing imported or non-markup quads")
-                }
+            let changedPoints = mark.quadrilateralPoints != mark.originalPoints
+            if changedPoints, mark.quadrilateralPoints == nil || PDFMarkupStyle(rawValue: mark.type ?? "") == nil {
+                throw PDFUnsupported("missing or non-markup quads")
             }
             if mark.type == "Link" {
                 let target = try mark.navigation.value(in: require(document))
@@ -208,8 +228,15 @@ extension PDFPage {
             }
             guard mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
             if let original = mark.original {
-                guard mark.bounds.size == original.bounds.size, mark.color == original.color else {
-                    throw PDFUnsupported("changing imported annotation size or color")
+                if changedPoints || mark.bounds.size != original.bounds.size || mark.color != original.color {
+                    guard mark.supportsRedraw, try reader.geometry(index + 1).userBounds
+                        .insetBy(dx: -0.00001, dy: -0.00001).contains(mark.bounds) else {
+                        throw PDFUnsupported("unsupported annotation style or bounds")
+                    }
+                    var edit = PDFEdit(page: index + 1, action: .comment(index: original.index, text: mark.contents ?? ""))
+                    edit.redraw = try mark.snapshot(index + 1)
+                    edits.append(edit)
+                    continue
                 }
                 var translation: CGSize?
                 if original.bounds.origin != mark.bounds.origin {

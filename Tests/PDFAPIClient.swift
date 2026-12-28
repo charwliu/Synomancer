@@ -128,6 +128,20 @@ import PDFCore
             let updated = reopened.page(at: 0)!.annotations.first!
             precondition(updated.bounds == moved && updated.contents == "Moved")
             precondition(updated.quadrilateralPoints?.map(\.pointValue) == points)
+            updated.bounds.size = CGSize(width: 98, height: 54)
+            precondition(updated.quadrilateralPoints?.map(\.pointValue) == points)
+            var revised = points
+            revised[5].x = 64
+            revised[7].x = 64
+            updated.quadrilateralPoints = revised.map { NSValue(point: $0) }
+            updated.color = .red
+            updated.contents = "Recolored"
+            let final = PDFDocument(data: reopened.dataRepresentation()!)!
+            let result = final.page(at: 0)!.annotations.first!
+            precondition(result.bounds == updated.bounds && result.contents == "Recolored")
+            precondition(result.quadrilateralPoints?.map(\.pointValue) == revised)
+            let color = result.color.usingColorSpace(.sRGB)!
+            precondition(color.redComponent > 0.95 && color.greenComponent < 0.1)
         }
     }
 
