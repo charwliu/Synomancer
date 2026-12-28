@@ -7127,6 +7127,35 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallColorFilterDiskCoverage() async throws {
+        // Swapping red and blue maps #d93 to #39d. Neither the permutation
+        // nor an identity transfer changes the disk's geometry or alpha.
+        let swap = #"<feColorMatrix values="0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0"/>"#
+        let identity = #"<feComponentTransfer><feFuncA type="linear" slope="1"/></feComponentTransfer>"#
+        for alpha in [1.0, 0.8] {
+            var direct = [UInt8]()
+            for (name, ink, steps) in [
+                ("direct", "#39d", ""), ("swap", "#d93", swap),
+                ("transfer", "#39d", identity), ("chain", "#d93", swap + identity)
+            ] {
+                let filter = steps.isEmpty ? "" : "filter='url(#color)'"
+                let drawing = try scene("""
+                <svg width="64" height="64">
+                  <filter id="color" color-interpolation-filters="sRGB"
+                          filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                    \(steps)
+                  </filter>
+                  <circle cx="32" cy="32" r="15" fill="\(ink)" fill-opacity="\(alpha)" \(filter)/>
+                </svg>
+                """)
+                let label = "small-color-\(name)-\(alpha)"
+                let pixels = try await checkSmallDisk(drawing, label: label, alpha: alpha)
+                if steps.isEmpty { direct = pixels }
+                else { XCTAssertTrue(pixels == direct, label) }
+            }
+        }
+    }
+
     @discardableResult
     private func checkSmallDisk(_ drawing: SVGScene, label: String, alpha: Double) async throws -> [UInt8] {
         let metal = try await compare(drawing, label: label, replayRegions: [
