@@ -398,6 +398,19 @@ content = b" ".join(decoded(path, ref) for ref in page["contents"])
 assert b"<434142> Tj" in content and b"(XYZ) Tj" in content and b"(HIDE) Tj" in content
 print("Verified saved View and Print rules and original non-view layer streams")
 
+for kind in ("TrueType", "Type1"):
+    path = Path(sys.argv[1]) / f"installed-{kind}.pdf"
+    doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+    page, = doc["pages"]
+    objects = doc["qpdf"][1]
+    resources = layer_object(layer_object(page["object"])["/Resources"])
+    face = layer_object(layer_object(resources["/Font"])["/T"])
+    assert face["/Subtype"] == "/" + kind and face["/BaseFont"] == "/ArialMT"
+    assert face["/Widths"] == [525.5, 660, 525.5] and face["/Encoding"]["/Differences"] == [65, "/B", "/A"]
+    assert not any(key.startswith("/FontFile") for key in layer_object(face["/FontDescriptor"]))
+    assert b"<4342> Tj" in b" ".join(decoded(path, ref) for ref in page["contents"])
+print("Verified installed font names, encodings and widths without embedding local fonts")
+
 path = Path(sys.argv[1]) / "zoom-layers.pdf"
 doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
 page, = doc["pages"]

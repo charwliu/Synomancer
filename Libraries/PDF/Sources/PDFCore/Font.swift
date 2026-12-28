@@ -90,17 +90,27 @@ final class PageFont {
         let file3 = dict(root, "FontDescriptor").flatMap { stream($0, "FontFile3") }
         let format = file3.flatMap { CGPDFStreamGetDictionary($0) }.flatMap { name($0, "Subtype") }
         let compact = !metricsOnly && subtype == "Type1" && (format == "Type1C" || format == "OpenType")
-        if subtype == "Type1", !mappedType1, !compact {
+        let descriptorForSimple = simple ? dict(root, "FontDescriptor") : nil
+        let external = descriptorForSimple.map {
+            !has($0, "FontFile") && !has($0, "FontFile2") && !has($0, "FontFile3")
+        } ?? false
+        if subtype == "Type1" && !mappedType1 && !compact || subtype == "TrueType" && external && !metricsOnly {
             let base = try require(name(root, "BaseFont"))
-            let descriptor = dict(root, "FontDescriptor")
-            readingFace = ReadingFace(base, descriptor: descriptor)
-            guard ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+            let standard = subtype == "Type1" && ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
                 "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
                 "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
-                "Symbol", "ZapfDingbats"].contains(base),
-                descriptor.map({ !has($0, "FontFile") && !has($0, "FontFile2") && !has($0, "FontFile3") }) ?? true
-            else { throw PDFUnsupported("Type1 base font") }
+                "Symbol", "ZapfDingbats"].contains(base)
+            guard external || (standard && !has(root, "FontDescriptor")) else { throw PDFUnsupported("Type1 base font") }
+            readingFace = ReadingFace(base, descriptor: descriptorForSimple)
             simpleNames = try SimpleGlyphNames(root)
+            // An installed face supplies outlines only. Never guess a symbolic
+            // encoding, substitute a family match or bypass an embedded file.
+            if !standard {
+                guard simpleNames?.base != nil, has(root, "Widths"),
+                      let descriptorForSimple,
+                      !has(descriptorForSimple, "FontName") || name(descriptorForSimple, "FontName") == base
+                else { throw PDFUnsupported("external simple font") }
+            }
             switch simpleNames?.base {
             case "MacExpertEncoding": mappedOnly = true
             case "MacRomanEncoding": encoding = .macOSRoman
@@ -112,7 +122,7 @@ final class PageFont {
             default: throw PDFUnsupported("Type1 encoding")
             }
             let system = HBSystemFonts.shared
-            let candidates = base == "ZapfDingbats" ? [base, "ZapfDingbatsITC"] : [base]
+            let candidates = standard && base == "ZapfDingbats" ? [base, "ZapfDingbatsITC"] : [base]
             let local = try system.fonts(for: "", families: candidates)
             let matched = try require(candidates.compactMap { local.pdfFace(postScriptName: $0) }.first, "base font")
             if var table = symbolText, let overrides = simpleNames?.differences, !overrides.isEmpty {
@@ -136,7 +146,9 @@ final class PageFont {
             if has(root, "Widths") {
                 let first = try integer(root, "FirstChar")
                 let values = try require(list(root, "Widths"))
-                guard (0...255).contains(first), CGPDFArrayGetCount(values) <= 256 - first else { throw PDFUnsupported("Type1 widths") }
+                let count = CGPDFArrayGetCount(values)
+                guard (0...255).contains(first), (1...(256 - first)).contains(count) else { throw PDFUnsupported("simple widths") }
+                if !standard, try integer(root, "LastChar") != first + count - 1 { throw PDFUnsupported("external widths") }
                 for i in 0..<CGPDFArrayGetCount(values) { widths[first + i] = try number(values, i) }
             } else {
                 for code in 0...255 where code >= 32 || simpleNames?[code] != nil {

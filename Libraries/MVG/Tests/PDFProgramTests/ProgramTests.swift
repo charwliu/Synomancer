@@ -6069,6 +6069,62 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(sample("ZapfDingbats", "FF")))
     }
 
+    private func installedFont(_ kind: String, base: String = "ArialMT", name: String = "ArialMT",
+                               encoding: String = "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /B /A] >>",
+                               file: String = "", font: Data = Data(), text: String = "AB") -> Data {
+        fixture("BT /T 16 Tf 14 35 Td (\(text)) Tj ET", annotation: """
+            /Resources << /Font << /T << /Type /Font /Subtype /\(kind) /BaseFont /\(base) \(encoding)
+            /FirstChar 65 /LastChar 67 /Widths [525.5 660 525.5]
+            /FontDescriptor << /Type /FontDescriptor /FontName /\(name) /Flags 32 /FontBBox [-665 -325 2000 1040]
+            /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 \(file) >> >> >> >>
+            """, font: font)
+    }
+
+    @MainActor func testInstalledSimpleFontRenderingAndEditing() async throws {
+        let arial = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for type in ["TrueType", "Type1"] {
+            let data = installedFont(type)
+            let reader = try PDFReadingDocument(data: data)
+            let matches = try await reader.find("BA")
+            XCTAssertEqual(matches.count, 1)
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            XCTAssertEqual(runs.map(\.text), ["BA"])
+            let run = try XCTUnwrap(runs.first)
+            do {
+                try await editor.correct(run, text: "AB")
+                XCTFail("Unequal widths would move following glyphs")
+            } catch is PDFUnsupported {}
+            try await editor.correct(run, text: "CA")
+            let saved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "CA")
+            for (source, encoded) in [(data, "AB"), (saved, "CB")] {
+                let embedded = installedFont("TrueType", file: "/FontFile2 7 0 R", font: arial, text: encoded)
+                let actual = try await pixels(source)
+                let expected = try await pixels(embedded)
+                XCTAssertEqual(actual, expected, type)
+                XCTAssertEqual(try program(source).glyphs.last?.transform.tx ?? 0, 14.408, accuracy: 1e-8)
+            }
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("installed-\(type).pdf"))
+            }
+        }
+    }
+
+    func testInstalledSimpleFontRequiresExactMatch() throws {
+        for type in ["TrueType", "Type1"] {
+            XCTAssertThrowsError(try program(installedFont(type, base: "NoSuchFace", name: "NoSuchFace")))
+            XCTAssertThrowsError(try program(installedFont(type, base: "Arial", name: "Arial")))
+            XCTAssertThrowsError(try program(installedFont(type, name: "Arial-BoldMT")))
+            XCTAssertThrowsError(try program(installedFont(type, encoding: "")))
+            XCTAssertThrowsError(try program(installedFont(type, file: "/FontFile2 7 0 R")))
+        }
+    }
+
     @MainActor func testSimpleFontMissingWidth() async throws {
         let arial = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         func pixels(_ data: Data) async throws -> Data {
