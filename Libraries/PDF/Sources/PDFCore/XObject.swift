@@ -275,6 +275,10 @@ extension Interpreter {
                     id: id, width: width, height: height, rowBytes: width * 4, format: .premultipliedRGBA8, space: .sRGB, orientation: .up,
                     bytes: rgba))
             let t = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
+            if state.insideKnockout {
+                if soft { softKnockoutImages.insert(id) }
+                else if has(d, "Mask"), interpolate == 0 { hardKnockoutImages.insert(id) }
+            }
             try appendPaint(.image(id, try GraphicsCG.transform(t), interpolate == 0), opacity: color.components.w)
         default: throw PDFUnsupported("XObject subtype")
         }

@@ -147,6 +147,8 @@ final class Interpreter {
     var spanStreams = [Int: Stream]()
     var images = [ImageResource]()
     var opaqueKnockoutImages = Set<ImageID>()
+    var softKnockoutImages = Set<ImageID>()
+    var hardKnockoutImages = Set<ImageID>()
     var strikes = [StrikeKey: Strike]()
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [Dict: PageFont]()

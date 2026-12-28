@@ -194,6 +194,10 @@ extension Interpreter {
             case .image(let id, _, _):
                 if let alpha, alpha != 1 { mixed = true }
                 alpha = 1
+                if softKnockoutImages.contains(id) || hardKnockoutImages.contains(id) {
+                    mixed = true
+                    continue
+                }
                 if opaqueKnockoutImages.contains(id) { continue }
                 guard let index = Int(id.key), images.indices.contains(index) else { throw unsupported }
                 let image = images[index]
@@ -292,6 +296,39 @@ extension Interpreter {
         return try GraphicsCG.path(path)
     }
 
+    // Soft masks modulate opacity over the entire image. A hard mask
+    // instead excludes cells from the shape, even at zero group opacity.
+    private func knockoutImage(_ id: ImageID, _ placement: Affine2D, budget: inout Int) throws -> CGPath {
+        var t = try GraphicsCG.transform(placement)
+        guard hardKnockoutImages.contains(id) else {
+            return CGPath(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: &t)
+        }
+        guard let index = Int(id.key), images.indices.contains(index) else {
+            throw PDFUnsupported("knockout image resource")
+        }
+        let image = images[index]
+        let cells = CGMutablePath()
+        let width = CGFloat(image.width), height = CGFloat(image.height)
+        let grid = CGAffineTransform(scaleX: 1 / width, y: 1 / height).concatenating(t)
+        for row in 0..<image.height {
+            try Task.checkCancellation()
+            var start: Int?
+            for x in 0...image.width {
+                let alpha = x == image.width ? 0 : image.bytes[row * image.rowBytes + 4 * x + 3]
+                guard alpha == 0 || alpha == 255 else { throw PDFUnsupported("interpolated knockout mask") }
+                if alpha == 255 {
+                    if start == nil { start = x }
+                } else if let left = start {
+                    budget -= 5
+                    guard budget >= 0 else { throw PDFUnsupported("knockout mask complexity") }
+                    cells.addRect(CGRect(x: left, y: row, width: x - left, height: 1), transform: grid)
+                    start = nil
+                }
+            }
+        }
+        return cells.normalized(using: .winding)
+    }
+
     // A translucent fill removes earlier paint even at alpha zero. Collect
     // its clipped shape before walking backwards. Keep command indices stable
     // for editing, mask replay and native redaction.
@@ -343,6 +380,11 @@ extension Interpreter {
                     boundary = try GraphicsCG.path(path)
                 }
                 try clip.constrain(boundary, rule: rule, budget: &budget)
+            case .image(let id, let placement, _):
+                if !groups.isEmpty || masked || softKnockoutImages.contains(id) {
+                    let ink = try knockoutImage(id, placement, budget: &budget)
+                    try record(ink, at: i)
+                }
             case .path(let path, let paint):
                 guard paint.stroke == nil, case .solid(let color) = paint.fill else {
                     throw PDFUnsupported("mixed knockout stroke")
@@ -350,17 +392,18 @@ extension Interpreter {
                 // AIS is false. The mask changes opacity only, so even
                 // fully masked parts of the shape erase earlier paint.
                 if !groups.isEmpty || masked || color.components.w < 1 {
-                    let ink = try shape(path, paint.rule)
-                    let clipped = try clip.intersect(ink, rule: .nonZero, budget: &budget)
-                    try charge(clipped)
-                    // A nested group knocks out its backdrop once. Defer
-                    // adding its union until the reverse walk has passed
-                    // every child, preserving normal blending inside it.
-                    let owner = groups.first ?? i
-                    shapes[owner] = try adding(clipped, to: shapes[owner])
+                    try record(shape(path, paint.rule), at: i)
                 }
             default: throw PDFUnsupported("mixed knockout objects")
             }
+        }
+        func record(_ ink: CGPath, at index: Int) throws {
+            let clipped = try clip.intersect(ink, rule: .nonZero, budget: &budget)
+            try charge(clipped)
+            // Defer the union until the reverse walk has passed every
+            // child, preserving normal blending inside nested groups.
+            let owner = groups.first ?? index
+            shapes[owner] = try adding(clipped, to: shapes[owner])
         }
         func adding(_ ink: CGPath, to previous: CGPath?) throws -> CGPath {
             guard let previous else { return ink }
@@ -382,6 +425,18 @@ extension Interpreter {
                     commands[i] = .path(try GraphicsCG.path(remaining), try Paint(fill: paint.fill))
                 }
             }
+            if let covered, case .image(_, let placement, _) = commands[i] {
+                let bounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(try GraphicsCG.transform(placement))
+                if bounds.intersects(covered.boundingBox) {
+                    guard i > start, case .clip(let path, let rule) = commands[i - 1] else {
+                        throw PDFUnsupported("missing knockout image clip")
+                    }
+                    try charge(covered)
+                    let remaining = try shape(path, rule).subtracting(covered)
+                    try charge(remaining)
+                    commands[i - 1] = .clip(try GraphicsCG.path(remaining), .nonZero)
+                }
+            }
             if let ink = shapes[i], !ink.isEmpty {
                 covered = try adding(ink, to: covered)
             }
@@ -393,7 +448,16 @@ extension Interpreter {
         guard !needsBackdrop || state.blend == .normal else { throw PDFUnsupported("non-isolated backdrop blend") }
         if layer { commands.append(.beginTransparency(opacity, state.blend)) }
         if let mask = state.softMask { commands.append(.beginSoftMask(mask)) }
-        commands.append(command)
+        if state.insideKnockout, case .image = command {
+            // Reserve a private clip before other command indices escape.
+            // Native redaction uses the same clip to discard hidden samples.
+            commands.append(.save)
+            commands.append(.clip(try GraphicsCG.path(CGPath(rect: pageRect, transform: nil)), .nonZero))
+            commands.append(command)
+            commands.append(.restore)
+        } else {
+            commands.append(command)
+        }
         if state.softMask != nil { commands.append(.endSoftMask) }
         if layer { commands.append(.endTransparency) }
     }

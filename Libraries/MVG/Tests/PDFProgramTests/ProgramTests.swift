@@ -7644,6 +7644,68 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(actual, expected)
     }
 
+    @MainActor func testKnockoutImageShapeDistinguishesHardAndSoftMasks() async throws {
+        let mask = """
+            << /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray
+            /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 5 >>
+            stream
+            0080>
+            endstream
+            """
+        for kind in ["opaque", "key", "soft"] {
+            for angle in [0, 90] {
+                func pixels(_ knockout: Bool) async throws -> Data {
+                    let left = kind == "key" ? 40 : 20
+                    let red = knockout ? "f" : "\(left) 20 \(60 - left) 20 re f*"
+                    let body = """
+                        1 0 0 rg 10 12 60 48 re \(red)
+                        q 20 20 40 20 re W n /A gs 40 0 0 30 20 15 cm /Im Do Q
+                        """
+                    let fields = kind == "key" ? "/Mask [0 0]" : kind == "soft" ? "/SMask 10 0 R" : ""
+                    let data = fixture(body, rotation: angle, annotation: "/Group << /S /Transparency /K \(knockout) >>",
+                                       mask: fields, extraObjects: [mask])
+                    let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: angle == 0 ? 240 : 180)
+                    return try XCTUnwrap(image.dataProvider?.data) as Data
+                }
+                let actual = try await pixels(true), expected = try await pixels(false)
+                XCTAssertEqual(actual, expected, "\(kind) \(angle)")
+            }
+        }
+    }
+
+    @MainActor func testKnockoutImageRemovesHiddenSamplesOnNativeSave() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func source(_ knockout: Bool) -> Data {
+            let clip = knockout ? "" : "40 20 20 20 re W n"
+            let body = """
+                q \(clip) 40 0 0 20 20 20 cm /Im Do Q
+                /A gs 0 1 0 rg 20 20 20 20 re f
+                """
+            return fixture(body, annotation: "/Group << /S /Transparency /K \(knockout) >>", rgb: true)
+        }
+        let actual = try await pixels(source(true)), expected = try await pixels(source(false))
+        XCTAssertEqual(actual, expected)
+        for cut in [false, true] {
+            let mark = CGRect(x: cut ? 45 : 70, y: 24, width: 2, height: 2)
+            func save(_ knockout: Bool) throws -> Data {
+                try PDFRedactedCopy(source: source(knockout), pageCount: 1,
+                    regions: [1: [mark]], style: .blackout).data
+            }
+            let saved = try save(true)
+            let image = try await pixels(saved), reference = try await pixels(save(false))
+            XCTAssertEqual(image, reference)
+            let images = try program(saved).resources.images.values
+            XCTAssertFalse(images.contains { $0.bytes.contains(0x12) })
+            XCTAssertEqual(images.contains { $0.bytes.contains(0xAB) }, !cut)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("knockout-image-\(cut).pdf"))
+            }
+        }
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
         for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
@@ -7655,7 +7717,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(transparencyPage("0 0 30 30 re f /Half gs /Layer Do",
             pageGroup: "/K true", state: "/BM /Multiply")))
         let masked = fixture("0 0 40 40 re f 20 0 0 20 10 15 cm /Im Do",
-                             annotation: "/Group << /S /Transparency /K true >>", mask: "/Mask [0 0]")
+                             annotation: "/Group << /S /Transparency /K true >>", mask: "/Mask [0 0] /Interpolate true")
         XCTAssertThrowsError(try program(masked)) { error in
             XCTAssertTrue(String(describing: error).contains("knockout"), "\(error)")
         }
