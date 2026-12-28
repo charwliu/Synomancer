@@ -3,6 +3,7 @@
     "color-prop-01-b.svg",
     "color-prop-04-t.svg",
     "color-prop-05-t.svg",
+    "conform-viewers-01-t.svgz",
     "coords-trans-02-t.svg",
     "coords-trans-06-t.svg",
     "coords-trans-09-t.svg",
@@ -101,12 +102,15 @@
     "struct-frag-06-t.svg",
     "struct-group-03-t.svg",
     "struct-image-03-t.svg",
+    "struct-image-07-t.svg",
     "struct-image-09-t.svg",
     "struct-image-13-f.svg",
     "struct-image-14-f.svg",
     "struct-image-15-f.svg",
     "struct-image-16-f.svg",
     "struct-use-01-t.svg",
+    "struct-use-04-b.svg",
+    "struct-use-05-b.svg",
     "struct-use-10-f.svg",
     "struct-use-11-f.svg",
     "styling-css-04-f.svg",
@@ -118,6 +122,8 @@
     "text-align-04-b.svg",
     "text-align-05-b.svg",
     "text-align-06-b.svg",
+    "text-altglyph-01-b.svg",
+    "text-altglyph-02-b.svg",
     "text-deco-01-b.svg",
     "text-fonts-01-t.svg",
     "text-fonts-02-t.svg",
@@ -145,6 +151,8 @@
     "text-text-09-t.svg",
     "text-text-10-t.svg",
     "text-text-11-t.svg",
+    "text-tref-01-b.svg",
+    "text-tref-02-b.svg",
     "text-tspan-01-b.svg",
     "text-tspan-02-b.svg",
     "types-basic-01-f.svg"
@@ -249,6 +257,7 @@
     "struct-image-01-t.svg",
     "struct-image-02-b.svg",
     "struct-image-04-t.svg",
+    "struct-image-05-b.svg",
     "struct-image-06-t.svg",
     "struct-image-08-t.svg",
     "struct-image-10-t.svg",
@@ -263,20 +272,7 @@
     "styling-css-08-f.svg",
     "styling-inherit-01-b.svg",
     "styling-pres-01-t.svg",
-    "text-text-06-t.svg"
-  ],
-  "parse": [
-    "conform-viewers-01-t.svgz",
-    "text-tref-02-b.svg",
+    "text-text-06-t.svg",
     "text-tref-03-b.svg"
-  ],
-  "scene": [
-    "struct-image-05-b.svg",
-    "struct-image-07-t.svg",
-    "struct-use-04-b.svg",
-    "struct-use-05-b.svg",
-    "text-altglyph-01-b.svg",
-    "text-altglyph-02-b.svg",
-    "text-tref-01-b.svg"
   ]
 }

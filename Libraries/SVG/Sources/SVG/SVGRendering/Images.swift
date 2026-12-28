@@ -70,7 +70,7 @@ struct ImageNodeKey: Hashable {
 }
 
 // Accept one complete gzip member. Account for actual output, never trust ISIZE.
-private func inflateSVG(_ bytes: Data, limit: Int) throws -> Data {
+func inflateSVG(_ bytes: Data, limit: Int) throws -> Data {
     guard let count = UInt32(exactly: bytes.count) else { throw SVGError.limitExceeded }
     var stream = z_stream()
     guard inflateInit2_(&stream, 31, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
@@ -106,7 +106,7 @@ extension SceneBuilder {
      * @return 计入资源预算的位图或独立 SVG 文档。
      * @throws 当解码器缺失、资源不存在、Base64 无效或输入字节/像素预算超限时抛出错误。
      */
-    private func resource(_ href: String, nearest: Bool) throws -> ImageContent {
+    private func resource(_ href: String, base: String, nearest: Bool) throws -> ImageContent {
         let type = embeddedType(href)
         let key: String
         let payload: String?
@@ -118,7 +118,7 @@ extension SceneBuilder {
             key = "data:\(type):\(encoded)"
             payload = encoded
         } else {
-            key = try document.resourceKey(base: document.source, reference: href)
+            key = try SVGDocument.resourceKey(base: base, reference: href)
             if key == document.source { return .vector(document) }
             payload = nil
         }
@@ -144,7 +144,7 @@ extension SceneBuilder {
         if type == "public.svg-image" || autoXML || suppliedSVG {
             let xml = gzip ? try inflateSVG(bytes, limit: encodedRemaining) : bytes
             if gzip { encodedRemaining -= xml.count }
-            let child = try SVGDocument(data: xml, source: suppliedSVG ? key : "embedded/\(embeddedDocuments.count)",
+            let child = try SVGDocument(xml: xml, source: suppliedSVG ? key : "embedded/\(embeddedDocuments.count)",
                                         limits: document.limits)
             guard suppliedSVG || (child.references.isEmpty && !child.nodes.contains(where: { ["image", "feImage"].contains($0.name) }))
             else { throw SVGError.forbiddenResource }
@@ -172,7 +172,7 @@ extension SceneBuilder {
         let nearest = hint == "crisp-edges" || hint == "optimizespeed"
         let key = ImageNodeKey(node: node, nearest: nearest)
         if let cached = nodeImages[key] { return cached }
-        let content = try resource(href, nearest: nearest)
+        let content = try resource(href, base: document.base(for: node), nearest: nearest)
         nodeImages[key] = content
         return content
     }

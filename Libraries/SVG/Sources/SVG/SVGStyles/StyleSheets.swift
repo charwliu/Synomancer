@@ -16,7 +16,7 @@ extension SVGDocument {
      * @throws SVGError 当路径超长时抛出 `SVGError.limitExceeded`；当包含协议、查询、片段、转义字符、根路径越界或空结果时抛出 `SVGError.forbiddenResource`。
      * @note 仅解析包内相对键，不执行任何 URL 加载或文件系统路径规范化。
      */
-    func resourceKey(base: String, reference: String) throws -> String {
+    static func resourceKey(base: String, reference: String, directoryBase: Bool = false) throws -> String {
         for part in [base, reference] {
             guard part.utf8.count <= 4096 else { throw SVGError.limitExceeded }
             guard !part.isEmpty, !part.hasPrefix("/"), !part.contains("\\"),
@@ -26,7 +26,8 @@ extension SVGDocument {
             }
         }
         var path: [Substring] = []
-        for part in base.split(separator: "/").dropLast() + reference.split(separator: "/") {
+        let directory = base.split(separator: "/").dropLast(base.hasSuffix("/") ? 0 : 1)
+        for part in directory + reference.split(separator: "/") {
             switch part {
             case ".": continue
             case "..":
@@ -34,8 +35,11 @@ extension SVGDocument {
             default: path.append(part)
             }
         }
+        if directoryBase, path.isEmpty { return "./" }
         guard !path.isEmpty else { throw SVGError.forbiddenResource }
-        return path.joined(separator: "/")
+        let result = path.joined(separator: "/") + (directoryBase ? "/" : "")
+        guard result.utf8.count <= 4096 else { throw SVGError.limitExceeded }
+        return result
     }
 
     /**
@@ -55,7 +59,7 @@ extension SVGDocument {
             return try sheet.expandingImports { base, reference in
                 guard imports > 0 else { throw SVGError.limitExceeded }
                 imports -= 1
-                let key = try resourceKey(base: base, reference: reference)
+                let key = try Self.resourceKey(base: base, reference: reference)
                 guard let resource = resources[key] else { throw SVGError.missingResource(key) }
                 guard resource.bytes.count <= remaining else { throw SVGError.limitExceeded }
                 remaining -= resource.bytes.count

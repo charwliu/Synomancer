@@ -11,12 +11,12 @@ enum SVGXMLInput {
     private static let doctype = Data("<!DOCTYPE".utf8)
     private static let entity = Data("<!ENTITY".utf8)
 
-    static func prepare(_ data: Data, limits: SVGLimits) throws -> Data {
+    static func prepare(_ data: Data, limits: SVGLimits, textIDs: inout Set<String>) throws -> Data {
         guard data.count <= limits.inputBytes else { throw SVGError.limitExceeded }
         let utf8 = try normalizedUTF8(data, limit: limits.inputBytes)
         if utf8.range(of: doctype) != nil {
             var prolog = LiteralEntityProlog(bytes: Array(utf8))
-            return try prolog.sanitized(limits: limits)
+            return try prolog.sanitized(limits: limits, textIDs: &textIDs)
         }
         guard utf8.range(of: entity) == nil else { throw SVGError.invalidDocument }
         return utf8
@@ -40,8 +40,9 @@ enum SVGXMLInput {
                 case "utf-8": break
                 case "us-ascii":
                     guard bytes.allSatisfy({ $0 < 128 }) else { throw SVGError.invalidDocument }
-                case "windows-1251":
-                    guard !hasBOM, let body = String(data: bytes[end...], encoding: .windowsCP1251) else {
+                case "windows-1251", "iso-8859-1":
+                    let encoding: String.Encoding = header[range].lowercased() == "iso-8859-1" ? .isoLatin1 : .windowsCP1251
+                    guard !hasBOM, let body = String(data: bytes[end...], encoding: encoding) else {
                         throw SVGError.invalidDocument
                     }
                     var declaration = header
@@ -70,22 +71,29 @@ private struct LiteralEntityProlog {
 
     init(bytes: [UInt8]) { self.bytes = bytes }
 
-    mutating func sanitized(limits: SVGLimits) throws -> Data {
+    mutating func sanitized(limits: SVGLimits, textIDs: inout Set<String>) throws -> Data {
         if take("<?xml"), offset < bytes.count, xmlSpace(bytes[offset]) {
             try scan(through: "?>")
         } else {
             offset = 0
         }
         try skipTrivia()
+        while take("<?xml-stylesheet") {
+            guard whitespace() else { throw SVGError.invalidDocument }
+            try scan(through: "?>")
+            try skipTrivia()
+        }
         let start = offset
         guard take("<!DOCTYPE"), whitespace(), let root = name(),
               root.split(separator: ":").last == "svg" else { throw SVGError.invalidDocument }
         let separated = whitespace()
         // Preserve local declarations in legacy SVGs while discarding the
         // external identifier. Foundation only receives the internal subset.
+        var svgPublicID = false
         if separated, take("PUBLIC") {
             guard whitespace() else { throw SVGError.invalidDocument }
-            _ = try literal()
+            let identifier = String(decoding: try literal(), as: UTF8.self)
+            svgPublicID = ["-//W3C//DTD SVG 1.0//EN", "-//W3C//DTD SVG 1.1//EN"].contains(identifier)
             guard whitespace() else { throw SVGError.invalidDocument }
             _ = try literal()
         } else if separated, take("SYSTEM") {
@@ -93,18 +101,31 @@ private struct LiteralEntityProlog {
             _ = try literal()
         }
         _ = whitespace()
-        guard take("[") else { throw SVGError.invalidDocument }
+        let subset = take("[")
+        guard subset || svgPublicID else { throw SVGError.invalidDocument }
         var declarations = Data()
         var entities: [String: Int] = [:]
-        while true {
+        while subset {
             try Task.checkCancellation()
             try skipTrivia()
             if take("]") { break }
+            // Consume only an explicit id ID declaration. No defaults, schema
+            // loading or DTD attribute processing is forwarded to XMLParser.
+            if take("<!ATTLIST") {
+                guard whitespace(), let element = name(), whitespace(), take("id"), whitespace(),
+                      take("ID"), whitespace(), take("#REQUIRED") || take("#IMPLIED") else {
+                    throw SVGError.invalidDocument
+                }
+                _ = whitespace()
+                guard take(">"), textIDs.insert(element).inserted else { throw SVGError.invalidDocument }
+                guard entities.count + textIDs.count <= min(256, limits.visits) else { throw SVGError.limitExceeded }
+                continue
+            }
             guard take("<!ENTITY"), whitespace(), let key = name(), whitespace(),
                   !["amp", "lt", "gt", "apos", "quot"].contains(key), entities[key] == nil else {
                 throw SVGError.invalidDocument
             }
-            guard entities.count < min(limits.visits, 256) else { throw SVGError.limitExceeded }
+            guard entities.count + textIDs.count < min(limits.visits, 256) else { throw SVGError.limitExceeded }
             let literalStart = offset
             let value = try literal()
             // No parameter, nested, or encoded entity references. This makes
@@ -122,7 +143,7 @@ private struct LiteralEntityProlog {
             declarations.append(contentsOf: ">".utf8)
         }
         _ = whitespace()
-        guard !entities.isEmpty, take(">") else { throw SVGError.invalidDocument }
+        guard !subset || !entities.isEmpty || !textIDs.isEmpty, take(">") else { throw SVGError.invalidDocument }
         let prolog = Data(bytes[..<start])
         let body = Data(bytes[offset...])
         let forbidden = [Data("<!DOCTYPE".utf8), Data("<!ENTITY".utf8)]
@@ -130,6 +151,10 @@ private struct LiteralEntityProlog {
         else { throw SVGError.invalidDocument }
 
         var sanitized = prolog
+        if entities.isEmpty {
+            sanitized.append(body)
+            return sanitized
+        }
         sanitized.append(contentsOf: "<!DOCTYPE \(root) [".utf8)
         sanitized.append(declarations)
         sanitized.append(contentsOf: "]>".utf8)

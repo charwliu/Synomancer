@@ -149,6 +149,11 @@ final class XMLReader: NSObject, XMLParserDelegate {
     /// @brief 当前打开元素的祖先索引栈。
     private var stack: [Int] = []
     private var skippedDepth = 0
+    private var inertDefinition = false
+    private(set) var styleReferences: [String] = []
+    private var textIDs = Set<String>()
+    private var capture: (depth: Int, id: String)?
+    private(set) var foreignText: [String: String] = [:]
     private var visits = 0
     private(set) var recovery = SVGRecovery()
     /// @brief 命名空间前缀到作用域 URI 栈的映射（默认预置 `xml` 前缀）。
@@ -179,7 +184,7 @@ final class XMLReader: NSObject, XMLParserDelegate {
      */
     func read(_ data: Data) throws {
         try Task.checkCancellation()
-        let parser = XMLParser(data: try SVGXMLInput.prepare(data, limits: limits))
+        let parser = XMLParser(data: try SVGXMLInput.prepare(data, limits: limits, textIDs: &textIDs))
         parser.shouldProcessNamespaces = true
         parser.shouldReportNamespacePrefixes = true
         parser.shouldResolveExternalEntities = false
@@ -239,7 +244,12 @@ final class XMLReader: NSObject, XMLParserDelegate {
         else { return stop(parser, SVGError.limitExceeded) }
         visits += 1
         let namespace = namespaceURI == "" ? nil : namespaceURI
-        guard !["script", "foreignobject", "animate", "animatemotion", "animatecolor", "animatetransform",
+        // An inert foreignObject under defs may contain a nested SVG text
+        // fragment. Never build scene nodes or collect resources from it.
+        let definition = name == "foreignObject" && skippedDepth == 0 &&
+            stack.last.map { nodes[$0].name == "defs" } == true && namespace == nodes.first?.namespace
+        guard name.lowercased() != "foreignobject" || definition,
+              !["script", "animate", "animatemotion", "animatecolor", "animatetransform",
                 "set", "discard"].contains(name.lowercased()) else { return stop(parser, SVGError.forbiddenResource) }
         var plain = attributes
         var qualified: [String: [String: String]] = [:]
@@ -263,10 +273,19 @@ final class XMLReader: NSObject, XMLParserDelegate {
         // A namespaced SVG may reset xmlns on a child. Do not reinterpret
         // foreign content (including its text or IDs) as part of the SVG.
         let unqualified = namespace == nil && nodes.first?.namespace == nil
-        if skippedDepth > 0 || (!unqualified && namespace != "http://www.w3.org/2000/svg") {
+        if definition { inertDefinition = true }
+        if definition || skippedDepth > 0 || (!unqualified && namespace != "http://www.w3.org/2000/svg") {
             guard !stack.isEmpty else { return stop(parser, SVGError.unsupported(namespace ?? name)) }
             if skippedDepth == 0 { recovery.foreignSubtrees += 1 }
             skippedDepth += 1
+            // DTD-declared foreign ID targets expose literal text to tref only.
+            // Capture one subtree at a time to keep storage linear.
+            let textFragment = inertDefinition && name == "text" && namespace == nodes.first?.namespace
+            if capture == nil, textFragment || textIDs.contains(qualifiedName ?? name), let id = plain["id"],
+               !id.isEmpty, foreignText[id] == nil {
+                capture = (skippedDepth, id)
+                foreignText[id] = ""
+            }
             return
         }
         let index = nodes.count
@@ -299,6 +318,7 @@ final class XMLReader: NSObject, XMLParserDelegate {
      * @param string 解析到的字符片段。
      */
     func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if let capture { foreignText[capture.id, default: ""] += string }
         if skippedDepth == 0, let id = stack.last { nodes[id].text += string }
     }
 
@@ -321,7 +341,12 @@ final class XMLReader: NSObject, XMLParserDelegate {
      * @param qualifiedName 元素限定名。
      */
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-        if skippedDepth > 0 { skippedDepth -= 1; return }
+        if capture?.depth == skippedDepth { capture = nil }
+        if skippedDepth > 0 {
+            skippedDepth -= 1
+            if skippedDepth == 0 { inertDefinition = false }
+            return
+        }
         _ = stack.popLast()
     }
 
@@ -333,6 +358,20 @@ final class XMLReader: NSObject, XMLParserDelegate {
      * @param data 处理指令内容文本。
      */
     func parser(_ parser: XMLParser, foundProcessingInstructionWithTarget target: String, data: String?) {
+        // Static, explicitly typed local CSS only. Restrict href to characters
+        // that can be inserted verbatim in a quoted CSS import.
+        guard nodes.isEmpty, target == "xml-stylesheet", let data, data.utf8.count <= 4096,
+              styleReferences.count < 256 else { return stop(parser, SVGError.forbiddenResource) }
+        let type = #"type\s*=\s*(?:"text/css"|'text/css')"#
+        let href = #"href\s*=\s*(["'])([a-zA-Z0-9_./-]+)\1"#
+        for pattern in [type + #"\s+"# + href, href + #"\s+"# + type] {
+            if let regex = try? NSRegularExpression(pattern: #"^\s*"# + pattern + #"\s*$"#),
+               let match = regex.firstMatch(in: data, range: NSRange(data.startIndex..., in: data)),
+               let range = Range(match.range(at: 2), in: data) {
+                styleReferences.append(String(data[range]))
+                return
+            }
+        }
         stop(parser, SVGError.forbiddenResource)
     }
 

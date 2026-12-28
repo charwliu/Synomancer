@@ -548,11 +548,11 @@ final class SceneBuilder {
         return acceptsUseTarget(document.nodes[target].name) ? target : nil
     }
 
-    private func externalUse(_ href: String, style: CSSComputedStyle, user: Size2D,
+    private func externalUse(_ href: String, from id: Int, style: CSSComputedStyle, user: Size2D,
                              world: Affine2D, chain: [String], link: String?) throws -> Rect2D? {
         guard let reference = SVGTextReference(href), let file = reference.file,
               SVGTextReference.isSVGFile(file) else { throw SVGError.forbiddenResource }
-        let key = try document.resourceKey(base: document.source, reference: file)
+        let key = try SVGDocument.resourceKey(base: document.base(for: id), reference: file)
         guard key != document.source, !activeExternalDocuments.contains(key) else { return nil }
         guard let source = try suppliedSVGDocument(key) else { throw SVGError.forbiddenResource }
         guard let target = source.ids[reference.fragment] else { return nil }
@@ -1010,7 +1010,7 @@ final class SceneBuilder {
                 instances.append(node.key)
                 children = [useTarget]
             } else if let externalHref {
-                bounds = try externalUse(externalHref, style: style, user: user, world: world,
+                bounds = try externalUse(externalHref, from: id, style: style, user: user, world: world,
                                          chain: chain + [node.key], link: link)
             }
         default:

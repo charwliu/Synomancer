@@ -33,6 +33,9 @@ public struct SVGDocument: Sendable {
     package let recovery: SVGRecovery
     /// @brief 元素 `id` 属性到 `nodes` 数组索引的映射表。
     let ids: [String: Int]
+    let foreignText: [String: String]
+    private let bases: [Int: String]
+    func base(for id: Int) -> String { bases[id] ?? source }
     /// @brief 当前 SVG 文档的来源路径或标识，用作相对资源引用的解析基准。
     let source: String
     /// @brief 文档解析与渲染阶段遵循的安全与资源配额限制。
@@ -62,8 +65,16 @@ public struct SVGDocument: Sendable {
      * @throws CancellationError 当当前并发任务被取消时抛出。
      */
     public init(data: Data, source: String, limits: SVGLimits) throws {
+        guard data.count <= limits.inputBytes else { throw SVGError.limitExceeded }
+        let xml = data.starts(with: [31, 139]) ? try inflateSVG(data, limit: limits.inputBytes) : data
+        try self.init(xml: xml, source: source, limits: limits)
+    }
+
+    // Embedded images already account for decompression against the shared budget.
+    init(xml: Data, source: String, limits: SVGLimits) throws {
         let reader = XMLReader(limits)
-        try reader.read(data)
+        try reader.read(xml)
+        foreignText = reader.foreignText
         self.source = source
         self.limits = limits
         nodes = reader.nodes
@@ -71,13 +82,14 @@ public struct SVGDocument: Sendable {
         ids = reader.ids
         var links: [SVGReference] = [], styles: [(media: String?, sheet: CSSSheet)] = []
         var seen: Set<String> = []
-        func collect(_ raw: String) throws {
+        var bases: [Int: String] = [:]
+        func collect(_ raw: String, relativeTo base: String? = nil) throws {
             let value = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !value.isEmpty, !value.hasPrefix("#"), seen.insert(value).inserted else { return }
+            guard !value.isEmpty, !value.hasPrefix("#"), seen.insert((base ?? source) + "\0" + value).inserted else { return }
             guard !value.hasPrefix("/"), !value.contains("\\"), !value.contains(":"),
                   value.unicodeScalars.allSatisfy({ $0.value >= 32 }) else { throw SVGError.forbiddenResource }
             guard links.count < limits.visits else { throw SVGError.limitExceeded }
-            links.append(.init(base: source, reference: value))
+            links.append(.init(base: base ?? source, reference: value))
         }
         // Discover author URLs for host prefetch only. Quoted strings and comments
         // are not references, and local fragments stay inside this document.
@@ -98,19 +110,30 @@ public struct SVGDocument: Sendable {
                 } else { rest = rest.dropFirst() }
             }
         }
-        for node in reader.nodes {
+        for reference in reader.styleReferences {
+            _ = try Self.resourceKey(base: source, reference: reference)
+            try collect(reference)
+            styles.append((nil, try CSSSheet("@import \"\(reference)\";", source: source)))
+        }
+        for (index, node) in reader.nodes.enumerated() {
             try Task.checkCancellation()
+            var base = node.parent.flatMap { bases[$0] }
+            if let path = node.qualified["http://www.w3.org/XML/1998/namespace"]?["base"], !path.isEmpty {
+                let directory = path.hasSuffix("/") || [".", ".."].contains(path.split(separator: "/").last ?? "")
+                base = try Self.resourceKey(base: base ?? source, reference: path, directoryBase: directory)
+            }
+            if let base { bases[index] = base }
             if node.name != "a", let href = node.href {
                 if node.name == "tref" || node.name == "use" {
                     if let file = SVGTextReference(href)?.file, SVGTextReference.isSVGFile(file) {
-                        try collect(file)
+                        try collect(file, relativeTo: base)
                     } else if node.name == "use" {
-                        try collect(href)
+                        try collect(href, relativeTo: base)
                     }
                 } else if ["image", "feImage"].contains(node.name), href.prefix(5).lowercased() == "data:" {
                     guard embeddedType(href) != nil else { throw SVGError.forbiddenResource }
                 } else if node.name != "image" || !remoteImage(href) {
-                    try collect(href)
+                    try collect(href, relativeTo: base)
                 }
             }
             if let inline = node.attributes["style"] { try collectCSS(inline) }
@@ -129,6 +152,7 @@ public struct SVGDocument: Sendable {
                 }
             }
         }
+        self.bases = bases
         self.styles = styles
         self.links = links
         let a = reader.nodes[0].attributes

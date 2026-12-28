@@ -796,9 +796,9 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器完成固定套件的 1,679 例对�
 
 [XML 输入预检](Sources/SVG/SVGCore/XMLInput.swift)在平台解析器前统一处理编码与声明。
 Windows-1251 按 XML 声明转成 UTF-8，同时更新声明，正文、属性与 CDATA 使用一致编码。
-原始数据、转码结果均计入文档字节上限。XML 声明之外的处理指令继续由已有检查拒绝。
+原始数据、转码结果均计入文档字节上限。第 311 阶段起另支持 ISO-8859-1。仅允许根元素前显式声明 text/css 和受限相对路径 href 的 xml-stylesheet，通过已有 CSS 导入配额与宿主资源表加载，禁止网络和文件系统访问。
 
-旧式 SVG 的 DOCTYPE 中只接受内部通用字面实体。预检移除外部标识，重建已校验的内部
+旧式 SVG 的 DOCTYPE 允许 SVG 1.0/1.1 标准 PUBLIC 标识独立出现。内部子集仅允许通用字面实体与 id ID #REQUIRED 或 #IMPLIED 属性声明。预检移除外部标识，重建已校验的内部
 子集后再解析，保留正文元素、属性引号和命名空间的 XML 语义。字面量内禁止再引用实体，
 也禁止声明或处理指令。最多接受 256 项声明，引用次数受访问预算约束，展开按字面量
 UTF-8 字节上界计入输入配额。外部解析仍关闭，被展开的元素仍经过节点、深度和静态 SVG 检查。
@@ -4041,3 +4041,9 @@ python3 Tests/run-resvg.py --text-backend harfbuzz --prefix text/text/xml-lang=j
 
 当前常规与专用入口共用 HarfBuzz。Metal 是文档绘制路径，Quartz 仍可供宿主显式绘制及参考图对照。
 详见 [MVG 双端验证记录](../MVG/DESIGN.md#harfbuzz-与-metal-统一入口)。
+
+### W3C SVG 1.1 静态输入边界（MVG 第 311 阶段）
+
+根 SVGZ 共用单成员校验，压缩和解压后数据分别受 inputBytes 限制。嵌入 SVGZ 仍按共享预算累计扣费，解码后直接交给 XML 入口。图片、feImage、外部 use 与 tref 按 XML 祖先逐级解析 xml:base，目录基准保留尾斜杠。预取以基准和引用共同去重，资源只能取自宿主提供的相对键。
+
+ID 声明由预检消费，禁止默认值和外部实体。仅对声明的外来元素和 defs 直接子级 foreignObject 内的 SVG text 保存字面文本，供 tref 读取。一次只采集一个子树，未注册为可绘制节点，禁止活动内容。altGlyph 使用作者提供的字符走 HarfBuzz 回退，不解析 SVG Fonts 字形替换表。

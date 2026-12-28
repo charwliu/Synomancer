@@ -1629,3 +1629,22 @@ extension TextTests {
         }
     }
 }
+
+extension TextTests {
+    func testDeclaredForeignTextAndAlternateGlyphFallback() throws {
+        let xml = """
+        <!DOCTYPE svg [<!ATTLIST bar id ID #REQUIRED>]>
+        <svg xmlns="http://www.w3.org/2000/svg" width="320" height="60">
+          <defs><foreignObject><svg><text id="hello">Hello</text><image href="ignored.png"/></svg></foreignObject></defs>
+          <foo xmlns="urn:metadata"><bar id="world">Wo<b>rl</b>d</bar><baz id="hidden">bad</baz></foo>
+          <text y="30"><tref href="#hello"/> <tref href="#world"/><altGlyph href="#legacy">!</altGlyph><tref href="#hidden"/></text>
+          <use href="#world"/>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
+        let result = try doc.scene(text: SVGHarfBuzzProvider())
+        XCTAssertTrue(doc.references.isEmpty)
+        XCTAssertEqual(result.accessibility.map(\.label).joined(), "Hello World!")
+        XCTAssertFalse(layouts(result).isEmpty)
+    }
+}

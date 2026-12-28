@@ -625,3 +625,79 @@ extension SystemTests {
         XCTAssertEqual(pixel(ctx, 46, 6), [128, 0, 0, 128])
     }
 }
+
+extension SystemTests {
+    func testStaticSVG11Resources() throws {
+        let doc = try document("""
+        <g xml:base="../images/">
+          <image href="box.svg" width="16" height="16"/>
+          <image xml:base="nested/" href="box.svg" x="16" width="16" height="16"/>
+          <use href="box.svg#r" x="32"/>
+        </g>
+        """)
+        XCTAssertEqual(doc.references.map(\.base), ["images/", "images/nested/"])
+        func box(_ color: String) -> SVGResource {
+            let xml = """
+            <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.0//EN" "https://example.invalid/unused.dtd">
+            <svg width="16" height="16"><rect id="r" width="16" height="16" fill="\(color)"/></svg>
+            """
+            return .init(bytes: Data(xml.utf8), revision: "1")
+        }
+        let scene = try doc.scene(resources: ["images/box.svg": box("red"), "images/nested/box.svg": box("blue")])
+        let context = try canvas()
+        try SVGCGRenderer.draw(scene, in: context)
+        XCTAssertEqual(pixel(context, 8, 8), [255, 0, 0, 255])
+        XCTAssertEqual(pixel(context, 24, 8), [0, 0, 255, 255])
+        XCTAssertEqual(pixel(context, 40, 8), [255, 0, 0, 255])
+        for base in ["../../", "https://example.invalid/", "/tmp/", "../%2e/"] {
+            XCTAssertThrowsError(try document("<g xml:base='\(base)'><image href='box.svg'/></g>"))
+        }
+    }
+
+    func testRootSVGZLimitsAndIntegrity() throws {
+        let data = try XCTUnwrap(Data(base64Encoded:
+            "H4sIAAAAAAAA/7MpLktXKM9MKcmwVbJQUshIzUzPKAEx7WyKUpNLsEoppGXm5NgqFaWmKOnb2egDTbADACmF7OpHAAAA"))
+        func read(_ bytes: Data, _ limit: Int) throws -> SVGScene {
+            try SVGDocument(data: bytes, source: "main.svgz", limits: SVGLimits(inputBytes: limit)).scene()
+        }
+        XCTAssertEqual(try read(data, 71).bounds.size.width, 8)
+        XCTAssertThrowsError(try read(data, 70))
+        XCTAssertThrowsError(try read(data.dropLast(), 4096))
+        XCTAssertThrowsError(try read(data + data, 4096))
+    }
+}
+
+extension SystemTests {
+    func testLatin1PublicDoctypeAndLocalStylesheet() throws {
+        let xml = """
+        <?xml version="1.0" encoding="iso-8859-1"?>
+        <?xml-stylesheet type="text/css" href="colors.css"?>
+        <!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.0//EN" "unused.dtd">
+        <svg width="64" height="32"><rect id="café" width="64" height="32"/></svg>
+        """
+        let doc = try SVGDocument(data: XCTUnwrap(xml.data(using: .isoLatin1)), source: "dir/a.svg", limits: SVGLimits())
+        XCTAssertEqual(doc.references.map(\.reference), ["colors.css"])
+        let css = SVGResource(bytes: Data("rect {fill: lime}".utf8), revision: "1")
+        let scene = try doc.scene(resources: ["dir/colors.css": css])
+        XCTAssertEqual(scene.hitTest(.init(x: 8, y: 8))?.instance.node, "café")
+        let context = try canvas()
+        try SVGCGRenderer.draw(scene, in: context)
+        XCTAssertEqual(pixel(context, 8, 8), [0, 255, 0, 255])
+    }
+
+    func testLegacyInputRestrictions() throws {
+        for xml in [
+            "<!DOCTYPE svg PUBLIC 'unknown' 'unused'><svg/>",
+            "<!DOCTYPE svg [<!ATTLIST bar id ID 'fake'>]><svg/>",
+            "<!DOCTYPE svg [<!ATTLIST bar id ID #IMPLIED><!ENTITY x SYSTEM 'file'>]><svg/>",
+            "<?xml-stylesheet type='text/css' href='https://example.invalid/a.css'?><svg/>",
+            "<?xml-stylesheet type='text/css' href='../../a.css'?><svg/>",
+            "<?xml-stylesheet type='text/javascript' href='a.js'?><svg/>",
+            "<svg><foreignObject/></svg>",
+            "<svg><defs><foreignObject><script/></foreignObject></defs></svg>",
+            "<svg><defs><foreignObject><svg onload='bad'/></foreignObject></defs></svg>"
+        ] {
+            XCTAssertThrowsError(try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits()), xml)
+        }
+    }
+}

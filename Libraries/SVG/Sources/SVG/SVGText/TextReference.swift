@@ -14,12 +14,16 @@ extension SceneBuilder {
         guard let href = document.nodes[id].href, let reference = SVGTextReference(href) else { return nil }
         let source: SVGDocument
         if let file = reference.file {
-            let key = try document.resourceKey(base: document.source, reference: file)
+            let key = try SVGDocument.resourceKey(base: document.base(for: id), reference: file)
             guard let other = try suppliedSVGDocument(key) else { return nil }
             source = other
         } else {
             guard document.ids[reference.fragment] != id else { return nil }
             source = document
+        }
+        if source.ids[reference.fragment] == nil, let literal = source.foreignText[reference.fragment] {
+            try gradients.charge(literal.utf8.count)
+            return literal.isEmpty ? nil : literal
         }
         guard let target = source.ids[reference.fragment],
               Self.textReferenceTargets.contains(source.nodes[target].name) else { return nil }
@@ -56,7 +60,7 @@ extension SceneBuilder {
             throw SVGError.limitExceeded
         }
         encodedRemaining -= resource.bytes.count
-        let source = try SVGDocument(data: resource.bytes, source: key, limits: document.limits)
+        let source = try SVGDocument(xml: resource.bytes, source: key, limits: document.limits)
         try gradients.charge(source.nodes.count)
         textReferenceDocuments[key] = source
         return source

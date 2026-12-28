@@ -360,7 +360,8 @@ final class TextContent {
                     try builder.gradients.charge()
                     continue
                 }
-                guard ["tspan", "tref", "textPath", "a"].contains(name) else { throw SVGError.unsupported(name) }
+                // Use the authored character fallback for unsupported legacy SVG fonts.
+                guard ["tspan", "tref", "textPath", "altGlyph", "a"].contains(name) else { throw SVGError.unsupported(name) }
                 // A nested textPath cannot start a second path or consume
                 // character positions from the valid outer text.
                 if name == "textPath" && pathID != nil { continue }
