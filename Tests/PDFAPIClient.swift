@@ -314,6 +314,8 @@ import PDFCore
             line.color = .blue
             line.interiorColor = .red
             line.border?.lineWidth = 2
+            line.userName = "Ada 复核"
+            line.modificationDate = Date(timeIntervalSince1970: 1700000000)
             last.addAnnotation(line)
             precondition(doc.write(to: original))
         }
@@ -323,9 +325,13 @@ import PDFCore
             precondition(line.startPoint == CGPoint(x: 10, y: 18) && line.endPoint == CGPoint(x: 54, y: 9))
             precondition(line.startLineStyle == .circle && line.endLineStyle == .openArrow)
             precondition(line.contents == "方向")
+            precondition(line.userName == "审阅人")
+            precondition(line.modificationDate == Date(timeIntervalSince1970: 1710000000))
         } else {
             let line = doc.page(at: 1)!.annotations.first { $0.type == "Line" }!
             precondition(line.startPoint == CGPoint(x: 8, y: 7) && line.endPoint == CGPoint(x: 60, y: 20))
+            precondition(line.userName == "Ada 复核")
+            precondition(line.modificationDate == Date(timeIntervalSince1970: 1700000000))
             precondition(line.startLineStyle == .diamond && line.endLineStyle == .closedArrow)
             precondition(PDFAnnotation.name(for: line.startLineStyle) == "/Diamond")
             precondition(PDFAnnotation.lineStyle(fromName: "/OpenArrow") == .openArrow)
@@ -335,6 +341,8 @@ import PDFCore
                 line.startLineStyle = .circle
                 line.endLineStyle = .openArrow
                 line.contents = "方向"
+                line.userName = "审阅人"
+                line.modificationDate = Date(timeIntervalSince1970: 1710000000)
                 precondition(doc.write(to: edited))
             }
         }

@@ -16,6 +16,7 @@ public struct PDFSnapshotAnnotation: Sendable {
     let drawing: PDFSnapshotDrawing?
     var stroke: AnnotationStroke?
     var replaceBorder = false
+    var omitAuthor = false
     var lineEnds: (PDFLineStyle, PDFLineStyle)?
     var interior: (rgb: String, alpha: CGFloat)?
     var replaceInterior = false
@@ -358,7 +359,7 @@ extension PDFEditingDocument {
             for (offset, mark) in incoming.enumerated() {
                 var item: Dict?
                 guard CGPDFArrayGetDictionary(list, total - (replyCounts[n] ?? 0) - incoming.count + offset, &item), let item,
-                      string(item, "NM") == mark.name, string(item, "T") == mark.author,
+                      string(item, "NM") == mark.name, string(item, "T") == (mark.omitAuthor ? nil : mark.author),
                       (string(item, "Contents") ?? "") == mark.contents, dict(item, "AP") != nil else {
                     throw PDFUnsupported("snapshot reopen")
                 }

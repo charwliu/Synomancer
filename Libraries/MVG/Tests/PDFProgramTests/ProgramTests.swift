@@ -4221,6 +4221,104 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testSwiftReviewMetadataRoundTrip() throws {
+        let date = Date(timeIntervalSince1970: 1700000000)
+        let original = try XCTUnwrap(PDFDocument(data: fixture("")))
+        let line = PDFAnnotation(bounds: CGRect(x: 14, y: 20, width: 60, height: 30), forType: .line,
+                                 withProperties: [PDFAnnotationKey.textLabel: "审校", PDFAnnotationKey.date: date])
+        original.page(at: 0)?.addAnnotation(line)
+        let first = try original.serialized()
+        let saved = try XCTUnwrap(PDFDocument(data: first))
+        let mark = try XCTUnwrap(saved.page(at: 0)?.annotations.first)
+        XCTAssertEqual(mark.userName, "审校")
+        XCTAssertEqual(mark.modificationDate, date)
+        XCTAssertEqual(try saved.serialized(), first)
+        mark.userName = "复核"
+        mark.modificationDate = date.addingTimeInterval(3600)
+        mark.bounds.origin.x += 3
+        mark.contents = "备注"
+        let moved = try XCTUnwrap(PDFDocument(data: saved.serialized()))
+        let item = try XCTUnwrap(moved.page(at: 0)?.annotations.first)
+        XCTAssertEqual(item.bounds, mark.bounds)
+        XCTAssertEqual(item.userName, "复核")
+        XCTAssertEqual(item.contents, "备注")
+        XCTAssertEqual(item.modificationDate, mark.modificationDate)
+        item.userName = nil
+        item.modificationDate = nil
+        item.endLineStyle = .openArrow
+        let cleared = try XCTUnwrap(PDFDocument(data: moved.serialized()))
+        let empty = try XCTUnwrap(cleared.page(at: 0)?.annotations.first)
+        XCTAssertNil(empty.userName)
+        XCTAssertNil(empty.modificationDate)
+        XCTAssertEqual(empty.endLineStyle, .openArrow)
+        empty.modificationDate = Date(timeIntervalSince1970: .infinity)
+        XCTAssertThrowsError(try cleared.serialized())
+        empty.modificationDate = nil
+        empty.userName = String(repeating: "a", count: 1025)
+        XCTAssertThrowsError(try cleared.serialized())
+    }
+
+    @MainActor func testSwiftMetadataOnlyKeepsAppearanceAndReplies() async throws {
+        let source = fixture("", form: "0 0 10 10 re f", annotation: "/Annots [10 0 R 11 0 R]", extraObjects: [
+            "<< /Subtype /FreeText /Rect [14 18 75 55] /AP << /N 5 0 R >> /T (Ada) /NM (first) /M (D:20231115061320+08'00') /CreationDate (D:20200101) /RC (rich) >>",
+            "<< /Subtype /Text /Rect [10 12 16 18] /IRT 10 0 R /Contents (Reply) /T (Bob) >>"
+        ])
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let mark = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+        XCTAssertEqual(mark.userName, "Ada")
+        XCTAssertEqual(mark.modificationDate, Date(timeIntervalSince1970: 1700000000))
+        mark.userName = "李明"
+        mark.modificationDate = nil
+        let data = try doc.serialized()
+        let saved = try XCTUnwrap(PDFDocument(data: data))
+        let page = try XCTUnwrap(saved.page(at: 0))
+        XCTAssertEqual(page.annotations.map(\.userName), ["李明", "Bob"])
+        let annotations = try await PDFReadingDocument(data: data).annotations(1)
+        XCTAssertEqual(annotations.last?.replyTo, 0)
+        let entries = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.pageRef?.dictionary), "Annots"))
+        var raw: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFArrayGetDictionary(entries, 0, &raw))
+        let fields = try XCTUnwrap(raw)
+        XCTAssertFalse(has(fields, "M"))
+        XCTAssertFalse(has(fields, "Contents"))
+        XCTAssertEqual(PDFCore.string(fields, "RC"), "rich")
+        XCTAssertEqual(PDFCore.string(fields, "CreationDate"), "D:20200101")
+        XCTAssertEqual(PDFCore.string(fields, "NM"), "first")
+        let stream = try XCTUnwrap(PDFCore.stream(XCTUnwrap(dict(fields, "AP")), "N"))
+        XCTAssertEqual(try decoded(stream), Data("0 0 10 10 re f".utf8))
+    }
+
+    @MainActor func testSwiftWidgetAndLinkDatesKeepFieldNamesAndTargets() throws {
+        let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let date = Date(timeIntervalSince1970: 1700000000)
+        let widget = PDFAnnotation(bounds: CGRect(x: 15, y: 40, width: 60, height: 20), forType: .widget, withProperties: nil)
+        widget.fieldName = "Name"
+        widget.widgetStringValue = "Amy"
+        let link = PDFAnnotation(bounds: CGRect(x: 15, y: 15, width: 50, height: 10), forType: .link, withProperties: nil)
+        link.url = URL(string: "https://example.org/")
+        for item in [widget, link] {
+            item.userName = "Reviewer"
+            XCTAssertNil(item.userName)
+            item.modificationDate = date
+            page.addAnnotation(item)
+        }
+        let saved = try XCTUnwrap(PDFDocument(data: doc.serialized()))
+        let items = try XCTUnwrap(saved.page(at: 0)?.annotations)
+        XCTAssertEqual(items.map(\.modificationDate), [date, date])
+        let field = try XCTUnwrap(items.first { $0.type == "Widget" })
+        XCTAssertEqual(field.fieldName, "Name")
+        XCTAssertNil(field.userName)
+        field.widgetStringValue = "Bob"
+        for item in items { item.modificationDate = nil }
+        let result = try XCTUnwrap(PDFDocument(data: saved.serialized()))
+        let final = try XCTUnwrap(result.page(at: 0)?.annotations)
+        XCTAssertEqual(final.map(\.modificationDate), [nil, nil])
+        XCTAssertEqual(final.first { $0.type == "Widget" }?.fieldName, "Name")
+        XCTAssertEqual(final.first { $0.type == "Widget" }?.widgetStringValue, "Bob")
+        XCTAssertEqual(final.first { $0.type == "Link" }?.url, link.url)
+    }
+
     @MainActor func testSwiftLineEndpointsAndAppearance() async throws {
         func pixels(_ data: Data) async throws -> Data {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)

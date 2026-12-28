@@ -53,6 +53,14 @@ public enum PDFPageEdit: Sendable {
     case rotate(quarterTurns: Int)
 }
 
+struct AnnotationMetadata: Sendable {
+    enum Mode: Sendable { case combined, only, widget }
+    var mode = Mode.combined
+    var fields = [String: Data]()
+    var removing = Set<String>()
+    var isEmpty: Bool { fields.isEmpty && removing.isEmpty }
+}
+
 public struct PDFEdit: Sendable {
     let page: Int
     let action: PDFPageEdit
@@ -60,6 +68,7 @@ public struct PDFEdit: Sendable {
     var commentTranslation: CGSize?
     var redraw: PDFSnapshotAnnotation?
     var linkPatch = PDFLinkPatch()
+    var metadata = AnnotationMetadata()
     var landing: CGPoint?
     var zoom: CGFloat = 0
     public init(page: Int, action: PDFPageEdit) {
@@ -139,7 +148,7 @@ struct AnnotationWriter {
     func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil,
               reply: (parent: PDFObjectReference, author: String, popup: PDFObjectReference)? = nil,
               replacing: (ref: PDFObjectReference, fields: PDFDictionary, subtype: String)? = nil,
-              preserveMetadata: Bool = false) throws -> Data {
+              preserveMetadata: Bool = false, metadata: [String: Data] = [:]) throws -> Data {
         var quadPoints: Data?
         var inkList: Data?
         var lineFields: (points: String, ends: String)?
@@ -362,7 +371,8 @@ struct AnnotationWriter {
             }
             alpha = Double(snapshot.opacity)
             identifier = try stringToken(snapshot.name)
-            extra += try " /T \(stringToken(snapshot.author)) /CA \(numberString(snapshot.opacity))"
+            if !snapshot.omitAuthor { extra += try " /T \(stringToken(snapshot.author))" }
+            extra += try " /CA \(numberString(snapshot.opacity))"
             if let modified = snapshot.modified {
                 extra += " /M (\(snapshotDate(modified)))"
             }
@@ -391,6 +401,7 @@ struct AnnotationWriter {
                 "Contents": try Data(stringToken(snapshot.contents).utf8),
                 "AP": Data("<< /N \(appearance.token) >>".utf8), "P": Data(page.token.utf8)
             ]
+            for (key, value) in metadata { patch[key] = value }
             if let quadPoints { patch["QuadPoints"] = quadPoints }
             if let inkList { patch["InkList"] = inkList }
             if let lineFields {
@@ -621,7 +632,8 @@ public actor PDFEditingDocument {
             var changing = Set<Int>(), deleting = Set<Int>(), replying = Set<Int>()
             for edit in edits {
                 switch edit.action {
-                case .move(let i, _), .comment(let i, _): changing.insert(i)
+                case .move(let i, _), .comment(let i, _):
+                    if edit.metadata.mode != .widget { changing.insert(i) }
                 case .remove(let i): deleting.insert(i)
                 case .reply(let i, _, _): replying.insert(i)
                 default: break
@@ -704,8 +716,22 @@ public actor PDFEditingDocument {
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("annotation index")
                     }
-                    let annotation = try relations.fields[i] ?? store.dictionary(old[i])
+                    var annotation = try relations.fields[i] ?? store.dictionary(old[i])
+                    for key in edit.metadata.removing { annotation.removeValue(forKey: key) }
                     let flags = try annotation["F"].map { try require($0.integer) } ?? 0
+                    if edit.metadata.mode == .widget {
+                        // Preserve the original reference shared with the AcroForm field tree.
+                        var item: Dict?
+                        guard annotation["Subtype"]?.name == "Widget", flags & (64 | 128 | 512) == 0,
+                              let widget = old[i].reference, let native, CGPDFArrayGetDictionary(native, i, &item),
+                              let item, annotation["P"] == nil || annotation["P"]?.reference == ref,
+                              edit.metadata.fields["T"] == nil, !edit.metadata.removing.contains("T")
+                        else { throw PDFUnsupported("widget metadata") }
+                        let field = try WidgetInfo(item).field
+                        guard !field.readOnly, !field.password else { throw PDFUnsupported("protected widget") }
+                        try store.replace(widget, with: PDFObjectStore.encode(annotation, replacing: edit.metadata.fields))
+                        continue
+                    }
                     if case .remove = edit.action, annotation["Subtype"]?.name == "Widget" {
                         var item: Dict?
                         guard let native, CGPDFArrayGetDictionary(native, i, &item), let item,
@@ -757,10 +783,15 @@ public actor PDFEditingDocument {
                         throw PDFUnsupported("not a link")
                     } else if case .retarget = edit.action {
                         throw PDFUnsupported("not a link")
+                    } else if edit.metadata.mode == .only {
+                        // A pure metadata edit must not generate an appearance or add /Contents.
+                        let id = try require(relations.refs[i])
+                        try store.replace(id, with: PDFObjectStore.encode(annotation, replacing: edit.metadata.fields))
                     } else if case .move(_, let delta) = edit.action {
                         guard flags & (1 | 2 | 32) == 0 else { throw PDFUnsupported("hidden annotation") }
                         let updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
-                                                                size: PageGeometry(page).size, appearance: missingAppearance())
+                                                                size: PageGeometry(page).size, appearance: missingAppearance(),
+                                                                metadata: edit.metadata.fields)
                         if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
                         if let mark = edit.redraw {
@@ -769,10 +800,11 @@ public actor PDFEditingDocument {
                             else { throw PDFUnsupported("protected or complex annotation appearance") }
                             let redraw = AnnotationWriter(store: store, page: writer.page, map: .identity)
                             entries[i] = try redraw.make(mark.action, snapshot: mark,
-                                replacing: (ref, annotation, subtype), preserveMetadata: true)
+                                replacing: (ref, annotation, subtype), preserveMetadata: true, metadata: edit.metadata.fields)
                             continue
                         }
-                        var changes = try ["Contents": Data(stringToken(text).utf8)]
+                        var changes = edit.metadata.fields
+                        changes["Contents"] = try Data(stringToken(text).utf8)
                         if subtype == "Stamp", annotation["SynomancerStampAngle"] != nil {
                             var nativeStamp: Dict?
                             guard let native, CGPDFArrayGetDictionary(native, i, &nativeStamp), let nativeStamp else {

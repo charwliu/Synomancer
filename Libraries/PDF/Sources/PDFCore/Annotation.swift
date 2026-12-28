@@ -76,12 +76,57 @@ public struct PDFAnnotationKey: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let contents = Self(rawValue: "/Contents")
+    public static let textLabel = Self(rawValue: "/T")
+    public static let date = Self(rawValue: "/M")
 }
 
 public final class PDFAnnotation {
     public fileprivate(set) weak var page: PDFPage?
     public let type: String?
     public var contents: String?
+    public var modificationDate: Date?
+    // /T is the field name on widgets, not the name of the reviewer.
+    public var userName: String? {
+        get { author }
+        set { if type != "Widget" && type != "Link" { author = newValue } }
+    }
+    private var author: String?
+    private var originalAuthor: String?
+    private var originalDate: Date?
+
+    fileprivate func loadMetadata(_ item: Dict) {
+        userName = PDFCore.string(item, "T")
+        var value: CGPDFStringRef?
+        if CGPDFDictionaryGetString(item, "M", &value), let value, CGPDFStringGetLength(value) <= 128 {
+            modificationDate = CGPDFStringCopyDate(value) as Date?
+        }
+        originalAuthor = userName
+        originalDate = modificationDate
+    }
+
+    func checkedDate() throws -> Date? {
+        if let date = modificationDate, !(-62135596800.0..<253402300800.0).contains(date.timeIntervalSince1970) {
+            throw PDFUnsupported("annotation date")
+        }
+        return modificationDate
+    }
+
+    fileprivate func metadataChanges() throws -> AnnotationMetadata {
+        var change = AnnotationMetadata()
+        if originalAuthor != userName {
+            if let userName {
+                guard userName.utf8.count <= 1024 else { throw PDFUnsupported("annotation author") }
+                change.fields["T"] = try Data(stringToken(userName).utf8)
+            } else { change.removing.insert("T") }
+        }
+        if originalDate != modificationDate {
+            if let date = try checkedDate() {
+                change.fields["M"] = Data("(\(snapshotDate(date)))".utf8)
+            } else { change.removing.insert("M") }
+        }
+        return change
+    }
+
     public var bounds: CGRect
     /// Top left, top right, bottom left, bottom right in annotation-local coordinates.
     public var quadrilateralPoints: [NSValue]?
@@ -271,6 +316,8 @@ public final class PDFAnnotation {
             startPoint = CGPoint(x: 0.5, y: 0.5)
             endPoint = CGPoint(x: bounds.width - 0.5, y: bounds.height - 0.5)
         }
+        userName = (properties?[PDFAnnotationKey.textLabel] ?? properties?["/T"]) as? String
+        modificationDate = (properties?[PDFAnnotationKey.date] ?? properties?["/M"]) as? Date
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
     }
 
@@ -338,7 +385,8 @@ public final class PDFAnnotation {
         }
         if let originalOpacity, components[3] == 1 { alpha = originalOpacity }
         var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
-                                           author: "", modified: nil, opacity: alpha, action: action)
+                                           author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
+        result.omitAuthor = userName == nil
         if type == "Line" { result.lineEnds = (startLineStyle, endLineStyle) }
         if type == "Ink" || isShape {
             result.stroke = stroke ?? AnnotationStroke(width: 1, dash: [])
@@ -585,6 +633,7 @@ extension PDFPage {
                 mark.originalBorder = mark.border?.copy() as? PDFBorder
             }
             mark.contents = PDFCore.string(item, "Contents")
+            mark.loadMetadata(item)
             if mark.isShape {
                 do { try mark.loadShapeColors(item) }
                 catch is PDFUnsupported { mark.supportsRedraw = false }
@@ -631,6 +680,7 @@ extension PDFPage {
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation]) throws {
         for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
         for mark in marks ?? [] where !mark.isNewWidget {
+            let metadata = try mark.metadataChanges()
             let changedPoints = mark.quadrilateralPoints != mark.originalPoints
             if changedPoints, mark.quadrilateralPoints == nil || PDFMarkupStyle(rawValue: mark.type ?? "") == nil {
                 throw PDFUnsupported("missing or non-markup quads")
@@ -646,7 +696,7 @@ extension PDFPage {
                 let recolor = original.map { mark.color != $0.color } ?? mark.assignedColor
                 let comment = mark.contents != original?.contents
                 let preserveBounds = original?.bounds == mark.bounds
-                if !changed, !comment, !recolor, !mark.changedBorder, preserveBounds { continue }
+                if metadata.isEmpty, !changed, !comment, !recolor, !mark.changedBorder, preserveBounds { continue }
                 let box = mark.bounds.applying(try reader.geometry(index + 1).userToPage)
                 var edit: PDFEdit
                 if let original {
@@ -656,6 +706,8 @@ extension PDFPage {
                     edit = PDFEdit(page: index + 1, action: .link(in: box, to: try require(target).link))
                 }
                 edit.linkPatch.preserveBounds = preserveBounds
+                edit.linkPatch.fields = metadata.fields
+                edit.metadata = metadata
                 if mark.changedBorder {
                     let stroke = try mark.border?.validated(allowZero: true) ?? AnnotationStroke(width: 0, dash: [])
                     edit.linkPatch.fields["BS"] = Data(try stroke.dictionary.utf8)
@@ -687,6 +739,7 @@ extension PDFPage {
                         throw PDFUnsupported("unsupported annotation style or bounds")
                     }
                     var edit = PDFEdit(page: index + 1, action: .comment(index: original.index, text: mark.contents ?? ""))
+                    edit.metadata = metadata
                     edit.redraw = try mark.snapshot(index + 1)
                     edits.append(edit)
                     continue
@@ -701,10 +754,18 @@ extension PDFPage {
                 }
                 if original.contents != mark.contents {
                     var edit = PDFEdit(page: index + 1, action: .comment(index: original.index, text: mark.contents ?? ""))
+                    edit.metadata = metadata
                     edit.commentTranslation = translation
                     edits.append(edit)
                 } else if let translation {
-                    edits.append(.init(page: index + 1, action: .move(index: original.index, by: translation)))
+                    var edit = PDFEdit(page: index + 1, action: .move(index: original.index, by: translation))
+                    edit.metadata = metadata
+                    edits.append(edit)
+                } else if !metadata.isEmpty {
+                    var edit = PDFEdit(page: index + 1, action: .comment(index: original.index, text: ""))
+                    edit.metadata = metadata
+                    edit.metadata.mode = mark.type == "Widget" ? .widget : .only
+                    edits.append(edit)
                 }
             } else {
                 added.append(try mark.snapshot(index + 1))
