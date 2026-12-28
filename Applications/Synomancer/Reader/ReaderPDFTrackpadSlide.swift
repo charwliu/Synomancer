@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import PDFKit
+@_spi(PDFRendering) import struct PDFCore.PDFPagePreview
 
 extension ReaderPDFNavigationView {
     func revisionViewportImage(hiding replacement: (page: PDFPage, body: PDFPage)? = nil,
@@ -55,7 +56,8 @@ extension ReaderPDFNavigationView {
 
     static func drawSlidePage(_ page: PDFPage, box: PDFDisplayBox, in rect: CGRect, to context: CGContext,
                               foreground: [PDFAnnotation] = [], body: PDFPage? = nil) {
-        let size = slidePageSize(page, box: box)
+        let preview = page.readerPreview(box: box, body: body, foreground: foreground)
+        let size = preview.size
         guard size.width > 0, size.height > 0 else { return }
         context.saveGState()
         defer { context.restoreGState() }
@@ -64,27 +66,7 @@ extension ReaderPDFNavigationView {
         context.fill(rect)
         context.translateBy(x: rect.minX, y: rect.maxY)
         context.scaleBy(x: rect.width / size.width, y: -rect.height / size.height)
-        let annotations: [PDFAnnotation]
-        if let body {
-            let displaysAnnotations = body.displaysAnnotations
-            body.displaysAnnotations = false
-            body.draw(with: box, to: context)
-            body.displaysAnnotations = displaysAnnotations
-            annotations = page.displaysAnnotations ? page.annotations.filter(\.shouldDisplay) + foreground : foreground
-        } else {
-            page.draw(with: box, to: context)
-            annotations = foreground
-        }
-        for annotation in annotations {
-            context.saveGState()
-            annotation.draw(with: box, in: context)
-            context.restoreGState()
-        }
-    }
-
-    private static func slidePageSize(_ page: PDFPage, box: PDFDisplayBox) -> CGSize {
-        let size = page.bounds(for: box).size
-        return page.rotation.isMultiple(of: 180) ? size : CGSize(width: size.height, height: size.width)
+        preview.draw(in: context)
     }
 
     private func visibleSlideRect(for page: PDFPage, region: CGRect? = nil) -> CGRect {

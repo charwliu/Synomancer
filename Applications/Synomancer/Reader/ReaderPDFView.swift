@@ -1,6 +1,7 @@
 import EBookLayout
 import CoreTransferable
 import PDFKit
+@_spi(PDFRendering) import struct PDFCore.PDFPagePreview
 import class PDFKit.PDFOutline
 import class PDFKit.PDFDestination
 import class PDFKit.PDFActionGoTo
@@ -1544,7 +1545,7 @@ struct ReaderPDFView: View {
             menu[.resize] = {
                 let index = pageIDs.firstIndex(where: menuPages.contains) ?? pageIndex
                 guard let page = document?.page(at: index) else { return }
-                menuResize = GridResizeRequest(selected: menuPages, size: GridPaper.dimensions(page))
+                menuResize = GridResizeRequest(selected: menuPages, size: GridPaper.dimensions(page.readerPreview()))
             }
         }
         guard !menuPages.isEmpty else { return }
@@ -4888,7 +4889,8 @@ struct ReaderPDFView: View {
                         .focusedPanel($thumbnailPanelFocused)
                 }
                 #else
-                ReaderPDFPagesView(document: document, pageIDs: pageIDs, currentID: activePageID,
+                ReaderPDFPagesView(pageAt: { document.page(at: $0)?.readerPreview(surface: pdfView) },
+                                   pageIDs: pageIDs, currentID: activePageID,
                                    canEdit: canManagePages, canExport: canExportPages,
                                    isSaving: revisionIsBusy, selection: $selectedPageIDs,
                                    open: { id in go(toID: id); didNavigate() },
@@ -5309,7 +5311,8 @@ struct ReaderPDFView: View {
 
     private func pageOrganizerContent(_ document: PDFDocument, inSidebar: Bool) -> ReaderPDFPageOrganizer {
         ReaderPDFPageOrganizer(
-            title: book.title, document: document, pageIDs: pageIDs, currentID: activePageID,
+            title: book.title, pageAt: { document.page(at: $0)?.readerPreview(surface: pdfView) },
+            pageIDs: pageIDs, currentID: activePageID,
             canEdit: canManagePages && !revisionIsBusy, canExport: canExportPages,
             canUndo: canSelectHistory(undo: true),
             isWorking: revisionIsBusy || preparingPageExport != nil,
@@ -8104,7 +8107,7 @@ struct ReaderPDFView: View {
                     }
                 }
                 if let number = Int(pageLinkNumber), number > 0, let page = document?.page(at: number - 1) {
-                    Image(nsImage: page.thumbnail(of: CGSize(width: 120, height: 160), for: .cropBox))
+                    Image(nsImage: page.readerPreview(surface: pdfView).thumbnail(of: CGSize(width: 120, height: 160)))
                         .accessibilityHidden(true)
                     Button("Go to Page") {
                         pageLinkDestinationFocused = false

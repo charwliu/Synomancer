@@ -3,6 +3,7 @@ import Foundation
 import PDFKit
 import struct PDFCore.PDFReadingPage
 import struct PDFCore.PageGeometry
+@_spi(PDFRendering) import struct PDFCore.PDFPagePreview
 import os
 import SwiftUI
 #if os(macOS)
@@ -10,6 +11,35 @@ import AppKit
 #else
 import UIKit
 #endif
+
+extension PDFPage {
+    // Keep the live annotation list separate from the page stream. A drag
+    // can replace just the body without changing either page's visibility.
+    @MainActor func readerPreview(box: PDFDisplayBox = .cropBox, body: PDFPage? = nil,
+                                  foreground: [PDFAnnotation] = [], surface: ReaderPDFNavigationView? = nil) -> PDFPagePreview {
+        PDFPagePreview(id: ObjectIdentifier(self), label: label, page: (body ?? self).pageRef,
+                       crop: bounds(for: box), rotation: rotation) { [self, weak surface] context in
+            func paint(_ annotation: PDFAnnotation) {
+                context.saveGState()
+                annotation.draw(with: box, in: context)
+                context.restoreGState()
+            }
+            if displaysAnnotations {
+                for mark in annotations where mark.shouldDisplay { paint(mark) }
+            }
+            if let surface {
+                #if os(macOS)
+                let managed = surface.screenAnnotations(on: self)
+                #else
+                let managed = surface.artwork.visible(on: self)
+                #endif
+                for mark in managed where !mark.shouldDisplay || !displaysAnnotations { paint(mark) }
+            }
+            for mark in foreground where !mark.shouldDisplay || !displaysAnnotations ||
+                !annotations.contains(where: { $0 === mark }) { paint(mark) }
+        }
+    }
+}
 
 #if os(macOS)
 enum ReaderPDFDeleteShortcut {

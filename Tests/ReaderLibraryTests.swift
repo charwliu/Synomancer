@@ -17,7 +17,7 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFKit
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import class PDFKit.PDFDocument
 import class PDFKit.PDFPage
 import class PDFKit.PDFSelection
@@ -234,6 +234,30 @@ struct ReaderLibraryTests {
                 precondition(sample.coverPreview != nil && sample.nativePDFAnnotationVersion != nil)
             }
             print("PDF catalog, metadata, links, encryption and authored annotations passed")
+            return
+        }
+        if CommandLine.arguments.dropFirst().first == "--pdf-previews" {
+            checkPDFSlideDrawing()
+            for path in CommandLine.arguments.dropFirst(2) {
+                let file = URL(fileURLWithPath: path)
+                let document = PDFDocument(url: file)!
+                for index in 0..<document.pageCount {
+                    autoreleasepool {
+                        let page = document.page(at: index)!
+                        let preview = page.readerPreview()
+                        let size = page.bounds(for: .cropBox).size
+                        let expected = page.rotation % 180 == 0 ? size : CGSize(width: size.height, height: size.width)
+                        precondition(preview.size == expected && preview.label == page.label)
+                        let target = CGSize(width: 176, height: 224)
+                        let image = preview.thumbnail(of: target, scale: 1)
+                        let reference = page.thumbnail(of: target, for: .cropBox)
+                        precondition(abs(image.size.width - reference.size.width) <= 1 &&
+                                     abs(image.size.height - reference.size.height) <= 1)
+                        precondition(image.cgImage(forProposedRect: nil, context: nil, hints: nil) != nil)
+                    }
+                }
+                print("Verified page previews", document.pageCount, file.lastPathComponent)
+            }
             return
         }
         if CommandLine.arguments.dropFirst().first == "--pdf-print" {
@@ -6080,6 +6104,20 @@ struct ReaderLibraryTests {
         let background = CGColor(gray: 0, alpha: 1)
         for (index, rotation) in [0, 90, 180, 270].enumerated() {
             page.rotation = rotation
+            let preview = page.readerPreview()
+            let thumbnail = preview.thumbnail(of: preview.size, scale: 1)
+            let bitmap = thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+            precondition(bitmap.width == Int(preview.size.width) && bitmap.height == Int(preview.size.height))
+            let raster = bitmap.dataProvider!.data! as Data
+            for (position, corner) in expectedCorners[index].enumerated() {
+                let row = bitmap.height * (position < 2 ? 1 : 3) / 4
+                let column = bitmap.width * (position % 2 == 0 ? 1 : 3) / 4
+                let offset = row * bitmap.bytesPerRow + column * 4
+                let color = colors[corner]
+                precondition(raster[offset] == UInt8(255 * color.0))
+                precondition(raster[offset + 1] == UInt8(255 * color.1))
+                precondition(raster[offset + 2] == UInt8(255 * color.2))
+            }
             let scene = ReaderPageTurnScene(identity: UUID(), viewport: viewport, paper: paper,
                                             paperColor: background, background: background) { context in
                 ReaderPDFNavigationView.drawSlidePage(page, box: .cropBox, in: paper, to: context)
@@ -6096,6 +6134,31 @@ struct ReaderLibraryTests {
             }
             precondition(pixels[0..<3].allSatisfy { $0 == 0 })
         }
+        page.rotation = 0
+        let mark = PDFAnnotation(bounds: CGRect(x: 78, y: 88, width: 42, height: 42),
+                                 forType: .square, withProperties: nil)
+        mark.interiorColor = .black
+        page.addAnnotation(mark)
+        let preview = page.readerPreview()
+        func red(in preview: PDFPagePreview) -> UInt8 {
+            let thumbnail = preview.thumbnail(of: preview.size, scale: 1)
+            let bitmap = thumbnail.cgImage(forProposedRect: nil, context: nil, hints: nil)!
+            return (bitmap.dataProvider!.data! as Data)[200 * bitmap.bytesPerRow + 50 * 4]
+        }
+        precondition(red(in: preview) == 0)
+        mark.shouldDisplay = false
+        precondition(red(in: preview) == 255)
+        mark.shouldDisplay = true
+        page.displaysAnnotations = false
+        precondition(red(in: preview) == 255)
+        page.displaysAnnotations = true
+        precondition(red(in: preview) == 0)
+        _ = NSApplication.shared
+        let surface = ReaderPDFNavigationView(frame: paper)
+        surface.artwork.register(mark)
+        precondition(!mark.shouldDisplay && red(in: preview) == 255)
+        precondition(red(in: page.readerPreview(surface: surface)) == 0 && !mark.shouldDisplay)
+        precondition(red(in: page.readerPreview(foreground: [mark])) == 0 && !mark.shouldDisplay)
         print("Mac PDF slide rendered Retina pixels, offset crop boxes, and four page rotations")
     }
 

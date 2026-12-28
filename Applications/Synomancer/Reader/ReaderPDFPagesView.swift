@@ -1,5 +1,5 @@
 import CoreTransferable
-import PDFKit
+@_spi(PDFRendering) import struct PDFCore.PDFPagePreview
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(macOS)
@@ -19,7 +19,7 @@ private struct ReaderPDFPageDrag: Codable, Transferable {
 }
 
 struct ReaderPDFPagesView: View {
-    let document: PDFDocument
+    let pageAt: (Int) -> PDFPagePreview?
     let pageIDs: [String]
     let currentID: String?
     let canEdit: Bool
@@ -68,7 +68,7 @@ struct ReaderPDFPagesView: View {
             ScrollView {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 138), spacing: 12)], spacing: 12) {
                     ForEach(Array(pageIDs.enumerated()), id: \.element) { index, id in
-                        if let page = document.page(at: index) {
+                        if let page = pageAt(index) {
                             VStack(spacing: 5) {
                                 thumbnail(page, id: id, index: index)
                                 if canEdit {
@@ -96,12 +96,13 @@ struct ReaderPDFPagesView: View {
     }
 
     @ViewBuilder
-    private func thumbnail(_ page: PDFPage, id: String, index: Int) -> some View {
+    private func thumbnail(_ page: PDFPagePreview, id: String, index: Int) -> some View {
         let border = id == currentID || id == dropTarget ? Color.accentColor : Color.secondary.opacity(0.3)
         let button = Button {
             open(id)
         } label: {
             ReaderPDFThumbnail(page: page)
+                .id(page.id)
                 .frame(width: 88, height: 112)
                 .background(.background)
                 .overlay {
@@ -134,7 +135,7 @@ struct ReaderPDFPagesView: View {
 }
 
 private struct ReaderPDFThumbnail: View {
-    let page: PDFPage
+    let page: PDFPagePreview
     var size = CGSize(width: 176, height: 224)
     @State private var image: Image?
 
@@ -151,7 +152,7 @@ private struct ReaderPDFThumbnail: View {
             }
             do { try await PDFRenderScheduler.shared.waitForForeground() }
             catch { return }
-            let thumbnail = page.thumbnail(of: size, for: .cropBox)
+            let thumbnail = page.thumbnail(of: size, scale: 1)
             #if os(macOS)
             image = Image(nsImage: thumbnail)
             #else
@@ -181,23 +182,18 @@ struct GridPaper: Identifiable {
         GridPaper(id: "Tabloid", width: 279.4, height: 431.8)
     ]
 
-    private static func displayedSize(_ page: PDFPage) -> CGSize {
-        let size = page.bounds(for: .cropBox).size
-        return page.rotation.isMultiple(of: 180) ? size : CGSize(width: size.height, height: size.width)
-    }
-
-    static func dimensions(_ page: PDFPage) -> CGSize {
-        let size = displayedSize(page)
+    static func dimensions(_ page: PDFPagePreview) -> CGSize {
+        let size = page.size
         return CGSize(width: size.width * 25.4 / 72, height: size.height * 25.4 / 72)
     }
 
-    static func thumbnailHeight(_ page: PDFPage, width: CGFloat) -> CGFloat {
-        let size = displayedSize(page)
+    static func thumbnailHeight(_ page: PDFPagePreview, width: CGFloat) -> CGFloat {
+        let size = page.size
         guard size.width > 0, size.height > 0 else { return width }
         return max(1, width * size.height / size.width)
     }
 
-    static func label(_ page: PDFPage) -> String {
+    static func label(_ page: PDFPagePreview) -> String {
         var size = dimensions(page)
         let preset = presets.first {
             abs($0.width - min(size.width, size.height)) < 0.6 && abs($0.height - max(size.width, size.height)) < 0.6
@@ -553,7 +549,7 @@ private struct ReaderPDFGridShortcuts: NSViewRepresentable {
 
 struct ReaderPDFPageOrganizer: View {
     let title: String
-    let document: PDFDocument
+    let pageAt: (Int) -> PDFPagePreview?
     let pageIDs: [String]
     let currentID: String?
     let canEdit: Bool
@@ -883,7 +879,7 @@ struct ReaderPDFPageOrganizer: View {
         Button(showsPageSize ? "Hide Page Size" : "Show Page Size") { showsPageSize.toggle() }
         Button("Page Resize") {
             let index = pageIDs.firstIndex(where: pages.contains) ?? currentID.flatMap { pageIDs.firstIndex(of: $0) } ?? 0
-            guard let page = document.page(at: index) else { return }
+            guard let page = pageAt(index) else { return }
             resizeRequest = GridResizeRequest(selected: pages, size: GridPaper.dimensions(page))
         }
         .disabled(!canEdit || isWorking || pageIDs.isEmpty)
@@ -954,7 +950,7 @@ struct ReaderPDFPageOrganizer: View {
     private func rowHeight(at slot: Int, columns: Int, width: CGFloat) -> CGFloat {
         let start = slot / columns * columns
         return (start..<min(start + columns, pageIDs.count)).reduce(CGFloat.zero) { height, index in
-            guard let page = document.page(at: index) else { return height }
+            guard let page = pageAt(index) else { return height }
             return max(height, GridPaper.thumbnailHeight(page, width: width))
         }
     }
@@ -971,7 +967,7 @@ struct ReaderPDFPageOrganizer: View {
                     return
                 }
                 guard let (index, frame) = thumbnailFrames.first(where: { $0.value.contains(value.startLocation) }),
-                      pageIDs.indices.contains(index), let page = document.page(at: index) else { return }
+                      pageIDs.indices.contains(index), let page = pageAt(index) else { return }
                 panelFocus?.wrappedValue = true
                 let id = pageIDs[index]
                 let selected: Set<String> = selection.contains(id) ? selection : [id]
@@ -980,14 +976,14 @@ struct ReaderPDFPageOrganizer: View {
                 guard !remaining.isEmpty, let sourceInGroup = moving.firstIndex(of: index) else { return }
                 let pixels = CGSize(width: frame.width * displayScale, height: frame.height * displayScale)
                 let heights = pageIDs.indices.map { index in
-                    document.page(at: index).map { GridPaper.thumbnailHeight($0, width: width) } ?? width
+                    pageAt(index).map { GridPaper.thumbnailHeight($0, width: width) } ?? width
                 }
                 let rows = GridRows(columns: columns, columnStep: width + spacing,
                                     gap: 8 + captionHeight + rowSpacing, heights: heights)
                 let order = remaining + moving
                 pageMove = GridPageMove(original: pageIDs, moving: moving, remaining: remaining, frame: frame,
                                         source: index, sourceInGroup: sourceInGroup,
-                                        preview: page.thumbnail(of: pixels, for: .cropBox),
+                                        preview: page.thumbnail(of: pixels, scale: 1),
                                         location: value.location, translation: value.translation,
                                         rows: rows, originalRows: rows.frames(for: Array(pageIDs.indices)),
                                         rowFrames: rows.frames(for: order), initialScroll: scrollOffset, order: order)
@@ -1054,7 +1050,7 @@ struct ReaderPDFPageOrganizer: View {
                     #endif
                     LazyVGrid(columns: columns, spacing: rowSpacing) {
                         ForEach(indices.enumerated(), id: \.element) { slot, index in
-                            if let page = document.page(at: index) {
+                            if let page = pageAt(index) {
                                 #if os(macOS)
                                 let shift = move?.displacement(of: index, at: slot) ?? .zero
                                 let height = move?.rowFrames[slot / count].height ?? rowHeight(at: slot, columns: count, width: width)
@@ -1140,7 +1136,7 @@ struct ReaderPDFPageOrganizer: View {
     }
 
     @ViewBuilder
-    private func tile(_ page: PDFPage, id: String, index: Int, width: CGFloat, rowHeight: CGFloat) -> some View {
+    private func tile(_ page: PDFPagePreview, id: String, index: Int, width: CGFloat, rowHeight: CGFloat) -> some View {
         #if os(macOS)
         let isSelected = selection.contains(id)
         let emphasized = isSelected
@@ -1155,7 +1151,7 @@ struct ReaderPDFPageOrganizer: View {
         let height = rowHeight
         #endif
         let thumbnail = ReaderPDFThumbnail(page: page, size: CGSize(width: width * displayScale, height: height * displayScale))
-            .id(ObjectIdentifier(page))
+            .id(page.id)
             .overlay {
                 RoundedRectangle(cornerRadius: 5)
                     .strokeBorder(emphasized ? Color.accentColor : Color.secondary.opacity(0.24),

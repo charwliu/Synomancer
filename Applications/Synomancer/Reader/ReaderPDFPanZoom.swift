@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
 import PDFKit
+@_spi(PDFRendering) import struct PDFCore.PDFPagePreview
 import SwiftUI
 
 @MainActor
@@ -165,13 +166,11 @@ private struct ReaderPDFPanZoomPreview: View {
             if page !== current || displayBox != box { drag = nil }
             page = current
             displayBox = box
-            let bounds = current.bounds(for: box)
-            let size = current.rotation.isMultiple(of: 180) ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
+            let preview = current.readerPreview(box: box, surface: view)
+            let size = preview.size
             if size.width > 0, size.height > 0 {
                 let scale = 850 / max(size.width, size.height)
-                thumbnail = view.withVisiblePDFAnnotations {
-                    current.thumbnail(of: CGSize(width: size.width * scale, height: size.height * scale), for: box)
-                }
+                thumbnail = preview.thumbnail(of: CGSize(width: size.width * scale, height: size.height * scale), scale: 1)
             } else {
                 thumbnail = nil
             }
