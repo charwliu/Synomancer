@@ -409,8 +409,8 @@ for kind in ("linear", "radial"):
     assert tables[0] == tables[1], kind
 print("Verified hidden linear and radial samples cannot affect exported color tables")
 
-for index in range(4):
-    path = Path(sys.argv[1]) / f"shading-redacted-{index}.pdf"
+for filename in [f"shading-redacted-{index}.pdf" for index in range(4)] + ["shading-domains.pdf"]:
+    path = Path(sys.argv[1]) / filename
     doc = subprocess.check_output(["qpdf", "--json", str(path)])
     page, = json.loads(doc)["pages"]
     tokens = b" ".join(decoded(path, ref) for ref in page["contents"]).split()

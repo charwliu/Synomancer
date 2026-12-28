@@ -5801,6 +5801,84 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testCustomShadingDomainsAndNestedEncode() async throws {
+        func sample(_ fn: String, _ domain: String, radial: Bool = false, text: Bool = false) throws -> Data {
+            let spec = radial ? "/ShadingType 3 /Coords [48 40 0 48 40 24]" : "/ShadingType 2 /Coords [16 40 80 40]"
+            let font = text ? try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")) : Data()
+            return fixture("/S sh" + (text ? " BT /F 10 Tf 18 35 Td (AB) Tj ET" : ""), annotation:
+                "/Resources << /Shading << /S 10 0 R >> /Font << /F 6 0 R >> >>", font: font,
+                extraObjects: ["<< \(spec) /ColorSpace /DeviceRGB /Domain [\(domain)] /Function \(fn) /Extend [true true] >>"])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func line(_ a: String, _ b: String) -> String {
+            "<< /FunctionType 2 /Domain [0 1] /C0 [\(a)] /C1 [\(b)] /N 1 >>"
+        }
+        let clipped = "<< /FunctionType 2 /Domain [0 2] /C0 [0 0 1] /C1 [.5 0 .5] /Range [.25 .75 0 1 .25 .75] /N 1 >>"
+        let low = ".25 0 .75", high = ".75 0 .25"
+        let plateaus = """
+            << /FunctionType 3 /Domain [0 1] /Bounds [.375 .625] /Encode [0 1 0 1 0 1]
+            /Functions [\(line(low, low)) \(line(low, high)) \(line(high, high))] >>
+            """
+        let red = "1 0 0", blue = "0 0 1", mid = ".5 0 .5"
+        let inner = """
+            << /FunctionType 3 /Domain [2 6] /Bounds [4] /Encode [0 1 1 0]
+            /Functions [\(line(red, blue)) \(line(red, blue))] >>
+            """
+        let nested = "<< /FunctionType 3 /Domain [-2 2] /Bounds [] /Encode [5 3] /Functions [\(inner)] >>"
+        let triangle = """
+            << /FunctionType 3 /Domain [0 1] /Bounds [.5] /Encode [0 1 1 0]
+            /Functions [\(line(mid, blue)) \(line(mid, blue))] >>
+            """
+        let power = "<< /FunctionType 2 /Domain [0 2] /C0 [0 0 1] /C1 [.25 0 .75] /N 2 >>"
+        let reverse = "<< /FunctionType 3 /Domain [0 1] /Bounds [] /Encode [.75 .25] /Functions [\(line(blue, red))] >>"
+        let fixed = "<< /FunctionType 3 /Domain [0 1] /Bounds [] /Encode [.5 .5] /Functions [\(line(blue, red))] >>"
+        let disjoint = """
+            << /FunctionType 3 /Domain [0 1] /Bounds [] /Encode [0 1] /Range [.875 1 0 1 0 .125]
+            /Functions [\(clipped)] >>
+            """
+        for radial in [false, true] {
+            for (fn, domain, reference) in [(clipped, "-1 3", plateaus), (nested, "-2 2", triangle),
+                (reverse, "0 1", line(high, low)), (fixed, "0 1", line(mid, mid)),
+                (disjoint, "0 1", line(".875 0 .125", ".875 0 .125")),
+                (power, "0 2", line(blue, red).replacingOccurrences(of: "/N 1", with: "/N 2"))] {
+                let actual = try await pixels(sample(fn, domain, radial: radial))
+                let expected = try await pixels(sample(reference, "0 1", radial: radial))
+                XCTAssertEqual(actual, expected, domain)
+            }
+        }
+        let editor = try PDFEditingDocument(data: sample(nested, "-2 2", text: true))
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(try XCTUnwrap(runs.first), "BA")])
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        // The mask is in PDF user space. This fixture's CropBox starts at (8, 10).
+        func eraseLeft(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 8, y: 10, width: 40, height: 60)]], style: .erase).data
+        }
+        let erased = try eraseLeft(saved)
+        XCTAssertTrue(try program(erased).resources.images.isEmpty)
+        let reopened = try await pixels(erased)
+        let reference = try await pixels(eraseLeft(sample(triangle, "0 1")))
+        XCTAssertEqual(reopened, reference)
+        XCTAssertEqual(Array(reopened[0..<3]), [255,255,255])
+        let offset = (90 * 240 + 180) * 4
+        XCTAssertEqual(reopened[offset + 1], 0)
+        XCTAssertGreaterThan(reopened[offset], reopened[offset + 2])
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try erased.write(to: URL(fileURLWithPath: dir).appendingPathComponent("shading-domains.pdf"))
+        }
+        for bad in [clipped.replacingOccurrences(of: ".25 .75", with: ".75 .25"),
+                    inner.replacingOccurrences(of: "[4]", with: "[6]"),
+                    power.replacingOccurrences(of: "[0 2]", with: "[2 2]"),
+                    nested.replacingOccurrences(of: "[5 3]", with: "[5]")] {
+            XCTAssertThrowsError(try program(sample(bad, "0 1")))
+        }
+    }
+
     @MainActor func testShadingFunctionArrays() async throws {
         func exponential(_ a: String, _ b: String) -> String {
             "<< /FunctionType 2 /Domain [0 1] /C0 [\(a)] /C1 [\(b)] /N 1 >>"

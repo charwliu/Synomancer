@@ -196,53 +196,140 @@ extension Interpreter {
 
     private func shadingFunction(_ fn: Dict, source: Stream?, domain: [Double], channels: Int,
                                  stop: (Double, [Double]) throws -> Void) throws {
-        func validate(_ fn: Dict) throws {
-            guard try numbers(list(fn, "Domain"), 2) == [0, 1] else { throw PDFUnsupported("function domain") }
-            if has(fn, "Range") {
-                let range = try numbers(list(fn, "Range"), channels * 2)
-                guard range == (0..<channels).flatMap({ _ in [0.0, 1.0] }) else { throw PDFUnsupported("function range") }
-            }
-        }
-        func segment(_ fn: Dict, _ lo: Double, _ hi: Double, reversed: Bool = false) throws {
-            try validate(fn)
-            var n: CGFloat = 0
-            guard try integer(fn, "FunctionType") == 2, CGPDFDictionaryGetNumber(fn, "N", &n),
-                  n > 0, n.isFinite else { throw PDFUnsupported("exponential shading function") }
-            let a = try has(fn, "C0") ? numbers(list(fn, "C0"), channels) : [0.0]
-            let b = try has(fn, "C1") ? numbers(list(fn, "C1"), channels) : [1.0]
-            guard a.count == channels, b.count == channels else { throw PDFUnsupported("function components") }
-            let steps = n == 1 ? 1 : 256
-            for i in 0...steps {
-                let t = Double(i) / Double(steps), u = pow(reversed ? 1 - t : t, n)
-                let color = a.indices.map { a[$0] * (1 - u) + b[$0] * u }
-                try stop(i == steps ? hi : lo + t * (hi - lo), color)
-            }
-        }
         if source == nil {
-            guard domain == [0, 1] else { throw PDFUnsupported("shading domain") }
-            if try integer(fn, "FunctionType") == 3 {
-                try validate(fn)
-                let parts = try require(list(fn, "Functions"))
-                let count = CGPDFArrayGetCount(parts)
-                guard (1...256).contains(count) else { throw PDFUnsupported("shading function count") }
-                let bounds = try [0.0] + numbers(list(fn, "Bounds"), count - 1) + [1.0]
-                let encode = try numbers(list(fn, "Encode"), count * 2)
-                for i in 0..<count {
-                    var part: Dict?
-                    let low = encode[i * 2], high = encode[i * 2 + 1]
-                    guard bounds[i] < bounds[i + 1], (low == 0 && high == 1 || low == 1 && high == 0),
-                          CGPDFArrayGetDictionary(parts, i, &part), let part else { throw PDFUnsupported("stitching function") }
-                    try segment(part, bounds[i], bounds[i + 1], reversed: low > high)
-                }
-            } else {
-                try segment(fn, 0, 1)
-            }
+            var budget = 1024
+            let limits = (0..<channels).flatMap { _ in [0.0, 1.0] }
+            let ramp = try RampFunction(fn, limits: limits, budget: &budget)
+            try ramp.emit(0, 1, domain[0], domain[1], stop: stop)
         } else {
             let data = try require(source)
             if try integer(fn, "FunctionType") == 4 {
                 try calculatorShading(fn, data, domain: domain, channels: channels, stop: stop)
             } else {
                 try sampledShading(data, domain: domain, channels: channels, stop: stop)
+            }
+        }
+    }
+
+    /// Keep output offsets separate from function inputs. A nested Encode
+    /// may visit only part of a child domain, in either direction.
+    private struct RampFunction {
+        enum Body {
+            case power([Double], [Double], Double)
+            case stitch([RampFunction], [Double])
+        }
+        let bounds: [Double]
+        let limits: [Double]
+        let body: Body
+
+        init(_ fn: Dict, limits outer: [Double], depth: Int = 0, budget: inout Int) throws {
+            try Task.checkCancellation()
+            budget -= 1
+            guard depth < 12, budget >= 0 else { throw PDFUnsupported("shading function depth or count") }
+            let input = try numbers(list(fn, "Domain"), 2)
+            guard input[0] < input[1] else { throw PDFUnsupported("function domain") }
+            let channels = outer.count / 2
+            var range = outer
+            if has(fn, "Range") {
+                let local = try numbers(list(fn, "Range"), outer.count)
+                for i in stride(from: 0, to: local.count, by: 2) {
+                    guard local[i] <= local[i + 1] else { throw PDFUnsupported("function range") }
+                    // Clipping to the child first and the parent second can
+                    // collapse a disjoint pair of ranges to a constant.
+                    for j in i...(i + 1) { range[j] = max(outer[i], min(outer[i + 1], local[j])) }
+                }
+            }
+            limits = range
+            switch try integer(fn, "FunctionType") {
+            case 2:
+                var n: CGFloat = 0
+                guard CGPDFDictionaryGetNumber(fn, "N", &n), n > 0, n.isFinite,
+                      input[0] >= 0 || n.rounded() == n else { throw PDFUnsupported("exponential shading function") }
+                let a = try has(fn, "C0") ? numbers(list(fn, "C0"), channels) : [0.0]
+                let b = try has(fn, "C1") ? numbers(list(fn, "C1"), channels) : [1.0]
+                guard a.count == channels, b.count == channels else { throw PDFUnsupported("function components") }
+                bounds = input
+                body = .power(a, b, n)
+            case 3:
+                let parts = try require(list(fn, "Functions"))
+                let count = CGPDFArrayGetCount(parts)
+                guard (1...256).contains(count) else { throw PDFUnsupported("shading function count") }
+                let cuts = try [input[0]] + numbers(list(fn, "Bounds"), count - 1) + [input[1]]
+                let encode = try numbers(list(fn, "Encode"), count * 2)
+                var children = [RampFunction]()
+                for i in 0..<count {
+                    var part: Dict?
+                    guard cuts[i] < cuts[i + 1], CGPDFArrayGetDictionary(parts, i, &part), let part else {
+                        throw PDFUnsupported("stitching function")
+                    }
+                    children.append(try RampFunction(part, limits: range, depth: depth + 1, budget: &budget))
+                }
+                bounds = cuts
+                body = .stitch(children, encode)
+            default: throw PDFUnsupported("shading function")
+            }
+        }
+
+        func emit(_ lo: Double, _ hi: Double, _ start: Double, _ end: Double,
+                  stop: (Double, [Double]) throws -> Void) throws {
+            let lower = bounds[0], upper = bounds[bounds.count - 1]
+            func clipped(_ x: Double) -> Double { min(upper, max(lower, x)) }
+            // Include both domain edges to retain constant runs outside the
+            // function. Pass exact cut values down to preserve hard edges.
+            var cuts = bounds.filter { min(start, end) < $0 && $0 < max(start, end) }
+            if start > end { cuts.reverse() }
+            var left = lo, x = clipped(start)
+            for edge in cuts + [end] {
+                let right = edge == end ? hi : lo + (hi - lo) * ((edge - start) / (end - start))
+                let y = clipped(edge)
+                switch body {
+                case .stitch(let children, let encode):
+                    guard let i = bounds.dropLast().lastIndex(where: { $0 <= min(x, y) }) else {
+                        throw PDFUnsupported("stitching input")
+                    }
+                    func mapped(_ value: Double) -> Double {
+                        let t = (value - bounds[i]) / (bounds[i + 1] - bounds[i])
+                        return (1 - t) * encode[2 * i] + t * encode[2 * i + 1]
+                    }
+                    try children[i].emit(left, right, mapped(x), mapped(y), stop: stop)
+                case .power(let a, let b, let n):
+                    try power(a, b, n, x, y, left, right, stop: stop)
+                }
+                left = right
+                x = y
+            }
+        }
+
+        private func power(_ a: [Double], _ b: [Double], _ n: Double, _ x: Double, _ y: Double,
+                           _ lo: Double, _ hi: Double, stop: (Double, [Double]) throws -> Void) throws {
+            let steps = n == 1 || x == y ? 1 : 256
+            var cuts = Set((0...steps).map { Double($0) / Double(steps) })
+            // Preserve saturation plateaus even if the transition is much
+            // narrower than a single uniform sampling interval.
+            if x != y {
+                func cut(_ value: Double) {
+                    let t = (value - x) / (y - x)
+                    if t > 0 && t < 1 { cuts.insert(t) }
+                }
+                if n != 1 { cut(0) }
+                for c in a.indices where a[c] != b[c] {
+                    for limit in limits[(2 * c)...(2 * c + 1)] {
+                        let u = (limit - a[c]) / (b[c] - a[c])
+                        let root = pow(abs(u), 1 / n)
+                        if u >= 0 { cut(root) }
+                        if min(x, y) < 0 && (n.truncatingRemainder(dividingBy: 2) == 0 ? u >= 0 : u < 0) {
+                            cut(-root)
+                        }
+                    }
+                }
+            }
+            for t in cuts.sorted() {
+                let u = pow((1 - t) * x + t * y, n)
+                guard u.isFinite else { throw PDFUnsupported("shading exponent overflow") }
+                let values = a.indices.map { c in
+                    min(limits[2 * c + 1], max(limits[2 * c], a[c] + (b[c] - a[c]) * u))
+                }
+                try stop(t == 1 ? hi : lo + t * (hi - lo), values)
             }
         }
     }
