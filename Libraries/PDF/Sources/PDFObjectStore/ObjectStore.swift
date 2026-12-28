@@ -324,7 +324,7 @@ package final class PDFObjectStore {
 
     /// Copy encoded bytes verbatim, including binary data resembling PDF tokens.
     /// Object streams hold ordinary values only, never nested streams.
-    func encodedStream(_ ref: PDFObjectReference, value: PDFValue, trueType: Bool = false) throws -> Data? {
+    package func encodedStream(_ ref: PDFObjectReference, value: PDFValue, trueType: Bool = false) throws -> Data? {
         guard case .direct = locations[ref.number], let fields = value.dictionary else { return nil }
         var cursor = PDFScanner(bytes: source, cursor: value.range.upperBound)
         let token = try cursor.token()

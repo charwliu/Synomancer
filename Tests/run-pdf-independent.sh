@@ -221,6 +221,18 @@ program = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream
 assert len(program) == 76 and program[22:24] == bytes([140, 16])
 print("Verified embedded CFF ExpertEncoding after editing")
 
+for kind in ("key", "mask", "stencil"):
+    for opacity in ("1", ".5"):
+        path = Path(sys.argv[1]) / f"hard-edge-{kind}-{opacity}.pdf"
+        objects = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))["qpdf"][1]
+        images = [item["stream"]["dict"] for item in objects.values()
+                  if "/SMask" in item.get("stream", {}).get("dict", {})
+                  and item["stream"]["dict"].get("/Subtype") == "/Image"]
+        assert len(images) == 1 and images[0].get("/Interpolate") is True, path
+        mask = objects["obj:" + images[0]["/SMask"]]["stream"]["dict"]
+        assert mask.get("/Interpolate") is True, path
+print("Verified matching interpolation for six redacted images and their alpha masks")
+
 cff2_files = [Path(sys.argv[1]) / f"cff2-{kind}.pdf" for kind in ("Type1", "CIDFontType0", "CIDFontType2")]
 original = Path("Tests/Fixtures/PDFVariableCFF2.otf").read_bytes()
 for path in cff2_files:

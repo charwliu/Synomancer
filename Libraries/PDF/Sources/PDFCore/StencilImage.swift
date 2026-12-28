@@ -27,7 +27,11 @@ extension Interpreter {
     func stencil(width: Int, height: Int, samples: Data, decode: [Double], smooth: Bool) throws {
         guard try samples.count == StencilImage.length(width, height), decode == [0, 1] || decode == [1, 0],
               case .solid(let color) = state.fill else { throw PDFUnsupported("image stencil data") }
-        let key = StencilImage(width: width, height: height, samples: samples, inverted: decode[0] == 1, color: color)
+        // Knockout needs the stencil bits even when the ink is transparent.
+        // Cache an opaque tint and apply the graphics state alpha at replay.
+        let tint = color.components
+        let ink = state.insideKnockout ? try SRGBA(tint.x, tint.y, tint.z) : color
+        let key = StencilImage(width: width, height: height, samples: samples, inverted: decode[0] == 1, color: ink)
         let id: ImageID
         if let cached = stencilImages[key] {
             id = cached
@@ -37,7 +41,7 @@ extension Interpreter {
                 throw PDFUnsupported("image stencil budget")
             }
             imageBytes += count * 4
-            let v = color.components
+            let v = ink.components
             let pixel = [v.x * v.w, v.y * v.w, v.z * v.w, v.w].map { UInt8(($0 * 255).rounded()) }
             var bytes = [UInt8](repeating: 0, count: count * 4)
             let stride = (width + 7) / 8
@@ -57,7 +61,9 @@ extension Interpreter {
             stencilImages[key] = id
         }
         let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
-        try appendPaint(.image(id, try GraphicsCG.transform(transform), !smooth))
+        if state.insideKnockout { hardKnockoutImages.insert(id) }
+        try appendPaint(.image(id, try GraphicsCG.transform(transform), !smooth),
+                        opacity: state.insideKnockout ? tint.w : 1)
     }
 
     /// Use row stride or a self-terminating filter to consume the precise

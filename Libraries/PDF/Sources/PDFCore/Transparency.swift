@@ -222,6 +222,7 @@ extension Interpreter {
         var grouped = false
         var groupDepth = 0
         var externalBlend = false
+        var imageOpacity = 1.0
         func check(_ brush: Brush?) throws {
             guard let brush else { return }
             guard case .solid(let color) = brush else { throw unsupported }
@@ -232,20 +233,33 @@ extension Interpreter {
         for index in start..<commands.count {
             switch commands[index].drawing.command {
             case .save, .restore, .clip: break
-            case .endTransparency: groupDepth -= 1
+            case .endTransparency:
+                groupDepth -= 1
+                if groupDepth == 0 { imageOpacity = 1 }
             case .beginTransparency(let opacity, let blend):
                 // Blends deeper in a subgroup use that subgroup's backdrop.
                 if groupDepth == 0, blend != .normal { externalBlend = true }
                 groupDepth += 1
+                // appendPaint places a single image inside a private clip.
+                // Its alpha can be hoisted with the other direct paints.
+                // Never hoist a Form's opacity across overlapping children.
+                if groupDepth == 1, blend == .normal, index + 5 < commands.count,
+                   case .save = commands[index + 1], case .clip = commands[index + 2],
+                   case .image(let id, _, _) = commands[index + 3], hardKnockoutImages.contains(id),
+                   case .restore = commands[index + 4], case .endTransparency = commands[index + 5] {
+                    imageOpacity = opacity
+                    continue
+                }
                 grouped = true
                 if opacity != 1 { mixed = true }
             case .path(_, let paint), .text(_, let paint):
                 try check(paint.fill)
                 try check(paint.stroke)
             case .image(let id, _, _):
-                if let alpha, alpha != 1 { mixed = true }
-                alpha = 1
-                if softKnockoutImages.contains(id) || hardKnockoutImages.contains(id) {
+                if let alpha, alpha != imageOpacity { mixed = true }
+                alpha = imageOpacity
+                if hardKnockoutImages.contains(id) { continue }
+                if softKnockoutImages.contains(id) {
                     mixed = true
                     continue
                 }
@@ -300,6 +314,7 @@ extension Interpreter {
             switch item {
             case .path(let path, let p): result = .path(path, try paint(p))
             case .text(let run, let p): result = .text(run, try paint(p))
+            case .beginTransparency: result = .beginTransparency(1, .normal)
             default: continue
             }
             commands[i] = space.map { .transformedStroke(result, $0) } ?? result
@@ -362,7 +377,7 @@ extension Interpreter {
 
     // Soft masks modulate opacity over the entire image. A hard mask
     // instead excludes cells from the shape, even at zero group opacity.
-    private func knockoutImage(_ id: ImageID, _ placement: Affine2D, budget: inout Int) throws -> CGPath {
+    private func knockoutImage(_ id: ImageID, _ placement: Affine2D, nearest: Bool, budget: inout Int) throws -> CGPath {
         var t = try GraphicsCG.transform(placement)
         guard hardKnockoutImages.contains(id) else {
             return CGPath(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: &t)
@@ -371,6 +386,21 @@ extension Interpreter {
             throw PDFUnsupported("knockout image resource")
         }
         let image = images[index]
+        // Vector subtraction cannot represent the fractional shape between
+        // interpolated cells of different coverage. Never snap that edge.
+        if !nearest {
+            let first = image.bytes[3]
+            for row in 0..<image.height {
+                try Task.checkCancellation()
+                let offset = row * image.rowBytes
+                for i in stride(from: offset + 3, to: offset + image.rowBytes, by: 4) {
+                    guard image.bytes[i] == first else { throw PDFUnsupported("interpolated knockout mask") }
+                }
+            }
+            if first == 0 { return CGMutablePath() }
+            guard first == 255 else { throw PDFUnsupported("fractional knockout mask") }
+            return CGPath(rect: CGRect(x: 0, y: 0, width: 1, height: 1), transform: &t)
+        }
         let cells = CGMutablePath()
         let width = CGFloat(image.width), height = CGFloat(image.height)
         let grid = CGAffineTransform(scaleX: 1 / width, y: 1 / height).concatenating(t)
@@ -448,9 +478,9 @@ extension Interpreter {
                     boundary = try GraphicsCG.path(path)
                 }
                 try clip.constrain(boundary, rule: rule, budget: &budget)
-            case .image(let id, let placement, _):
+            case .image(let id, let placement, let nearest):
                 if !groups.isEmpty || masked || softKnockoutImages.contains(id) {
-                    let ink = try knockoutImage(id, placement, budget: &budget)
+                    let ink = try knockoutImage(id, placement, nearest: nearest, budget: &budget)
                     try record(ink, at: i)
                 }
             case .path(let path, let paint):

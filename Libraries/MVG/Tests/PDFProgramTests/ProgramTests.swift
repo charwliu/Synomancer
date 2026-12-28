@@ -7852,6 +7852,87 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testKnockoutInterpolatedMaskPreservesFractionalCoverage() async throws {
+        func pixels(_ data: Data, _ width: CGFloat) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: width)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func cut(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 66, y: 17, width: 2, height: 3)]], style: .blackout).data
+        }
+        for kind in ["key", "mask", "stencil"] {
+            for alpha in ["1", ".5"] {
+                func sample(_ knockout: Bool, angle: Int) -> Data {
+                    let fields = """
+                        /Resources << /ExtGState << /Half << /ca \(alpha) >> >>
+                        /XObject << /Layer 10 0 R /Image 8 0 R /Stencil 11 0 R >> >>
+                        """
+                    let child = kind == "stencil" ? "1 g /Stencil Do" : "/Image Do"
+                    let ink = """
+                        \(knockout ? "/Half gs" : "") 1 0 0 rg 0 0 40 20 re f
+                        40 0 0 20 0 0 cm \(child)
+                        """
+                    let layer = """
+                        << /Type /XObject /Subtype /Form /BBox [0 0 40 20] /Length \(ink.utf8.count)
+                        /Group << /S /Transparency /K \(knockout) /I true /CS /DeviceRGB >> >>
+                        stream
+                        \(ink)
+                        endstream
+                        """
+                    let stencil = """
+                        << /Type /XObject /Subtype /Image /ImageMask true /Width 2 /Height 1 /Interpolate true
+                        /Filter /ASCIIHexDecode /Length 3 >>
+                        stream
+                        80>
+                        endstream
+                        """
+                    let mask = kind == "key" ? "/Mask [0 0]" : "/Mask 11 0 R"
+                    let body = "0 g 8 10 80 60 re f 1 0 0 1 18 25 cm \(knockout ? "" : "/Half gs") /Layer Do"
+                    return fixture(body, rotation: angle, annotation: fields, mask: mask + " /Interpolate true",
+                                   extraObjects: [layer, stencil])
+                }
+                for angle in [0, 90] {
+                    let data = sample(true, angle: angle), reference = sample(false, angle: angle)
+                    let width: CGFloat = angle == 0 ? 240 : 180
+                    let actual = try await pixels(data, width), control = try await pixels(reference, width)
+                    XCTAssertEqual(actual, control, "\(kind), \(alpha), \(angle)")
+                    if angle == 0 {
+                        let greens = (45..<135).map { actual[(105 * 240 + $0) * 4 + 1] }
+                        XCTAssertGreaterThan(Set(greens).count, 30, kind)
+                        let saved = try cut(data)
+                        let reopened = try await pixels(saved, width), expected = try await pixels(cut(reference), width)
+                        XCTAssertEqual(reopened, expected, "\(kind), \(alpha)")
+                        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("hard-edge-\(kind)-\(alpha).pdf"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @MainActor func testKnockoutStencilSeparatesOpacityFromCoverage() async throws {
+        func pixels(_ knockout: Bool, _ opacity: String) async throws -> Data {
+            let fields = """
+                /Group << /S /Transparency /K \(knockout) >>
+                /Resources << /ExtGState << /Half << /ca \(opacity) >> >> >>
+                """
+            let red = knockout ? "f" : "40 20 20 20 re f*"
+            let body = """
+                1 0 0 rg 20 20 40 20 re \(red)
+                /Half gs 0 0 1 rg 40 0 0 20 20 20 cm
+                BI /W 2 /H 1 /IM true /F /AHx ID 80> EI
+                """
+            let image = try await PDFMetalDocument(data: fixture(body, annotation: fields)).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for alpha in ["0", ".5"] {
+            let actual = try await pixels(true, alpha), expected = try await pixels(false, alpha)
+            XCTAssertEqual(actual, expected, alpha)
+        }
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
         for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
@@ -7862,7 +7943,7 @@ final class ProgramTests: XCTestCase {
         }
         XCTAssertThrowsError(try program(transparencyPage("0 0 30 30 re f /Half gs /Layer Do",
             group: "/K true /I false", state: "/BM /Multiply", form: "/Half gs 0 0 10 10 re f")))
-        let masked = fixture("0 0 40 40 re f 20 0 0 20 10 15 cm /Im Do",
+        let masked = fixture("0 0 40 40 re f /A gs 20 0 0 20 10 15 cm /Im Do",
                              annotation: "/Group << /S /Transparency /K true >>", mask: "/Mask [0 0] /Interpolate true")
         XCTAssertThrowsError(try program(masked)) { error in
             XCTAssertTrue(String(describing: error).contains("knockout"), "\(error)")
