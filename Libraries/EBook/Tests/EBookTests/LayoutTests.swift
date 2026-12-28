@@ -4315,6 +4315,53 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(tables.map { borderCount($0.fragment, layout: layout) }, [0, 1])
     }
 
+    func testReflowInheritedLineHeights() throws {
+        for (value, expected) in [("1.5", 30.0), ("150%", 24.0), ("1.5em", 24.0), ("32px", 32.0)] {
+            let book = try LayoutBook(["""
+            <div style="font-size:16px;line-height:\(value)">
+              <p style="font-size:20px;white-space:pre">Line A\nLine B</p>
+            </div>
+            """])
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                configuration: .init(viewport: .init(width: 450, height: 720), appearance: .init()))
+            let lines = try XCTUnwrap(layout.pages.first?.columns.first).lines
+            guard lines.count == 2 else { return XCTFail("Unexpected line count for \(value)") }
+            XCTAssertEqual(lines[1].baseline.y - lines[0].baseline.y, expected, accuracy: 0.05, value)
+        }
+    }
+
+    func testReflowLineStrutAndBreaks() throws {
+        let book = try LayoutBook(["<p style='font-size:20px;line-height:2;text-indent:12px'>A<br/><small>B</small><br/>C</p>"])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: .init(width: 420, height: 640), appearance: .init()))
+        let lines = try XCTUnwrap(layout.pages.first?.columns.first).lines
+        guard lines.count == 3 else { return XCTFail("Expected three lines") }
+        XCTAssertEqual(lines[0].baseline.x - lines[1].baseline.x, 12, accuracy: 0.1)
+        XCTAssertEqual(lines[1].baseline.y - lines[0].baseline.y, 40, accuracy: 0.1)
+        XCTAssertEqual(lines[2].baseline.y - lines[1].baseline.y, 40, accuracy: 0.1)
+    }
+
+    func testReflowInlineBaselineAlignment() throws {
+        let book = try LayoutBook(["""
+        <p style="font-size:20px;line-height:30px">a<span style="vertical-align:20%">b<em>c</em></span><span style="vertical-align:-3px">d</span><sup>e</sup><sub>f</sub>g</p>
+        """])
+        let chapter = try book.chapter(at: 0)
+        let typography = try EBookTypography(chapter: chapter, stylesheet: EBookCSS(chapter: chapter, publication: book),
+                                            appearance: .init(), publication: book)
+        let hb = try typography.hbText(typography.attributed, chapter: chapter, mode: .horizontal)
+        let line = try XCTUnwrap(hb.setter(0..<typography.attributed.length, extent: 400).lines.first)
+        func rise(_ offset: Int) throws -> Double {
+            try XCTUnwrap(line.fragments.first { $0.range.bounds.contains(offset) }).style.baselineOffset
+        }
+        XCTAssertEqual(try rise(0), 0)
+        XCTAssertEqual(try rise(1), 6, accuracy: 0.01)
+        XCTAssertEqual(try rise(2), 6, accuracy: 0.01)
+        XCTAssertEqual(try rise(3), -3, accuracy: 0.01)
+        XCTAssertGreaterThan(try rise(4), 0)
+        XCTAssertLessThan(try rise(5), 0)
+        XCTAssertEqual(try rise(6), 0)
+    }
+
     func testReflowFirstChildTopMargin() throws {
         for (rule, expected) in [("", 20.0), ("padding-top:4px", 8.0), ("border-top:1px solid", 8.0)] {
             let book = try LayoutBook(["""
@@ -4376,6 +4423,12 @@ final class LayoutTests: XCTestCase {
         let title = try XCTUnwrap(Range((part.text.string as NSString).range(of: "CHAPTER ONE"))?.lowerBound)
         let font = try XCTUnwrap(style.attributed.attribute(.ebookHBFont, at: title, effectiveRange: nil) as? EBookHBFont)
         XCTAssertEqual(font.size, 36, accuracy: 0.1)
+        let metrics = try XCTUnwrap(font.metrics)
+        let heading = try XCTUnwrap(opening.pages.first?.columns.first?.lines.first {
+            $0.bounds.minY >= box.rect.minY - 0.1 && $0.bounds.width > 10
+        })
+        let expected = (metrics.ascent + metrics.leading / 2) * font.size
+        XCTAssertEqual(heading.baseline.y - box.rect.minY, expected, accuracy: 0.15)
         let chapter = try book.chapter(at: 1)
         let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
         func x(_ word: String) throws -> Double { try originX(word, chapter: chapter, layout: layout) }

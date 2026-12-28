@@ -15,6 +15,8 @@ enum EBookTabSize: Hashable {
 }
 
 extension NSAttributedString.Key {
+    static let ebookLineHeight = Self("EBookLineHeight")
+    static let ebookInlineRise = Self("EBookInlineRise")
     static let ebookTabSize = Self("EBookTabSize")
     static let ebookMathInk = Self("EBook.MathInk")
     static let ebookHBFont = Self("EBookHBFont")
@@ -134,6 +136,8 @@ struct EBookHBText {
         } else if let color = attributes[.ebookForeground] as? RGBColor {
             style.foreground = try ColorValue(EBookPageArtwork.Builder.ink(color).components, in: .sRGB)
         }
+        style.lineHeight = attributes[.ebookLineHeight] as? HBLineHeight
+        style.baselineOffset = attributes[.ebookInlineRise] as? Double ?? 0
         style.paragraph = (attributes[.ebookHBParagraph] as? EBookHBParagraph)?.style
         return style
     }
@@ -172,6 +176,7 @@ struct EBookHBText {
                     paragraph.allowsWrapping = authored.allowsWrapping
                     paragraph.breakSpaces = authored.breakSpaces
                     if orientation == .horizontal {
+                        paragraph.lineStrut = authored.lineStrut
                         paragraph.headIndent = authored.headIndent
                         paragraph.firstLineHeadIndent = authored.firstLineHeadIndent
                         paragraph.tailIndent = authored.tailIndent

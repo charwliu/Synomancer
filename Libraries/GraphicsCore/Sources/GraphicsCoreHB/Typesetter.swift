@@ -101,31 +101,56 @@ extension HBFonts {
             var rtl = !vertical && settings.direction == .rightToLeft
 
             func prepare() throws {
-                try flow?.prepare(cross: &cross, minimum: max(initial.font.size, settings.minimumLineHeight),
+                var minimum = initial.font.size
+                if !vertical, case .points(let points) = initial.lineHeight { minimum = max(0.01, points) }
+                try flow?.prepare(cross: &cross, minimum: max(minimum, settings.minimumLineHeight),
                                   rtl: rtl, inset: head + settings.tailIndent, spacing: settings.lineSpacing)
             }
             func append(_ line: ComposedLine, consumed: TextRange, final: Bool) throws -> Bool {
                 let blob = line.blob
                 guard let mapping = blob.mapping else { throw FontError.invalidRun }
-                var ascent = 0.0, descent = 0.0, leading = 0.0
+                // Very tight CSS line boxes can end above the baseline. Keep signed
+                // extents until all inline boxes and the block's strut have been combined.
+                let standaloneObject = line.fragments.count == 1 && line.fragments[0].style.attachment != nil
+                let strut = vertical || standaloneObject ? nil : settings.lineStrut
+                var ascent = strut?.ascent ?? -Double.infinity
+                var descent = strut?.descent ?? -Double.infinity
+                var leading = 0.0
                 for fragment in line.fragments {
                     let rect = fragment.bounds
                     let top = vertical ? rect.origin.x : rect.origin.y
-                    ascent = max(ascent, -top)
-                    descent = max(descent, top + (vertical ? rect.size.width : rect.size.height))
+                    let extent = vertical ? rect.size.width : rect.size.height
+                    var halfLeading = 0.0
                     if let index = fragment.runIndex {
                         let run = blob.runs[index]
                         let metrics = try blob.fonts.face(run.font).metrics
-                        leading = max(leading, metrics.leading * run.fontSize)
+                        let gap = max(0, metrics.leading * run.fontSize)
+                        if !vertical, let css = fragment.style.lineHeight {
+                            // The fragment already includes its baseline shift. Distribute
+                            // positive or negative leading before combining mixed fonts.
+                            switch css {
+                            case .normal: halfLeading = gap / 2
+                            case .points(let height): halfLeading = (max(0.01, height) - extent) / 2
+                            }
+                        } else {
+                            leading = max(leading, gap)
+                        }
                     }
+                    if vertical || fragment.style.lineHeight == nil || fragment.runIndex == nil {
+                        ascent = max(0, ascent)
+                        descent = max(0, descent)
+                    }
+                    ascent = max(ascent, halfLeading - top)
+                    descent = max(descent, top + extent + halfLeading)
                 }
                 for item in line.supplements {
                     let top = vertical ? item.bounds.origin.x : item.bounds.origin.y
                     ascent = max(ascent, -top)
                     descent = max(descent, top + (vertical ? item.bounds.size.width : item.bounds.size.height))
                 }
-                if line.fragments.isEmpty {
+                if line.fragments.isEmpty, strut == nil {
                     ascent = initial.font.size / 2
+                    if !vertical, case .points(let points) = initial.lineHeight { ascent = max(0.01, points) / 2 }
                     descent = ascent
                 }
                 let slack = max(0, available - line.advance)

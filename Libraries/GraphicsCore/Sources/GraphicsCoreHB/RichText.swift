@@ -15,7 +15,18 @@ public struct HBAttachment: Sendable {
     }
 }
 
+/// Baseline-relative extents of the paragraph font, even on lines containing only smaller runs.
+public struct HBLineStrut: Hashable, Sendable {
+    public let ascent, descent: Double
+
+    public init(ascent: Double, descent: Double) {
+        self.ascent = ascent
+        self.descent = descent
+    }
+}
+
 public struct HBParagraphStyle: Sendable {
+    public var lineStrut: HBLineStrut?
     public var direction: HBDirection = .natural
     public var alignment: HBAlignment = .start
     /// Insets from the logical leading/trailing edges. A nil first indent inherits headIndent.
@@ -37,6 +48,10 @@ public struct HBParagraphStyle: Sendable {
     public init() {}
 
     func validate(extent: Double) throws {
+        if let strut = lineStrut {
+            let height = strut.ascent + strut.descent
+            guard height.isFinite, height >= 0 else { throw FontError.invalidRun }
+        }
         let first = firstLineHeadIndent ?? headIndent
         guard [first, headIndent, tailIndent, spacingBefore, spacingAfter, lineSpacing,
                minimumLineHeight].allSatisfy({ $0.isFinite && $0 >= 0 }),
@@ -54,7 +69,15 @@ public struct HBParagraphStyle: Sendable {
     }
 }
 
+/// Inline line boxes with half-leading on each side of the font metrics.
+public enum HBLineHeight: Hashable, Sendable {
+    case normal
+    case points(Double)
+}
+
 public struct HBTextStyle: Sendable {
+    /// Nil keeps the native line metrics used by non-CSS clients.
+    public var lineHeight: HBLineHeight?
     public var font: FontRequest
     /// Extra advance per shaped cluster in points. Positive baseline offsets raise horizontal text.
     public var tracking = 0.0
@@ -110,6 +133,9 @@ struct StyledInput {
         let source = input.source
         let bounds = try source.convert(input, to: .utf16).bounds
         func validate(_ style: HBTextStyle) throws {
+            if case .points(let height) = style.lineHeight, !height.isFinite || height < 0 {
+                throw FontError.invalidRun
+            }
             guard style.font.orientation == base.font.orientation,
                   style.tabInterval.map({ $0.isFinite && $0 >= 0 }) ?? true,
                   style.tracking.isFinite, style.baselineOffset.isFinite else { throw FontError.invalidRun }

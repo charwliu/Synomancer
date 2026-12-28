@@ -21,6 +21,28 @@ final class RichTextTests: XCTestCase {
         try TextIndexMap(text).range(0..<text.utf16.count, in: .utf16)
     }
 
+    func testInlineHalfLeadingAndShiftedRuns() throws {
+        let fonts = try fonts()
+        let text = try whole("aB\naB")
+        var base = try style()
+        let native = try fonts.layout(text, defaultStyle: base, spans: [], extent: 200)
+        let bare = native[0].ascent + native[0].descent
+        for height in [bare + 16, bare - 4] {
+            base.lineHeight = .points(height)
+            let rows = try fonts.layout(text, defaultStyle: base, spans: [], extent: 200)
+            XCTAssertEqual(rows[0].origin.y, native[0].ascent + (height - bare) / 2, accuracy: 0.01)
+            XCTAssertEqual(rows[1].origin.y - rows[0].origin.y, height, accuracy: 0.01)
+            var up = base
+            up.baselineOffset = 3
+            let span = try HBSpan(range: text.source.range(1..<2, in: .utf16), style: up)
+            let mixed = try fonts.layout(text, defaultStyle: base, spans: [span], extent: 200)
+            XCTAssertEqual(mixed[0].ascent, rows[0].ascent + 3, accuracy: 0.01)
+            XCTAssertEqual(mixed[0].descent, rows[0].descent, accuracy: 0.01)
+        }
+        base.lineHeight = .points(.nan)
+        XCTAssertThrowsError(try fonts.layout(text, defaultStyle: base, spans: [], extent: 200))
+    }
+
     func testBreakProbeMatchesShapedAdvance() throws {
         let fonts = try fonts()
         for vertical in [false, true] {

@@ -207,15 +207,23 @@ public struct EBookTypography {
     }
 
     /**
-     * @brief SVG 文本行高取值模式。
+     * @brief CSS 文本行高取值模式。
      */
-    private enum SVGLineHeight: Equatable {
+    private enum CSSLineHeight: Hashable {
         /// @brief 使用字体默认行高（上升部 + 下降部 + 行间距）。
         case normal
         /// @brief 绝对点值行高。
         case points(Double)
         /// @brief 相对字号的倍率行高。
         case multiple(Double)
+
+        func absolute(size: Double) -> Double? {
+            switch self {
+            case .normal: nil
+            case .points(let value): value
+            case .multiple(let value): min(432, value * size)
+            }
+        }
 
         /**
          * @brief 在给定字体下解析实际行高点值。
@@ -243,7 +251,7 @@ public struct EBookTypography {
         /// @brief 当前节点的对齐基线覆盖值。
         var alignment: SVGBaseline?
         /// @brief 当前节点的行高设置，用于解析百分比 `baseline-shift`。
-        var lineHeight = SVGLineHeight.normal
+        var lineHeight = CSSLineHeight.normal
         /// @brief 节点自身产生的基线偏移量（供子节点 `baseline-shift: inherit` 继承）。
         var ownShift: Double = 0
         /// @brief 从文本根向下累计的总 `baseline-shift` 偏移量。
@@ -280,8 +288,9 @@ public struct EBookTypography {
         var letterSpacing: Double?
         /// @brief 单词间距附加量（`word-spacing`）。
         var wordSpacing: Double = 0
-        /// @brief 出版商声明的行高点值；为 `nil` 时采用默认行高。
-        var lineHeight: Double?
+        // A unitless line height inherits as a multiplier, a length as a computed value.
+        var lineHeight = CSSLineHeight.normal
+        var inlineRise: Double = 0
         /// @brief 段落水平对齐方式。
         var alignment: ParagraphAlignment = .natural
         /// @brief 嵌套列表项累计的起始侧缩进量。
@@ -530,8 +539,17 @@ public struct EBookTypography {
                                 values: [NSAttributedString.Key: Any])] = []
         var nextSlot = 0
         func resolvedParagraph(for paragraph: Style) -> EBookHBParagraph {
+            var strut: HBLineStrut?
+            if !chapter.fixedMarkup, paragraph.mode == .horizontal {
+                let font = Self.styledFont(for: paragraph, appearance: appearance, fonts: &fontCache, embedded: &embedded).primary
+                let requested = appearance.lineSpacing == .publication ? paragraph.lineHeight.absolute(size: paragraph.size) : nil
+                let half = requested.map { (max(0.01, $0 * textScale) - font.ascent - font.descent) / 2 }
+                    ?? max(0, font.leading) / 2
+                strut = HBLineStrut(ascent: font.ascent + half, descent: font.descent + half)
+            }
             let key = ParagraphKey(whitespace: paragraph.whitespace, alignment: paragraph.alignment, direction: paragraph.direction,
-                                   size: paragraph.size, lineHeight: paragraph.lineHeight,
+                                   size: paragraph.size, lineHeight: paragraph.lineHeight.absolute(size: paragraph.size),
+                                   strut: strut,
                                    listInset: paragraph.listInset, firstLineIndent: paragraph.firstLineIndent,
                                    listMarkerWidth: paragraph.listMarkerWidth,
                                    boxLeft: paragraph.boxLeft, boxRight: paragraph.boxRight,
@@ -553,6 +571,12 @@ public struct EBookTypography {
             }
             var attributes = Self.attributes(for: style, mode: mode, appearance: appearance, paragraph: resolved,
                                              fonts: &fontCache, embedded: &embedded)
+            if !chapter.fixedMarkup, mode == .horizontal {
+                let height = style.lineHeight.absolute(size: style.size)
+                let authored = appearance.lineSpacing == .publication ? height : nil
+                attributes[.ebookLineHeight] = authored.map { HBLineHeight.points($0 * textScale) } ?? .normal
+                attributes[.ebookInlineRise] = style.inlineRise
+            }
             if style.uppercase { attributes[Self.uppercaseText] = true }
             if !chapter.fixedMarkup {
                 let entry = (style, mode, resolved, attributes)
@@ -587,6 +611,32 @@ public struct EBookTypography {
                     style.svgFillOpacity = 1
                     style.svgStroke = [:]
                     style.svgBaseline = .init()
+                }
+            }
+            if !chapter.fixedMarkup, style.mode == .horizontal, !element.isBlock,
+               declarations["display"] != "block" {
+                let fallback = element.name == "sup" ? "super" : element.name == "sub" ? "sub" : "baseline"
+                let alignment = declarations["vertical-align"]?.lowercased() ?? fallback
+                if alignment != "baseline" {
+                    func font(_ value: Style) -> EBookFont {
+                        Self.styledFont(for: value, appearance: appearance, fonts: &fontCache, embedded: &embedded).primary
+                    }
+                    let parent = font(inherited), current = font(style)
+                    let height = style.lineHeight.absolute(size: style.size).map { $0 * textScale }
+                        ?? style.lineHeight.points(in: current)
+                    let half = (height - current.ascent - current.descent) / 2
+                    switch alignment {
+                    case "super": style.inlineRise += parent.size / 3
+                    case "sub": style.inlineRise -= parent.size / 5
+                    case "middle": style.inlineRise += (parent.xHeight - current.ascent + current.descent) / 2
+                    case "text-top": style.inlineRise += parent.ascent - current.ascent - half
+                    case "text-bottom": style.inlineRise += current.descent + half - parent.descent
+                    default:
+                        if let value = EBookCSSMeasurement(alignment) {
+                            let rise = value.resolve(relative: height, em: current.size, rem: baseSize * textScale)
+                            if rise.isFinite { style.inlineRise += min(32768, max(-32768, rise)) }
+                        }
+                    }
                 }
             }
             return style
@@ -817,6 +867,9 @@ public struct EBookTypography {
                 }
                 target.addAttributes(attributes, range: range)
             }
+        }
+        if !chapter.fixedMarkup, mode == .horizontal {
+            Self.resolveHardBreaks(in: output, text: chapter.text)
         }
         self.imageParagraphs = imageParagraphs
         let wordSpacings = styles.compactMapValues { $0.wordSpacing == 0 ? nil : $0.wordSpacing }
@@ -1113,6 +1166,31 @@ public struct EBookTypography {
          */
     }
 
+    // HarfBuzz starts a new paragraph at each newline. A preserved newline or
+    // <br> inside one source paragraph carries line spacing, not block margins.
+    private static func resolveHardBreaks(in output: NSMutableAttributedString, text: EBookText) {
+        let source = text.string as NSString
+        for paragraph in text.paragraphs {
+            var start = paragraph.lowerBound
+            while start < paragraph.upperBound {
+                let rest = NSRange(start..<paragraph.upperBound)
+                let separator = source.rangeOfCharacter(from: .newlines, range: rest)
+                let last = separator.location == NSNotFound
+                if last && start == paragraph.lowerBound { break }
+                let end = last ? paragraph.upperBound : NSMaxRange(separator)
+                if var style = (output.attribute(.ebookHBParagraph, at: start, effectiveRange: nil) as? EBookHBParagraph)?.style {
+                    if start > paragraph.lowerBound {
+                        style.firstLineHeadIndent = nil
+                        style.spacingBefore = 0
+                    }
+                    if !last { style.spacingAfter = style.lineSpacing }
+                    output.addAttribute(.ebookHBParagraph, value: EBookHBParagraph(style), range: NSRange(start..<end))
+                }
+                start = end
+            }
+        }
+    }
+
     /// @brief 作为段落度量容器的块级 HTML 及 SVG 流动文本标签名集合。
     private static let paragraphNames: Set<String> = ["body", "p", "div", "aside", "li", "dt", "dd", "td", "th", "pre",
         "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "figcaption", "section", "article",
@@ -1356,6 +1434,7 @@ public struct EBookTypography {
                                       inherited: Style, fixed: Bool, baseSize: Double) -> Style {
         let svg = fixed && element.namespace == EBookMarkup.svgNamespace
         var style = defaultStyle(for: element, inherited: inherited)
+        if !fixed, element.name == "sub" || element.name == "sup" { style.size *= 0.75 }
         var values = declarations
         if svg {
             let properties = element.attributes.filter {
@@ -1651,10 +1730,15 @@ public struct EBookTypography {
         if let decoration = declarations["text-decoration-line"] ?? declarations["text-decoration"] {
             style.underline = EBookCSS.words(in: decoration.lowercased()[...]).contains("underline")
         }
-        if let height = declarations["line-height"] {
-            if height == "normal" { style.lineHeight = nil }
-            else if let multiple = Double(height), multiple.isFinite, multiple > 0 { style.lineHeight = min(multiple * style.size, 432) }
-            else if let points = length(height, em: style.size, rem: baseSize), points > 0 { style.lineHeight = min(points, 432) }
+        if let height = declarations["line-height"]?.lowercased() {
+            if ["normal", "initial", "revert", "revert-layer"].contains(height) {
+                style.lineHeight = .normal
+            } else if let multiple = Double(height), multiple.isFinite, multiple >= 0 {
+                style.lineHeight = .multiple(min(64, multiple))
+            } else if let value = EBookCSSMeasurement(height, nonnegative: true) {
+                let points = value.resolve(relative: style.size, em: style.size, rem: baseSize)
+                if points.isFinite { style.lineHeight = .points(min(432, max(0, points))) }
+            }
         }
         switch declarations["direction"]?.lowercased() {
         case "rtl": style.direction = .rightToLeft
@@ -1852,6 +1936,7 @@ public struct EBookTypography {
         let size: Double
         /// @brief 出版商声明的行高点值。
         let lineHeight: Double?
+        let strut: HBLineStrut?
         /// @brief 列表悬挂缩进基准量。
         let listInset: Double
         /// @brief 首行缩进基准量。
@@ -1894,8 +1979,11 @@ public struct EBookTypography {
             result.tailIndent = max(0, (rtl ? style.boxLeft : style.boxRight) * textScale)
             result.spacingBefore = max(0, (style.marginBefore ?? 0) * textScale)
             result.spacingAfter = max(0, (style.marginAfter ?? (style.listMarkerWidth == nil ? 6 : 0)) * textScale)
-            result.lineSpacing = max(0, appearance.lineSpacing.additionalLeading(at: style.size,
-                publicationLineHeight: style.lineHeight) * textScale)
+            result.lineStrut = style.strut
+            if style.strut == nil || appearance.lineSpacing != .publication {
+                result.lineSpacing = max(0, appearance.lineSpacing.additionalLeading(at: style.size,
+                    publicationLineHeight: style.lineHeight) * textScale)
+            }
             // HarfBuzz tab stops are relative to the line's pen, after indentation.
             // Keep the authored margin outside the hanging marker's advance.
             if let marker = style.listMarkerWidth, marker > 0 {

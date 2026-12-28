@@ -32,22 +32,30 @@ xcrun devicectl device copy from --device "<iPad UDID>" \
 
 ```sh
 EBOOK_PBRT4_FIXTURE="/path/to/book.epub" swift test --scratch-path .build/unified -c release \
-  --filter 'testPBRT4|testReflowFirstChildTopMargin|testReflowTableCellPadding|testReflowBoxAndAuthoredBorders'
+  --filter 'testPBRT4|testReflowInheritedLineHeights|testReflowInlineBaselineAlignment|testReflowLineStrutAndBreaks|testReflowFirstChildTopMargin|testReflowTableCellPadding|testReflowBoxAndAuthoredBorders'
 ```
 
 ### 13 英寸 iPad Pro（M5）原书验证结果
 
-独立 Release 应用运行于真机，导出 1820 × 2488 像素的页面图。参考为用户提供的 Apple Books 第 23 页截图，比较区域为正文，不含书名、页码及系统页边距。原书章首页插图宽 1692 像素、高约 710 像素。浅黄色背景为 `#f2edbd`，修复后高 1200 像素。插图与背景的间距从 12 像素调整至约 23 像素，参考图约 22 像素。标题墨迹更靠近色块上沿，未做字体或书籍专用位置补偿。
+独立 Release 应用运行于真机，导出 1820 × 2488 像素的页面图。参考为用户提供的 Apple Books 第 23 页截图，比较区域为正文，不含书名、页码及系统页边距。原书章首页插图宽 1692 像素、高约 710 像素。浅黄色背景为 `#f2edbd`，修复后高 1200 像素。插图与背景的间距从 12 像素调整至约 23 像素，参考图约 22 像素。正文坐标以背景上沿为基准，便于排除页边距与阅读器界面差异。
+
+**标题基线与字体度量**
+
+原书章首页使用内嵌的 Univers LT Std Black。每 em 为 1000 字体单位，上升部 724、下降部 276、行间隙 200，字号为 36 个逻辑单位。此前全部行间隙都留在行底。横排流式文本现在按实际字形串的字体度量，在上、下各分配一半行间隙，理论基线距行顶为 `36 × (724 + 200 / 2) / 1000 = 29.664`。2× 输出中，基线下移约 7.2 个物理像素。生产代码不使用本书的字体名和数值。
+
+在 2× PNG 的标题区域，以红通道值小于 180 识别字形墨迹。两种后端的色块上沿均为 y=797，墨迹从修复前的 y=796–849 移至 y=803–856，相对上沿从 −1 变为 +6 像素。Apple Books 截图目测约 +6 像素。标题墨迹宽度为 557 像素，参考图约 578 像素，仍有约 21 像素差异。
+
+显式行高采用行高与字体上升部、下降部之和的差值分配上下留白。无单位倍率随子元素字号重新计算，百分比和长度在声明处计算后继承。段内换行不附加段后距，只有较小文字的行仍保留所在段落的基线度量。回归测试还覆盖负行间距、上下标、嵌套行内元素以及长度和百分比基线偏移。
 
 代码和表格没有对应的 Apple Books 对照图，依据原书样式及真机输出核验。函数体和内层语句分别多缩进 32、24 个逻辑单位，单元格内代码多缩进 21.33。无边框表格未绘制网格，编号右对齐，单元格内边距 2.67，符合原书的 `2pt`。
 
 | 页面 | Metal 与 Core Graphics 的 RGBA 平均绝对误差（0–255） | 任一通道差值超过 32 的像素占比 |
 | --- | ---: | ---: |
 | 章首页 | 0.150 | 0.000% |
-| 表格和代码 | 0.390 | 0.111% |
-| 嵌套代码 | 0.468 | 0.138% |
+| 表格和代码 | 0.374 | 0.104% |
+| 嵌套代码 | 0.520 | 0.151% |
 
-数据来自同一版真机应用、同一快照的两份 PNG。XCTest 真机启动时连接中断（退出码 74），上述结果由独立应用取得，不计作真机 XCTest 通过。
+数据来自同一版真机应用、同一快照的两份 PNG。真机验证使用独立应用导出页面，未覆盖完整阅读器的 SwiftUI 合成。本轮 macOS EBook 测试 138 项（含原书）、GraphicsCoreHB 测试 38 项均通过，严格依赖审计的 20 项结果均为零。
 
 ## 中英文纯文字相位对照
 
