@@ -189,6 +189,30 @@ for label in ("axial", "radial", "hidden", "nested-Alpha", "nested-Luminosity"):
             # 0.18 and 0.066. The hidden green segment would contribute 0.354.
             assert 0.066 <= light <= 0.18, (path, light)
     assert segments[0]["/C0"] == [0.18] and segments[-1]["/C1"] == [0.066]
+for label in ("child", "group", "both"):
+    path = Path(sys.argv[1]) / f"ramp-layer-{label}.pdf"
+    raw = subprocess.check_output(["qpdf", "--json", str(path)])
+    assert all(key not in raw for key in (b'"/Image"', b'"/Prev"', b'"/OCProperties"')), path
+    objects = json.loads(raw)["qpdf"][1]
+    def dereference(value):
+        return objects["obj:" + value]["value"] if isinstance(value, str) else value
+    forms = {key[4:]: obj["stream"]["dict"] for key, obj in objects.items()
+             if obj.get("stream", {}).get("dict", {}).get("/Subtype") == "/Form"}
+    assert len(forms) >= 3, path
+    masks = set()
+    for form in forms.values():
+        resources = dereference(form["/Resources"])
+        states = dereference(resources.get("/ExtGState", {}))
+        for state in states.values():
+            soft = dereference(state).get("/SMask")
+            if soft and soft != "/None":
+                masks.add(dereference(soft)["/G"])
+    assert len(masks) == (2 if label == "both" else 1), path
+    for ref in masks:
+        mask = forms[ref]
+        assert mask["/Group"]["/CS"] == "/DeviceGray", path
+        assert mask["/Resources"]["/Shading"]["/Ramp"]["/ShadingType"] == 2, path
+print("Verified nested transparency forms with rebuilt vector masks and no placeholder images")
 print("Verified compact vector luminosity masks without temporary images or hidden stops")
 
 for mode in ("Normal", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",

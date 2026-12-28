@@ -27,15 +27,33 @@ struct RedactionRamps {
         guard !forms.isEmpty else { return sanitized }
         let store = try PDFObjectStore(sanitized)
         var installed = [Int: PDFObjectReference]()
-        for page in store.pages {
-            let fields = try require(store.object(page).dictionary)
-            guard let resources = fields["Resources"],
-                  let states = try store.dictionary(resources)["ExtGState"] else { continue }
+        // Quartz places a transparency layer's graphics states in the
+        // generated Form XObject, potentially several levels below the page.
+        var visited = Set<PDFObjectReference>()
+        var resolved = Set<PDFObjectReference>()
+        func inspect(_ owner: PDFObjectReference, depth: Int) throws {
+            try Task.checkCancellation()
+            guard visited.insert(owner).inserted else { return }
+            guard depth <= 64 else { throw PDFUnsupported("gradient resource depth") }
+            let fields = try require(store.object(owner).dictionary)
+            guard let resources = fields["Resources"] else { return }
+            let entries = try store.dictionary(resources)
+            if let objects = entries["XObject"] {
+                for entry in try store.dictionary(objects).values {
+                    guard let ref = entry.reference, !visited.contains(ref),
+                          try store.object(ref).dictionary?["Subtype"]?.name == "Form" else { continue }
+                    try inspect(ref, depth: depth + 1)
+                }
+            }
+            guard let states = entries["ExtGState"] else { return }
             for state in try store.dictionary(states).values {
                 guard let mask = try store.dictionary(state)["SMask"], mask.name != "None" else { continue }
                 let info = try store.dictionary(mask)
-                guard info["S"]?.name == "Luminosity", let ref = info["G"]?.reference,
-                      let resources = try store.object(ref).dictionary?["Resources"],
+                guard info["S"]?.name == "Luminosity", let ref = info["G"]?.reference else {
+                    throw PDFUnsupported("generated gradient mask")
+                }
+                guard resolved.insert(ref).inserted else { continue }
+                guard let resources = try store.object(ref).dictionary?["Resources"],
                       let objects = try store.dictionary(resources)["XObject"] else {
                     throw PDFUnsupported("generated gradient mask")
                 }
@@ -45,14 +63,12 @@ struct RedactionRamps {
                       let width = image["Width"]?.integer, let form = forms[width] else {
                     throw PDFUnsupported("gradient mask identifier")
                 }
-                if let previous = installed[width] {
-                    guard previous == ref else { throw PDFUnsupported("duplicate gradient mask") }
-                } else {
-                    try store.replace(ref, with: form)
-                    installed[width] = ref
-                }
+                guard installed[width] == nil else { throw PDFUnsupported("duplicate gradient mask") }
+                try store.replace(ref, with: form)
+                installed[width] = ref
             }
         }
+        for page in store.pages { try inspect(page, depth: 0) }
         guard installed.count == forms.count else { throw PDFUnsupported("missing gradient mask") }
         return try PDFObjectStore(store.export()).mergedCopy()
     }

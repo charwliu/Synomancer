@@ -8831,6 +8831,64 @@ final class ProgramTests: XCTestCase {
         ]
     }
 
+    @MainActor func testGradientMasksInsideTransparencyGroups() async throws {
+        func form(_ content: String) -> String {
+            """
+            << /Type /XObject /Subtype /Form /BBox [8 10 88 70] /Length \(content.utf8.count)
+            /Group << /S /Transparency /I true /CS /DeviceRGB >> >>
+            stream
+            \(content)
+            endstream
+            """
+        }
+        func erase(_ source: Data) throws -> Data {
+            try PDFRedactedCopy(source: source, pageCount: 1,
+                regions: [1: [CGRect(x: 52, y: 32, width: 8, height: 16)]], style: .erase).data
+        }
+        for label in ["child", "group", "both"] {
+            let layer = label != "child" ? "/Half gs /Fade gs /Child Do" : "/Half gs /Child Do"
+            let child = label == "group" ? "8 10 54 60 re f 34 10 54 60 re f" : "/Fade gs 8 10 80 60 re f"
+            let data = fixture("/OC /Ink BDC /Half gs /Layer Do EMC", annotation: """
+                /Resources << /Properties << /Ink 13 0 R >>
+                /ExtGState << /Fade << /SMask << /S /Luminosity /G 10 0 R >> >> /Half << /ca .5 >> >>
+                /Shading << /Ramp << /ShadingType 2 /Coords [16 40 80 40] /ColorSpace /DeviceGray
+                /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >>
+                /XObject << /Layer 11 0 R /Child 12 0 R >> >>
+                """, catalog: "/OCProperties << /OCGs [13 0 R] /D << /BaseState /ON >> >>",
+                extraObjects: [form("/Ramp sh"), form(layer), form(child), "<< /Type /OCG /Name (Print) >>"])
+            let clean = try erase(data)
+            let again = try erase(clean)
+            for (version, page) in [data, clean, again].enumerated() {
+                let parsed = try program(page)
+                XCTAssertTrue(parsed.resources.images.isEmpty)
+                XCTAssertEqual(parsed.masks.count, label == "both" ? 2 : 1)
+                let image = try await PDFMetalDocument(data: page).pageImage(page: 1, width: 160)
+                let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                for x in [12, 24, 40, 56, 72, 84] {
+                    let blank = x < 16 || x >= 80 || (version != 0 && x == 56)
+                    let t = (Double(x) + 0.25 - 16) / 64
+                    let opacity = blank ? 0 : (label == "both" ? t * t : t) * 0.25
+                    XCTAssertEqual(Double(bytes[60 * image.bytesPerRow + (x - 8) * 8]), (1 - opacity) * 255,
+                                   accuracy: 2, "\(label) version \(version) x=\(x)")
+                }
+            }
+            #if os(macOS)
+            try checkProtectedBitmapPrint(data) { image, _ in
+                let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                for x in [12, 24, 40, 56, 72, 84] {
+                    let t = Double(x - 16) / 64
+                    let opacity = x < 16 || x >= 80 ? 0 : (label == "both" ? t * t : t) * 0.25
+                    let index = (image.height / 2) * image.bytesPerRow + (x - 8) * image.width / 80 * 4
+                    XCTAssertEqual(Double(bytes[index]), (1 - opacity) * 255, accuracy: 2, "\(label) print x=\(x)")
+                }
+            }
+            #endif
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ramp-layer-\(label).pdf"))
+            }
+        }
+    }
+
     @MainActor func testNestedGradientSoftMasks() async throws {
         func form(_ body: String) -> String {
             """

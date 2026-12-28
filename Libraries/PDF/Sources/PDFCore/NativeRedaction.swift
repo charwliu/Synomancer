@@ -321,15 +321,6 @@ extension PageProgram {
             }
             return rectangles
         }
-        var openLayers = 0
-        defer {
-            // Balance the PDF context even when cancellation or a rejected
-            // intersection aborts an export partway through a group.
-            for _ in 0..<openLayers {
-                output.endTransparencyLayer()
-                output.restoreGState()
-            }
-        }
         var maskEnds = [Int: Int](), starts = [Int]()
         for (index, command) in commands.enumerated() {
             switch command {
@@ -357,6 +348,14 @@ extension PageProgram {
             return result.mask
         }
         func replay(_ range: Range<Int>, depth: Int) throws {
+            // Unwind this scope before a parent gradient restores its clip.
+            var openLayers = 0
+            defer {
+                for _ in 0..<openLayers {
+                    output.endTransparencyLayer()
+                    output.restoreGState()
+                }
+            }
             var index = range.lowerBound
             while index < range.upperBound {
                 let command = commands[index]
@@ -382,7 +381,6 @@ extension PageProgram {
                         try next.constrain(region.path, rule: .nonZero, budget: &budget)
                         if next.rectangles.isEmpty { continue }
                         if let ramp = region.ramp {
-                            guard depth == 0, openLayers == 0 else { throw PDFUnsupported("nested gradient replay") }
                             let visible = try require(next.contour)
                             let clean = try ramp.retainingColors(in: visible, rule: .winding, budget: &budget)
                             output.saveGState()
@@ -393,6 +391,11 @@ extension PageProgram {
                             } else {
                                 try ramps.install(clean, opacity: region.opacity, on: output, paper: paper)
                             }
+                            // A clip otherwise attenuates every child independently.
+                            // Composite a masked form first, then apply coverage once.
+                            let composite = end - index > 1
+                            if composite { output.beginTransparencyLayer(auxiliaryInfo: nil) }
+                            defer { if composite { output.endTransparencyLayer() } }
                             clips.append(next)
                             try replay(index..<end, depth: depth + 1)
                             clips.removeLast()
@@ -453,9 +456,10 @@ extension PageProgram {
                     for clip in current.rectangles { try paintCommand(command, in: clip) }
                 }
             }
+            guard openLayers == 0 else { throw PDFUnsupported("unbalanced mask layers") }
         }
         try replay(commands.indices, depth: 0)
-        guard clips.count == 1, openLayers == 0 else { throw PDFUnsupported("unbalanced redaction stack") }
+        guard clips.count == 1 else { throw PDFUnsupported("unbalanced redaction stack") }
         output.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
         if !masks.isEmpty { output.fill(masks) }
         return hairlines
