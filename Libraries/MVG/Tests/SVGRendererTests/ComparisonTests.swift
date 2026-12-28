@@ -7133,10 +7133,16 @@ extension ComparisonTests {
         let swap = #"<feColorMatrix values="0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0"/>"#
         let identity = #"<feComponentTransfer><feFuncA type="linear" slope="1"/></feComponentTransfer>"#
         let shift = #"<feOffset dx="5" dy="-3"/>"#
+        let zero = #"<feOffset dx="0" dy="0"/>"#
         for alpha in [1.0, 0.8] {
             var direct = [UInt8]()
             for (name, ink, steps, shifted) in [
                 ("direct", "#39d", "", false), ("swap", "#d93", swap, false),
+                ("zero", "#39d", zero, false), ("implicit-zero", "#39d", "<feOffset/>", false),
+                ("zero-swap", "#d93", zero + swap, false), ("swap-zero", "#d93", swap + zero, false),
+                ("zero-transfer", "#39d", zero + identity, false),
+                ("transfer-zero", "#39d", identity + zero, false),
+                ("zero-mixed", "#d93", swap + zero + identity, false),
                 ("transfer", "#39d", identity, false), ("chain", "#d93", swap + identity, false),
                 ("shift-swap", "#d93", shift + swap, true), ("swap-shift", "#d93", swap + shift, true),
                 ("shift-transfer", "#39d", shift + identity, true),

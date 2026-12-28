@@ -168,7 +168,8 @@ private final class Builder {
             return .gaussian(x, y, linear: linear)
         case .offset(let p):
             if let source = options.references[index] { return .reference(source) }
-            return .offset(p.x, p.y, pixelAligned: options.pixelAlignedOffsets.contains(index))
+            return .offset(p.x, p.y, pixelAligned: options.pixelAlignedOffsets.contains(index),
+                           authoredZero: options.authoredZeroOffsets.contains(index))
         case .colorMatrix(let values):
             if let tile = options.tiles[index] { return .tile(input: tile.input, output: tile.output) }
             if let info = options.turbulence[index] {

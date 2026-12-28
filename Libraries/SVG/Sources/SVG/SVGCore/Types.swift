@@ -354,6 +354,8 @@ public enum SVGMaskMode: Sendable {
     public internal(set) var morphologyDilates: [Int: Bool] = [:]
     public internal(set) var turbulence: [Int: SVGTurbulence] = [:]
     public internal(set) var tiles: [Int: SVGTile] = [:]
+    // Distinguish real zero translations from synthetic filter input slots.
+    public internal(set) var authoredZeroOffsets: Set<Int> = []
     // Authored offsets in a tile graph move raster cells before repetition.
     public internal(set) var pixelAlignedOffsets: Set<Int> = []
     public internal(set) var convolutions: [Int: SVGConvolution] = [:]

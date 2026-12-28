@@ -151,7 +151,7 @@ package enum LayerFilter: Sendable {
     case reference(Int)
     case morphology(Double, Double, dilate: Bool, linear: Bool)
     case gaussian(Double, Double, linear: Bool)
-    case offset(Double, Double, pixelAligned: Bool = false)
+    case offset(Double, Double, pixelAligned: Bool = false, authoredZero: Bool = false)
     case matrix([Double], linear: Bool, clamp: Bool = false)
     case flood(Rect2D, SIMD4<Float>)
     case blend(Int, Blend, linear: Bool, savedIsFront: Bool)
@@ -162,14 +162,14 @@ extension Array where Element == LayerFilter {
         guard !isEmpty else { return false }
         if isOffsetChain {
             return contains {
-                guard case .offset(let dx, let dy, _) = $0 else { return false }
-                return dx != 0 || dy != 0
+                guard case .offset(let dx, let dy, _, let authoredZero) = $0 else { return false }
+                return authoredZero || dx != 0 || dy != 0
             }
         }
         return allSatisfy {
             switch $0 {
             case .matrix, .componentTransfer: return true
-            case .offset(let dx, let dy, _): return dx != 0 || dy != 0
+            case .offset(let dx, let dy, _, let authoredZero): return authoredZero || dx != 0 || dy != 0
             default: return false
             }
         }
@@ -222,7 +222,7 @@ struct EffectLayer: Sendable {
         var twoAxisWithBoxes = false
         for (slot, filter) in filters.enumerated() where inputs[slot] == nil {
             switch filter {
-            case .offset(let x, let y, let aligned):
+            case .offset(let x, let y, let aligned, _):
                 let dx = x * scale.x, dy = y * scale.y
                 border += .init(aligned ? abs(dx.rounded()) : ceil(abs(dx)),
                                 aligned ? abs(dy.rounded()) : ceil(abs(dy)))
@@ -363,7 +363,7 @@ extension PageReplay {
                                   textAntialiasing: options.textAntialiasing)
         // Pointwise color filters and translations preserve source geometry.
         // A leading feImage can leave a zero-offset placeholder, so keep the
-        // offset path restricted to chains with an actual translation.
+        // offset path restricted to chains with an actual feOffset.
         let usesPagePrecision = layer.inputs.isEmpty && layer.clip == nil && layer.mask == nil
             && layer.filters.preservesSourceGeometry
         func raster(_ list: DisplayList, crop: Rect2D?, isCoverage: Bool = false) throws -> LayerRaster {

@@ -791,6 +791,7 @@ extension SceneBuilder {
             case "feOffset":
                 if alignsTileOffsets { options.pixelAlignedOffsets.insert(start) }
                 let offset = try primitiveOffset(a, map: map, fallback: 0)
+                if offset == .zero { options.authoredZeroOffsets.insert(start) }
                 steps.append(.offset(offset))
                 // An implicit zero offset remains eligible for flood folding.
                 keepsZeroAlpha = offset == .zero && needsClip

@@ -338,7 +338,7 @@ extension RasterPlan {
                 preciseInputs.insert(index - 1)
             case .reference(let source) where preciseInputs.contains(index):
                 preciseInputs.insert(source)
-            case .offset(0, 0, _) where preciseInputs.contains(index):
+            case .offset(0, 0, _, _) where preciseInputs.contains(index):
                 preciseInputs.insert(index - 1)
             default: break
             }
@@ -382,10 +382,10 @@ extension RasterPlan {
             case .reference(let source):
                 guard results.indices.contains(source) else { throw MVGError.invalidResource }
                 output = results[source]
-            case .offset(0, 0, _):
+            case .offset(0, 0, _, _):
                 // Named source snapshot. The existing surface stays immutable.
                 break
-            case .offset(let x, let y, let pixelAligned):
+            case .offset(let x, let y, let pixelAligned, _):
                 let dx = x * layer.scale.x, dy = y * layer.scale.y
                 try step(&self, [wide || floatOffset ? 8 : 1, Float(pixelAligned ? dx.rounded() : dx),
                                  Float(pixelAligned ? dy.rounded() : dy)])
