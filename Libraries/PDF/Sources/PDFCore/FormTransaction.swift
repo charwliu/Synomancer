@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import PDFCatalogCore
+@_spi(PDFFormEditing) import PDFCatalogCore
 
 /// Value-only input for a host script. Passwords and hidden controls never
 /// cross the script boundary. Page numbers are one-based, annotation IDs zero-based.
@@ -17,6 +17,7 @@ public struct PDFFormSnapshot: Sendable {
         self.calculation = calculation
         let outputs = Set(calculation?.steps.map(\.field) ?? [])
         var bytes = 16 << 20
+        var recorded = 0
         for page in 1...document.numberOfPages {
             try Task.checkCancellation()
             let native = try require(document.page(at: page))
@@ -36,7 +37,12 @@ public struct PDFFormSnapshot: Sendable {
                 guard bytes >= 0 else { throw PDFUnsupported("form size") }
                 let address = Address(page: page, index: index)
                 if let calculation {
-                    guard calculation.fields[field.name] == address else { throw PDFUnsupported("field identity") }
+                    guard calculation.widgetNames[address] == field.name else { throw PDFUnsupported("field identity") }
+                    recorded += 1
+                    if let first = values[field.name] {
+                        guard first == value else { throw PDFUnsupported("inconsistent shared field") }
+                        continue
+                    }
                 }
                 if values[field.name] != nil {
                     writable.remove(field.name)
@@ -49,7 +55,9 @@ public struct PDFFormSnapshot: Sendable {
                    !field.readOnly || numeric { writable.insert(field.name) }
             }
         }
-        if let calculation, addresses != calculation.fields { throw PDFUnsupported("missing form field") }
+        if let calculation, addresses != calculation.fields || recorded != calculation.widgetNames.count {
+            throw PDFUnsupported("missing form field")
+        }
     }
 
     public func edits(_ changes: [String: String]) throws -> [PDFEdit] {
@@ -62,11 +70,12 @@ public struct PDFFormSnapshot: Sendable {
 
     func expanded(_ commands: [PDFEdit]) throws -> (commands: [PDFEdit], values: [String: String]) {
         let plan = try require(calculation)
-        let keys = Dictionary(uniqueKeysWithValues: addresses.map { ($0.value, $0.key) })
+        var edited = Set<String>()
         var next = values
         for edit in commands {
             guard case .setText(let index, let text) = edit.action,
-                  let key = keys[Address(page: edit.page, index: index)], writable.contains(key),
+                  let key = plan.widgetNames[Address(page: edit.page, index: index)], writable.contains(key),
+                  edited.insert(key).inserted,
                   plan.accepts(text, for: key) else { throw PDFUnsupported("calculated form input") }
             next[key] = text
         }

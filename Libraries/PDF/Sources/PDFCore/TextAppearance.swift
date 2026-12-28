@@ -166,8 +166,7 @@ extension PDFObjectStore {
         guard let selected = value.reference, let kids = owner["Kids"], let children = try resolve(kids).array,
               (1...4096).contains(children.count), let nativeOwner = dict(item, "Parent"),
               let nativeKids = list(nativeOwner, "Kids"), CGPDFArrayGetCount(nativeKids) == children.count,
-              children.contains(where: { $0.reference == selected }),
-              children.count == 1 || !approved else { throw PDFUnsupported("field widget list") }
+              children.contains(where: { $0.reference == selected }) else { throw PDFUnsupported("field widget list") }
 
         var inherited = owner
         var ancestor = owner

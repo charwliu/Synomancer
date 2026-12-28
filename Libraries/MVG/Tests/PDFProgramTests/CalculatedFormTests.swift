@@ -64,6 +64,81 @@ extension ProgramTests {
         }
     }
 
+    @MainActor func testSharedCalculationWidgets() async throws {
+        func shared(_ extra: String = "", second: String = "17 0 R 14 0 R",
+                    inputs: String = "14 0 R 13 0 R", output: String = "") -> Data {
+            let numeric = #"AFNumber_Keystroke\(2, 0, 0, 0, "", true\);"#
+            let total = #"event.value = this.getField\('Amount'\).value * 2;"#
+            let tax = #"event.value = \(this.getField\('Total'\).value * 0.05\).toFixed\(2\);"#
+            return fixture("", annotation: "/Annots [13 0 R 16 0 R 18 0 R]", second: "",
+                secondAnnotation: "/Annots [\(second)]",
+                catalog: "/AcroForm << /Fields [12 0 R 15 0 R 18 0 R] /CO [15 0 R 18 0 R] /DA (/Helv 10 Tf 0 g) >>",
+                extraObjects: [
+                    "<< /FT /Tx /T (Amount) /V (0) /Kids [\(inputs)] /AA << /K << /S /JavaScript /JS (\(numeric)) >> >> >>",
+                    "<< /Subtype /Widget /Parent 12 0 R /P 3 0 R /Rect [10 50 85 68] >>",
+                    "<< /Subtype /Widget /Parent 12 0 R /P 10 0 R /Rect [8 45 88 70] /Q 2 \(extra) >>",
+                    "<< /FT /Tx /T (Total) /Ff 1 /V (0) /Kids [16 0 R 17 0 R] /AA << /C << /S /JavaScript /JS (\(total)) >> >> >>",
+                    "<< /Subtype /Widget /Parent 15 0 R /P 3 0 R /Rect [10 30 85 48] >>",
+                    "<< /Subtype /Widget /Parent 15 0 R /P 10 0 R /Rect [8 10 88 35] /Q 1 \(output) >>",
+                    "<< /Subtype /Widget /FT /Tx /T (Tax) /V (0.00) /Rect [10 10 85 28] /AA << /C << /S /JavaScript /JS (\(tax)) >> >> >>"
+                ])
+        }
+        let source = shared()
+        let editor = try PDFEditingDocument(data: source)
+        let initial = try await editor.formSnapshot()
+        XCTAssertEqual(initial.writable, ["Amount"])
+        XCTAssertEqual(initial.values.count, 3)
+        let first = try initial.edits(["Amount": "9"])
+        XCTAssertEqual(first.first?.page, 1)
+        let input = PDFEdit(page: 2, action: .setText(index: 1, value: "12.50"))
+        let original = await editor.revision
+        for commands in [[input] + first, [.init(page: 2, action: .setText(index: 0, value: "3"))],
+                         [.init(page: 2, action: .setText(index: 1, value: "1.234"))]] {
+            do {
+                try await editor.apply(commands, expected: original)
+                XCTFail("invalid shared calculation")
+            } catch {}
+        }
+        let before = await editor.data
+        XCTAssertEqual(before, source)
+        try await editor.apply([input], expected: original)
+        let saved = await editor.data
+        let reopened = try PDFEditingDocument(data: saved)
+        let snapshot = try await reopened.formSnapshot()
+        XCTAssertEqual(snapshot.values, ["Amount": "12.50", "Total": "25", "Tax": "1.25"])
+        let reader = try PDFReadingDocument(data: saved)
+        let a = try await reader.annotations(1)
+        let b = try await reader.annotations(2)
+        XCTAssertEqual(a.map { $0.field?.value }, ["12.50", "25", "1.25"])
+        XCTAssertEqual(b.map { $0.field?.value }, ["25", "12.50"])
+        try await reopened.apply(snapshot.edits(["Amount": "32"]), expected: reopened.revision)
+        let changed = await reopened.data
+        let latest = try await PDFEditingDocument(data: changed).formSnapshot()
+        XCTAssertEqual(latest.values, ["Amount": "32", "Total": "64", "Tax": "3.20"])
+        await reopened.undo()
+        let undone = await reopened.data
+        XCTAssertEqual(undone, saved)
+        await reopened.redo()
+        let redone = await reopened.data
+        XCTAssertEqual(redone, changed)
+        if let output = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try changed.write(to: URL(fileURLWithPath: output).appendingPathComponent("shared-calculated.pdf"))
+        }
+        for bad in [shared("/F 128"), shared("/V (other)"), shared("/AA << >>"), shared(second: "17 0 R"),
+                    shared(second: "17 0 R 14 0 R 14 0 R"), shared(inputs: "13 0 R 13 0 R"),
+                    shared(output: "/A << /S /JavaScript /JS (unsupported) >>")] {
+            XCTAssertThrowsError(try PDFEditingDocument(data: bad)) { XCTAssertTrue($0 is PDFReadOnly) }
+        }
+        let short = shared(output: "/MaxLen 1")
+        let constrained = try PDFEditingDocument(data: short)
+        do {
+            try await constrained.apply([input], expected: constrained.revision)
+            XCTFail("derived value did not fit second widget")
+        } catch {}
+        let unchanged = await constrained.data
+        XCTAssertEqual(unchanged, short)
+    }
+
     func testUnrecognizedCalculationRemainsReadOnly() {
         for source in [invoice(extra: "/F << /S /JavaScript /JS (unsupported) >>"),
                        invoice(order: "12 0 R"), invoice(order: "12 0 R 12 0 R")] {
