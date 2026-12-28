@@ -1672,6 +1672,10 @@ final class ResvgSuiteTests: XCTestCase {
                     }
                 }
                 switch name {
+                case "paint-servers/pattern/recursive-on-child.svg":
+                    for rows in [55..<220, 280..<445] {
+                        checkGridInterior(bytes, name: name, rows: rows)
+                    }
                 case "paint-servers/pattern/self-recursive.svg", "paint-servers/pattern/self-recursive-on-child.svg":
                     // The recursive fill disappears. The green stroke remains.
                     // Avoid the rounded target boundary and its dark blue stroke.

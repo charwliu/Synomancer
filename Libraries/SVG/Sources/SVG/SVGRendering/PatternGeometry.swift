@@ -1,5 +1,5 @@
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
 extension SVGScene {
     /// Draw small solid rectangular patterns on the destination pixel grid.
@@ -14,6 +14,88 @@ extension SVGScene {
         defer { budget -= allowance - geometry.remaining }
         return try geometry.tiles(content, cell: tile, mapping: toUser, target: target, depth: 0)?
             .map { ($0.rect.outline, $0.paint) }
+    }
+
+    // Return the visible boundary stroke only when the definition is a
+    // single cell frame. Translation changes its phase, not its pen width.
+    private func gridStroke(_ id: SVGInstance, tile: Rect2D, depth: Int = 0) -> (ink: Brush, inset: Double)? {
+        guard depth < 8, let commands = table[id], commands.count <= 32 else { return nil }
+        let w = tile.size.width, h = tile.size.height
+        var offsets = [Point2D(x: 0, y: 0)]
+        var result: (Brush, Double)?
+        var underlay: Double?
+        for command in commands {
+            guard let offset = offsets.last else { return nil }
+            let x = tile.origin.x - offset.x, y = tile.origin.y - offset.y
+            switch command {
+            case .push(_, let t) where t.a == 1 && t.d == 1 && t.b == 0 && t.c == 0:
+                offsets.append(Point2D(x: offset.x + t.tx, y: offset.y + t.ty))
+            case .pop:
+                guard offsets.count > 1 else { return nil }
+                offsets.removeLast()
+            case .pattern(_, _, let child, let cell, let t):
+                // The nested fill is clipped to its own path. Its entire ink
+                // must lie inside the later opaque stroke on this same lattice.
+                guard result == nil, underlay == nil, cell.size == tile.size,
+                      t.a == 1, t.d == 1, t.b == 0, t.c == 0,
+                      cell.origin.x + t.tx == x, cell.origin.y + t.ty == y,
+                      let inner = gridStroke(child, tile: cell, depth: depth + 1) else { return nil }
+                underlay = inner.inset
+            case .path(let path, let paint, false):
+                guard result == nil, paint.fill == nil, let stroke = paint.stroke,
+                      let style = paint.style, style.dash.isEmpty,
+                      PatternGeometry.rectangle(path) == Rect2D(origin: Point2D(x: x, y: y), size: tile.size),
+                      style.width < min(w, h) else { return nil }
+                let alpha: Double
+                switch stroke {
+                case .solid(let color): alpha = color.components.w
+                case .color(let color): alpha = color.channels.w
+                default: return nil
+                }
+                let inset = style.width / 2
+                if let underlay, alpha != 1 || underlay > inset { return nil }
+                result = (stroke, inset)
+            default: return nil
+            }
+        }
+        return offsets.count == 1 ? result : nil
+    }
+
+    // Record the holes together so fractional seams and intersections
+    // receive exactly one area integration on the final grid.
+    @_spi(MVG)
+    public func boundaryGrid(_ target: [PathElement2D], content id: SVGInstance, tile: Rect2D,
+                             mapping: Affine2D, limit: Int, budget: inout Int) throws
+        -> (path: [PathElement2D], paint: Paint, cells: Int)? {
+        guard mapping.b == 0, mapping.c == 0, let inverse = try? Geometry64.inverse(mapping),
+              let (ink, inset) = gridStroke(id, tile: tile),
+              let box = try? PathMeasure.bounds(of: target, transformedBy: inverse) else { return nil }
+        let w = tile.size.width, h = tile.size.height
+        let x = tile.origin.x, y = tile.origin.y
+        // Include the neighboring cells at the clipping boundary. An outer
+        // edge coincident with the target would multiply its coverage twice.
+        let left = floor((box.origin.x - x) / w) - 1, top = floor((box.origin.y - y) / h) - 1
+        let right = ceil((box.origin.x + box.size.width - x) / w) + 1
+        let bottom = ceil((box.origin.y + box.size.height - y) / h) + 1
+        let cells = (right - left) * (bottom - top)
+        guard left < right, top < bottom, max(abs(left), abs(top), abs(right), abs(bottom)) < 1e12,
+              cells <= Double(min(512, budget, limit)) else { return nil }
+        budget -= Int(cells)
+        var grid: [PathElement2D] = []
+        grid.reserveCapacity(5 * (Int(cells) + 1))
+        func rectangle(_ l: Double, _ t: Double, _ r: Double, _ b: Double) {
+            grid += [.move(Point2D(x: l, y: t)), .line(Point2D(x: r, y: t)),
+                     .line(Point2D(x: r, y: b)), .line(Point2D(x: l, y: b)), .close]
+        }
+        rectangle(x + left * w, y + top * h, x + right * w, y + bottom * h)
+        for row in Int(top)..<Int(bottom) {
+            try Task.checkCancellation()
+            for column in Int(left)..<Int(right) {
+                let l = x + Double(column) * w, t = y + Double(row) * h
+                rectangle(l + inset, t + inset, l + w - inset, t + h - inset)
+            }
+        }
+        return (grid, try Paint(fill: ink, rule: .evenOdd), Int(cells))
     }
 }
 

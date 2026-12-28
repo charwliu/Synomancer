@@ -9509,16 +9509,18 @@ extension ComparisonTests {
 
 // The clipped half-strokes on adjacent cells form a 2.5 px continuous
 // stripe. Compute its intersection with each pixel, independent of MVG.
-func checkGridInterior(_ bytes: [UInt8], name: String, file: StaticString = #filePath, line: UInt = #line) {
-    func overlap(_ index: Int, period: Double) -> Double {
-        let start = Double(index)
+func checkGridInterior(_ bytes: [UInt8], name: String, rows: Range<Int> = 55..<445,
+                       phaseX: Double = 0, phaseY: Double = 0,
+                       file: StaticString = #filePath, line: UInt = #line) {
+    func overlap(_ index: Int, period: Double, phase: Double) -> Double {
+        let start = Double(index) - phase
         let center = ((start + 0.5) / period).rounded() * period
         return max(0, min(start + 1, center + 1.25) - max(start, center - 1.25))
     }
-    for y in 55..<445 {
-        let v = overlap(y, period: 62.5)
+    for y in rows {
+        let v = overlap(y, period: 62.5, phase: phaseY)
         for x in 105..<395 {
-            let u = overlap(x, period: 100)
+            let u = overlap(x, period: 100, phase: phaseX)
             let area = u + v - u * v
             let i = (y * 500 + x) * 4
             let expected: [UInt8] = [0, UInt8((128 * area).rounded()), 0, UInt8((255 * area).rounded())]
@@ -9550,6 +9552,73 @@ extension ComparisonTests {
             checkGridInterior(bytes, name: fill)
             if let control { XCTAssertTrue(bytes == control) }
             control = bytes
+        }
+    }
+}
+
+extension ComparisonTests {
+    func testNestedBoundaryGrid() async throws {
+        let windows = try [
+            PixelRegion(x: 88, y: 47, width: 311, height: 280),
+            PixelRegion(x: 97, y: 113, width: 215, height: 287)
+        ]
+        for (label, x, y, fill) in [("nested", 0.0, 0.0, "url(#inner)"),
+                                    ("translated", 40.0, 25.0, "none"),
+                                    ("fractional", -1.5, 2.5, "none")] {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <pattern id="inner" patternUnits="userSpaceOnUse" width="40" height="25">
+                <rect width="40" height="25" fill="url(#outer)" stroke="green"/>
+              </pattern>
+              <pattern id="outer" patternUnits="userSpaceOnUse" width="40" height="25" x="\(x)" y="\(y)">
+                <rect width="40" height="25" fill="\(fill)" stroke="green"/>
+              </pattern>
+              <rect x="20" y="20" width="160" height="160" fill="url(#outer)"/>
+            </svg>
+            """)
+            let bytes = try await compare(drawing, label: "boundary-grid-\(label)", replayRegions: windows)
+            checkGridInterior(bytes, name: label, phaseX: x * 2.5, phaseY: y * 2.5)
+            if y.truncatingRemainder(dividingBy: 25) == 0 {
+                let quartz = try system(drawing, 500, 500)
+                let edge = (55 * 500 + 198) * 4
+                let gap = (60 * 500 + 105) * 4
+                XCTAssertEqual(Array(quartz[edge..<(edge + 4)]), [0, 32, 0, 64])
+                XCTAssertEqual(Array(quartz[gap..<(gap + 4)]), [0, 0, 0, 0])
+            }
+        }
+    }
+}
+
+extension ComparisonTests {
+    func testVisibleNestedGridInkIsPreserved() async throws {
+        // Interior samples avoid antialiasing. Red must remain visible when
+        // the outer blue frame is too narrow, translucent or out of phase.
+        for (label, width, opacity, phase, sample) in [
+            ("width", 8, 1.0, 0, 23), ("opacity", 4, 0.5, 0, 20), ("phase", 4, 1.0, 5, 25)
+        ] {
+            let drawing = try scene("""
+            <svg width="80" height="80">
+              <pattern id="inner" x="\(phase)" patternUnits="userSpaceOnUse" width="20" height="20">
+                <rect width="20" height="20" fill="none" stroke="red" stroke-width="\(width)"/>
+              </pattern>
+              <pattern id="outer" patternUnits="userSpaceOnUse" width="20" height="20">
+                <rect width="20" height="20" fill="url(#inner)" stroke="blue"
+                      stroke-width="4" stroke-opacity="\(opacity)"/>
+              </pattern>
+              <rect width="80" height="80" fill="url(#outer)"/>
+            </svg>
+            """)
+            let bytes = try await compare(drawing, label: "visible-grid-\(label)")
+            let i = (30 * 80 + sample) * 4
+            XCTAssertEqual(bytes[i + 3], 255)
+            XCTAssertEqual(bytes[i + 1], 0)
+            if opacity == 1 {
+                XCTAssertEqual(bytes[i], 255)
+                XCTAssertEqual(bytes[i + 2], 0)
+            } else {
+                XCTAssertEqual(Double(bytes[i]), 127.5, accuracy: 0.5)
+                XCTAssertEqual(Double(bytes[i + 2]), 127.5, accuracy: 0.5)
+            }
         }
     }
 }

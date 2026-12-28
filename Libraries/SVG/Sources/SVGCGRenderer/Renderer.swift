@@ -177,6 +177,18 @@ final class Planner {
                 }
                 let path = try systemPath(elements)
                 let mapping = try GraphicsCG.transform(placement)
+                if let grid = try scene.boundaryGrid(elements, content: id, tile: tile, mapping: placement,
+                                                     limit: .max, budget: &remainingPatternGeometry) {
+                    let ink = try painted(GraphicsCG.path(grid.path), grid.paint,
+                                          device: mapping.concatenating(scale))
+                    draw = { ctx in
+                        ctx.addPath(path)
+                        ctx.clip(using: rule == .evenOdd ? .evenOdd : .winding)
+                        ctx.concatenate(mapping)
+                        ink(ctx)
+                    }
+                    break
+                }
                 let tileDevice = mapping.concatenating(scale)
                 let content = try definition(id, device: tileDevice, viewport: mapping.concatenating(world), depth: depth)
                 let rect = try GraphicsCG.rect(tile)
