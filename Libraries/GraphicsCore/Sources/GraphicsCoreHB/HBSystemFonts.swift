@@ -1,5 +1,6 @@
 import CHarfBuzz
 import Foundation
+import os
 import GraphicsCore
 #if os(iOS)
 import GraphicsCoreCJK
@@ -40,6 +41,7 @@ public final class HBSystemFonts: Sendable {
         var faces: [OpenTypeFace] = []
         var index: [String: [OpenTypeFace]] = [:]
         var seen = Set<URL>()
+        var candidates: [URL] = []
         for directory in directories where directory.isFileURL {
             guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: [.isRegularFileKey],
                                                               options: [.skipsHiddenFiles]) else { continue }
@@ -49,20 +51,26 @@ public final class HBSystemFonts: Sendable {
             }.sorted { $0.path < $1.path }
             for url in urls {
                 let resolved = url.resolvingSymlinksInPath()
-                guard seen.insert(resolved).inserted,
-                      (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                      let blob = Self.catalogBlob(at: resolved) else { continue }
-                defer { hb_blob_destroy(blob) }
-                let count = hb_face_count(blob)
-                guard count > 0, count <= 4096 else { continue }
-                let start = faces.count
-                for member in 0..<count {
-                    let id = FontID(scope: scope, instance: SIMD2(UInt64(files.count), UInt64(member)))
-                    guard let face = try? OpenTypeFace(blob: blob, index: member, id: id, localized: true), !face.names.isEmpty else { continue }
-                    faces.append(face)
-                }
-                if faces.count != start { files.append(url) }
+                if seen.insert(resolved).inserted { candidates.append(resolved) }
             }
+        }
+        // Decode independent files concurrently. Assign IDs from the ordered
+        // candidates, never completion order. Invalid files simply leave gaps.
+        let urls = candidates
+        let workers = min(4, urls.count)
+        let decoded = OSAllocatedUnfairLock(initialState: Array(repeating: [OpenTypeFace](), count: urls.count))
+        DispatchQueue.concurrentPerform(iterations: workers) { worker in
+            for slot in stride(from: worker, to: urls.count, by: workers) {
+                let members = autoreleasepool {
+                    Self.decode(urls[slot], scope: scope, slot: slot)
+                }
+                decoded.withLock { $0[slot] = members }
+            }
+        }
+        // Preserve directory, file and TTC order for family and fallback selection.
+        for (slot, members) in decoded.withLock({ $0 }).enumerated() where !members.isEmpty {
+            files.append(urls[slot])
+            faces.append(contentsOf: members)
         }
         if directories == Self.systemDirectories {
             InstalledFace.supplement(&faces, scope: scope)
@@ -75,6 +83,20 @@ public final class HBSystemFonts: Sendable {
         self.files = files
         self.faces = faces
         self.index = index
+    }
+
+    private static func decode(_ url: URL, scope: SIMD2<UInt64>, slot: Int) -> [OpenTypeFace] {
+        guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
+              let blob = catalogBlob(at: url) else { return [] }
+        defer { hb_blob_destroy(blob) }
+        let count = hb_face_count(blob)
+        guard count > 0, count <= 4096 else { return [] }
+        return (0..<count).compactMap { member in
+            let id = FontID(scope: scope, instance: SIMD2(UInt64(slot), UInt64(member)))
+            guard let face = try? OpenTypeFace(blob: blob, index: member, id: id, localized: true),
+                  !face.names.isEmpty else { return nil }
+            return face
+        }
     }
 
     // The bundled HarfBuzz file reader uses a growing heap buffer. Only

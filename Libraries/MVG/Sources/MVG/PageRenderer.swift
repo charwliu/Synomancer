@@ -120,6 +120,10 @@ public actor MVGRenderer {
         _ = try Pipelines.pdf(device: backend.device, glyphOnly: false)
     }
 
+    @_spi(EBook) public nonisolated func prepareOutlineQueue() throws {
+        try backend.prepareOutlineQueue()
+    }
+
     @_spi(EBook) public nonisolated func startOutlineQueue() {
         backend.startOutlineQueue()
     }

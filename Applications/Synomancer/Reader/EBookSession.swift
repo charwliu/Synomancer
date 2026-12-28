@@ -1,7 +1,8 @@
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Size2D
 import struct GraphicsCore.Point2D
-import EBookLayout
+@_spi(Reader) import EBookLayout
+@_spi(Reader) import EBookMVGRenderer
 import EBookStyles
 import Metal
 import Observation
@@ -275,6 +276,19 @@ final class EBookSession: ReaderReflowSession {
     @ObservationIgnored private var illustrationPrefetch: Task<Void, Never>?
     @ObservationIgnored private var coverProbe: Task<Void, Never>?
 
+    @ObservationIgnored private var openingRenderer: Task<EBookMetalPageRenderer?, Never>?
+
+    func prepareFirstFrame(in window: EBookMetalWindow) async throws {
+        guard let work = openingRenderer else { return }
+        let id = sessionID
+        let prepared = await work.value
+        try Task.checkCancellation()
+        guard sessionID == id else { throw CancellationError() }
+        guard openingRenderer == work else { return }
+        openingRenderer = nil
+        if let prepared { window.adoptIfIdle(prepared) }
+    }
+
     private let metalAvailable: () -> Bool
 
     init(library: ReaderLibrary, readingLease: ReaderReadingLease?, readOnly: Bool = false,
@@ -432,6 +446,26 @@ final class EBookSession: ReaderReflowSession {
         if requiresMetal, !metalAvailable() {
             error = String(localized: "Opening EPUB books requires a Metal device.")
             return
+        }
+        if requiresMetal {
+            // Font discovery is process-wide, the Metal queue is per reader.
+            Task.detached(priority: .userInitiated) {
+                let start = ContinuousClock.now
+                EBookLayout.prepareSystemFonts()
+                EBookTiming.record("open.fonts", since: start)
+            }
+            openingRenderer = Task.detached(priority: .userInitiated) {
+                guard !Task.isCancelled else { return nil }
+                let start = ContinuousClock.now
+                defer { EBookTiming.record("open.metal", since: start) }
+                return try? EBookMetalPageRenderer.preparedForOpening()
+            }
+        }
+        defer {
+            if sessionID == id, error != nil || Task.isCancelled {
+                openingRenderer?.cancel()
+                openingRenderer = nil
+            }
         }
         updateLocation = location
         didRestorePosition = restored
@@ -672,6 +706,8 @@ final class EBookSession: ReaderReflowSession {
     }
 
     func stop() {
+        openingRenderer?.cancel()
+        openingRenderer = nil
         openingTask?.cancel()
         openingTask = nil
         paginationWork.cancel()

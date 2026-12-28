@@ -3,6 +3,12 @@ import GraphicsCore
 @_spi(SVGLayout) import GraphicsCoreHB
 import PublicationCore
 
+extension EBookLayout {
+    @_spi(Reader) public static func prepareSystemFonts() {
+        _ = HBSystemFonts.shared
+    }
+}
+
 /// Scoped to a synchronous export. Bitmap replay has no recording sink.
 package enum LayoutTextRecording {
     package typealias Emit = @Sendable (TextBlob, Int, Range<Int>, Point2D, Affine2D, any BookCanvas) -> Void

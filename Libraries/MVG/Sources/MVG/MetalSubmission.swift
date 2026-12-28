@@ -77,6 +77,17 @@ final class MetalSubmission: @unchecked Sendable {
         command.commit()
     }
 
+    // Prepare only the glyph pass. A later vector page expands the local
+    // pipeline set on demand, without borrowing another reader's queue.
+    func prepareOutlineQueue() throws {
+        var prepared = try Pipelines.sharedGlyphs(device: device)
+        let coverage = try prepared.coverageState()
+        _ = try prepared.atlasState(format: .bgra8Unorm)
+        try Task.checkCancellation()
+        lock.withLock { if pipelines == nil { pipelines = prepared } }
+        startOutlineQueue(coverage: coverage)
+    }
+
     private var pdf = false
 
     func startPDF() {

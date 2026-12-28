@@ -164,6 +164,29 @@ final class SystemFontsTests: XCTestCase {
         XCTAssertTrue(result.runs.flatMap(\.glyphs).allSatisfy { $0.id.value != 0 })
     }
 
+    func testParallelCatalogKeepsFileAndCollectionOrder() throws {
+        let source = URL(fileURLWithPath: "/System/Library/Fonts/Helvetica.ttc")
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: source.path) else { throw XCTSkip("Requires Helvetica.ttc") }
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        XCTAssertTrue(HBSystemFonts(directories: [root]).files.isEmpty)
+        for name in ["z", "a", "m", "b"] {
+            try fm.copyItem(at: source, to: root.appendingPathComponent(name + ".ttc"))
+        }
+        try Data([0]).write(to: root.appendingPathComponent("c.otf"))
+        try fm.createSymbolicLink(at: root.appendingPathComponent("y.ttc"),
+                                  withDestinationURL: root.appendingPathComponent("a.ttc"))
+        let catalog = HBSystemFonts(directories: [root, root])
+        XCTAssertEqual(catalog.files.map(\.lastPathComponent), ["a.ttc", "b.ttc", "m.ttc", "z.ttc"])
+        let ids = catalog.matches("Helvetica")
+        XCTAssertEqual(Set(ids.map { $0.instance.x }).count, 4)
+        XCTAssertEqual(ids, ids.sorted { lhs, rhs in
+            (lhs.instance.x, lhs.instance.y) < (rhs.instance.x, rhs.instance.y)
+        })
+    }
+
     func testCollectionCacheAndInvalidFiles() throws {
         let source = URL(fileURLWithPath: "/System/Library/Fonts/Helvetica.ttc")
         guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Requires Helvetica.ttc") }

@@ -21,7 +21,9 @@ final class SpreadCacheTests: XCTestCase {
             return .spread(try XCTUnwrap(EBookTextSpreadSnapshot(leading: left, following: right, pixelsPerPoint: scale)))
         }
 
-        let window = EBookMetalWindow(renderer: try EBookMetalPageRenderer.makeDefault())
+        let window = EBookMetalWindow()
+        let prepared = try await Task.detached { try EBookMetalPageRenderer.preparedForOpening() }.value
+        window.adoptIfIdle(prepared)
         window.prefetch(try spread())
         let deadline = ContinuousClock.now + .seconds(5)
         while window.prefetches == 0 && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }

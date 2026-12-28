@@ -150,6 +150,12 @@ import EBookLayout
         await renderer.trim()
     }
 
+    public static func preparedForOpening() throws -> Self {
+        let engine = try makeDefault()
+        try engine.renderer.prepareOutlineQueue()
+        return engine
+    }
+
     public static func makeDefault() throws -> Self {
         try makeDefault(quantizeHB: true)
     }
@@ -656,6 +662,10 @@ import EBookLayout
     public init(renderer: EBookMetalPageRenderer? = nil, pageBudget: Int = 144 << 20) {
         engine = renderer
         limit = max(0, pageBudget)
+    }
+
+    public func adoptIfIdle(_ prepared: EBookMetalPageRenderer) {
+        if engine == nil { engine = prepared }
     }
 
     public func invalidate() {

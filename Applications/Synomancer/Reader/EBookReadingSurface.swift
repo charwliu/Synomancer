@@ -359,6 +359,7 @@ struct EBookReadingSurface: View {
             return
         }
         do {
+            try await session.prepareFirstFrame(in: metalWindow)
             let player: EBookImagePlayback
             let frame: EBookMetalWindow.Frame
             var raster: EBookMetalFrame

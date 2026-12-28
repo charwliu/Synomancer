@@ -10,19 +10,23 @@ public enum VectorError: Error, Equatable {
 }
 
 struct Pipelines: Sendable {
-    // Keep one device's immutable PDF pipeline states. Each renderer takes
+    // Keep one device's immutable pipeline states. Each renderer takes
     // a value copy and owns all later specializations, queues and resources.
-    private static let pdfGlyphs = OSAllocatedUnfairLock(initialState: nil as Pipelines?)
+    private static let glyphs = OSAllocatedUnfairLock(initialState: nil as Pipelines?)
     private static let pdfVectors = OSAllocatedUnfairLock(initialState: nil as Pipelines?)
 
-    static func pdf(device: any MTLDevice, glyphOnly: Bool) throws -> Self {
-        let base = try pdfGlyphs.withLock { entry in
+    static func sharedGlyphs(device: any MTLDevice) throws -> Self {
+        try glyphs.withLock { entry in
             if let entry, entry.glyphLibrary?.device === device { return entry }
             var result = try Pipelines(device: device, glyphOnly: true)
             _ = try result.coverageState()
             entry = result
             return result
         }
+    }
+
+    static func pdf(device: any MTLDevice, glyphOnly: Bool) throws -> Self {
+        let base = try sharedGlyphs(device: device)
         if glyphOnly { return base }
         return try pdfVectors.withLock { entry in
             if let entry, entry.glyphLibrary?.device === device { return entry }
