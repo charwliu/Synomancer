@@ -7503,8 +7503,19 @@ extension ComparisonTests {
             """)
     }
 
+    func testSmallImageDisplacementTileDiskCoverage() async throws {
+        // The referenced lime rectangle has R=0 and G=1. The original
+        // disk must move by (+scale/2, -scale/2) before clipping and tiling.
+        let pass = "feDisplacementMap in='SourceGraphic' in2='map' xChannelSelector='R' yChannelSelector='G'"
+        try await checkTiledDisks("image-displacement-tile", [
+            (8, -8, "\(pass) scale='16'"),
+            (-8, 8, "\(pass) scale='-16'")
+        ], setup: "<feImage href='#lime' result='map'/>",
+           definitions: "<rect id='lime' width='128' height='96' fill='lime'/>")
+    }
+
     private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)],
-                                 setup: String = "") async throws {
+                                 setup: String = "", definitions: String = "") async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]
         for alpha in [1.0, 0.8] {
             let disk = #"<circle cx="64" cy="48" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
@@ -7515,6 +7526,7 @@ extension ComparisonTests {
                 let label = "small-\(name)-\(dx)-\(dy)-\(alpha)"
                 let drawing = try scene("""
                 <svg width="128" height="96">
+                  <defs>\(definitions)</defs>
                   <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="96">
                     \(setup)
                     <\(primitive) x="43" y="27" width="40" height="40" result="cell"/>
