@@ -7134,6 +7134,12 @@ extension ComparisonTests {
         let identity = #"<feComponentTransfer><feFuncA type="linear" slope="1"/></feComponentTransfer>"#
         let shift = #"<feOffset dx="5" dy="-3"/>"#
         let zero = #"<feOffset dx="0" dy="0"/>"#
+        // Discard a red/blue swap so selecting the previous surface instead
+        // of the saved result would also fail in fully covered pixels.
+        let saved = #"<feOffset result="saved"/>"#
+        let restore = #"<feComponentTransfer in="saved"><feFuncA type="identity"/></feComponentTransfer>"#
+        let restoreSource = #"<feOffset in="SourceGraphic"/>"#
+        let savedShift = #"<feOffset dx="5" dy="-3" result="saved"/>"#
         for alpha in [1.0, 0.8] {
             var direct = [UInt8]()
             for (name, ink, steps, shifted) in [
@@ -7143,6 +7149,11 @@ extension ComparisonTests {
                 ("zero-transfer", "#39d", zero + identity, false),
                 ("transfer-zero", "#39d", identity + zero, false),
                 ("zero-mixed", "#d93", swap + zero + identity, false),
+                ("named", "#39d", saved + swap + restore, false),
+                ("named-shift", "#39d", savedShift + swap + restore, true),
+                ("named-matrix", "#d93", saved + swap + restore + swap, false),
+                ("source", "#39d", swap + restoreSource, false),
+                ("source-shift", "#39d", swap + restoreSource + shift, true),
                 ("transfer", "#39d", identity, false), ("chain", "#d93", swap + identity, false),
                 ("shift-swap", "#d93", shift + swap, true), ("swap-shift", "#d93", swap + shift, true),
                 ("shift-transfer", "#39d", shift + identity, true),

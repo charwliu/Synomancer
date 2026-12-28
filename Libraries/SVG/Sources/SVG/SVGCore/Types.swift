@@ -341,6 +341,8 @@ public enum SVGMaskMode: Sendable {
 @_spi(MVG) public struct SVGFilterOptions: Sendable {
     // A drop shadow uses the retained result as foreground, unlike feBlend.
     public internal(set) var foregroundInputs: Set<Int> = []
+    // Slot zero may retain the original source for later reads.
+    public internal(set) var retainsSourceGraphic = false
     // Zero-offset slots may select an earlier immutable surface.
     public internal(set) var references: [Int: Int] = [:]
     // An input definition is rasterized in the filter's coordinate space.

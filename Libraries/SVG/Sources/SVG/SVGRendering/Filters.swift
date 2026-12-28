@@ -552,6 +552,7 @@ extension SceneBuilder {
             return node.name == "feComposite" || node.name == "feMerge"
         }
         if keepSource {
+            options.retainsSourceGraphic = true
             steps.append(.offset(.zero))
             standard["SourceGraphic"] = 0
             croppedResults.insert(0)
