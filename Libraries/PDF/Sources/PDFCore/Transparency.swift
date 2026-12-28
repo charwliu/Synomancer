@@ -1,5 +1,5 @@
 import CoreGraphics
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 import GraphicsCoreCG
 
 public enum PDFPaintBlend: String, Sendable {
@@ -151,6 +151,7 @@ extension Interpreter {
         let result = TransparencyGroup(layer: layer, masked: state.softMask != nil,
                                        knockoutStart: knockout && !reading ? commands.count : nil)
         try state.resetGroupPaint()
+        state.knockout = knockout
         return result
     }
 
@@ -228,6 +229,28 @@ extension Interpreter {
         }
     }
 
+    // Expand dashes and the pen in the same coordinate system as MVG. A
+    // nonuniform CTM must not stretch the centerline a second time.
+    private func knockoutStroke(_ path: [PathElement2D], _ style: StrokeStyle,
+                                _ space: PDFStrokeSpace?, budget: inout Int) throws -> [PathElement2D] {
+        guard space?.hairline != true, space?.adjust != true else {
+            throw PDFUnsupported("device-dependent knockout stroke")
+        }
+        budget -= path.count
+        guard budget >= 0 else { throw PDFUnsupported("knockout stroke complexity") }
+        var local = path
+        var forward = try space.map { try GraphicsCG.transform($0.userToPage) } ?? .identity
+        if space != nil {
+            var inverse = forward.inverted()
+            local = try GraphicsCG.path(require(GraphicsCG.path(path).copy(using: &inverse)))
+        }
+        let outline = try style.strokeOutline(style.dashedPath(local))
+        budget -= outline.count
+        guard budget >= 0 else { throw PDFUnsupported("knockout stroke complexity") }
+        if space == nil { return outline }
+        return try GraphicsCG.path(require(GraphicsCG.path(outline).copy(using: &forward)))
+    }
+
     // A translucent fill removes earlier paint even at alpha zero. Collect
     // its clipped shape before walking backwards. Keep command indices stable
     // for editing, mask replay and native redaction.
@@ -247,6 +270,12 @@ extension Interpreter {
         }
         for i in start..<commands.count {
             try Task.checkCancellation()
+            let (operation, space) = commands[i].drawing
+            if case .path(let path, let paint) = operation, let style = paint.style {
+                guard paint.fill == nil else { throw PDFUnsupported("combined knockout path") }
+                let outline = try knockoutStroke(path, style, space, budget: &budget)
+                commands[i] = .path(outline, try Paint(fill: paint.stroke))
+            }
             switch commands[i] {
             case .save: stack.append(clip)
             case .restore: clip = try require(stack.popLast(), "knockout clip")

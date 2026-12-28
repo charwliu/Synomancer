@@ -16,6 +16,7 @@ struct State {
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
     var softMask: Int?
+    var knockout = false
     var adjustStroke = false
     var blend = PDFPaintBlend.normal
     mutating func lineParameter(_ key: String, _ value: Double) throws {
@@ -525,8 +526,14 @@ final class Interpreter {
                         let stroke = !op.lowercased().hasPrefix("f")
                         let fill = op.lowercased() != "s"
                         let pen = stroke ? try strokeStyle() : nil
-                        let paint = try Paint(fill: fill ? state.fill : nil,
-                                              rule: op.hasSuffix("*") ? .evenOdd : .nonZero,
+                        let rule: FillRule = op.hasSuffix("*") ? .evenOdd : .nonZero
+                        // Reserve separate command slots before recording clip
+                        // and glyph indices. The stroke can knock out its fill.
+                        let separate = state.knockout && fill && stroke
+                        if separate {
+                            try appendDrawing(.path(elements, Paint(fill: state.fill, rule: rule)), space: nil)
+                        }
+                        let paint = try Paint(fill: fill && !separate ? state.fill : nil, rule: rule,
                                               stroke: stroke ? state.stroke : nil, style: pen?.style)
                         try appendDrawing(.path(elements, paint), space: pen?.space)
                     }

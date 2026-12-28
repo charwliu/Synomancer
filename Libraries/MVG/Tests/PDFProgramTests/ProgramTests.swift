@@ -7396,11 +7396,52 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testKnockoutStrokesKeepPenSpaceAndSeparateFillAlpha() async throws {
+        let content = "0 0 1 rg 8 10 80 60 re f q 1 0 0 1 18 25 cm /Layer Do Q"
+        let background = "1 0 0 rg 0 0 30 20 re f "
+        let cases = [
+            // The inner half of the black stroke must also knock out the green fill.
+            (background + "/Half gs 0 1 0 rg 0 G 2 w 5 5 20 10 re B",
+             """
+             1 0 0 rg 0 0 30 20 re 4 4 22 12 re f*
+             /Half gs 0 1 0 rg 6 6 18 8 re f 0 G 2 w 5 5 20 10 re S
+             """),
+            // Clip only the first dash. A twofold horizontal stretch affects
+            // dash lengths but leaves the line's vertical thickness unchanged.
+            (background + "q 2 0 28 20 re W n 2 0 0 1 0 0 cm /Half gs 0 G 2 w [3 2] 0 d 0 10 m 15 10 l S Q",
+             """
+             1 0 0 rg 0 0 30 20 re 2 9 4 2 re 10 9 6 2 re 20 9 6 2 re f*
+             /Half gs 0 G 2 w 2 10 m 6 10 l 10 10 m 16 10 l 20 10 m 26 10 l S
+             """),
+            ("1 0 0 RG 6 w 0 10 m 30 10 l S /Half gs 0 1 0 rg 8 5 12 10 re f",
+             "1 0 0 rg 0 7 8 6 re 20 7 10 6 re f /Half gs 0 1 0 rg 8 5 12 10 re f")
+        ]
+        for (index, pair) in cases.enumerated() {
+            let source = transparencyPage(content, group: "/I true /K true", form: pair.0)
+            let reference = transparencyPage(content, form: pair.1)
+            for width in [CGFloat(80), 240] {
+                let actual = try await PDFMetalDocument(data: source).pageImage(page: 1, width: width)
+                let expected = try await PDFMetalDocument(data: reference).pageImage(page: 1, width: width)
+                XCTAssertEqual(try XCTUnwrap(actual.dataProvider?.data) as Data,
+                               try XCTUnwrap(expected.dataProvider?.data) as Data, "stroke \(index) width \(width)")
+            }
+            let copy = try PDFRedactedCopy(source: source, pageCount: 1,
+                regions: [1: [CGRect(x: 20, y: 34, width: 2, height: 2)]], style: .blackout, resolution: .native)
+            let reopened = try await PDFMetalDocument(data: copy.data).pageImage(page: 1, width: 80)
+            let pixels = try XCTUnwrap(reopened.dataProvider?.data) as Data
+            let i = 35 * reopened.bytesPerRow + 13 * 4
+            XCTAssertEqual(Array(pixels[i..<(i + 3)]), [0, 0, 0])
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("knockout-stroke-\(index).pdf"))
+            }
+        }
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
         for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
         }
-        for state in ["/ca .5", "/CA .5", "/BM /Multiply"] {
+        for state in ["/ca .5 /LW 0", "/CA .5 /LW 0", "/BM /Multiply"] {
             let overlap = "0 0 20 20 re f /Half gs 1 0 0 rg 10 0 20 20 re B"
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: "/K true", state: state, form: overlap)))
         }
