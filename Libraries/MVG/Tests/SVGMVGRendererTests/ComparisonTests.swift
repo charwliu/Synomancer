@@ -6701,6 +6701,46 @@ extension ComparisonTests {
         return a - left + integral(b) - integral(a) - bottom * (b - a)
     }
 
+    func testLargeCircularFillCoverage() async throws {
+        for (index, shape) in [
+            #"<circle cx="100" cy="100" r="80"/>"#,
+            #"<rect x="20" y="20" width="160" height="160" rx="200" ry="80"/>"#
+        ].enumerated() {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200" fill="#39d">
+              \(shape)
+            </svg>
+            """)
+            let metal = try await compare(drawing, label: "large-circle-\(index)", replayRegions: [
+                PixelRegion(x: 319, y: 57, width: 113, height: 92)
+            ])
+            for (backend, pixels) in [try system(drawing, 500, 500), metal].enumerated() {
+                var deficit = [Int](repeating: 0, count: 4)
+                var excess = deficit
+                for y in 50..<450 {
+                    for x in 50..<450 {
+                        let left = abs(Double(x) - 249.5) - 0.5
+                        let bottom = abs(Double(y) - 249.5) - 0.5
+                        let area = diskCoverage(radius: 200, left: left, bottom: bottom)
+                        let i = 4 * (500 * y + x)
+                        for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                            let delta = Int(pixels[i+c]) - Int((area * value).rounded())
+                            deficit[c] = max(deficit[c], -delta)
+                            excess[c] = max(excess[c], delta)
+                        }
+                    }
+                }
+                // The standard cubic bulges outward by up to 0.000273 r.
+                // Metal chord error is bounded separately from that bulge.
+                for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                    let inward = backend == 0 ? 1.0 / 16 : 1.0 / 64
+                    XCTAssertLessThanOrEqual(deficit[c], Int(ceil(value * sqrt(2.0) * inward)))
+                    XCTAssertLessThanOrEqual(excess[c], Int(ceil(value * sqrt(2.0) * 0.000273 * 200)))
+                }
+            }
+        }
+    }
+
     func testUpscaledCirclePatternCoverage() async throws {
         // Interior of tiny-pattern-upscaled.svg, without the frame and stroke.
         let drawing = try scene("""

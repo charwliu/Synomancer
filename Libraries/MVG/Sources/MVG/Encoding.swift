@@ -111,6 +111,9 @@ struct Encoding {
         self.wide = wide
         if wide { _ = try colorWord(scene.background) }
         var depth = 0
+        // A solid paint can still feed a translucent group. Only the
+        // outermost such scope matters, including across nested clips.
+        var translucentDepth: Int?
         for (index, draw) in scene.draws.enumerated() {
             if index.isMultiple(of: 256) {
                 try Task.checkCancellation()
@@ -121,6 +124,7 @@ struct Encoding {
                 tags.append(0x10)
                 draws.append(33)
                 clips += 1
+                if depth == translucentDepth { translucentDepth = nil }
                 depth -= 1
                 continue
             }
@@ -144,6 +148,9 @@ struct Encoding {
                     .rawValue << 24 | UInt32(Float16(stroke.miterLimit).bitPattern)
             } else if draw.path.patternFill {
                 flags |= 0x0001_0000 // STYLE_FLAGS_PATTERN_FILL
+            } else if case .paint(.solid(let color)) = draw.operation, color.value.w == 1,
+                      translucentDepth == nil, draw.path.isLargeOval(transform: t) {
+                flags |= 0x0002_0000 // STYLE_FLAGS_OVAL_FILL
             }
             let width = (draw.stroke?.width ?? 0).bitPattern
             if styles.isEmpty || styles[styles.count - 2] != flags || styles.last != width {
@@ -158,6 +165,7 @@ struct Encoding {
             case .clip(let blend, let opacity):
                 guard (0...1).contains(opacity), depth < 255 else { throw VectorError.invalidClip }
                 depth += 1
+                if opacity < 1, translucentDepth == nil { translucentDepth = depth }
                 clipDepth = max(clipDepth, depth)
                 clips += 1
                 // Two payload words and one info word for the clip's winding rule.
@@ -424,5 +432,27 @@ struct Encoding {
             draws.append(652)
             data += [imageData, size.x << 16 | size.y, sampling | UInt32((alpha * 255).rounded())]
         }
+    }
+}
+
+private extension VectorPath {
+    // Only refine a complete four-arc contour. A path with independent
+    // subpaths or straight edges must keep its existing winding coverage.
+    func isLargeOval(transform: Transform) -> Bool {
+        guard commands.count == 6, case .move(let start) = commands[0],
+              case .close = commands[5] else { return false }
+        var from = start
+        for command in commands[1...4] {
+            guard case .cubic(let a, let b, let end) = command else { return false }
+            // For a cubic quarter ellipse the endpoint handles sum to
+            // 4/3 tan(pi/8) times the chord, even after affine mapping.
+            let chord = end - from
+            let error = (a - from) + (end - b) - chord * 0.55228475
+            let span = transform.x * chord.x + transform.y * chord.y
+            guard (span * span).sum() >= 256 * 256,
+                  (error * error).sum() <= (chord * chord).sum() * 1e-8 else { return false }
+            from = end
+        }
+        return from == start
     }
 }

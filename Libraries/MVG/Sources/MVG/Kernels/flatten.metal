@@ -1279,9 +1279,10 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             }
         }
     } else {
-        // A tile repeats the same chord deficit at every period. Use a
-        // finer device-space bound without changing ordinary page fills.
+        // A tile repeats the same chord deficit at every period.
         float tolerance = (style_flags & STYLE_FLAGS_PATTERN_FILL) ? 0.015625f : 0.25f;
+        // Long oval chords need a tighter fit to retain edge coverage.
+        if (style_flags & STYLE_FLAGS_OVAL_FILL) tolerance = 0.0078125f;
         flatten_euler(pts, path_ix, transform, 0.0, pts.p0, pts.p3,
                       config, bump, lines, bbox, float2(0), tolerance);
     }
