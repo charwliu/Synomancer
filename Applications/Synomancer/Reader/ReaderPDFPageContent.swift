@@ -285,7 +285,7 @@ enum ReaderPDFPageContent {
 
     @concurrent
     static func redactedCopy(of source: Data, pages: [String], regions: [Region], style: Redaction,
-                             searchable: Bool = false) async throws -> Data {
+                             searchable: Bool = false, resolution: PDFRedactedCopy.Resolution = .dpi300) async throws -> Data {
         guard !regions.isEmpty, regions.count <= 10_000, Set(pages).count == pages.count,
               let provider = CGDataProvider(data: source as CFData), let pdf = CGPDFDocument(provider),
               pdf.isUnlocked, !pdf.isEncrypted, pdf.numberOfPages == pages.count else {
@@ -301,7 +301,7 @@ enum ReaderPDFPageContent {
             rects[number, default: []].append(try region.clipped(to: crop))
         }
         let copy = try PDFRedactedCopy(source: source, pageCount: pages.count, regions: rects,
-                                       style: style == .blackout ? .blackout : .erase)
+                                       style: style == .blackout ? .blackout : .erase, resolution: resolution)
         guard searchable else { return copy.data }
         let masks = Dictionary(uniqueKeysWithValues: copy.masks.map { ($0.key - 1, $0.value) })
         return try reRecognizeRedactedPages(copy.data, pages: pages, masks: masks)

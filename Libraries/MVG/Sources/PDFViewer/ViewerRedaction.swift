@@ -4,7 +4,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 extension ViewerRevision {
-    func redactedCopy(_ selection: [PDFTextFragment], style: PDFRedactedCopy.Style) async throws -> PDFRedactedCopy {
+    func redactedCopy(_ selection: [PDFTextFragment], style: PDFRedactedCopy.Style,
+                      resolution: PDFRedactedCopy.Resolution = .dpi300) async throws -> PDFRedactedCopy {
         guard canEditPages, reader.allowsCopying else { throw PDFUnsupported("Redaction is unavailable for this document") }
         var regions = [Int: [CGRect]]()
         var budget = 10_000
@@ -26,7 +27,7 @@ extension ViewerRevision {
                 regions[fragment.page, default: []].append(bounds)
             }
         }
-        return try PDFRedactedCopy(source: copy.data, pageCount: reader.count, regions: regions, style: style)
+        return try PDFRedactedCopy(source: copy.data, pageCount: reader.count, regions: regions, style: style, resolution: resolution)
     }
 }
 
@@ -36,6 +37,7 @@ struct ViewerRedaction: View {
     let backend: PDFDrawingBackend
     @Environment(\.dismiss) private var dismiss
     @State private var style = PDFRedactedCopy.Style.blackout
+    @State private var resolution = PDFRedactedCopy.Resolution.dpi300
     @State private var result: PDFRedactedCopy?
     @State private var renderer: PDFMetalDocument?
     @State private var preview: CGImage?
@@ -55,6 +57,10 @@ struct ViewerRedaction: View {
             Picker("Redaction", selection: $style) {
                 Text("Blackout").tag(PDFRedactedCopy.Style.blackout)
                 Text("Erase").tag(PDFRedactedCopy.Style.erase)
+            }.pickerStyle(.segmented)
+            Picker("Resolution", selection: $resolution) {
+                Text("300 DPI").tag(PDFRedactedCopy.Resolution.dpi300)
+                Text("600 DPI").tag(PDFRedactedCopy.Resolution.dpi600)
             }.pickerStyle(.segmented)
             Text("Check the masked areas before exporting. The copy turns every page into an image. Text, links and editable annotations are removed. The original file is unchanged.")
                 .font(.callout)
@@ -84,13 +90,13 @@ struct ViewerRedaction: View {
         #if os(macOS)
         .frame(minWidth: 440, idealWidth: 720, minHeight: 460, idealHeight: 820)
         #endif
-        .task(id: style) {
+        .task(id: ExportKey(style: style, resolution: resolution)) {
             result = nil
             renderer = nil
             preview = nil
             failure = nil
             do {
-                let copy = try await revision.redactedCopy(selection, style: style)
+                let copy = try await revision.redactedCopy(selection, style: style, resolution: resolution)
                 let document = try PDFMetalDocument(viewerData: copy.data, password: nil)
                 try Task.checkCancellation()
                 result = copy
@@ -120,6 +126,11 @@ struct ViewerRedaction: View {
             case .failure(let error): failure = error.localizedDescription
             }
         }
+    }
+
+    private struct ExportKey: Equatable {
+        let style: PDFRedactedCopy.Style
+        let resolution: PDFRedactedCopy.Resolution
     }
 
     private struct PreviewKey: Equatable {

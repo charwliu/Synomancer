@@ -12,7 +12,8 @@ func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
     mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
     secondAnnotation: String = "",
-    catalog: String = "", baseFont: String? = nil, ocr: Bool = false, continuation: String? = nil, extraObjects: [String] = []
+    catalog: String = "", baseFont: String? = nil, ocr: Bool = false, continuation: String? = nil, extraObjects: [String] = [],
+    pageBoxes: String = "/MediaBox [0 0 96 80] /CropBox [8 10 88 70]"
 ) -> Data {
     func stream(_ body: String, _ attributes: String = "") -> String {
         "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
@@ -22,7 +23,7 @@ func fixture(
     var objects = [
         "<< /Type /Catalog /Pages 2 0 R \(catalog) >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F 6 0 R /G 9 0 R >> /XObject << /Fm 5 0 R /Im 8 0 R >> /ExtGState << /A << /ca 0.5 >> >> >> >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 96 80] /CropBox [8 10 88 70] /Rotate \(rotation) /Contents 4 0 R \(annotation) >>",
+        "<< /Type /Page /Parent 2 0 R \(pageBoxes) /Rotate \(rotation) /Contents 4 0 R \(annotation) >>",
         stream(content),
         stream(form, "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Matrix [1 0 0 1 8 10]"),
         cid
@@ -2957,6 +2958,41 @@ extension ProgramTests {
                 _ = try await viewer.image(number, width: 240, backend: .quartz)
                 XCTFail("accepted invalid page")
             } catch is PDFUnsupported {}
+        }
+    }
+
+    @MainActor func testMetalReopensHighResolutionRedaction() async throws {
+        let source = fixture("0 1 0 rg 0 0 600 480 re f", pageBoxes: "/MediaBox [0 0 600 480]")
+        let result = try PDFRedactedCopy(source: source, pageCount: 1,
+            regions: [1: [CGRect(x: 230, y: 220, width: 40, height: 40)]], style: .blackout, resolution: .dpi600)
+        let tile = try await PDFMetalDocument(data: result.data).render(page: 1, pixels: CGSize(width: 600, height: 480))
+        var bytes = [UInt8](repeating: 0, count: 600 * 480 * 4)
+        tile.texture.getBytes(&bytes, bytesPerRow: 2400, from: MTLRegionMake2D(0, 0, 600, 480), mipmapLevel: 0)
+        for y in 225..<255 {
+            for x in 235..<265 {
+                XCTAssertLessThan(bytes[(y * 600 + x) * 4 + 1], 8)
+            }
+        }
+        XCTAssertGreaterThan(bytes[(240 * 600 + 300) * 4 + 1], 245)
+    }
+
+    func testRedactionAcrossHighResolutionTileBoundary() throws {
+        let source = fixture("0 1 0 rg 0 0 1200 72 re f BT /F 10 Tf 486 33 Td (AB) Tj ET",
+                             baseFont: "Helvetica", pageBoxes: "/MediaBox [0 0 1200 72]")
+        for resolution in [PDFRedactedCopy.Resolution.dpi300, .dpi600] {
+            let mark = CGRect(x: 480, y: 20, width: 30, height: 32)
+            let result = try PDFRedactedCopy(source: source, pageCount: 1, regions: [1: [mark]],
+                                              style: .blackout, resolution: resolution)
+            let mask = try XCTUnwrap(result.masks[1]?.first)
+            XCTAssertTrue(mask.contains(mark))
+            let doc = try XCTUnwrap(PDFDocument(data: result.data))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            XCTAssertEqual(page.bounds(for: .mediaBox), CGRect(x: 0, y: 0, width: 1200, height: 72))
+            XCTAssertEqual(page.numberOfCharacters, 0)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let name = "redacted-wide-\(resolution.rawValue).pdf"
+                try result.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
         }
     }
 

@@ -120,6 +120,32 @@ for angle, (x, y, width, height) in {
                     raise SystemExit(f"Mask was not burned into the source pixels in {path}")
 print("Verified redacted image streams at all four rotations")
 
+for dpi in (300, 600):
+    path = Path(sys.argv[1]) / f"redacted-wide-{dpi}.pdf"
+    page, = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))["pages"]
+    images = {image["name"].encode(): image for image in page["images"]}
+    ops = b" ".join(decoded(path, obj) for obj in page["contents"]).split()
+    x = 0
+    for i, op in enumerate(ops):
+        if op != b"Do":
+            continue
+        image = images[ops[i - 1]]
+        w, h = image["width"], image["height"]
+        rgb = decoded(path, image["object"])
+        if h != dpi or len(rgb) != 3 * w * h:
+            raise SystemExit(f"Wrong tile size in {path}")
+        row = rgb[3 * w * (h // 2):3 * w * (h // 2 + 1)]
+        for j in range(w):
+            point = (x + j + 0.5) * 72 / dpi
+            if 480 <= point <= 510 and row[3*j:3*j+3] != bytes(3):
+                raise SystemExit(f"Unmasked source pixel at {point} in {path}")
+            if (point < 478 or point > 512) and row[3*j+1] < 245:
+                raise SystemExit(f"Unexpected mask outside selection in {path}")
+        x += w
+    if x != 1200 * dpi // 72:
+        raise SystemExit(f"Unexpected raster width {x} in {path}")
+print("Verified full-width 300 and 600 DPI redactions across image boundaries")
+
 widget = Path(sys.argv[1]) / "generated-widget.pdf"
 form = json.loads(subprocess.check_output(["qpdf", "--json", "--json-key=acroform", str(widget)]))["acroform"]
 fields = {field["fullname"]: field for field in form["fields"]}

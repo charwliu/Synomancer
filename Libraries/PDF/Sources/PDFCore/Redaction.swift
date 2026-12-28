@@ -6,10 +6,12 @@ import PDFCatalogCore
 /// and output masks are in their respective PDF files' bottom-left user spaces.
 public struct PDFRedactedCopy: Sendable {
     public enum Style: Sendable { case blackout, erase }
+    public enum Resolution: Int, Sendable { case dpi300 = 300, dpi600 = 600 }
     public let data: Data
     public let masks: [Int: [CGRect]]
 
-    public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style) throws {
+    public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style,
+                resolution: Resolution = .dpi300) throws {
         let original = try PDFEditingDocument.open(source)
         guard original.numberOfPages == pageCount, try PDFCatalogInspection(original).allowsEditing,
               !regions.isEmpty, regions.count <= pageCount else { throw PDFUnsupported("redaction source") }
@@ -42,28 +44,15 @@ public struct PDFRedactedCopy: Sendable {
                 let page = try require(drawing.page(at: number))
                 let geometry = try PageGeometry(page)
                 var paper = CGRect(origin: .zero, size: geometry.size)
-                let scale = min(300 / 72, 4096 / max(paper.width, paper.height))
+                let scale = CGFloat(resolution.rawValue) / 72
                 let width = max(1, Int(ceil(paper.width * scale)))
                 let height = max(1, Int(ceil(paper.height * scale)))
-                guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                                              bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                              bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
-                    throw PDFUnsupported("redaction bitmap")
-                }
+                // Reject pathological page sizes explicitly instead of silently reducing resolution.
+                guard width * height <= 256 << 20 else { throw PDFUnsupported("redaction page pixel budget") }
                 let sx = CGFloat(width) / paper.width, sy = CGFloat(height) / paper.height
                 let transform = geometry.userToPage.concatenating(
                     CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: paper.height))
-                bitmap.scaleBy(x: sx, y: sy)
-                bitmap.setFillColor(gray: 1, alpha: 1)
-                bitmap.fill(paper)
-                bitmap.saveGState()
-                bitmap.concatenate(transform)
-                bitmap.clip(to: geometry.userBounds)
-                bitmap.drawPDFPage(page)
-                bitmap.restoreGState()
-                bitmap.setShouldAntialias(false)
-                bitmap.setBlendMode(.copy)
-                bitmap.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
+                var masks = [CGRect]()
                 for rect in regions[number] ?? [] {
                     guard [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy({ $0.isFinite && abs($0) <= 1e7 }),
                           !rect.isEmpty else { throw PDFUnsupported("redaction bounds") }
@@ -74,13 +63,43 @@ public struct PDFRedactedCopy: Sendable {
                     let mask = pixels.integral.insetBy(dx: -1, dy: -1)
                         .applying(CGAffineTransform(scaleX: 1 / sx, y: 1 / sy)).intersection(paper)
                     guard !mask.isEmpty else { throw PDFUnsupported("empty redaction") }
-                    bitmap.fill(mask)
-                    applied[number, default: []].append(mask)
+                    masks.append(mask)
                 }
-                let image = try require(bitmap.makeImage())
+                if !masks.isEmpty { applied[number] = masks }
                 let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                 output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
-                output.draw(image, in: paper)
+                let side = 2048
+                for y in stride(from: 0, to: height, by: side) {
+                    for x in stride(from: 0, to: width, by: side) {
+                        try Task.checkCancellation()
+                        try autoreleasepool {
+                            let w = min(side, width - x), h = min(side, height - y)
+                            guard let bitmap = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+                                throw PDFUnsupported("redaction bitmap")
+                            }
+                            // All tiles share one pixel grid, including the rounded final row and column.
+                            let tile = CGRect(x: x, y: y, width: w, height: h)
+                                .applying(CGAffineTransform(scaleX: 1 / sx, y: 1 / sy))
+                            bitmap.setFillColor(gray: 1, alpha: 1)
+                            bitmap.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                            bitmap.translateBy(x: -CGFloat(x), y: -CGFloat(y))
+                            bitmap.scaleBy(x: sx, y: sy)
+                            bitmap.saveGState()
+                            bitmap.concatenate(transform)
+                            bitmap.clip(to: geometry.userBounds)
+                            bitmap.drawPDFPage(page)
+                            bitmap.restoreGState()
+                            bitmap.setShouldAntialias(false)
+                            bitmap.setBlendMode(.copy)
+                            bitmap.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
+                            for mask in masks where mask.intersects(tile) { bitmap.fill(mask) }
+                            output.draw(try require(bitmap.makeImage()), in: tile)
+                        }
+                        guard buffer.length < 512 << 20 else { throw PDFUnsupported("redaction output size") }
+                    }
+                }
                 output.endPDFPage()
             }
             guard buffer.length < 512 << 20 else { throw PDFUnsupported("redaction output size") }

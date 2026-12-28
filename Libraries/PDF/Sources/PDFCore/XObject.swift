@@ -30,7 +30,7 @@ extension Interpreter {
             if reading { return nil }
             let w = try integer(d, "Width")
             let h = try integer(d, "Height")
-            guard w > 0, h > 0, w <= ((64 << 20) - imageBytes) / 4 / h, try integer(d, "BitsPerComponent") == 8,
+            guard w > 0, h > 0, w <= (16 << 20) / h, w <= ((256 << 20) - sourcePixels) / h, try integer(d, "BitsPerComponent") == 8,
                 !["Mask", "OC", "ImageMask"].contains(where: { has(d, $0) })
             else { throw PDFUnsupported("image mask, bits or budget") }
             guard case .solid(let color) = state.fill, color.components.w == 1 else {
@@ -57,9 +57,23 @@ extension Interpreter {
                 : Array(repeating: [0.0, 1.0], count: channels).flatMap { $0 }
             var interpolate: CGPDFBoolean = 0
             CGPDFDictionaryGetBoolean(d, "Interpolate", &interpolate)
+            // Keep native samples for semantic programs, nearest sampling and zoomed views.
+            // A high-DPI tiled page can far exceed the scene budget at its source resolution.
+            var width = w, height = h
+            if let scale, interpolate != 0, w * h >= 512 * 512 {
+                let t = state.ctm
+                let dx = hypot(t.a * scale.width, t.b * scale.height)
+                let dy = hypot(t.c * scale.width, t.d * scale.height)
+                if dx > 0, dy > 0, dx * 1.5 < CGFloat(w), dy * 1.5 < CGFloat(h) {
+                    width = Int(ceil(dx * 1.5))
+                    height = Int(ceil(dy * 1.5))
+                }
+            }
+            guard width * height * 4 <= (64 << 20) - imageBytes else { throw PDFUnsupported("image budget") }
+            sourcePixels += w * h
             var format = CGPDFDataFormat.raw
             let samples = try require(CGPDFStreamCopyData(s, &format))
-            imageBytes += w * h * 4
+            imageBytes += width * height * 4
             var rgba = [UInt8](repeating: 255, count: w * h * 4)
             if format == .jpegEncoded || profile != nil {
                 let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
@@ -150,10 +164,24 @@ extension Interpreter {
                     rgba[4 * i + 3] = UInt8(a)
                 }
             }
+            if width != w || height != h {
+                var reduced = [UInt8](repeating: 0, count: width * height * 4)
+                try rgba.withUnsafeMutableBytes { src in
+                    try reduced.withUnsafeMutableBytes { dst in
+                        var input = vImage_Buffer(data: src.baseAddress, height: vImagePixelCount(h),
+                                                  width: vImagePixelCount(w), rowBytes: w * 4)
+                        var output = vImage_Buffer(data: dst.baseAddress, height: vImagePixelCount(height),
+                                                   width: vImagePixelCount(width), rowBytes: width * 4)
+                        guard vImageScale_ARGB8888(&input, &output, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
+                        else { throw PDFUnsupported("image resampling") }
+                    }
+                }
+                rgba = reduced
+            }
             let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
             images.append(
                 try ImageResource(
-                    id: id, width: w, height: h, rowBytes: w * 4, format: .premultipliedRGBA8, space: .sRGB, orientation: .up,
+                    id: id, width: width, height: height, rowBytes: width * 4, format: .premultipliedRGBA8, space: .sRGB, orientation: .up,
                     bytes: rgba))
             let t = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
             commands.append(.image(id, try GraphicsCG.transform(t), interpolate == 0))

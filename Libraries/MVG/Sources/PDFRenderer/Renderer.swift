@@ -177,12 +177,48 @@ public actor PDFMetalDocument {
         return output
     }
 
+    // Adjacent antialiased image edges leave a line of paper visible. Only snap
+    // complete image mosaics, preserving fractional placement in mixed artwork.
+    private func mosaicGrid(_ program: PageProgram, pixels: CGSize) throws -> CGSize? {
+        let size = program.geometry.size
+        let scale = CGSize(width: pixels.width / size.width, height: pixels.height / size.height)
+        var tiles = [CGRect]()
+        for command in program.commands {
+            switch command {
+            case .save, .restore: continue
+            case .image(_, let transform, _):
+                let t = try GraphicsCG.transform(transform)
+                guard t.b == 0, t.c == 0, t.a > 0, t.d > 0,
+                      t.a * scale.width >= 1, t.d * scale.height >= 1 else { return nil }
+                tiles.append(CGRect(x: t.tx, y: t.ty, width: t.a, height: t.d))
+            default: return nil
+            }
+        }
+        guard tiles.count > 1 else { return nil }
+        tiles.sort { $0.minY == $1.minY ? $0.minX < $1.minX : $0.minY < $1.minY }
+        // Allow only rounding in the PDF writer's decimal coordinates.
+        let epsilon: CGFloat = 0.001
+        var left: CGFloat = 0, top: CGFloat = 0, bottom: CGFloat = 0
+        for tile in tiles {
+            if left == 0 { bottom = tile.maxY }
+            guard abs(tile.minX - left) < epsilon, abs(tile.minY - top) < epsilon,
+                  abs(tile.maxY - bottom) < epsilon else { return nil }
+            left = tile.maxX
+            if abs(left - size.width) < epsilon {
+                left = 0
+                top = bottom
+            }
+        }
+        return left == 0 && abs(top - size.height) < epsilon ? scale : nil
+    }
+
     private func record(_ program: PageProgram, pixels: CGSize) throws -> DisplayList {
         let rect = CGRect(origin: .zero, size: program.geometry.size)
         let recorder = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
         let paper = try GraphicsCG.path(CGPath(rect: rect, transform: nil))
         try recorder.draw(path: paper, paint: Paint(fill: .solid(SRGBA(1, 1, 1))))
         try recorder.clip(paper, rule: .nonZero)
+        let grid = try mosaicGrid(program, pixels: pixels)
         for command in program.commands {
             switch command {
             case .save: try recorder.save()
@@ -214,7 +250,16 @@ public actor PDFMetalDocument {
                 }
             case .image(let id, let t, let nearest):
                 try recorder.save()
-                try recorder.concat(t)
+                if let grid {
+                    let m = try GraphicsCG.transform(t)
+                    let x = (m.tx * grid.width).rounded(), y = (m.ty * grid.height).rounded()
+                    let w = ((m.tx + m.a) * grid.width).rounded() - x
+                    let h = ((m.ty + m.d) * grid.height).rounded() - y
+                    try recorder.concat(GraphicsCG.transform(CGAffineTransform(
+                        a: w / grid.width, b: 0, c: 0, d: h / grid.height, tx: x / grid.width, ty: y / grid.height)))
+                } else {
+                    try recorder.concat(t)
+                }
                 try recorder.draw(
                     image: id, in: GraphicsCG.rect(CGRect(x: 0, y: 0, width: 1, height: 1)), interpolate: !nearest)
                 try recorder.restore()

@@ -1,6 +1,7 @@
 import EBookLayout
 import CoreTransferable
 import PDFKit
+import struct PDFCore.PDFRedactedCopy
 @_spi(PDFRendering) import struct PDFCore.PDFPagePreview
 import class PDFKit.PDFOutline
 import class PDFKit.PDFDestination
@@ -917,6 +918,7 @@ struct ReaderPDFView: View {
     @State private var savedPageLinkDestination: ReaderPDFPageContent.Link.Destination?
     @GestureState private var pageLinkDrag: (draftIndex: Int?, geometry: PageImageDrag)?
     @State private var pendingPageLinkBounds: CGRect?
+    @State private var redactionResolution = PDFRedactedCopy.Resolution.dpi300
     @State private var redactionStyle = ReaderPDFPageContent.Redaction.blackout
     @State private var redactionQuery = ""
     @State private var searchingRedaction = false
@@ -8212,6 +8214,11 @@ struct ReaderPDFView: View {
                 pdfView.clearSelection()
                 pdfView.clearOCRSelection()
             }
+            Picker("Flattened Copy Resolution", selection: $redactionResolution) {
+                Text("300 DPI").tag(PDFRedactedCopy.Resolution.dpi300)
+                Text("600 DPI").tag(PDFRedactedCopy.Resolution.dpi600)
+            }
+            .pickerStyle(.segmented)
             Text("The exported copy contains flattened pages.")
                 .foregroundStyle(.secondary)
             if selectingRedactionText {
@@ -12234,6 +12241,7 @@ struct ReaderPDFView: View {
                                        searchable: Bool = false, precise: Bool = false) {
         guard canEditBodyText, canStartPDFExport, let document, !regions.isEmpty else { return }
         let pages = pageIDs
+        let resolution = redactionResolution
         redacting = true
         Task {
             defer { redacting = false }
@@ -12247,7 +12255,7 @@ struct ReaderPDFView: View {
                     }.value
                 } else {
                     bytes = try await ReaderPDFPageContent.redactedCopy(of: source, pages: pages, regions: regions,
-                                                                        style: style, searchable: searchable)
+                                                                        style: style, searchable: searchable, resolution: resolution)
                 }
                 guard self.document === document, isTabActive else { return }
                 exportDocument = ReaderPDFExport(data: bytes, filename: String(appLocalized: "\(book.title) - Redacted.pdf"))
