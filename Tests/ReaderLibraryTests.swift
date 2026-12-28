@@ -505,6 +505,15 @@ struct ReaderLibraryTests {
             }
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--epub-pagination" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkNativeEPUBChapterOpening(in: root)
+            try await checkNativeEPUBProgressPreviewAfterUnavailableChapter(in: root)
+            try await checkNativeEPUBStandaloneIllustration(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--hd-covers" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -18597,9 +18606,16 @@ struct ReaderLibraryTests {
         precondition(session.showsBookmark(location))
         precondition(session.bookmarkIDs(on: [leaf], in: opening.layout, page: 0, bookmarks: [savedBookmark])[leaf] == [savedBookmark.id])
         #endif
+        let sourceLayout = try expect(session.layout)
+        let prepared = try expect(await session.preparedTurnLeaf(from: sourceLayout, forward: true))
+        precondition(prepared.0.chapter.spineIndex == 1 && prepared.1 == 1)
+        precondition(session.paginationCounts[0] == 1 && session.paginationCounts[1] == 1)
         let forward = try await session.previewPageTurn(right: true)
         precondition(forward?.layout.chapter.spineIndex == 1 && forward?.index == 1 && session.commitPageTurn(forward!))
         precondition(session.readingOffset == first.upperBound && session.ebookFooter?.pages.first?.number == 3)
+        precondition(session.layout === prepared.0)
+        let reverse = try expect(await session.preparedTurnLeaf(from: prepared.0, forward: false))
+        precondition(reverse.0 === sourceLayout && reverse.1 == 0)
         let backward = try await session.previewPageTurn(right: false)
         precondition(backward?.layout.chapter.spineIndex == 0 && session.commitPageTurn(backward!))
         precondition(session.visibleContinuation?.layout.logicalRange(onPage: 0) == first)

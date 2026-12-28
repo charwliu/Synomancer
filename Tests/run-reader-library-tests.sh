@@ -55,10 +55,15 @@ build_reader_module "$module_dir" PDF PDFCatalogCore "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFCatalogCore.a")
 build_reader_module "$module_dir" PDF PDFLabelCore "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFLabelCore.a")
-for module in PDFObjectStore PDFCore; do
-    build_reader_module "$module_dir" PDF "$module" "${module_flags[@]}"
-    ebook_flags+=("$module_dir/lib$module.a")
-done
+# PDFCore is linked even for EPUB session tests. Mirror its SwiftPM CMap bundle.
+build_reader_module "$module_dir" PDF PDFObjectStore "${module_flags[@]}"
+/usr/bin/ditto Libraries/PDF/Sources/PDFCore/CMaps "$app/Resources/CMaps"
+cat > "$module_dir/PDFResources.swift" <<'SWIFT'
+import Foundation
+extension Bundle { static var module: Bundle { .main } }
+SWIFT
+build_reader_module "$module_dir" PDF PDFCore "${module_flags[@]}" "$module_dir/PDFResources.swift"
+ebook_flags+=("$module_dir/libPDFObjectStore.a" "$module_dir/libPDFCore.a")
 # Standalone swiftc does not synthesize SwiftPM's resource bundle accessor.
 # Keep the real shader sources in the test application for MVG page previews.
 /usr/bin/ditto Libraries/MVG/Sources/MVG/Kernels "$app/Resources/Kernels"

@@ -182,8 +182,12 @@ import EBookLayout
     }
 
     public func frame(_ snapshot: EBookTextSpreadSnapshot) async throws -> EBookMetalFrame {
+        try await spreadOutput(snapshot).image
+    }
+
+    fileprivate func spreadOutput(_ snapshot: EBookTextSpreadSnapshot) async throws -> Output {
         let modes = [GlyphMode.replay(snapshot.leading.surface), .replay(snapshot.following.surface)]
-        return try await render(viewport: snapshot.viewport, mode: modes.first { $0 != .paths } ?? .paths) {
+        return try await output(viewport: snapshot.viewport, mode: modes.first { $0 != .paths } ?? .paths) {
             // Keep each chapter's font and image scope on its own list. Submit exactly one output.
             let root = try viewportRecorder(crop: snapshot.pageCrop)
             let identity = identityMatrix
@@ -507,7 +511,7 @@ import EBookLayout
         fileprivate func draw(_ renderer: EBookMetalPageRenderer, update: ScrollFrame.Update?) async throws -> EBookMetalPageRenderer.Output {
             switch self {
             case .page(let page): try await renderer.pageOutput(page, window: true)
-            case .spread(let spread): .init(image: try await renderer.frame(spread), tile: nil)
+            case .spread(let spread): try await renderer.spreadOutput(spread)
             case .viewport(let viewport): try await renderer.scrollOutput(viewport, update: update)
             case .fixed(let viewport): .init(image: try await renderer.frame(viewport), tile: nil)
             }
@@ -517,6 +521,33 @@ import EBookLayout
     // Scope belongs to one immutable layout (including paper, typography and book).
     // Bitmap IDs alone are local to a capture. Compare the actual decoded pixels.
     struct Key: Equatable, Sendable {
+        private let leading: LeafKey
+        private let following: LeafKey?
+        private let crop: Rect2D
+        var imageBytes: Int { leading.imageBytes + (following?.imageBytes ?? 0) }
+
+        init?(_ frame: Frame, continuous: Bool = false) {
+            switch frame {
+            case .page(let page):
+                guard continuous || page.staticPaper, let leaf = LeafKey(page) else { return nil }
+                leading = leaf
+                following = nil
+                crop = page.pageCrop
+            case .spread(let pair):
+                // Only the leading leaf paints paper. Never reuse transient markup,
+                // table offsets or animated resources from either chapter.
+                guard pair.leading.staticPaper, pair.following.staticCompanion,
+                      let left = LeafKey(pair.leading), let right = LeafKey(pair.following, companion: true)
+                else { return nil }
+                leading = left
+                following = right
+                crop = pair.pageCrop
+            default: return nil
+            }
+        }
+    }
+
+    private struct LeafKey: Equatable, Sendable {
         struct Bitmap: Equatable, Sendable {
             let rect: Rect2D
             let width, height: Int
@@ -532,12 +563,11 @@ import EBookLayout
         let capture: UUID?
         let tableOrigin: Point2D?
 
-        init?(_ frame: Frame, continuous: Bool = false) {
-            guard case .page(let page) = frame, continuous || page.staticPaper else { return nil }
+        init?(_ page: EBookTextPageSnapshot, companion: Bool = false) {
             // An animated poster belongs to its live player. Retaining the
             // backing tile in the neighbor cache duplicates the working set.
             guard page.surface.artwork.animations.isEmpty else { return nil }
-            capture = page.staticContent ? nil : page.captureID
+            capture = page.staticContent || companion ? nil : page.captureID
             tableOrigin = page.tableViewport?.contentOrigin
             let art = page.surface.artwork
             scope = art.body?.layoutScope ?? art.resources.scope

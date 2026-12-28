@@ -5,6 +5,7 @@ import EBookLayout
 /// One text page, including its already positioned glyphs and active markup.
 @_spi(Reader) public struct EBookTextPageSnapshot: Sendable {
     package let surface: EBookArtworkSurface
+    package let staticCompanion: Bool
     package let staticPaper: Bool
     package let captureID = UUID()
     package let staticContent: Bool
@@ -79,8 +80,10 @@ import EBookLayout
             return nil
         }
         try Task.checkCancellation()
-        staticContent = page.fillsPaper && !page.tableOnly && page.selection == nil
+        let unmarked = !page.tableOnly && page.selection == nil
             && page.highlights.isEmpty && page.rubyMatch == nil
+        staticContent = page.fillsPaper && unmarked
+        staticCompanion = !page.fillsPaper && unmarked && page.tableViewport == nil
         staticPaper = staticContent && page.tableViewport == nil
         surface = EBookArtworkSurface(artwork: capture.artwork, viewport: viewport)
         tableViewport = page.tableViewport

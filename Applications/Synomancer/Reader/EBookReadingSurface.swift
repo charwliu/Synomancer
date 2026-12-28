@@ -352,7 +352,9 @@ struct EBookReadingSurface: View {
             } else {
                 published?.updates?.pending = nil
                 player = pageClock.next ?? EBookImagePlayback()
+                let captureStart = ContinuousClock.now
                 frame = try player.capture { try request.capture() }
+                EBookTiming.record("frame.capture", since: captureStart)
                 if request.mode == .continuous && request.animates && player.hasAnimations {
                     let pages = Set(request.sheets.map { pageAddress(in: $0.layout, index: $0.index) })
                     if pages != animatedScrollPages {
@@ -365,7 +367,13 @@ struct EBookReadingSurface: View {
                     }
                 }
                 if request.mode == .paged { pageClock.publish(player) }
+                let renderStart = ContinuousClock.now
+                let hits = metalWindow.pageHits
+                let promotions = metalWindow.promotions
                 raster = try await renderPoster(frame, player: player, animates: request.animates)
+                let phase = metalWindow.pageHits != hits ? "frame.hit" :
+                    (metalWindow.promotions != promotions ? "frame.promoted" : "frame.render")
+                EBookTiming.record(phase, since: renderStart)
             }
             try Task.checkCancellation()
             let animation = request.animates && player.hasAnimations
@@ -404,7 +412,7 @@ struct EBookReadingSurface: View {
                 }
                 return
             }
-            guard case .page = frame, let sheet = request.sheets.first else { return }
+            guard request.mode == .paged, let sheet = request.sheets.first else { return }
             let forward = previous.map {
                 $0.layout === sheet.layout ? $0.index <= sheet.index :
                     $0.layout.chapter.spineIndex < sheet.layout.chapter.spineIndex
@@ -423,10 +431,15 @@ struct EBookReadingSurface: View {
             // Keep speculative captures out of the visible cursor. A poster
             // with live resources must be captured again by its own player.
             let probe = EBookImagePlayback()
-            if let page = try? probe.capture({ try EBookTextPageSnapshot(neighbor, pixelsPerPoint: request.scale) }),
-               !probe.hasAnimations {
-                metalWindow.prefetch(.page(page))
+            let prepared = try? probe.capture { () throws -> EBookMetalWindow.Frame? in
+                if let continuation = target.0.pages[target.1].continuation {
+                    let following = EBookNativePage(layout: continuation.layout, index: 0)
+                    return try EBookTextSpreadSnapshot(leading: neighbor, following: following,
+                                                       pixelsPerPoint: request.scale).map { .spread($0) }
+                }
+                return try EBookTextPageSnapshot(neighbor, pixelsPerPoint: request.scale).map { .page($0) }
             }
+            if let prepared, !probe.hasAnimations { metalWindow.prefetch(prepared) }
         } catch is CancellationError {
             return
         } catch {
