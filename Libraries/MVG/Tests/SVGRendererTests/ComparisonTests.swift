@@ -7074,27 +7074,56 @@ extension ComparisonTests {
                 <svg width="64" height="64"><g fill="#39d" opacity="\(alpha)">\(body)</g></svg>
                 """)
                 let label = "small-clip-\(index)-\(alpha)"
-                let metal = try await compare(drawing, label: label, replayRegions: [
-                    PixelRegion(x: 13, y: 21, width: 26, height: 29)
-                ])
-                for pixels in [try system(drawing, 64, 64), metal] {
-                    var peak = [Int](repeating: 0, count: 4)
-                    let rgba = [51.0, 153, 221, 255]
-                    for y in 0..<64 {
-                        for x in 0..<64 {
-                            let coverage = diskCoverage(radius: 15, left: abs(Double(x) - 31.5) - 0.5,
-                                                        bottom: abs(Double(y) - 31.5) - 0.5)
-                            for c in rgba.indices {
-                                let expected = Int((rgba[c] * alpha * coverage).rounded())
-                                peak[c] = max(peak[c], abs(Int(pixels[4 * (64 * y + x) + c]) - expected))
-                            }
-                        }
-                    }
-                    print(label, "peak", peak)
+                try await checkSmallDisk(drawing, label: label, alpha: alpha)
+            }
+        }
+    }
+
+    func testSmallCircularMaskCoverage() async throws {
+        // The same device disk produced by a user-space or object-box mask.
+        // A black alpha mask distinguishes alpha sampling from luminance.
+        for objectBox in [false, true] {
+            let units = objectBox ? "objectBoundingBox" : "userSpaceOnUse"
+            let circle = objectBox ? #"cx=".5" cy=".5" r=".5""# : #"cx="32" cy="32" r="15""#
+            for (mode, ink, opacity, alpha) in [
+                ("luminance", "lightgray", 1.0, 211.0 / 255),
+                ("luminance", "white", 0.8, 0.8),
+                ("alpha", "black", 1.0, 1.0),
+                ("alpha", "black", 0.8, 0.8)
+            ] {
+                let drawing = try scene("""
+                <svg width="64" height="64">
+                  <mask id="m" mask-type="\(mode)" maskContentUnits="\(units)">
+                    <circle \(circle) fill="\(ink)" fill-opacity="\(opacity)"/>
+                  </mask>
+                  <rect x="17" y="17" width="30" height="30" fill="#39d" mask="url(#m)"/>
+                </svg>
+                """)
+                try await checkSmallDisk(drawing, label: "small-mask-\(units)-\(mode)-\(opacity)", alpha: alpha)
+            }
+        }
+    }
+
+    private func checkSmallDisk(_ drawing: SVGScene, label: String, alpha: Double) async throws {
+        let metal = try await compare(drawing, label: label, replayRegions: [
+            PixelRegion(x: 13, y: 21, width: 26, height: 29)
+        ])
+        for pixels in [try system(drawing, 64, 64), metal] {
+            var peak = [Int](repeating: 0, count: 4)
+            let rgba = [51.0, 153, 221, 255]
+            for y in 0..<64 {
+                for x in 0..<64 {
+                    let coverage = diskCoverage(radius: 15, left: abs(Double(x) - 31.5) - 0.5,
+                                                bottom: abs(Double(y) - 31.5) - 0.5)
                     for c in rgba.indices {
-                        XCTAssertLessThanOrEqual(peak[c], Int(ceil(rgba[c] * alpha * sqrt(2.0) / 16)), label)
+                        let expected = Int((rgba[c] * alpha * coverage).rounded())
+                        peak[c] = max(peak[c], abs(Int(pixels[4 * (64 * y + x) + c]) - expected))
                     }
                 }
+            }
+            print(label, "peak", peak)
+            for c in rgba.indices {
+                XCTAssertLessThanOrEqual(peak[c], Int(ceil(rgba[c] * alpha * sqrt(2.0) / 16)), label)
             }
         }
     }

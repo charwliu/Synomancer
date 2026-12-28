@@ -158,7 +158,7 @@ struct Encoding {
                     } else {
                         flags |= draw.path.curveStyle(transform: t, isClip: false)
                     }
-                case .paint(.solid) where draw.path.pageFill:
+                case .paint(.solid) where draw.path.pageFill || draw.path.coverageInput:
                     flags |= draw.path.ovalStyle(transform: t, usage: .translucentFill)
                 case .clip(.clip, 1):
                     if translucentDepth != nil {
@@ -478,13 +478,13 @@ private extension VectorPath {
         }
         let minimumChord: Float = 224
         var longChords = true
-        // For ordinary page disks, limit the cubic quarter-circle's radial
-        // overshoot (~0.000273 R) to 1/32 pixel: chord <= 160, R <= 113.14.
-        let pageDisk = (usage == .fill || usage == .translucentFill) && pageFill
-        // Keep small disk clips as precise as page fills, including inside
-        // opacity groups. Preserve the original offscreen fill threshold.
-        let minCircularChord: Float = usage == .fill && !pageDisk ? 32 : 16
-        var circularCoverage = usage != .fill || coverageInput || pageDisk
+        // Limit new page and translucent disk refinements to 1/32 pixel
+        // cubic radial overshoot. Opaque masks retain large oval coverage.
+        let boundedDisk = usage == .translucentFill || (usage == .fill && pageFill)
+        // Mask and clip coverage needs the same small chords as page fills.
+        // Ordinary offscreen filter inputs still skip this refinement.
+        let minCircularChord: Float = 16
+        var circularCoverage = usage != .fill || coverageInput || pageFill
         var from = start
         for command in commands[1...4] {
             guard case .cubic(let a, let b, let end) = command else { return 0 }
@@ -496,7 +496,7 @@ private extension VectorPath {
             let span2 = squaredSpan(chord)
             if span2 < minimumChord * minimumChord { longChords = false }
             if circularCoverage {
-                circularCoverage = span2 >= minCircularChord * minCircularChord && (!pageDisk || span2 <= 160 * 160)
+                circularCoverage = span2 >= minCircularChord * minCircularChord && (!boundedDisk || span2 <= 160 * 160)
                     && circularHandles(a - from, end - b, transform)
             }
             from = end
