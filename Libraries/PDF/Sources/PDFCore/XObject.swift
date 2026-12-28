@@ -71,7 +71,7 @@ extension Interpreter {
             guard case .solid(let color) = state.fill else {
                 throw PDFUnsupported("image opacity")
             }
-            var profile: CGColorSpace?
+            var profile: PDFColorProfile?
             let channels: Int
             switch name(d, "ColorSpace") {
             case "DeviceRGB": channels = 3
@@ -84,13 +84,13 @@ extension Interpreter {
                     String(cString: tag) == "ICCBased", CGPDFArrayGetStream(space, 1, &icc), let icc
                 else { throw PDFUnsupported("image color space") }
                 profile = try iccProfile(icc)
-                channels = profile?.numberOfComponents ?? 0
-                guard channels == 1 || channels == 3 else { throw PDFUnsupported("ICC components") }
+                channels = profile?.space.numberOfComponents ?? 0
+                guard channels == 1 || channels == 3 || channels == 4 else { throw PDFUnsupported("ICC components") }
             }
             let ranges =
                 has(d, "Decode")
                 ? try numbers(list(d, "Decode"), channels * 2)
-                : Array(repeating: [0.0, 1.0], count: channels).flatMap { $0 }
+                : profile?.limits ?? Array(repeating: [0.0, 1.0], count: channels).flatMap { $0 }
             var interpolate: CGPDFBoolean = 0
             CGPDFDictionaryGetBoolean(d, "Interpolate", &interpolate)
             // Keep native samples for semantic programs, nearest sampling and zoomed views.
@@ -110,8 +110,8 @@ extension Interpreter {
             var format = CGPDFDataFormat.raw
             let samples = try require(CGPDFStreamCopyData(s, &format))
             imageBytes += width * height * 4
-            var rgba = channels == 4 ? [] : [UInt8](repeating: 255, count: w * h * 4)
-            if channels == 4 {
+            var rgba = channels == 4 && profile == nil ? [] : [UInt8](repeating: 255, count: w * h * 4)
+            if channels == 4 && profile == nil {
                 let raster = try PDFDeviceRaster(width: w, bits: 8, space: .name("DeviceCMYK"),
                                                  decode: ranges, resources: nil)
                 var ink = samples as Data
@@ -128,7 +128,7 @@ extension Interpreter {
                 rgba = try raster.expand(ink, width: w, height: h, intent: name(d, "Intent").map(renderingIntent) ?? state.intent)
             } else if format == .jpegEncoded || profile != nil {
                 let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
-                guard !has(d, "Decode"), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+                guard profile != nil || !has(d, "Decode"), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
                     var target = vImage_CGImageFormat(
                         bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
                         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -137,7 +137,8 @@ extension Interpreter {
                 var jpegSource: CGImageSource?
                 defer { if let jpegSource { CGImageSourceRemoveCacheAtIndex(jpegSource, 0) } }
                 let input: CGImage
-                if format == .jpegEncoded {
+                let remap = profile?.limits != nil || has(d, "Decode")
+                if format == .jpegEncoded && !remap && channels != 4 {
                     guard CFDataGetLength(samples) <= 32 << 20,
                         let source = CGImageSourceCreateWithData(samples, [kCGImageSourceShouldCache: false] as CFDictionary),
                         let image = CGImageSourceCreateImageAtIndex(
@@ -145,12 +146,23 @@ extension Interpreter {
                         image.width == w, image.height == h, image.colorSpace?.numberOfComponents == channels
                     else { throw PDFUnsupported("JPEG dimensions or color") }
                     jpegSource = source
-                    input = try profile.map { try require(image.copy(colorSpace: $0), "JPEG profile") } ?? image
+                    input = try profile.map { try require(image.copy(colorSpace: $0.space), "JPEG profile") } ?? image
                 } else {
-                    guard format == .raw, CFDataGetLength(samples) == w * h * channels, let profile,
-                          let provider = CGDataProvider(data: samples),
+                    let profile = try require(profile, "ICC image profile")
+                    var bytes = samples as Data
+                    if format == .jpegEncoded {
+                        let params = dict(d, "DecodeParms")
+                        let transform = try params.flatMap { try has($0, "ColorTransform") ? integer($0, "ColorTransform") : nil }
+                        let decoded = bytes.withUnsafeBytes {
+                            RasterDecoder.jpegSamples($0, width: w, height: h, components: channels, transform: transform)
+                        }
+                        bytes = try require(decoded, "ICC JPEG").samples
+                    } else if format != .raw { throw PDFUnsupported("ICC image encoding") }
+                    guard bytes.count == w * h * channels else { throw PDFUnsupported("ICC sample length") }
+                    if remap { bytes = try profile.imageSamples(bytes, decode: ranges) }
+                    guard let provider = CGDataProvider(data: bytes as CFData),
                           let image = CGImage(width: w, height: h, bitsPerComponent: 8,
-                              bitsPerPixel: 8 * channels, bytesPerRow: w * channels, space: profile,
+                              bitsPerPixel: 8 * channels, bytesPerRow: w * channels, space: profile.space,
                               bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
                               decode: nil, shouldInterpolate: interpolate != 0, intent: intent)
                     else { throw PDFUnsupported("ICC image samples") }

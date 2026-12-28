@@ -146,7 +146,7 @@ final class Interpreter {
     var strikes = [StrikeKey: Strike]()
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [Dict: PageFont]()
-    var profiles = [Stream: CGColorSpace]()
+    var profiles = [Stream: PDFColorProfile]()
     var profileBytes = 0
     var outlines = PageOutlines()
     var batches = [FontID: OutlineBatch]()
@@ -492,7 +492,7 @@ final class Interpreter {
                     switch op {
                     case "g", "G": space = .gray
                     case "rg", "RG": space = .rgb
-                    default: space = .profile(CGColorSpaceCreateDeviceCMYK())
+                    default: space = .profile(PDFColorProfile(CGColorSpaceCreateDeviceCMYK()))
                     }
                     try state.setPaint(space, values: nums(space.count), stroking: op == op.uppercased())
                 case "m": path.move(to: point(try nums(2), 0))

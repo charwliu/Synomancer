@@ -1613,6 +1613,80 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testICCComponentRanges() async throws {
+        let profile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)?.copyICCData()) as Data
+        let hex = profile.map { String(format: "%02X", $0) }.joined() + ">"
+        func sample(_ commands: String, range: String = ".25 .75 .25 .75 .25 .75",
+                    decode: String = "", jpeg: Data? = nil) -> Data {
+            let bytes = jpeg.map { $0.map { String(format: "%02X", $0) }.joined() + ">" } ?? "000000404040>"
+            let filter = jpeg == nil ? "/ASCIIHexDecode" : "[/ASCIIHexDecode /DCTDecode]"
+            let resources = """
+            /Resources << /ColorSpace << /P [/ICCBased 10 0 R] >> /XObject << /I 11 0 R >>
+            /Shading << /A 12 0 R /M 13 0 R >> >>
+            """
+            let mesh = "0000000000FF00FFFFFF00FF000000FFFFFFFFFF>"
+            return fixture(commands, annotation: resources, extraObjects: [
+                "<< /N 3 /Range [\(range)] /Filter /ASCIIHexDecode /Length \(hex.count) >>\nstream\n\(hex)\nendstream",
+                """
+                << /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8
+                /ColorSpace [/ICCBased 10 0 R] \(decode) /Filter \(filter) /Length \(bytes.count) >>
+                stream
+                \(bytes)
+                endstream
+                """,
+                """
+                << /ShadingType 2 /Coords [16 20 80 20] /ColorSpace /P
+                /Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0] /C1 [1 1 1] /N 1 >> >>
+                """,
+                """
+                << /ShadingType 5 /VerticesPerRow 2 /BitsPerCoordinate 8 /BitsPerComponent 8
+                /ColorSpace [/ICCBased 10 0 R] /Decode [16 80 20 60 0 1 0 1 0 1]
+                /Filter /ASCIIHexDecode /Length \(mesh.count) >>
+                stream
+                \(mesh)
+                endstream
+                """
+            ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func red(_ data: Data, _ x: Int) -> Int { Int(data[(90 * 240 + (x - 8) * 3) * 4 + 2]) }
+        let solid = try await pixels(sample("/P cs 0 0 0 scn 16 20 32 40 re f 1 1 1 sc 48 20 32 40 re f"))
+        XCTAssertEqual(red(solid, 24), 64, accuracy: 2)
+        XCTAssertEqual(red(solid, 72), 191, accuracy: 2)
+        for op in ["/A sh", "/M sh"] {
+            let image = try await pixels(sample(op))
+            for (x, expected) in [(24,64), (40,96), (48,128), (56,159), (72,191)] {
+                XCTAssertEqual(red(image, x), expected, accuracy: 2, "\(op) x=\(x)")
+            }
+        }
+        let paint = "q 64 0 0 40 16 20 cm /I Do Q"
+        let image = try await pixels(sample(paint))
+        XCTAssertEqual(red(image, 24), 64, accuracy: 2)
+        XCTAssertEqual(red(image, 72), 96, accuracy: 2)
+        let reverse = try await pixels(sample(paint, decode: "/Decode [.75 .25 .75 .25 .75 .25]"))
+        XCTAssertEqual(red(reverse, 24), 191, accuracy: 2)
+        XCTAssertEqual(red(reverse, 72), 159, accuracy: 2)
+        let explicit = try await pixels(sample(paint, decode: "/Decode [0 1 0 1 0 1]"))
+        XCTAssertEqual(red(explicit, 72), 64, accuracy: 2)
+        let jpeg = try await pixels(sample(paint, jpeg: Self.redJPEG))
+        XCTAssertEqual(red(jpeg, 24), 191, accuracy: 2)
+        let clean = try PDFRedactedCopy(source: sample("/M sh"), pageCount: 1,
+            regions: [1: [CGRect(x: 40, y: 25, width: 12, height: 25)]], style: .erase).data
+        let reopened = try await pixels(clean)
+        XCTAssertEqual(red(reopened, 48), 255)
+        XCTAssertEqual(red(reopened, 24), 64, accuracy: 2)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("icc-range-erased.pdf"))
+        }
+        for bad in ["0 1", ".8 .2 0 1 0 1", "0 1 0 1 0 2"] {
+            XCTAssertThrowsError(try program(sample("/M sh", range: bad)))
+        }
+        XCTAssertThrowsError(try program(sample(paint, decode: "/Decode [0 1]")))
+    }
+
     @MainActor func testRawICCScanDisplaysOnMetal() async throws {
         let output = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: output))
@@ -2259,11 +2333,13 @@ final class ProgramTests: XCTestCase {
         XCTAssertFalse(glyph.stencil)
     }
 
+    private static let redJPEG = Data(base64Encoded:
+        "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAABAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAACQr/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCL4Ap1/D//2Q==")
+
     @MainActor func testInlineJPEGAndCMYK() async throws {
         // Constant red JFIF and Adobe CMYK cyan. Place an apparent end marker
         // and EI inside a length-delimited comment before the actual scan.
-        var red = try XCTUnwrap(Data(base64Encoded:
-            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAABAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAACQr/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCL4Ap1/D//2Q=="))
+        var red = try XCTUnwrap(Self.redJPEG)
         red.insert(contentsOf: [255,254,0,8,255,217,32,69,73,32], at: 2)
         let cyan = try XCTUnwrap(Data(base64Encoded:
             "/9j/7gAOQWRvYmUAZAAAAAAC/9sAQwABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB/9sAQwEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB/8AAFAgAAQACBAERAAIRAQMRAQQRAP/EABUAAQEAAAAAAAAAAAAAAAAAAAkK/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABUBAQEAAAAAAAAAAAAAAAAAAAkK/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAA4EAQACEQMRBAAAPwAXxTr+F/D/2Q=="))

@@ -14,6 +14,8 @@ extension Interpreter {
     /// a byte boundary even when its coordinates and colors are bit-packed.
     func meshShading(_ source: Stream, fields: Dict, type: Int, space: PaintSpace, opacity: Double) throws {
         let channels = space.count
+        let limits: [Double]?
+        if case .profile(let profile) = space { limits = profile.limits } else { limits = nil }
         guard [1, 3, 4].contains(channels) else { throw PDFUnsupported("mesh color space") }
         let hasFunction = has(fields, "Function")
         let inputs = hasFunction ? 1 : channels
@@ -177,7 +179,8 @@ extension Interpreter {
                     let color = ramp?.evaluate(value.x) ?? value
                     let offset = 4 * (y * width + x)
                     for i in 0..<channels {
-                        pixels[offset + i] = UInt8((min(1, max(0, color[i])) * 255).rounded())
+                        let low = limits?[2 * i] ?? 0, high = limits?[2 * i + 1] ?? 1
+                        pixels[offset + i] = UInt8((min(high, max(low, color[i])) * 255).rounded())
                     }
                     if channels == 4 { coverage[offset / 4] = 255 }
                     else {
@@ -191,7 +194,7 @@ extension Interpreter {
             }
         }
         if case .profile(let profile) = space {
-            try convertMesh(&pixels, coverage: coverage, profile: profile)
+            try convertMesh(&pixels, coverage: coverage, profile: profile.space)
         }
         imageBytes += pixels.count
         let id = try ImageID(scope: scope, key: String(images.count), revision: 0)

@@ -109,7 +109,20 @@ extension Interpreter {
             if let last = stops.last, last.offset == offset, last.color == value { return }
             stops.append(try ColorStop(offset: offset, color: value))
         }
-        try shadingComponents(fields, domain: domain, channels: space.count, stop: stop)
+        if case .profile(let profile) = space, let limits = profile.limits {
+            var previous: (Double, [Double])?
+            try shadingComponents(fields, domain: domain, channels: space.count) { t, color in
+                if let (lo, a) = previous, t > lo {
+                    for u in crossings(a, color, limits) {
+                        try stop(lo + u * (t - lo), a.indices.map { a[$0] + u * (color[$0] - a[$0]) })
+                    }
+                }
+                try stop(t, color)
+                previous = (t, color)
+            }
+        } else {
+            try shadingComponents(fields, domain: domain, channels: space.count, stop: stop)
+        }
         return stops
     }
 
@@ -275,6 +288,19 @@ extension Interpreter {
         }
     }
 
+    /// Insert stops where an interpolated component enters or leaves its
+    /// permitted range. Clamping only the endpoints changes the slope.
+    private func crossings(_ a: [Double], _ b: [Double], _ limits: [Double]) -> [Double] {
+        var result = Set<Double>()
+        for c in a.indices where a[c] != b[c] {
+            for bound in limits[(2 * c)...(2 * c + 1)] {
+                let u = (bound - a[c]) / (b[c] - a[c])
+                if u > 0 && u < 1 { result.insert(u) }
+            }
+        }
+        return result.sorted()
+    }
+
     private func sampledShading(_ data: Stream, domain: [Double], channels: Int,
                                 stop: (Double, [Double]) throws -> Void) throws {
         let fn = try require(CGPDFStreamGetDictionary(data))
@@ -331,14 +357,7 @@ extension Interpreter {
         try stop(0, clipped(a))
         for hi in cuts.sorted().dropFirst() {
             let b = values(hi)
-            var crossings = Set<Double>()
-            for c in components where a[c] != b[c] {
-                for bound in limits[(2*c)...(2*c+1)] {
-                    let u = (bound - a[c]) / (b[c] - a[c])
-                    if u > 0 && u < 1 { crossings.insert(u) }
-                }
-            }
-            for u in crossings.sorted() {
+            for u in crossings(a, b, limits) {
                 try stop(lo + u * (hi - lo), clipped(components.map { a[$0] + u * (b[$0] - a[$0]) }))
             }
             try stop(hi, clipped(b))

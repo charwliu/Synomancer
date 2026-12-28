@@ -127,7 +127,7 @@ extension Interpreter {
             switch space {
             case .gray where maskDepth > 0: break
             case .rgb: break
-            case .profile(let profile) where profile.model == .rgb: break
+            case .profile(let profile) where profile.space.model == .rgb: break
             default: throw PDFUnsupported("group blending color space")
             }
         }
