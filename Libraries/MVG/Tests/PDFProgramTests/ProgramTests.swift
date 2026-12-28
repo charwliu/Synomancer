@@ -2970,6 +2970,58 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try PDFEditingDocument.merging([("one", book), ("two", fixture("", catalog: "/Perms << >>"))]))
     }
 
+    @MainActor func testExportMultilingualTextWidgets() async throws {
+        let original = try stringToken("中文 AB")
+        let password = try stringToken("密码")
+        let source = fixture("", annotation: "/Annots [12 0 R 14 0 R 15 0 R]", second: "",
+            catalog: "/AcroForm << /Fields [13 0 R 14 0 R 15 0 R] >>", extraObjects: [
+                "<< /Subtype /Widget /F 4 /Parent 13 0 R /Rect [10 44 86 68] /P 3 0 R >>",
+                "<< /FT /Tx /T (Label) /V \(original) /Kids [12 0 R] /Q 1 >>",
+                "<< /Subtype /Widget /FT /Tx /T (Secret) /Ff 8192 /V \(password) /Rect [10 12 42 30] >>",
+                "<< /Subtype /Widget /FT /Tx /T (Custom) /V \(original) /Rect [46 12 84 30] /AP << /N 5 0 R >> >>"
+            ])
+        let editor = try PDFEditingDocument(data: source)
+        let revision = await editor.revision
+        let parts = try await editor.split(before: 2, expected: revision)
+        let all = try await editor.exportPages([1, 2], expected: revision)
+        let unchanged = await editor.data
+        XCTAssertEqual(unchanged, source)
+        XCTAssertNil(parts.later.range(of: Data(original.utf8)))
+        for data in [parts.earlier, all] {
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            try withExtendedLifetime(doc) {
+                let items = try XCTUnwrap(list(try XCTUnwrap(doc.page(at: 1)?.dictionary), "Annots"))
+                func widget(_ i: Int) throws -> Dict {
+                    var value: Dict?
+                    XCTAssertTrue(CGPDFArrayGetDictionary(items, i, &value))
+                    return try XCTUnwrap(value)
+                }
+                let normal = try XCTUnwrap(stream(try XCTUnwrap(dict(widget(0), "AP")), "N"))
+                XCTAssertGreaterThan(try decoded(normal).count, 100)
+                XCTAssertNil(try dict(widget(1), "AP"))
+                let existing = try XCTUnwrap(stream(try XCTUnwrap(dict(widget(2), "AP")), "N"))
+                XCTAssertTrue(try decoded(existing).isEmpty)
+            }
+            let reader = try PDFReadingDocument(data: data)
+            let values = try await reader.annotations(1)
+            XCTAssertEqual(values.first?.field?.value, "中文 AB")
+            XCTAssertNil(values[1].field?.value)
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            XCTAssertTrue(bytes.prefix(240 * 70 * 4).contains { $0 < 100 })
+        }
+        let reopened = try PDFEditingDocument(data: parts.earlier)
+        try await reopened.apply([.init(page: 1, action: .setText(index: 0, value: "修改后"))], expected: reopened.revision)
+        let changed = await reopened.data
+        let annotations = try await PDFReadingDocument(data: changed).annotations(1)
+        XCTAssertEqual(annotations.first?.field?.value, "修改后")
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            for (key, data) in [("export", parts.earlier), ("edited", changed)] {
+                try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("widget-\(key).pdf"))
+            }
+        }
+    }
+
     func testExportPreservesInheritedFormFonts() throws {
         func export(_ parent: String = "", _ defaults: String = "", type: String = "Tx") throws -> Data {
             let data = fixture("", annotation: "/Annots [12 0 R]", second: "",

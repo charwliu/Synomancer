@@ -20,11 +20,65 @@ extension PDFEditingDocument {
         guard revision == expected, calculation == nil else { throw PDFUnsupported("stale edit") }
         try Task.checkCancellation()
         let retained = try Self.retaining(data, pages: pages.sorted())
-        let copy = try PDFObjectStore(retained).mergedCopy()
+        let copy = try Self.exportWithTextAppearances(retained)
         let document = try Self.open(copy)
         guard document.numberOfPages == pages.count, try PDFObjectStore(copy).pages.count == pages.count,
               try PDFCatalogInspection(document).allowsEditing else { throw PDFUnsupported("page export") }
         return copy
+    }
+
+    /// A viewer rebuilding a missing appearance from a Latin default font can
+    /// lose the non-Latin text. Keep V editable and save an independent normal
+    /// appearance in the exported graph, without changing the source revision.
+    private static func exportWithTextAppearances(_ source: Data) throws -> Data {
+        let store = try PDFObjectStore(source)
+        let doc = try open(source)
+        defer { withExtendedLifetime(doc) {} }
+        guard let catalog = doc.catalog, let defaults = dict(catalog, "AcroForm"), !has(defaults, "XFA")
+        else { return try store.mergedCopy() }
+        var written = Set<PDFObjectReference>()
+        for (index, pageRef) in store.pages.enumerated() {
+            try Task.checkCancellation()
+            guard let page = doc.page(at: index + 1)?.dictionary, let items = list(page, "Annots") else { continue }
+            let fields = try require(store.object(pageRef).dictionary)
+            let values = try require(store.resolve(require(fields["Annots"])).array)
+            guard values.count == CGPDFArrayGetCount(items) else { throw PDFUnsupported("export annotation order") }
+            var direct = [Int: Data]()
+            for (i, value) in values.enumerated() {
+                if i.isMultiple(of: 256) { try Task.checkCancellation() }
+                var native: Dict?
+                guard CGPDFArrayGetDictionary(items, i, &native), let item = native,
+                      name(item, "Subtype") == "Widget", !has(item, "AP"),
+                      let info = try? WidgetInfo(item), info.field.type == "Tx", !info.field.password,
+                      let text = info.field.value, !text.canBeConverted(to: .windowsCP1252) else { continue }
+                if let ref = value.reference, written.contains(ref) { continue }
+                // Preserve unsupported rich, rotated or oversized fields unchanged.
+                let appearance: GeneratedAppearance
+                do { appearance = try GeneratedAppearance(item, defaults: defaults) }
+                catch is PDFUnsupported { continue }
+                let form = try appearance.write(to: store)
+                let widget = try store.dictionary(value)
+                let bytes = try PDFObjectStore.encode(widget, replacing: ["AP": Data("<< /N \(form.token) >>".utf8)])
+                if let ref = value.reference {
+                    try store.replace(ref, with: bytes)
+                    written.insert(ref)
+                } else {
+                    direct[i] = bytes
+                }
+            }
+            if !direct.isEmpty {
+                var array = Data("[".utf8)
+                for (i, value) in values.enumerated() {
+                    array.append(direct[i] ?? value.raw)
+                    array.append(32)
+                }
+                array.append(93)
+                try store.replace(pageRef, with: PDFObjectStore.encode(fields, replacing: ["Annots": array]))
+                written.insert(pageRef)
+            }
+        }
+        if written.isEmpty { return try store.mergedCopy() }
+        return try PDFObjectStore(store.export()).mergedCopy()
     }
 
     /// Split before a one-based physical page. Both copies use the same
