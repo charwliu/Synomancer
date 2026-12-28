@@ -1672,6 +1672,31 @@ final class ResvgSuiteTests: XCTestCase {
                     }
                 }
                 switch name {
+                case "paint-servers/pattern/self-recursive.svg", "paint-servers/pattern/self-recursive-on-child.svg":
+                    // The recursive fill disappears. The green stroke remains.
+                    // Avoid the rounded target boundary and its dark blue stroke.
+                    checkGridInterior(bytes, name: name)
+                case "structure/image/external-png.svg", "masking/clip/simple-case.svg":
+                    let strip = 1.5 * 500 / 80 - 9.0
+                    for x in [9, 490] {
+                        for y in [9, 490] {
+                            checkPixel(x, y, [0, 0, 0, 255 * (1 - (1 - strip) * (1 - strip))])
+                        }
+                    }
+                case "structure/image/recursive-2.svg":
+                    for x in [57, 442] {
+                        for y in [57, 442] { checkPixel(x, y, [0, 0, 0, 255 * 0.75]) }
+                    }
+                case "text/text-decoration/all-types-inline.svg",
+                     "text/text-decoration/all-types-inline-no-spaces.svg",
+                     "text/text-decoration/all-types-inline-comma-separated.svg":
+                    // Noto Sans T and e at 120 px/em, 1.25 px half-stroke.
+                    let tx = 125 + 10 * 0.12 + 1.25 - 127
+                    let ty = 250 - 635 * 0.12 - 1.25 - 172
+                    let ex = 125 + 999 * 0.12 - 1.25 - 243
+                    let ey = 250 - 251 * 0.12 - 1.25 - 218
+                    checkPixel(127, 172, [0, 128 * (1 - (1 - tx) * ty), 0, 255])
+                    checkPixel(243, 218, [0, 128 * (1 - ex * ey), 0, 255])
                 case "painting/fill-opacity/on-text.svg", "painting/paint-order/on-text.svg",
                      "painting/paint-order/on-tspan.svg":
                     // Noto Sans T at 160 px/em. The diagonal opposite the

@@ -1,5 +1,5 @@
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 @_spi(MVG) import SVG
 import MVG
 private typealias RasterBlend = MVG.Blend
@@ -145,6 +145,7 @@ private final class Builder {
                     for (path, paint) in fills { try r.draw(path: path, paint: paint) }
                     continue
                 }
+                if try drawGrid(id, tile: area, mapping: t, target: elements, rule: fillRule, into: r) { continue }
                 let world = try parent.compose(r.transform).compose(t)
                 let tile = try pattern(id, tile: area, depth: depth, world: world)
                 try r.fillPattern(elements, rule: fillRule, tile: tile.list, tileToUser: t, replayCost: tile.cost)
@@ -272,6 +273,68 @@ private final class Builder {
         guard list.commandCount <= remaining else { throw MVGError.capacityExceeded }
         remaining -= list.commandCount
         return list
+    }
+
+    // A single solid stroke centered on the tile boundary repeats as a
+    // continuous grid. Record the holes together so fractional seams and
+    // intersections receive exactly one area integration on the final grid.
+    private func drawGrid(_ id: SVGInstance, tile: Rect2D, mapping: Affine2D,
+                          target: [PathElement2D], rule: FillRule, into r: MVGRecorder) throws -> Bool {
+        guard let commands = scene.definitions[id], commands.count <= 32,
+              mapping.b == 0, mapping.c == 0, let inverse = try? Geometry64.inverse(mapping) else { return false }
+        let w = tile.size.width, h = tile.size.height
+        let x = tile.origin.x, y = tile.origin.y
+        var ink: Brush?
+        var inset = 0.0
+        for command in commands {
+            switch command {
+            case .push(_, let t) where t == .identity: continue
+            case .pop: continue
+            case .path(let path, let paint, false):
+                guard ink == nil, paint.fill == nil, let stroke = paint.stroke,
+                      let style = paint.style, style.dash.isEmpty,
+                      path.count == 5, case .move(let a) = path[0], a == Point2D(x: x, y: y),
+                      case .line(let b) = path[1], b == Point2D(x: x + w, y: y),
+                      case .line(let c) = path[2], c == Point2D(x: x + w, y: y + h),
+                      case .line(let d) = path[3], d == Point2D(x: x, y: y + h),
+                      case .close = path[4], style.width < min(w, h) else { return false }
+                switch stroke {
+                case .solid, .color: ink = stroke
+                default: return false
+                }
+                inset = style.width / 2
+            default: return false
+            }
+        }
+        guard let ink, let box = try? PathMeasure.bounds(of: target, transformedBy: inverse) else { return false }
+        // Include the neighboring cells at the clipping boundary. An outer
+        // edge coincident with the target would multiply its coverage twice.
+        let left = floor((box.origin.x - x) / w) - 1, top = floor((box.origin.y - y) / h) - 1
+        let right = ceil((box.origin.x + box.size.width - x) / w) + 1
+        let bottom = ceil((box.origin.y + box.size.height - y) / h) + 1
+        let cells = (right - left) * (bottom - top)
+        guard left < right, top < bottom, max(abs(left), abs(top), abs(right), abs(bottom)) < 1e12,
+              cells <= Double(min(512, remainingPatternGeometry, remaining)) else { return false }
+        remainingPatternGeometry -= Int(cells)
+        remaining -= Int(cells)
+        var grid: [PathElement2D] = []
+        grid.reserveCapacity(5 * (Int(cells) + 1))
+        func rectangle(_ l: Double, _ t: Double, _ r: Double, _ b: Double) {
+            grid += [.move(Point2D(x: l, y: t)), .line(Point2D(x: r, y: t)),
+                     .line(Point2D(x: r, y: b)), .line(Point2D(x: l, y: b)), .close]
+        }
+        rectangle(x + left * w, y + top * h, x + right * w, y + bottom * h)
+        for row in Int(top)..<Int(bottom) {
+            for column in Int(left)..<Int(right) {
+                let l = x + Double(column) * w, t = y + Double(row) * h
+                rectangle(l + inset, t + inset, l + w - inset, t + h - inset)
+            }
+        }
+        try r.save()
+        try r.clip(target, rule: rule)
+        try r.draw(path: grid.transformed(by: mapping), paint: GraphicsCore.Paint(fill: ink, rule: .evenOdd))
+        try r.restore()
+        return true
     }
 
     private func pattern(_ id: SVGInstance, tile: Rect2D, depth: Int, world: Affine2D) throws

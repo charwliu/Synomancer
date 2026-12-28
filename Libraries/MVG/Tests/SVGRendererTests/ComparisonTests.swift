@@ -9506,3 +9506,50 @@ extension ComparisonTests {
         }
     }
 }
+
+// The clipped half-strokes on adjacent cells form a 2.5 px continuous
+// stripe. Compute its intersection with each pixel, independent of MVG.
+func checkGridInterior(_ bytes: [UInt8], name: String, file: StaticString = #filePath, line: UInt = #line) {
+    func overlap(_ index: Int, period: Double) -> Double {
+        let start = Double(index)
+        let center = ((start + 0.5) / period).rounded() * period
+        return max(0, min(start + 1, center + 1.25) - max(start, center - 1.25))
+    }
+    for y in 55..<445 {
+        let v = overlap(y, period: 62.5)
+        for x in 105..<395 {
+            let u = overlap(x, period: 100)
+            let area = u + v - u * v
+            let i = (y * 500 + x) * 4
+            let expected: [UInt8] = [0, UInt8((128 * area).rounded()), 0, UInt8((255 * area).rounded())]
+            if !bytes[i..<(i + 4)].elementsEqual(expected) {
+                XCTFail("\(name) (\(x),\(y)) \(bytes[i..<(i + 4)]) expected \(expected)", file: file, line: line)
+                return
+            }
+        }
+    }
+}
+
+extension ComparisonTests {
+    func testFractionalStrokeGridAfterPatternRecursion() async throws {
+        let windows = try [
+            PixelRegion(x: 87, y: 47, width: 311, height: 280),
+            PixelRegion(x: 97, y: 113, width: 215, height: 287)
+        ]
+        var control: [UInt8]?
+        for fill in ["none", "url(#grid)"] {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <pattern id="grid" patternUnits="userSpaceOnUse" width="40" height="25">
+                <rect width="40" height="25" fill="\(fill)" stroke="green"/>
+              </pattern>
+              <rect x="20" y="20" width="160" height="160" rx="20" fill="url(#grid)" stroke="darkblue"/>
+            </svg>
+            """)
+            let bytes = try await compare(drawing, label: "stroke-grid-\(fill)", replayRegions: windows)
+            checkGridInterior(bytes, name: fill)
+            if let control { XCTAssertTrue(bytes == control) }
+            control = bytes
+        }
+    }
+}
