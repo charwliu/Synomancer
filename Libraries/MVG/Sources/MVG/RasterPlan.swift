@@ -369,7 +369,7 @@ extension RasterPlan {
             if target == nil {
                 plan.surfaces.append(Surface(width: rect.width, height: rect.height,
                                              floating: plan.wide || floatOffset || preciseOutput || intermediate || scanAxis != nil,
-                                             halfPrecision: intermediate && !plan.wide && scanAxis == nil))
+                                             halfPrecision: intermediate && !preciseOutput && !plan.wide && scanAxis == nil))
             }
             plan.effects[plan.batches.count, default: []].append(
                 EffectPass(input: output, other: other ?? output, target: id, values: values,
@@ -589,6 +589,9 @@ extension RasterPlan {
                 let direction = transfer(linear)
                 var prefix: Int?
                 var residual: Int?
+                // The next axis reads the first axis's alpha. Rounding it
+                // to half before compositing a shadow can flip the final byte.
+                let precise = preciseInputs.contains(index)
                 var directIntermediate: Int?
                 for (axis, sigma) in axes {
                     guard let kernel = GaussianKernel(sigma: sigma, length: sizes[axis],
@@ -597,7 +600,7 @@ extension RasterPlan {
                     }
                     // Convert once per pixel, never once per convolution sample.
                     if axis == axes.first?.offset, direction != 0 {
-                        try step(&self, [11, direction], intermediate: true)
+                        try step(&self, [11, direction], preciseOutput: precise, intermediate: true)
                     }
                     let last = axis == axes.last?.offset
                     let restoreColor = last ? -direction : 0
@@ -606,7 +609,7 @@ extension RasterPlan {
                         let params: [Float] = [4, Float(axis), Float(weights.count - 1), restoreColor]
                         // The preceding box pass consumed its RGBA32Float
                         // residual. This axis only reads the box output.
-                        try step(&self, params + weights, preciseOutput: last && preciseInputs.contains(index),
+                        try step(&self, params + weights, preciseOutput: precise,
                                  intermediate: !last,
                                  reusing: last ? residual : nil)
                         if !last { directIntermediate = output }
@@ -626,7 +629,7 @@ extension RasterPlan {
                         // intermediate. The box pass reads only the prefixes,
                         // and this temporary was never saved as a filter result.
                         try step(&self, params + boxes.flatMap { [Float($0.radius), $0.weight] },
-                                 other: residual, preciseOutput: last && preciseInputs.contains(index),
+                                 other: residual, preciseOutput: precise,
                                  intermediate: !last,
                                  reusing: residual == nil ? nil : directIntermediate)
                     }

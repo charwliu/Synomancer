@@ -9276,3 +9276,110 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testShadowGaussianAxisPrecision() async throws {
+        // At y=64 the vertical support is entirely inside the rectangle.
+        // Integrate the visible shadow row directly, without reading a
+        // rendered source or using the GPU's quantized kernel weights.
+        for sigma in [15, 16] {
+            let drawing = try scene("""
+            <svg width="400" height="128">
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="400" height="128">
+                <feDropShadow dx="176" dy="0" stdDeviation="\(sigma)" flood-color="blue"/>
+              </filter>
+              <rect x="48" y="8" width="128" height="112" fill="red" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "shadow-axis-\(sigma)", replayRegions: [
+                PixelRegion(x: 217, y: 48, width: 154, height: 32)
+            ])
+            let radius = 3 * sigma
+            let weights = (-radius...radius).map { exp(-0.5 * pow(Double($0) / Double(sigma), 2)) }
+            let total = weights.reduce(0, +)
+            for x in 176..<400 {
+                var sum = 0.0
+                for j in weights.indices where (224..<352).contains(x + j - radius) {
+                    sum += weights[j]
+                }
+                let value = UInt8((255 * sum / total).rounded())
+                let i = 4 * (64 * 400 + x)
+                XCTAssertEqual(Array(pixels[i..<(i+4)]), [0, 0, value, value], "sigma=\(sigma) x=\(x)")
+            }
+        }
+    }
+}
+
+extension ComparisonTests {
+    func testShadowReferenceDiskProfiles() async throws {
+        // The eight 500px fixtures share a disk. Use red to separate
+        // foreground coverage from a black or blue shadow. All lengths
+        // in the numeric control below are device pixels.
+        let cases: [(String, String, Int, Int, Int)] = [
+            ("only-stdDeviation", "stdDeviation='6'", 5, 5, 15),
+            ("stdDeviation=0", "stdDeviation='0' dx='6' dy='6'", 15, 15, 0),
+            ("with-flood-color", "stdDeviation='6' flood-color='blue'", 5, 5, 15),
+            ("with-offset-clipped", "stdDeviation='6' dx='20' dy='30'", 50, 75, 15),
+            ("with-offset", "stdDeviation='6' dx='10' dy='20'", 25, 50, 15),
+            ("with-percent-offset", "stdDeviation='6' dx='10%' dy='20%'", 5, 5, 15),
+            ("em-values", "drop-shadow(blue 0.2em 0.3em 0.1em)", 32, 48, 16),
+            ("filter-region", "drop-shadow(blue 0 0 30)", 0, 0, 75)
+        ]
+        let disk = (0..<250000).map {
+            diskCoverage(radius: 150, left: abs(Double($0 % 500) - 249.5) - 0.5,
+                         bottom: abs(Double($0 / 500) - 249.5) - 0.5)
+        }
+        for (name, spec, dx, dy, sigma) in cases {
+            let css = spec.hasPrefix("drop-shadow")
+            let clipped = name == "with-offset-clipped"
+            let region = clipped ? "" : "filterUnits='userSpaceOnUse' x='0' y='0' width='200' height='200'"
+            let filter = css ? "" : "<filter id='f' \(region)><feDropShadow \(spec)/></filter>"
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              \(filter)
+              <circle cx="100" cy="100" r="60" fill="red" font-size="64" filter="\(css ? spec : "url(#f)")"/>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "shadow-profile-\(name)")
+            let radius = 3 * sigma
+            let weights = (-radius...radius).map {
+                sigma == 0 ? 1.0 : exp(-0.5 * pow(Double($0) / Double(sigma), 2))
+            }
+            let total = weights.reduce(0, +)
+            var peak = SIMD4<Int>.zero
+            // Evaluate vertical first, opposite to the Metal pass order.
+            for y in [104, 215, 250, 395, 430] {
+                var column = [Double](repeating: 0, count: 500)
+                for j in weights.indices {
+                    let row = y - dy + j - radius
+                    guard (0..<500).contains(row) else { continue }
+                    for x in 100..<400 { column[x] += disk[row * 500 + x] * weights[j] }
+                }
+                for x in 0..<500 {
+                    var shadow = 0.0
+                    for j in weights.indices {
+                        let source = x - dx + j - radius
+                        if (100..<400).contains(source) { shadow += column[source] * weights[j] }
+                    }
+                    if clipped && (!(70..<430).contains(x) || !(70..<430).contains(y)) { shadow = 0 }
+                    let front = disk[y * 500 + x]
+                    let back = (1 - front) * shadow / (total * total)
+                    let alpha = front + back
+                    func channel(_ c: Double) -> Double {
+                        guard !css, alpha > 0 else { return c }
+                        let v = c / alpha
+                        return alpha * (v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055)
+                    }
+                    let expected = SIMD4(channel(front), 0, spec.contains("blue") ? channel(back) : 0, alpha)
+                    for c in 0..<4 {
+                        let error = Int(pixels[4 * (y * 500 + x) + c]) - Int((255 * expected[c]).rounded())
+                        peak[c] = max(peak[c], abs(error))
+                    }
+                }
+            }
+            print("Shadow profile", name, peak)
+            XCTAssertEqual(peak.y, 0, name)
+            XCTAssertLessThanOrEqual(peak.max(), Int(ceil(255.0 * sqrt(2.0) / 16)), name)
+        }
+    }
+}
