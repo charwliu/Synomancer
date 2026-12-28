@@ -7490,6 +7490,19 @@ extension ComparisonTests {
         ], setup: "<feFlood flood-color='red' flood-opacity='0.5' result='map'/>")
     }
 
+    func testSmallNoiseDisplacementTileDiskCoverage() async throws {
+        // Convert varying noise to alpha only. Both selected color channels
+        // are zero, so the disk must move by scale/2 regardless of the noise.
+        let pass = "feDisplacementMap in='SourceGraphic' in2='map' xChannelSelector='R' yChannelSelector='G'"
+        try await checkTiledDisks("noise-displacement-tile", [
+            (8, 8, "\(pass) scale='16'"),
+            (-8, -8, "\(pass) scale='-16'")
+        ], setup: """
+            <feTurbulence type="fractalNoise" baseFrequency="0.07 0.11" numOctaves="2" seed="7"/>
+            <feColorMatrix type="luminanceToAlpha" result="map"/>
+            """)
+    }
+
     private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)],
                                  setup: String = "") async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]

@@ -200,9 +200,9 @@ extension Collection where Element == LayerFilter {
             // Convolution weights the same source samples. Keep their edge coverage
             // independent of the convolution radius and offscreen padding.
             case .gaussian, .convolve: return true
-            // A constant flood does not sample the source. Later primitives
-            // can still read SourceGraphic alongside the flood result.
-            case .flood: return true
+            // Flood and turbulence generate pixels without sampling the source.
+            // Later primitives can still read SourceGraphic alongside their result.
+            case .flood, .turbulence: return true
             // Displacement resamples the source. Its sampling border must
             // not change the curve coverage of the pixels it reads.
             case .displace: return true
@@ -217,7 +217,7 @@ extension Collection where Element == LayerFilter {
                    !pass.sourceAlpha, pass.coefficients == SIMD4<Float>(0, 1, 0, 0) { return true }
                 return pass.scaledInput != nil || $0.combinesInputsPointwise
             case .offset(let dx, let dy, _, let passthrough): return passthrough || dx != 0 || dy != 0
-            default: return $0.combinesInputsPointwise
+            case .blend: return true
             }
         }
     }
