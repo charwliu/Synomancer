@@ -126,6 +126,22 @@ final class ProgramTests: XCTestCase {
             sbix += word(0) + Array(tag.utf8)
             sbix += raster
             if first == 35 { sbix += word(0) + Array("dupe".utf8) + [0, 35] }
+            if first == 36 {
+                // At 12 and 32 ppem only C exists. A must use the 16 ppem
+                // record even when the font's largest strike has no A.
+                let middle = Data(sbix.dropFirst(12))
+                var sparse = middle
+                sparse[1] = 12
+                let slot = 4 + 4 * 37
+                let base = word(4 + 4 * (count + 1))
+                sparse.replaceSubrange(slot..<(slot + 8), with: base + base)
+                sbix = Data([0,1,0,1, 0,0,0,3, 0,0,0,20])
+                sbix += word(20 + sparse.count)
+                sbix += word(20 + sparse.count + middle.count)
+                sbix += sparse + middle
+                sparse[1] = 32
+                sbix += sparse
+            }
             if first == 35 {
                 // Two additional sizes. At 2 ppem the duplicate references itself.
                 let large = Data(sbix.dropFirst(12))
@@ -155,6 +171,13 @@ final class ProgramTests: XCTestCase {
                 XCTAssertNotNil(try fonts.outline(parsed.glyphs[1].id, in: face))
                 let image = try fonts.bitmap(parsed.glyphs[0].id, in: face, pixelsPerEm: 16)
                 XCTAssertEqual(image.width, 16)
+                if first == 36 {
+                    for size in [10.0, 12, 24, 32, 48] {
+                        let fallback = try fonts.bitmap(parsed.glyphs[0].id, in: face, pixelsPerEm: size)
+                        XCTAssertEqual(fallback.emBounds, image.emBounds)
+                        XCTAssertEqual(fallback.bytes, image.bytes)
+                    }
+                }
                 if first == 35 {
                     let id = parsed.glyphs[0].id
                     let small = try fonts.bitmap(id, in: face, pixelsPerEm: 6)

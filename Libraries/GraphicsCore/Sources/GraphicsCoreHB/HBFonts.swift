@@ -216,17 +216,18 @@ public struct HBFonts: FontResources {
         guard pixelsPerEm.isFinite, pixelsPerEm > 0, pixelsPerEm <= 16384 else {
             throw FontError.invalidResource
         }
+        let ppem = UInt32(max(1, pixelsPerEm.rounded()))
+        // A hybrid font can report glyf extents even for a bitmap. Use
+        // the same sbix record for both its pixels and its placement.
+        if let raster = try SBIXRaster.image(face.font, glyph: glyph.value, ppem: Int(ppem)) {
+            return raster
+        }
         let font = hb_font_create_sub_font(face.font)
         defer { hb_font_destroy(font) }
-        let ppem = UInt32(max(1, pixelsPerEm.rounded()))
         hb_font_set_ppem(font, ppem, ppem)
         let blob = hb_ot_color_glyph_reference_png(font, glyph.value)
         defer { hb_blob_destroy(blob) }
         var length: UInt32 = 0
-        if hb_blob_get_length(blob) == 0,
-           let raster = try SBIXRaster.image(face.font, glyph: glyph.value, ppem: Int(ppem)) {
-            return raster
-        }
         var box = hb_glyph_extents_t()
         guard let bytes = hb_blob_get_data(blob, &length), length > 0,
               length <= 80 << 20,
