@@ -1,4 +1,5 @@
-import PDFKit
+import Foundation
+import PDFCore
 import SwiftText
 
 struct PageLine {
@@ -17,44 +18,29 @@ struct PageLine {
     }
 
     static func extract(_ page: PDFPage, recognized: [PDFRecognizedLine], formatting: Bool) throws -> TextUnit {
-        let raw = page.string ?? ""
+        let reading = try page.readingPage()
+        let raw = reading.text
         let styles = formatting ? pageStyles(page, raw: raw) : []
         func fallback() throws -> TextUnit {
             // Without native geometry, do not guess how to combine overlapping OCR.
             if !recognized.isEmpty { throw TextExtractionError.invalidRange }
-            return try TextUnit(raw, origin: .pdfPage, policy: "pdfkit/raw/1", styles: styles)
+            return try TextUnit(raw, origin: .pdfPage, policy: "pdfcore/raw/1", styles: styles)
         }
         if raw.allSatisfy(\.isWhitespace) {
             return try merged(page, raw: raw, lines: [], styles: styles, recognized: recognized)
         }
-        guard let selection = page.selection(for: page.bounds(for: .cropBox)) else { return try fallback() }
+        guard let ref = page.pageRef else { throw TextExtractionError.invalidUnit }
+        let geometry = try PageGeometry(ref)
         var lines: [Self] = []
-        let length = raw.utf16.count
-        for row in selection.selectionsByLine() {
+        for row in try reading.lines(geometry: geometry) {
             try Task.checkCancellation()
-            for i in 0..<row.numberOfTextRanges(on: page) {
-                let range = row.range(at: i, on: page)
-                guard range.location >= 0, range.location <= length,
-                      range.length >= 0, range.length <= length - range.location,
-                      var span = Range(range, in: raw),
-                      span.lowerBound.samePosition(in: raw) != nil,
-                      span.upperBound.samePosition(in: raw) != nil else { return try fallback() }
-                while let first = raw[span].first, first.isNewline {
-                    span = raw.index(after: span.lowerBound)..<span.upperBound
-                }
-                while let last = raw[span].last, last.isNewline {
-                    span = span.lowerBound..<raw.index(before: span.upperBound)
-                }
-                if raw[span].allSatisfy(\.isWhitespace) { continue }
-                let ns = NSRange(span, in: raw)
-                let rect = page.selection(for: ns)?.bounds(for: page) ?? row.bounds(for: page)
-                guard !rect.isEmpty, [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy(\.isFinite)
-                else { return try fallback() }
-                lines.append(Self(range: ns.location..<NSMaxRange(ns), bounds: rect, rotation: page.rotation))
-            }
+            guard Range(NSRange(row.range), in: raw) != nil, !row.bounds.isEmpty,
+                  [row.bounds.minX, row.bounds.minY, row.bounds.maxX, row.bounds.maxY].allSatisfy(\.isFinite)
+            else { return try fallback() }
+            lines.append(Self(range: row.range, bounds: row.bounds, rotation: geometry.rotation))
         }
         guard !lines.isEmpty else { return try fallback() }
-        // Never silently discard text or duplicate overlapping PDFKit selections.
+        // Never silently discard text or duplicate overlapping lines.
         var end = 0
         let source = raw as NSString
         for line in lines.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
@@ -91,7 +77,7 @@ struct PageLine {
             length = line.range.upperBound
         }
         let origin: TextOrigin = placed.count == lines.count ? .pdfPage : (lines.isEmpty ? .ocr : .mixedPDF)
-        return try TextUnit(combined, origin: origin, lines: ordered(placed), policy: "pdfkit/lines/2", styles: styles)
+        return try TextUnit(combined, origin: origin, lines: ordered(placed), policy: "pdfcore/lines/2", styles: styles)
     }
 
     static func ordered(_ lines: [Self]) -> [(Range<Int>, String)] {

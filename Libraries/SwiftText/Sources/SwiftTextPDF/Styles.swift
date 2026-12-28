@@ -1,4 +1,4 @@
-import PDFKit
+import PDFCore
 import SwiftText
 #if os(macOS)
 import AppKit

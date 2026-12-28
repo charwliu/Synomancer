@@ -13,7 +13,7 @@ private func samplePDF() throws -> Data {
     let consumer = try #require(CGDataConsumer(data: bytes))
     let pdf = try #require(CGContext(consumer: consumer, mediaBox: &box, nil))
     func draw(_ value: String, _ x: CGFloat, _ y: CGFloat) {
-        let font = CTFontCreateWithName((value == "One" ? "Helvetica-Bold" : "Helvetica") as CFString, 12, nil)
+        let font = CTFontCreateWithName((value == "One" ? "Helvetica-Bold" : value == "Two" ? "Helvetica-Oblique" : "Helvetica") as CFString, 12, nil)
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: value, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font
         ]))
@@ -23,6 +23,7 @@ private func samplePDF() throws -> Data {
     pdf.beginPDFPage(nil)
     draw("One", 40, 440)
     draw("Two", 40, 425)
+    pdf.setURL(URL(string: "https://example.com/two")! as CFURL, for: CGRect(x: 40, y: 422, width: 26, height: 14))
     draw("Three", 40, 393)
     pdf.endPDFPage()
     pdf.beginPDFPage(nil)
@@ -197,4 +198,8 @@ private enum TextOnly: ChapterStyleSupport {
     let bold = try await doc.attributedText(for: first.anchor)
     #expect(String(bold.characters) == "One")
     #expect(bold.inlinePresentationIntent?.contains(.stronglyEmphasized) == true)
+    let second = try #require(chunks.first { $0.text == "Two" })
+    let italic = try await doc.attributedText(for: second.anchor)
+    #expect(italic.inlinePresentationIntent?.contains(.emphasized) == true)
+    #expect(italic.link == URL(string: "https://example.com/two"))
 }

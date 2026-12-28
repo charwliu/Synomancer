@@ -119,6 +119,7 @@ import PDFCore
             precondition(doc.printOperation(for: NSPrintInfo(dictionary: [:]), scalingMode: mode, autoRotate: true) != nil)
         }
         let first = doc.page(at: 0)!, last = doc.page(at: 1)!
+        precondition(first.attributedString?.string == first.string)
         precondition(first.document === doc && first === doc.page(at: 0))
         precondition(doc.index(for: first) == 0 && doc.index(for: last) == 1)
         precondition(first.rotation == 90 && first.bounds(for: .cropBox) == CGRect(x: 10, y: 15, width: 180, height: 115))

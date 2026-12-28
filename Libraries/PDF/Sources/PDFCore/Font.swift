@@ -17,6 +17,7 @@ final class PageFont {
     var encoding = String.Encoding.windowsCP1252
     var outlines = [Int: (GlyphID, [PathElement2D])]()
     let metrics: FontMetrics
+    let readingFace: ReadingFace
     var outlineBytes = 0
     let byteCount: Int
     private var standardEncoding = false
@@ -57,6 +58,7 @@ final class PageFont {
         if subtype == "Type1", !mappedType1 {
             let base = try require(name(root, "BaseFont"))
             let descriptor = dict(root, "FontDescriptor")
+            readingFace = ReadingFace(base, descriptor: descriptor)
             guard ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
                 "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
                 "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"].contains(base),
@@ -139,6 +141,7 @@ final class PageFont {
             }
         }
         let descriptor = try require(dict(font, "FontDescriptor"), "font descriptor")
+        readingFace = ReadingFace(name(root, "BaseFont"), descriptor: descriptor)
         func descriptorMetrics() throws -> FontMetrics {
             var ascent: CGFloat = 0
             var descent: CGFloat = 0

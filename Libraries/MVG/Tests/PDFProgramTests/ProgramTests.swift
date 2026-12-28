@@ -2590,6 +2590,23 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(doc.dataRepresentation(), source)
     }
 
+    func testAttributedSelectionKeepsPageLocalLinks() throws {
+        let data = fixture(
+            "BT /F 8 Tf 12 54 Td (AB) Tj ET",
+            annotation: "/Annots [<< /Subtype /Link /Rect [11 49 28 64] /A << /S /URI /URI (https://example.com/a) >> >>]",
+            second: "BT /F 8 Tf 12 54 Td (CD) Tj ET", baseFont: "Helvetica-BoldOblique")
+        let doc = try XCTUnwrap(PDFCore.PDFDocument(data: data))
+        let first = try XCTUnwrap(doc.page(at: 0))
+        let last = try XCTUnwrap(doc.page(at: 1))
+        let selection = doc.selection(from: first, atCharacterIndex: 1, to: last, atCharacterIndex: 0)
+        let text = try XCTUnwrap(selection?.attributedString)
+        XCTAssertEqual(text.string, "B\u{c}C")
+        guard text.length == 3 else { return }
+        XCTAssertEqual(text.attribute(.link, at: 0, effectiveRange: nil) as? URL, URL(string: "https://example.com/a"))
+        XCTAssertNil(text.attribute(.link, at: 2, effectiveRange: nil))
+        XCTAssertNotNil(text.attribute(.font, at: 2, effectiveRange: nil))
+    }
+
     func testSelectionMutationAndDirectionalFind() throws {
         let stream = "BT /G 10 Tf 16 50 Td (abc abc) Tj ET"
         let bytes = fixture(stream, second: stream, baseFont: "Helvetica")

@@ -1,4 +1,4 @@
 import SwiftText
 
-/// Keep the original SwiftTextPDF API for clients that also consume PDFKit adapters.
+/// Expose the shared PDF speech segmenter through SwiftTextPDF.
 public typealias PDFTextSegmenter = SwiftText.PDFTextSegmenter

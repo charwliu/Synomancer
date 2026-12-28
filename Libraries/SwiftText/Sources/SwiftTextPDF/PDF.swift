@@ -1,8 +1,8 @@
 import Foundation
-import PDFKit
+import PDFCore
 import SwiftText
 
-/// Bounds use unrotated PDFKit page coordinates.
+/// Bounds use unrotated PDF user coordinates.
 public struct PDFRecognizedLine: Sendable {
     public let text: String
     public let bounds: CGRect
@@ -42,7 +42,7 @@ extension DocumentText {
             if let ocr, raw.content.allSatisfy(\.isWhitespace) {
                 try Task.checkCancellation()
                 if let recognized = try await ocr(index) {
-                    return try TextUnit(recognized, origin: .ocr, policy: "pdfkit/ocr/1")
+                    return try TextUnit(recognized, origin: .ocr, policy: "pdfcore/ocr/1")
                 }
             }
             return raw

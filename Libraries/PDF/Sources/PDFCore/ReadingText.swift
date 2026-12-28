@@ -32,14 +32,16 @@ public struct PDFTextQuad: Sendable, Equatable {
 
 struct ReadingGlyph {
     let text: String?
+    let style: ReadingStyle
     let quad: PDFTextQuad
     let start, end: CGPoint
     let matrix: CGAffineTransform
 
     init(
-        text: String?, transform t: CGAffineTransform, width: CGFloat, ascent: CGFloat, descent: CGFloat, visible: Bool
+        text: String?, face: ReadingFace, transform t: CGAffineTransform, width: CGFloat, ascent: CGFloat, descent: CGFloat, visible: Bool
     ) throws {
         self.text = text
+        style = ReadingStyle(face: face, size: min(4096, max(0.1, hypot(t.c, t.d))))
         matrix = t
         start = CGPoint.zero.applying(t)
         end = CGPoint(x: width, y: 0).applying(t)
@@ -59,7 +61,7 @@ struct ReadingGlyph {
     // Some producers simulate bold by painting the same label repeatedly.
     // Compare the full glyph transform, not just overlapping word rectangles.
     private func overprints(_ other: Self) -> Bool {
-        guard quad.visible, other.quad.visible, let text, !text.isEmpty, text == other.text,
+        guard quad.visible, other.quad.visible, style.face == other.style.face, let text, !text.isEmpty, text == other.text,
               matrix.a == other.matrix.a, matrix.b == other.matrix.b,
               matrix.c == other.matrix.c, matrix.d == other.matrix.d else { return false }
         let advance = hypot(end.x - start.x, end.y - start.y)
@@ -147,6 +149,7 @@ public struct PDFReadingPage: Sendable {
     public let unmapped: Int
     let identity: UUID
     private let overprints: [Range<Int>]
+    let styles: [ReadingStyleRun]
 
     /// A legacy view can expose several physical ranges for one reading position.
     @_spi(PDFRendering) public func isOverprinted(atUTF16 offset: Int) -> Bool {
@@ -167,6 +170,8 @@ public struct PDFReadingPage: Sendable {
             if replacements[span.glyphRange.lowerBound] == nil { replacements[span.glyphRange.lowerBound] = span }
         }
         var result = ""
+        var styles = [ReadingStyleRun]()
+        var utf16 = 0
         var entries = [PDFTextCluster]()
         var i = 0
         var missing = 0
@@ -194,9 +199,18 @@ public struct PDFReadingPage: Sendable {
             let string = value ?? "\u{fffd}"
             guard !string.isEmpty else { continue }
             if let previous, result.last?.isWhitespace == false, string.first?.isWhitespace == false {
-                result += record.separator(after: previous)
+                let separator = record.separator(after: previous)
+                result += separator
+                utf16 += separator.utf16.count
             }
             previous = records[i - 1]
+            let length = string.utf16.count
+            if let last = styles.last, last.style == record.style, NSMaxRange(last.range) == utf16 {
+                styles[styles.count - 1].range.length += length
+            } else {
+                styles.append(.init(style: record.style, range: NSRange(location: utf16, length: length)))
+            }
+            utf16 += length
             let lower = result.utf8.count
             result += string
             guard result.utf8.count <= 4 << 20 else { throw PDFUnsupported("page text limit") }
@@ -220,6 +234,7 @@ public struct PDFReadingPage: Sendable {
                 merged.append(entry)
             }
         }
+        self.styles = styles
         self.overprints = overprints
         clusters = merged
         unmapped = missing

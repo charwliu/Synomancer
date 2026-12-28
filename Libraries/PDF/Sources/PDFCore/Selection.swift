@@ -130,7 +130,20 @@ public final class PDFSelection: NSObject, NSCopying {
     }
 
     public var attributedString: NSAttributedString? {
-        text(pageSeparator: "\u{0C}").map { NSAttributedString(string: $0) }
+        guard !parts.isEmpty else { return nil }
+        let result = NSMutableAttributedString(string: "")
+        var previous: PDFPage?
+        var source: NSAttributedString?
+        for part in parts {
+            if previous !== part.page {
+                if previous != nil { result.append(NSAttributedString(string: "\u{0C}")) }
+                previous = part.page
+                source = part.page.attributedString
+            }
+            guard let source, NSMaxRange(part.range) <= source.length else { return nil }
+            result.append(source.attributedSubstring(from: part.range))
+        }
+        return result
     }
 
     public func numberOfTextRanges(on page: PDFPage) -> Int {
@@ -172,7 +185,7 @@ extension PDFPage {
         try readingPage().lines(geometry: reader.geometry(index + 1))
     }
 
-    private func forEachCluster(_ visit: (NSRange, CGRect) -> Void) {
+    func forEachCluster(_ visit: (NSRange, CGRect) -> Void) {
         guard let page = try? readingPage(), let geometry = try? reader.geometry(index + 1) else { return }
         let inverse = geometry.userToPage.inverted()
         let bytes = Array(page.text.utf8)

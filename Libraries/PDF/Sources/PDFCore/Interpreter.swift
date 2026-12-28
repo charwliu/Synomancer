@@ -131,7 +131,7 @@ final class Interpreter {
                             + (step == 1 && code == 32 ? state.word : 0)
                         if reading {
                             let width = (font.widths[code] ?? font.defaultWidth) / 1000
-                            records.append(try ReadingGlyph(text: font.text(code), transform: t, width: width,
+                            records.append(try ReadingGlyph(text: font.text(code), face: font.readingFace, transform: t, width: width,
                                 ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible))
                             text = text.translatedBy(x: advance * state.horizontal, y: 0)
                             continue
