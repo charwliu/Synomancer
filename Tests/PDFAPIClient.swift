@@ -2,7 +2,7 @@ import AppKit
 #if REFERENCE_PDFKIT
 import PDFKit
 #else
-import PDFPageProgram
+import PDFCore
 #endif
 
 // Keep all calls below identical for the system and independent clients.

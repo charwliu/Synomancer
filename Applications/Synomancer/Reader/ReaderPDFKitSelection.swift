@@ -2,7 +2,7 @@ import Foundation
 import PDFKit
 
 // Only the previous viewer consumes PDFKit selections. The shared reading
-// order, OCR and citation code operates on value types and PDFPageProgram.
+// order, OCR and citation code operates on value types and PDFCore.
 
 extension ReaderAIPDFCitation {
     struct ViewportTarget {

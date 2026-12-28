@@ -1,5 +1,5 @@
 import Foundation
-import class PDFPageProgram.PDFEditingDocument
+import class PDFCore.PDFEditingDocument
 
 struct ReaderPDFRevision: Codable, Equatable, Identifiable, Sendable {
     static func resizePages(_ ids: Set<String>, in pageIDs: [String], to size: CGSize, file: URL) throws {

@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 @testable import PDFMVGRenderer
-@testable import PDFPageProgram
+@testable import PDFCore
 import XCTest
 
 extension ProgramTests {

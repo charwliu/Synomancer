@@ -1,4 +1,4 @@
-import PDFPageProgram
+import PDFCore
 import SwiftUI
 
 struct ViewerLink: View {

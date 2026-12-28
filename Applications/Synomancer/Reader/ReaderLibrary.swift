@@ -4,7 +4,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import ImageIO
-import PDFPageProgram
+import PDFCore
 import class PDFMVGRenderer.PDFMetalDocument
 import Synchronization
 import UniformTypeIdentifiers

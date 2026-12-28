@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import PDFPageProgram
+import PDFCore
 import Vision
 
 struct ReaderPDFRecognizedLine: Codable, Equatable, Identifiable, Sendable {

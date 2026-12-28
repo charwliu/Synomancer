@@ -1,5 +1,5 @@
 import Foundation
-import PDFPageProgram
+import PDFCore
 import SwiftText
 
 /// Read the current immutable viewer revision, including unsaved edits and OCR.

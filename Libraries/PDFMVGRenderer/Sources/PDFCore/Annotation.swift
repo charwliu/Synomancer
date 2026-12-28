@@ -99,7 +99,7 @@ extension PDFPage {
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
             let mark = PDFAnnotation(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
             mark.page = self
-            mark.contents = PDFPageProgram.string(item, "Contents")
+            mark.contents = PDFCore.string(item, "Contents")
             if let rgb = try? numbers(list(item, "C"), 3) {
                 mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
             }

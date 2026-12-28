@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import PDFPageProgram
+import PDFCore
 import SwiftText
 
 extension ReaderCitedPDF {

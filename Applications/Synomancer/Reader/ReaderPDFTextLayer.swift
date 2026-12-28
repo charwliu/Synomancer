@@ -9,7 +9,7 @@ import class PDFKit.PDFDocument
 import class PDFKit.PDFPage
 import class PDFKit.PDFSelection
 import class PDFKit.PDFAnnotation
-import PDFPageProgram
+import PDFCore
 
 struct ReaderPDFInsertedPages {
     private struct Name {
@@ -1569,7 +1569,7 @@ extension ReaderPDFBodyText {
     static func write(_ edit: Edit, on index: Int, into file: URL) throws {
         guard edit.isValid else { throw ReaderFailure.unsupportedPDFBodyText }
         let source = try Data(contentsOf: file, options: .mappedIfSafe)
-        guard let document = PDFPageProgram.PDFDocument(data: source), document.allowsDocumentChanges,
+        guard let document = PDFCore.PDFDocument(data: source), document.allowsDocumentChanges,
               let target = document.page(at: index), let pageRef = target.pageRef
         else { throw ReaderFailure.unsupportedPDFBodyText }
         defer { withExtendedLifetime(document) {} }
@@ -1594,7 +1594,7 @@ extension ReaderPDFBodyText {
         var output = try IncrementalPDF(source: source)
         try output.replaceBodyContent(content, generated: generated, on: index)
         let bytes = try output.finish()
-        guard let proof = PDFPageProgram.PDFDocument(data: bytes), proof.pageCount == document.pageCount,
+        guard let proof = PDFCore.PDFDocument(data: bytes), proof.pageCount == document.pageCount,
               let changed = proof.page(at: index) else { throw ReaderFailure.unsupportedPDFBodyText }
         let result = try comparable(changed.readingPage().text)
         if added.isEmpty {
@@ -1826,7 +1826,7 @@ extension ReaderPDFPageContent {
 
     static func writeImage(_ edit: Image, on index: Int, into file: URL) throws {
         let source = try Data(contentsOf: file, options: .mappedIfSafe)
-        guard let document = PDFPageProgram.PDFDocument(data: source), document.allowsDocumentChanges,
+        guard let document = PDFCore.PDFDocument(data: source), document.allowsDocumentChanges,
               let target = document.page(at: index), let pageRef = target.pageRef
         else { throw ReaderFailure.unsupportedPDFEdit }
         defer { withExtendedLifetime(document) {} }
@@ -1839,7 +1839,7 @@ extension ReaderPDFPageContent {
         } else {
             bytes = try writingImage(edit, on: index, geometry: geometry, pageRef: pageRef, source: source)
         }
-        guard let proof = PDFPageProgram.PDFDocument(data: bytes), proof.pageCount == document.pageCount,
+        guard let proof = PDFCore.PDFDocument(data: bytes), proof.pageCount == document.pageCount,
               let changed = proof.page(at: index), try changed.readingPage().text.utf8.elementsEqual(before.utf8)
         else { throw ReaderFailure.unsupportedPDFEdit }
         try bytes.write(to: file, options: .atomic)

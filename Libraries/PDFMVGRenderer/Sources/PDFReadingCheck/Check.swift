@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFCatalogCore
-import PDFPageProgram
+import PDFCore
 
 @main struct Check {
     static func main() async throws {

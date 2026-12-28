@@ -5,7 +5,7 @@ import PDFCatalogCore
 @testable import PDFMVGRenderer
 import XCTest
 
-@testable import PDFPageProgram
+@testable import PDFCore
 
 func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
@@ -1233,8 +1233,8 @@ final class ProgramTests: XCTestCase {
             var entry: Dict?
             XCTAssertTrue(CGPDFArrayGetDictionary(items, 0, &entry))
             let item = try XCTUnwrap(entry)
-            XCTAssertEqual(PDFPageProgram.name(item, "IT"), "FreeTextCallout")
-            XCTAssertEqual(PDFPageProgram.name(item, "LE"), "ClosedArrow")
+            XCTAssertEqual(PDFCore.name(item, "IT"), "FreeTextCallout")
+            XCTAssertEqual(PDFCore.name(item, "LE"), "ClosedArrow")
             XCTAssertEqual(string(item, "SynomancerFont"), "Helvetica")
             XCTAssertEqual(try numbers(list(XCTUnwrap(dict(item, "BS")), "D"), 2), [4, 3])
             return try (numbers(list(item, "CL"), 6), numbers(list(item, "RD"), 4),
@@ -2115,7 +2115,7 @@ final class ProgramTests: XCTestCase {
             XCTAssertTrue(CGPDFArrayGetDictionary(nums,position*2+1,&item))
             let fields = try XCTUnwrap(item)
             XCTAssertEqual(try integer(fields,"St"),value)
-            XCTAssertEqual(PDFPageProgram.name(fields,"S"),position == 2 ? "D" : "r")
+            XCTAssertEqual(PDFCore.name(fields,"S"),position == 2 ? "D" : "r")
             XCTAssertEqual(string(fields,"P"),position == 2 ? nil : "test")
         }
         withExtendedLifetime(doc) {}

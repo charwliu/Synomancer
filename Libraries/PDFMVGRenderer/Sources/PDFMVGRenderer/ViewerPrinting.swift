@@ -1,4 +1,4 @@
-import PDFPageProgram
+import PDFCore
 import SwiftUI
 
 extension ViewerRevision {

@@ -2,7 +2,7 @@ import EBookStyles
 #if os(macOS) || os(iOS)
 import Foundation
 import CoreGraphics
-import PDFPageProgram
+import PDFCore
 import CryptoKit
 import ImageIO
 import UniformTypeIdentifiers

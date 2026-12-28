@@ -1,14 +1,14 @@
 import CoreText
 import PDFKit
-import struct PDFPageProgram.PDFSnapshotAnnotation
-import struct PDFPageProgram.PDFNativeSnapshot
-import struct PDFPageProgram.PDFSnapshotDrawing
-import struct PDFPageProgram.PDFStampImage
-import struct PDFPageProgram.PDFVectorStamp
-import struct PDFPageProgram.PDFTextBoxStyle
-import struct PDFPageProgram.PDFInkColor
-import enum PDFPageProgram.PDFPageEdit
-import enum PDFPageProgram.PDFMarkupStyle
+import struct PDFCore.PDFSnapshotAnnotation
+import struct PDFCore.PDFNativeSnapshot
+import struct PDFCore.PDFSnapshotDrawing
+import struct PDFCore.PDFStampImage
+import struct PDFCore.PDFVectorStamp
+import struct PDFCore.PDFTextBoxStyle
+import struct PDFCore.PDFInkColor
+import enum PDFCore.PDFPageEdit
+import enum PDFCore.PDFMarkupStyle
 
 #if os(macOS)
 private typealias AnnotationColor = NSColor

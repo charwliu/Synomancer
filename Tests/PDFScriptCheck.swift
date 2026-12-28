@@ -1,5 +1,5 @@
 import Foundation
-import PDFPageProgram
+import PDFCore
 
 /// Compile the production script runner and localization helper without the
 /// legacy reader. Use the actual invoice saved by the engine regression.

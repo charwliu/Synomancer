@@ -1,6 +1,6 @@
 import Foundation
 import JavaScriptCore
-import PDFPageProgram
+import PDFCore
 
 /// Runs user-invoked scripts off the UI actor. Each PDF gets a fresh context and a value-only snapshot.
 actor ReaderPDFScriptRunner {

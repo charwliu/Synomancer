@@ -17,6 +17,9 @@ swift build --package-path "$pkg" -c release --jobs 5
 build=$PWD/$pkg/.build
 bin=$build/release
 # Compile the client independently of the Quartz/PDFKit comparison executable.
+# Link only current targets, even when SwiftPM leaves objects from a renamed module.
+core=("$bin"/{CHarfBuzz,CRasterCodec,CTextBoundary,GraphicsCore,GraphicsCoreCG,GraphicsCoreHB,PDFCatalogCore,PDFLabelCore,PDFObjectStore,PDFCore}.o)
+viewer=("${core[@]}" "$bin"/{MVG,PDFMVGRenderer}.o)
 flags=()
 for path in "$build"/out/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; do
     case "$(basename "$path")" in
@@ -26,21 +29,21 @@ for path in "$build"/out/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; 
 done
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderCitedPDFView.swift \
-    Tests/PDFViewerSmoke.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFViewerSmoke"
+    Tests/PDFViewerSmoke.swift "${viewer[@]}" -lc++ -licucore -lz -o "$bin/PDFViewerSmoke"
 xcrun swiftc -parse-as-library -swift-version 6 -O Libraries/PDF/Sources/PDFCatalogCore/*.swift \
     Tests/PDFCatalogCheck.swift -o "$bin/PDFCatalogCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderPDFRecognition.swift \
-    Tests/PDFRecognitionCheck.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFRecognitionCheck"
+    Tests/PDFRecognitionCheck.swift "${viewer[@]}" -lc++ -licucore -lz -o "$bin/PDFRecognitionCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderPDFScript.swift \
     Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
-    Tests/PDFScriptCheck.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFScriptCheck"
+    Tests/PDFScriptCheck.swift "${viewer[@]}" -lc++ -licucore -lz -o "$bin/PDFScriptCheck"
 # One Swift caller compiled against the SDK and the independent module.
 xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
     Tests/PDFAPIClient.swift -o "$bin/PDFKitReference"
 xcrun swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos14.0" \
-    -I "$bin" "${flags[@]}" Tests/PDFAPIClient.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFAPIClient"
+    -I "$bin" "${flags[@]}" Tests/PDFAPIClient.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFAPIClient"
 for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck,PDFAPIClient}; do
     links=$(otool -L "$client")
     symbols=$(nm -u "$client")

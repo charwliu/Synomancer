@@ -1,7 +1,7 @@
 import EBookSystemRenderer
 import Foundation
 import CoreGraphics
-import PDFPageProgram
+import PDFCore
 
 enum ReaderPDFMatchNavigation {
     // One row per matching page in increasing page order. Prefer the selected

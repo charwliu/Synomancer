@@ -1,7 +1,7 @@
 import Foundation
 import ImageIO
 import Metal
-import PDFPageProgram
+import PDFCore
 import SwiftUI
 import UniformTypeIdentifiers
 

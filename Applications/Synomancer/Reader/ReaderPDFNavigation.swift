@@ -1,8 +1,8 @@
 import EBookSystemRenderer
 import Foundation
 import PDFKit
-import struct PDFPageProgram.PDFReadingPage
-import struct PDFPageProgram.PageGeometry
+import struct PDFCore.PDFReadingPage
+import struct PDFCore.PageGeometry
 import os
 import SwiftUI
 #if os(macOS)

@@ -5,7 +5,7 @@ import os
 import GraphicsCore
 import GraphicsCoreCG
 @_spi(PDFReplay) @_spi(PDFImage) import MVG
-@_exported import PDFPageProgram
+@_exported import PDFCore
 
 public enum PDFDrawingBackend: String, Sendable { case quartz, mvg }
 

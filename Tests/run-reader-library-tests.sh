@@ -55,7 +55,7 @@ build_reader_module "$module_dir" PDF PDFCatalogCore "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFCatalogCore.a")
 build_reader_module "$module_dir" PDF PDFLabelCore "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFLabelCore.a")
-for module in PDFObjectStore PDFPageProgram; do
+for module in PDFObjectStore PDFCore; do
     build_reader_module "$module_dir" PDFMVGRenderer "$module" "${module_flags[@]}"
     ebook_flags+=("$module_dir/lib$module.a")
 done

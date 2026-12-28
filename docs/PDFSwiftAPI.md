@@ -1,10 +1,12 @@
 # PDF Swift 源码兼容接口
 
-使用本地包 `Libraries/PDFMVGRenderer` 的 `PDFPageProgram` 产品。在仅使用下列接口的 Swift 文件中，把 `import PDFKit` 改为 `import PDFPageProgram`。同时链接两个模块时，用 `PDFKit.PDFDocument` 或 `PDFPageProgram.PDFDocument` 指定类型。自研模块没有系统 PDFKit 的二进制或 Objective-C 类身份。
+在 SwiftPM 中添加本地包 `Libraries/PDFMVGRenderer`，在调用方目标的 `dependencies` 中声明 `.product(name: "PDFCore", package: "PDFMVGRenderer")`。阅读、批注和保存只需该产品。使用 SwiftUI 的 `PDFViewer` 时再引入 `PDFMVGRenderer` 产品。
+
+在仅使用下列接口的 Swift 文件中，把 `import PDFKit` 改为 `import PDFCore`。同时链接两个模块时，用 `PDFKit.PDFDocument` 或 `PDFCore.PDFDocument` 指定类型。自研模块没有系统 PDFKit 的二进制或 Objective-C 类身份。
 
 ```swift
 import Foundation
-import PDFPageProgram
+import PDFCore
 
 func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
     guard let document = PDFDocument(url: input), document.allowsDocumentChanges,

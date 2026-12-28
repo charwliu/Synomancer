@@ -17,9 +17,9 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFKit
-import class PDFPageProgram.PDFEditingDocument
-import class PDFPageProgram.PDFReadingDocument
-import class PDFPageProgram.PDFReadingSnapshot
+import class PDFCore.PDFEditingDocument
+import class PDFCore.PDFReadingDocument
+import class PDFCore.PDFReadingSnapshot
 import SQLite3
 import SwiftUI
 import Synchronization
