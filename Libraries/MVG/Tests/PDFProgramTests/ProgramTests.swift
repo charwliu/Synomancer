@@ -87,12 +87,13 @@ func program(_ data: Data) throws -> PageProgram {
 final class ProgramTests: XCTestCase {
     #if os(macOS)
         @MainActor func testEmbeddedBitmapAndVectorGlyphsOnMetal() async throws {
-            try await checkBitmapGlyphs(indexed: false)
-            try await checkBitmapGlyphs(indexed: true)
+            for kind in ["", "-indexed", "-jpeg", "-tiff"] {
+                try await checkBitmapGlyphs(kind)
+            }
         }
 
-        @MainActor private func checkBitmapGlyphs(indexed: Bool) async throws {
-            // Replace the test font's signature table with a single red 16-pixel PNG strike for A.
+        @MainActor private func checkBitmapGlyphs(_ kind: String) async throws {
+            // Replace the test font's signature table with a red 16-pixel strike for A.
             var font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
             func read(_ offset: Int, _ size: Int) -> Int {
                 font[offset..<(offset + size)].reduce(0) { $0 * 256 + Int($1) }
@@ -105,13 +106,41 @@ final class ProgramTests: XCTestCase {
             let maxp = try XCTUnwrap(tables.first { read($0, 4) == 0x6D617870 })
             let count = read(read(maxp + 8, 4) + 4, 2)
             // Same red strike as an Adam7 one-bit indexed PNG and a non-interlaced RGBA PNG.
-            let png = try XCTUnwrap(Data(base64Encoded: indexed ?
+            let png = try XCTUnwrap(Data(base64Encoded: kind == "-indexed" ?
                 "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQAQMAAAFSOl20AAAABlBMVEUAAP//AADF+ovTAAAAFElEQVR4nGM4wACBH5Dgf1wQOwIAXdAkhS6QfOUAAAAASUVORK5CYII=" :
                 "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR4nGP4z8DwnxLMMGrAqAGjBgwXAwAwxP4QHCfkAAAAAABJRU5ErkJggg=="))
+            // Solid red JPEG and deflated RGB TIFF. The latter is referenced
+            // through a dupe record, leaving B as a vector glyph.
+            let jpeg = try XCTUnwrap(Data(base64Encoded:
+                "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAAQABADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAACQr/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCL4Ap1/D//2Q=="))
+            let tiff = try XCTUnwrap(Data(base64Encoded:
+                "SUkqAAgAAAAKAAABAwABAAAAEAAAAAEBAwABAAAAEAAAAAIBAwADAAAAhgAAAAMBAwABAAAACAAAAAYBAwABAAAAAgAAABEBBAABAAAAjAAAABUBAwABAAAAAwAAABYBBAABAAAAEAAAABcBBAABAAAAEQAAABwBAwABAAAAAQAAAAAAAAAIAAgACAB4nPvPwPB/FI2ikYoAGAD/AQ=="))
+            let tag = kind == "-jpeg" ? "jpg " : kind == "-tiff" ? "tiff" : "png "
+            let raster = tag == "tiff" ? tiff : tag == "jpg " ? jpeg : png
+            let first = tag == "tiff" ? 35 : 36
             var sbix = Data([0,1,0,1, 0,0,0,1, 0,0,0,12, 0,16,0,72])
-            for i in 0...count { sbix += word(4 + 4 * (count + 1) + (i <= 36 ? 0 : 8 + png.count)) }
-            sbix += [0,0,0,0,112,110,103,32]
-            sbix += png
+            for i in 0...count {
+                let offset = (i <= first ? 0 : 8 + raster.count) + (first == 35 && i > 36 ? 10 : 0)
+                sbix += word(4 + 4 * (count + 1) + offset)
+            }
+            sbix += word(0) + Array(tag.utf8)
+            sbix += raster
+            if first == 35 { sbix += word(0) + Array("dupe".utf8) + [0, 35] }
+            if first == 35 {
+                // Two additional sizes. At 2 ppem the duplicate references itself.
+                let large = Data(sbix.dropFirst(12))
+                var small = large
+                small[1] = 8
+                let origin = 4 + 4 * (count + 1)
+                small.replaceSubrange(origin..<(origin + 4), with: [255, 254, 0, 1])
+                var cycle = small
+                cycle[1] = 2
+                cycle[cycle.count - 1] = 36
+                sbix = Data([0,1,0,1, 0,0,0,3, 0,0,0,20])
+                sbix += word(20 + cycle.count)
+                sbix += word(20 + cycle.count + small.count)
+                sbix += cycle + small + large
+            }
             XCTAssertEqual(read(12, 4), 0x44534947)
             let record = Array("sbix".utf8) + word(0) + word(font.count) + word(sbix.count)
             font.replaceSubrange(12..<end, with: font[28..<end] + Data(record))
@@ -126,6 +155,15 @@ final class ProgramTests: XCTestCase {
                 XCTAssertNotNil(try fonts.outline(parsed.glyphs[1].id, in: face))
                 let image = try fonts.bitmap(parsed.glyphs[0].id, in: face, pixelsPerEm: 16)
                 XCTAssertEqual(image.width, 16)
+                if first == 35 {
+                    let id = parsed.glyphs[0].id
+                    let small = try fonts.bitmap(id, in: face, pixelsPerEm: 6)
+                    XCTAssertEqual(small.emBounds.origin.x, -0.25)
+                    XCTAssertEqual(small.emBounds.origin.y, -17.0 / 8)
+                    XCTAssertEqual(small.emBounds.size.width, 2)
+                    XCTAssertEqual(try fonts.bitmap(id, in: face, pixelsPerEm: 48).emBounds.size.width, 1)
+                    XCTAssertThrowsError(try fonts.bitmap(id, in: face, pixelsPerEm: 2))
+                }
                 let outside = CGRect(x: 68, y: 50, width: 2, height: 2)
                 let hit = CGRect(x: 22, y: 36, width: 1, height: 1)
                 func redact(_ source: Data, _ mark: CGRect) throws -> Data {
@@ -152,7 +190,7 @@ final class ProgramTests: XCTestCase {
                 XCTAssertEqual(neighbor.red, 0)
                 XCTAssertGreaterThan(neighbor.black, 5)
                 if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
-                    let stem = (cid ? "cid" : "simple") + (indexed ? "-indexed" : "")
+                    let stem = (cid ? "cid" : "simple") + kind
                     try kept.write(to: URL(fileURLWithPath: dir).appendingPathComponent("strike-\(stem)-kept.pdf"))
                     try removed.write(to: URL(fileURLWithPath: dir).appendingPathComponent("strike-\(stem)-removed.pdf"))
                 }
@@ -206,7 +244,7 @@ final class ProgramTests: XCTestCase {
                         let center = mode == "Alpha" ? 0 : 179
                         XCTAssertEqual(value(29), label == "kept" ? center : 255, accuracy: 2)
                         XCTAssertEqual(value(44), mode == "Alpha" ? 255 : 0)
-                        if cid, !indexed, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                        if cid, kind.isEmpty, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
                             try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-strike-\(mode)-\(label).pdf"))
                         }
                     }

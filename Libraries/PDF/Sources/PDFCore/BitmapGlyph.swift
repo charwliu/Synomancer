@@ -15,7 +15,7 @@ extension Interpreter {
         var contour: [PathElement2D]?
     }
 
-    /// Resolve one PNG strike per face, glyph and requested ppem. Keep the
+    /// Resolve one bitmap strike per face, glyph and requested ppem. Keep the
     /// actual raster for fill and derive geometry only for stroke or clip.
     func strike(_ glyph: GlyphID, face: FontID, transform: CGAffineTransform,
                 needsContour: Bool) throws -> Strike {

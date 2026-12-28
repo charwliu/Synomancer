@@ -409,7 +409,7 @@ for filename in mask_glyphs:
                                           b'"/SMask"', b'"/Prev"')), path
 print("Verified removal of clipped text, Type 3 and bitmap glyph resources from redacted soft masks")
 
-for kind in ("simple", "cid", "simple-indexed", "cid-indexed"):
+for kind in ("simple", "cid", "simple-indexed", "cid-indexed", "simple-jpeg", "cid-jpeg", "simple-tiff", "cid-tiff"):
     for state in ("kept", "removed"):
         path = Path(sys.argv[1]) / f"strike-{kind}-{state}.pdf"
         doc = subprocess.check_output(["qpdf", "--json", str(path)])
@@ -420,7 +420,8 @@ for kind in ("simple", "cid", "simple-indexed", "cid-indexed"):
         if state == "kept":
             image, = page["images"]
             assert (image["width"], image["height"]) == (16, 16)
-            assert decoded(path, image["object"]) == bytes.fromhex("ff0000") * 256
+            expected = "fe0000" if kind.endswith("-jpeg") else "ff0000"
+            assert decoded(path, image["object"]) == bytes.fromhex(expected) * 256
         else:
             assert not page["images"] and b'"/Image"' not in doc, path
 print("Verified whole bitmap glyph deletion and retained native RGB strikes")
