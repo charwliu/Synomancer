@@ -10071,3 +10071,30 @@ extension ComparisonTests {
         XCTAssertEqual(try bitmapPixels(scene(xml + "</svg>"), 4, 3), expected)
     }
 }
+
+extension ComparisonTests {
+    func testSVGColorGammaPixels() throws {
+        let rows: [(Double, String)] = [
+            (1, "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAIAAACUgoPjAAAABGdBTUEAAYagMeiWXwAAABJJREFUeJxjaHBgVDjwn6FBAAAQHQMxQMxmcQAAAABJRU5ErkJggg=="),
+            (1, "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAMAAAAsPuSGAAAABGdBTUEAAYagMeiWXwAAAAlQTFRFgEABIMD/AIAQfFRD5QAAAAN0Uk5T/4AAf21oeAAAAAxJREFUeJxjYGBkAgAACAAENuCwpgAAAABJRU5ErkJggg=="),
+            (0.45, "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAABGdBTUEAAK/INwWK6QAAABVJREFUeJxjaHBg/K9w4H8DQ4MAAwAiKASwS+RsfgAAAABJRU5ErkJggg=="),
+            (0.5, "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAABGdBTUEAAMNQAJm1NAAAABVJREFUeJxjaHBg/K9w4H8DQ4MAAwAiKASwS+RsfgAAAABJRU5ErkJggg=="),
+            (2, "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAMAAAAsPuSGAAAABGdBTUEAAw1AShHhyQAAAAlQTFRFgEABIMD/AIAQfFRD5QAAAAN0Uk5T/4AAf21oeAAAAAxJREFUeJxjYGBkAgAACAAENuCwpgAAAABJRU5ErkJggg==")
+        ]
+        var xml = "<svg width='3' height='5'>"
+        var expected = [UInt8]()
+        for (y, row) in rows.enumerated() {
+            xml += "<image y='\(y)' width='3' height='1' href='data:image/png;base64,\(row.1)'/>"
+            for (i, rgb) in [[128, 64, 1], [32, 192, 255], [0, 128, 16]].enumerated() {
+                let alpha = y == 0 ? 255 : [255, 128, 0][i]
+                for channel in rgb {
+                    let light = pow(Double(channel) / 255, 1 / row.0)
+                    let srgb = light <= 0.0031308 ? 12.92 * light : 1.055 * pow(light, 1 / 2.4) - 0.055
+                    expected.append(UInt8((Int((srgb * 255).rounded()) * alpha + 127) / 255))
+                }
+                expected.append(UInt8(alpha))
+            }
+        }
+        XCTAssertEqual(try bitmapPixels(scene(xml + "</svg>"), 3, 5), expected)
+    }
+}

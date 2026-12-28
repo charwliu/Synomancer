@@ -3,14 +3,9 @@
 #include <zlib.h>
 #include <math.h>
 
-// Bound untrusted profiles independently of the image. A bad or incompatible
-// profile leaves the original straight samples intact, treated as sRGB.
-static bool transform(uint8_t *rgba, size_t count, const uint8_t *icc, size_t len, bool cmyk) {
-    if (!icc || len < 128 || len > GCMaxProfile || !rgba) return false;
-    cmsContext ctx = cmsCreateContext(NULL, NULL);
-    if (!ctx) return false;
+// Only modify samples once the complete transform is available.
+static bool apply(cmsContext ctx, cmsHPROFILE input, uint8_t *rgba, size_t count, bool cmyk) {
     bool applied = false;
-    cmsHPROFILE input = cmsOpenProfileFromMemTHR(ctx, icc, (cmsUInt32Number)len);
     cmsHPROFILE output = cmsCreate_sRGBProfileTHR(ctx);
     if (input && output) {
         cmsColorSpaceSignature space = cmsGetColorSpace(input);
@@ -36,8 +31,17 @@ static bool transform(uint8_t *rgba, size_t count, const uint8_t *icc, size_t le
             }
         }
     }
-    if (input) cmsCloseProfile(input);
     if (output) cmsCloseProfile(output);
+    return applied;
+}
+
+static bool transform(uint8_t *rgba, size_t count, const uint8_t *icc, size_t len, bool cmyk) {
+    if (!icc || len < 128 || len > GCMaxProfile || !rgba) return false;
+    cmsContext ctx = cmsCreateContext(NULL, NULL);
+    if (!ctx) return false;
+    cmsHPROFILE input = cmsOpenProfileFromMemTHR(ctx, icc, (cmsUInt32Number)len);
+    bool applied = apply(ctx, input, rgba, count, cmyk);
+    if (input) cmsCloseProfile(input);
     cmsDeleteContext(ctx);
     return applied;
 }
@@ -61,8 +65,8 @@ static uint32_t be32(const uint8_t *p) {
 }
 
 // PNG gAMA describes the encoding exponent, not the display exponent.
-// Convert straight gray samples before gc_finish premultiplies and resizes.
-static void gray_to_srgb(uint8_t *rgba, size_t count, uint32_t gamma) {
+// Convert straight color samples before gc_finish premultiplies and resizes.
+static void gamma_to_srgb(uint8_t *rgba, size_t count, uint32_t gamma) {
     uint8_t table[256];
     for (unsigned i = 0; i < 256; ++i) {
         double linear = pow(i / 255.0, 100000.0 / gamma);
@@ -70,41 +74,87 @@ static void gray_to_srgb(uint8_t *rgba, size_t count, uint32_t gamma) {
         table[i] = (uint8_t)lround(encoded * 255.0);
     }
     for (size_t i = 0; i < count; ++i, rgba += 4) {
-        uint8_t gray = table[rgba[0]];
-        rgba[0] = rgba[1] = rgba[2] = gray;
+        for (int c = 0; c < 3; ++c) rgba[c] = table[rgba[c]];
     }
 }
 
+// cHRM supplies the primaries and white point for the gAMA transfer curve.
+static bool png_chromaticities(uint8_t *rgba, size_t count, const uint8_t *data, uint32_t gamma) {
+    cmsCIExyY xy[4];
+    for (int i = 0; i < 4; ++i) {
+        double x = be32(data + 8*i) / 100000.0, y = be32(data + 8*i + 4) / 100000.0;
+        if (y <= 0 || x + y > 1) return false;
+        xy[i] = (cmsCIExyY){x, y, 1};
+    }
+    cmsContext ctx = cmsCreateContext(NULL, NULL);
+    if (!ctx) return false;
+    cmsCIExyYTRIPLE primaries = {xy[1], xy[2], xy[3]};
+    // Preserve the conventional sRGB transfer fallback without losing primaries.
+    const double srgb[] = {2.4, 1 / 1.055, 0.055 / 1.055, 1 / 12.92, 0.04045};
+    cmsToneCurve *curve = gamma == 45455 ? cmsBuildParametricToneCurve(ctx, 4, srgb)
+                                         : cmsBuildGamma(ctx, 100000.0 / gamma);
+    cmsToneCurve *curves[] = {curve, curve, curve};
+    cmsHPROFILE input = curve ? cmsCreateRGBProfileTHR(ctx, xy, &primaries, curves) : NULL;
+    bool applied = apply(ctx, input, rgba, count, false);
+    if (input) cmsCloseProfile(input);
+    if (curve) cmsFreeToneCurve(curve);
+    cmsDeleteContext(ctx);
+    return applied;
+}
+
+static bool png_icc(uint8_t *rgba, size_t count, const uint8_t *start, size_t len) {
+    const uint8_t *end = start + len;
+    const uint8_t *key = memchr(start, 0, len);
+    if (!key || key == start || key - start > 79 || end - key < 3 || key[1]) return false;
+    uLongf size = GCMaxProfile;
+    uint8_t *profile = malloc(size);
+    bool applied = profile && uncompress(profile, &size, key + 2, (uLong)(end - key - 2)) == Z_OK &&
+        transform(rgba, count, profile, size, false);
+    free(profile);
+    return applied;
+}
+
 void gc_png_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n) {
-    bool gray = n >= 33 && (data[25] == 0 || data[25] == 4);
     uint32_t gamma = 0;
+    bool srgb = false;
+    const uint8_t *cicp = NULL, *chrm = NULL;
+    const uint8_t *icc = NULL;
+    size_t iccLength = 0;
     for (size_t i = 8; i + 12 <= n;) {
         size_t len = be32(data + i);
         if (len > n - i - 12) return;
-        const uint8_t *tag = data + i + 4;
+        const uint8_t *tag = data + i + 4, *value = tag + 4;
         if (!memcmp(tag, "IDAT", 4)) {
-            // Preserve the conventional PNG sRGB fallback (round(100000 / 2.2)).
-            // Treating it as an exact power curve would remap dark sRGB samples.
-            if (gray && gamma && gamma != 45455) gray_to_srgb(rgba, count, gamma);
+            // Defer conversion until all metadata is known, regardless of chunk order.
+            // Supported full-range RGB cICP descriptions outrank ICC.
+            if (cicp && cicp[0] == 1 && cicp[3] == 1) {
+                if (cicp[1] == 13) return;
+                if (cicp[1] == 8) {
+                    gamma_to_srgb(rgba, count, 100000);
+                    return;
+                }
+            }
+            if (icc && png_icc(rgba, count, icc, iccLength)) return;
+            if (srgb || cicp || !gamma) return;
+            if (chrm && data[25] != 0 && data[25] != 4 &&
+                png_chromaticities(rgba, count, chrm, gamma)) return;
+            if (gamma != 45455) gamma_to_srgb(rgba, count, gamma);
             return;
         }
-        // Wait for all color metadata. Explicit color descriptions take precedence.
-        if (gray && (!memcmp(tag, "sRGB", 4) || !memcmp(tag, "cICP", 4))) gray = false;
-        if (gray && !memcmp(tag, "gAMA", 4) && len == 4 && crc32(0, tag, 8) == be32(tag + 8)) {
-            uint32_t value = be32(tag + 4);
-            if (value && value <= INT32_MAX) gamma = value;
-        }
-        if (!memcmp(data + i + 4, "iCCP", 4)) {
-            const uint8_t *start = data + i + 8, *end = start + len;
-            const uint8_t *key = memchr(start, 0, len);
-            if (!key || key == start || key - start > 79 || end - key < 3 || key[1] ||
-                crc32(0, start - 4, (uInt)len + 4) != be32(end)) return;
-            uLongf size = GCMaxProfile;
-            uint8_t *profile = malloc(size);
-            if (profile && uncompress(profile, &size, key + 2, (uLong)(end - key - 2)) == Z_OK)
-                gc_apply_profile(rgba, count, profile, size);
-            free(profile);
-            return;
+        if (!memcmp(tag, "sRGB", 4) && len == 1 && value[0] <= 3 && crc32(0, tag, 5) == be32(value + 1)) {
+            srgb = true;
+        } else if (!memcmp(tag, "cICP", 4) && len == 4 && value[2] == 0 && value[3] <= 1 &&
+                   crc32(0, tag, 8) == be32(value + 4)) {
+            cicp = value;
+        } else if (!memcmp(tag, "cHRM", 4) && len == 32 && crc32(0, tag, 36) == be32(value + 32)) {
+            chrm = value;
+        } else if (!memcmp(tag, "gAMA", 4) && len == 4 && crc32(0, tag, 8) == be32(tag + 8)) {
+            uint32_t exponent = be32(value);
+            if (exponent && exponent <= INT32_MAX) gamma = exponent;
+        } else if (!memcmp(tag, "iCCP", 4) && !icc && len <= INT32_MAX &&
+                   crc32(0, tag, (uInt)len + 4) == be32(value + len)) {
+            icc = value;
+            iccLength = len;
         }
         i += len + 12;
     }

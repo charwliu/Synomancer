@@ -299,3 +299,62 @@ extension RasterDecoderTests {
         }
     }
 }
+
+extension RasterDecoderTests {
+    func testPNGColorGammaAndProfiles() throws {
+        // The same three RGB triples in RGB8, RGBA8 and indexed PNG with tRNS.
+        let rgb = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAIAAACUgoPjAAAABGdBTUEAAYagMeiWXwAAABJJREFUeJxjaHBgVDjwn6FBAAAQHQMxQMxmcQAAAABJRU5ErkJggg=="
+        let rgba = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAABGdBTUEAAYagMeiWXwAAABVJREFUeJxjaHBg/K9w4H8DQ4MAAwAiKASwS+RsfgAAAABJRU5ErkJggg=="
+        let indexed = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAMAAAAsPuSGAAAABGdBTUEAAYagMeiWXwAAAAlQTFRFgEABIMD/AIAQfFRD5QAAAAN0Uk5T/4AAf21oeAAAAAxJREFUeJxjYGBkAgAACAAENuCwpgAAAABJRU5ErkJggg=="
+        func decode(_ data: Data) throws -> [UInt8] {
+            Array(try XCTUnwrap(RasterDecoder.decode(data, maxSize: 3)?.pixels).bytes)
+        }
+        let opaque: [UInt8] = [188, 137, 13, 255, 99, 225, 255, 255, 0, 188, 71, 255]
+        let alpha: [UInt8] = [188, 137, 13, 255, 50, 113, 128, 128, 0, 0, 0, 0]
+        let raw: [UInt8] = [128, 64, 1, 255, 16, 96, 128, 128, 0, 0, 0, 0]
+        XCTAssertEqual(try decode(XCTUnwrap(Data(base64Encoded: rgb))), opaque)
+        XCTAssertEqual(try decode(XCTUnwrap(Data(base64Encoded: indexed))), alpha)
+        let data = try XCTUnwrap(Data(base64Encoded: rgba))
+        XCTAssertEqual(try decode(data), alpha)
+
+        let srgb: [UInt8] = [0, 0, 0, 1, 115, 82, 71, 66, 0, 174, 206, 28, 233]
+        let cicp: [UInt8] = [0, 0, 0, 4, 99, 73, 67, 80, 1, 13, 0, 1, 156, 105, 59, 50]
+        for tag in [srgb, cicp] {
+            for offset in [33, 49] {
+                var tagged = data
+                tagged.insert(contentsOf: tag, at: offset)
+                XCTAssertEqual(try decode(tagged), raw)
+                tagged[offset + tag.count - 1] ^= 1
+                XCTAssertEqual(try decode(tagged), alpha)
+            }
+        }
+        var profiled = try XCTUnwrap(Data(base64Encoded: png, options: .ignoreUnknownCharacters))
+        let gammaTwo: [UInt8] = [0, 0, 0, 4, 103, 65, 77, 65, 0, 3, 13, 64, 74, 17, 225, 201]
+        profiled.insert(contentsOf: gammaTwo, at: 33)
+        XCTAssertEqual(try decode(profiled), [94, 94, 94, 128, 0, 0, 0, 255])
+        profiled.insert(contentsOf: cicp, at: 33)
+        XCTAssertEqual(try decode(profiled), [64, 64, 64, 128, 0, 0, 0, 255])
+
+        // Full-range linear RGB overrides a conflicting fallback exponent.
+        let linear: [UInt8] = [0, 0, 0, 4, 99, 73, 67, 80, 1, 8, 0, 1, 154, 162, 249, 217]
+        var explicit = data
+        explicit.replaceSubrange(33..<49, with: gammaTwo + linear)
+        XCTAssertEqual(try decode(explicit), alpha)
+
+        // Valid chunk CRC and compression, but the payload is not an ICC profile.
+        let invalid: [UInt8] = [0, 0, 0, 21, 105, 67, 67, 80, 68, 101, 109, 111, 0, 0, 120, 156, 203, 203, 47, 81, 240, 116, 118, 6, 0, 10, 11, 2, 65, 131, 222, 62, 101]
+        var fallback = data
+        fallback.insert(contentsOf: invalid, at: 33)
+        XCTAssertEqual(try decode(fallback), alpha)
+
+        // sRGB primaries with red and blue exchanged, D65 white.
+        let swapped: [UInt8] = [0, 0, 0, 32, 99, 72, 82, 77, 0, 0, 122, 38, 0, 0, 128, 132, 0, 0, 58, 152, 0, 0, 23, 112, 0, 0, 117, 48, 0, 0, 234, 96, 0, 0, 250, 0, 0, 0, 128, 232, 95, 221, 109, 53]
+        var alternate = data
+        alternate.insert(contentsOf: swapped, at: 33)
+        XCTAssertEqual(try decode(alternate), [13, 137, 188, 255, 128, 113, 50, 128, 0, 0, 0, 0])
+        alternate.replaceSubrange(85..<93, with: [0, 0, 177, 143, 11, 252, 97, 5]) // gAMA 45455
+        XCTAssertEqual(try decode(alternate), [1, 64, 128, 255, 128, 96, 16, 128, 0, 0, 0, 0])
+        alternate.insert(contentsOf: srgb, at: 33)
+        XCTAssertEqual(try decode(alternate), raw)
+    }
+}
