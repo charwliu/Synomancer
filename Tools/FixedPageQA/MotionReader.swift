@@ -37,7 +37,7 @@ private final class ColumnBytes: @unchecked Sendable {
         refreshes += 1
     }
 
-    static func capture(_ layer: CAMetalLayer, _ drawable: any CAMetalDrawable, _ blit: any MTLBlitCommandEncoder) {
+    static func capture(_ published: Double?, _ layer: CAMetalLayer, _ drawable: any CAMetalDrawable, _ blit: any MTLBlitCommandEncoder) {
         let t = drawable.texture
         guard let bytes = t.device.makeBuffer(length: t.height * 256, options: .storageModeShared) else { return }
         blit.copy(from: t, sourceSlice: 0, sourceLevel: 0,
@@ -45,14 +45,18 @@ private final class ColumnBytes: @unchecked Sendable {
                   sourceSize: MTLSize(width: 1, height: t.height, depth: 1),
                   to: bytes, destinationOffset: 0, destinationBytesPerRow: 256, destinationBytesPerImage: 0)
         let column = ColumnBytes(bytes, t.height)
-        let publish: @MainActor @Sendable () -> Void = { [weak layer] in
+        let publish: @MainActor @Sendable (Double) -> Void = { [weak layer] shown in
+            if let published, shown >= published {
+                MotionCounters.presentation.append((shown - published) * 1000)
+            }
             guard let layer else { return }
             columns.setObject(column, forKey: layer)
             presented += 1
         }
         drawable.addPresentedHandler { drawable in
-            guard drawable.presentedTime > 0 else { return }
-            Task { @MainActor in publish() }
+            let shown = drawable.presentedTime
+            guard shown > 0 else { return }
+            Task { @MainActor in publish(shown) }
         }
     }
 
@@ -91,6 +95,28 @@ private final class ColumnBytes: @unchecked Sendable {
     static var liveTurns = 0
     static var firstUpdates = [Double]()
     static var started: CFTimeInterval?
+
+    static var bridges = 0
+    static var deadlines = [Double]()
+    static var presentation = [Double]()
+    static var posters = [Double]()
+    static var decode = [Double]()
+    static var draws = [Double]()
+    static var publication: Double?
+    static var taskStart: Double?
+
+    static func patch(_ prepared: EBookMetalPlayback.Prepared, bridge: Bool) {
+        if bridge { bridges += 1 }
+        publication = CACurrentMediaTime()
+        deadlines.append((ContinuousClock.now - prepared.deadline) / .milliseconds(1))
+        decode.append(prepared.decodeMS)
+        draws.append(prepared.drawMS)
+    }
+
+    static func poster() {
+        if let start = taskStart { posters.append((CACurrentMediaTime() - start) * 1000) }
+        taskStart = nil
+    }
 
     static var lastFrame: Int?
     static var discontinuities = 0
@@ -239,6 +265,12 @@ private func footprint() -> Int {
         MotionCounters.starts = 0
         MotionCounters.liveTurns = 0
         MotionCounters.firstUpdates.removeAll()
+        MotionCounters.bridges = 0
+        MotionCounters.presentation.removeAll()
+        MotionCounters.deadlines.removeAll()
+        MotionCounters.posters.removeAll()
+        MotionCounters.decode.removeAll()
+        MotionCounters.draws.removeAll()
         MotionCounters.started = nil
         MotionCounters.observed = 0
         MotionCounters.discontinuities = 0
@@ -253,6 +285,8 @@ private func footprint() -> Int {
 
     func report(_ stage: String) {
         if stage == "motion" {
+            let m = MotionCounters.self
+            print("MOTION timing bridges=\(m.bridges) deadlineMax=\(m.deadlines.max() ?? 0) presentMax=\(m.presentation.max() ?? 0) decodeMax=\(m.decode.max() ?? 0) drawMax=\(m.draws.max() ?? 0) posterMS=\(m.posters)")
             print("MOTION transitions live=\(MotionCounters.liveTurns) observed=\(MotionCounters.observed) discontinuities=\(MotionCounters.discontinuities) firstUpdateMS=\(MotionCounters.firstUpdates)")
         }
         let gaps = zip(ticks, ticks.dropFirst()).map { ($1 - $0) * 1000 }.sorted()

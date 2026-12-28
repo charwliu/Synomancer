@@ -49,19 +49,30 @@ SWIFT
 # Only the QA app samples the drawable. Read one column after all blits.
 sed -i '' '/^        blit.endEncoding()/i\
         MotionColumn.record(view.rect.isNull, view.base, frame, visible, leaf, changes, scale)\
-        MotionColumn.capture(layer, drawable, blit)
+        MotionColumn.capture(changes.isEmpty ? nil : MotionCounters.publication, layer, drawable, blit)
+/^        let deadline: ContinuousClock.Instant$/a\
+        let decodeMS: Double\
+        let drawMS: Double
+/guard let deadline = try await player.prepareNext()/i\
+            let beforeDecode = CACurrentMediaTime()
+/let updates = try await animation.draw()/i\
+            let beforeDraw = CACurrentMediaTime()
+s/deadline: deadline, player: player/deadline: deadline, decodeMS: (beforeDraw - beforeDecode) * 1000, drawMS: (CACurrentMediaTime() - beforeDraw) * 1000, player: player/
 ' Applications/Synomancer/Reader/EBookAnimationSurface.swift
 # Count actual publications and viewport restarts, including native fallback.
 sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/a\
         MotionCounters.starts += 1\
-        MotionCounters.started = CACurrentMediaTime()
+        MotionCounters.started = CACurrentMediaTime()\
+        MotionCounters.taskStart = MotionCounters.started
 /animationRevision &+= 1/a\
                 MotionCounters.native += 1\
                 MotionCounters.published(player.motionFrames)
-/let raster = try await metalWindow.displayFrame(frame)/a\
+/if raster.texture == nil/a\
+            MotionCounters.poster()\
             MotionCounters.pages += 1\
             if raster.isShared { MotionCounters.sharedPages += 1 }
 /updates.patches = patches/a\
+                    MotionCounters.patch(prepared, bridge: bridging)\
                     MotionCounters.patches += patches.count\
                     MotionCounters.sharedPatches += patches.filter { $0.shared }.count\
                     MotionCounters.metal += 1\

@@ -58,6 +58,14 @@ if not drawables or (backend == "system" and int(drawables[1])):
 if backend == "metal":
     if int(drawables[1]) < 180:
         sys.exit("Expected direct Metal presentations throughout playback")
+    stages = re.search(r"MOTION timing bridges=(\d+) deadlineMax=([-\d.eE+]+) presentMax=([\d.eE+]+) decodeMax=([\d.eE+]+) drawMax=([\d.eE+]+) posterMS=\[([^]]*)\]", text)
+    if not stages or not all(float(stages[i]) > 0 for i in (3, 4, 5)):
+        sys.exit("Missing Metal decode, draw or presentation measurements")
+    posters = [float(value) for value in stages[6].split(",") if value.strip()]
+    if mode == "page" and (len(posters) != 4 or int(stages[1]) > 4 or min(posters) <= 0):
+        sys.exit("Invalid handoff or incoming poster timing")
+    if mode == "scroll" and (posters or int(stages[1])):
+        sys.exit("Unexpected page handoff during scrolling")
     copies = re.search(r"MOTION copies refreshes=(\d+) pixels=(\d+) full=(\d+) initial=(\d+)", text)
     if not copies:
         sys.exit("Missing drawable copy measurements")

@@ -52,7 +52,52 @@ Native draws pin their starting generation so an asynchronous publication
 cannot split existing images between two frames during one paint.
 The indexed API remains available for random access.
 
-## iPad Pro 13-inch M5 · iPadOS 27.3 · Release
+## Prepared-frame handoff · macOS Release
+
+On 2026-12-28 the local suite passed all 125 tests with three book fixtures.
+All 20 audited objects reported zero prohibited references. The linked
+product checks passed. The iPad Release application and test plan built.
+Xcode could not launch FixedPageQATests because the iPad was locked.
+No device measurements are available for this change. The earlier iPad
+results below belong to f3a32b12.
+
+The 108.33 ms color gap in the previous iPad run coincided with a maximum
+display-link interval of 8.33 ms and consecutive cursor indices. The old
+probe cannot establish the exact cause. Code review found that cancelling
+the outgoing task could discard patches already prepared for the next
+deadline. A compatible turn now uses an imminent update (within 32 ms)
+while rendering the new page from the same cursor generation. Old patches
+stay on the outgoing layer. The new page uses its own layout. Poster bands
+are limited to one Mi pixel and live animated pages evict cached static
+neighbors. Timing probes separate frame publication, presentation and
+poster readiness.
+
+One local run measured three warm draws per page and 12 scroll renders
+per book. MAE uses four page comparisons or 12 scroll comparisons.
+Times are medians in ms. These renderer tests exclude iOS presentation.
+
+| Sample | HB + Metal | HB + Core Graphics | MAE |
+| --- | ---: | ---: | ---: |
+| English warm | 1.85 | 3.28 | 0.8443 |
+| Chinese warm | 1.67 | 43.20 | 0.3300 |
+| English scroll | 5.38 | 4.84 | 0.6496 |
+| Chinese scroll | 3.95 | 46.84 | 0.3631 |
+
+The local 1024 × 768 renderer control completed 120 transitions per format
+without a missed color. Both six-image composites had zero MAE against
+Core Graphics and matched full Metal exactly. The cursor test covered five
+successive transfers per format, including inheriting an already prepared
+generation. Decode timings are separate from drawing and use 120 sequential
+calls per format. P95 is the sorted sample at zero-based index 114.
+These checks do not measure display scanout or iPad process memory.
+
+| Format | Standalone decode median / P95, ms | Metal tile median, ms | Core Graphics page median, ms |
+| --- | ---: | ---: | ---: |
+| GIF | 9.631 / 9.774 | 2.210 | 2.629 |
+| Animated WebP | 3.487 / 3.584 | 2.204 | 2.635 |
+| APNG | 5.444 / 5.590 | 2.257 | 2.676 |
+
+## Earlier iPad Pro 13-inch M5 · iPadOS 27.3 · Release · f3a32b12
 
 On 2026-12-28, FixedPageQA ran on the device using an isolated copy of
 663a1516 with the EPUB changes through 7ef6cfd2 and the drawable partition changes.

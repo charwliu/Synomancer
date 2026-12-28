@@ -23,7 +23,24 @@ struct EBookMetalPlayback: Sendable {
     var textureOnly = false
     private(set) var visible = [Int: EBookMetalPatch]()
 
-    @concurrent mutating func next() async throws -> [EBookMetalPatch]? {
+    struct Prepared: Sendable {
+        let patches: [EBookMetalPatch]
+        let deadline: ContinuousClock.Instant
+        let player: EBookImagePlayback
+
+        // One short turn lead only. A later frame can be prepared normally
+        // on the destination without delaying the new page.
+        func imminent(at now: ContinuousClock.Instant) -> Bool {
+            deadline <= now + .milliseconds(32)
+        }
+
+        func wait() async throws {
+            try await ContinuousClock().sleep(until: deadline, tolerance: .milliseconds(1))
+            try Task.checkCancellation()
+        }
+    }
+
+    @concurrent mutating func prepare() async throws -> Prepared? {
         while true {
             #if FIXED_PAGE_QA
             let started = ContinuousClock.now
@@ -42,16 +59,22 @@ struct EBookMetalPlayback: Sendable {
             #if FIXED_PAGE_QA
             let ready = ContinuousClock.now
             #endif
-            try await ContinuousClock().sleep(until: deadline, tolerance: .milliseconds(1))
             try Task.checkCancellation()
             #if FIXED_PAGE_QA
-            timing = (decoded - started, ready - decoded, ready - deadline, ContinuousClock.now - deadline)
+            timing = (decoded - started, ready - decoded, ready - deadline, .zero)
             #endif
-            if !updates.isEmpty { return patches }
+            if !updates.isEmpty { return Prepared(patches: patches, deadline: deadline, player: player) }
         }
     }
 
     #if FIXED_PAGE_QA
+    @concurrent mutating func next() async throws -> [EBookMetalPatch]? {
+        guard let prepared = try await prepare() else { return nil }
+        try await prepared.wait()
+        timing?.wake = ContinuousClock.now - prepared.deadline
+        return prepared.patches
+    }
+
     private(set) var timing: (decode: Duration, draw: Duration, ready: Duration, wake: Duration)?
     #endif
 }

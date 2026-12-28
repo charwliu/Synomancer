@@ -1392,7 +1392,12 @@ extension LayoutTests {
                 let next = try frame(destination)
                 XCTAssertTrue(try frame(player) == next)
                 XCTAssertEqual(next == poster, index.isMultiple(of: 2))
-                player = destination
+                // A turn may also use the frame prepared before its deadline.
+                // The destination starts at that generation without consuming
+                // the next decoder step until its own first update.
+                let promoted = destination.nextPage()
+                XCTAssertTrue(try frame(promoted) == next)
+                player = promoted
             }
         }
     }

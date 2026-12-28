@@ -384,11 +384,12 @@ import EBookLayout
                 patch?.scene.withLock { $0 = compiled }
             }
             trace?.mark(.compile)
-            // Only animated window output needs a shared presentation
-            // surface. Preserve tight bytes for callers explicitly requesting them.
+            // Two posters can overlap at a turn. Limit transient work on the
+            // incoming leaf without changing its resolution or patch size.
+            let bandPixels = 1 << 20
             var bands = [RenderRequest]()
-            if banded, width * height > 2 << 20, width * height <= 16 << 20 {
-                let rows = max(1, (2 << 20) / width)
+            if banded, width * height > bandPixels, width * height <= 16 << 20 {
+                let rows = max(1, bandPixels / width)
                 for y in stride(from: 0, to: height, by: rows) {
                     let part = try PixelRegion(x: 0, y: y, width: width, height: min(rows, height - y))
                     switch mode {
@@ -668,6 +669,12 @@ import EBookLayout
             }
         } else if !history.isEmpty { purge() }
         let key = limit > 0 ? Key(frame) : nil
+        if case .page(let page) = frame, !page.surface.artwork.animations.isEmpty {
+            // Static neighbors cannot supply an animated poster.
+            if !entries.isEmpty { purge() }
+            speculative?.job.cancel()
+            speculative = nil
+        }
         var promoted: Job?
         if let key, speculative?.key == key {
             promotions += 1

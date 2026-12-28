@@ -219,6 +219,31 @@ struct EBookReadingSurface: View {
         #endif
     }
 
+    // A prepared frame belongs to the outgoing geometry only. Capture the
+    // incoming poster from the same cursor generation and overlap its render
+    // with the remaining wait. Never let a cancelled task publish either one.
+    private func turnFrame(_ request: DisplayRequest, outgoing: EBookLayerUpdates,
+                           prepared: EBookMetalPlayback.Prepared) async throws
+        -> (EBookImagePlayback, EBookMetalWindow.Frame, EBookMetalFrame) {
+        let player = prepared.player.nextPage()
+        let frame = try player.capture { try request.capture() }
+        async let poster = metalWindow.displayFrame(frame)
+        try await prepared.wait()
+        try Task.checkCancellation()
+        guard published?.updates === outgoing, outgoing.pending != nil else { throw CancellationError() }
+        publish(prepared, on: outgoing, paged: true, bridging: true)
+        return try await (player, frame, poster)
+    }
+
+    private func publish(_ prepared: EBookMetalPlayback.Prepared, on updates: EBookLayerUpdates,
+                         paged: Bool, bridging: Bool = false) {
+        updates.pending = nil
+        let player = prepared.player
+        if paged { pageClock.publish(player) }
+        let patches = prepared.patches
+        updates.patches = patches
+    }
+
     private func renderVisiblePages(_ request: DisplayRequest?) async {
         guard !Task.isCancelled else { return }
         if request?.mode != .paged || request?.animates != true { pageClock.next = nil }
@@ -236,21 +261,32 @@ struct EBookReadingSurface: View {
             return
         }
         do {
-            let player = pageClock.next ?? EBookImagePlayback()
-            let frame = try player.capture { try request.capture() }
-            if request.mode == .continuous && request.animates && player.hasAnimations {
-                let pages = Set(request.sheets.map { pageAddress(in: $0.layout, index: $0.index) })
-                if pages != animatedScrollPages {
-                    animatedScrollPages = pages
-                    // A different canvas starts its own task. Don't allocate
-                    // the old viewport's poster just to discard it immediately.
-                    if request.bounds.size == surfaceSize, displayRequest(size: surfaceSize) != request {
-                        return
+            let player: EBookImagePlayback
+            let frame: EBookMetalWindow.Frame
+            let raster: EBookMetalFrame
+            if let outgoing = published?.updates, let prepared = outgoing.pending,
+               prepared.imminent(at: .now) {
+                (player, frame, raster) = try await turnFrame(request, outgoing: outgoing, prepared: prepared)
+                try Task.checkCancellation()
+                pageClock.publish(player)
+            } else {
+                published?.updates?.pending = nil
+                player = pageClock.next ?? EBookImagePlayback()
+                frame = try player.capture { try request.capture() }
+                if request.mode == .continuous && request.animates && player.hasAnimations {
+                    let pages = Set(request.sheets.map { pageAddress(in: $0.layout, index: $0.index) })
+                    if pages != animatedScrollPages {
+                        animatedScrollPages = pages
+                        // A different canvas starts its own task. Don't allocate
+                        // the old viewport's poster just to discard it immediately.
+                        if request.bounds.size == surfaceSize, displayRequest(size: surfaceSize) != request {
+                            return
+                        }
                     }
                 }
+                if request.mode == .paged { pageClock.publish(player) }
+                raster = try await metalWindow.displayFrame(frame)
             }
-            if request.mode == .paged { pageClock.publish(player) }
-            let raster = try await metalWindow.displayFrame(frame)
             if raster.texture == nil { _ = try raster.presentationBytes() }
             try Task.checkCancellation()
             let animation = request.animates && player.hasAnimations
@@ -263,10 +299,12 @@ struct EBookReadingSurface: View {
                 #if os(iOS)
                 playback.textureOnly = raster.texture != nil
                 #endif
-                while let patches = try await playback.next() {
+                while let prepared = try await playback.prepare() {
                     try Task.checkCancellation()
-                    if request.mode == .paged { pageClock.publish(player) }
-                    updates.patches = patches
+                    if request.mode == .paged { updates.pending = prepared }
+                    try await prepared.wait()
+                    try Task.checkCancellation()
+                    publish(prepared, on: updates, paged: request.mode == .paged)
                 }
                 return
             }
@@ -2913,6 +2951,7 @@ private struct EBookSelectionHandle: View {
 // Only the slice observes patch mutations. The parent layout, native
 // responder and viewport task keep their original page identity.
 @MainActor @Observable fileprivate final class EBookLayerUpdates {
+    @ObservationIgnored var pending: EBookMetalPlayback.Prepared?
     let bounds: CGRect?
     init(bounds: CGRect?) { self.bounds = bounds }
     var patches = [EBookMetalPatch]()

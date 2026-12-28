@@ -140,6 +140,11 @@ extension LayoutTests {
 extension LayoutTests {
     @MainActor
     func testDrawablePartition() {
+        let due = ContinuousClock.now
+        let prepared = EBookMetalPlayback.Prepared(patches: [], deadline: due, player: EBookImagePlayback())
+        XCTAssertFalse(prepared.imminent(at: due - .milliseconds(33)))
+        XCTAssertTrue(prepared.imminent(at: due - .milliseconds(32)))
+        XCTAssertTrue(prepared.imminent(at: due + .milliseconds(1)))
         let visible = CGRect(x: 12, y: 35, width: 400, height: 600)
         for (rect, count) in [(CGRect(x: 100, y: 90, width: 80, height: 500), 3),
                               (CGRect(x: 0, y: 129, width: 400, height: 100), 3),
