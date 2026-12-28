@@ -4885,6 +4885,80 @@ final class ProgramTests: XCTestCase {
                        extraObjects: [group(mask), overlap])
     }
 
+    @MainActor func testPatchMeshShading() async throws {
+        func patch(_ type: Int, reuse: Int = 1, bend: UInt8 = 0, text: Bool = false,
+                   invalid: Bool = false, truncate: Bool = false) throws -> Data {
+            // Rotate the perimeter so all three reuse flags select the same
+            // right-hand edge. The two curved boundaries bow down six points.
+            func rotated(_ values: [UInt8]) -> [UInt8] {
+                let skip = ((5 - reuse) % 4) * (values.count / 4)
+                return Array(values.dropFirst(skip)) + Array(values.prefix(skip))
+            }
+            var bytes: [UInt8] = [invalid ? 1 : 0]
+            bytes += rotated([15,20, 25,12, 35,12, 45,20, 45,30, 45,40,
+                              45,50, 35,42, 25,42, 15,50, 15,40, 15,30])
+            if type == 7 { bytes += rotated([25+bend,22, 35+bend,22, 35+bend,32, 25+bend,32]) }
+            bytes += rotated([255,0,0, 0,255,0, 0,255,0, 255,0,0])
+            bytes += [UInt8(reuse), 55,50, 65,50, 75,50, 75,40, 75,30, 75,20, 65,20, 55,20]
+            if type == 7 { bytes += [55,30, 55,40, 65,40, 65,30] }
+            bytes += [0,0,255, 0,0,255]
+            if truncate { bytes.removeLast() }
+            let hex = bytes.map { String(format: "%02X", $0) }.joined() + ">"
+            let font = text ? try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")) : Data()
+            return fixture("/S sh" + (text ? " BT /F 10 Tf 18 55 Td (AB) Tj ET" : ""), annotation:
+                "/Resources << /Shading << /S 10 0 R >> /Font << /F 6 0 R >> >>", font: font, extraObjects: [
+                    """
+                    << /ShadingType \(type) /BitsPerFlag 8 /BitsPerCoordinate 8 /BitsPerComponent 8
+                    /ColorSpace /DeviceRGB /Decode [0 255 0 255 0 1 0 1 0 1]
+                    /Length \(hex.utf8.count) /Filter /ASCIIHexDecode >>
+                    stream
+                    \(hex)
+                    endstream
+                    """
+                ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func rgb(_ bytes: Data, _ x: Int, _ y: Int) -> [UInt8] {
+            let i = ((70 - y) * 3 * 240 + (x - 8) * 3) * 4
+            return [bytes[i + 2], bytes[i + 1], bytes[i]]
+        }
+        let coons = try patch(6)
+        let expected = try await pixels(coons)
+        XCTAssertEqual(rgb(expected, 30, 47), [255,255,255])
+        XCTAssertEqual(rgb(expected, 30, 16)[2], 0)
+        XCTAssertGreaterThan(rgb(expected, 45, 35)[1], 250)
+        XCTAssertEqual(Int(rgb(expected, 60, 35)[2]), 128, accuracy: 2)
+        for type in [6, 7] {
+            for flag in 1...3 {
+                let image = try await pixels(patch(type, reuse: flag))
+                XCTAssertEqual(expected, image)
+            }
+            XCTAssertThrowsError(try program(patch(type, invalid: true)))
+            XCTAssertThrowsError(try program(patch(type, truncate: true)))
+        }
+        let tensor = try patch(7, bend: 8, text: true)
+        let editor = try PDFEditingDocument(data: tensor)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(try XCTUnwrap(runs.first), "BA")])
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        let bent = try await pixels(saved)
+        XCTAssertGreaterThan(Int(rgb(bent, 30, 29)[0]) - Int(rgb(expected, 30, 29)[0]), 25)
+        let clean = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 40, y: 30, width: 12, height: 10)]], style: .erase).data
+        let reopened = try await pixels(clean)
+        XCTAssertEqual(rgb(reopened, 45, 35), [255,255,255])
+        XCTAssertEqual(Int(rgb(reopened, 60, 35)[2]), 128, accuracy: 4)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            for (name, data) in [("coons", coons), ("tensor", saved), ("erased", clean)] {
+                try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("patch-\(name).pdf"))
+            }
+        }
+    }
+
     @MainActor func testGouraudMeshShading() async throws {
         let lattice = "0000FF0000FF0000FF0000FF0000FFFFFFFFFFFF"
         let free = "0824127E"

@@ -8,7 +8,7 @@ extension Interpreter {
     /// into ellipses and transforms the normal of an axial ramp correctly.
     func shade(_ fields: Dict, source: Stream?, resources: Dict?) throws {
         let type = try integer(fields, "ShadingType")
-        guard (2...5).contains(type), case .solid(let fill) = state.fill else {
+        guard (2...7).contains(type), case .solid(let fill) = state.fill else {
             throw PDFUnsupported("shading type")
         }
         let space: PaintSpace
@@ -23,7 +23,7 @@ extension Interpreter {
                   let profile else { throw PDFUnsupported("shading color space") }
             space = .profile(try iccProfile(profile))
         }
-        if type == 4 || type == 5 {
+        if type >= 4 {
             try meshShading(require(source, "mesh stream"), fields: fields, type: type, space: space,
                             opacity: fill.components.w)
             return
