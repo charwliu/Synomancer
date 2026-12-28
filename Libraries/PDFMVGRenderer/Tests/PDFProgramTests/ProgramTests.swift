@@ -1943,6 +1943,107 @@ final class ProgramTests: XCTestCase {
         _ = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 120, height: 160))
     }
 
+    @MainActor func testBatchBodyEditKeepsKerning() async throws {
+        let data = fixture("BT /G 10 Tf 14 42 Td [(A) 220 (BC)] TJ (END) Tj ET", baseFont: "Helvetica")
+        let editor = try PDFEditingDocument(data: data)
+        let before = try PDFReadingSnapshot(data: data).text(1)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(XCTUnwrap(runs.first), "XYZ")])
+        let updated = await editor.data
+        let after = try PDFReadingSnapshot(data: updated).text(1)
+        XCTAssertEqual(after.clusters.map(\.quads), before.clusters.map(\.quads))
+        XCTAssertEqual(after.text, "XYZEND")
+    }
+
+    @MainActor func testBodyReplacementDeletionAndAdvance() async throws {
+        let stream = """
+            BT /G 7 Tf 85 Tz 0.1 Tc 1.2 Tw 13 TL 13 53 Td
+            [40 (A B) -30 (CD)] TJ (Tail) Tj T* (Erase) Tj (Keep) Tj T* (Next) Tj ET
+            """
+        let original = fixture(stream, rotation: 90, second: stream, baseFont: "Helvetica")
+        let editor = try PDFEditingDocument(data: original)
+        let runs = try await editor.bodyRuns(page: 1)
+        XCTAssertEqual(runs.map(\.text), ["A BCD", "Tail", "Erase", "Keep", "Next"])
+        guard runs.count == 5 else { return XCTFail("runs") }
+        for invalid in ["🤖", "A\nB", String(repeating: "X", count: 50)] {
+            do {
+                try await editor.replaceBodyText([(runs[0], "OK"), (runs[1], invalid)])
+                XCTFail("accepted invalid batch")
+            } catch {}
+        }
+        let unchanged = await editor.data
+        XCTAssertEqual(unchanged, original)
+        try await editor.replaceBodyText([(runs[2], ""), (runs[0], "Revised")])
+        do { try await editor.replaceBodyText([(runs[3], "")]); XCTFail("stale run") } catch {}
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await editor.save(to: url, expected: editor.revision)
+        let reopened = try await ViewerRevision.open(url)
+        let copy = try XCTUnwrap(reopened.editor)
+        let new = try await copy.bodyRuns(page: 1)
+        XCTAssertEqual(new.map(\.text), ["Revised", "Tail", "Keep", "Next"])
+        for (old, now) in zip([runs[1], runs[3], runs[4]], new.dropFirst()) {
+            XCTAssertEqual(old.bounds.minX, now.bounds.minX, accuracy: 0.0001)
+            XCTAssertEqual(old.bounds.minY, now.bounds.minY, accuracy: 0.0001)
+        }
+        let hits = try await reopened.reader.find("Revised")
+        let removed = try await reopened.reader.find("Erase")
+        XCTAssertEqual(hits.count, 1)
+        XCTAssertEqual(removed.map(\.start.page), [2])
+        for backend in [PDFDrawingBackend.mvg, .quartz] {
+            _ = try await reopened.image(1, width: 320, backend: backend)
+        }
+        let first = try XCTUnwrap(new.first)
+        try await copy.replaceBodyText([(first, "Hi")])
+        let shorter = try await copy.bodyRuns(page: 1)
+        XCTAssertEqual(shorter.first?.text, "Hi")
+        await editor.undo()
+        let restored = await editor.data
+        XCTAssertEqual(restored, original)
+        await editor.redo()
+        let redone = await editor.data
+        XCTAssertEqual(redone, try Data(contentsOf: url))
+    }
+
+    @MainActor func testBodyEditsOnSampleBooks() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let source = env["PDF_PRINT_SAMPLES"], let output = env["PDF_PRINT_OUTPUT"] else { return }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
+            includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let original = try Data(contentsOf: file)
+            let editor = try PDFEditingDocument(data: original)
+            let count = try PDFReadingSnapshot(data: original).count
+            var verified = false
+            for page in 1...count {
+                let runs = try await editor.bodyRuns(page: page)
+                guard let line = runs.first(where: { $0.text.count >= 4 && !$0.text.contains(where: \.isWhitespace) }),
+                      let other = runs.first(where: { $0.id != line.id }) else { continue }
+                let replacement = String(line.text.dropLast())
+                try await editor.replaceBodyText([(line, replacement), (other, "")])
+                let url = URL(fileURLWithPath: output).appendingPathComponent("text-" + file.lastPathComponent)
+                try await editor.save(to: url, expected: editor.revision)
+                let revision = try await ViewerRevision.open(url)
+                let copy = try XCTUnwrap(revision.editor)
+                let actual = try await copy.bodyRuns(page: page)
+                XCTAssertEqual(actual.map(\.text), runs.filter { $0.id != other.id }.map {
+                    $0.id == line.id ? replacement : $0.text
+                })
+                let text = try await revision.reader.text(page)
+                XCTAssertTrue(text.text.contains(replacement))
+                for backend in [PDFDrawingBackend.quartz, .mvg] {
+                    _ = try await revision.image(page, width: 640, backend: backend)
+                }
+                XCTAssertEqual(try Data(contentsOf: file), original)
+                print("Verified body edit and deletion", file.lastPathComponent, page)
+                verified = true
+                break
+            }
+            XCTAssertTrue(verified, file.lastPathComponent)
+        }
+    }
+
     @MainActor func testCorrectTextKeepsGeometryAndSharedPage() async throws {
         let original = fixture("BT /G 12 Tf 12 35 Td [(AB) 30 (C)] TJ (D) Tj /Span << /ActualText (X) >> BDC (E) Tj EMC ET",baseFont:"Helvetica")
         let editor = try PDFEditingDocument(data:original)

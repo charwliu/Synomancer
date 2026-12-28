@@ -5,6 +5,7 @@ import PDFKit
 import struct PDFPageProgram.PageGeometry
 import class PDFPageProgram.PDFReadingSnapshot
 import struct PDFPageProgram.PDFReadingPage
+import struct PDFPageProgram.PDFReadingLine
 import struct PDFPageProgram.PDFOCRLine
 import enum PDFPageProgram.PDFOCRTextLayer
 
@@ -1482,49 +1483,82 @@ extension ReaderPDFBodyText {
     }
     #endif
 
-    private static func selectedLines(for original: Line, on page: PDFPage) throws -> [PDFSelection] {
-        if let ranges = original.paragraphRanges {
-            guard let lines = selections(for: ranges, on: page), paragraphText(lines) == original.string else {
-                throw ReaderFailure.unsupportedPDFBodyText
+    private static func selectedLines(for original: Line, in lines: [PDFReadingLine]) throws -> [PDFReadingLine] {
+        let failure = ReaderFailure.unsupportedPDFBodyText
+        let count = original.paragraphRanges?.count ?? 1
+        guard count > 0, count <= lines.count, count <= 1024 else { throw failure }
+        // The legacy editor's UTF-16 offsets can include different line separators.
+        // Anchor to its hit point and require the whole source string to match.
+        let columns: [[PDFReadingLine]]
+        if count == 1 {
+            columns = [lines]
+        } else {
+            let rows = lines.enumerated().map { i, line in
+                ReaderPDFTranslation.Line(text: line.text, page: 0,
+                    bounds: CGRect(x: line.bounds.minX, y: -line.bounds.maxY,
+                                   width: line.bounds.width, height: line.bounds.height), sourceRange: i..<(i + 1))
             }
-            return lines
+            columns = ReaderPDFTranslation.searchColumns(in: rows, keepsWrappedSpanningRows: true).map { column in
+                column.flatMap { $0 }.compactMap { row in row.sourceRange.map { lines[$0.lowerBound] } }
+            }
         }
-        guard let line = selection(at: original.point, on: page), line.string == original.string else {
-            throw ReaderFailure.unsupportedPDFBodyText
+        var match: [PDFReadingLine]?
+        for column in columns where column.count >= count {
+            for start in 0...(column.count - count) {
+                let slice = column[start..<(start + count)]
+                guard slice.contains(where: { $0.bounds.insetBy(dx: -1, dy: -1).contains(original.point) }) else { continue }
+                var text = ""
+                for line in slice {
+                    if text.isEmpty { text = line.text } else { ReaderTranslationText.append(line.text, to: &text) }
+                }
+                guard text == original.string.trimmingCharacters(in: .whitespacesAndNewlines) else { continue }
+                guard match == nil else { throw failure }
+                match = Array(slice)
+            }
         }
-        return [line]
+        guard let match else { throw failure }
+        return match
     }
 
-    private static func removeText(_ original: Line, on page: PDFPage, at index: Int, in source: Data,
-                                   from content: inout Data) throws -> (Data, CGFloat?, CGRect, String) {
-        let selected = try selectedLines(for: original, on: page)
-        let remaining = try textWithoutSelections(selected, on: page)
+    private static func removeText(_ original: Line, on page: PDFReadingPage, geometry: PageGeometry,
+                                   at index: Int, in source: Data, from content: inout Data) throws -> (Data, CGFloat?, CGRect, String) {
+        let lines = try page.lines(geometry: geometry)
+        let selected = try selectedLines(for: original, in: lines)
+        let removed = Set(selected.map(\.range))
+        let retained = lines.filter { !removed.contains($0.range) }
+        let remainder = NSMutableString(string: page.text)
+        for range in removed.sorted(by: { $0.lowerBound > $1.lowerBound }) {
+            remainder.deleteCharacters(in: NSRange(range))
+        }
+        let remaining = comparable(remainder as String)
         let operators = try PDFBodyTextShows(content)
-        let shows = try selected.flatMap { try operators.line(near: $0.bounds(for: page)) }
+        let shows = try selected.flatMap { try operators.line(near: $0.bounds) }
         var replaced = Set<Range<Int>>()
         for show in shows.sorted(by: { $0.operand.lowerBound > $1.operand.lowerBound }) {
             if replaced.insert(show.operand).inserted { content.replaceSubrange(show.operand, with: show.replacement) }
         }
 
-        // PDFKit's extraction must agree that only the selected text was removed.
         var check = try IncrementalPDF(source: source)
         try check.replaceBodyContent(content, generated: nil, on: index)
         let stripped = try check.finish()
-        guard let checkedDocument = PDFDocument(data: stripped), let strippedPage = checkedDocument.page(at: index),
-              comparable(strippedPage.string ?? "") == remaining,
-              preservesOtherLines(of: page, excluding: selected, in: strippedPage) else {
-            throw ReaderFailure.unsupportedPDFBodyText
-        }
-        let bounds = selected.reduce(CGRect.null) { $0.union($1.bounds(for: page)) }
+        let strippedPage = try PDFReadingSnapshot(data: stripped).text(index + 1)
+        let proof = try strippedPage.lines(geometry: geometry)
+        guard comparable(strippedPage.text) == remaining, proof.count == retained.count,
+              zip(retained, proof).allSatisfy({ $0.text == $1.text && $0.bounds == $1.bounds })
+        else { throw ReaderFailure.unsupportedPDFBodyText }
+        let bounds = selected.reduce(CGRect.null) { $0.union($1.bounds) }
         return (stripped, shows.first?.origin.y, bounds, remaining)
     }
 
     #if os(macOS)
     static func dragSource(for edit: Edit, at index: Int, in source: Data) throws -> (PDFDocument, CGRect, CGFloat?) {
-        guard let original = edit.original, let document = PDFDocument(data: source), let page = document.page(at: index),
-              let pageRef = page.pageRef else { throw ReaderFailure.unsupportedPDFBodyText }
-        var content = try pageContent(pageRef)
-        let (stripped, baseline, bounds, _) = try removeText(original, on: page, at: index, in: source, from: &content)
+        guard let original = edit.original, let provider = CGDataProvider(data: source as CFData),
+              let document = CGPDFDocument(provider), (0..<document.numberOfPages).contains(index),
+              let page = document.page(at: index + 1) else { throw ReaderFailure.unsupportedPDFBodyText }
+        defer { withExtendedLifetime(document) {} }
+        var content = try pageContent(page)
+        let (stripped, baseline, bounds, _) = try removeText(original, on: PDFReadingPage.nativeText(on: page),
+            geometry: PageGeometry(page), at: index, in: source, from: &content)
         guard let background = PDFDocument(data: stripped) else { throw ReaderFailure.unsupportedPDFBodyText }
         return (background, bounds, baseline.map { $0 + edit.frame.maxY - bounds.maxY })
     }
@@ -1533,17 +1567,22 @@ extension ReaderPDFBodyText {
     static func write(_ edit: Edit, on index: Int, into file: URL) throws {
         guard edit.isValid else { throw ReaderFailure.unsupportedPDFBodyText }
         let source = try Data(contentsOf: file, options: .mappedIfSafe)
-        guard let document = PDFDocument(data: source), let page = document.page(at: index),
-              let pageRef = page.pageRef else { throw ReaderFailure.unsupportedPDFBodyText }
-        let crop = page.bounds(for: .cropBox)
+        guard let provider = CGDataProvider(data: source as CFData), let document = CGPDFDocument(provider),
+              (0..<document.numberOfPages).contains(index), let pageRef = document.page(at: index + 1),
+              let catalog = PDFCatalogSource(url: file, data: source), try catalog.inspection().allowsEditing
+        else { throw ReaderFailure.unsupportedPDFBodyText }
+        defer { withExtendedLifetime(document) {} }
+        let geometry = try PageGeometry(pageRef)
+        let page = try PDFReadingPage.nativeText(on: pageRef)
+        let crop = geometry.userBounds
         guard crop.insetBy(dx: -0.5, dy: -0.5).contains(CGPoint(x: edit.frame.minX, y: edit.frame.maxY))
         else { throw ReaderFailure.unsupportedPDFBodyText }
         var content = try pageContent(pageRef)
         var baseline: CGFloat?
-        var remaining = comparable(page.string ?? "")
+        var remaining = comparable(page.text)
         if let original = edit.original {
-            let (_, originalBaseline, bounds, rest) = try removeText(original, on: page, at: index,
-                                                                     in: source, from: &content)
+            let (_, originalBaseline, bounds, rest) = try removeText(original, on: page, geometry: geometry,
+                                                                     at: index, in: source, from: &content)
             baseline = originalBaseline.map { $0 + edit.frame.maxY - bounds.maxY }
             remaining = rest
         }
@@ -1554,9 +1593,9 @@ extension ReaderPDFBodyText {
         var output = try IncrementalPDF(source: source)
         try output.replaceBodyContent(content, generated: generated, on: index)
         let bytes = try output.finish()
-        guard let proof = PDFDocument(data: bytes), proof.pageCount == document.pageCount,
-              let changed = proof.page(at: index) else { throw ReaderFailure.unsupportedPDFBodyText }
-        let result = comparable(changed.string ?? "")
+        let proof = try PDFReadingSnapshot(data: bytes)
+        guard proof.count == document.numberOfPages else { throw ReaderFailure.unsupportedPDFBodyText }
+        let result = try comparable(proof.text(index + 1).text)
         if added.isEmpty {
             guard result == remaining else { throw ReaderFailure.unsupportedPDFBodyText }
         } else {

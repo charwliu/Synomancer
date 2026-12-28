@@ -205,53 +205,6 @@ enum ReaderPDFBodyText {
         String(text.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace && $0 != "\u{00AD}" })
     }
 
-    static func textWithoutSelections(_ selections: [PDFSelection], on page: PDFPage) throws -> String {
-        guard let string = page.string else { throw ReaderFailure.unsupportedPDFBodyText }
-        let original = string as NSString
-        let ranges = selections.flatMap { selection in
-            (0..<selection.numberOfTextRanges(on: page)).map { selection.range(at: $0, on: page) }
-        }.sorted { $0.location < $1.location }
-        let remaining = NSMutableString(string: string)
-        var end = 0
-        var selected = ""
-        for range in ranges {
-            guard range.location >= end, range.location <= original.length,
-                  range.length <= original.length - range.location else { throw ReaderFailure.unsupportedPDFBodyText }
-            selected += original.substring(with: range)
-            end = range.location + range.length
-        }
-        guard !ranges.isEmpty, comparable(selected) == comparable(selections.compactMap(\.string).joined()) else {
-            throw ReaderFailure.unsupportedPDFBodyText
-        }
-        for range in ranges.reversed() { remaining.deleteCharacters(in: range) }
-        return comparable(remaining as String)
-    }
-
-    static func preservesOtherLines(of page: PDFPage, excluding removed: [PDFSelection], in revised: PDFPage) -> Bool {
-        let box = page.bounds(for: .cropBox)
-        let originalLines = page.selection(for: box)?.selectionsByLine() ?? []
-        let remainingLines = revised.selection(for: box)?.selectionsByLine() ?? []
-        let targets = removed.map { (comparable($0.string ?? ""), $0.bounds(for: page)) }
-        var available: [String: [CGRect]] = [:]
-        for line in remainingLines {
-            let key = comparable(line.string ?? "")
-            if !key.isEmpty { available[key, default: []].append(line.bounds(for: revised)) }
-        }
-        for line in originalLines {
-            let key = comparable(line.string ?? "")
-            let bounds = line.bounds(for: page)
-            if key.isEmpty || targets.contains(where: { text, target in
-                key == text && abs(bounds.minX - target.minX) <= 0.1 && abs(bounds.minY - target.minY) <= 0.1
-            }) { continue }
-            guard let match = available[key]?.firstIndex(where: {
-                abs($0.minX - bounds.minX) <= 0.1 && abs($0.minY - bounds.minY) <= 0.1
-                    && abs($0.width - bounds.width) <= 0.1 && abs($0.height - bounds.height) <= 0.1
-            }) else { return false }
-            available[key]?.remove(at: match)
-        }
-        return true
-    }
-
     static func typeset(_ edit: Edit, baseline: CGFloat?, page: CGRect) throws -> Data {
         let font = edit.style.fontName.map { CTFontCreateWithName($0 as CFString, edit.style.size, nil) }
             ?? CTFontCreateUIFontForLanguage(.system, edit.style.size, nil)

@@ -201,7 +201,8 @@ final class Interpreter {
                 state.visible, state.size > 0, state.horizontal != 0, args.count == 1,
                 marked.allSatisfy({ spans[$0].actualText == nil }) {
                 if op == "Tj" || op == "TJ" {
-                    corrections.record(args[0], font: font, bytes: operandStart..<lexer.i, start: glyphCount)
+                    corrections.record(args[0], font: font, bytes: operandStart..<lexer.i, start: glyphCount,
+                                       size: state.size, spacing: state.spacing, word: state.word, horizontal: state.horizontal)
                 }
             }
             let firstGlyph = glyphCount

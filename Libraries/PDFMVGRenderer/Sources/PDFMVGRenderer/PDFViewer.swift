@@ -676,7 +676,7 @@ private struct ViewerScroll: Equatable {
                     Button {
                         showCorrections = true
                     } label: {
-                        Label("Correct text", systemImage: "character.cursor.ibeam")
+                        Label("Edit body text", systemImage: "character.cursor.ibeam")
                     }
                 }
                 Button {
@@ -1368,14 +1368,24 @@ private struct ViewerCorrections: View {
     @Environment(\.dismiss) var dismiss
     @State private var items: [PDFBodyRun]?
     @State private var selected: PDFBodyRun?
-    @State private var draft = ""
+    @State private var edits = [Int: String]()
+    @State private var confirmDeletion = false
     @State private var filter = ""
     @State private var error: String?
 
+    private func apply(_ runs: [PDFBodyRun]) {
+        let changes = runs.compactMap { run -> (run: PDFBodyRun, text: String)? in
+            guard let value = edits[run.id], value != run.text else { return nil }
+            return (run, value)
+        }
+        dismiss()
+        model.change(target: page) { editor, _ in try await editor.replaceBodyText(changes) }
+    }
+
     var body: some View {
         VStack(alignment: .leading) {
-            Text("Correct text on page \(page)").font(.headline)
-            Text("Keep the same number of characters and glyph widths. Saved copies retain previous content. Do not use for redaction.")
+            Text("Edit text on page \(page)").font(.headline)
+            Text("Each run uses its original font. Longer text can shrink to half width. Clearing a run deletes it. Saved copies retain earlier content. Do not use for redaction.")
                 .font(.callout).foregroundStyle(.secondary)
             if let error {
                 Text(error)
@@ -1385,27 +1395,37 @@ private struct ViewerCorrections: View {
                 } else {
                     TextField("Find a text run", text: $filter)
                     List(items.filter { filter.isEmpty || $0.text.localizedCaseInsensitiveContains(filter) }) { item in
-                        Button {
-                            selected = item
-                            draft = item.text
-                        } label: {
+                        Button { selected = item } label: {
                             HStack {
-                                Text(verbatim: item.text)
+                                if selected?.id == item.id { Image(systemName: "checkmark") }
+                                if let change = edits[item.id] {
+                                    Image(systemName: change.isEmpty ? "trash" : "pencil")
+                                    Text(verbatim: change.isEmpty ? item.text : change).strikethrough(change.isEmpty)
+                                } else { Text(verbatim: item.text) }
                                 Spacer()
-                                Text(verbatim: "(\(Int(item.bounds.minX)), \(Int(item.bounds.minY)))")
+                                Text(verbatim: String(format: "(%.1f, %.1f)", item.bounds.minX, item.bounds.minY))
                                     .foregroundStyle(.secondary).monospacedDigit()
                             }
                         }
                     }
                     if let selected {
                         Text(verbatim: selected.text).lineLimit(3)
-                        TextField("Replacement", text: $draft)
-                        Button("Replace text") {
-                            let replacement = draft
-                            dismiss()
-                            model.change { editor, _ in try await editor.correct(selected, text: replacement) }
-                        }.disabled(draft == selected.text || draft.count != selected.text.count)
+                        TextField("Replacement", text: Binding(
+                            get: { edits[selected.id] ?? selected.text },
+                            set: { edits[selected.id] = $0 == selected.text ? nil : $0 }
+                        )).id(selected.id)
+                        HStack {
+                            Button("Delete run", role: .destructive) { edits[selected.id] = "" }
+                            Button("Reset run") { edits[selected.id] = nil }.disabled(edits[selected.id] == nil)
+                        }
                     }
+                    Button("Apply edits (\(edits.count))") {
+                        if edits.values.contains("") { confirmDeletion = true } else { apply(items) }
+                    }.disabled(edits.isEmpty)
+                        .confirmationDialog("Delete cleared text and apply all edits?", isPresented: $confirmDeletion,
+                                            titleVisibility: .visible) {
+                            Button("Apply edits", role: .destructive) { apply(items) }
+                        }
                 }
             } else {
                 ProgressView()

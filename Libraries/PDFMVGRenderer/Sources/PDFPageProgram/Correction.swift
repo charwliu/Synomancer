@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFObjectStore
+import PDFCatalogCore
 
 public struct PDFBodyRun: Identifiable, Sendable {
     public let id: Int
@@ -26,11 +27,13 @@ final class CorrectionIndex {
         let operand: Operand
         let codes: [Int]
         let characters: [Character]
+        let size, spacing, word, horizontal: CGFloat
     }
     var runs = [Run]()
     var source = Data()
 
-    func record(_ operand: Operand, font: PageFont, bytes: Range<Int>, start: Int) {
+    func record(_ operand: Operand, font: PageFont, bytes: Range<Int>, start: Int,
+                size: CGFloat, spacing: CGFloat, word: CGFloat, horizontal: CGFloat) {
         let items: [Operand]
         if case .array(let parts) = operand { items = parts } else { items = [operand] }
         let step = font.simple ? 1 : 2
@@ -48,15 +51,11 @@ final class CorrectionIndex {
             }
         }
         guard !codes.isEmpty, String(characters).count == codes.count else { return }
-        runs.append(.init(bytes: bytes, start: start, font: font, operand: operand, codes: codes, characters: characters))
+        runs.append(.init(bytes: bytes, start: start, font: font, operand: operand, codes: codes, characters: characters,
+                          size: size, spacing: spacing, word: word, horizontal: horizontal))
     }
 
-    /// Preserve text advances, spacing and all TJ positioning adjustments.
-    func replacing(_ run: Run, with text: String) throws -> Data {
-        let chars = Array(text)
-        guard chars.count == run.codes.count, text.unicodeScalars.count == chars.count else {
-            throw PDFUnsupported("replacement must have the same character count")
-        }
+    func alphabet(_ run: Run) -> ([Character: Int], Set<Character>) {
         let font = run.font
         var reverse = [Character: Int]()
         var ambiguous = Set<Character>()
@@ -70,7 +69,23 @@ final class CorrectionIndex {
                 if let text = font.text(code), let c = text.first, text.unicodeScalars.count == 1,
                     font.decodedCharacter(code) == text, reverse[c] == nil { reverse[c] = code }
             }
+        } else if let unicode = font.unicode {
+            for (code, text) in unicode where (1...65535).contains(code) && text.unicodeScalars.count == 1 {
+                guard let c = text.first else { continue }
+                if let old = reverse.updateValue(code, forKey: c), old != code { ambiguous.insert(c) }
+            }
         }
+        return (reverse, ambiguous)
+    }
+
+    /// Preserve text advances, spacing and all TJ positioning adjustments.
+    func fixedCommand(_ run: Run, with text: String, alphabet: ([Character: Int], Set<Character>)) throws -> Data {
+        let chars = Array(text)
+        guard chars.count == run.codes.count, text.unicodeScalars.count == chars.count else {
+            throw PDFUnsupported("replacement must have the same character count")
+        }
+        let font = run.font
+        let (reverse, ambiguous) = alphabet
         var encoded = [Int]()
         for (i, c) in chars.enumerated() {
             let old = run.codes[i]
@@ -97,9 +112,7 @@ final class CorrectionIndex {
         } else {
             body = try emit(run.operand) + " Tj"
         }
-        var data = source
-        data.replaceSubrange(run.bytes, with: ("\n" + body + "\n").utf8)
-        return data
+        return Data(("\n" + body + "\n").utf8)
     }
 }
 
@@ -139,7 +152,8 @@ extension PDFEditingDocument {
             throw PDFUnsupported("body target")
         }
         let run = index.runs[target.id]
-        let content = try index.replacing(run, with: text)
+        var content = index.source
+        content.replaceSubrange(run.bytes, with: try index.fixedCommand(run, with: text, alphabet: index.alphabet(run)))
         let candidate = try store.replacingPageStream(target.page, content: content)
         let reopened = try Self.open(candidate)
         let (_, after) = try indexed(reopened, target.page)
@@ -151,6 +165,123 @@ extension PDFEditingDocument {
             let value = expected.indices.contains(pos) ? expected[pos] : before[i].text
             guard after[i].text == value, before[i].quad == after[i].quad else {
                 throw PDFUnsupported("correction changed placement")
+            }
+        }
+        try publish(candidate)
+    }
+}
+
+extension CorrectionIndex.Run {
+    /// Distances are in thousandths of an em, before the horizontal scale.
+    private func width(_ code: Int) -> CGFloat {
+        let extra = spacing + (font.simple && code == 32 ? word : 0)
+        return (font.widths[code] ?? font.defaultWidth) + extra * 1000 / size
+    }
+
+    func replacement(_ value: String, alphabet: ([Character: Int], Set<Character>)) throws -> Data {
+        func number(_ n: CGFloat) throws -> String {
+            guard n.isFinite, abs(n) < 1e7 else { throw PDFUnsupported("text advance") }
+            return String(format: "%.12f", Double(n))
+        }
+        var original = codes.reduce(CGFloat.zero) { $0 + width($1) }
+        var leading: CGFloat = 0
+        if case .array(let parts) = operand {
+            var started = false
+            for part in parts {
+                if case .value(let shift) = part {
+                    original -= shift
+                    if !started { leading -= shift }
+                } else if case .bytes(let bytes) = part, !bytes.isEmpty {
+                    started = true
+                }
+            }
+        }
+        if value.isEmpty {
+            // Leave the text matrix where the removed operator would have ended.
+            return try Data("\n[\(number(-original))] TJ\n".utf8)
+        }
+        let (reverse, ambiguous) = alphabet
+        var encoded = ""
+        var advance: CGFloat = 0
+        guard value.count <= 1024, value.unicodeScalars.count == value.count else {
+            throw PDFUnsupported("complex or oversized replacement")
+        }
+        for character in value {
+            guard !character.isNewline, let code = reverse[character], !ambiguous.contains(character),
+                  let (glyph, _) = try? font.glyph(code, darken: false, batch: nil), glyph.value != 0 else {
+                throw PDFUnsupported("replacement glyph unavailable in this font")
+            }
+            advance += width(code)
+            encoded += String(format: font.simple ? "%02X" : "%04X", code)
+        }
+        let available = original - leading
+        guard advance > 0, available > 0 else { throw PDFUnsupported("nonpositive text width") }
+        let scale = min(1, available / advance)
+        guard scale >= 0.5 else { throw PDFUnsupported("replacement exceeds twice the original width") }
+        var command = try "\n[\(number(-leading))] TJ\n"
+        if scale < 1 { command += try "\(number(horizontal * scale * 100)) Tz\n" }
+        command += "<\(encoded)> Tj\n"
+        if scale < 1 { command += try "\(number(horizontal * 100)) Tz\n" }
+        command += try "[\(number(advance * scale - available))] TJ\n"
+        return Data(command.utf8)
+    }
+}
+
+extension PDFEditingDocument {
+    /// Change several text operators on one page in a single undo step.
+    /// An empty replacement deletes a run. Earlier revisions remain in the PDF.
+    public func replaceBodyText(_ edits: [(run: PDFBodyRun, text: String)]) throws {
+        guard let page = edits.first?.run.page, edits.count <= 1024, formInputs == nil,
+              edits.allSatisfy({ $0.run.revision == revision && $0.run.page == page && $0.run.text != $0.text }),
+              Set(edits.map { $0.run.id }).count == edits.count else {
+            throw PDFUnsupported("invalid or stale text edits")
+        }
+        let doc = try Self.open(data)
+        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        let store = try PDFObjectStore(data)
+        let (index, before) = try indexed(doc, page)
+        guard store.pages.count == doc.numberOfPages else { throw PDFUnsupported("page count") }
+        var alphabets = [ObjectIdentifier: ([Character: Int], Set<Character>)]()
+        var expected = [(text: String?, original: Int?)]()
+        var content = Data()
+        var cursor = 0, glyph = 0
+        func preserve(to end: Int) {
+            for i in glyph..<end { expected.append((before[i].text, i)) }
+        }
+        for edit in edits.sorted(by: { $0.run.id < $1.run.id }) {
+            try Task.checkCancellation()
+            guard index.runs.indices.contains(edit.run.id), edit.text.utf8.count <= 4096 else {
+                throw PDFUnsupported("text edit size or index")
+            }
+            let run = index.runs[edit.run.id]
+            let key = ObjectIdentifier(run.font)
+            if alphabets[key] == nil { alphabets[key] = index.alphabet(run) }
+            let alphabet = try require(alphabets[key])
+            let fixed = try? index.fixedCommand(run, with: edit.text, alphabet: alphabet)
+            let replacement = try fixed ?? run.replacement(edit.text, alphabet: alphabet)
+            content.append(index.source[cursor..<run.bytes.lowerBound])
+            content.append(replacement)
+            cursor = run.bytes.upperBound
+            preserve(to: run.start)
+            for (i, character) in edit.text.enumerated() {
+                expected.append((String(character), fixed == nil ? nil : run.start + i))
+            }
+            glyph = run.start + run.codes.count
+            guard expected.count <= 50_000 else { throw PDFUnsupported("text edit glyph budget") }
+        }
+        content.append(index.source[cursor...])
+        preserve(to: before.count)
+        let candidate = try store.replacingPageStream(page, content: content)
+        let reopened = try Self.open(candidate)
+        let (_, after) = try indexed(reopened, page)
+        guard try PDFObjectStore(candidate).pages == store.pages, reopened.numberOfPages == doc.numberOfPages,
+              expected.count == after.count else { throw PDFUnsupported("text edit verification") }
+        for (target, actual) in zip(expected, after) {
+            guard target.text == actual.text else { throw PDFUnsupported("text mapping changed") }
+            if let i = target.original {
+                guard zip(before[i].quad.points, actual.quad.points).allSatisfy({
+                    abs($0.x - $1.x) < 0.0001 && abs($0.y - $1.y) < 0.0001
+                }) else { throw PDFUnsupported("adjacent glyph moved") }
             }
         }
         try publish(candidate)

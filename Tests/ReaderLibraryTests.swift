@@ -6861,10 +6861,40 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkRepeatedBodyTextDeletion(in root: URL) throws {
+        let file = root.appending(path: "Repeated.pdf")
+        let content = "BT /F 12 Tf 20 100 Td (Repeat) Tj 0 -40 Td (Repeat) Tj ET"
+        let source = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 150] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>",
+            "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+        ])
+        try source.write(to: file)
+        let edit = ReaderPDFBodyText.Edit(pageID: "page", original: .init(point: CGPoint(x: 24, y: 64), string: "Repeat"),
+            text: "", frame: CGRect(x: 20, y: 55, width: 100, height: 18), style: ReaderPDFTextStyle(), alignment: .left)
+        try ReaderPDFBodyText.write(edit, on: 0, into: file)
+        let data = try Data(contentsOf: file)
+        let reopened = try expect(PDFDocument(data: data))
+        let matches = reopened.findString("Repeat", withOptions: [])
+        let page = try expect(reopened.page(at: 0))
+        precondition(matches.count == 1 && matches[0].bounds(for: page).midY > 95)
+        do {
+            try ReaderPDFBodyText.write(edit, on: 0, into: file)
+            preconditionFailure("Stale duplicate line deleted")
+        } catch ReaderFailure.unsupportedPDFBodyText {}
+        let after = try Data(contentsOf: file)
+        precondition(after == data)
+        print("Repeated body text deleted only at the selected point and rejected a stale edit")
+    }
+
+    @MainActor
     private static func checkPDFBodyText(in root: URL) async throws {
         checkPDFDeleteShortcut()
         checkPDFHighlightVisibility()
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try checkRepeatedBodyTextDeletion(in: root)
         let input = root.appending(path: "Page Text.pdf")
         var box = CGRect(x: 0, y: 0, width: 400, height: 260)
         let context = CGContext(input as CFURL, mediaBox: &box, nil)!
