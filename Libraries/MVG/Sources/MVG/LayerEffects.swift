@@ -171,9 +171,12 @@ package enum LayerFilter: Sendable {
         switch self {
         case .blend: return true
         case .composite(let pass, _):
-            // Porter-Duff operators use only the two samples at this pixel.
-            // Arithmetic passes retain the separate scaled-input check.
-            return pass.operation != .arithmetic && pass.area == nil && pass.inputCrop == nil
+            guard pass.area == nil, pass.inputCrop == nil else { return false }
+            guard pass.operation == .arithmetic else { return true }
+            // A constant term can paint outside both inputs. Single-input
+            // attenuation is handled separately by scaledInput.
+            let k = pass.coefficients
+            return k.w == 0 && (k.x != 0 || (k.y != 0 && k.z != 0))
         default: return false
         }
     }

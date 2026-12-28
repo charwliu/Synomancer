@@ -7271,16 +7271,31 @@ extension ComparisonTests {
         // An opaque rectangle over the copy makes "in" preserve its entire edge.
         try await checkSmallBackgroundDisks("composite-in", """
             <feComposite in="copy" in2="SourceGraphic" operator="in"/>
-            """, visible: [1], opaqueMask: true)
+            """, visible: [1], maskColor: "black")
+    }
+
+    func testSmallBackgroundArithmeticDiskCoverage() async throws {
+        for (front, back) in [("SourceGraphic", "copy"), ("copy", "SourceGraphic")] {
+            // Addition preserves disjoint disks. Multiplication by opaque white
+            // preserves the copy, including partially covered pixels.
+            try await checkSmallBackgroundDisks("arithmetic-sum-\(front)", """
+                <feComposite in="\(front)" in2="\(back)" operator="arithmetic" k2="1" k3="1"/>
+                """)
+            try await checkSmallBackgroundDisks("arithmetic-product-\(front)", """
+                <feComposite in="\(front)" in2="\(back)" operator="arithmetic" k1="1"/>
+                """, visible: [1], maskColor: "white")
+        }
     }
 
     private func checkSmallBackgroundDisks(_ operation: String, _ combine: String,
-                                           visible: Set<Int> = [1, 2], opaqueMask: Bool = false) async throws {
+                                           visible: Set<Int> = [1, 2], maskColor: String? = nil) async throws {
         for alpha in [1.0, 0.8] {
             for input in ["BackgroundImage", "BackgroundAlpha"] {
-                let foreground = opaqueMask
-                    ? "<rect x='64' width='64' height='64' filter='url(#combine)'/>"
-                    : "<circle cx='160' cy='32' r='15' fill='#39d' fill-opacity='\(alpha)' filter='url(#combine)'/>"
+                let foreground = if let maskColor {
+                    "<rect x='64' width='64' height='64' fill='\(maskColor)' filter='url(#combine)'/>"
+                } else {
+                    "<circle cx='160' cy='32' r='15' fill='#39d' fill-opacity='\(alpha)' filter='url(#combine)'/>"
+                }
                 let drawing = try scene("""
                 <svg width="192" height="64">
                   <filter id="combine" filterUnits="userSpaceOnUse" x="0" y="0" width="192" height="64">
