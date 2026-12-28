@@ -84,6 +84,7 @@ extension PageProgram {
         }
         func paintCommand(_ command: PageCommand, in clip: CGRect) throws {
             switch command {
+            case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
             case .save, .restore, .clip, .beginTransparency, .endTransparency: throw PDFUnsupported("unexpected clipping state")
             case .path(let elements, let paint):
                 let path = try GraphicsCG.path(elements)
@@ -194,6 +195,7 @@ extension PageProgram {
                         for glyph in run.glyphs {
                             bounds = try bounds.union(outlinePath(glyph, in: run).boundingBoxOfPath)
                         }
+                    case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
                     case .save, .restore, .clip, .beginTransparency, .endTransparency: break
                     }
                 }
@@ -205,6 +207,7 @@ extension PageProgram {
             try Task.checkCancellation()
             guard let current = clips.last else { throw PDFUnsupported("redaction clip") }
             switch command {
+            case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
             case .beginTransparency(let opacity, let blend):
                 clips.append(current)
                 output.saveGState()

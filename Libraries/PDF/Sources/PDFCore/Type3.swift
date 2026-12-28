@@ -103,6 +103,6 @@ extension Interpreter {
         try run(body.content, type3.resources ?? resources, depth: depth + 1)
         commands.append(.restore)
         // Native redaction treats even recursively composed artwork as one glyph.
-        if scale == nil, enclosingStencil == nil { procedureRanges[first] = commands.count }
+        if maskDepth == 0, scale == nil, enclosingStencil == nil { procedureRanges[first] = commands.count }
     }
 }

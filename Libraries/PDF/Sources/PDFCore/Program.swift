@@ -34,6 +34,7 @@ public struct PageGeometry: Sendable {
 
 public enum PageCommand: Sendable {
     case save, restore
+    case beginSoftMask(Int), endSoftMask
     case beginTransparency(Double, PDFPaintBlend), endTransparency
     case clip([PathElement2D], FillRule)
     case path([PathElement2D], Paint)
@@ -57,6 +58,7 @@ public struct PageSpan: Sendable {
 public struct PageProgram: Sendable {
     public let spans: [PageSpan]
     public let geometry: PageGeometry
+    public let masks: [PDFSoftMask]
     public let commands: [PageCommand]
     let procedureRanges: [Int: Int]
     public let glyphs: [PageGlyph]
@@ -92,7 +94,7 @@ public struct PageProgram: Sendable {
         let emptyFaces = Set(engine.batches.keys.filter { face in
             engine.outlines.paths[face]?.values.contains(where: { $0.isEmpty }) == true
         })
-        commands = try emptyFaces.isEmpty ? engine.commands : engine.commands.compactMap { command in
+        func filtered(_ command: PageCommand) throws -> PageCommand? {
             guard case .text(let run, let paint) = command, emptyFaces.contains(run.font),
                   let paths = engine.outlines.paths[run.font] else { return command }
             let glyphs = run.glyphs.filter { paths[$0.id]?.isEmpty != true }
@@ -100,6 +102,11 @@ public struct PageProgram: Sendable {
             if glyphs.count == run.glyphs.count { return command }
             return .text(try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: glyphs,
                                       orientation: run.orientation, runToUser: run.runToUser), paint)
+        }
+        commands = try emptyFaces.isEmpty ? engine.commands : engine.commands.compactMap(filtered)
+        masks = try engine.masks.map { mask in
+            try emptyFaces.isEmpty ? mask : PDFSoftMask(commands: mask.commands.compactMap(filtered),
+                                                       luminosity: mask.luminosity)
         }
         glyphs = engine.glyphs
         resources = try ResourceTable(

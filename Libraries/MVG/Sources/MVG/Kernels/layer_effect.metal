@@ -431,6 +431,8 @@ kernel void layer_effect(texture2d<float, access::sample> src [[texture(0)]],
             a *= dot(linear, float3(0.2126f, 0.7152f, 0.0722f)) * mask.a;
             break;
         }
+        // PDF Lum uses the premultiplied group color over a black backdrop.
+        case 22: a *= saturate(dot(other.read(xy).rgb, float3(0.30f, 0.59f, 0.11f))); break;
         case 6: a *= saturate(dot(other.read(xy).rgb, float3(0.2126f, 0.7152f, 0.0722f))); break;
     }
     dst.write(a, xy);

@@ -3661,6 +3661,79 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    private func softMaskPage(_ body: String, mode: String = "Alpha", options: String = "",
+                              mask: String = "0 g 18 25 20 20 re f", rotation: Int = 0) -> Data {
+        let fields = """
+            /Resources << /ExtGState << /Mask << /SMask << /S /\(mode) /G 10 0 R \(options) >> >>
+            /Clear << /SMask /None >> /Half << /ca .5 >> >>
+            /XObject << /Layer 11 0 R /Image 8 0 R >> /Font << /F 6 0 R >> >>
+            """
+        func group(_ content: String) -> String {
+            """
+            << /Type /XObject /Subtype /Form /BBox [0 0 96 80] /Length \(content.utf8.count)
+            /Group << /S /Transparency /I true /CS /\(content.contains(" rg") ? "DeviceRGB" : "DeviceGray") >> >>
+            stream
+            \(content)
+            endstream
+            """
+        }
+        let overlap = group("0 0 0 rg 18 25 15 20 re f 25 25 20 20 re f")
+        return fixture(body, rotation: rotation, annotation: fields, baseFont: "Helvetica",
+                       extraObjects: [group(mask), overlap])
+    }
+
+    @MainActor func testSoftMaskGeometryAndOpacity() async throws {
+        func image(_ data: Data) async throws -> Data {
+            let bitmap = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(bitmap.dataProvider?.data) as Data
+        }
+        for angle in [0, 90, 180, 270] {
+            let content = "q /Mask gs 1 0 0 1 10 0 cm 0 g 8 25 40 20 re f /Clear gs 48 25 5 20 re f Q 68 25 5 20 re f"
+            let actual = try await image(softMaskPage(content, rotation: angle))
+            let reference = try await image(fixture("0 g 18 25 20 20 re f 58 25 5 20 re f 68 25 5 20 re f", rotation: angle))
+            XCTAssertEqual(actual, reference, "rotation \(angle)")
+        }
+        let red = softMaskPage("/Mask gs /Layer Do", mode: "Luminosity", mask: "1 0 0 rg 18 25 20 20 re f")
+        let tile = try await PDFMetalDocument(data: red).render(page: 1, pixels: CGSize(width: 80, height: 60))
+        var bytes = [UInt8](repeating: 0, count: 4)
+        tile.texture.getBytes(&bytes, bytesPerRow: 4, from: MTLRegionMake2D(20, 35, 1, 1), mipmapLevel: 0)
+        XCTAssertEqual(Double(bytes[0]), 255 * 0.7, accuracy: 0.5)
+        let expected = try await image(fixture("/A gs 0 g 18 25 20 20 re f"))
+        for (mode, mask) in [("Alpha", "/Half gs 0 g"), ("Luminosity", ".5 g")] {
+            let data = softMaskPage("/Mask gs /Layer Do", mode: mode, options: "/TR /Identity /BC [0]",
+                                    mask: mask + " 18 25 20 20 re f")
+            let result = try await image(data)
+            XCTAssertEqual(result, expected, mode)
+        }
+    }
+
+    @MainActor func testSoftMaskEditingAndImages() async throws {
+        let body = "/Mask gs q 40 0 0 10 18 25 cm /Image Do Q BT /F 10 Tf 18 38 Td (AB) Tj ET"
+        let data = softMaskPage(body, mask: "0 g 18 25 20 25 re f BT /F 10 Tf 20 30 Td (AA) Tj ET")
+        XCTAssertEqual(try program(data).glyphs.count, 2)
+        XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, "AB")
+        let editor = try PDFEditingDocument(data: data)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "BA")
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        for source in [data, saved] {
+            let tile = try await PDFMetalDocument(data: source).render(page: 1, pixels: CGSize(width: 80, height: 60))
+            var bytes = [UInt8](repeating: 0, count: 4)
+            tile.texture.getBytes(&bytes, bytesPerRow: 4, from: MTLRegionMake2D(12, 40, 1, 1), mipmapLevel: 0)
+            XCTAssertEqual(bytes, [0, 0, 0, 255])
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("soft-mask-edited.pdf"))
+        }
+        XCTAssertThrowsError(try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 20, y: 27, width: 4, height: 6)]], style: .blackout, resolution: .native))
+        for options in ["/TR /Unknown", "/BC [1]"] {
+            XCTAssertThrowsError(try program(softMaskPage(body, mode: "Luminosity", options: options)))
+        }
+        XCTAssertThrowsError(try program(softMaskPage(body, mask: "/Mask gs")))
+    }
+
     private func transparencyPage(_ content: String, rotation: Int = 0, pageGroup: String = "/CS /DeviceRGB",
                                   group: String = "/I true /CS /DeviceRGB",
                                   state: String = "/ca .5 /CA .25 /BM /Normal /SMask /None",

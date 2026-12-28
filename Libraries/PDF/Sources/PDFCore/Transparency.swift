@@ -45,7 +45,6 @@ extension State {
             count += 1
         }
         if has(fields, "SMask") {
-            guard name(fields, "SMask") == "None" else { throw PDFUnsupported("graphics soft mask") }
             count += 1
         }
         for key in ["AIS", "TK", "OP", "op"] where has(fields, key) {
@@ -69,6 +68,7 @@ extension State {
         }
         fill = try opaque(fill)
         stroke = try opaque(stroke)
+        softMask = nil
         blend = .normal
     }
 }
@@ -97,6 +97,7 @@ extension Interpreter {
                 space = .profile(try iccProfile(profile))
             }
             switch space {
+            case .gray where maskDepth > 0: break
             case .rgb: break
             case .profile(let profile) where profile.model == .rgb: break
             default: throw PDFUnsupported("group blending color space")
@@ -106,10 +107,11 @@ extension Interpreter {
         guard case .solid(let color) = state.fill else { throw PDFUnsupported("group opacity") }
         let opacity = color.components.w
         let blend = state.blend
-        let layer = isolated || opacity != 1 || blend != .normal
+        let layer = isolated || state.softMask != nil || opacity != 1 || blend != .normal
         if layer {
             guard !needsBackdrop || blend == .normal else { throw PDFUnsupported("group backdrop blend") }
             commands.append(.beginTransparency(opacity, blend))
+            if let mask = state.softMask { commands.append(.beginSoftMask(mask)) }
             needsBackdrop = !isolated
         }
         try state.resetGroupPaint()
@@ -117,13 +119,63 @@ extension Interpreter {
     }
 
     func appendPaint(_ command: PageCommand, opacity: Double = 1) throws {
-        guard state.blend != .normal || opacity != 1 else {
-            commands.append(command)
-            return
-        }
+        let layer = state.blend != .normal || opacity != 1
         guard !needsBackdrop || state.blend == .normal else { throw PDFUnsupported("non-isolated backdrop blend") }
-        commands.append(.beginTransparency(opacity, state.blend))
+        if layer { commands.append(.beginTransparency(opacity, state.blend)) }
+        if let mask = state.softMask { commands.append(.beginSoftMask(mask)) }
         commands.append(command)
-        commands.append(.endTransparency)
+        if state.softMask != nil { commands.append(.endSoftMask) }
+        if layer { commands.append(.endTransparency) }
+    }
+}
+
+public struct PDFSoftMask: Sendable {
+    public let commands: [PageCommand]
+    public let luminosity: Bool
+}
+
+extension Interpreter {
+    /// Freeze the mask in page coordinates at gs, before later cm operators.
+    /// Share the page resource table and expansion budgets, but keep the
+    /// group's text and procedure indices out of the document body.
+    func softMask(_ fields: Dict, _ resources: Dict?, _ depth: Int) throws -> Int? {
+        if name(fields, "SMask") == "None" || reading { return nil }
+        let mask = try require(dict(fields, "SMask"), "soft mask dictionary")
+        let mode = try require(name(mask, "S"), "soft mask mode")
+        guard mode == "Alpha" || mode == "Luminosity",
+              !has(mask, "TR") || name(mask, "TR") == "Identity",
+              let form = stream(mask, "G"), let d = CGPDFStreamGetDictionary(form),
+              name(d, "Subtype") == "Form", let group = dict(d, "Group"),
+              name(group, "S") == "Transparency", maskDepth < 8 else {
+            throw PDFUnsupported("soft mask group or transfer")
+        }
+        if mode == "Luminosity" {
+            guard has(group, "CS") else { throw PDFUnsupported("luminosity mask color space") }
+            if has(mask, "BC") {
+                let count = name(group, "CS") == "DeviceGray" ? 1 : 3
+                guard try numbers(list(mask, "BC"), count).allSatisfy({ $0 == 0 }) else {
+                    throw PDFUnsupported("soft mask backdrop")
+                }
+            }
+        }
+        let saved = state, backdrop = needsBackdrop, stencil = type3Stencil
+        let first = commands.count, text = glyphs.count, span = spans.count
+        maskDepth += 1
+        defer {
+            maskDepth -= 1
+            state = saved
+            needsBackdrop = backdrop
+            type3Stencil = stencil
+            commands.removeSubrange(first...)
+            glyphs.removeSubrange(text...)
+            spans.removeSubrange(span...)
+        }
+        state = State(ctm: saved.ctm)
+        needsBackdrop = false
+        type3Stencil = nil
+        try object(form, resources, depth)
+        let id = masks.count
+        masks.append(PDFSoftMask(commands: Array(commands[first...]), luminosity: mode == "Luminosity"))
+        return id
     }
 }

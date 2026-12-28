@@ -42,6 +42,7 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - 一位图像模板支持外部 XObject 和内联 `BI … ID … EI`。内联模板支持原始字节、Flate 和 ASCIIHex，按行补齐字节并遵循 `Decode` 反向设置。原生涂黑根据绘图范围整字移除 Type 3 的路径、图像和嵌套文字轮廓。无法取得嵌套文字轮廓时，原生涂黑会报错。
 - MVG 可在同一行绘制矢量轮廓和 HarfBuzz 能读取的 PNG 位图字形。原生涂黑仍要求可用的字形轮廓。
 - 页面和 Form XObject 可使用透明度组。MVG 以 RGB 合成，支持 DeviceRGB、RGB ICC 配置和继承的颜色空间。源颜色转换到 sRGB 后再混合，使用其他 RGB 工作空间时可能与原稿有色差。支持 Normal、Multiply、Screen、Overlay、Darken 和 Lighten。组透明度只作用于合成结果，组内填充和描边的初始透明度均为 1。图像支持非描边透明度。
+- MVG 支持图形状态软蒙版的 Alpha 和 Luminosity 模式。蒙版坐标在执行 `gs` 时固定，可作用于文字、路径、图像及透明组。蒙版中的文字不计入正文。支持默认或 Identity 传递函数，亮度蒙版需指定颜色空间，背景限默认黑色或全零。支持灰度、RGB 和 RGB ICC，嵌套最多 8 层。
 - 原生涂黑在重建透明组时仍会裁除遮罩覆盖的图形，命中的文字整字删除。暂不支持挖空组、图形状态软蒙版、叠印和需要读取外部背景的半透明非隔离组内混合，遇到这些指令会报错。
 - 页面解释器支持标记点 `MP` 和 `DP`、平坦度提示 `i` 和嵌套的 `BX`、`EX` 兼容区段。兼容区段允许跳过未知扩展指令。已知但未实现的绘制操作、错误参数和未闭合区段仍会报错。
 - `findString` 逐页搜索。`findString(_:fromSelection:withOptions:)` 从已选范围之后查找首个匹配，指定 `.backwards` 时从范围之前向前查找。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。

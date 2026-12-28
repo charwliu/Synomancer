@@ -9,6 +9,7 @@ struct State {
     var fillSpace = PaintSpace.gray, strokeSpace = PaintSpace.gray
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
+    var softMask: Int?
     var blend = PDFPaintBlend.normal
     mutating func alpha(_ d: Dict) throws {
         // Quartz includes the optional type name when encoding translucent fills.
@@ -44,6 +45,8 @@ func matrix(_ v: [Double]) throws -> CGAffineTransform {
 final class Interpreter {
     var state = State()
     var needsBackdrop = false
+    var masks = [PDFSoftMask]()
+    var maskDepth = 0
     var maskSamples = [Stream: Data]()
     var stencilImages = [StencilImage: ImageID]()
     var procedures = [Stream: Type3Font.Body]()
@@ -301,7 +304,12 @@ final class Interpreter {
                 case "gs":
                     try arity(1)
                     let states = try require(dict(require(resources), "ExtGState"))
-                    try state.alpha(require(dict(states, args[0].key())))
+                    let fields = try require(dict(states, args[0].key()))
+                    try state.alpha(fields)
+                    if has(fields, "SMask") {
+                        let mask = try softMask(fields, resources, depth)
+                        state.softMask = mask
+                    }
                 case "cs", "CS":
                     try arity(1)
                     let space = try paintSpace(args[0].key(), resources: resources)

@@ -30,7 +30,10 @@ extension Interpreter {
             let grouped = try beginTransparency(d, resources: local, pageGroup: false)
             commands.append(.clip(try GraphicsCG.path(CGPath(rect: rect, transform: &t)), .nonZero))
             try run(decoded(s), local, depth: depth + 1, formStream: s)
-            if grouped { commands.append(.endTransparency) }
+            if grouped {
+                if saved.softMask != nil { commands.append(.endSoftMask) }
+                commands.append(.endTransparency)
+            }
             commands.append(.restore)
             return rect.applying(t)
         case "Image":

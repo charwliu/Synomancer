@@ -629,7 +629,13 @@ extension RasterPlan {
         }
         if let mask = layer.mask {
             let id = try raster(mask, &self)
-            try step(&self, [layer.mode == .alpha ? 5 : (layer.mode == .linearLuminosity && !wide ? 9 : 6)], other: id)
+            let pass: Float = switch layer.mode {
+            case .alpha: 5
+            case .luminosity: 6
+            case .linearLuminosity: wide ? 6 : 9
+            case .pdfLuminosity: 22
+            }
+            try step(&self, [pass], other: id)
         }
         return output
     }

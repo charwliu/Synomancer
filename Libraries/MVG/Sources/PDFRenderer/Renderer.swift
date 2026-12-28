@@ -230,20 +230,19 @@ public actor PDFMetalDocument {
         for item in input {
             switch item {
             case .save: stack.append(clips.count)
-            case .beginTransparency:
+            case .beginTransparency, .beginSoftMask:
                 closeClips()
                 stack.append(clips.count)
                 result.append(item)
-            case .restore, .endTransparency:
+            case .restore, .endTransparency, .endSoftMask:
                 guard let count = stack.popLast(), count <= clips.count else { throw PDFUnsupported("clip stack") }
                 if count != clips.count {
                     closeClips()
                     clips.removeSubrange(count...)
                 }
-                if case .endTransparency = item {
-                    closeClips()
-                    result.append(item)
-                }
+                if case .restore = item { continue }
+                closeClips()
+                result.append(item)
             case .clip:
                 closeClips()
                 clips.append(item)
@@ -271,9 +270,45 @@ public actor PDFMetalDocument {
         let paper = try GraphicsCG.path(CGPath(rect: rect, transform: nil))
         try recorder.clip(paper, rule: .nonZero)
         try recorder.draw(path: paper, paint: Paint(fill: .solid(SRGBA(1, 1, 1))))
-        let grid = try mosaicGrid(program, pixels: pixels)
-        for command in try orderedClips(program.commands) {
+        // A single mask list can be invoked repeatedly by another mask.
+        // Bound the expanded work before allocating any effect surfaces.
+        var costs = [Int]()
+        func cost(_ commands: [PageCommand]) throws -> Int {
+            var total = commands.count
+            for case .beginSoftMask(let id) in commands {
+                guard costs.indices.contains(id) else { throw PDFUnsupported("soft mask reference") }
+                total += costs[id]
+                guard total <= 1_500_000 else { throw PDFUnsupported("soft mask replay budget") }
+            }
+            return total
+        }
+        for mask in program.masks { costs.append(try cost(mask.commands)) }
+        if !costs.isEmpty { _ = try cost(program.commands) }
+        var masks = [DisplayList]()
+        for mask in program.masks {
+            let child = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
+            masks.append(try replay(mask.commands, program, pixels, child, masks, grid: nil))
+        }
+        return try replay(program.commands, program, pixels, recorder, masks,
+                          grid: mosaicGrid(program, pixels: pixels))
+    }
+
+    private func replay(_ commands: [PageCommand], _ program: PageProgram, _ pixels: CGSize,
+                        _ root: MVGRecorder, _ masks: [DisplayList], grid: CGSize?) throws -> DisplayList {
+        let rect = CGRect(origin: .zero, size: program.geometry.size)
+        var recorder = root
+        var stack = [(MVGRecorder, Int)]()
+        for command in try orderedClips(commands) {
             switch command {
+            case .beginSoftMask(let id):
+                guard masks.indices.contains(id) else { throw PDFUnsupported("soft mask reference") }
+                stack.append((recorder, id))
+                recorder = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
+            case .endSoftMask:
+                guard let (parent, id) = stack.popLast() else { throw PDFUnsupported("soft mask stack") }
+                try parent.composite(recorder.finish(), filters: [], clip: nil, mask: masks[id],
+                                     mode: program.masks[id].luminosity ? .pdfLuminosity : .alpha, opacity: 1)
+                recorder = parent
             case .beginTransparency(let opacity, let blend):
                 let mode: MVGBlend = switch blend {
                 case .normal: .normal
@@ -342,6 +377,7 @@ public actor PDFMetalDocument {
                 try recorder.restore()
             }
         }
+        guard stack.isEmpty else { throw PDFUnsupported("unbalanced soft mask") }
         return try recorder.finish()
     }
 }
