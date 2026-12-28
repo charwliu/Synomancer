@@ -6633,6 +6633,44 @@ extension ComparisonTests {
         }
     }
 
+    func testCoincidentRoundCapsCoverDiskOnce() async throws {
+        // open-path-with-round.svg and its reverse. The upper right quadrant
+        // is outside the fill and both straight bodies. Only the disk at
+        // (375,125) contributes, even where the two semicircles overlap.
+        let radius = 25.0
+        func edge(_ x: Double) -> Double { sqrt(max(0, radius * radius - x * x)) }
+        func integral(_ x: Double) -> Double {
+            0.5 * (x * edge(x) + radius * radius * asin(x / radius))
+        }
+        for (index, path) in ["M150 50v80l-100 -40 100 -40",
+                              "M150 50l-100 40 100 40V50", "M150 50h0"].enumerated() {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <path d="\(path)" fill="green" stroke="#39D" stroke-width="20" stroke-linecap="round"/>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "coincident-caps-\(index)", replayRegions: [
+                PixelRegion(x: 355, y: 93, width: 53, height: 49)
+            ])
+            for y in 100..<125 {
+                for x in 375..<400 {
+                    // Integrate the full-height strip and curved remainder separately.
+                    let left = Double(x - 375), bottom = Double(124 - y)
+                    let a = min(left + 1, max(left, edge(bottom + 1)))
+                    let b = min(left + 1, max(left, edge(bottom)))
+                    let area = a - left + integral(b) - integral(a) - bottom * (b - a)
+                    let i = 4 * (500 * y + x)
+                    for (channel, value) in [51.0, 153, 221, 255].enumerated() {
+                        let delta = abs(Int(pixels[i + channel]) - Int((area * value).rounded()))
+                        // Same 1/32 px chord sagitta bound as testRoundStrokeArcCoverage.
+                        let limit = Int(ceil(value * sqrt(2.0) / 32))
+                        XCTAssertLessThanOrEqual(delta, limit, "path \(index) pixel (\(x),\(y)) channel \(channel)")
+                    }
+                }
+            }
+        }
+    }
+
     func testRoundStrokeArcCoverage() async throws {
         // The three windows are wholly within exposed sweeps of the start cap
         // and the two joins of control-points-clamping-2, away from the body.

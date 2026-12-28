@@ -76,6 +76,7 @@ struct PointDeriv {
  * @brief 定义一条三次贝塞尔曲线的四个控制点。
  */
 struct CubicPoints {
+    bool returns_to_start;
     float2 p0;
     float2 p1;
     float2 p2;
@@ -97,7 +98,7 @@ struct PathTagData {
  */
 struct NeighboringSegment {
     bool do_join;
-    char _pad1[7];
+    bool returns_to_start;
     float2 tangent;
 };
 
@@ -1036,6 +1037,11 @@ CubicPoints read_path_segment(PathTagData tag, bool is_stroke, const device uint
             }
         }
     }
+    // An open cap marker stores the last point, first point and a
+    // tangent point. Preserve exact closure before decoding the tangent.
+    // A point contour still needs both halves of its disk.
+    bool returns_to_start = is_stroke_cap_marker && is_open &&
+                            all(p0 == p1) && any(p1 != p2);
     if (is_stroke_cap_marker && is_open) {
         p0 = p1;
         p1 = p2;
@@ -1054,7 +1060,7 @@ CubicPoints read_path_segment(PathTagData tag, bool is_stroke, const device uint
         }
     }
 
-    return CubicPoints{p0, p1, p2, p3};
+    return CubicPoints{returns_to_start, p0, p1, p2, p3};
 }
 
 /**
@@ -1090,7 +1096,7 @@ NeighboringSegment read_neighboring_segment(uint ix, bool round_join,
     if (!is_stroke_cap_marker_1 && !(round_join && is_closed)) {
         tangent = cubic_start_tangent(pts.p0, pts.p1, pts.p2, pts.p3);
     }
-    return {do_join, {}, tangent};
+    return {do_join, pts.returns_to_start, tangent};
 }
 
 /**
@@ -1157,9 +1163,13 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
         bool is_open = (tag.tag_byte & PATH_TAG_SEG_TYPE) != PATH_TAG_LINETO;
         bool is_stroke_cap_marker = (tag.tag_byte & PATH_TAG_SUBPATH_END) != 0u;
 
+        // Coincident round caps share one exposed sweep. Emit it from
+        // the final segment, preserving the join style at every other knot.
+        bool round_caps = (style_flags & STYLE_FLAGS_END_CAP_MASK) == STYLE_FLAGS_CAP_ROUND &&
+                          ((style_flags & STYLE_FLAGS_START_CAP_MASK) >> 2u) == STYLE_FLAGS_CAP_ROUND;
         if (is_stroke_cap_marker) {
             // A zero tangent on an open marker represents a point contour.
-            if (is_open) {
+            if (is_open && !(round_caps && pts.returns_to_start)) {
                 float2 tangent = pts.p3 - pts.p0;
                 bool point_contour = all(tangent == float2(0.0f));
                 float2 offset_tangent = point_contour ? float2(offset, 0.0f) : offset * normalize(tangent);
@@ -1241,9 +1251,10 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
                 flatten_euler(
                     pts, path_ix, transform, -(offset), pts.p0 - n_start, pts.p3 - n_prev, config, bump, lines, bbox, cornerTurn);
             }
-            if (neighbor.do_join) {
+            bool cap_join = round_caps && neighbor.returns_to_start;
+            if (neighbor.do_join || cap_join) {
                 draw_join(path_ix,
-                          style_flags,
+                          cap_join ? (style_flags & ~STYLE_FLAGS_JOIN_MASK) | STYLE_FLAGS_JOIN_ROUND : style_flags,
                           pts.p3,
                           tan_prev,
                           tan_next,
