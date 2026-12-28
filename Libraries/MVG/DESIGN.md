@@ -6695,3 +6695,31 @@ macOS 与 iPad 模拟器均完成 272 例，逐项指标一致。原 190 例匹�
 - 6 例使用声明的轮廓字体，继续核对 pservers-grad-08-b 的文字渐变、text-align-02-b 的基线偏移、text-align-03-b 的锚点和空格、text-deco-01-b 的装饰线、text-path-02-b 的路径定位及 text-text-01-b 的长度调整。
 
 另有 6 例在原 28 例之外同步改善，分别是 render-groups-01-b、03-t、styling-css-05-b、text-text-05-t、06-t 和 text-tspan-01-b。最后一项超差像素比例从 6.115% 降至 5.589%，仍记为差异。
+
+### 第 314 阶段 · 15 例字体环境与竖排回退核查
+
+以第 313 阶段的 24 个文字邻域差异为起点。macOS 诊断只向固定目录末尾添加本机可用的 Arial、Verdana、Georgia、Times New Roman、Courier New、Arial Unicode 等字面，核对每段 OpenType 字形的字体实例和文件序号。两列均为修复后同一输入、同一 Metal 程序和官方 PNG 的均差与超差像素百分比。额外字体只在临时清单中使用，不随项目分发，也不用于通过基线。
+
+| 用例 | 固定字体 | 补字体对照 | 观察 |
+| --- | ---: | ---: | --- |
+| filters-color-01-b | 4.120 / 9.46 | 2.033 / 5.57 | Amiri → Verdana，仍超比例 |
+| filters-composite-02-b | 3.611 / 7.84 | 2.088 / 4.99 | Amiri → Verdana，对照达标 |
+| painting-fill-02-t | 3.698 / 9.12 | 1.176 / 3.97 | Amiri → Arial，对照达标 |
+| pservers-grad-11-b | 12.789 / 13.60 | 2.866 / 5.98 | Amiri → Arial，仍超比例 |
+| pservers-pattern-01-b | 7.480 / 13.22 | 2.346 / 7.07 | Amiri → Arial，仍超比例 |
+| text-align-06-b | 3.942 / 7.53 | 4.233 / 7.88 | Amiri → Arial，另有竖排问题 |
+| text-fonts-01-t | 4.993 / 10.57 | 4.323 / 9.18 | 通用族和混排回退，新增 Arial、Georgia、Courier New |
+| text-fonts-02-t | 6.218 / 10.57 | 1.138 / 3.59 | Noto Serif Regular → Georgia 常规和粗体，对照达标 |
+| text-fonts-202-t | 7.264 / 11.80 | 7.264 / 11.80 | 两组均无 ZalamanderCaps，回退 Noto Serif |
+| text-intro-01-t | 3.173 / 8.77 | 1.625 / 5.15 | 缺字字面回退到 Georgia 与 Arial Unicode，对照达标 |
+| text-intro-04-t | 4.578 / 12.06 | 3.417 / 9.65 | 多语种回退改用 Arial 与 Arial Unicode |
+| text-path-01-b | 4.700 / 11.46 | 2.183 / 6.64 | Amiri → Arial 与 Georgia |
+| text-spacing-01-b | 9.288 / 19.18 | 4.129 / 9.84 | Amiri → Arial，不能仅据此调整字距 |
+| text-text-08-b | 24.438 / 23.63 | 6.969 / 12.16 | Amiri → Verdana，描边与透明度仍待隔离 |
+| text-text-11-t | 6.218 / 16.35 | 6.218 / 16.35 | sans-serif 固定映射到 Noto Sans |
+
+补字体使 4 例单独达标、8 例改善但仍超差、1 例变差、2 例选面不变。临时副本分别强制将 text-fonts-202-t 与 text-text-11-t 改用 Georgia、Arial，均差为 7.371、6.916，无法证明替代字体就是官方字面。保留既有回退顺序。
+
+text-align-06-b 的拉丁字形应按显式 0° 直立。保留 Arial 的独立对照中，自动侧转、仅修正方向、再修正缺表字格三者均差依次为 4.377、3.641、4.233。采用独立推进量和基线几何验证。Amiri 与 Arial 均缺 vmtx，24 像素字号原合成推进分别为 42.1875、26.8125，导致 Amiri 的末字越界。统一缺表字格后均为 24，原生竖排字面不改。
+
+正式 W3C Metal 在 macOS 与 iPad 模拟器均出图 272 例，逐项结果一致。194 例匹配，78 例差异，文字邻域仍占 24 例。与第 313 阶段相比，text-align-05-b、text-align-06-b、text-intro-03-b 的均差及超差比例均降低，其余 269 例不变。最后一例仍有显著透明底差异。两端另通过无 vmtx 的合成可变字面测试。参考图、阈值和状态基线不变。

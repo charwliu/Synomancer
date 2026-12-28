@@ -1740,3 +1740,28 @@ extension TextTests {
         XCTAssertEqual(parts.flatMap { $0.text.runs.flatMap(\.glyphs).map(\.id.value) }, [65, 65, 65, 65, 32, 65])
     }
 }
+
+extension TextTests {
+    func testInheritedVerticalGlyphOrientationAndBaselineShift() throws {
+        let drawing = try scene("""
+        <g writing-mode="tb" glyph-orientation-vertical="0" font-size="20">
+          <text x="60" y="10">A<tspan baseline-shift="7">B</tspan>C</text>
+          <text x="90" y="10" style="glyph-orientation-vertical:auto">A水</text>
+          <text x="120" y="10" style="glyph-orientation-vertical:90deg">水</text>
+          <text x="150" y="10" glyph-orientation-vertical="bad">A</text>
+          <text x="180" y="10" writing-mode="lr">A</text>
+        </g>
+        """, provider: NativeVerticalText())
+        let runs = layouts(drawing).flatMap { $0.text.runs }
+        XCTAssertEqual(runs.map(\.orientation), [.verticalRightToLeft, .verticalRightToLeft, .verticalRightToLeft,
+            .horizontal, .verticalRightToLeft, .horizontal, .verticalRightToLeft, .horizontal])
+        guard runs.count == 8 else { return }
+        // Upright cells advance by 20, with only B moving right of the column.
+        for (run, point) in zip(runs, [Point2D(x: 60, y: 10), Point2D(x: 67, y: 30), Point2D(x: 60, y: 50)]) {
+            XCTAssertEqual(run.runToUser.a, 1, accuracy: 1e-9)
+            XCTAssertEqual(run.runToUser.b, 0, accuracy: 1e-9)
+            XCTAssertEqual(run.runToUser.tx, point.x, accuracy: 1e-9)
+            XCTAssertEqual(run.runToUser.ty, point.y, accuracy: 1e-9)
+        }
+    }
+}

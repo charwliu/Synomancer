@@ -104,6 +104,24 @@ final class ComparisonTests: XCTestCase {
         XCTAssertEqual(normal.runs.last?.glyphs.first?.advance, varied.runs.last?.glyphs.first?.advance)
     }
 
+    func testUprightGlyphsWithoutVerticalMetricsUseEmCells() throws {
+        let provider = try SVGHarfBuzzProvider(fontFiles: [variableFont()])
+        let drawing = try scene("""
+        <svg width="120" height="160" font-family="GC Test Triangle" font-size="40">
+          <text writing-mode="tb" glyph-orientation-vertical="0" x="60" y="8"
+                font-variation-settings="'wght' 800">AAA</text>
+        </svg>
+        """, provider: provider)
+        let runs = drawing.commands.compactMap { command -> SVGTextLayout? in
+            if case let .glyphs(layout, _) = command { return layout }
+            return nil
+        }.flatMap { $0.text.runs }
+        let glyphs = runs.flatMap(\.glyphs)
+        XCTAssertEqual(glyphs.map(\.advance.y), [40, 40, 40])
+        let origins = runs.map { $0.runToUser.ty + $0.glyphs[0].position.y }
+        XCTAssertEqual(zip(origins.dropFirst(), origins).map { $0 - $1 }, [40, 40])
+    }
+
     func testHarfBuzzVariationSVGBitmapAndMetal() async throws {
         let data = Data("""
             <svg width="144" height="60" font-size="40">

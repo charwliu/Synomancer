@@ -554,6 +554,17 @@ extension HBFonts {
         return blob
     }
 
+    /// Use an em cell for upright glyphs when OpenType has no vertical metrics.
+    /// Ordinary shaping and paragraph typesetting retain HarfBuzz's default.
+    @_spi(FontTables)
+    public func shapeWithVerticalEmFallback(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> TextBlob {
+        let styled = try StyledInput(input, base: HBTextStyle(font: request), overrides: [])
+        guard let result = try composeRuns(input, styled: styled, primaryFamilyOnly: false, order: nil,
+            paragraph: nil, expansion: [:], insets: [:], initialAdvance: 0, probe: nil, verticalEmFallback: true)?.line
+        else { throw FontError.missingGlyph }
+        return result.blob
+    }
+
     /// Use the supplied primary family only when it covers the entire shaping range.
     @_spi(FontTables)
     public func shapeFromPrimaryFamily(_ input: GraphicsCore.TextRange, request: FontRequest) throws -> TextBlob? {
@@ -831,7 +842,7 @@ extension HBFonts {
     private func composeRuns(_ input: GraphicsCore.TextRange, styled: StyledInput, primaryFamilyOnly: Bool,
                              order: VisualOrder?, paragraph: HBParagraphStyle?, expansion: [Int: Double],
                              insets: [Int: HBInsets], initialAdvance: Double,
-                             probe: ProbeCache?) throws -> (advance: Double, line: ComposedLine?)? {
+                             probe: ProbeCache?, verticalEmFallback: Bool = false) throws -> (advance: Double, line: ComposedLine?)? {
         let request = styled.base.font
         let source = input.source
         let bounds = try source.convert(input, to: .utf8).bounds
@@ -971,6 +982,14 @@ extension HBFonts {
                 pen = point(advance, cross)
                 continue
             }
+            let useEmCell: Bool
+            if vertical && verticalEmFallback {
+                let table = hb_face_reference_table(hb_font_get_face(face.font), 0x766D7478) // vmtx
+                useEmCell = hb_blob_get_length(table) == 0
+                hb_blob_destroy(table)
+            } else {
+                useEmCell = false
+            }
             let starts = Set((0..<Int(count)).map { Int(info[$0].cluster) }).sorted()
             let ends = Dictionary(uniqueKeysWithValues: zip(starts, starts.dropFirst() + [segment.upperBound]))
             var glyphs: [PositionedGlyph] = []
@@ -982,8 +1001,14 @@ extension HBFonts {
                 repeat {
                     if primaryFamilyOnly && info[index].codepoint == 0 { return nil }
                     let position = positions[index]
-                    let shift = Point2D(x: Double(position.x_offset) * scale, y: -Double(position.y_offset) * scale)
-                    let advance = Point2D(x: Double(position.x_advance) * scale, y: -Double(position.y_advance) * scale)
+                    let natural = -Double(position.y_advance) * scale
+                    // Preserve mark placement and multi-glyph clusters. Center the ink
+                    // in the replacement cell without scaling its outline.
+                    let single = first == index && (index + 1 == Int(count) || info[index + 1].cluster != info[index].cluster)
+                    let height = useEmCell && single && natural > 0 ? request.size : natural
+                    let shift = Point2D(x: Double(position.x_offset) * scale,
+                                        y: -Double(position.y_offset) * scale + (height - natural) / 2)
+                    let advance = Point2D(x: Double(position.x_advance) * scale, y: height)
                     glyphs.append(PositionedGlyph(id: GlyphID(info[index].codepoint), position: Point2D(x: pen.x + shift.x, y: pen.y + shift.y), advance: advance))
                     pen = Point2D(x: pen.x + advance.x, y: pen.y + advance.y)
                     index += 1

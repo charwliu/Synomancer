@@ -5,7 +5,7 @@
 
 import Foundation
 import GraphicsCore
-@_spi(Values) import CSS
+@_spi(Parsing) @_spi(Values) import CSS
 
 /**
  * @brief 表示同一文本元素内共享样式、字体、路径与超链接上下文的连续字符片段。
@@ -479,6 +479,21 @@ private extension FontRequest {
 }
 
 extension TextContent {
+    // Explicit SVG vertical orientation selects the advance axis before shaping.
+    // A rotate list turns the positioned glyph separately.
+    private func verticalSideways(_ part: TextPart) -> Bool? {
+        guard let token = part.style["glyph-orientation-vertical"]?.tokens
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), token != "auto" else { return nil }
+        guard let degrees = Double(token) ?? CSSSyntax.gradientAngle(token).map({ $0 * 180 / .pi }),
+              degrees.isFinite, abs(degrees) <= 1e8 else { return nil }
+        let turns = Int((degrees / 90).rounded())
+        switch (turns % 4 + 4) % 4 {
+        case 0: return false
+        case 1: return true
+        default: return nil
+        }
+    }
+
     /// Split at grapheme boundaries before shaping. Unicode R uses horizontal
     /// metrics turned sideways. U, Tu and Tr request OpenType vertical forms.
     func splitVerticalRuns() throws {
@@ -489,12 +504,13 @@ extension TextContent {
         for var part in parts {
             let end = value.unicodeScalars.index(index, offsetBy: part.range.count)
             if part.font.orientation != .horizontal {
+                let forced = verticalSideways(part)
                 var offset = part.range.lowerBound
                 while index < end {
                     if offset.isMultiple(of: 256) { try Task.checkCancellation() }
                     let character = value[index]
                     let first = String(character.unicodeScalars.prefix(1))
-                    let sideways = rotated.firstMatch(in: first, range: NSRange(first.startIndex..., in: first)) != nil
+                    let sideways = forced ?? (rotated.firstMatch(in: first, range: NSRange(first.startIndex..., in: first)) != nil)
                     if offset > part.range.lowerBound && sideways != part.sideways {
                         guard result.count < 4096 else { throw SVGError.limitExceeded }
                         var prefix = part

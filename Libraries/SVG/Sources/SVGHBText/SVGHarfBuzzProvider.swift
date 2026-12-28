@@ -1,6 +1,6 @@
 import Foundation
 import GraphicsCore
-import GraphicsCoreHB
+@_spi(FontTables) import GraphicsCoreHB
 import SVG
 
 /// SVG text layout using application-supplied fonts and HarfBuzz's native OpenType backend.
@@ -38,7 +38,11 @@ public struct SVGHarfBuzzProvider: SVGTextProvider, SVGTextShaper {
             selected = try HBSystemFonts.shared.fonts(for: text, families: descriptor.families,
                                                       languages: font.language.map { [$0] } ?? [])
         }
-        return try selected.shape(input, request: FontRequest(descriptor: descriptor, size: font.size, style: font.style,
-            language: font.language, script: font.script, features: font.features, orientation: font.orientation))
+        let request = try FontRequest(descriptor: descriptor, size: font.size, style: font.style,
+            language: font.language, script: font.script, features: font.features, orientation: font.orientation)
+        if font.orientation != .horizontal {
+            return try selected.shapeWithVerticalEmFallback(input, request: request)
+        }
+        return try selected.shape(input, request: request)
     }
 }

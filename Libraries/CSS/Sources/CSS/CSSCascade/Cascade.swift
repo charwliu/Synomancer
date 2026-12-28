@@ -327,7 +327,7 @@ private enum Properties {
         "color", "font-family", "font-style", "font-size", "font-weight", "font-stretch", "font-variant",
         "font-feature-settings", "font-variation-settings", "font-variant-ligatures", "font-size-adjust",
         "text-underline-offset", "line-height", "letter-spacing", "kerning", "word-spacing",
-        "text-align", "text-indent", "text-transform", "white-space", "direction", "writing-mode", "visibility",
+        "text-align", "text-indent", "text-transform", "white-space", "direction", "writing-mode", "glyph-orientation-vertical", "visibility",
         "list-style-type", "list-style-image", "list-style-position", "cursor", "pointer-events", "image-rendering",
         "fill", "fill-opacity", "fill-rule", "stroke", "stroke-width", "stroke-opacity", "stroke-linecap",
         "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset", "stroke-miterlimit", "text-anchor", "dominant-baseline",
@@ -341,6 +341,7 @@ private enum Properties {
         "font-size": "medium", "font-family": "serif", "font-weight": "normal", "font-style": "normal",
         "font-stretch": "normal", "font-variant": "normal", "line-height": "normal", "white-space": "normal",
         "letter-spacing": "normal", "kerning": "auto", "word-spacing": "normal", "text-align": "start", "text-indent": "0px",
+        "glyph-orientation-vertical": "auto",
         "background-color": "transparent", "background-image": "none", "image-rendering": "auto", "overflow-x": "visible",
         "overflow-y": "visible", "width": "auto", "height": "auto", "min-width": "auto", "min-height": "auto",
         "max-width": "none", "max-height": "none", "top": "auto", "left": "auto", "right": "auto", "bottom": "auto"
@@ -399,6 +400,11 @@ private enum Properties {
         switch name {
         case "writing-mode":
             return CSSSyntax.invalidWritingMode(value)
+        case "glyph-orientation-vertical":
+            let token = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if token == "auto" || CSSSyntax.wide(token) { return false }
+            if let degrees = Double(token) { return !degrees.isFinite || abs(degrees) > 1e8 }
+            return CSSSyntax.gradientAngle(token) == nil
         case "mask-type":
             let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return keyword != "alpha" && keyword != "luminance" && !CSSSyntax.wide(keyword)
