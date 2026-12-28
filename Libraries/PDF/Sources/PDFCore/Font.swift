@@ -225,7 +225,7 @@ final class PageFont {
                 unitsPerEm: 1000, ascent: max(0, ascent / 1000), descent: max(0, -descent / 1000), leading: 0,
                 capHeight: nil, xHeight: nil)
         }
-        let mappingCost = (cidEncoding?.cids.count ?? 0) * 40 + (verticalMetrics?.cost ?? 0)
+        let mappingCost = (cidEncoding?.mappingCost ?? 0) + (verticalMetrics?.cost ?? 0)
         if mappedType1 && !compact {
             source = nil
             darkened = nil

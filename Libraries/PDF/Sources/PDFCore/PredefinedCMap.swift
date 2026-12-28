@@ -48,7 +48,7 @@ enum PredefinedCMap {
         case "UTF32": map.sourceEncoding = .utf32
         default: break
         }
-        cache.entries.setObject(Entry(encoding: map), forKey: key as NSString, cost: map.cids.count * 48)
+        cache.entries.setObject(Entry(encoding: map), forKey: key as NSString, cost: map.mappingCost + map.cids.count * 8)
         return map
     }
 

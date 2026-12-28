@@ -280,7 +280,7 @@ final class Interpreter {
                         }
                         if font.source == nil || (state.textMode == 3 && font.hasNamedOutlines) {
                             guard state.textMode == 3 else { throw PDFUnsupported("visible text requires glyph outlines") }
-                            glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: GlyphID(UInt32(font.cidEncoding?.cids[code] ?? code)), transform: t, visible: false))
+                            glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: GlyphID(UInt32(font.cidEncoding?.cid(code) ?? code)), transform: t, visible: false))
                             continue
                         }
                         let (id, outline) = try font.glyph(code, darken: darken, batch: batch)

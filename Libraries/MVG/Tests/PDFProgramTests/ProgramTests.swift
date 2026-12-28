@@ -428,6 +428,74 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    func testNotDefIntervals() throws {
+        let wide = try CIDEncoding(Data("""
+            1 begincodespacerange <00000000> <FFFFFFFF> endcodespacerange
+            1 beginnotdefrange <00000000> <FFFFFFFF> 65535 endnotdefrange
+            """.utf8))
+        XCTAssertEqual(wide.notDef.count, 1)
+        XCTAssertTrue(wide.cids.isEmpty)
+        var i = 0
+        let bytes: [UInt8] = [0, 0, 0, 0, 255, 255, 255, 255]
+        XCTAssertEqual(try wide.cid(wide.nextCode(bytes, at: &i)), 65535)
+        XCTAssertEqual(try wide.cid(wide.nextCode(bytes, at: &i)), 65535)
+        XCTAssertEqual(i, bytes.count)
+        let space = "2 begincodespacerange <00> <1F> <30> <7F> endcodespacerange "
+        for bad in ["1 beginnotdefrange <10> <31> 1 endnotdefrange",
+                    "1 beginnotdefchar <01> 65536 endnotdefchar",
+                    "1 beginnotdefrange <00> <0001> 1 endnotdefrange",
+                    "2 beginnotdefrange <00> <05> 1 <05> <09> 2 endnotdefrange",
+                    "1 beginnotdefchar <00> 5 endcidchar"] {
+            XCTAssertThrowsError(try CIDEncoding(Data((space + bad).utf8)), bad)
+        }
+    }
+
+    @MainActor func testNotDefEditingAndReopen() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func map(_ fields: String, _ body: String) -> String {
+            "<< /Length \(body.utf8.count) \(fields) >>\nstream\n\(body)\nendstream"
+        }
+        for vertical in [false, true] {
+            let data = fixture("BT /T 10 Tf 24 58 Td (ABCD) Tj ET", annotation: "/Resources << /Font << /T 10 0 R >> >>",
+                font: font, extraObjects: [
+                """
+                << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding 11 0 R /ToUnicode 12 0 R
+                /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT
+                /W [36 [400 500 600]] /W2 [36 [-700 200 880 -800 250 880 -900 300 880]]
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                /FontDescriptor << /FontFile2 7 0 R >> >>] >>
+                """,
+                map("/UseCMap 13 0 R", "1 beginnotdefchar <42> 37 endnotdefchar"),
+                map("", "1 beginbfrange <41> <44> <0041> endbfrange"),
+                map("/WMode \(vertical ? 1 : 0)", """
+                    1 begincodespacerange <00> <FF> endcodespacerange
+                    1 begincidchar <43> 38 endcidchar
+                    1 beginnotdefrange <41> <44> 36 endnotdefrange
+                    """)
+            ])
+            let before = try program(data)
+            XCTAssertEqual(before.glyphs.map { $0.id.value }, [36, 37, 38, 36])
+            let positions = before.glyphs.map { vertical ? $0.transform.ty : $0.transform.tx }
+            XCTAssertEqual(positions[1] - positions[0], vertical ? 7 : 4, accuracy: 1e-6)
+            XCTAssertEqual(positions[2] - positions[1], vertical ? 8 : 5, accuracy: 1e-6)
+            XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, "ABCD")
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "DBCA")
+            let saved = await editor.data
+            let after = try program(saved)
+            XCTAssertEqual(after.glyphs.map { $0.id.value }, [36, 37, 38, 36])
+            XCTAssertEqual(after.glyphs.map(\.transform), before.glyphs.map(\.transform))
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "DBCA")
+            XCTAssertTrue(String(decoding: saved, as: UTF8.self).contains("3 beginnotdefrange"))
+            _ = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 160, height: 120))
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let filename = vertical ? "notdef-v.pdf" : "notdef-h.pdf"
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent(filename))
+            }
+        }
+    }
+
     func testRejectMalformedCIDEncodings() throws {
         let space = "1 begincodespacerange <00> <7F> endcodespacerange"
         for input in ["1 begincidchar <01> 3 endcidchar", "\(space) 1 begincidchar <FF> 3 endcidchar",

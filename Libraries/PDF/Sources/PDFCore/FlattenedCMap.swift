@@ -92,6 +92,11 @@ extension PDFObjectStore {
             }
         } else {
             let encoding = try require(font.cidEncoding)
+            try emit("notdefrange", encoding.notDef) { entry in
+                let lo = font.encodedHex(entry.range.lowerBound)
+                let hi = font.encodedHex(entry.range.upperBound)
+                return "<\(lo)> <\(hi)> \(entry.cid)"
+            }
             let overrides = encoding.cids.sorted { $0.key < $1.key }
             if encoding.identity {
                 // Split the implicit identity range around the explicit overrides.

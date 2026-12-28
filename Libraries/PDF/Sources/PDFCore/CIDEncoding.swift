@@ -17,6 +17,13 @@ struct CIDEncoding {
     static func raw(_ key: Int) -> Int { key - tags[width(key)] }
 
     private(set) var cids = [Int: Int]()
+    struct NotDef {
+        let range: ClosedRange<Int>
+        let cid: Int
+    }
+    private(set) var notDef = [NotDef]()
+    var mappingCost: Int { cids.count * 40 + notDef.capacity * MemoryLayout<NotDef>.stride }
+
     private var lengths = [UInt8](repeating: 0, count: 256)
 
     mutating func markPredefined() { inherited = false }
@@ -60,7 +67,7 @@ struct CIDEncoding {
             let last = Self.raw(range.upperBound) >> (8 * offset)
             for prefix in first...last { lengths[prefix] |= 1 << offset }
         }
-        guard identity || !cids.isEmpty else { throw PDFUnsupported("empty encoding CMap") }
+        guard identity || !cids.isEmpty || !notDef.isEmpty else { throw PDFUnsupported("empty encoding CMap") }
     }
 
     /// Merge inherited intervals without enumerating the possible codes.
@@ -90,13 +97,48 @@ struct CIDEncoding {
         spaces = merged
     }
 
-    private func contains(_ code: Int) -> Bool {
+    private func contains(_ code: Int, through end: Int? = nil) -> Bool {
         var left = 0, right = spaces.count
         while left < right {
             let mid = (left + right) / 2
             if spaces[mid].upperBound < code { left = mid + 1 } else { right = mid }
         }
-        return left < spaces.count && spaces[left].contains(code)
+        return left < spaces.count && spaces[left].contains(code) && spaces[left].contains(end ?? code)
+    }
+
+    // Keep constant-CID ranges compact even for a full four-byte codespace.
+    // Local definitions cut holes in inherited ranges. Ordinary CID mappings
+    // remain separate and always win, regardless of declaration order.
+    private mutating func mergeNotDef(_ entries: [NotDef]) throws {
+        guard !entries.isEmpty else { return }
+        var merged = entries.sorted { $0.range.lowerBound < $1.range.lowerBound }
+        var previous = -1
+        for item in merged {
+            guard item.range.lowerBound > previous, contains(item.range.lowerBound, through: item.range.upperBound) else {
+                throw PDFUnsupported("overlapping or out-of-space notdef mapping")
+            }
+            previous = item.range.upperBound
+        }
+        let count = merged.count
+        var index = 0
+        for parent in notDef {
+            try Task.checkCancellation()
+            var start = parent.range.lowerBound
+            let end = parent.range.upperBound
+            while index < count, merged[index].range.lowerBound <= end {
+                let range = merged[index].range
+                if range.lowerBound > start {
+                    merged.append(NotDef(range: start...(range.lowerBound - 1), cid: parent.cid))
+                }
+                start = max(start, range.upperBound + 1)
+                if range.upperBound > end { break }
+                index += 1
+            }
+            if start <= end { merged.append(NotDef(range: start...end, cid: parent.cid)) }
+        }
+        guard merged.count <= 262_144 else { throw PDFUnsupported("notdef range limit") }
+        if merged.count > count { merged.sort { $0.range.lowerBound < $1.range.lowerBound } }
+        notDef = merged
     }
 
     private mutating func apply(_ layer: CMapLayer) throws {
@@ -107,6 +149,7 @@ struct CIDEncoding {
         try bytes.withUnsafeBytes { raw in
             var lexer = Lexer(data: raw)
             var localRanges = [ClosedRange<Int>]()
+            var localNotDef = [NotDef]()
             var localCodes = Set<Int>()
             var usedBase = false
             var previous: Operand?
@@ -137,21 +180,26 @@ struct CIDEncoding {
                     usedBase = true
                     continue
                 case "beginbfchar", "beginbfrange": throw PDFUnsupported("unsupported encoding CMap")
-                case "begincodespacerange", "begincidchar", "begincidrange": break
+                case "begincodespacerange", "begincidchar", "begincidrange", "beginnotdefchar", "beginnotdefrange": break
                 default: continue
                 }
                 guard case .value(let value) = previous, let count = Int(exactly: value), (0...65536).contains(count)
                 else { throw PDFUnsupported("encoding CMap count") }
                 for _ in 0..<count {
                     let low = try code()
-                    let high = op == "begincidchar" ? low : try code()
+                    let high = op.hasSuffix("char") ? low : try code()
                     guard low <= high, Self.width(low) == Self.width(high) else { throw PDFUnsupported("encoding CMap range") }
                     if op == "begincodespacerange" {
                         localRanges.append(low...high)
                     } else {
                         guard case .value(let n) = try lexer.next(), let start = Int(exactly: n),
-                              (0...65535).contains(start), start + high - low <= 65535
-                        else { throw PDFUnsupported("encoding CMap CID") }
+                              (0...65535).contains(start) else { throw PDFUnsupported("encoding CMap CID") }
+                        if op == "beginnotdefchar" || op == "beginnotdefrange" {
+                            guard localNotDef.count < 262_144 else { throw PDFUnsupported("notdef range limit") }
+                            localNotDef.append(NotDef(range: low...high, cid: start))
+                            continue
+                        }
+                        guard start + high - low <= 65535 else { throw PDFUnsupported("encoding CMap CID") }
                         for key in low...high {
                             guard cids.count < 262_144 || cids[key] != nil else { throw PDFUnsupported("CMap entry limit") }
                             guard localCodes.insert(key).inserted else { throw PDFUnsupported("duplicate CMap code") }
@@ -170,6 +218,7 @@ struct CIDEncoding {
                 } else {
                     let base = try PredefinedCMap.encoding(baseName)
                     spaces += base.spaces
+                    notDef = base.notDef
                     cids.merge(base.cids) { local, _ in local }
                     collection = base.collection
                     sourceEncoding = base.sourceEncoding
@@ -193,7 +242,8 @@ struct CIDEncoding {
                 }
             }
             try mergeSpaces(localRanges)
-            guard localCodes.allSatisfy(contains) else {
+            try mergeNotDef(localNotDef)
+            guard localCodes.allSatisfy({ contains($0) }) else {
                 throw PDFUnsupported("encoding outside CMap codespace")
             }
         }
@@ -201,7 +251,15 @@ struct CIDEncoding {
     }
 
     func cid(_ code: Int) -> Int? {
-        cids[code] ?? (identity && (0...65535).contains(code) ? code : nil)
+        if let cid = cids[code] { return cid }
+        if identity && (0...65535).contains(code) { return code }
+        var left = 0, right = notDef.count
+        while left < right {
+            let mid = (left + right) / 2
+            if notDef[mid].range.upperBound < code { left = mid + 1 } else { right = mid }
+        }
+        guard left < notDef.count, notDef[left].range.contains(code) else { return nil }
+        return notDef[left].cid
     }
 
     func length(_ first: UInt8) -> Int {
@@ -235,11 +293,11 @@ extension PageFont {
     }
 
     func width(for code: Int) -> Double {
-        widths[cidEncoding?.cids[code] ?? code] ?? defaultWidth
+        widths[cidEncoding?.cid(code) ?? code] ?? defaultWidth
     }
 
     func verticalMetric(for code: Int) -> VerticalMetrics.Entry? {
-        verticalMetrics?.metric(cidEncoding?.cids[code] ?? code, width: width(for: code))
+        verticalMetrics?.metric(cidEncoding?.cid(code) ?? code, width: width(for: code))
     }
 
     func displacement(for code: Int) -> Double {
