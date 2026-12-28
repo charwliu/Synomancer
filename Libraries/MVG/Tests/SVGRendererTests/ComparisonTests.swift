@@ -6733,6 +6733,7 @@ extension ComparisonTests {
 
     // Exact area of a unit pixel in the first quadrant of a disk.
     private func diskCoverage(radius: Double, left: Double, bottom: Double) -> Double {
+        if left >= radius || bottom >= radius { return 0 }
         func edge(_ x: Double) -> Double { sqrt(max(0, radius * radius - x * x)) }
         func integral(_ x: Double) -> Double {
             0.5 * (x * edge(x) + radius * radius * asin(x / radius))
@@ -6821,10 +6822,65 @@ extension ComparisonTests {
         }
     }
 
+    func testCircleClippedStarEdges() async throws {
+        // clip-path-on-child and clip-path-on-self differ only in where
+        // the disk is applied. The star cannot cut a pixel that lies
+        // entirely inside it, so those pixels have analytic disk coverage.
+        let points: [(Double, Double)] = [(250,37.5), (375,437.5), (50,187.5),
+                                          (450,187.5), (125,437.5), (250,37.5)]
+        for onChild in [true, false] {
+            let clip = #"clip-path="url(#disk)""#
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <clipPath id="disk"><circle cx="100" cy="100" r="60"/></clipPath>
+              <clipPath id="star" \(onChild ? "" : clip)>
+                <path d="M100 15L150 175 20 75 180 75 50 175Z" clip-rule="evenodd" \(onChild ? clip : "")/>
+              </clipPath>
+              <rect width="200" height="200" fill="#39d" clip-path="url(#star)"/>
+            </svg>
+            """)
+            let metal = try await compare(drawing, label: "star-disk-child-\(onChild)")
+            let systemPixels = try system(drawing, 500, 500)
+            var count = 0
+            for y in 99..<401 {
+                for x in 99..<401 {
+                    let u = Double(x) + 0.5, v = Double(y) + 0.5
+                    guard abs(hypot(u - 250, v - 250) - 150) < 0.71 else { continue }
+                    var inside = false
+                    var touchesEdge = false
+                    for ((a,b), (c,d)) in zip(points, points.dropFirst()) {
+                        let cross = (u-a)*(d-b) - (v-b)*(c-a)
+                        if abs(cross) <= (abs(d-b) + abs(c-a)) / 2 { touchesEdge = true; break }
+                        if (v > b) != (v > d), (cross < 0) == (d > b) { inside.toggle() }
+                    }
+                    guard inside && !touchesEdge else { continue }
+                    count += 1
+                    let area = diskCoverage(radius: 150, left: abs(u-250)-0.5, bottom: abs(v-250)-0.5)
+                    let i = 4 * (500*y + x)
+                    for pixels in [systemPixels, metal] {
+                        for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                            let error = abs(Int(pixels[i+c]) - Int((area * value).rounded()))
+                            XCTAssertLessThanOrEqual(error, Int(ceil(value * sqrt(2.0) / 16)), "\(x),\(y) channel \(c)")
+                        }
+                    }
+                    if x == 340 && y == 369 {
+                        print("star disk alpha", onChild, systemPixels[i+3], metal[i+3], (area*255).rounded())
+                    }
+                }
+            }
+            XCTAssertEqual(count, 314)
+        }
+    }
+
     func testLargeCircularClipCoverage() async throws {
         // For the viewport disk, the intersections with the square have
         // offsets 150 and 200 from its center (a 3:4:5 triangle).
         let cases = [
+            // Isolate the outer disk in nested-clip-path.svg at 2.5x.
+            (0, 150, """
+            <clipPath id="c"><circle cx="250" cy="250" r="150"/></clipPath>
+            <g clip-path="url(#c)"><rect width="500" height="500"/></g>
+            """),
             (50, 200, #"<rect x="50" y="50" width="400" height="400" clip-path="circle()"/>"#),
             (75, 175, #"<rect x="75" y="75" width="350" height="350" clip-path="circle() stroke-box"/>"#),
             (50, 250, #"<rect x="50" y="50" width="400" height="400" clip-path="circle() view-box"/>"#),

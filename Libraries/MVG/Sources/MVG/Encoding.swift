@@ -446,7 +446,7 @@ private extension VectorPath {
     // Use the same corner tessellation for an opaque fill and its clip.
     // Elongated ovals and partial arc contours retain their fill-only hints.
     func curveStyle(transform t: Transform, isClip: Bool) -> UInt32 {
-        let oval = ovalStyle(transform: t, allowEccentric: !isClip)
+        let oval = ovalStyle(transform: t, isClip: isClip)
         if oval != 0 { return oval }
         if hasRoundedCorners(transform: t, requireCircular: isClip) {
             return 0x0010_0000 // STYLE_FLAGS_ROUNDED_CORNERS
@@ -457,7 +457,7 @@ private extension VectorPath {
 
     // Only refine a complete four-arc contour. A path with independent
     // subpaths or straight edges must keep its existing winding coverage.
-    func ovalStyle(transform: Transform, allowEccentric: Bool) -> UInt32 {
+    func ovalStyle(transform: Transform, isClip: Bool) -> UInt32 {
         guard commands.count == 6, case .move(let start) = commands[0],
               case .close = commands[5] else { return 0 }
         func squaredSpan(_ v: Point) -> Float {
@@ -466,9 +466,9 @@ private extension VectorPath {
         }
         let minimumChord: Float = 224
         var longChords = true
-        // Sibling clip shapes are rasterized as separate opaque fills.
-        // Refine each disk before the clip layer takes their union.
-        var circularClip = clipInput
+        // A single disk clips directly. Sibling disks use opaque fills
+        // in a clip layer. Both need the same device-space precision.
+        var circularClip = isClip || clipInput
         var from = start
         for command in commands[1...4] {
             guard case .cubic(let a, let b, let end) = command else { return 0 }
@@ -490,7 +490,7 @@ private extension VectorPath {
         // A circle's diameter is sqrt(2) times its quarter chord. Check
         // both opposite vertex pairs so shortening the minor axis cannot
         // coarsen a long ellipse.
-        guard allowEccentric, case .cubic(_, _, let first) = commands[1],
+        guard !isClip, case .cubic(_, _, let first) = commands[1],
               case .cubic(_, _, let second) = commands[2],
               case .cubic(_, _, let third) = commands[3] else { return 0 }
         let diameter2 = max(squaredSpan(second - start), squaredSpan(third - first))
