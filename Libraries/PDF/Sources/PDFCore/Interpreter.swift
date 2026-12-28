@@ -153,6 +153,7 @@ final class Interpreter {
     var softKnockoutImages = Set<ImageID>()
     var hardKnockoutImages = Set<ImageID>()
     var strikes = [StrikeKey: Strike]()
+    var strikeImages = [StrikePixels: ImageID]()
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [Dict: PageFont]()
     var profiles = [Stream: PDFColorProfile]()

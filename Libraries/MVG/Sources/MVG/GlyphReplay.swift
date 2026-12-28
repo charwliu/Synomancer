@@ -40,9 +40,9 @@ extension PageReplay {
                 }
                 let pixels = try matrix.compose(toUser).checked()
                 let scale = max(hypot(pixels.a, pixels.b), hypot(pixels.c, pixels.d))
-                guard let em = Int(exactly: ceil(scale)), (1...16384).contains(em) else {
-                    throw MVGError.capacityExceeded
-                }
+                guard scale.isFinite, scale > 0 else { throw MVGError.capacityExceeded }
+                // Limit only the font lookup. Bitmap placement still uses the full matrix.
+                let em = Int(min(ceil(scale), 16384))
                 let bitmap = try self.bitmap(GlyphKey(font: run.font, glyph: glyph), size: em, plan: plan, fonts: run.lease)
                 guard bitmap.boundsInEm.validMVGRect else { throw MVGError.invalidResource }
                 if let stroke = run.stroke {

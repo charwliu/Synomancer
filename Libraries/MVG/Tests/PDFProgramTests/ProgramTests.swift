@@ -228,6 +228,18 @@ final class ProgramTests: XCTestCase {
                 adjusted[record + 5] = 255 // PNG length extends past the selected record.
                 XCTAssertThrowsError(try program(fixture("BT /F 16 Tf (A) Tj ET", font: adjusted)))
             }
+            if kind == "" || kind == "-cbdt1" {
+                // A has just one 16 ppem image. Reusing it at different scales
+                // must neither consume multiple image slots nor cap the geometry.
+                let mixed = fixture("BT /F 12 Tf 12 30 Td (A) Tj /F 24 Tf (A) Tj /F 32 Tf (A) Tj ET", font: font)
+                XCTAssertEqual(try program(mixed).resources.images.count, 1)
+                let huge = fixture("BT /F 20000 Tf -18000 -18000 Td (A) Tj ET", font: font)
+                XCTAssertEqual(try program(huge).resources.images.count, 1)
+                let rendered = try await PDFMetalDocument(data: huge).pageImage(page: 1, width: 160)
+                let bytes = try XCTUnwrap(rendered.dataProvider?.data) as Data
+                let center = (rendered.height / 2) * rendered.bytesPerRow + (rendered.width / 2) * 4
+                XCTAssertEqual(Array(bytes[center..<(center + 4)]), [0, 0, 255, 255])
+            }
             for cid in [false, true] {
                 let text = cid ? "<00240025>" : "(AB)"
                 let data = fixture("BT /F 16 Tf 20 30 Td \(text) Tj ET", font: font, cid: cid)
