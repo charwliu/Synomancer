@@ -4,6 +4,7 @@ import Foundation
 // Width zero denotes a length-tagged embedded encoding. ToUnicode maps source codes, not CIDs.
 struct UnicodeMap {
     var values = [Int: String]()
+    private(set) var inherited = false
 
     init(_ data: Data, width: Int) throws {
         try self.init(layers: [CMapLayer(bytes: data, writingMode: nil, parentName: nil, hasParentStream: false)], width: width)
@@ -11,8 +12,8 @@ struct UnicodeMap {
 
     init(layers: [CMapLayer], width: Int) throws {
         var budget = 4 << 20
+        inherited = layers.count > 1
         for layer in layers {
-            guard layer.hasParentStream || layer.parentName == nil else { throw PDFUnsupported("unavailable ToUnicode base") }
             try apply(layer, width: width, budget: &budget)
         }
     }
@@ -40,13 +41,17 @@ struct UnicodeMap {
             }
             var previous: Operand?
             var usedBase = false
+            var base = layer.parentName
             while let token = try lexer.next() {
                 try Task.checkCancellation()
                 defer { previous = token }
                 guard case .op(let op) = token else { continue }
                 if op == "usecmap" {
-                    guard !usedBase, layer.hasParentStream, case .name(let requested) = previous,
-                          requested == layer.parentName else { throw PDFUnsupported("unavailable ToUnicode base") }
+                    guard !usedBase, case .name(let requested) = previous,
+                          requested == base || (base == nil && !layer.hasParentStream) else {
+                        throw PDFUnsupported("conflicting ToUnicode base")
+                    }
+                    base = requested
                     usedBase = true
                     continue
                 }
@@ -85,6 +90,20 @@ struct UnicodeMap {
                     throw PDFUnsupported("CMap terminator")
                 }
             }
+            // The bundled Adobe UCS2 tables map two-byte source codes.
+            // A referenced stream takes precedence even if its name is known.
+            if !layer.hasParentStream, let base {
+                guard width != 1, let collection = PredefinedCMap.families.values.first(where: {
+                    base == "Adobe-\($0)-UCS2"
+                }) else { throw PDFUnsupported("unavailable ToUnicode base") }
+                var table = try PredefinedCMap.unicode(collection)
+                for (key, value) in values {
+                    guard table.count < 262_144 || table[key] != nil else { throw PDFUnsupported("ToUnicode entry limit") }
+                    table[key] = value
+                }
+                values = table
+                inherited = true
+            }
         }
     }
 }
@@ -95,8 +114,9 @@ extension PageFont {
         if has(root, "ToUnicode") {
             let s = try require(stream(root, "ToUnicode"))
             let layers = try CMapLayer.resolve(s)
-            inheritedUnicode = layers.count > 1
-            unicode = try UnicodeMap(layers: layers, width: simple ? 1 : cidEncoding == nil ? 2 : 0).values
+            let map = try UnicodeMap(layers: layers, width: simple ? 1 : cidEncoding == nil ? 2 : 0)
+            inheritedUnicode = map.inherited
+            unicode = map.values
         } else if let collection = cidCollection {
             if let encoding = cidEncoding, let source = encoding.sourceEncoding {
                 // Flattening an inherited encoding removes its named base.

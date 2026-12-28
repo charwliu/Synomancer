@@ -395,6 +395,53 @@ final class ProgramTests: XCTestCase {
     }
 
     #if os(macOS)
+    @MainActor func testNamedToUnicodeBaseAndLocalOverrides() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func sample(_ fields: String, _ prefix: String, _ codes: String) -> Data {
+            let body = prefix + "3 beginbfchar <0022> <0042> <0023> <0041> <0025> <0041> endbfchar"
+            return fixture("BT /T 10 Tf 16 35 Td <\(codes)> Tj ET",
+                               annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: [
+                """
+                << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /Identity-H /ToUnicode 11 0 R
+                /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 600
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                /FontDescriptor << /FontFile2 7 0 R >> >>] >>
+                """,
+                "<< /Length \(body.utf8.count) \(fields) >>\nstream\n\(body)\nendstream"
+            ])
+        }
+        let named = "/Adobe-GB1-UCS2 usecmap "
+        let conflict = try PDFEditingDocument(data: sample("", named, "0022002300240025"))
+        let ambiguous = try await conflict.bodyRuns(page: 1)
+        do {
+            try await conflict.correct(XCTUnwrap(ambiguous.first), text: "AACA")
+            XCTFail("Two different codes for A are present in this font on the page")
+        } catch is PDFUnsupported {}
+        for (fields, prefix) in [("/UseCMap /Adobe-GB1-UCS2", ""), ("", named)] {
+            let data = sample(fields, prefix, "002200230024")
+            let reader = try PDFReadingDocument(data: data)
+            let hits = try await reader.find("BAC")
+            XCTAssertEqual(hits.count, 1)
+            let edit = try PDFEditingDocument(data: data)
+            let runs = try await edit.bodyRuns(page: 1)
+            try await edit.correct(XCTUnwrap(runs.first), text: "CAB")
+            let saved = await edit.data
+            XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [36, 35, 34])
+            let reopened = try PDFReadingDocument(data: saved)
+            let page = try await reopened.text(1)
+            XCTAssertEqual(page.text, "CAB")
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: saved as CFData)!))
+            let resources = try XCTUnwrap(dict(XCTUnwrap(doc.page(at: 1)?.dictionary), "Resources"))
+            let fonts = try XCTUnwrap(dict(resources, "Font"))
+            let map = try XCTUnwrap(stream(XCTUnwrap(dict(fonts, "T")), "ToUnicode"))
+            XCTAssertFalse(has(try XCTUnwrap(CGPDFStreamGetDictionary(map)), "UseCMap"))
+            XCTAssertFalse(try String(decoding: decoded(map), as: UTF8.self).contains("usecmap"))
+            if fields.isEmpty, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("named-unicode-base.pdf"))
+            }
+        }
+    }
+
     @MainActor func testInheritedEncodingAndUnicodeMaps() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         func map(_ fields: String, _ body: String) -> String {
@@ -500,6 +547,18 @@ final class ProgramTests: XCTestCase {
             let values = try PredefinedCMap.unicode(collection)
             XCTAssertGreaterThan(values.count, 5000)
         }
+        for collection in Set(PredefinedCMap.families.values) {
+            let base = "Adobe-\(collection)-UCS2"
+            let layer = CMapLayer(bytes: Data("/\(base) usecmap".utf8), writingMode: nil,
+                                  parentName: base, hasParentStream: false)
+            let child = try UnicodeMap(layers: [layer], width: 0)
+            XCTAssertEqual(child.values, try PredefinedCMap.unicode(collection))
+            XCTAssertThrowsError(try UnicodeMap(layers: [layer], width: 1))
+        }
+        let conflict = CMapLayer(bytes: Data("/Adobe-Japan1-UCS2 usecmap".utf8), writingMode: nil,
+                                 parentName: "Adobe-GB1-UCS2", hasParentStream: false)
+        XCTAssertThrowsError(try UnicodeMap(layers: [conflict], width: 2))
+        XCTAssertThrowsError(try UnicodeMap(Data("/Adobe-GB1-UCS2 usecmap /Adobe-GB1-UCS2 usecmap".utf8), width: 2))
         let carry = try UnicodeMap(Data("1 beginbfrange <01> <02> <6fff> endbfrange".utf8), width: 1)
         XCTAssertEqual(carry.values[2], "\u{7000}")
         XCTAssertThrowsError(try UnicodeMap(Data("1 beginbfrange <01> <02> <ffff> endbfrange".utf8), width: 1))

@@ -128,7 +128,9 @@ if shutil.which("pdftotext"):
     extracted = subprocess.check_output(["pdftotext", str(sample), "-"]).strip()
     if extracted != b"CBA":
         raise SystemExit(f"Poppler inherited CMap extraction failed: {extracted!r}")
-    print("Verified inherited CMap extraction with Poppler")
+    named = Path(sys.argv[1]) / "named-unicode-base.pdf"
+    assert subprocess.check_output(["pdftotext", str(named), "-"]).strip() == b"CAB"
+    print("Verified inherited and named ToUnicode CMap extraction with Poppler")
     for encoding in ("UniGB-UCS2-H", "UniGB-UCS2-V", "GBK-EUC-H", "Identity-H"):
         path = Path(sys.argv[1]) / f"named-{encoding}.pdf"
         text = subprocess.check_output(["pdftotext", "-enc", "UTF-8", str(path), "-"]).strip()

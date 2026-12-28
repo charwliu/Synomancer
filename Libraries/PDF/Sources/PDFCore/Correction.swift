@@ -71,8 +71,11 @@ final class CorrectionIndex {
                     font.decodedCharacter(code) == text, reverse[c] == nil { reverse[c] = code }
             }
         } else if let unicode = font.unicode {
+            // Collection tables can contain unused aliases. Prefer the codes
+            // observed for this font, retaining any ambiguity between them.
+            let observed = Set(reverse.keys)
             for (code, text) in unicode where code > 0 && text.unicodeScalars.count == 1 {
-                guard let c = text.first else { continue }
+                guard let c = text.first, !observed.contains(c) else { continue }
                 if let old = reverse.updateValue(code, forKey: c), old != code { ambiguous.insert(c) }
             }
         }
