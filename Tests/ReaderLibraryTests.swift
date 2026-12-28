@@ -236,6 +236,39 @@ struct ReaderLibraryTests {
             print("PDF catalog, metadata, links, encryption and authored annotations passed")
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-print" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let source = root.appending(path: "Print Source.pdf")
+            try makePDF(source, pages: 3)
+            let library = ReaderLibrary(root: root.appending(path: "Library"))
+            let book = try await library.importBook(from: source)
+            try await checkPrinting(original: source, book: book, in: root)
+            for path in CommandLine.arguments.dropFirst(2) {
+                let url = URL(fileURLWithPath: path)
+                let original = try Data(contentsOf: url)
+                guard let sample = PDFDocument(data: original) else { preconditionFailure("Invalid print sample") }
+                let job = try ReaderPDFPrintJob(title: url.lastPathComponent)
+                try await job.prepare(sample)
+                guard let printed = CGPDFDocument(job.url as CFURL), printed.numberOfPages == sample.pageCount else {
+                    preconditionFailure("Incomplete print output")
+                }
+                for index in 0..<sample.pageCount {
+                    let page = sample.page(at: index)!
+                    let crop = page.bounds(for: .cropBox)
+                    let expected = page.rotation % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
+                    let result = printed.page(at: index + 1)!
+                    let size = result.getBoxRect(.mediaBox).size
+                    precondition(abs(size.width - expected.width) < 0.01 && abs(size.height - expected.height) < 0.01)
+                    precondition(result.rotationAngle == 0)
+                }
+                let unchanged = try Data(contentsOf: url) == original
+                precondition(unchanged)
+                print("Verified host print dimensions and unchanged source", sample.pageCount, url.lastPathComponent)
+            }
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-grid-library" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -13944,6 +13977,8 @@ struct ReaderLibraryTests {
                 page.addAnnotation(annotation)
             }
         }
+        let vectorJob = try ReaderPDFPrintJob(title: book.title)
+        try await vectorJob.prepare(draft)
         let rotatedURL = directory.appending(path: "Cropped and Rotated Printing.pdf")
         precondition(draft.write(to: rotatedURL, withOptions: [
             .ownerPasswordOption: "fixture-owner", .userPasswordOption: "fixture-user",
@@ -13955,30 +13990,32 @@ struct ReaderLibraryTests {
                      && ReaderPDFPrintJob.canPrint(rotated) && !rotated.allowsCommenting)
         let croppedJob = try ReaderPDFPrintJob(title: book.title)
         try await croppedJob.prepare(rotated)
-        let cropped = PDFDocument(url: croppedJob.url)!
-        precondition(cropped.pageCount == rotations.count)
-        for (index, angle) in rotations.enumerated() {
-            let page = cropped.page(at: index)!.pageRef!
-            let size = angle % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
-            precondition(page.getBoxRect(.mediaBox).size == size && page.rotationAngle == 0)
-            func projected(_ point: CGPoint) -> CGPoint {
-                let x = point.x - crop.minX
-                let y = point.y - crop.minY
-                return switch angle {
-                case 90: CGPoint(x: y, y: crop.width - x)
-                case 180: CGPoint(x: crop.width - x, y: crop.height - y)
-                case 270: CGPoint(x: crop.height - y, y: x)
-                default: CGPoint(x: x, y: y)
+        for job in [croppedJob, vectorJob] {
+            let cropped = PDFDocument(url: job.url)!
+            precondition(cropped.pageCount == rotations.count)
+            for (index, angle) in rotations.enumerated() {
+                let page = cropped.page(at: index)!.pageRef!
+                let size = angle % 180 == 0 ? crop.size : CGSize(width: crop.height, height: crop.width)
+                precondition(page.getBoxRect(.mediaBox).size == size && page.rotationAngle == 0)
+                func projected(_ point: CGPoint) -> CGPoint {
+                    let x = point.x - crop.minX
+                    let y = point.y - crop.minY
+                    return switch angle {
+                    case 90: CGPoint(x: y, y: crop.width - x)
+                    case 180: CGPoint(x: crop.width - x, y: crop.height - y)
+                    case 270: CGPoint(x: crop.height - y, y: x)
+                    default: CGPoint(x: x, y: y)
+                    }
                 }
+                precondition(hasRedStroke(near: projected(CGPoint(x: 55, y: 90)), on: page),
+                             "Printable page content moved at \(angle) degrees")
+                for offset: CGFloat in [-18, 18] {
+                    let point = CGPoint(x: inkCenter.x + offset, y: inkCenter.y)
+                    precondition(hasRedStroke(near: projected(point), on: page),
+                                 "Printable ink moved at \(angle) degrees")
+                }
+                precondition(!hasRedStroke(near: projected(screenCenter), on: page))
             }
-            precondition(hasRedStroke(near: projected(CGPoint(x: 55, y: 90)), on: page),
-                         "Printable page content moved at \(angle) degrees")
-            for offset: CGFloat in [-18, 18] {
-                let point = CGPoint(x: inkCenter.x + offset, y: inkCenter.y)
-                precondition(hasRedStroke(near: projected(point), on: page),
-                             "Printable ink moved at \(angle) degrees")
-            }
-            precondition(!hasRedStroke(near: projected(screenCenter), on: page))
         }
         let rotatedUnchanged = try Data(contentsOf: rotatedURL) == rotatedOriginal
         precondition(rotatedUnchanged)

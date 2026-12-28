@@ -67,6 +67,12 @@ func movePages(in editor: PDFEditingDocument) async throws {
 
 涂黑副本与原件分开保存。原件、书库历史、缓存和已有备份仍可能包含原文。普通矩形批注、删除页面、增量保存和导出选页都不能替代涂黑。对外提供文件前应检查生成的副本。
 
+## 打印
+
+macOS 客户端可以在主线程调用 `document.printOperation(for: info, scalingMode: .pageScaleDownToFit, autoRotate: true)`。返回的 `NSPrintOperation` 使用创建任务时的批注快照。它按裁剪框和页面旋转绘制，忽略隐藏或未设打印标志的批注。`.pageScaleNone` 保留原尺寸，超出可打印区域的内容会被裁剪。`.pageScaleToFit` 允许放大或缩小，`.pageScaleDownToFit` 只缩小。
+
+禁止打印、加密或无法构建打印外观时，上述接口返回 `nil`。阅读器对已解锁且允许打印的加密文件另行生成限分辨率的位图。打印中间数据可能含有历史内容，只能用于绘制，不能作为导出或涂黑副本。
+
 ## 验证
 
 在 macOS 项目根目录执行 `bash Tests/run-pdf-core.sh`，用仅包含 PDF 和 GraphicsCore 两个包的客户端验证选区、搜索、批注和目录保存重开。执行 `bash Tests/run-pdf-independent.sh` 可继续验证渲染器和样书。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。目录与链接使用独立模块写入，再由两个客户端分别检查层级、跳转坐标及网址。本机系统 PDFKit 在测试文件中未保存新建目录，未将系统写入目录列为通过项。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。

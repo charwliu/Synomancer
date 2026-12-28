@@ -2870,18 +2870,10 @@ final class ProgramTests: XCTestCase {
 extension ProgramTests {
     @MainActor private func capturePrint(_ revision: ViewerRevision) async throws -> Data {
         let pages = try await revision.preparePrint()
-        let result = NSMutableData()
-        let consumer = try XCTUnwrap(CGDataConsumer(data: result))
-        let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: nil, nil))
-        for (index, size) in pages.sizes.enumerated() {
-            var paper = CGRect(origin: .zero, size: size)
-            let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
-            context.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
-            pages.draw(index, in: paper, context: context)
-            context.endPDFPage()
-        }
-        context.closePDF()
-        return result as Data
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try pages.write(to: url)
+        return try Data(contentsOf: url)
     }
 
     @MainActor func testReadOnlyPreviewUsesQuartzWithoutMetalOrEditing() async throws {
@@ -3202,7 +3194,7 @@ extension ProgramTests {
         for file in files {
             let revision = try await ViewerRevision.open(file)
             let data = try await capturePrint(revision)
-            let pages = try PrintPages(data, sizes: revision.sizes)
+            let pages = try PDFPrintPages(data, sizes: revision.sizes)
             XCTAssertEqual(pages.sizes.count, revision.reader.count)
             try data.write(to: URL(fileURLWithPath: output).appendingPathComponent("print-" + file.lastPathComponent),
                            options: .withoutOverwriting)
@@ -3215,17 +3207,38 @@ extension ProgramTests {
 import AppKit
 
 extension ProgramTests {
+    func testPrintScalingAndOrientation() throws {
+        let pages = try PDFPrintPages(fixture("0 g -100 -100 400 400 re f"))
+        func area(_ mode: PDFPrintScalingMode, _ rotate: Bool, _ width: Int, _ height: Int) throws -> Int {
+            let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+            let paper = CGRect(x: 0, y: 0, width: width, height: height)
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(paper)
+            pages.draw(0, in: paper, context: context, scalingMode: mode, autoRotate: rotate)
+            let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+            return (0..<(width * height)).filter { bytes[$0] < 128 }.count
+        }
+        XCTAssertEqual(try area(.pageScaleNone, false, 160, 120), 80 * 60)
+        XCTAssertEqual(try area(.pageScaleDownToFit, false, 160, 120), 80 * 60)
+        XCTAssertEqual(try area(.pageScaleToFit, false, 160, 120), 160 * 120)
+        XCTAssertEqual(try area(.pageScaleToFit, true, 120, 160), 120 * 160)
+        XCTAssertEqual(try area(.pageScaleToFit, false, 120, 160), 120 * 90)
+        XCTAssertEqual(try area(.pageScaleDownToFit, false, 40, 40), 40 * 30)
+        XCTAssertEqual(try area(.pageScaleNone, false, 40, 40), 40 * 40)
+    }
+
     @MainActor func testPrintSheetSavesMultiplePages() throws {
         _ = NSApplication.shared
         let data = fixture("0 g 11 20 30 30 re f", second: "1 0 0 rg 10 10 25 25 re f")
-        let pages = try PrintPages(data, sizes: [CGSize(width: 80, height: 60), CGSize(width: 96, height: 80)])
+        let document = try XCTUnwrap(PDFCore.PDFDocument(data: data))
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }
         let info = NSPrintInfo(dictionary: [:])
         info.jobDisposition = .save
         info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
-        let sheet = PrintSheet(pages, size: info.paperSize)
-        let operation = NSPrintOperation(view: sheet, printInfo: info)
+        let operation = try XCTUnwrap(document.printOperation(for: info, scalingMode: .pageScaleDownToFit,
+                                                               autoRotate: true))
         operation.showsPrintPanel = false
         operation.showsProgressPanel = false
         guard operation.printInfo.jobDisposition == .save,

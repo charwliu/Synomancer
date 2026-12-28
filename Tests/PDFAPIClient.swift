@@ -114,6 +114,10 @@ import PDFCore
         checkDrawing()
         let doc = PDFDocument(data: fixture())!
         precondition(doc.pageCount == 2 && !doc.isLocked && doc.allowsCopying)
+        _ = NSApplication.shared
+        for mode in [PDFPrintScalingMode.pageScaleNone, .pageScaleToFit, .pageScaleDownToFit] {
+            precondition(doc.printOperation(for: NSPrintInfo(dictionary: [:]), scalingMode: mode, autoRotate: true) != nil)
+        }
         let first = doc.page(at: 0)!, last = doc.page(at: 1)!
         precondition(first.document === doc && first === doc.page(at: 0))
         precondition(doc.index(for: first) == 0 && doc.index(for: last) == 1)

@@ -1,0 +1,144 @@
+import CoreGraphics
+import Foundation
+
+public enum PDFPrintScalingMode: Int, Sendable {
+    case pageScaleNone = 0
+    case pageScaleToFit = 1
+    case pageScaleDownToFit = 2
+}
+
+@_spi(PDFRendering) public final class PDFPrintPages {
+    private let lock = NSLock()
+    private let document: CGPDFDocument
+    public let sizes: [CGSize]
+
+    public init(_ data: Data, sizes expected: [CGSize]? = nil) throws {
+        let source = try openReadingSource(data, password: nil)
+        guard source.allowsPrinting, !source.isEncrypted,
+              expected == nil || source.numberOfPages == expected?.count else {
+            throw PDFUnsupported("invalid print job")
+        }
+        var sizes = [CGSize]()
+        for i in 0..<source.numberOfPages {
+            try Task.checkCancellation()
+            guard let page = source.page(at: i + 1) else { throw PDFUnsupported("print page") }
+            let actual = try PageGeometry(page).size
+            if let size = expected?[i], !(abs(actual.width - size.width) < 0.01 && abs(actual.height - size.height) < 0.01) {
+                throw PDFUnsupported("print dimensions")
+            }
+            sizes.append(actual)
+        }
+        document = source
+        self.sizes = sizes
+    }
+
+    /// Emit only printed marks. The source may contain an incremental history
+    /// or non-printing annotations and must never be sent directly to the spooler.
+    public func write(to url: URL) throws {
+        guard let output = CGContext(url as CFURL, mediaBox: nil, nil) else {
+            throw PDFUnsupported("print destination")
+        }
+        defer { output.closePDF() }
+        for (index, size) in sizes.enumerated() {
+            try Task.checkCancellation()
+            autoreleasepool {
+                var paper = CGRect(origin: .zero, size: size)
+                let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
+                output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
+                draw(index, in: paper, context: output)
+                output.endPDFPage()
+            }
+        }
+    }
+
+    public func draw(_ index: Int, in paper: CGRect, context: CGContext,
+                     scalingMode: PDFPrintScalingMode = .pageScaleDownToFit, autoRotate: Bool = true) {
+        // UIKit may call the page renderer off the main actor.
+        lock.lock()
+        defer { lock.unlock() }
+        guard sizes.indices.contains(index), let page = document.page(at: index + 1), !paper.isEmpty else { return }
+        let size = sizes[index]
+        let rotate = autoRotate && ((size.width > size.height) != (paper.width > paper.height))
+        let width = rotate ? paper.height : paper.width
+        let height = rotate ? paper.width : paper.height
+        let fit = min(width / size.width, height / size.height)
+        let scale: CGFloat = switch scalingMode {
+        case .pageScaleNone: 1
+        case .pageScaleToFit: fit
+        case .pageScaleDownToFit: min(1, fit)
+        }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: paper)
+        context.translateBy(x: paper.midX, y: paper.midY)
+        if rotate { context.rotate(by: .pi / 2) }
+        context.scaleBy(x: scale, y: scale)
+        let rect = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
+        context.clip(to: rect)
+        context.concatenate(page.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: true))
+        context.drawPDFPage(page)
+    }
+}
+
+#if os(macOS)
+import AppKit
+
+extension PDFDocument {
+    /// Capture pending annotations now so the panel cannot observe later edits.
+    /// Encrypted files require the reader's permission-limited bitmap path.
+    @MainActor public func printOperation(for printInfo: NSPrintInfo?, scalingMode: PDFPrintScalingMode,
+                                          autoRotate: Bool) -> NSPrintOperation? {
+        guard allowsPrinting, !isEncrypted,
+              let pages = try? PDFPrintPages(vectorPrintSource(serialized())),
+              let info = (printInfo ?? NSPrintInfo.shared).copy() as? NSPrintInfo else { return nil }
+        let sheet = PDFPrintSheet(pages, size: info.paperSize, scalingMode: scalingMode, autoRotate: autoRotate)
+        return NSPrintOperation(view: sheet, printInfo: info)
+    }
+}
+
+@_spi(PDFRendering) @MainActor public final class PDFPrintSheet: NSView {
+    let pages: PDFPrintPages
+    private let scalingMode: PDFPrintScalingMode
+    private let autoRotate: Bool
+    private var completion: CheckedContinuation<Void, Never>?
+
+    public init(_ pages: PDFPrintPages, size: CGSize,
+                scalingMode: PDFPrintScalingMode = .pageScaleDownToFit, autoRotate: Bool = true) {
+        self.scalingMode = scalingMode
+        self.autoRotate = autoRotate
+        self.pages = pages
+        super.init(frame: CGRect(origin: .zero, size: size))
+    }
+
+    public required init?(coder: NSCoder) { nil }
+
+    public override func knowsPageRange(_ range: NSRangePointer) -> Bool {
+        range.pointee = NSRange(location: 1, length: pages.sizes.count)
+        return true
+    }
+
+    public override func rectForPage(_ page: Int) -> NSRect {
+        guard let info = NSPrintOperation.current?.printInfo else { return bounds }
+        return CGRect(x: 0, y: 0, width: max(1, info.paperSize.width - info.leftMargin - info.rightMargin),
+                      height: max(1, info.paperSize.height - info.topMargin - info.bottomMargin))
+    }
+
+    public override func draw(_ dirtyRect: NSRect) {
+        guard let page = NSPrintOperation.current?.currentPage, let context = NSGraphicsContext.current?.cgContext else { return }
+        pages.draw(page - 1, in: rectForPage(page), context: context,
+                   scalingMode: scalingMode, autoRotate: autoRotate)
+    }
+
+    public func run(_ operation: NSPrintOperation, window: NSWindow) async {
+        await withCheckedContinuation { continuation in
+            completion = continuation
+            operation.runModal(for: window, delegate: self, didRun: #selector(done(_:success:contextInfo:)), contextInfo: nil)
+        }
+    }
+
+    @objc private func done(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+        completion?.resume()
+        completion = nil
+    }
+}
+#endif

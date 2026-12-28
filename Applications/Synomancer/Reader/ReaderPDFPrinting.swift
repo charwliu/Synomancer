@@ -1,4 +1,7 @@
+@_spi(PDFRendering) import PDFCore
 import PDFKit
+import class PDFKit.PDFDocument
+import class PDFKit.PDFView
 import Foundation
 #if os(macOS)
 import AppKit
@@ -15,7 +18,7 @@ final class ReaderPDFPrintJob: NSObject {
     private let title: String
     private var completion: (@MainActor (Error?) -> Void)?
     #if os(macOS)
-    private var printDocument: PDFDocument?
+    private var printSheet: PDFPrintSheet?
     #else
     private static var showingPrintPanel = false
     #endif
@@ -53,32 +56,19 @@ final class ReaderPDFPrintJob: NSObject {
         }
         switch output {
         case .vector:
-            try writeVector(document)
+            guard let data = document.dataRepresentation() else { throw Self.preparationError }
+            try await Self.writeVector(data, to: url)
         case .bitmap(let dpi):
             try await writeBitmaps(document, dpi: dpi)
         }
         try Task.checkCancellation()
-        guard PDFDocument(url: url)?.pageCount == document.pageCount else { throw Self.preparationError }
+        guard CGPDFDocument(url as CFURL)?.numberOfPages == document.pageCount else { throw Self.preparationError }
     }
 
-    private func writeVector(_ document: PDFDocument) throws {
-        let sourceURL = directory.appending(path: "Source.pdf")
-        defer { try? FileManager.default.removeItem(at: sourceURL) }
-        var printable = document
-        if (0..<document.pageCount).contains(where: { index in
-            document.page(at: index)?.annotations.contains { !$0.shouldPrint } == true
-        }) {
-            guard document.write(to: sourceURL), let copy = PDFDocument(url: sourceURL), copy.pageCount == document.pageCount
-            else { throw Self.preparationError }
-            for index in 0..<copy.pageCount {
-                guard let page = copy.page(at: index) else { throw Self.preparationError }
-                for annotation in page.annotations where !annotation.shouldPrint { page.removeAnnotation(annotation) }
-            }
-            printable = copy
-        }
-        guard printable.write(to: url, withOptions: [.burnInAnnotationsOption: true]) else {
-            throw Self.preparationError
-        }
+    @concurrent
+    private static func writeVector(_ data: Data, to url: URL) async throws {
+        let pages = try PDFPrintPages(vectorPrintSource(data))
+        try pages.write(to: url)
     }
 
     private func writeBitmaps(_ document: PDFDocument, dpi: CGFloat) async throws {
@@ -136,10 +126,13 @@ final class ReaderPDFPrintJob: NSObject {
         guard view.window != nil else { throw Self.preparationError }
         self.completion = completion
         #if os(macOS)
-        guard let window = view.window, let document = PDFDocument(url: url),
-              let operation = document.printOperation(for: NSPrintInfo.shared, scalingMode: .pageScaleDownToFit,
-                                                      autoRotate: true) else { throw Self.preparationError }
-        printDocument = document
+        guard let window = view.window, let info = NSPrintInfo.shared.copy() as? NSPrintInfo else {
+            throw Self.preparationError
+        }
+        let pages = try PDFPrintPages(Data(contentsOf: url, options: .mappedIfSafe))
+        let sheet = PDFPrintSheet(pages, size: info.paperSize)
+        printSheet = sheet
+        let operation = NSPrintOperation(view: sheet, printInfo: info)
         operation.jobTitle = title
         operation.printPanel.options.insert(.showsPageRange)
         operation.runModal(for: window, delegate: self, didRun: #selector(printDidRun(_:success:contextInfo:)),
@@ -172,7 +165,7 @@ final class ReaderPDFPrintJob: NSObject {
     #if os(macOS)
     @objc private func printDidRun(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer) {
         let job = Unmanaged<ReaderPDFPrintJob>.fromOpaque(contextInfo).takeRetainedValue()
-        job.printDocument = nil
+        job.printSheet = nil
         job.finish(nil)
     }
     #endif
