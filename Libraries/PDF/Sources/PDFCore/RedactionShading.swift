@@ -3,6 +3,31 @@ import GraphicsCore
 import GraphicsCoreCG
 
 extension Gradient {
+    /// Half-plane or nested disk containing all parameters up to a stitch.
+    func maskPrefix(_ offset: Double, in bounds: CGRect) throws -> CGPath {
+        var transform = try GraphicsCG.transform(toUser)
+        switch geometry {
+        case .linear(let start, let end):
+            let dx = end.x - start.x, dy = end.y - start.y
+            let length = hypot(dx, dy)
+            guard length > 0 else { throw PDFUnsupported("mask shading axis") }
+            transform = CGAffineTransform(a: dx / length, b: dy / length, c: -dy / length,
+                                          d: dx / length, tx: start.x, ty: start.y).concatenating(transform)
+            let box = bounds.applying(transform.inverted()).insetBy(dx: -1, dy: -1)
+            let limit = min(box.maxX, length * offset)
+            guard limit > box.minX else { return CGMutablePath() }
+            return CGPath(rect: CGRect(x: box.minX, y: box.minY, width: limit - box.minX, height: box.height),
+                          transform: &transform)
+        case .radial(let end, let outer, let start, let inner):
+            let radius = inner + (outer - inner) * offset
+            let x = start.x + (end.x - start.x) * offset
+            let y = start.y + (end.y - start.y) * offset
+            return CGPath(ellipseIn: CGRect(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius),
+                          transform: &transform)
+        case .sweep: throw PDFUnsupported("sweep mask shading")
+        }
+    }
+
     /// A connected visible component projects onto one continuous interval of
     /// the ramp. Keep only those intervals, including their interpolated edges.
     /// Fill gaps from the new endpoints so the PDF cannot reveal hidden stops

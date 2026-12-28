@@ -5075,6 +5075,60 @@ final class ProgramTests: XCTestCase {
         ]
     }
 
+    @MainActor func testNativeGradientSoftMasks() async throws {
+        func ramp(_ a: String, _ b: String) -> String {
+            "<< /FunctionType 2 /Domain [0 1] /C0 [\(a)] /C1 [\(b)] /N 1 >>"
+        }
+        let continuous = ramp("1 0 0", "0 0 1")
+        let steps = """
+            << /FunctionType 3 /Domain [0 1] /Functions [\(ramp("1 0 0", "1 0 0")) \(ramp("0 1 0", "0 1 0"))]
+            /Bounds [.5] /Encode [0 1 0 1] >>
+            """
+        func source(_ kind: String, _ geometry: String, _ function: String) -> Data {
+            let body = "/Opacity gs /Ramp sh"
+            return fixture("q /M gs 8 10 80 60 re f Q", annotation: """
+                /Resources << /ExtGState << /M << /SMask << /S /\(kind) /G 10 0 R >> >> >> >>
+                """, extraObjects: ["""
+                << /Type /XObject /Subtype /Form /BBox [8 10 88 70] /Length \(body.utf8.count)
+                /Group << /S /Transparency /I true /CS /DeviceRGB >>
+                /Resources << /ExtGState << /Opacity << /ca .6 >> >>
+                /Shading << /Ramp << \(geometry) /ColorSpace /DeviceRGB /Function \(function) >> >> >> >>
+                stream
+                \(body)
+                endstream
+                """])
+        }
+        func copy(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 53, y: 36, width: 6, height: 8)]], style: .erase).data
+        }
+        let axial = "/ShadingType 2 /Coords [16 40 80 40]"
+        let radial = "/ShadingType 3 /Coords [48 40 0 48 40 32]"
+        for (label, geometry) in [("axial", axial), ("radial", radial)] {
+            for kind in ["Alpha", "Luminosity"] {
+                let original = source(kind, geometry, kind == "Alpha" ? continuous : steps)
+                let clean = try copy(original)
+                XCTAssertTrue(try program(clean).masks.isEmpty)
+                for (data, cut) in [(original, false), (clean, true)] {
+                    let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 160, height: 120))
+                    var row = [UInt8](repeating: 0, count: 640)
+                    tile.texture.getBytes(&row, bytesPerRow: 640, from: MTLRegionMake2D(0, 60, 160, 1), mipmapLevel: 0)
+                    for x in [12, 24, 40, 56, 72, 84] {
+                        let first = label == "axial" ? x < 48 : abs(x - 48) < 16
+                        let light = kind == "Alpha" ? 1 : first ? 0.30 : 0.59
+                        let blank = x < 16 || x >= 80 || (cut && x == 56)
+                        let gray = blank ? 255.0 : (1 - 0.6 * light) * 255
+                        XCTAssertEqual(Double(row[(x - 8) * 8]), gray, accuracy: 2, "\(label) \(kind) \(x) cut \(cut)")
+                    }
+                }
+                if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-shading-\(kind)-\(label).pdf"))
+                }
+            }
+        }
+        XCTAssertThrowsError(try copy(source("Luminosity", axial, continuous)))
+    }
+
     @MainActor func testSoftMaskBlendRedaction() async throws {
         // Adjacent fields exercise opaque, chained, partial and absent backdrops.
         let ink = """

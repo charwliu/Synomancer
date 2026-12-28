@@ -51,14 +51,56 @@ struct RedactionMask {
     }
 
     private mutating func paint(_ path: CGPath, _ brush: Brush, rule: FillRule) throws {
-        guard case .solid(let color) = brush else { throw PDFUnsupported("nonuniform soft mask ink") }
-        let v = color.components
-        guard v.w > 0 else { return }
-        let rgb = SIMD3(v.x, v.y, v.z)
         try charge(path)
         try charge(clip)
         let ink = path.normalized(using: rule == .evenOdd ? .evenOdd : .winding).intersection(clip)
-        try composite(ink, rgb: rgb * v.w, alpha: v.w)
+        guard !ink.isEmpty else { return }
+        switch brush {
+        case .solid(let color):
+            let v = color.components
+            try composite(ink, rgb: SIMD3(v.x, v.y, v.z) * v.w, alpha: v.w)
+        case .gradient(let gradient):
+            try paintShading(gradient, in: ink)
+        default: throw PDFUnsupported("nonuniform soft mask ink")
+        }
+    }
+
+    /// The interpreter already applied BBox and Extend to the shading path.
+    /// Preserve coverage analytically, without copying any source color stops.
+    private mutating func paintShading(_ gradient: Gradient, in ink: CGPath) throws {
+        let stops = gradient.stops
+        budget -= stops.count
+        guard budget >= 0, let first = stops.first, first.offset == 0, stops.last?.offset == 1,
+              stops.allSatisfy({ $0.color.channels.w == first.color.channels.w }) else {
+            throw PDFUnsupported("soft mask shading opacity or budget")
+        }
+        let alpha = first.color.channels.w
+        guard alpha > 0 else { return }
+        if !luminosity {
+            try composite(ink, rgb: .zero, alpha: alpha)
+            return
+        }
+        func rgb(_ stop: ColorStop) -> SIMD3<Double> {
+            let v = stop.color.channels
+            return SIMD3(v.x, v.y, v.z)
+        }
+        var remaining = ink
+        for (left, right) in zip(stops, stops.dropFirst()) {
+            try Task.checkCancellation()
+            let a = rgb(left), b = rgb(right)
+            // With further blend operations even equal-luminance colors
+            // are distinguishable. Keep all three components in that case.
+            if a == b || (!needsRGB && abs(a.pdfLight - b.pdfLight) < 1e-12) { continue }
+            guard left.offset == right.offset else { throw PDFUnsupported("continuous luminosity shading") }
+            let prefix = try gradient.maskPrefix(left.offset, in: remaining.boundingBoxOfPath)
+            try charge(remaining)
+            try charge(prefix)
+            let band = remaining.intersection(prefix)
+            remaining = remaining.subtracting(prefix)
+            try composite(band, rgb: a * alpha, alpha: alpha)
+            if remaining.isEmpty { return }
+        }
+        try composite(remaining, rgb: rgb(try require(stops.last)) * alpha, alpha: alpha)
     }
 
     /// Nearest-neighbor samples cover exact pixel cells. Coalesce equal

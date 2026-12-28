@@ -115,6 +115,13 @@ for filename in ("hairline-redacted.pdf", "hairline-cut-black.pdf", "hairline-cu
         raise SystemExit(f"Unexpected intermediate revision in {filename}")
 print("Verified single-revision hairline redaction")
 
+for kind in ("Alpha", "Luminosity"):
+    for shape in ("axial", "radial"):
+        path = Path(sys.argv[1]) / f"mask-shading-{kind}-{shape}.pdf"
+        raw = subprocess.check_output(["qpdf", "--json", str(path)])
+        assert all(key not in raw for key in (b'"/SMask"', b'"/Image"', b'"/Shading"', b'"/FunctionType"', b'"/Prev"')), path
+print("Verified removal of gradient mask resources and original functions")
+
 for mode in ("Normal", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",
              "HardLight", "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminosity"):
     path = Path(sys.argv[1]) / f"mask-blend-{mode}.pdf"
