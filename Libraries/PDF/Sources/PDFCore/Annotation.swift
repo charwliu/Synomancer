@@ -24,8 +24,35 @@ public struct PDFAnnotationSubtype: RawRepresentable, Hashable, Sendable {
     public static let underline = Self(rawValue: "/Underline")
     public static let strikeOut = Self(rawValue: "/StrikeOut")
     public static let squiggly = Self(rawValue: "/Squiggly")
+    public static let line = Self(rawValue: "/Line")
     public static let square = Self(rawValue: "/Square")
     public static let circle = Self(rawValue: "/Circle")
+}
+
+public enum PDFLineStyle: Int, Sendable {
+    case none, square, circle, diamond, openArrow, closedArrow
+
+    private static let names = ["/None", "/Square", "/Circle", "/Diamond", "/OpenArrow", "/ClosedArrow"]
+    var token: String { Self.names[rawValue] }
+    init?(token: String) {
+        guard let value = Self.names.firstIndex(of: token) else { return nil }
+        self.init(rawValue: value)
+    }
+
+    static func read(_ item: Dict) throws -> (PDFLineStyle, PDFLineStyle) {
+        guard has(item, "LE") else { return (.none, .none) }
+        let ends = try require(list(item, "LE"))
+        guard CGPDFArrayGetCount(ends) == 2 else { throw PDFUnsupported("line endings") }
+        func style(_ index: Int) throws -> PDFLineStyle {
+            var raw: UnsafePointer<CChar>?
+            guard CGPDFArrayGetName(ends, index, &raw), let raw,
+                  let style = PDFLineStyle(token: "/" + String(cString: raw)) else {
+                throw PDFUnsupported("line end style")
+            }
+            return style
+        }
+        return try (style(0), style(1))
+    }
 }
 
 public struct PDFAnnotationWidgetSubtype: RawRepresentable, Hashable, Sendable {
@@ -137,11 +164,46 @@ public final class PDFAnnotation {
         return strokes
     }
 
+    public static func name(for style: PDFLineStyle) -> String { style.token }
+    public static func lineStyle(fromName name: String) -> PDFLineStyle { PDFLineStyle(token: name) ?? .none }
+
+    public var startPoint = CGPoint.zero
+    public var endPoint = CGPoint.zero
+    public var startLineStyle = PDFLineStyle.none
+    public var endLineStyle = PDFLineStyle.none
+    private struct Line: Equatable {
+        let start, end: CGPoint
+        let first, last: PDFLineStyle
+    }
+    private var line: Line {
+        Line(start: startPoint, end: endPoint, first: startLineStyle, last: endLineStyle)
+    }
+    private var originalLine: Line?
+    fileprivate var changedLine: Bool { type == "Line" && line != originalLine }
+
+    fileprivate func loadLine(_ item: Dict) throws {
+        defer { originalLine = line }
+        let coords = try numbers(list(item, "L"), 4)
+        startPoint = CGPoint(x: coords[0] - bounds.minX, y: coords[1] - bounds.minY)
+        endPoint = CGPoint(x: coords[2] - bounds.minX, y: coords[3] - bounds.minY)
+        (startLineStyle, endLineStyle) = try PDFLineStyle.read(item)
+        guard !["LL", "LLE", "LLO", "Cap", "CP", "CO", "Measure", "BM"].contains(where: { has(item, $0) })
+        else { throw PDFUnsupported("complex line appearance") }
+        supportsRedraw = true
+    }
+
+    private func absolute(_ point: CGPoint) throws -> CGPoint {
+        guard (0...bounds.width).contains(point.x), (0...bounds.height).contains(point.y) else {
+            throw PDFUnsupported("line endpoint outside bounds")
+        }
+        return CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y)
+    }
+
     fileprivate var originalPoints: [NSValue]?
     fileprivate var originalOpacity: CGFloat?
     public var interiorColor: PDFAnnotationColor?
     fileprivate var originalInterior: PDFAnnotationColor?
-    fileprivate var isShape: Bool { type == "Square" || type == "Circle" }
+    fileprivate var isShape: Bool { type == "Square" || type == "Circle" || type == "Line" }
     public var border: PDFBorder?
     fileprivate var originalBorder: PDFBorder?
     fileprivate var changedBorder: Bool {
@@ -204,7 +266,11 @@ public final class PDFAnnotation {
     public init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]?) {
         self.bounds = bounds
         type = String(subtype.rawValue.drop(while: { $0 == "/" }))
-        if type == "Square" || type == "Circle" || type == "Ink" { border = PDFBorder() }
+        if isShape || type == "Ink" { border = PDFBorder() }
+        if type == "Line" {
+            startPoint = CGPoint(x: 0.5, y: 0.5)
+            endPoint = CGPoint(x: bounds.width - 0.5, y: bounds.height - 0.5)
+        }
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
     }
 
@@ -251,7 +317,7 @@ public final class PDFAnnotation {
         let components = try colorComponents()
         let ink = PDFInkColor(red: components[0], green: components[1], blue: components[2])
         var alpha = components[3]
-        let stroke = try border?.validated(allowZero: isShape)
+        let stroke = try border?.validated(allowZero: isShape && type != "Line")
         let borderWidth = stroke?.width ?? 1
         let action: PDFPageEdit
         if let style = PDFMarkupStyle(rawValue: type) {
@@ -262,6 +328,9 @@ public final class PDFAnnotation {
             case "Text": action = .note(at: CGPoint(x: bounds.midX, y: bounds.midY), text: contents ?? "", color: ink)
             case "FreeText": action = .freeText(in: bounds, text: contents ?? "", size: 12, color: ink)
             case "Ink": action = .ink(paths: try inkStrokes(), width: borderWidth, color: ink)
+            case "Line":
+                action = try .line(from: absolute(startPoint), to: absolute(endPoint), arrow: false,
+                                   width: borderWidth, color: ink)
             case "Square": action = .square(bounds, width: borderWidth, color: ink)
             case "Circle": action = .ellipse(bounds, width: borderWidth, color: ink)
             default: throw PDFUnsupported("annotation subtype")
@@ -270,7 +339,8 @@ public final class PDFAnnotation {
         if let originalOpacity, components[3] == 1 { alpha = originalOpacity }
         var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                            author: "", modified: nil, opacity: alpha, action: action)
-        if type == "Ink" || type == "Square" || type == "Circle" {
+        if type == "Line" { result.lineEnds = (startLineStyle, endLineStyle) }
+        if type == "Ink" || isShape {
             result.stroke = stroke ?? AnnotationStroke(width: 1, dash: [])
             result.replaceBorder = changedBorder
         }
@@ -486,6 +556,10 @@ extension PDFPage {
                 }
             }
             mark.supportsRedraw = PDFMarkupStyle(rawValue: kind) != nil || kind == "Square" || kind == "Circle"
+            if kind == "Line" {
+                do { try mark.loadLine(item) }
+                catch is PDFUnsupported { mark.supportsRedraw = false }
+            }
             if kind == "Ink" {
                 do {
                     try mark.loadInk(item)
@@ -501,7 +575,7 @@ extension PDFPage {
                     mark.originalOpacity = opacity
                 } else { mark.supportsRedraw = false }
             }
-            if ["Square", "Circle", "Ink", "Link"].contains(kind) {
+            if ["Square", "Circle", "Line", "Ink", "Link"].contains(kind) {
                 if (!mark.isShape && has(item, "IC")) || has(item, "BE") { mark.supportsRedraw = false }
                 do {
                     if let border = try PDFBorder.read(item) { mark.border = border }
@@ -562,7 +636,7 @@ extension PDFPage {
                 throw PDFUnsupported("missing or non-markup quads")
             }
             if mark.interiorColor != nil, !mark.isShape { throw PDFUnsupported("annotation interior color") }
-            if mark.changedBorder, !["Square", "Circle", "Ink", "Link"].contains(mark.type ?? "") {
+            if mark.changedBorder, !["Square", "Circle", "Line", "Ink", "Link"].contains(mark.type ?? "") {
                 throw PDFUnsupported("annotation border type")
             }
             if mark.type == "Link" {
@@ -606,7 +680,7 @@ extension PDFPage {
             }
             guard mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
             if let original = mark.original {
-                if changedPoints || mark.changedInk || mark.changedBorder || mark.interiorColor != mark.originalInterior
+                if changedPoints || mark.changedLine || mark.changedInk || mark.changedBorder || mark.interiorColor != mark.originalInterior
                     || mark.bounds.size != original.bounds.size || mark.color != original.color {
                     guard mark.supportsRedraw, try reader.geometry(index + 1).userBounds
                         .insetBy(dx: -0.00001, dy: -0.00001).contains(mark.bounds) else {

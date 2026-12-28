@@ -104,6 +104,10 @@ diff -u "$out/reference/system.txt" "$out/reference/client.txt"
 "$bin/PDFAPIClient" "$out/navigation.pdf" --navigation
 "$bin/PDFKitReference" "$out/navigation.pdf" --navigation --verify
 "$bin/PDFAPIClient" "$out/reference/system.pdf" --verify
+"$bin/PDFKitReference" "$out" --line
+"$bin/PDFAPIClient" "$out" --line --edit
+"$bin/PDFAPIClient" "$out" --line --verify
+"$bin/PDFKitReference" "$out" --line --verify
 echo "Verified shared Swift API and reciprocal annotation edits"
 "$bin/PDFPrintCheck" "$out" "${files[0]}"
 "$bin/PDFTextCheck" "$out/tagged-order.pdf" "${files[@]}"

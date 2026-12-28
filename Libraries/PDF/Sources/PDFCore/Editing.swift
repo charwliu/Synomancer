@@ -107,6 +107,30 @@ func ellipsePath(_ bounds: CGRect) throws -> String {
     return body
 }
 
+extension PDFLineStyle {
+    func appearance(from: CGPoint, tip: CGPoint, width: CGFloat, filled: Bool) throws -> String {
+        let finish = filled ? " B" : " S"
+        let radius = 3 * width
+        let box = CGRect(x: tip.x - radius, y: tip.y - radius, width: radius * 2, height: radius * 2)
+        switch self {
+        case .none: return ""
+        case .circle: return try ellipsePath(box) + finish
+        case .square:
+            let side = try numberString(box.width)
+            return try "\(pointString(box.origin)) \(side) \(side) re" + finish
+        case .diamond:
+            let points = [CGPoint(x: box.minX, y: tip.y), CGPoint(x: tip.x, y: box.maxY),
+                          CGPoint(x: box.maxX, y: tip.y), CGPoint(x: tip.x, y: box.minY)]
+            return try pointString(points[0]) + " m " + points.dropFirst().map(pointString).joined(separator: " l ") + " l h" + finish
+        case .openArrow, .closedArrow:
+            let wings = arrowWings(from: from, to: tip, width: width)
+            guard wings.count == 2 else { throw PDFUnsupported("degenerate line") }
+            let path = try "\(pointString(wings[0])) m \(pointString(tip)) l \(pointString(wings[1])) l"
+            return path + (self == .closedArrow ? " h" + finish : " S")
+        }
+    }
+}
+
 struct AnnotationWriter {
     let store: PDFObjectStore
     let page: PDFObjectReference
@@ -118,6 +142,7 @@ struct AnnotationWriter {
               preserveMetadata: Bool = false) throws -> Data {
         var quadPoints: Data?
         var inkList: Data?
+        var lineFields: (points: String, ends: String)?
         let stroke = snapshot?.stroke
         let interior = snapshot?.interior
         let border = try stroke?.dictionary
@@ -223,14 +248,26 @@ struct AnnotationWriter {
             kind = "Line"
             color = tint
             margin = width
-            let a = try pointString(convert(start)), b = try pointString(convert(end))
-            let stroke = try numberString(width)
-            extra = "/L [\(a) \(b)] /BS << /W \(stroke) >> /LE [/None /\(arrow ? "OpenArrow" : "None")]"
-            body = "\(stroke) w 1 J 1 j \(a) m \(b) l S"
+            let first = try convert(start), last = try convert(end)
+            let a = try pointString(first), b = try pointString(last)
+            let weight = try numberString(width)
+            let ends = snapshot?.lineEnds ?? (.none, arrow ? .openArrow : .none)
+            let fields = (points: "[\(a) \(b)]", ends: "[\(ends.0.token) \(ends.1.token)]")
+            lineFields = fields
+            let style = border ?? "<< /W \(weight) >>"
+            extra = "/L \(fields.points) /BS \(style) /LE \(fields.ends)"
+            body = "\(weight) w 1 J 1 j \(a) m \(b) l S"
+            if let interior {
+                extra += try " /IC [\(interior.rgb)] /ca \(numberString(interior.alpha))"
+                body += " \(interior.rgb) rg"
+            }
             if arrow {
-                let wings = try arrowWings(from: start, to: end, width: width).map { try pointString(convert($0)) }
-                guard wings.count == 2 else { throw PDFUnsupported("arrow") }
-                body += " \(wings[0]) m \(b) l \(wings[1]) l S"
+                for wing in arrowWings(from: start, to: end, width: width) { _ = try convert(wing) }
+            }
+            if ends.0 != .none || ends.1 != .none {
+                body += " [] 0 d\n"
+                body += try ends.0.appearance(from: last, tip: first, width: width, filled: interior != nil) + "\n"
+                body += try ends.1.appearance(from: first, tip: last, width: width, filled: interior != nil)
             }
         case .polyline(let vertices, let closed, let width, let tint):
             let minimum = closed ? 3 : 2
@@ -344,7 +381,7 @@ struct AnnotationWriter {
         let annotation = try replacing?.ref ?? store.allocate()
         if preserveMetadata {
             guard let replacing, replacing.subtype == kind, let snapshot,
-                  quadPoints != nil || inkList != nil || kind == "Square" || kind == "Circle" else {
+                  quadPoints != nil || inkList != nil || lineFields != nil || kind == "Square" || kind == "Circle" else {
                 throw PDFUnsupported("annotation redraw type")
             }
             // Keep the cloned discussion references, identifier, author and unknown extension keys.
@@ -356,6 +393,10 @@ struct AnnotationWriter {
             ]
             if let quadPoints { patch["QuadPoints"] = quadPoints }
             if let inkList { patch["InkList"] = inkList }
+            if let lineFields {
+                patch["L"] = Data(lineFields.points.utf8)
+                patch["LE"] = Data(lineFields.ends.utf8)
+            }
             var kept = replacing.fields
             if snapshot.keepStrokeColor { patch.removeValue(forKey: "C") }
             if snapshot.replaceInterior {

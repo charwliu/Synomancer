@@ -299,11 +299,56 @@ import PDFCore
         }
     }
 
+    static func checkLine(_ directory: URL, edit: Bool, verify: Bool) {
+        let original = directory.appendingPathComponent("line-reference.pdf")
+        let edited = directory.appendingPathComponent("line-edited.pdf")
+        if !edit && !verify {
+            let doc = PDFDocument(data: fixture())!
+            let last = doc.page(at: 1)!
+            let line = PDFAnnotation(bounds: CGRect(x: 75, y: 90, width: 72, height: 32),
+                                     forType: .line, withProperties: nil)
+            line.startPoint = CGPoint(x: 8, y: 7)
+            line.endPoint = CGPoint(x: 60, y: 20)
+            line.startLineStyle = .diamond
+            line.endLineStyle = .closedArrow
+            line.color = .blue
+            line.interiorColor = .red
+            line.border?.lineWidth = 2
+            last.addAnnotation(line)
+            precondition(doc.write(to: original))
+        }
+        let doc = PDFDocument(url: verify ? edited : original)!
+        if verify {
+            let line = doc.page(at: 1)!.annotations.first { $0.type == "Line" }!
+            precondition(line.startPoint == CGPoint(x: 10, y: 18) && line.endPoint == CGPoint(x: 54, y: 9))
+            precondition(line.startLineStyle == .circle && line.endLineStyle == .openArrow)
+            precondition(line.contents == "方向")
+        } else {
+            let line = doc.page(at: 1)!.annotations.first { $0.type == "Line" }!
+            precondition(line.startPoint == CGPoint(x: 8, y: 7) && line.endPoint == CGPoint(x: 60, y: 20))
+            precondition(line.startLineStyle == .diamond && line.endLineStyle == .closedArrow)
+            precondition(PDFAnnotation.name(for: line.startLineStyle) == "/Diamond")
+            precondition(PDFAnnotation.lineStyle(fromName: "/OpenArrow") == .openArrow)
+            if edit {
+                line.startPoint = CGPoint(x: 10, y: 18)
+                line.endPoint = CGPoint(x: 54, y: 9)
+                line.startLineStyle = .circle
+                line.endLineStyle = .openArrow
+                line.contents = "方向"
+                precondition(doc.write(to: edited))
+            }
+        }
+    }
+
     static func main() {
         let modes: [PDFDisplayMode] = [.singlePage, .singlePageContinuous, .twoUp, .twoUpContinuous]
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--line") {
+            checkLine(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--forms") {
             checkForms(output, verify: args.contains("--verify"))
             return

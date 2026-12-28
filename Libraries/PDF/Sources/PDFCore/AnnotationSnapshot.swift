@@ -16,6 +16,7 @@ public struct PDFSnapshotAnnotation: Sendable {
     let drawing: PDFSnapshotDrawing?
     var stroke: AnnotationStroke?
     var replaceBorder = false
+    var lineEnds: (PDFLineStyle, PDFLineStyle)?
     var interior: (rgb: String, alpha: CGFloat)?
     var replaceInterior = false
     var keepStrokeColor = false

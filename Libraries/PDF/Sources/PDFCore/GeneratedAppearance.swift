@@ -107,7 +107,7 @@ struct GeneratedAppearance {
         }
         let opacity = try scalar(item, "CA", kind == "Highlight" ? 0.32 : 1)
         alpha = (opacity * 1e6).rounded() / 1e6
-        fillAlpha = try kind == "Square" || kind == "Circle" ? scalar(item, "ca", alpha) : alpha
+        fillAlpha = try ["Square", "Circle", "Line", "PolyLine"].contains(kind) ? scalar(item, "ca", alpha) : alpha
         guard (0...1).contains(opacity), (0...1).contains(fillAlpha) else { throw PDFUnsupported("annotation opacity") }
         func color(_ key: String, default fallback: [Double], from source: Dict? = nil) throws -> [Double] {
             let item = source ?? item
@@ -317,22 +317,11 @@ struct GeneratedAppearance {
             guard kind != "Line" || vertices.count == 2 else { throw PDFUnsupported("line endpoints") }
             body += try path(vertices, closed: closed) + (closed ? finish : (stroke ? "S" : "n"))
             if has(item, "LE"), stroke, !closed {
-                let ends = try require(list(item, "LE"))
-                guard CGPDFArrayGetCount(ends) == 2 else { throw PDFUnsupported("line endings") }
+                let ends = try PDFLineStyle.read(item)
+                let last = vertices.count - 1
                 body += "\n[] 0 d\n"
-                for i in 0...1 {
-                    var raw: UnsafePointer<CChar>?
-                    guard CGPDFArrayGetName(ends, i, &raw), let raw else { throw PDFUnsupported("line end") }
-                    let style = String(cString: raw)
-                    if style == "None" { continue }
-                    guard style == "OpenArrow" || style == "ClosedArrow" else { throw PDFUnsupported("line end style") }
-                    let tip = i == 0 ? vertices[0] : vertices[vertices.count - 1]
-                    let from = i == 0 ? vertices[1] : vertices[vertices.count - 2]
-                    let wings = arrowWings(from: from, to: tip, width: width)
-                    guard wings.count == 2 else { throw PDFUnsupported("degenerate line") }
-                    let solid = style == "ClosedArrow"
-                    body += try path([wings[0], tip, wings[1]], closed: solid) + (solid ? finish : "S") + "\n"
-                }
+                body += try ends.0.appearance(from: vertices[1], tip: vertices[0], width: width, filled: !fill.isEmpty) + "\n"
+                body += try ends.1.appearance(from: vertices[last - 1], tip: vertices[last], width: width, filled: !fill.isEmpty) + "\n"
             }
         case "Ink":
             let ink = try require(list(item, "InkList"))

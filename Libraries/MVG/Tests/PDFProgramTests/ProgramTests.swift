@@ -4221,6 +4221,100 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testSwiftLineEndpointsAndAppearance() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let styles: [PDFLineStyle] = [.none, .square, .circle, .diamond, .openArrow, .closedArrow]
+        let bounds = CGRect(x: 14, y: 18, width: 64, height: 42)
+        for (index, style) in styles.enumerated() {
+            let last = styles[styles.count - index - 1]
+            let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
+            let line = PDFAnnotation(bounds: bounds, forType: .line, withProperties: nil)
+            XCTAssertEqual(line.startPoint, CGPoint(x: 0.5, y: 0.5))
+            XCTAssertEqual(line.endPoint, CGPoint(x: 63.5, y: 41.5))
+            XCTAssertEqual(PDFAnnotation.lineStyle(fromName: PDFAnnotation.name(for: style)), style)
+            line.startPoint = CGPoint(x: 10, y: 12)
+            line.endPoint = CGPoint(x: 54, y: 31)
+            line.startLineStyle = style
+            line.endLineStyle = last
+            line.border?.lineWidth = 2
+            line.border?.dashPattern = [4, 2]
+            line.color = .blue
+            line.interiorColor = PDFAnnotationColor(red: 1, green: 0, blue: 0, alpha: 0.5)
+            doc.page(at: 0)?.addAnnotation(line)
+            let saved = try doc.serialized()
+            let loaded = try XCTUnwrap(PDFDocument(data: saved))
+            let mark = try XCTUnwrap(loaded.page(at: 0)?.annotations.first)
+            XCTAssertEqual(mark.startLineStyle, style)
+            XCTAssertEqual(mark.endLineStyle, last)
+            XCTAssertEqual(mark.startPoint, line.startPoint)
+            XCTAssertEqual(mark.endPoint, line.endPoint)
+            XCTAssertEqual(try loaded.serialized(), saved)
+            let standard = fixture("", annotation: """
+                /Annots [<< /Subtype /Line /Rect [14 18 78 60] /L [24 30 68 49]
+                /LE [\(PDFAnnotation.name(for: style)) \(PDFAnnotation.name(for: last))]
+                /BS << /S /D /D [4 2] /W 2 >> /C [0 0 1] /IC [1 0 0] /ca 0.5 >>]
+                """)
+            let expected = try await pixels(standard)
+            let actual = try await pixels(saved)
+            XCTAssertEqual(actual, expected)
+            XCTAssertGreaterThan(actual.filter { $0 < 240 }.count, 100)
+            if style == .circle, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("swift-line.pdf"))
+            }
+        }
+        let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
+        let invalid = PDFAnnotation(bounds: bounds, forType: .line, withProperties: nil)
+        doc.page(at: 0)?.addAnnotation(invalid)
+        invalid.startPoint = invalid.endPoint
+        XCTAssertThrowsError(try doc.serialized())
+        invalid.startPoint = CGPoint(x: -1, y: 0)
+        XCTAssertThrowsError(try doc.serialized())
+    }
+
+    @MainActor func testSwiftLineRedrawPreservesDiscussion() async throws {
+        for angle in [0, 90, 180, 270] {
+            let source = fixture("", rotation: angle, annotation: "/Annots [10 0 R 11 0 R]", extraObjects: [
+                "<< /Subtype /Line /Rect [14 18 78 60] /L [24 30 68 49] /C [0] /NM (line) /T (Ada) >>",
+                "<< /Subtype /Text /IRT 10 0 R /Contents (Reply) /Rect [10 12 16 18] >>"
+            ])
+            let doc = try XCTUnwrap(PDFDocument(data: source))
+            let item = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+            XCTAssertEqual(item.startLineStyle, .none)
+            item.startPoint = CGPoint(x: 12, y: 30)
+            item.endPoint = CGPoint(x: 48, y: 8)
+            item.startLineStyle = .square
+            item.endLineStyle = .openArrow
+            item.bounds.origin.x += 2
+            item.border?.lineWidth = 2
+            item.contents = "方向"
+            let saved = try doc.serialized()
+            let reopened = try XCTUnwrap(PDFDocument(data: saved))
+            let page = try XCTUnwrap(reopened.page(at: 0))
+            let line = try XCTUnwrap(page.annotations.first)
+            XCTAssertEqual(line.bounds, item.bounds)
+            XCTAssertEqual(line.startPoint, item.startPoint)
+            XCTAssertEqual(line.endPoint, item.endPoint)
+            XCTAssertEqual(line.endLineStyle, .openArrow)
+            XCTAssertEqual(line.border?.lineWidth, 2)
+            XCTAssertEqual(line.contents, "方向")
+            let entries = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.pageRef?.dictionary), "Annots"))
+            var raw: CGPDFDictionaryRef?
+            XCTAssertTrue(CGPDFArrayGetDictionary(entries, 0, &raw))
+            let fields = try XCTUnwrap(raw)
+            XCTAssertEqual(try numbers(list(fields, "L"), 4), [28, 48, 64, 26])
+            XCTAssertEqual(PDFCore.string(fields, "T"), "Ada")
+            XCTAssertEqual(PDFCore.string(fields, "NM"), "line")
+            let marks = try await PDFReadingDocument(data: saved).annotations(1)
+            XCTAssertEqual(marks.last?.replyTo, 0)
+            line.endLineStyle = .closedArrow
+            let revised = try reopened.serialized()
+            XCTAssertEqual(PDFDocument(data: revised)?.page(at: 0)?.annotations.first?.endLineStyle, .closedArrow)
+        }
+    }
+
     @MainActor func testSwiftInteriorColorUpdatesAndClearsFill() async throws {
         func center(_ data: Data) async throws -> [UInt8] {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240,
