@@ -7239,15 +7239,30 @@ extension ComparisonTests {
     }
 
     func testSmallBackgroundMergeDiskCoverage() async throws {
-        // Each third contains one disjoint disk. Neither source-over order
-        // nor reading the background should change its pixel coverage.
+        try await checkSmallBackgroundDisks("merge", """
+            <feMerge><feMergeNode in="copy"/><feMergeNode in="SourceGraphic"/></feMerge>
+            """)
+    }
+
+    func testSmallBackgroundBlendDiskCoverage() async throws {
+        for mode in ["normal", "multiply", "screen", "darken", "lighten", "color-burn", "hue"] {
+            for (front, back) in [("SourceGraphic", "copy"), ("copy", "SourceGraphic")] {
+                try await checkSmallBackgroundDisks("blend-\(mode)-\(front)", """
+                    <feBlend in="\(front)" in2="\(back)" mode="\(mode)"/>
+                    """)
+            }
+        }
+    }
+
+    private func checkSmallBackgroundDisks(_ operation: String, _ combine: String) async throws {
+        // With disjoint disks, even a non-normal blend must preserve both inputs.
         for alpha in [1.0, 0.8] {
             for input in ["BackgroundImage", "BackgroundAlpha"] {
                 let drawing = try scene("""
                 <svg width="192" height="64">
                   <filter id="combine" filterUnits="userSpaceOnUse" x="0" y="0" width="192" height="64">
                     <feOffset in="\(input)" dx="64" result="copy"/>
-                    <feMerge><feMergeNode in="copy"/><feMergeNode in="SourceGraphic"/></feMerge>
+                    \(combine)
                   </filter>
                   <g style="isolation:isolate">
                     <circle cx="32" cy="32" r="15" fill="#39d" fill-opacity="\(alpha)"/>
@@ -7255,7 +7270,7 @@ extension ComparisonTests {
                   </g>
                 </svg>
                 """)
-                let label = "small-background-merge-\(input)-\(alpha)"
+                let label = "small-background-\(operation)-\(input)-\(alpha)"
                 let metal = try await compare(drawing, label: label, replayRegions: [
                     PixelRegion(x: 77, y: 21, width: 92, height: 29)
                 ])

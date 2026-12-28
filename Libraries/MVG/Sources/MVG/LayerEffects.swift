@@ -165,6 +165,16 @@ package enum LayerFilter: Sendable {
     case matrix([Double], linear: Bool, clamp: Bool = false)
     case flood(Rect2D, SIMD4<Float>)
     case blend(Int, Blend, linear: Bool, savedIsFront: Bool)
+
+    // Blend modes change color at a sample, not the positions of the samples.
+    fileprivate var combinesInputsPointwise: Bool {
+        switch self {
+        case .blend: return true
+        case .composite(let pass, _):
+            return pass.operation == .over && pass.area == nil && pass.inputCrop == nil
+        default: return false
+        }
+    }
 }
 
 extension Collection where Element == LayerFilter {
@@ -179,10 +189,9 @@ extension Collection where Element == LayerFilter {
         return allSatisfy {
             switch $0 {
             case .matrix, .componentTransfer, .reference: return true
-            case .composite(let pass, _):
-                return pass.scaledInput != nil || (pass.operation == .over && pass.area == nil && pass.inputCrop == nil)
+            case .composite(let pass, _) where pass.scaledInput != nil: return true
             case .offset(let dx, let dy, _, let passthrough): return passthrough || dx != 0 || dy != 0
-            default: return false
+            default: return $0.combinesInputsPointwise
             }
         }
     }
@@ -398,8 +407,7 @@ extension PageReplay {
         // merge pointwise, check the retained source and input separately.
         let preciseContent: Bool
         if unclipped, layer.inputs.count == 1, let slot = layer.inputs.keys.first,
-           layer.filters.indices.contains(slot), case .composite(let merge, _) = layer.filters.last,
-           merge.operation == .over {
+           layer.filters.indices.contains(slot), layer.filters.last?.combinesInputsPointwise == true {
             preciseContent = layer.filters.prefix(slot).preservesSourceGeometry
                 && layer.filters.dropFirst(slot + 1).preservesSourceGeometry
         } else {
