@@ -4515,6 +4515,22 @@ final class LayoutTests: XCTestCase {
         let table = try XCTUnwrap(tables.first {
             source.substring(with: NSRange($0.fragment.source)).contains("dielectric = true;")
         }).fragment
+        let equation = source.range(of: "x2 + y2 + z2 − r2 = 0")
+        let range = try XCTUnwrap(Range(equation))
+        let formulaPage = try XCTUnwrap(layout.pageIndex(forLogicalOffset: range.lowerBound))
+        let body = try EBookTypography(chapter: chapter, stylesheet: EBookCSS(chapter: chapter, publication: book),
+                                       appearance: config.appearance, publication: book)
+        let text = try body.hbText(body.attributed, chapter: chapter, mode: .horizontal)
+        let row = try XCTUnwrap(text.setter(range, extent: 846).lines.first)
+        for index in range where source.character(at: index) == 0x32 {
+            let exponent = try XCTUnwrap(row.fragments.first { $0.range.bounds.contains(index) })
+            let variable = try XCTUnwrap(row.fragments.first { $0.range.bounds.contains(index - 1) })
+            let digitRun = row.blob.runs[try XCTUnwrap(exponent.runIndex)]
+            let baseRun = row.blob.runs[try XCTUnwrap(variable.runIndex)]
+            XCTAssertLessThan(digitRun.fontSize, baseRun.fontSize)
+            XCTAssertLessThan(try XCTUnwrap(digitRun.glyphs.first).position.y,
+                              try XCTUnwrap(baseRun.glyphs.first).position.y - baseRun.fontSize * 0.25)
+        }
         let code = table.source.lowerBound
         XCTAssertEqual(borderCount(table, layout: layout), 0)
         let firstCell = try XCTUnwrap(table.cells.first)
@@ -4525,7 +4541,7 @@ final class LayoutTests: XCTestCase {
         if let output = ProcessInfo.processInfo.environment["EBOOK_PBRT4_PREVIEW"] {
             let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: code))
             let nested = try XCTUnwrap(layout.pageIndex(forLogicalOffset: source.range(of: "〈Swap").location))
-            var samples = [("opening", opening, 0), ("code", layout, page)]
+            var samples = [("opening", opening, 0), ("code", layout, page), ("equation", layout, formulaPage)]
             if nested != page { samples.append(("nested", layout, nested)) }
             for (name, document, index) in samples {
                 let snapshot = try XCTUnwrap(EBookTextPageSnapshot(.init(layout: document, index: index)))

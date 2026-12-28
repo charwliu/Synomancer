@@ -80,6 +80,8 @@ import SwiftUI
         var samples = [("opening", opening, 0), ("landscape", landscape, 0),
                        ("introduction", introduction, 0), ("compact", compact, 0), ("code", body, code)]
         if nested.page != code { samples.append(("nested", body, nested.page)) }
+        let equation = try locate("x2 + y2 + z2")
+        samples.append(("equation", body, equation.page))
         let engine = try EBookMetalPageRenderer.makeDefault()
         let system = SystemPageRenderer()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

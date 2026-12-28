@@ -74,6 +74,12 @@ Apple Books 横屏参考图为 2752 × 2064。左页插图宽 1122、高约 471 
 
 数据来自同一版真机应用、同一快照的两份 PNG。真机验证使用独立应用导出页面，未覆盖完整阅读器的 SwiftUI 合成。本轮 macOS EBook 测试 141 项（含原书）、GraphicsCoreHB 测试 39 项均通过。对 20 个目标文件的未定义符号检查未发现直接 Core Graphics 或 ImageIO 引用。另查 Core Text，GraphicsCoreHB 既有的 InstalledFace 系统字体访问路径引用 9 个符号，不属于本次内嵌字体的加粗和排版路径。
 
+### 第一章球面方程上标
+
+原书在四个变量后分别使用 `<sup>2</sup>`。定位时使用未带样式的原文，显示结果应为 x² + y² + z² − r² = 0。原书测试逐个检查四个数字字号小于前面的变量、字形基线提升超过变量字号的四分之一。macOS 的三个定向测试通过，预览增加 `equation.png`。
+
+iPad 的 `equation-Metal.png` 和 `equation-System.png` 均显示四个上标。2× 输出中以红通道小于 128 判断墨迹，四个数字底部均为 y=171，变量 x 底部为 y=182。此次在独立预览中未复现指数与变量平齐，未调整排版器。上述结果不覆盖用户正在使用的阅读器安装版本或纯文本复制。
+
 ## 中英文纯文字相位对照
 
 用静态 Noto Serif CJK Super OTC 的第 12 号字面（SC Regular）和 Homebrew 的 `hb-subset` 在样书目录生成本地字体子集。
