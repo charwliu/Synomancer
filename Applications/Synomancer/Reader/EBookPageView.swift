@@ -939,7 +939,7 @@ private struct EBookPlatformPage: UIViewRepresentable {
               page.spreadCompanion == nil, !page.artworkDrawnExternally,
               let address = page.frameAddress, let metal, let origin = metal.origins[address],
               metal.raster.texture != nil, page.layout.pages.indices.contains(page.index) else { return false }
-        let bounds = CGRect(x: 0, y: 0, width: CGFloat(metal.raster.width) / metal.scale,
+        let bounds = CGRect(x: 0, y: 0, width: CGFloat(metal.pixelWidth) / metal.scale,
                             height: CGFloat(metal.raster.height) / metal.scale)
         let crop = page.viewportCrop ?? CGRect(origin: .zero, size: page.layout.pages[page.index].size.platformSize)
         return bounds.contains(crop.offsetBy(dx: origin.x, dy: origin.y))

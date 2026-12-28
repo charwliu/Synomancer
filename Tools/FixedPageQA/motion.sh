@@ -114,6 +114,7 @@ sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/
                 MotionCounters.published(player.motionFrames)
 /if raster.texture == nil/a\
             if request.mode == .paged && !player.hasAnimations { print("BOOK cache hits=\\(metalWindow.pageHits) promoted=\\(metalWindow.promotions) prefetched=\\(metalWindow.prefetches) bytes=\\(metalWindow.cachedBytes)") }\
+            if player.hasAnimations { print("MOTION poster width=\\(raster.width) height=\\(raster.height) margin=\\(margin)") }\
             MotionCounters.targetFrame = ObjectIdentifier(raster)\
             MotionCounters.poster()\
             MotionCounters.pages += 1\
@@ -166,6 +167,9 @@ if [[ -n ${fixtures:-} ]]; then
             xcrun devicectl device process launch --device "$device" --console \
                 com.synomancer.ebook.motion.qa "$book" "$backend" "$pace" 2>&1 | tee "$log"
             grep -q 'BOOK done' "$log"
+            if [[ $pace == rapid && $book == English && $backend == metal ]]; then
+                python3 Tools/FixedPageQA/check_motion.py "$log" "$book" "$backend"
+            fi
         done
         diff <(grep 'BOOK turn' "$base/$book-metal.log" | cut -d ' ' -f 3-4) \
              <(grep 'BOOK turn' "$base/$book-system.log" | cut -d ' ' -f 3-4)

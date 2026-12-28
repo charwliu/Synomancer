@@ -1271,6 +1271,12 @@ extension LayoutTests {
 
     @MainActor
     func testAnimatedSimultaneousPlayback() async throws {
+        try await checkSixImages(centered: false)
+        try await checkSixImages(centered: true)
+    }
+
+    @MainActor
+    private func checkSixImages(centered: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1282,13 +1288,14 @@ extension LayoutTests {
             try data.write(to: directory.appendingPathComponent(path))
             body += "<p><img src=\"\(path)\" width=\"160\" height=\"96\" alt=\"Signal \(i)\"/></p>"
         }
-        let markup = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>\(body)</body></html>"
+        let style = centered ? "<head><style>p {text-align:center}</style></head>" : ""
+        let markup = "<html xmlns=\"http://www.w3.org/1999/xhtml\">\(style)<body>\(body)</body></html>"
         try Data(markup.utf8).write(to: directory.appendingPathComponent("chapter.xhtml"))
         let book = FileLayoutBook(source: .directory(directory), paths: ["chapter.xhtml"])
         let chapter = try book.chapter(at: 0)
         let images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
         let config = EBookLayout.Configuration(viewport: CGSize(width: 1032, height: 1376).bookSize,
-                                                appearance: LayoutAppearance())
+                                                appearance: LayoutAppearance(columns: .single))
         let layout = try EBookLayout(package: book, chapter: chapter, configuration: config, imageDimensions: images)
         let input = EBookNativePage(layout: layout, index: 0)
         let player = EBookImagePlayback()
@@ -1317,6 +1324,27 @@ extension LayoutTests {
         let banded = try bandFrame.systemImage()
         let full = try await metal.render(large)
         XCTAssertTrue(try rgba(banded) == rgba(full), "Banded poster must match a single Metal render")
+        let largePlan = try window.animation(.page(large), player: player)
+        let compact = try await largePlan.compactPoster(bandFrame)
+        if centered, bandFrame.isShared {
+            let result = try XCTUnwrap(compact)
+            let center = try result.image.systemImage()
+            XCTAssertEqual(center.width + 2 * result.inset, full.width)
+            XCTAssertEqual(center.height, full.height)
+            let rebuilt = try rgba(full.width, full.height) { context in
+                context.interpolationQuality = .none
+                let edge = CGRect(x: 0, y: 0, width: 1, height: center.height)
+                let left = try XCTUnwrap(center.cropping(to: edge))
+                let right = try XCTUnwrap(center.cropping(to: edge.offsetBy(dx: CGFloat(center.width - 1), dy: 0)))
+                let side = CGRect(x: 0, y: 0, width: result.inset, height: center.height)
+                context.draw(left, in: side)
+                context.draw(right, in: side.offsetBy(dx: CGFloat(full.width - result.inset), dy: 0))
+                context.draw(center, in: CGRect(x: result.inset, y: 0, width: center.width, height: center.height))
+            }
+            XCTAssertTrue(rebuilt == (try rgba(full)))
+        } else {
+            XCTAssertNil(compact)
+        }
         let first = try capture()
         let poster = try await window.display(.page(first))
         XCTAssertEqual(window.cachedBytes, 0, "Animated posters should not occupy the neighbor cache")

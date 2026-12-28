@@ -147,7 +147,7 @@ final class EBookSession: ReaderReflowSession {
     @ObservationIgnored private var continuousConfiguration: EBookLayout.Configuration?
     @ObservationIgnored private var continuousCache: [Int: EBookLayout] = [:]
     @ObservationIgnored private var continuousLoads: [Int: Task<Void, Never>] = [:]
-    @ObservationIgnored private var upcoming: (section: Int, source: ObjectIdentifier, task: Task<Void, Never>)?
+    @ObservationIgnored private var upcoming: (section: Int, source: ObjectIdentifier, via: ObjectIdentifier?, task: Task<Void, Never>)?
     @ObservationIgnored private var recentPageLayouts: [EBookLayout] = []
     private(set) var fixed = false
     private(set) var ready = false
@@ -752,7 +752,7 @@ final class EBookSession: ReaderReflowSession {
                 $0.configuration != layout.configuration || $0.chapter.spineIndex == layout.chapter.spineIndex
             }
             recentPageLayouts.insert(layout, at: 0)
-            if recentPageLayouts.count > 3 { recentPageLayouts.removeLast() }
+            if recentPageLayouts.count > 4 { recentPageLayouts.removeLast() }
         } else {
             recentPageLayouts.removeAll()
         }
@@ -1166,34 +1166,66 @@ final class EBookSession: ReaderReflowSession {
 
     private func prepareNeighbor(of current: EBookLayout, forward: Bool) {
         let source = ObjectIdentifier(current)
-        if upcoming?.source != source {
-            upcoming?.task.cancel()
+        if let pending = upcoming, pending.source != source && pending.via != source {
+            pending.task.cancel()
             upcoming = nil
         }
         let settings = current.configuration
-        // At 150 ms per turn two leaves do not cover a cold chapter layout.
-        // Start the same single job earlier, within the three-layout budget.
         let remaining = forward ? current.pages.count - 1 - pageIndex : pageIndex
         guard settings.appearance.flow == .paginated, !current.chapter.isFixedPage,
               current.pages.count > 1, let package, let loader = chapterLoader,
-              remaining < 8,
-              let section = neighbor(forward: forward), upcoming?.section != section,
-              !recentPageLayouts.contains(where: { $0.chapter.spineIndex == section && $0.configuration == settings })
-        else { return }
-        upcoming?.task.cancel()
-        let task = Task(priority: .utility) { [weak self, weak current, readingLease] in
-            defer { if !Task.isCancelled { self?.upcoming = nil } }
-            guard let chapter = try? await loader.chapter(at: section), !chapter.isFixedPage,
-                  !Task.isCancelled, current != nil,
-                  let prepared = try? await Self.paginateNeighbor(chapter, in: package, settings: settings, lease: readingLease),
-                  !Task.isCancelled, let self, let current, self.layout === current,
-                  self.layoutConfiguration == settings else { return }
-            // Reserve the last cache slot for speculative work. Keep both
-            // the current chapter and its immediate predecessor available.
-            if recentPageLayouts.count == 3 { recentPageLayouts.removeLast() }
-            recentPageLayouts.append(prepared)
+              remaining < 8, let adjacent = neighbor(forward: forward) else { return }
+
+        // A short chapter may be crossed faster than the next one paginates.
+        // Continue the same serial worker one more step, and let that job
+        // survive a turn onto the intermediate layout.
+        func cached(_ section: Int) -> EBookLayout? {
+            recentPageLayouts.first { $0.chapter.spineIndex == section && $0.configuration == settings }
         }
-        upcoming = (section, source, task)
+        let via = cached(adjacent)
+        let section: Int
+        if let via {
+            // At chapter entry keep two chapters of history until another
+            // turn confirms the direction, especially on immediate reversal.
+            if recentPageLayouts.count == 4 && remaining == current.pages.count - 1 { return }
+            guard settings.columnCount == 1, (2...3).contains(via.pages.count),
+                  via.openingLeaf == nil, via.followingContinuation == nil,
+                  via.followingIllustrationSection == nil, remaining + via.pages.count < 8 else { return }
+            let indices = package.spine.indices
+            let beyond = forward ? indices.dropFirst(adjacent + 1).first { package.spine[$0].isLinear }
+                                 : indices.prefix(adjacent).last { package.spine[$0].isLinear }
+            guard let beyond, cached(beyond) == nil else { return }
+            section = beyond
+        } else {
+            section = adjacent
+        }
+        guard upcoming?.section != section else { return }
+        upcoming?.task.cancel()
+        let task = Task(priority: .userInitiated) { [weak self, weak current, weak via, readingLease] in
+            defer {
+                if !Task.isCancelled, self?.upcoming?.section == section { self?.upcoming = nil }
+            }
+            guard let chapter = try? await loader.chapter(at: section), !chapter.isFixedPage,
+                  !Task.isCancelled, current != nil || via != nil,
+                  let prepared = try? await Self.paginateNeighbor(chapter, in: package, settings: settings, lease: readingLease),
+                  !Task.isCancelled, let self, let visible = self.layout,
+                  visible === current || visible === via, self.layoutConfiguration == settings else { return }
+            // Lookahead cannot evict the previous chapter. An immediate
+            // reversal needs its original layout identity for a texture hit.
+            let limit = 4
+            while recentPageLayouts.count >= limit {
+                guard let victim = recentPageLayouts.indices.last(where: {
+                    $0 >= 2 && recentPageLayouts[$0] !== via
+                }) else { return }
+                recentPageLayouts.remove(at: victim)
+            }
+            recentPageLayouts.append(prepared)
+            if section == adjacent {
+                self.upcoming = nil
+                self.prepareNeighbor(of: visible, forward: forward)
+            }
+        }
+        upcoming = (section, source, via.map(ObjectIdentifier.init), task)
     }
 
     // Consult only the existing bounded layout cache. Speculation must

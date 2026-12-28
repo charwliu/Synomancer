@@ -5,6 +5,30 @@ from pathlib import Path
 
 log, mode, backend = sys.argv[1:]
 text = Path(log).read_text(errors="replace")
+if mode == "English" and backend == "metal":
+    if "BOOK done" not in text or "BOOK rapid=true" not in text:
+        sys.exit("Rapid English run incomplete")
+    # A cached layout alone is insufficient. Verify the texture hit counter
+    # at each exit from the three-page chapter on the original route.
+    hits = None
+    previous = None
+    exits = []
+    for line in text.splitlines():
+        cache = re.match(r"BOOK cache hits=(\d+)", line)
+        if cache:
+            hits = int(cache[1])
+        turn = re.match(r"BOOK turn step=\d+ address=(\d+/\d+)", line)
+        if not turn:
+            continue
+        if previous and previous[0].startswith("4/") and not turn[1].startswith("4/"):
+            if hits is None or previous[1] is None or hits != previous[1] + 1:
+                sys.exit(f"Missing Metal texture at {previous[0]} to {turn[1]}")
+            exits.append((previous[0], turn[1]))
+        previous = (turn[1], hits)
+    if exits != [("4/2", "5/0"), ("4/0", "3/3")]:
+        sys.exit("Missing rapid turns out of the short English chapter")
+    sys.exit(0)
+
 if "MOTION done" not in text or "MOTION failure" in text:
     sys.exit("Reader playback did not complete")
 if f"MOTION start metal={str(backend == 'metal').lower()} scroll={str(mode == 'scroll').lower()}" not in text:
@@ -82,5 +106,9 @@ if backend == "metal":
     pages, shared_pages, patches, shared_patches = map(int, storage.groups())
     if not pages or not patches or patches != shared_patches:
         sys.exit("Expected shared storage for all animation patches")
+    sizes = re.findall(r"MOTION poster width=(\d+) height=(\d+) margin=(\d+)", text)
+    if len(sizes) != pages or any(int(width) <= 0 or int(height) <= 0 or int(margin) <= 0
+                                    for width, height, margin in sizes):
+        sys.exit("Expected compact Metal posters for all centered six-image sheets")
     if pages != shared_pages or (mode == "page" and pages < turns + 1):
         sys.exit("Expected shared base textures for all viewport and page publications")

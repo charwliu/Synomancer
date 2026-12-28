@@ -181,13 +181,13 @@ extension MVGRenderer {
         return buffer.makeTexture(descriptor: desc, offset: y * stride, bytesPerRow: stride)
     }
 
-    /// Copy the retained rectangle and the newly rendered strip into one immutable
+    /// Crop one source or join a retained rectangle and a new strip into one immutable
     /// viewport. The source textures may be tiled or use different row strides.
     @_spi(EBook) public func stitch(width: Int, height: Int,
         parts: [(tile: RenderedTile, source: PixelRegion, x: Int, y: Int)]) async throws -> RenderedTile? {
         try Task.checkCancellation()
         let region = try PixelRegion(x: 0, y: 0, width: width, height: height)
-        guard width <= 16384, height <= 16384, parts.count == 2 else { return nil }
+        guard width <= 16384, height <= 16384, (1...2).contains(parts.count) else { return nil }
         var area = 0
         for part in parts {
             let t = part.tile.texture, r = part.source
@@ -197,11 +197,13 @@ extension MVGRenderer {
             else { throw MVGError.invalidGeometry }
             area += r.width * r.height
         }
-        let a = parts[0], b = parts[1]
-        guard area == width * height,
-              a.x + a.source.width <= b.x || b.x + b.source.width <= a.x ||
-              a.y + a.source.height <= b.y || b.y + b.source.height <= a.y
-        else { throw MVGError.invalidGeometry }
+        guard area == width * height else { throw MVGError.invalidGeometry }
+        if parts.count == 2 {
+            let a = parts[0], b = parts[1]
+            guard a.x + a.source.width <= b.x || b.x + b.source.width <= a.x ||
+                  a.y + a.source.height <= b.y || b.y + b.source.height <= a.y
+            else { throw MVGError.invalidGeometry }
+        }
         guard let output = try linearOutput(width: width, height: height),
               let command = backend.queue.makeCommandBuffer(),
               let blit = command.makeBlitCommandEncoder() else { return nil }

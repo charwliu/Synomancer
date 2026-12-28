@@ -15,7 +15,7 @@ import EBookLayout
     public let height: Int
     public var bytesPerRow: Int { width * 4 }
     public var texture: (any MTLTexture)? { tile?.texture }
-    private let tile: RenderedTile?
+    fileprivate let tile: RenderedTile?
     private let pixels: Data?
     private let cached = OSAllocatedUnfairLock<Data?>(initialState: nil)
     private let readback: @Sendable (Double) -> Void
@@ -73,7 +73,7 @@ import EBookLayout
 }
 
 @_spi(Reader) public struct EBookMetalPageRenderer: EBookPageFrames {
-    private let renderer: MVGRenderer
+    fileprivate let renderer: MVGRenderer
     private let quantizeHB: Bool
     fileprivate var patch: (rect: Rect2D, pixels: [EBookDecodedImages.Request: RasterPixels],
                             scene: OSAllocatedUnfairLock<CompiledScene?>)?
@@ -783,6 +783,40 @@ private func rectanglePath(_ rect: Rect2D) throws -> [PathElement2D] {
         public var pixelBounds: Rect2D? {
             guard let first = regions.first else { return nil }
             return regions.dropFirst().reduce(first.rect) { $0.union($1.rect) }
+        }
+
+        /// Keep one column of each horizontally constant margin. Different
+        /// rows can have different paper colors, transparency or page seams.
+        /// Inspect the completed shared allocation in place. Never read back
+        /// a private texture or trim a future animation destination.
+        @concurrent public func compactPoster(_ image: EBookMetalFrame) async throws
+            -> (image: EBookMetalFrame, inset: Int)? {
+            guard image.isShared, let tile = image.tile, let buffer = tile.texture.buffer,
+                  image.width * image.height >= 1 << 20, let bounds = pixelBounds else { return nil }
+            let width = image.width, height = image.height
+            let stride = tile.texture.bufferBytesPerRow
+            let base = UnsafeRawPointer(buffer.contents())
+            var inset = 0
+            candidates: for margin in [width * 3 / 8, width / 4, width / 8] where margin > 0 {
+                guard bounds.minX > Double(margin), bounds.maxX < Double(width - margin) else { continue }
+                for y in 0..<height {
+                    if y.isMultiple(of: 256) { try Task.checkCancellation() }
+                    let left = base.advanced(by: y * stride)
+                    let right = left.advanced(by: (width - margin - 1) * 4)
+                    // Equality with a one-pixel shift proves that every pixel,
+                    // including the retained boundary column, is identical.
+                    if memcmp(left, left + 4, margin * 4) != 0 || memcmp(right, right + 4, margin * 4) != 0 {
+                        continue candidates
+                    }
+                }
+                inset = margin
+                break
+            }
+            guard inset > 0 else { return nil }
+            let center = try PixelRegion(x: inset, y: 0, width: width - 2 * inset, height: height)
+            guard let cropped = try await renderer.renderer.stitch(width: center.width, height: height,
+                    parts: [(tile, center, 0, 0)]) else { return nil }
+            return (EBookMetalFrame(width: center.width, height: height, tile: cropped), inset)
         }
 
         // Replay in the original coordinate system so that antialiasing, paper,

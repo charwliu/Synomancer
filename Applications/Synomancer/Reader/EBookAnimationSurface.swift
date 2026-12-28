@@ -21,6 +21,7 @@ struct EBookMetalPlayback: Sendable {
     let player: EBookImagePlayback
     let scale: CGFloat
     var textureOnly = false
+    var inset = 0
     private(set) var visible = [Int: EBookMetalPatch]()
 
     struct Prepared: Sendable {
@@ -51,7 +52,7 @@ struct EBookMetalPlayback: Sendable {
             #endif
             let updates = try await animation.draw()
             for patch in updates {
-                let origin = CGPoint(x: CGFloat(patch.x) / scale, y: CGFloat(patch.y) / scale)
+                let origin = CGPoint(x: CGFloat(patch.x - inset) / scale, y: CGFloat(patch.y) / scale)
                 let image = textureOnly && patch.image.texture != nil ? nil : try patch.image.systemImage()
                 visible[patch.index] = EBookMetalPatch(preparedImage: image, origin: origin, frame: patch.image)
             }
@@ -158,7 +159,7 @@ private struct EBookImageLayers: UIViewRepresentable {
 import Metal
 
 // Avoid a separate drawable queue on each side of the animated region.
-private struct StaticBand: UIViewRepresentable {
+struct StaticBand: UIViewRepresentable {
     let image: CGImage
     let rect: CGRect
     let scale: CGFloat
@@ -175,6 +176,7 @@ private struct StaticBand: UIViewRepresentable {
     }
 
     func configure(_ layer: CALayer) {
+        layer.magnificationFilter = .nearest
         let crop = rect.applying(CGAffineTransform(scaleX: 1 / CGFloat(image.width),
                                                   y: 1 / CGFloat(image.height)))
         if layer.contentsScale != scale { layer.contentsScale = scale }
@@ -190,6 +192,7 @@ struct EBookTextureSlice: View {
     let patches: [EBookMetalPatch]
     let animated: CGRect?
     let poster: CGImage?
+    let margin: Int
     let scale: CGFloat
     let viewport: CGRect
     @State private var unavailable = false
@@ -218,7 +221,9 @@ struct EBookTextureSlice: View {
 
     var body: some View {
         let bounds = CGRect(x: 0, y: 0, width: CGFloat(frame.width), height: CGFloat(frame.height))
-        let visible = viewport.applying(CGAffineTransform(scaleX: scale, y: scale)).integral.intersection(bounds)
+        let pixels = viewport.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
+        let visible = pixels.intersection(bounds)
+        let leaf = pixels.intersection(bounds.insetBy(dx: -CGFloat(margin), dy: 0))
         if !visible.isEmpty {
             if !unavailable, frame.texture != nil, patches.allSatisfy({ $0.frame.texture != nil }) {
                 ZStack(alignment: .topLeading) {
@@ -228,7 +233,7 @@ struct EBookTextureSlice: View {
                                 StaticBand(image: poster, rect: band.rect, scale: scale)
                             } else {
                                 EBookDrawable(frame: frame, patches: band.slot == 0 ? patches : [],
-                                              scale: scale, visible: band.rect, leaf: visible) {
+                                              scale: scale, visible: band.rect, leaf: leaf) {
                                     unavailable = true
                                 }
                             }
