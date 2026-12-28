@@ -11,6 +11,47 @@ import UIKit
 import AppKit
 #endif
 
+extension EnvironmentValues {
+    @Entry var readerPDFTabID: String? = nil
+}
+
+struct ReaderPDFEditorHandle: Equatable, Sendable {
+    let tab: String
+    let comparison: Bool
+    let revision: UUID
+    let modified: Bool
+    let busy: Bool
+    let canSave: Bool
+    let canClose: @MainActor (Bool) -> Bool
+    let save: @MainActor () async -> Bool
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.tab == rhs.tab && lhs.comparison == rhs.comparison && lhs.revision == rhs.revision
+            && lhs.modified == rhs.modified && lhs.busy == rhs.busy && lhs.canSave == rhs.canSave
+    }
+}
+
+struct ReaderPDFEditorsPreference: PreferenceKey {
+    static let defaultValue = [ReaderPDFEditorHandle]()
+    static func reduce(value: inout [ReaderPDFEditorHandle], nextValue: () -> [ReaderPDFEditorHandle]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+
+private struct ReaderPDFExit {
+    let tab: String
+    let comparison: Bool?
+    let account: UUID
+    let editors: [ReaderPDFEditorHandle]
+    let finish: @MainActor () -> Void
+
+    var singleWriter: ReaderPDFEditorHandle? {
+        let changed = editors.filter(\.modified)
+        guard changed.count == 1, changed[0].canSave else { return nil }
+        return changed[0]
+    }
+}
+
 private struct ReaderPDFMergeRequest: Identifiable {
     let id = UUID()
     let books: [ReaderBook]
@@ -317,6 +358,8 @@ struct ReaderLibraryView: View {
     @State private var mergedPDF: ReaderPDFExport?
     @State private var exportingMergedPDF = false
     @State private var bookCommands: ReaderCommandActions?
+    @State private var pdfEditors = [ReaderPDFEditorHandle]()
+    @State private var pendingPDFExit: ReaderPDFExit?
     @State private var positionWriter = ReaderReadingPositionWriter()
     @State private var revisionWrites = ReaderPDFRevisionWrites()
     @State private var showsLibraryInspector = false
@@ -530,18 +573,54 @@ struct ReaderLibraryView: View {
 
     private var usesSeparateReadingPage: Bool { ReaderPresentation.usesFullReader }
 
+    private func closeReaderTab(_ tab: ReaderTabs.Selection) {
+        guard case .book(let id) = tab else { readingTabs.close(tab); return }
+        leavingPDF(id) { readingTabs.close(tab) }
+    }
+
+    private func editors(in id: String, comparison: Bool?) -> [ReaderPDFEditorHandle] {
+        pdfEditors.filter { $0.tab == id && (comparison == nil || $0.comparison == comparison) }
+    }
+
+    private func leavingPDF(_ id: String, comparison: Bool? = nil, finish: @escaping @MainActor () -> Void) {
+        let current = editors(in: id, comparison: comparison)
+        if current.allSatisfy({ $0.canClose(false) }) { finish(); return }
+        guard pendingPDFExit == nil else { return }
+        readingTabs.select(.book(id))
+        guard current.allSatisfy({ $0.canClose(true) }), current.contains(where: \.modified) else {
+            error = String(appLocalized: "Finish the current PDF operation before closing.")
+            return
+        }
+        pendingPDFExit = .init(tab: id, comparison: comparison, account: cloud.libraryRevision,
+                               editors: current, finish: finish)
+    }
+
+    private func finishPDFExit(_ request: ReaderPDFExit, saving: Bool) async {
+        func valid(_ discard: Bool) -> Bool {
+            let current = editors(in: request.tab, comparison: request.comparison)
+            return cloud.libraryRevision == request.account && current.count == request.editors.count
+                && Set(current.map(\.revision)) == Set(request.editors.map(\.revision))
+                && request.editors.allSatisfy { $0.canClose(discard) }
+        }
+        guard valid(true) else { return }
+        if saving {
+            guard let writer = request.singleWriter, await writer.save(), valid(false) else { return }
+        }
+        request.finish()
+    }
+
     private var tabBar: ReaderTabBar? {
         #if os(iOS)
         if isReadingWindow {
             return ReaderTabBar(tabs: readingTabs, select: { selection in
                 if selection == .library { revealLibrary() }
-            }, close: { readingTabs.close($0) }, showsLibraryTab: false, standalone: true,
+            }, close: closeReaderTab, showsLibraryTab: false, standalone: true,
                closePublication: closePadPublication)
         }
         #endif
         guard !isReadingWindow, usesSeparateReadingPage || !isImmersive, snapshotRevision == cloud.libraryRevision,
               !readingTabs.books.isEmpty else { return nil }
-        return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { readingTabs.close($0) },
+        return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: closeReaderTab,
                             showsLibraryTab: !usesSeparateReadingPage, closePublication: closePadPublication)
     }
 
@@ -552,11 +631,13 @@ struct ReaderLibraryView: View {
               let book = readingTabs.books.first(where: { $0.id == id }),
               book.format == .pdf || book.format == .epub else { return nil }
         return {
-            if let readingWindowID {
-                saveReadingPositionsBeforeSuspension()
-                dismissWindow(id: ReaderWindow.readingGroupID, value: readingWindowID)
-            } else {
-                readingTabs.close(id)
+            leavingPDF(id) {
+                if let readingWindowID {
+                    saveReadingPositionsBeforeSuspension()
+                    dismissWindow(id: ReaderWindow.readingGroupID, value: readingWindowID)
+                } else {
+                    readingTabs.close(id)
+                }
             }
         }
         #else
@@ -581,6 +662,22 @@ struct ReaderLibraryView: View {
             }
             .onDisappear { pdfMergeTask?.cancel() }
             .sheet(item: $pdfScriptRequest) { ReaderPDFScriptView(request: $0) }
+            .onPreferenceChange(ReaderPDFEditorsPreference.self) { pdfEditors = $0 }
+            .confirmationDialog("Save changes before closing the PDF?",
+                                isPresented: Binding(get: { pendingPDFExit != nil }, set: { if !$0 { pendingPDFExit = nil } }),
+                                titleVisibility: .visible, presenting: pendingPDFExit) { request in
+                if request.singleWriter != nil {
+                    Button("Save and Close") { Task { await finishPDFExit(request, saving: true) } }
+                }
+                Button("Discard Changes", role: .destructive) { Task { await finishPDFExit(request, saving: false) } }
+                Button("Cancel", role: .cancel) {}
+            } message: { request in
+                if request.singleWriter != nil {
+                    Text("Saving replaces the original PDF with the edited pages and displayed annotations. Earlier content may remain recoverable.")
+                } else {
+                    Text("Cancel to save each edited PDF or export a copy. Discarding closes the affected panes without saving.")
+                }
+            }
             .onPreferenceChange(ReaderBookCommandsPreference.self) { bookCommands = $0 }
             .focusedSceneValue(\.readerBookCommands, bookCommands)
             .focusedSceneValue(\.readerImportBooks, importBooksCommand)
@@ -711,7 +808,7 @@ struct ReaderLibraryView: View {
     }
 
     private var openBooksSidebar: ReaderOpenBooksSidebar {
-        ReaderOpenBooksSidebar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { readingTabs.close($0) })
+        ReaderOpenBooksSidebar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { closeReaderTab(.book($0)) })
     }
 
     private var workspace: some View {
@@ -737,6 +834,7 @@ struct ReaderLibraryView: View {
                     ForEach(readingTabs.books) { book in
                         let isActive = selection == .book(book.id)
                         readingPane(book)
+                            .environment(\.readerPDFTabID, book.id)
                             .readerPresentationBoundary()
                             .environment(\.readerTabIsActive, isActive)
                             .environment(\.readerHandoffInbox, isActive ? handoffInbox : nil)
@@ -1138,13 +1236,15 @@ struct ReaderLibraryView: View {
             width
         }
         return ReaderTabBar(tabs: readingTabs, select: { readingTabs.select($0) }, close: { tab in
-            readingTabs.close(tab)
+            closeReaderTab(tab)
             if case .newTab(let id) = tab { newTabShelves.removeValue(forKey: id) }
         }, showsLibraryTab: false, usesWindowTitlebar: true, usesCompactWindowTitlebar: usesCompactTabs,
            comparisonTitle: { id in snapshot.books.first { $0.id == id }?.title },
            closeComparison: { id in
-               positionWriter.captureVisibleReadingPositions()
-               readingTabs.setComparison(nil, in: id)
+               leavingPDF(id, comparison: true) {
+                   positionWriter.captureVisibleReadingPositions()
+                   readingTabs.setComparison(nil, in: id)
+               }
            },
            openNewTab: { readingTabs.openNewTab() })
         .frame(width: tabWidth)
@@ -1182,11 +1282,11 @@ struct ReaderLibraryView: View {
     private func readingPane(_ book: ReaderTabs.Book) -> some View {
         if book.format == .pdf, supportsPDFComparison {
             ReaderPDFSplitView(tab: book, books: snapshot.books, positionWriter: positionWriter, setComparison: { secondary in
-                readingTabs.setComparison(secondary, in: book.id)
+                leavingPDF(book.id, comparison: true) { readingTabs.setComparison(secondary, in: book.id) }
             }, setPrimary: { replacement in
-                readingTabs.replacePrimaryPDF(in: book.id, with: replacement)
+                leavingPDF(book.id, comparison: false) { readingTabs.replacePrimaryPDF(in: book.id, with: replacement) }
             }, chooseComparison: {
-                readingTabs.chooseComparison(in: book.id)
+                leavingPDF(book.id, comparison: true) { readingTabs.chooseComparison(in: book.id) }
             }, importComparison: importComparison)
         } else if let direct = book.direct {
             ReaderBookView(bookID: direct.book.id, positionWriter: positionWriter, openingTab: book, direct: direct)
@@ -1756,7 +1856,7 @@ struct ReaderLibraryView: View {
                         if usesReadingWindows {
                             route(.comparison(pdfs[0], pdfs[1]), for: pdfs[0])
                         } else {
-                            readingTabs.compare(pdfs[0], with: pdfs[1])
+                            openComparison(pdfs[0], with: pdfs[1])
                         }
                     }
                 }
@@ -2327,7 +2427,7 @@ struct ReaderLibraryView: View {
             if !opened, selection == .book(edition.book.id) {
                 if !isReadingWindow {
                     readingTabs.select(fallbackTab)
-                    if !wasOpen { readingTabs.close(edition.book.id) }
+                    if !wasOpen { closeReaderTab(.book(edition.book.id)) }
                 }
                 citedEdition = presentation
             }
@@ -2488,9 +2588,12 @@ struct ReaderLibraryView: View {
                 var affected = false
                 for tab in readingTabs.books where tab.direct == nil {
                     if tab.primaryPDFID == book.id {
+                        // A disconnected file can still be exported from the live revision.
+                        guard editors(in: tab.id, comparison: nil).allSatisfy({ $0.canClose(false) }) else { continue }
                         readingTabs.close(tab.id)
                         affected = true
                     } else if tab.comparisonID == book.id {
+                        guard editors(in: tab.id, comparison: true).allSatisfy({ $0.canClose(false) }) else { continue }
                         readingTabs.setComparison(nil, in: tab.id)
                         affected = true
                     }
@@ -2631,6 +2734,28 @@ struct ReaderLibraryView: View {
         presentation.routeHandoff(payload, account: cloud.libraryRevision, using: usesReadingWindows ? openWindow : nil)
     }
 
+    private func openComparison(_ first: ReaderBook, with second: ReaderBook) {
+        if readingTabs.books.first(where: { $0.id == first.id })?.comparison == .book(second.id) {
+            readingTabs.open(first)
+            return
+        }
+        leavingPDF(first.id, comparison: true) { readingTabs.compare(first, with: second) }
+    }
+
+    private func openHandoffBook(_ book: ReaderBook, request: ReaderHandoffRequest) {
+        let open: @MainActor () -> Void = {
+            guard request.account == cloud.libraryRevision else { return }
+            handoffInbox.pending = request
+            readingTabs.open(book)
+            readingTabs.replacePrimaryPDF(in: book.id, with: book)
+        }
+        if readingTabs.books.first(where: { $0.id == book.id })?.replacementPDFID != nil {
+            leavingPDF(book.id, comparison: false, finish: open)
+        } else {
+            open()
+        }
+    }
+
     private func openHandoff(_ request: ReaderHandoffRequest) async {
         defer { if incomingReading?.id == request.id { incomingReading = nil } }
         guard request.account == cloud.libraryRevision else { return }
@@ -2642,9 +2767,7 @@ struct ReaderLibraryView: View {
                     guard !Task.isCancelled, incomingReading?.id == request.id, request.account == cloud.libraryRevision else { return }
                     if !snapshot.books.contains(where: payload.matches) { try await loadSnapshot() }
                     guard !Task.isCancelled, incomingReading?.id == request.id, request.account == cloud.libraryRevision else { return }
-                    handoffInbox.pending = request
-                    readingTabs.open(local)
-                    readingTabs.replacePrimaryPDF(in: local.id, with: local)
+                    openHandoffBook(local, request: request)
                     return
                 }
                 try Task.checkCancellation()
@@ -2659,9 +2782,7 @@ struct ReaderLibraryView: View {
             }
             guard payload.matches(book) else { throw ReaderFailure.externalBookChanged }
             ReaderHandoff.log.notice("Matched catalog edition and queued reading position")
-            handoffInbox.pending = request
-            readingTabs.open(book)
-            readingTabs.replacePrimaryPDF(in: book.id, with: book)
+            openHandoffBook(book, request: request)
         } catch is CancellationError {
             return
         } catch {
@@ -2689,7 +2810,7 @@ struct ReaderLibraryView: View {
             case .comparison(let primary, let secondary):
                 if let first = snapshot.books.first(where: { $0.id == primary.id && $0.generation == primary.generation }),
                    let second = snapshot.books.first(where: { $0.id == secondary.id && $0.generation == secondary.generation }) {
-                    readingTabs.compare(first, with: second)
+                    openComparison(first, with: second)
                 }
             case .citation(let citation, let resolved):
                 guard citation.account == cloud.libraryRevision else { continue }

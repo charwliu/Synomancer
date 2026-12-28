@@ -170,6 +170,9 @@ import SwiftUI
 
 struct ReaderNarratedPDF: View {
     let viewer: PDFViewer
+    @Environment(\.readerTabIsActive) private var activePane
+    @Environment(\.readerPDFPane) private var pane
+    @Environment(\.readerPDFTabID) private var tabID
     @ObservedObject private var speech = SpeechSynthesizer.shared
     @State private var session = UUID()
     @State private var message: String?
@@ -185,9 +188,41 @@ struct ReaderNarratedPDF: View {
             if speech.isReaderPaused { speech.continueReading(for: session) }
             else { speech.pauseReading(for: session) }
         }, stop: { speech.stopReading(for: session) }, retry: { speech.retryReading(for: session) }))
+        .backgroundPreferenceValue(PDFViewerCommandsPreference.self) { commands in
+            Color.clear
+                .preference(key: ReaderBookCommandsPreference.self, value: bookCommands(commands))
+                .preference(key: ReaderPDFEditorsPreference.self, value: editors(commands))
+        }
         .alert("Read Aloud", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK") { message = nil }
         } message: { Text(verbatim: message ?? "") }
+    }
+
+    private func bookCommands(_ commands: PDFViewerCommands?) -> ReaderCommandActions? {
+        guard activePane, let commands else { return nil }
+        var actions = ReaderCommandActions(owner: commands.revision, exportTitle: "Export PDF Copy")
+        actions.modifiedPDF = commands.modified
+        actions.supportsPDFHistory = commands.editable
+        actions.find = commands[.find]
+        actions.goToPage = commands[.pages]
+        actions.highlight = commands[.highlight]
+        actions.undoPDFEdit = commands[.undo]
+        actions.redoPDFEdit = commands[.redo]
+        actions.savePDF = commands[.save]
+        actions.savePDFAs = commands[.saveAs]
+        actions.export = commands[.saveAs]
+        if commands[.readPage] != nil || speech.isReading(for: session) {
+            actions.reading = ReaderSpeechActions(sessionID: session, readHere: commands[.readPage],
+                                                  readSelection: commands[.readSelection])
+        }
+        return actions
+    }
+
+    private func editors(_ commands: PDFViewerCommands?) -> [ReaderPDFEditorHandle] {
+        guard let tabID, let commands else { return [] }
+        return [.init(tab: tabID, comparison: pane?.side == .comparison, revision: commands.revision,
+                      modified: commands.modified, busy: commands.busy, canSave: commands[.save] != nil,
+                      canClose: commands.canClose, save: commands.saveForClose)]
     }
 
     private func read(_ document: PDFReadingDocument, page: Int, selection: [PDFTextFragment]?) {

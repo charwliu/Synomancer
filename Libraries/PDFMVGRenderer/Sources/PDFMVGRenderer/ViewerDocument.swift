@@ -270,6 +270,19 @@ extension PDFMetalDocument {
         }
     }
 
+    func canClose(revision: UUID, discarding: Bool) -> Bool {
+        current?.id == revision && !operation && active == nil && note == nil && linkBox == nil
+            && textBox == nil && (discarding || !dirty)
+    }
+
+    /// A confirmation belongs to the revision visible when it was presented.
+    /// A failed write or a later edit must leave the viewer open.
+    func saveForClose(revision: UUID) async -> Bool {
+        guard canClose(revision: revision, discarding: true), dirty, canWrite else { return false }
+        await save()
+        return canClose(revision: revision, discarding: false) && !canWrite
+    }
+
     func save() async {
         guard !operation, canWrite, let revision = current, let baseline, let writer else { return }
         operation = true

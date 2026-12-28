@@ -329,6 +329,46 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testCloseRequiresCurrentRevisionAndSuccessfulWrite() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let original = fixture("")
+        try original.write(to: file)
+        let access = PDFViewerFileAccess(readEdition: { (original, original.count) }, write: { previous, data, _ in
+            guard try Data(contentsOf: file) == previous else { throw PDFUnsupported("changed on disk") }
+            try data.write(to: file, options: .atomic)
+        })
+        let model = ViewerModel()
+        await model.open(file, initial: 1, access: access)
+        let first = try XCTUnwrap(model.current?.id)
+        XCTAssertTrue(model.canClose(revision: first, discarding: false))
+        model.note = (1, .zero)
+        XCTAssertFalse(model.canClose(revision: first, discarding: true))
+        model.note = nil
+        model.edit([.init(page: 1, action: .note(at: CGPoint(x: 24, y: 24), text: "draft", color: .red))])
+        XCTAssertFalse(model.canClose(revision: first, discarding: true))
+        for _ in 0..<500 where model.operation { try await Task.sleep(for: .milliseconds(10)) }
+        let second = try XCTUnwrap(model.current?.id)
+        XCTAssertNotEqual(first, second)
+        XCTAssertFalse(model.canClose(revision: second, discarding: false))
+        XCTAssertTrue(model.canClose(revision: second, discarding: true))
+        let stale = await model.saveForClose(revision: first)
+        XCTAssertFalse(stale)
+        XCTAssertEqual(try Data(contentsOf: file), original)
+        let other = fixture("q Q")
+        try other.write(to: file)
+        let failed = await model.saveForClose(revision: second)
+        XCTAssertFalse(failed)
+        XCTAssertTrue(model.dirty)
+        XCTAssertEqual(try Data(contentsOf: file), other)
+        try original.write(to: file)
+        let saved = await model.saveForClose(revision: second)
+        XCTAssertTrue(saved)
+        XCTAssertFalse(model.dirty)
+        let reopened = try await PDFReadingDocument(data: Data(contentsOf: file)).annotations(1)
+        XCTAssertEqual(reopened.first?.contents, "draft")
+    }
+
     @MainActor func testLibraryUpdateRequiresSaveAndRefreshesWriter() async throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: file) }

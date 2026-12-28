@@ -3,6 +3,18 @@ import AppKit
 import PDFMVGRenderer
 import SwiftUI
 
+private struct CommandKey: PreferenceKey {
+    static let defaultValue: PDFViewerCommands? = nil
+    static func reduce(value: inout PDFViewerCommands?, nextValue: () -> PDFViewerCommands?) {
+        value = nextValue() ?? value
+    }
+}
+
+@MainActor private final class Probe {
+    var commands: PDFViewerCommands?
+    var spokenPage: Int?
+}
+
 @main struct PDFViewerSmoke {
     @MainActor static func main() async throws {
         let app = NSApplication.shared
@@ -71,22 +83,37 @@ import SwiftUI
         window.setContentSize(CGSize(width: 720, height: 400))
         defer { window.setContentSize(previous) }
         var visible: Int?
-        func viewer(_ reading: Bool) -> PDFViewer {
+        let probe = Probe()
+        func viewer(_ reading: Bool) -> some View {
             let navigation = PDFViewerNavigation(request: nil, page: nil, bookmarks: {}) { current, _, _, _ in
                 visible = current
             }
             return PDFViewer(file: file, access: access, navigation: navigation, onClose: { _ in })
                 .narration(.init(playing: reading, paused: false, failure: nil,
                                  highlight: reading ? .init(page: page, regions: [line]) : nil,
-                                 start: { _, _, _ in }, pauseOrResume: {}, stop: {}, retry: {}))
+                                 start: { _, number, _ in probe.spokenPage = number }, pauseOrResume: {}, stop: {}, retry: {}))
+                .backgroundPreferenceValue(PDFViewerCommandsPreference.self) { commands in
+                    Color.clear.preference(key: CommandKey.self, value: commands)
+                }
+                .onPreferenceChange(CommandKey.self) { commands in
+                    Task { @MainActor in probe.commands = commands }
+                }
         }
         let host = NSHostingView(rootView: viewer(false))
         window.contentView = host
         for _ in 0..<100 where visible == nil { try await Task.sleep(for: .milliseconds(50)) }
         guard visible == 1 else { throw PDFUnsupported("speech initial page") }
+        for _ in 0..<100 where probe.commands == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard let commands = probe.commands, commands.editable, !commands.modified, !commands.busy,
+              commands.canClose(false), commands[.saveAs] != nil, commands[.save] == nil,
+              commands[.undo] == nil, commands[.redo] == nil, commands[.find] != nil,
+              commands[.pages] != nil, commands[.readPage] != nil else { throw PDFUnsupported("viewer commands") }
         host.rootView = viewer(true)
         for _ in 0..<100 where visible != page { try await Task.sleep(for: .milliseconds(50)) }
         guard visible == page else { throw PDFUnsupported("speech did not follow page") }
+        commands[.readPage]?()
+        guard probe.spokenPage == page else { throw PDFUnsupported("stale page command") }
+        print("Verified viewer commands on page", page)
         func coloredPixels() -> Int {
             let area = host.bounds.insetBy(dx: 24, dy: 48)
             guard let pixels = host.bitmapImageRepForCachingDisplay(in: area) else { return 0 }

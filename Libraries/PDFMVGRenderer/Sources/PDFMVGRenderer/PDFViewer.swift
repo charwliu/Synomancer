@@ -4,6 +4,36 @@ import UniformTypeIdentifiers
 
 public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> [PDFOCRLine]
 
+/// Commands are bound to one revision. The host must recheck live state
+/// before dismissing a tab, including after an asynchronous save.
+public struct PDFViewerCommands: Sendable, Equatable {
+    public enum Command: Sendable {
+        case save, saveAs, undo, redo, find, pages, highlight, readPage, readSelection
+    }
+    public typealias Action = @MainActor () -> Void
+    public let revision: UUID
+    public let modified: Bool
+    public let editable: Bool
+    public let busy: Bool
+    public let canClose: @MainActor (_ discarding: Bool) -> Bool
+    public let saveForClose: @MainActor () async -> Bool
+    fileprivate var actions: [Command: Action] = [:]
+
+    public subscript(_ command: Command) -> Action? { actions[command] }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.revision == rhs.revision && lhs.modified == rhs.modified && lhs.editable == rhs.editable
+            && lhs.busy == rhs.busy && lhs.actions.keys == rhs.actions.keys
+    }
+}
+
+public struct PDFViewerCommandsPreference: PreferenceKey {
+    public static let defaultValue: PDFViewerCommands? = nil
+    public static func reduce(value: inout PDFViewerCommands?, nextValue: () -> PDFViewerCommands?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
 /// The host owns playback. The viewer supplies its live revision and selection.
 /// Highlight rectangles use top-left page coordinates, just like selection quads.
 @MainActor public struct PDFViewerSpeech {
@@ -142,6 +172,7 @@ private struct ViewerScroll: Equatable {
     @State private var printAnchor = PrintAnchor()
     @State private var model = ViewerModel()
     @State private var query = ""
+    @FocusState private var finding: Bool
     @State private var password = ""
     @State private var unlockTask: Task<Void, Never>?
     @State private var zoom = 1.0
@@ -201,6 +232,48 @@ private struct ViewerScroll: Equatable {
         }
     }
 
+    private var commands: PDFViewerCommands? {
+        guard let current = model.current else { return nil }
+        let id = current.id
+        let blocked = model.operation || exporting || importingImage || stampTarget != nil
+            || showCorrections || showOutline || showPages || showAnnotations || confirming || confirmingWrite
+            || confirmingLibrary || !model.canClose(revision: id, discarding: true)
+        let live: @MainActor (Bool) -> Bool = { [weak model] discard in
+            !blocked && model?.canClose(revision: id, discarding: discard) == true
+        }
+        var result = PDFViewerCommands(revision: id, modified: model.dirty, editable: current.editor != nil,
+                                       busy: blocked, canClose: live, saveForClose: { [weak model] in
+            guard live(true), let model else { return false }
+            return await model.saveForClose(revision: id)
+        })
+        guard !blocked else { return result }
+        func add(_ key: PDFViewerCommands.Command, _ action: @escaping @MainActor () -> Void) {
+            result.actions[key] = { if live(true) { action() } }
+        }
+        add(.pages) { showPages = true }
+        if current.reader.allowsCopying {
+            add(.find) { finding = true }
+            if let speech {
+                add(.readPage) { speech.start(current.reader, model.displayPage, nil) }
+                if !model.selection.isEmpty {
+                    add(.readSelection) {
+                        if !model.selection.isEmpty { speech.start(current.reader, model.displayPage, model.selection) }
+                    }
+                }
+            }
+            if current.canEditPages && !model.selection.isEmpty {
+                add(.highlight) { if !model.selection.isEmpty { model.mark(.highlight) } }
+            }
+        }
+        if current.editor != nil {
+            add(.saveAs) { exporting = true }
+            if model.canWrite { add(.save) { if model.canWrite { confirmingWrite = true } } }
+            if current.canUndo { add(.undo) { model.change { editor, _ in await editor.undo() } } }
+            if current.canRedo { add(.redo) { model.change { editor, _ in await editor.redo() } } }
+        }
+        return result
+    }
+
     public var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -255,6 +328,7 @@ private struct ViewerScroll: Equatable {
                 ContentUnavailableView("Cannot open PDF", systemImage: "doc")
             }
         }
+        .preference(key: PDFViewerCommandsPreference.self, value: commands)
         .background {
             PrintAnchorView(anchor: printAnchor).frame(width: 1, height: 1).allowsHitTesting(false)
             #if os(macOS)
@@ -319,9 +393,21 @@ private struct ViewerScroll: Equatable {
         } message: {
             Text("Changes applied: \(model.libraryChanges ?? 0)")
         }
-        .confirmationDialog("Close without saving changes?", isPresented: $confirming) {
+        .confirmationDialog("Save changes before closing the PDF?", isPresented: $confirming) {
+            if model.canWrite, let id = model.current?.id {
+                Button("Save and Close") {
+                    Task { if await model.saveForClose(revision: id) { onClose(model.displayPage) } }
+                }
+            }
             Button("Discard edits", role: .destructive) { onClose(model.displayPage) }
             Button("Save a copy") { exporting = true }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            if model.canWrite {
+                Text("Saving replaces the original PDF with the edited pages and displayed annotations. Earlier content may remain recoverable.")
+            } else {
+                Text("Save a copy to keep these changes. Discarding closes the PDF without saving.")
+            }
         }
         .alert("PDF", isPresented: Binding(get: { model.error != nil }, set: { if !$0 { model.error = nil } })) {
             Button("OK") {}
@@ -388,6 +474,15 @@ private struct ViewerScroll: Equatable {
     }
 
     private func controls(_ revision: ViewerRevision) -> some View {
+        ScrollViewReader { proxy in
+            toolbar(revision)
+                .onChange(of: finding) { _, active in
+                    if active { proxy.scrollTo("viewer-find", anchor: .center) }
+                }
+        }
+    }
+
+    private func toolbar(_ revision: ViewerRevision) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack {
                 if let navigation {
@@ -565,7 +660,7 @@ private struct ViewerScroll: Equatable {
                     Label("Read-only", systemImage: "lock")
                 }
                 TextField("Find", text: $query).disabled(!revision.reader.allowsCopying).textFieldStyle(.roundedBorder).frame(width: 150)
-                    .onSubmit { model.search(query) }
+                    .id("viewer-find").focused($finding).onSubmit { model.search(query) }
                 if model.searching { ProgressView().controlSize(.small) }
                 if !model.hits.isEmpty {
                     Text("\(model.hitIndex+1)/\(model.hits.count)")
