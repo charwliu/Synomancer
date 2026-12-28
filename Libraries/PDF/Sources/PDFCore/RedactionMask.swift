@@ -182,7 +182,6 @@ struct RedactionMask {
                           glyph: (PositionedGlyph, GlyphRun, Paint, PDFStrokeSpace?) throws -> (CGPath, CGPath?, CGRect),
                           procedureBounds: (ArraySlice<PageCommand>) throws -> CGRect)
         throws -> (mask: Resolved, remaining: Int) {
-        guard !mask.hasTextClip else { throw PDFUnsupported("soft mask text clip") }
         var stack = [CGPath]()
         var layers = [Layer]()
         let excluded = CGMutablePath()
@@ -204,7 +203,8 @@ struct RedactionMask {
                     continue
                 }
             }
-            let (command, space) = mask.commands[index].drawing
+            let current = index
+            let (command, space) = mask.commands[current].drawing
             index += 1
             guard space?.hairline != true else { throw PDFUnsupported("soft mask hairline") }
             switch command {
@@ -225,7 +225,26 @@ struct RedactionMask {
             case .endTransparency, .endSoftMask:
                 try finish(require(layers.popLast()))
             case .clip(let path, let rule):
-                let shape = try GraphicsCG.path(path)
+                let shape: CGPath
+                if let glyphs = mask.textClips[current] {
+                    // ET installs one clip for the entire text object. Remove
+                    // whole glyphs before intersecting with earlier clips.
+                    let retained = CGMutablePath()
+                    for glyph in glyphs {
+                        try Task.checkCancellation()
+                        budget -= cuts.count + glyph.path.count + 1
+                        guard budget >= 0 else { throw PDFUnsupported("soft mask text clip budget") }
+                        let (outline, bounds) = try glyph.geometry(stroke: stroke)
+                        if cuts.contains(where: { $0.intersects(bounds) }) {
+                            excluded.addRect(bounds)
+                        } else {
+                            retained.addPath(outline)
+                        }
+                    }
+                    shape = retained
+                } else {
+                    shape = try GraphicsCG.path(path)
+                }
                 try charge(shape)
                 try charge(clip)
                 clip = clip.intersection(shape.normalized(using: rule == .evenOdd ? .evenOdd : .winding))

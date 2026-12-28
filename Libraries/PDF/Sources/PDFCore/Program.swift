@@ -75,6 +75,13 @@ struct TextClipGlyph: Sendable {
     let path: [PathElement2D]
     let pen: StrokeStyle?
     let space: PDFStrokeSpace?
+
+    func geometry(stroke: (CGPath, StrokeStyle, PDFStrokeSpace?) throws -> CGPath) throws -> (CGPath, CGRect) {
+        let outline = try GraphicsCG.path(path)
+        var bounds = outline.boundingBoxOfPath.union(bitmapBounds ?? .null)
+        if let pen { bounds = try bounds.union(stroke(outline, pen, space).boundingBoxOfPath) }
+        return (outline, bounds)
+    }
 }
 
 public struct PageProgram: Sendable {
@@ -131,7 +138,7 @@ public struct PageProgram: Sendable {
         masks = try engine.masks.map { mask in
             try emptyFaces.isEmpty ? mask : PDFSoftMask(commands: mask.commands.compactMap(filtered),
                                                        luminosity: mask.luminosity, transfer: mask.transfer,
-                                                       hasTextClip: mask.hasTextClip, procedureRanges: [:])
+                                                       textClips: [:], procedureRanges: [:])
         }
         glyphs = engine.glyphs
         resources = try ResourceTable(

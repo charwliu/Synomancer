@@ -168,10 +168,8 @@ final class ProgramTests: XCTestCase {
                     let ink = try await counts(blank)
                     XCTAssertEqual(ink.red + ink.blue + ink.black, 0, "mode \(mode)")
                 }
-                for mode in ["Alpha", "Luminosity"] {
-                    let backdrop = mode == "Luminosity" ? "1 g 8 10 80 60 re f" : ""
-                    let body = "\(backdrop) 2 w BT /F 16 Tf 2 Tr 20 30 Td \(a) Tj ET"
-                    let source = fixture("q /M gs 0 g 8 10 80 60 re f Q",
+                func maskPage(_ mode: String, _ body: String) -> Data {
+                    fixture("q /M gs 0 g 8 10 80 60 re f Q",
                         annotation: "/Resources << /ExtGState << /M << /SMask << /S /\(mode) /G 10 0 R >> >> >> >>",
                         font: font, cid: cid, extraObjects: ["""
                         << /Type /XObject /Subtype /Form /BBox [8 10 88 70] /Length \(body.utf8.count)
@@ -181,6 +179,11 @@ final class ProgramTests: XCTestCase {
                         \(body)
                         endstream
                         """])
+                }
+                for mode in ["Alpha", "Luminosity"] {
+                    let backdrop = mode == "Luminosity" ? "1 g 8 10 80 60 re f" : ""
+                    let body = "\(backdrop) 2 w BT /F 16 Tf 2 Tr 20 30 Td \(a) Tj ET"
+                    let source = maskPage(mode, body)
                     let masked = try program(source)
                     XCTAssertTrue(masked.procedureRanges.isEmpty)
                     XCTAssertEqual(masked.masks.first?.procedureRanges.count, 1)
@@ -201,6 +204,15 @@ final class ProgramTests: XCTestCase {
                         }
                     }
                 }
+                let clip = "BT /F 16 Tf 7 Tr 20 30 Td \(a) Tj ET 8 10 80 60 re f"
+                let clipped = maskPage("Alpha", clip)
+                let clipScene = try program(clipped)
+                XCTAssertTrue(clipScene.textClips.isEmpty)
+                XCTAssertEqual(clipScene.masks.first?.textClips.values.first?.count, 1)
+                let keptClip = try await counts(redact(clipped, outside))
+                let cutClip = try await counts(redact(clipped, hit))
+                XCTAssertGreaterThan(keptClip.black, 500)
+                XCTAssertEqual(cutClip.black, 0)
                 let renderer = try PDFMetalDocument(data: data)
                 for width: CGFloat in [160, 1440] {
                     let rendered = try await renderer.pageImage(page: 1, width: width)
@@ -4789,9 +4801,67 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(sample(42, 34), 0)
         let image = softMaskPage("/Mask gs /Layer Do", mask: "q 30 0 0 10 18 25 cm /Image Do Q")
         XCTAssertNoThrow(try PDFRedactedCopy(source: image, pageCount: 1, regions: [1: [outside]], style: .erase))
-        let unsupported = softMaskPage("/Mask gs /Layer Do", mask: "BT /F 10 Tf 7 Tr 20 30 Td (A) Tj ET")
-        XCTAssertThrowsError(try PDFRedactedCopy(source: unsupported, pageCount: 1,
-                                                  regions: [1: [outside]], style: .erase))
+        let empty = softMaskPage("/Mask gs /Layer Do", mask: "BT /F 10 Tf 7 Tr 20 30 Td (A) Tj ET")
+        XCTAssertNoThrow(try PDFRedactedCopy(source: empty, pageCount: 1, regions: [1: [outside]], style: .erase))
+    }
+
+    @MainActor func testSoftMaskTextClipRedaction() async throws {
+        let outside = CGRect(x: 75, y: 56, width: 1, height: 1)
+        let first = CGRect(x: 23, y: 36, width: 1, height: 1)
+        let both = CGRect(x: 22, y: 36, width: 34, height: 1)
+        func ink(_ data: Data) async throws -> [Int] {
+            let page = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            let pixels = try XCTUnwrap(page.dataProvider?.data) as Data
+            return [18..<40, 44..<66, 70..<74].map { range in
+                var count = 0
+                for row in 60..<132 {
+                    for col in ((range.lowerBound - 8) * 3)..<((range.upperBound - 8) * 3) {
+                        if pixels[(row * 240 + col) * 4] < 128 { count += 1 }
+                    }
+                }
+                return count
+            }
+        }
+        for mode in 4...7 {
+            let mask = """
+                q 17 26 50 24 re W n 2 w BT /F 24 Tf \(mode) Tr 20 30 Td (H) Tj 26 0 Td [(H)] TJ ET
+                8 10 80 60 re f Q 70 30 4 12 re f
+                """
+            let source = softMaskPage("q /Mask gs 8 10 80 60 re f Q", mask: mask)
+            let scene = try program(source)
+            XCTAssertTrue(scene.textClips.isEmpty)
+            XCTAssertEqual(scene.masks.first?.textClips.values.first?.count, 2)
+            let original = try await ink(source)
+            XCTAssertGreaterThan(original[0], 200)
+            XCTAssertGreaterThan(original[1], 200)
+            XCTAssertGreaterThan(original[2], 200)
+            var cases = [("kept", outside), ("first", first), ("both", both)]
+            if mode == 5 || mode == 6 {
+                cases.append(("edge", CGRect(x: 21.2, y: 36, width: 0.1, height: 1)))
+            }
+            for (label, cut) in cases {
+                let clean = try PDFRedactedCopy(source: source, pageCount: 1, regions: [1: [cut]], style: .erase).data
+                let saved = try program(clean)
+                XCTAssertTrue(saved.masks.isEmpty && saved.glyphs.isEmpty && saved.resources.images.isEmpty)
+                let counts = try await ink(clean)
+                XCTAssertEqual(counts[0] > 200, label == "kept", "\(mode) \(label)")
+                if label != "kept" { XCTAssertEqual(counts[0], 0, "\(mode) \(label)") }
+                XCTAssertEqual(counts[1] > 200, label != "both")
+                if label == "both" { XCTAssertEqual(counts[1], 0) }
+                XCTAssertEqual(counts[2], original[2])
+                if label == "first", let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-clip-\(mode).pdf"))
+                }
+            }
+        }
+        let dark = softMaskPage("/Mask gs 8 10 80 60 re f", mode: "Luminosity",
+            mask: "1 g 8 10 80 60 re f BT /F 24 Tf 7 Tr 20 30 Td (H) Tj ET 0 g 8 10 80 60 re f")
+        let removed = try PDFRedactedCopy(source: dark, pageCount: 1, regions: [1: [first]], style: .erase)
+        let page = try await PDFMetalDocument(data: removed.data).pageImage(page: 1, width: 160)
+        let pixels = try XCTUnwrap(page.dataProvider?.data) as Data
+        func sample(_ x: Int) -> UInt8 { pixels[((70 - 40) * 320 + (x - 8) * 2) * 4] }
+        XCTAssertEqual(sample(29), 255)
+        XCTAssertEqual(sample(50), 0)
     }
 
     @MainActor func testSoftMaskImageCellsAndHiddenSamples() async throws {

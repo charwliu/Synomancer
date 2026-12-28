@@ -121,7 +121,6 @@ final class Interpreter {
     var masks = [PDFSoftMask]()
     var transferBudget = PDFMaskTransfer.Budget()
     var maskDepth = 0
-    var maskTextClips = 0
     var maskSamples = [Stream: Data]()
     var stencilImages = [StencilImage: ImageID]()
     var procedures = [Stream: Type3Font.Body]()
@@ -272,7 +271,6 @@ final class Interpreter {
                         }
                         // PDF widths, descriptor metrics and text advances are already in text space.
                         var t = font.outlineTransform.concatenating(textPlacement)
-                        if maskDepth > 0, clips { maskTextClips += 1 }
                         if let type3 = font.type3 {
                             if visible {
                                 try drawProcedure(font, type3, code: code, transform: t, resources: resources, depth: depth)
@@ -338,7 +336,7 @@ final class Interpreter {
                                 textClip?.addPath(path, transform: t)
                                 // A clip is a union of glyphs, not a single character.
                                 // Only semantic replay needs the individual outlines.
-                                if scale == nil, maskDepth == 0 {
+                                if scale == nil {
                                     var transform = t
                                     let glyph = try require(path.copy(using: &transform))
                                     let pen = state.strokesText ? try strokeStyle() : nil

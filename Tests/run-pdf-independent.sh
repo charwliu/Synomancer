@@ -337,12 +337,13 @@ print("Verified vector shadings and removed source text resources")
 
 mask_glyphs = ["mask-type3.pdf"] + [f"mask-strike-{mode}-{state}.pdf"
                                     for mode in ("Alpha", "Luminosity") for state in ("kept", "edge", "hit")]
+mask_glyphs.extend(f"mask-clip-{mode}.pdf" for mode in range(4, 8))
 for filename in mask_glyphs:
     path = Path(sys.argv[1]) / filename
     doc = subprocess.check_output(["qpdf", "--json", str(path)])
     assert all(key not in doc for key in (b'"/Font"', b'"/CharProcs"', b'"/FontFile2"', b'"/Image"',
                                           b'"/SMask"', b'"/Prev"')), path
-print("Verified removal of Type 3 and bitmap glyph resources from redacted soft masks")
+print("Verified removal of clipped text, Type 3 and bitmap glyph resources from redacted soft masks")
 
 for kind in ("simple", "cid"):
     for state in ("kept", "removed"):

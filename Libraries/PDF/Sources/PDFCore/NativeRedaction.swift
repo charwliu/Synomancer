@@ -418,11 +418,7 @@ extension PageProgram {
                         // to any later artwork, including the unpainted Tr 7 case.
                         let retained = CGMutablePath()
                         for glyph in glyphs {
-                            let path = try GraphicsCG.path(glyph.path)
-                            var bounds = path.boundingBoxOfPath.union(glyph.bitmapBounds ?? .null)
-                            if let pen = glyph.pen {
-                                bounds = try bounds.union(strokePath(path, pen, glyph.space).boundingBoxOfPath)
-                            }
+                            let (path, bounds) = try glyph.geometry(stroke: strokePath)
                             if try hits(bounds).isEmpty { retained.addPath(path) }
                         }
                         try next.constrain(retained, rule: rule, budget: &budget)
