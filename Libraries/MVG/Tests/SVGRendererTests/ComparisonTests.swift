@@ -7514,6 +7514,19 @@ extension ComparisonTests {
            definitions: "<rect id='lime' width='128' height='96' fill='lime'/>")
     }
 
+    func testSmallFilteredImageDisplacementTileDiskCoverage() async throws {
+        // Swap lime's red and green before using the named result. Reading
+        // the unprocessed image would reverse both displacement directions.
+        let pass = "feDisplacementMap in='SourceGraphic' in2='map' xChannelSelector='R' yChannelSelector='G'"
+        try await checkTiledDisks("filtered-image-displacement-tile", [
+            (-8, 8, "\(pass) scale='16'"),
+            (8, -8, "\(pass) scale='-16'")
+        ], setup: """
+            <feImage href="#lime" result="image"/>
+            <feColorMatrix in="image" values="0 1 0 0 0  1 0 0 0 0  0 0 1 0 0  0 0 0 1 0" result="map"/>
+            """, definitions: "<rect id='lime' width='128' height='96' fill='lime'/>")
+    }
+
     private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)],
                                  setup: String = "", definitions: String = "") async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]
