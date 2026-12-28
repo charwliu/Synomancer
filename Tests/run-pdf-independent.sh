@@ -163,7 +163,7 @@ for angle, (x, y, width, height) in {
                     raise SystemExit(f"Mask was not burned into the source pixels in {path}")
 print("Verified redacted image streams at all four rotations")
 
-for dpi in (300, 600):
+for dpi in (300, 600, 857, 1200):
     path = Path(sys.argv[1]) / f"redacted-wide-{dpi}.pdf"
     page, = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))["pages"]
     images = {image["name"].encode(): image for image in page["images"]}
@@ -185,9 +185,9 @@ for dpi in (300, 600):
             if (point < 478 or point > 512) and row[3*j+1] < 245:
                 raise SystemExit(f"Unexpected mask outside selection in {path}")
         x += w
-    if x != 1200 * dpi // 72:
+    if x != (1200 * dpi + 71) // 72:
         raise SystemExit(f"Unexpected raster width {x} in {path}")
-print("Verified full-width 300 and 600 DPI redactions across image boundaries")
+print("Verified full-width 300, 600, 857 and 1200 DPI redactions across image boundaries")
 
 widget = Path(sys.argv[1]) / "generated-widget.pdf"
 form = json.loads(subprocess.check_output(["qpdf", "--json", "--json-key=acroform", str(widget)]))["acroform"]

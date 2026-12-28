@@ -281,6 +281,19 @@ extension PDFMetalDocument {
         let rounding: FloatingPointRoundingRule = annotations == .print ? .down : .up
         let w = max(1, Int((size.width * scale).rounded(rounding)))
         let h = max(1, Int((size.height * scale).rounded(rounding)))
+        let pixels = CGSize(width: w, height: h)
+        return try await pageRegion(page: number, size: size, pixels: pixels,
+            region: CGRect(origin: .zero, size: pixels), annotations: annotations, quartzSource: quartzSource)
+    }
+
+    package func pageRegion(page number: Int, size: CGSize, pixels full: CGSize, region: CGRect,
+                            annotations: AnnotationMode, quartzSource: Data? = nil) async throws -> CGImage {
+        try Task.checkCancellation()
+        guard full.width > 0, full.height > 0, max(full.width, full.height) < 1e7,
+              size.width > 0, size.height > 0, !region.isEmpty, region == region.integral,
+              CGRect(origin: .zero, size: full).contains(region), region.width * region.height <= 16_000_000,
+              region.width <= 8192, region.height <= 8192 else { throw PDFUnsupported("preview pixel region") }
+        let w = Int(region.width), h = Int(region.height)
         if let quartzSource {
             guard let page = document.page(at: number), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
                   let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
@@ -291,15 +304,16 @@ extension PDFMetalDocument {
             context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
             context.fill(CGRect(x: 0, y: 0, width: w, height: h))
             context.translateBy(x: 0, y: CGFloat(h))
-            context.scaleBy(x: CGFloat(w) / size.width, y: -CGFloat(h) / size.height)
+            context.scaleBy(x: 1, y: -1)
+            context.translateBy(x: -region.minX, y: -region.minY)
+            context.scaleBy(x: full.width / size.width, y: full.height / size.height)
             context.concatenate(try PageGeometry(page).userToPage)
             try drawQuartzPage(number, bytes: quartzSource, document: document, in: context, annotations: annotations)
             try Task.checkCancellation()
             guard let image = context.makeImage() else { throw PDFUnsupported("Quartz pixels") }
             return image
         }
-        let tile = try await render(page: number, pixels: CGSize(width: w, height: h),
-                                             annotations: annotations)
+        let tile = try await render(page: number, pixels: full, region: region, annotations: annotations)
         try Task.checkCancellation()
         var pixels = Data(count: w * h * 4)
         pixels.withUnsafeMutableBytes { raw in

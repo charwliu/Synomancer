@@ -3176,10 +3176,43 @@ extension ProgramTests {
         XCTAssertGreaterThan(bytes[(240 * 600 + 300) * 4 + 1], 245)
     }
 
+    @MainActor func testRedactionPreviewRegionMatchesPagePixels() async throws {
+        let data = fixture("1 0 0 rg 19 23 40 21 re f 0 0 1 rg 42 35 10 18 re f")
+        let renderer = try PDFMetalDocument(data: data)
+        let size = CGSize(width: 80, height: 60)
+        let rect = CGRect(x: 37, y: 41, width: 230, height: 170)
+        for source in [data, nil] {
+            let page = try await renderer.pageImage(page: 1, width: 320, size: size,
+                                                     annotations: .omitted, quartzSource: source)
+            let tile = try await renderer.pageRegion(page: 1, size: size, pixels: CGSize(width: 320, height: 240),
+                                                     region: rect, annotations: .omitted, quartzSource: source)
+            let whole = try XCTUnwrap(page.dataProvider?.data) as Data
+            let part = try XCTUnwrap(tile.dataProvider?.data) as Data
+            XCTAssertEqual(tile.width, 230)
+            XCTAssertEqual(tile.height, 170)
+            for row in 0..<tile.height {
+                let start = (row + 41) * page.bytesPerRow + 37 * 4
+                let offset = row * tile.bytesPerRow
+                XCTAssertEqual(whole[start..<(start + 920)], part[offset..<(offset + 920)])
+            }
+        }
+    }
+
+    func testRedactionRejectsInvalidAndOversizedResolution() throws {
+        XCTAssertNil(PDFRedactedCopy.Resolution(rawValue: -1))
+        XCTAssertEqual(PDFRedactedCopy.Resolution(rawValue: 0), .native)
+        let huge = try XCTUnwrap(PDFRedactedCopy.Resolution(rawValue: Int.max))
+        XCTAssertThrowsError(try PDFRedactedCopy(source: fixture(""), pageCount: 1,
+            regions: [1: [CGRect(x: 20, y: 20, width: 10, height: 10)]], style: .erase, resolution: huge)) {
+            XCTAssertTrue(String(describing: $0).contains("pixel budget"))
+        }
+    }
+
     func testRedactionAcrossHighResolutionTileBoundary() throws {
         let source = fixture("0 1 0 rg 0 0 1200 72 re f BT /F 10 Tf 486 33 Td (AB) Tj ET",
                              baseFont: "Helvetica", pageBoxes: "/MediaBox [0 0 1200 72]")
-        for resolution in [PDFRedactedCopy.Resolution.dpi300, .dpi600] {
+        let custom = try XCTUnwrap(PDFRedactedCopy.Resolution(rawValue: 857))
+        for resolution in [PDFRedactedCopy.Resolution.dpi300, .dpi600, custom, .dpi1200] {
             let mark = CGRect(x: 480, y: 20, width: 30, height: 32)
             let result = try PDFRedactedCopy(source: source, pageCount: 1, regions: [1: [mark]],
                                               style: .blackout, resolution: resolution)

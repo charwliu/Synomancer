@@ -6,7 +6,18 @@ import PDFCatalogCore
 /// and output masks are in their respective PDF files' bottom-left user spaces.
 public struct PDFRedactedCopy: Sendable {
     public enum Style: Sendable { case blackout, erase }
-    public enum Resolution: Int, Sendable { case native = 0, dpi300 = 300, dpi600 = 600 }
+    public struct Resolution: RawRepresentable, Hashable, Sendable {
+        public let rawValue: Int
+        public init?(rawValue: Int) {
+            guard rawValue >= 0 else { return nil }
+            self.rawValue = rawValue
+        }
+
+        public static let native = Resolution(rawValue: 0)!
+        public static let dpi300 = Resolution(rawValue: 300)!
+        public static let dpi600 = Resolution(rawValue: 600)!
+        public static let dpi1200 = Resolution(rawValue: 1200)!
+    }
     public let data: Data
     public let masks: [Int: [CGRect]]
 
@@ -68,10 +79,13 @@ public struct PDFRedactedCopy: Sendable {
                     return
                 }
                 let scale = CGFloat(resolution.rawValue) / 72
-                let width = max(1, Int(ceil(paper.width * scale)))
-                let height = max(1, Int(ceil(paper.height * scale)))
-                // Reject pathological page sizes explicitly instead of silently reducing resolution.
-                guard width * height <= 256 << 20 else { throw PDFUnsupported("redaction page pixel budget") }
+                // Check floating-point dimensions before converting arbitrary DPI values to Int.
+                let columns = ceil(paper.width * scale)
+                let rows = ceil(paper.height * scale)
+                guard columns > 0, rows > 0, columns * rows <= CGFloat(256 << 20) else {
+                    throw PDFUnsupported("redaction page pixel budget on page \(number)")
+                }
+                let width = Int(columns), height = Int(rows)
                 let sx = CGFloat(width) / paper.width, sy = CGFloat(height) / paper.height
                 let transform = geometry.userToPage.concatenating(
                     CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: paper.height))
