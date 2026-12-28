@@ -109,15 +109,48 @@ extension PDFObjectStore {
                 guard body.utf8.count <= 4 << 20 else { throw PDFUnsupported("flattened CMap size") }
             }
         }
+        // Expanding short inherited ranges into individual lines can exceed
+        // the stream budget. Keep each run within a source-byte block.
+        func mappings<Value>(_ prefix: String, _ entries: [(key: Int, value: Value)],
+                             follows: (Value, Value) -> Bool, destination: (Value) -> String) throws {
+            var singles = [Int]()
+            var ranges = [ClosedRange<Int>]()
+            var i = 0
+            while i < entries.count {
+                try Task.checkCancellation()
+                let start = i
+                while i + 1 < entries.count, entries[i].key & 255 != 255,
+                      entries[i + 1].key == entries[i].key + 1,
+                      follows(entries[i].value, entries[i + 1].value) {
+                    i += 1
+                }
+                if start == i { singles.append(i) } else { ranges.append(start...i) }
+                i += 1
+            }
+            try emit(prefix + "range", ranges) { run in
+                let first = entries[run.lowerBound], last = entries[run.upperBound]
+                return "<\(font.encodedHex(first.key))> <\(font.encodedHex(last.key))> \(destination(first.value))"
+            }
+            try emit(prefix + "char", singles) { index in
+                let entry = entries[index]
+                return "<\(font.encodedHex(entry.key))> \(destination(entry.value))"
+            }
+        }
         let spaces = font.cidEncoding?.spaces ?? [0...(font.simple ? 255 : 65535)]
         try emit("codespacerange", spaces) {
             "<\(font.encodedHex($0.lowerBound))> <\(font.encodedHex($0.upperBound))>"
         }
         if unicode {
             let values = try require(font.unicode)
-            try emit("bfchar", values.sorted { $0.key < $1.key }) { code, value in
+            try mappings("bf", values.sorted { $0.key < $1.key }, follows: { a, b in
+                // Leave ligatures and surrogate pairs explicit. Avoid relying
+                // on readers carrying increments into the preceding byte.
+                guard a.utf16.count == 1, b.utf16.count == 1,
+                      let x = a.utf16.first, let y = b.utf16.first else { return false }
+                return x & 255 != 255 && x + 1 == y
+            }) { value in
                 let hex = value.utf16.map { String(format: "%04X", $0) }.joined()
-                return "<\(font.encodedHex(code))> <\(hex)>"
+                return "<\(hex)>"
             }
         } else {
             let encoding = try require(font.cidEncoding)
@@ -140,11 +173,10 @@ extension PDFObjectStore {
                     "<\(font.encodedHex($0.lowerBound))> <\(font.encodedHex($0.upperBound))> \($0.lowerBound)"
                 }
             }
-            try emit("cidchar", overrides) { code, cid in
-                "<\(font.encodedHex(code))> \(cid)"
-            }
+            try mappings("cid", overrides, follows: { $0 + 1 == $1 }, destination: { String($0) })
         }
         body += "endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend\n"
+        guard body.utf8.count <= 4 << 20 else { throw PDFUnsupported("flattened CMap size") }
         let fields = unicode ? "" : "/Type /CMap /CMapName /\(name) /CIDSystemInfo \(info) /WMode \(mode)"
         let stream = "<< \(fields) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
         try replace(ref, with: Data(stream.utf8))

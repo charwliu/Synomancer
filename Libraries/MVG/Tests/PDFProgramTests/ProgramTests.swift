@@ -725,6 +725,55 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testLargeInheritedFourByteMapsStayCompactAfterEditing() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func map(_ body: String, parent: Int? = nil) -> String {
+            let fields = parent.map { "/UseCMap \($0) 0 R" } ?? ""
+            return "<< /Length \(body.utf8.count) \(fields) >>\nstream\n\(body)\nendstream"
+        }
+        // Exactly 262144 entries. A per-character encoding alone exceeds 4 MiB.
+        let cid = (0...3).map { "<810\($0)0000> <810\($0)FFFF> 0" }.joined(separator: "\n")
+        let unicode = (0...3).map {
+            "<810\($0)0000> <810\($0)7FFF> <1000>\n<810\($0)8000> <810\($0)FFFF> <1000>"
+        }.joined(separator: "\n")
+        let data = fixture("BT /T 10 Tf 14 42 Td <810000248100002581000026> Tj ET",
+            annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: [
+                """
+                << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding 11 0 R /ToUnicode 12 0 R
+                /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 600
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                /FontDescriptor << /FontFile2 7 0 R >> >>] >>
+                """,
+                map("1 begincidchar <81000025> 39 endcidchar", parent: 13),
+                map("1 beginbfrange <81000024> <81000026> <0041> endbfrange", parent: 14),
+                map("1 begincodespacerange <81000000> <8103FFFF> endcodespacerange 4 begincidrange \(cid) endcidrange"),
+                map("8 beginbfrange \(unicode) endbfrange")
+            ])
+        let editor = try PDFEditingDocument(data: data)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "CAB")
+        let saved = await editor.data
+        XCTAssertLessThan(saved.count - data.count, 100_000)
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "CAB")
+        XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [38, 36, 39])
+        let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: saved as CFData)!))
+        try withExtendedLifetime(doc) {
+            let resources = try XCTUnwrap(dict(XCTUnwrap(doc.page(at: 1)?.dictionary), "Resources"))
+            let face = try XCTUnwrap(dict(XCTUnwrap(dict(resources, "Font")), "T"))
+            let encoding = try CIDEncoding(decoded(XCTUnwrap(stream(face, "Encoding"))))
+            let mapping = try UnicodeMap(decoded(XCTUnwrap(stream(face, "ToUnicode"))), width: 0)
+            XCTAssertEqual(encoding.cids.count, 262_144)
+            XCTAssertEqual(mapping.values.count, 262_144)
+            for raw in [0x23, 0x24, 0x25, 0x26, 0x27, 0xff, 0x100, 0x7fff, 0x8000, 0xffff, 0x10000, 0x3ffff] {
+                let key = CIDEncoding.key([0x81, UInt8(raw >> 16), UInt8(truncatingIfNeeded: raw >> 8), UInt8(truncatingIfNeeded: raw)])
+                XCTAssertEqual(encoding.cid(key), raw == 0x25 ? 39 : raw & 0xffff)
+                let scalar = (0x24...0x26).contains(raw) ? raw - 0x24 + 65 : 0x1000 + (raw & 0x7fff)
+                XCTAssertEqual(mapping.values[key], String(try XCTUnwrap(Unicode.Scalar(scalar))))
+            }
+        }
+        _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 320)
+    }
+
     @MainActor func testInheritedEncodingAndUnicodeMaps() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         func map(_ fields: String, _ body: String) -> String {
