@@ -15,7 +15,11 @@ let package = Package(
         .target(name: "CHarfBuzz", exclude: ["COPYING", "README.md"],
                 sources: ["upstream/harfbuzz.cc"]),
         .target(name: "CTextBoundary", linkerSettings: [.linkedLibrary("icucore")]),
-        .target(name: "GraphicsCoreHB", dependencies: ["GraphicsCore", "CHarfBuzz", "CTextBoundary"]),
+        .target(name: "GraphicsCoreCJK", resources: [.copy("Fonts")]),
+        .target(name: "GraphicsCoreHB", dependencies: [
+            "GraphicsCore", "CHarfBuzz", "CTextBoundary",
+            .target(name: "GraphicsCoreCJK", condition: .when(platforms: [.iOS]))
+        ]),
         .target(name: "GraphicsCoreHBCG", dependencies: ["GraphicsCore", "GraphicsCoreHB"]),
         .testTarget(name: "GraphicsCoreHBTests", dependencies: ["GraphicsCore", "GraphicsCoreHB", "GraphicsCoreHBCG"]),
         .target(name: "CRasterCodec",

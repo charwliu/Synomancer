@@ -80,7 +80,13 @@ bash Tools/FixedPageQA/review.sh "<iPad UDID>" --prose
 
 两端批量绘制与轮廓整页对照的英文、中文平均通道绝对误差分别为 0.2195 和 0.1930（满量程 255），最大通道差超过 32 的像素分别占 0.0671% 和 0.0332%。两端均通过与 Metal 两种相位的对照。该结果不代表含图片、遮罩、可变字体或跨章内容的实际翻页帧率。
 
+在 `--profile` 模式下，单图屏幕测试按 APNG、GIF、动态 WebP 分三次启动，
+每个后端使用独立的前台窗口。每次检查红色首帧和 120 次颜色变化。
+这组测试与下方完整阅读器的六图同时播放分开统计。
+
 ## 完整阅读器多图动画
+
+请先安装 Git LFS 并运行 `git lfs pull`，确保三套思源 TTC 已完整下载。
 
 在 Mac 上准备好本地签名配置、同级 kernstride 和已有的 iPad 依赖缓存
 `.build/SourcePackages/iPad`。iPad 保持解锁、全屏横向，关闭“减弱动态效果”。
@@ -132,3 +138,19 @@ posterMS 从任务启动计至目标页底图可用，包含等待交接的时�
 是发布相对原定时刻的最大偏差，presentMax 是动画块发布至对应 drawable
 呈现的最长间隔。decodeMax 和 drawMax 为一批动画更新中游标推进与图块准备
 的各自峰值。各项最大值可能来自不同帧，不能相加。单格式解码另用 `--profile`。
+
+## 真实 EPUB 正文翻页
+
+设置 `EBOOK_REAL_PROFILE_DIR` 后，`motion.sh` 还会把本地样书复制到隔离的
+测试包。在真机上通过阅读器导入原书，定位到《Effortless English》的
+`text/part0002.html` 和《财务自由之路系列（全六册）》的
+`OEBPS/Text/part0011.xhtml`。请沿用上文的 English.epub 和 Chinese.epub
+版本，测试入口按这两本书的 spine 索引 3 和 12 定位。不要提交或分发带样书的测试包。
+
+每本书分别用 Metal 和 Core Graphics 前翻 12 页、原路回翻 12 页。脚本比对
+两条页码轨迹，并逐页检查排版行中是否出现 0 号字形。每次翻页后至少等待
+800 ms。日志中的 `ms` 是箭头指令发出到显示回调首次观测到页码变化的时间，
+`gap` 是相邻回调的最长间隔，单位均为毫秒。两者都不代表卷页动画结束时间。
+`outputMS` 的终点在 Metal 下为 drawable 呈现，在 Core Graphics 下为目标页
+UIView 完成绘制。这两个终点不同。峰值 `peak` 是翻页前和显示回调采到的
+进程物理内存字节数，主线程阻塞期间可能漏掉短暂峰值。

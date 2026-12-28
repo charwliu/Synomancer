@@ -1,6 +1,9 @@
 import CHarfBuzz
 import Foundation
 import GraphicsCore
+#if os(iOS)
+import GraphicsCoreCJK
+#endif
 
 /// A snapshot of readable OpenType files. No registration or platform font
 /// matching is involved. Build a new snapshot after installing fonts.
@@ -17,7 +20,12 @@ public final class HBSystemFonts: Sendable {
             let entries = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
             roots += entries.filter { $0.hasPrefix("com_apple_MobileAsset_Font") }.sorted().map { directory + "/" + $0 }
         }
-        return roots.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        var directories = roots.map { URL(fileURLWithPath: $0, isDirectory: true) }
+        #if os(iOS)
+        // Sandboxed devices may expose Japanese faces but no Simplified Chinese face.
+        directories.append(BundledFonts.directory)
+        #endif
+        return directories
     }
 
     public let scope: SIMD2<UInt64>
@@ -40,9 +48,10 @@ public final class HBSystemFonts: Sendable {
                     $0.lastPathComponent.lowercased() != "lastresort.otf"
             }.sorted { $0.path < $1.path }
             for url in urls {
-                guard seen.insert(url.resolvingSymlinksInPath()).inserted,
+                let resolved = url.resolvingSymlinksInPath()
+                guard seen.insert(resolved).inserted,
                       (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
-                      let blob = hb_blob_create_from_file_or_fail(url.path) else { continue }
+                      let blob = Self.catalogBlob(at: resolved) else { continue }
                 defer { hb_blob_destroy(blob) }
                 let count = hb_face_count(blob)
                 guard count > 0, count <= 4096 else { continue }
@@ -63,6 +72,32 @@ public final class HBSystemFonts: Sendable {
         self.index = index
     }
 
+    // The bundled HarfBuzz file reader uses a growing heap buffer. Only
+    // map immutable system files. User-installed fonts can be truncated
+    // while a snapshot is alive and must keep their private copy.
+    private static func catalogBlob(at url: URL) -> OpaquePointer? {
+        #if canImport(Darwin)
+        var immutable = url.path.hasPrefix("/System/Library/Fonts/")
+        #if os(iOS)
+        if url.pathExtension.lowercased() == "ttc" {
+            let bundled = BundledFonts.directory.appendingPathComponent(url.lastPathComponent)
+            immutable = immutable || url == bundled.resolvingSymlinksInPath()
+        }
+        #endif
+        if immutable,
+           let bytes = try? NSData(contentsOf: url, options: .alwaysMapped),
+           bytes.length > 0, let length = UInt32(exactly: bytes.length) {
+            // Every TTC member can outlive the catalog. The last HB blob
+            // reference releases the mapping, including on creation failure.
+            return hb_blob_create_or_fail(bytes.bytes.assumingMemoryBound(to: CChar.self), length,
+                                          HB_MEMORY_MODE_READONLY, Unmanaged.passRetained(bytes).toOpaque()) {
+                if let owner = $0 { Unmanaged<NSData>.fromOpaque(owner).release() }
+            }
+        }
+        #endif
+        return hb_blob_create_from_file_or_fail(url.path)
+    }
+
     public func matches(_ name: String) -> [FontID] {
         index[name.lowercased()]?.map(\.id) ?? []
     }
@@ -73,7 +108,7 @@ public final class HBSystemFonts: Sendable {
     }
 
     /// Keep the shaping set small. The catalog retains immutable HB faces and
-    /// their mapped backing files, while embedded data belongs only to this call.
+    /// their backing files, while embedded data belongs only to this call.
     public func fonts(for text: String, families: [String], languages: [String] = [],
                       embedded: [HBFonts] = []) throws -> HBFonts {
         var chosen: [OpenTypeFace] = []

@@ -5,7 +5,18 @@ device=${1:?Specify the iPad UDID}
 base=$(mktemp -d "$PWD/.build/motion.XXXXXXXX")
 work="$base/Synomancer"
 mkdir -p "$work/.build/SourcePackages"
+fixtures=""
+if [[ -n ${EBOOK_REAL_PROFILE_DIR:-} ]]; then
+    fixtures=$(cd "$EBOOK_REAL_PROFILE_DIR" && pwd)
+fi
 git archive HEAD | tar -x -C "$work"
+for family in Sans Serif Mono; do
+    font="$work/Libraries/GraphicsCore/Sources/GraphicsCoreCJK/Fonts/SourceHan$family.ttc"
+    if [[ $(head -c 4 "$font") != ttcf ]]; then
+        echo "Missing Source Han $family collection. Run git lfs pull before device QA." >&2
+        exit 1
+    fi
+done
 ln -s "$PWD/../kernstride" "$base/kernstride"
 ln -s "$PWD/Configurations/Signing.local.xcconfig" "$work/Configurations/Signing.local.xcconfig"
 cp -cR .build/SourcePackages/iPad "$work/.build/SourcePackages/"
@@ -46,10 +57,44 @@ extension EBookImagePlayback {
     }
 }
 SWIFT
+# Inspect shaped glyph IDs in the actual line runs. Equal renderer images
+# alone cannot detect a missing glyph shared by both backends.
+cat >> Libraries/EBook/Sources/EBookLayout/EBookLayout.swift <<'SWIFT'
+
+extension EBookLayout {
+    public func sampleGlyphs(on index: Int) -> (count: Int, missing: Int) {
+        var count = 0
+        var missing = 0
+        for column in pages[index].columns {
+            for line in column.lines {
+                guard let hb = line.hb else { continue }
+                for run in hb.blob.runs {
+                    count += run.glyphs.count
+                    missing += run.glyphs.filter { $0.id.value == 0 }.count
+                }
+            }
+        }
+        return (count, missing)
+    }
+}
+SWIFT
+# Start at the same prose chapters as the standalone renderer profiles.
+cat >> Applications/Synomancer/Reader/EBookSession.swift <<'SWIFT'
+
+extension EBookSession {
+    func startSample(section: Int) async throws {
+        _ = try await move(to: Address(section: section, offset: 0), token: navigationID, reading: true)
+        guard layout?.chapter.spineIndex == section else { throw CocoaError(.fileReadCorruptFile) }
+    }
+}
+SWIFT
+if [[ -n ${fixtures:-} ]]; then
+    cp "$fixtures/English.epub" "$fixtures/Chinese.epub" Applications/Synomancer/
+fi
 # Only the QA app samples the drawable. Read one column after all blits.
 sed -i '' '/^        blit.endEncoding()/i\
-        MotionColumn.record(view.rect.isNull, view.base, frame, visible, leaf, changes, scale)\
-        MotionColumn.capture(changes.isEmpty ? nil : MotionCounters.publication, layer, drawable, blit)
+        MotionColumn.record(view.submission == 0, retry, view.base, frame, visible, leaf, changes, scale)\
+        MotionColumn.capture(frame, changes.isEmpty ? nil : MotionCounters.publication, layer, drawable, blit)
 /^        let deadline: ContinuousClock.Instant$/a\
         let decodeMS: Double\
         let drawMS: Double
@@ -68,6 +113,7 @@ sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/
                 MotionCounters.native += 1\
                 MotionCounters.published(player.motionFrames)
 /if raster.texture == nil/a\
+            MotionCounters.targetFrame = ObjectIdentifier(raster)\
             MotionCounters.poster()\
             MotionCounters.pages += 1\
             if raster.isShared { MotionCounters.sharedPages += 1 }
@@ -78,6 +124,12 @@ sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/
                     MotionCounters.metal += 1\
                     MotionCounters.published(player.motionFrames)
 ' Applications/Synomancer/Reader/EBookReadingSurface.swift
+sed -i '' '/page?.draw(in: context)/a\
+            if let page {\
+                let key = String(page.layout.chapter.spineIndex) + "/" + String(page.index)\
+                if MotionCounters.firstDraw[key] == nil { MotionCounters.firstDraw[key] = CACurrentMediaTime() }\
+            }
+' Applications/Synomancer/Reader/EBookPageView.swift
 sed -i '' '/private func revealLivePage(right: Bool) {/a\
             MotionCounters.liveTurns += 1
 ' Applications/Synomancer/Reader/EBookPageView.swift
@@ -99,3 +151,16 @@ for mode in scroll page; do
         python3 Tools/FixedPageQA/check_motion.py "$log" "$mode" "$backend"
     done
 done
+
+if [[ -n ${fixtures:-} ]]; then
+    for book in English Chinese; do
+        for backend in metal system; do
+            log="$base/$book-$backend.log"
+            xcrun devicectl device process launch --device "$device" --console \
+                com.synomancer.ebook.motion.qa "$book" "$backend" 2>&1 | tee "$log"
+            grep -q 'BOOK done' "$log"
+        done
+        diff <(grep 'BOOK turn' "$base/$book-metal.log" | cut -d ' ' -f 3-4) \
+             <(grep 'BOOK turn' "$base/$book-system.log" | cut -d ' ' -f 3-4)
+    done
+fi

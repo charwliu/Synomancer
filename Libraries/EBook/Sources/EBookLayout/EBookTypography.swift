@@ -975,6 +975,27 @@ public struct EBookTypography {
     /// @brief 关联字符区间到其 `FontFamily` 对象的自定义属性键，供延迟字簇回退阶段使用。
     private static let fontFamily = NSAttributedString.Key("SynomancerEPUBFontFamily")
 
+    // Preserve authored @font-face bindings and the Latin defaults of
+    // the proportional CSS families before trying their Han companions.
+    static func fontFamilies(for family: String) -> [String] {
+        switch family.lowercased() {
+        case "serif":
+            return ["Georgia", "Source Han Serif SC"]
+        case "sans-serif", "system-ui":
+            return ["Helvetica Neue", "Source Han Sans SC"]
+        case "monospace":
+            return ["Source Han Mono SC", "Menlo"]
+        case "黑体", "黑體", "hei", "simhei", "heiti sc", "mying hei s", "思源黑体", "source han sans sc":
+            return ["Source Han Sans SC", family]
+        case "宋体", "宋體", "simsun", "songti sc", "思源宋体", "source han serif sc":
+            return ["Source Han Serif SC", family]
+        case "等宽", "思源等宽", "source han mono sc":
+            return ["Source Han Mono SC", family]
+        default:
+            return [family]
+        }
+    }
+
     /**
      * @brief 管理章节 `@font-face` 嵌入字体的按需加载、字节预算限制与描述符缓存。
      */
@@ -1028,12 +1049,7 @@ public struct EBookTypography {
                         }
                     }
                 }
-                switch family.lowercased() {
-                case "serif": names.append("Georgia")
-                case "sans-serif", "system-ui": names.append("Helvetica Neue")
-                case "monospace": names.append("Menlo")
-                default: names.append(family)
-                }
+                names.append(contentsOf: EBookTypography.fontFamilies(for: family))
             }
             if names.isEmpty || (primary == nil && !names.contains(where: { !HBSystemFonts.shared.matches($0).isEmpty })) {
                 names.append("Georgia")

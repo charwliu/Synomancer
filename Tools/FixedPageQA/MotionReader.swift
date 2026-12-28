@@ -17,15 +17,17 @@ private final class ColumnBytes: @unchecked Sendable {
     private static let columns = NSMapTable<CAMetalLayer, ColumnBytes>.weakToStrongObjects()
     static var presented = 0
     static var created = 0
+    static var retries = 0
     static var refreshes = 0
     static var copied = 0
     static var full = 0
 
     // Compare actual base + patch blits on animation updates with copying
     // the same visible leaf and patches into a single drawable each time.
-    static func record(_ first: Bool, _ old: EBookMetalFrame?, _ frame: EBookMetalFrame, _ rect: CGRect,
+    static func record(_ first: Bool, _ retry: Bool, _ old: EBookMetalFrame?, _ frame: EBookMetalFrame, _ rect: CGRect,
                        _ leaf: CGRect, _ patches: [EBookMetalPatch], _ scale: CGFloat) {
         if first { created += 1 }
+        if retry { retries += 1 }
         guard old === frame, !patches.isEmpty else { return }
         let patchPixels = patches.reduce(0) { total, patch in
             let r = CGRect(x: (patch.origin.x * scale).rounded(), y: (patch.origin.y * scale).rounded(),
@@ -37,7 +39,8 @@ private final class ColumnBytes: @unchecked Sendable {
         refreshes += 1
     }
 
-    static func capture(_ published: Double?, _ layer: CAMetalLayer, _ drawable: any CAMetalDrawable, _ blit: any MTLBlitCommandEncoder) {
+    static func capture(_ frame: EBookMetalFrame, _ published: Double?, _ layer: CAMetalLayer, _ drawable: any CAMetalDrawable, _ blit: any MTLBlitCommandEncoder) {
+        let frameID = ObjectIdentifier(frame)
         let t = drawable.texture
         guard let bytes = t.device.makeBuffer(length: t.height * 256, options: .storageModeShared) else { return }
         blit.copy(from: t, sourceSlice: 0, sourceLevel: 0,
@@ -52,6 +55,9 @@ private final class ColumnBytes: @unchecked Sendable {
             guard let layer else { return }
             columns.setObject(column, forKey: layer)
             presented += 1
+            if MotionCounters.targetFrame == frameID, MotionCounters.firstShown == nil {
+                MotionCounters.firstShown = shown
+            }
         }
         drawable.addPresentedHandler { drawable in
             let shown = drawable.presentedTime
@@ -85,6 +91,9 @@ private final class ColumnBytes: @unchecked Sendable {
 }
 
 @MainActor enum MotionCounters {
+    static var targetFrame: ObjectIdentifier?
+    static var firstShown: Double?
+    static var firstDraw = [String: Double]()
     static var metal = 0
     static var native = 0
     static var pages = 0
@@ -177,8 +186,12 @@ private func footprint() -> Int {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = ReaderLibrary(root: root.appendingPathComponent("Library"))
-        let file = Bundle.main.url(forResource: "signals", withExtension: "epub")!
+        let sample = ["English", "Chinese"].first { CommandLine.arguments.contains($0) }
+        guard let file = Bundle.main.url(forResource: sample ?? "signals", withExtension: "epub") else {
+            throw CocoaError(.fileNoSuchFile)
+        }
         let book = try await library.importBook(from: file)
+        let imported = footprint()
         let reader = EBookSession(library: library, readingLease: nil)
         var settings = ReaderWebAppearance(flow: scroll ? .scrolled : .paginated, columns: .single)
         settings.epubDrawingBackend = metal ? .metal : .coreGraphics
@@ -186,11 +199,20 @@ private func footprint() -> Int {
         await reader.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
                           location: { _, _, _ in }, restored: nil, external: { _ in })
         guard reader.ready else { throw CocoaError(.fileReadCorruptFile) }
+        if let sample { try await reader.startSample(section: sample == "English" ? 3 : 12) }
+        let opened = footprint()
         session = reader
         try await Task.sleep(for: .seconds(1))
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .flatMap(\.windows).first(where: \.isKeyWindow) else { throw CocoaError(.fileNoSuchFile) }
         print("MOTION start metal=\(metal) scroll=\(scroll) size=\(size) pages=\(reader.layout?.pages.count ?? 0) baseline=\(baseline)")
+        print("MOTION memory imported=\(imported) opened=\(opened) visible=\(footprint())")
+        if let sample {
+            try await BookTurnProbe(reader).run(sample, metal: metal)
+            reader.stop()
+            session = nil
+            return
+        }
         let probe = MotionProbe(window)
         let link = CADisplayLink(target: probe, selector: #selector(MotionProbe.tick))
         link.add(to: .main, forMode: .common)
@@ -224,7 +246,7 @@ private func footprint() -> Int {
         reader.stop()
         session = nil
         try await Task.sleep(for: .milliseconds(400))
-        print("MOTION copies refreshes=\(MotionColumn.refreshes) pixels=\(MotionColumn.copied) full=\(MotionColumn.full) initial=\(MotionColumn.created)")
+        print("MOTION copies refreshes=\(MotionColumn.refreshes) pixels=\(MotionColumn.copied) full=\(MotionColumn.full) initial=\(MotionColumn.created) retries=\(MotionColumn.retries)")
         print("MOTION drawables presented=\(MotionColumn.presented)")
         print("MOTION storage pages=\(MotionCounters.pages) sharedPages=\(MotionCounters.sharedPages) patches=\(MotionCounters.patches) sharedPatches=\(MotionCounters.sharedPatches)")
         print("MOTION done footprint=\(footprint())")
@@ -343,5 +365,87 @@ private func footprint() -> Int {
             previous[i] = link.timestamp
         }
         last = sample.map { $0.1 }
+    }
+}
+
+// The same display-link boundary for both renderers. This records the
+// first callback observing navigation, independently of the curl animation.
+@MainActor private final class BookTurnProbe: NSObject {
+    let reader: EBookSession
+    init(_ reader: EBookSession) { self.reader = reader }
+    var address: String { "\(reader.layout?.chapter.spineIndex ?? -1)/\(reader.pageIndex)" }
+    var origin = ""
+    var started = 0.0
+    var observed = 0.0
+    var last = 0.0
+    var gap = 0.0
+    var peak = 0
+
+    @objc func tick() {
+        let now = CACurrentMediaTime()
+        if observed == 0, address != origin { observed = now - started }
+        if last > 0 { gap = max(gap, now - last) }
+        last = now
+        peak = max(peak, footprint())
+    }
+
+    func run(_ book: String, metal: Bool) async throws {
+        let link = CADisplayLink(target: self, selector: #selector(tick))
+        link.add(to: .main, forMode: .common)
+        defer { link.invalidate() }
+        var path = [address]
+        let baseline = footprint()
+        print("BOOK start name=\(book) metal=\(metal) address=\(address) baseline=\(baseline)")
+        var missing = 0
+        var glyphs = 0
+        func inspectPage() throws {
+            guard let layout = reader.layout else { throw CocoaError(.fileReadCorruptFile) }
+            let sample = layout.sampleGlyphs(on: reader.pageIndex)
+            glyphs += sample.count
+            missing += sample.missing
+            print("BOOK glyphs address=\(address) count=\(sample.count) missing=\(sample.missing)")
+        }
+        try inspectPage()
+        for step in 0..<24 {
+            let forward = step < 12
+            origin = address
+            observed = 0
+            gap = 0
+            peak = footprint()
+            let pages = MotionCounters.pages
+            let presented = MotionColumn.presented
+            MotionCounters.targetFrame = nil
+            MotionCounters.firstShown = nil
+            MotionCounters.firstDraw.removeAll()
+            started = CACurrentMediaTime()
+            reader.turnWithArrow(forward)
+            try await Task.sleep(for: .milliseconds(800))
+            // Chapter layout can occupy the main actor past the 800 ms
+            // dwell. Attribute a late presentation to the original command.
+            while CACurrentMediaTime() - started < 6 {
+                let ready = metal ? MotionCounters.firstShown != nil : MotionCounters.firstDraw[address] != nil
+                if ready && observed > 0 && address != origin { break }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            let outputs = MotionCounters.pages - pages
+            let shown = MotionColumn.presented - presented
+            let completed = metal ? MotionCounters.firstShown : MotionCounters.firstDraw[address]
+            let outputMS = ((completed ?? started) - started) * 1000
+            print("BOOK turn step=\(step) address=\(address) ms=\(observed * 1000) gap=\(gap * 1000) peak=\(peak) outputs=\(outputs) shown=\(shown) outputMS=\(outputMS)")
+            guard address != origin, observed > 0, outputMS > 0, reader.ready,
+                  metal ? outputs > 0 && shown > 0 : outputs == 0 && shown == 0 else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            if forward {
+                guard !path.contains(address) else { throw CocoaError(.fileReadCorruptFile) }
+                path.append(address)
+                try inspectPage()
+            } else {
+                path.removeLast()
+                guard path.last == address else { throw CocoaError(.fileReadCorruptFile) }
+            }
+        }
+        guard glyphs > 0, missing == 0 else { throw CocoaError(.fileReadCorruptFile) }
+        print("BOOK done glyphs=\(glyphs) missing=\(missing) address=\(address) footprint=\(footprint())")
     }
 }

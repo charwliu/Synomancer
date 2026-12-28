@@ -53,23 +53,39 @@ private struct FlagView: View {
 
 extension LayoutTests {
     @MainActor
-    func testAnimatedScreen() async throws {
+    func testAnimatedScreenGIF() async throws { try await checkScreen("gif") }
+
+    @MainActor
+    func testAnimatedScreenWebP() async throws { try await checkScreen("webp") }
+
+    @MainActor
+    func testAnimatedScreenAPNG() async throws { try await checkScreen("png") }
+
+    @MainActor
+    private func checkScreen(_ requested: String) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-            .first { $0.activationState == .foregroundActive })
-        let screen = UIWindow(windowScene: scene)
-        screen.windowLevel = .normal + 1
+        // XCTest can start before the host finishes becoming active.
+        func foreground() -> UIWindowScene? {
+            UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                .first { $0.activationState == .foregroundActive }
+        }
+        let deadline = ContinuousClock.now + .seconds(10)
+        while foreground() == nil, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        let scene = try XCTUnwrap(foreground())
         let previous = UIApplication.shared.isIdleTimerDisabled
         UIApplication.shared.isIdleTimerDisabled = true
         defer {
-            screen.isHidden = true
             UIApplication.shared.isIdleTimerDisabled = previous
         }
         let metal = EBookMetalWindow(renderer: try EBookMetalPageRenderer.makeDefault())
         defer { metal.releaseResources() }
-        for (format, data) in try largeAnimations() {
+        let samples = try largeAnimations().filter { $0.0 == requested }
+        XCTAssertEqual(samples.count, 1)
+        for (format, data) in samples {
             let input = try animationPage(format, data: data, directory: directory)
             let warm = EBookImagePlayback()
             let first = try warm.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }
@@ -81,15 +97,22 @@ extension LayoutTests {
             let point = CGPoint(x: (tile.x + tile.image.width / 2) / 2,
                                 y: (tile.y + tile.image.height / 2) / 2)
             for backend in ["Metal", "System"] {
+                // A backend change must not inherit a previous hosting
+                // controller's in-flight window transition.
+                let screen = UIWindow(windowScene: scene)
+                screen.windowLevel = .normal + 1
+                defer { screen.isHidden = true }
                 let page = FlagPage(poster)
                 screen.rootViewController = UIHostingController(rootView: FlagView(page: page))
-                screen.isHidden = false
+                screen.makeKeyAndVisible()
+                screen.layoutIfNeeded()
                 try await Task.sleep(for: .milliseconds(200))
                 let probe = try FlagProbe(window: screen, point: point)
                 let link = CADisplayLink(target: probe, selector: #selector(FlagProbe.tick))
                 link.add(to: .main, forMode: .common)
                 defer { link.invalidate() }
                 try await Task.sleep(for: .milliseconds(120))
+                print("Screen window active=\(scene.activationState == .foregroundActive) bounds=\(screen.bounds) key=\(screen.isKeyWindow)")
                 print("Screen probe \(format) \(backend) point=\(point) ticks=\(probe.ticks.count) invalid=\(probe.invalid)")
                 guard probe.lastBlue == false else { return XCTFail("Red poster not visible") }
                 let player = EBookImagePlayback()

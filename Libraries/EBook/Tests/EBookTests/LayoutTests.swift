@@ -4189,6 +4189,19 @@ final class LayoutTests: XCTestCase {
     #if FIXED_PAGE_QA
     @MainActor private var reviewCapture: ReviewCapture?
     #endif
+    func testReaderChineseFontFamilies() {
+        for (style, aliases) in [
+            ("Sans", ["黑体", "MYing Hei S", "思源黑体", "Source Han Sans SC", "sans-serif"]),
+            ("Serif", ["宋体", "SimSun", "思源宋体", "Source Han Serif SC", "serif"]),
+            ("Mono", ["思源等宽", "Source Han Mono SC", "monospace"])
+        ] {
+            for alias in aliases {
+                XCTAssertTrue(EBookTypography.fontFamilies(for: alias).contains("Source Han \(style) SC"), alias)
+            }
+        }
+        XCTAssertEqual(EBookTypography.fontFamilies(for: "Publication Face"), ["Publication Face"])
+    }
+
     func testSharedStyleShorthands() throws {
         let font = TestStyles.expand("font", value: "italic bold 20px/1.4 'A B', serif", pending: false)
         XCTAssertEqual(font["font-size"], "20px")

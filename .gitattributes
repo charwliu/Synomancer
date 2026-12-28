@@ -3,3 +3,6 @@ Applications/Synomancer/Reader/ReaderMermaid.bundle/mermaid.tiny.js whitespace=-
 
 # Preserve the bundled Highlight.js grammar strings.
 Applications/Synomancer/Reader/ReaderCodeSyntax.bundle/highlight.js whitespace=-blank-at-eol
+
+# Keep the original iOS fallback font collections intact.
+Libraries/GraphicsCore/Sources/GraphicsCoreCJK/Fonts/SourceHan*.ttc filter=lfs diff=lfs merge=lfs -text

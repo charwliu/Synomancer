@@ -5,6 +5,53 @@ import GraphicsCore
 import XCTest
 
 final class SystemFontsTests: XCTestCase {
+    func testSimplifiedChineseWithoutInstalledFonts() throws {
+        #if os(iOS)
+        let catalog = HBSystemFonts.shared
+        #else
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let catalog = HBSystemFonts(directories: [root.appendingPathComponent("Sources/GraphicsCoreCJK/Fonts")])
+        #endif
+        for (family, members) in [("Source Han Sans SC", 7), ("Source Han Serif SC", 7), ("Source Han Mono SC", 14)] {
+            XCTAssertGreaterThanOrEqual(Set(catalog.matches(family)).count, members, family)
+        }
+        for name in ["SourceHanSansSC-Bold", "SourceHanSerifSC-Heavy", "SourceHanMonoSC-RegularIt"] {
+            XCTAssertFalse(catalog.matches(name).isEmpty, name)
+        }
+        let text = "财务自由之路，资产总额、细节、情绪、买卖与投资。"
+        let families = ["MYing Hei S", "黑体", "Georgia", "Helvetica"]
+        let fonts = try catalog.fonts(for: text, families: families, languages: ["zh-Hans"])
+        let request = try FontRequest(descriptor: FontDescriptor(families: families), size: 20,
+                                      style: .normal, language: "zh-Hans", script: nil,
+                                      features: FontFeatures([:]), orientation: .horizontal)
+        let input = try TextIndexMap(text).range(0..<text.utf16.count, in: .utf16)
+        let blob = try fonts.shape(input, request: request)
+        XCTAssertEqual(blob.runs.flatMap(\.glyphs).count, text.count)
+        for run in blob.runs {
+            for glyph in run.glyphs {
+                XCTAssertNotEqual(glyph.id.value, 0)
+                XCTAssertFalse(try XCTUnwrap(fonts.outline(glyph.id, in: run.font)).isEmpty)
+            }
+        }
+    }
+
+    func testSystemCollectionSurvivesCatalogRelease() throws {
+        let source = URL(fileURLWithPath: "/System/Library/Fonts/Helvetica.ttc")
+        guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Requires Helvetica.ttc") }
+        let fonts = try autoreleasepool {
+            try HBSystemFonts(directories: [source.deletingLastPathComponent()]).fonts(for: "office", families: ["Helvetica"])
+        }
+        XCTAssertGreaterThan(fonts.fonts.count, 1)
+        let input = try TextIndexMap("office").range(0..<6, in: .utf16)
+        let request = try FontRequest(descriptor: FontDescriptor(families: ["Helvetica"]), size: 20,
+                                      style: .normal, language: "en", script: nil,
+                                      features: FontFeatures([:]), orientation: .horizontal)
+        let result = try fonts.shape(input, request: request)
+        XCTAssertFalse(result.runs.isEmpty)
+        XCTAssertTrue(result.runs.flatMap(\.glyphs).allSatisfy { $0.id.value != 0 })
+    }
+
     func testCollectionCacheAndInvalidFiles() throws {
         let source = URL(fileURLWithPath: "/System/Library/Fonts/Helvetica.ttc")
         guard FileManager.default.fileExists(atPath: source.path) else { throw XCTSkip("Requires Helvetica.ttc") }
@@ -31,6 +78,7 @@ final class SystemFontsTests: XCTestCase {
         XCTAssertTrue(embedded.fonts.contains(try XCTUnwrap(blob.runs.first).font))
         XCTAssertTrue(first.fonts.contains(try XCTUnwrap(blob.runs.last).font))
         XCTAssertTrue(catalog.matches("Book").isEmpty)
+        try Data().write(to: file)
         try FileManager.default.removeItem(at: file)
         let second = try catalog.fonts(for: "B", families: ["helvetica"])
         XCTAssertEqual(first.fonts, second.fonts)

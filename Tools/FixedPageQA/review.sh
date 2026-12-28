@@ -28,7 +28,7 @@ case "$mode" in
         copy_fixture Bench.otf
         testsToRun=(testRealBookSinglePageProfile testRealBookWindowProfile testMatchedProseProfile
                     testAnimatedInlinePlayback testAnimatedFinitePlaybackAndCancellation testAnimationDecodeProfile testAnimatedLargeSequence
-                    testDrawablePartition testContinuousTextViewportSnapshots testAnimatedLargePlayback testAnimatedScreen testAnimatedSimultaneousPlayback testAnimatedPageHandoff)
+                    testDrawablePartition testContinuousTextViewportSnapshots testAnimatedLargePlayback testAnimatedSimultaneousPlayback testAnimatedPageHandoff)
         ;;
     *) echo "Unknown mode: $mode" >&2; exit 2 ;;
 esac
@@ -47,6 +47,14 @@ for testName in "${testsToRun[@]}"; do
 done
 xcodebuild test-without-building -xctestrun "${run[0]}" -destination "platform=iOS,id=$device" \
     -parallel-testing-enabled NO "${filters[@]}"
+# Start each display probe in a fresh foreground host. A long combined
+# profile can lose its visible window before the final poster is sampled.
+if [[ "$mode" == --profile ]]; then
+    for format in APNG GIF WebP; do
+        xcodebuild test-without-building -xctestrun "${run[0]}" -destination "platform=iOS,id=$device" \
+            -parallel-testing-enabled NO "-only-testing:FixedPageQATests/LayoutTests/testAnimatedScreen$format"
+    done
+fi
 if [[ "$mode" != --profile && "$mode" != --prose ]]; then
     xcrun devicectl device process launch --terminate-existing --device "$device" com.synomancer.ebook.fixedpage.qa
 fi

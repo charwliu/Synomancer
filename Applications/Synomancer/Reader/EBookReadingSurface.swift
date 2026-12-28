@@ -948,9 +948,9 @@ struct EBookReadingSurface: View {
             }
         }
         #if os(iOS)
-        if let output = published, output.updates != nil,
+        if let output = published, output.updates != nil || output.raster.texture != nil,
            output.request.sheets.contains(where: { $0.layout === layout && $0.index == index }) {
-            page.hasMetalAnimation = true
+            page.hasMetalSurface = true
         }
         #endif
         return page
@@ -2960,7 +2960,6 @@ private struct EBookSelectionHandle: View {
 struct EBookMetalOutput: Sendable {
     let raster: EBookMetalFrame
     fileprivate let updates: EBookLayerUpdates?
-    var isAnimated: Bool { updates != nil }
     let scale: CGFloat
     let origins: [EBookPageFrames.Address: CGPoint]
 }

@@ -229,6 +229,20 @@ private struct EBookDrawable: UIViewRepresentable {
         weak var base: EBookMetalFrame?
         var rect = CGRect.null
         var last = [UUID]()
+        var pending: EBookDrawable?
+        var submission: UInt64 = 0
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil, pending != nil { setNeedsLayout() }
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard window != nil, !bounds.isEmpty, let pending else { return }
+            self.pending = nil
+            pending.present(on: self)
+        }
     }
 
     func makeUIView(context: Context) -> Surface {
@@ -245,6 +259,18 @@ private struct EBookDrawable: UIViewRepresentable {
     }
 
     func updateUIView(_ view: Surface, context: Context) {
+        // SwiftUI can update a new leaf before assigning its bounds. Metal
+        // may discard that presentation and static pages have no next tick.
+        guard view.window != nil, !view.bounds.isEmpty else {
+            view.pending = self
+            view.setNeedsLayout()
+            return
+        }
+        view.pending = nil
+        present(on: view)
+    }
+
+    private func present(on view: Surface, retry: Bool = false) {
         let changes = patches.filter {
             visible.intersects(CGRect(x: ($0.origin.x * scale).rounded(), y: ($0.origin.y * scale).rounded(),
                                       width: CGFloat($0.frame.width), height: CGFloat($0.frame.height)))
@@ -280,6 +306,21 @@ private struct EBookDrawable: UIViewRepresentable {
         blit.endEncoding()
         command.addCompletedHandler { [failed] result in
             if result.status == .error { Task { @MainActor in failed() } }
+        }
+        view.submission &+= 1
+        if view.rect.isNull && !retry {
+            // A newly attached layer may miss the first compositor transaction.
+            // Retry only while this is still the newest submission.
+            let token = view.submission
+            drawable.addPresentedHandler { [weak view] drawable in
+                guard drawable.presentedTime == 0 else { return }
+                Task { @MainActor in
+                    guard let view, view.submission == token, view.pending == nil,
+                          view.window != nil, !view.bounds.isEmpty else { return }
+                    view.rect = .null
+                    present(on: view, retry: true)
+                }
+            }
         }
         command.present(drawable)
         command.commit()

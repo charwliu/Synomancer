@@ -449,7 +449,7 @@ enum CJKFallback {
         case "kr": systemFamilies = ["apple sd gothic neo"]
         case "hk": systemFamilies = ["pingfang hk", "pingfang tc"]
         case "tc": systemFamilies = ["pingfang tc"]
-        default: systemFamilies = ["pingfang sc", "hiragino sans gb"]
+        default: systemFamilies = ["source han serif sc", "pingfang sc", "hiragino sans gb"]
         }
         return ["noto sans cjk " + suffix, "noto sans " + suffix,
                 "noto serif cjk " + suffix, "noto serif " + suffix] + systemFamilies

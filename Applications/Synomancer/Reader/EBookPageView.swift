@@ -133,7 +133,7 @@ struct EBookPageView: View {
     var onSelectLookupWord: ((Range<Int>) -> Void)?
     #endif
     var onSwipe: ((Bool) -> Void)?
-    var hasMetalAnimation = false
+    var hasMetalSurface = false
     var curlRight: Bool?
     var tableFocus: Int?
     var frameAddress: EBookPageFrames.Address?
@@ -894,7 +894,9 @@ struct EBookTurnOverlay: UIViewRepresentable {
             guard let right = next.curlRight, window != nil, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled,
                   previous.spreadCompanion == nil, next.spreadCompanion == nil,
                   previous.layout.pages[previous.index].size == next.layout.pages[next.index].size else { return }
-            if previous.playback?.hasAnimations == true || previous.hasMetalAnimation {
+            // A snapshot curl obscures the incoming drawable and renders
+            // both pages again. Keep the live Metal leaf visible instead.
+            if previous.playback?.hasAnimations == true || previous.hasMetalSurface {
                 revealLivePage(right: right)
                 return
             }
@@ -931,7 +933,7 @@ private struct EBookPlatformPage: UIViewRepresentable {
     private var covered: Bool {
         guard page.readingCaret == nil, page.table == nil,
               page.spreadCompanion == nil, !page.artworkDrawnExternally,
-              let address = page.frameAddress, let metal, metal.isAnimated, let origin = metal.origins[address],
+              let address = page.frameAddress, let metal, let origin = metal.origins[address],
               metal.raster.texture != nil, page.layout.pages.indices.contains(page.index) else { return false }
         let bounds = CGRect(x: 0, y: 0, width: CGFloat(metal.raster.width) / metal.scale,
                             height: CGFloat(metal.raster.height) / metal.scale)
