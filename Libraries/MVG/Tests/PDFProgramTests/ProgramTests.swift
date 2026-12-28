@@ -7537,6 +7537,52 @@ final class ProgramTests: XCTestCase {
             state: "/ca .5 /BM /Multiply", form: "/Half gs 0 0 10 10 re f")))
     }
 
+    @MainActor func testKnockoutDeviceStrokesUseFullPageGrid() async throws {
+        func bytes(_ tile: PDFReplayTile) -> [UInt8] {
+            let t = tile.texture
+            var result = [UInt8](repeating: 0, count: t.width * t.height * 4)
+            t.getBytes(&result, bytesPerRow: t.width * 4, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0)
+            return result
+        }
+        for angle in [0, 90] {
+            for (adjust, pen, line) in [(true, "0", "40.19"), (true, ".85", "40.19"), (false, "0", "40.5")] {
+                let body = "/Half gs 0 G \(pen) w 2 0 0 1 0 0 cm [3 2] 0 d 10 \(line) m 35 \(line) l S"
+                let state = "/CA .5 /SA \(adjust)"
+                let data = transparencyPage("1 0 0 rg 8 10 80 60 re f " + body, rotation: angle,
+                                            pageGroup: "/K true", state: state)
+                let control = transparencyPage(body, rotation: angle, state: state)
+                let renderer = try PDFMetalDocument(data: data)
+                let reference = try PDFMetalDocument(data: control)
+                for factor in adjust ? [1, 2, 4] : [1, 3] {
+                    let w = (angle == 0 ? 80 : 60) * factor
+                    let h = (angle == 0 ? 60 : 80) * factor
+                    let size = CGSize(width: w, height: h)
+                    let full = bytes(try await renderer.render(page: 1, pixels: size))
+                    let ordinary = bytes(try await reference.render(page: 1, pixels: size))
+                    var samples = 0, mismatch = 0
+                    for i in stride(from: 0, to: full.count, by: 4) {
+                        if ordinary[i] == 255 {
+                            if full[i] != 0 || full[i + 1] != 0 || full[i + 2] != 255 { mismatch += 1 }
+                        } else {
+                            samples += 1
+                            if full[i] != 127 || full[i + 1] != 127 || full[i + 2] != 127 { mismatch += 1 }
+                        }
+                    }
+                    let thickness = pen == "0" ? 1 : max(1, Int((0.85 * Double(factor)).rounded()))
+                    XCTAssertEqual(samples, 30 * factor * thickness)
+                    XCTAssertEqual(mismatch, 0, "\(angle) \(factor) \(pen) SA \(adjust)")
+                    let region = CGRect(x: 7, y: 9, width: w - 16, height: h - 18)
+                    let tile = bytes(try await renderer.render(page: 1, pixels: size, region: region))
+                    let row = Int(region.width) * 4
+                    for y in 0..<Int(region.height) {
+                        let start = ((y + 9) * w + 7) * 4
+                        XCTAssertEqual(Array(tile[(y * row)..<(y * row + row)]), Array(full[start..<(start + row)]))
+                    }
+                }
+            }
+        }
+    }
+
     @MainActor func testStrokeAdjustmentOnAbsolutePixelGrid() async throws {
         func sample(_ body: String, rotation: Int = 0) -> Data {
             fixture(body, rotation: rotation, annotation: """

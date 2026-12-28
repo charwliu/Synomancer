@@ -233,22 +233,35 @@ extension Interpreter {
     // nonuniform CTM must not stretch the centerline a second time.
     private func knockoutStroke(_ path: [PathElement2D], _ style: StrokeStyle,
                                 _ space: PDFStrokeSpace?, budget: inout Int) throws -> [PathElement2D] {
-        guard space?.hairline != true, space?.adjust != true else {
-            throw PDFUnsupported("device-dependent knockout stroke")
-        }
         budget -= path.count
         guard budget >= 0 else { throw PDFUnsupported("knockout stroke complexity") }
-        var local = path
-        var forward = try space.map { try GraphicsCG.transform($0.userToPage) } ?? .identity
-        if space != nil {
-            var inverse = forward.inverted()
-            local = try GraphicsCG.path(require(GraphicsCG.path(path).copy(using: &inverse)))
+        func transformed(_ points: [PathElement2D], by matrix: CGAffineTransform) throws -> [PathElement2D] {
+            var t = matrix
+            return try GraphicsCG.path(require(GraphicsCG.path(points).copy(using: &t)))
         }
-        let outline = try style.strokeOutline(style.dashedPath(local))
+        var forward = try space.map { try GraphicsCG.transform($0.userToPage) } ?? .identity
+        var center = path
+        if let space, space.hairline || space.adjust {
+            // Native output has no target pixel grid. Never bake an
+            // arbitrary screen resolution into a redacted vector page.
+            guard let scale else { throw PDFUnsupported("device-dependent knockout stroke") }
+            if !style.dash.isEmpty {
+                let dashed = try style.dashedPath(transformed(path, by: forward.inverted()))
+                center = try transformed(dashed, by: forward)
+            }
+            let resolved = try space.devicePen(center, width: style.width, scale: scale)
+            let inverse = try GraphicsCG.transform(resolved.pageToPen)
+            center = try transformed(resolved.center, by: inverse)
+            forward = inverse.inverted()
+        } else {
+            let local = try space == nil ? path : transformed(path, by: forward.inverted())
+            center = try style.dashedPath(local)
+        }
+        let outline = try style.strokeOutline(center)
         budget -= outline.count
         guard budget >= 0 else { throw PDFUnsupported("knockout stroke complexity") }
         if space == nil { return outline }
-        return try GraphicsCG.path(require(GraphicsCG.path(outline).copy(using: &forward)))
+        return try transformed(outline, by: forward)
     }
 
     // Only lower text to paths in mixed-opacity groups. The reading and

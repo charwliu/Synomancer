@@ -5,10 +5,13 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class ViewerCompatibilityTests: XCTestCase {
-    private func document(knockout: Bool = false, translucent: Bool = false, stroke: Bool = false, hairline: Bool = false) async throws -> ViewerRevision {
+    private func document(knockout: Bool = false, translucent: Bool = false, stroke: Bool = false, hairline: Bool = false,
+                          multiply: Bool = false) async throws -> ViewerRevision {
         let flags = knockout ? "/K true" : ""
         let overlap = translucent ? " \(hairline ? "0 w" : "") /A gs 1 0 0 rg 30 25 20 20 re \(stroke ? "B" : "f")" : ""
-        let bytes = fixture("0 g 20 20 20 20 re f" + overlap, annotation: "/Group << /S /Transparency /CS /DeviceRGB \(flags) >>",
+        let resources = multiply ? "/Resources << /ExtGState << /A << /ca .5 /BM /Multiply >> >> >>" : ""
+        let bytes = fixture("0 g 20 20 20 20 re f" + overlap,
+                            annotation: "/Group << /S /Transparency /CS /DeviceRGB \(flags) >> \(resources)",
                             second: "1 0 0 rg 20 20 20 20 re f")
         return try await ViewerRevision.open(URL(fileURLWithPath: "/unused"),
             snapshot: .init(data: bytes, prefix: bytes.count, diskLength: bytes.count, readOnly: true, write: nil),
@@ -36,6 +39,9 @@ final class ViewerCompatibilityTests: XCTestCase {
     }
 
     func testTranslucentKnockoutStaysOnMetal() async throws {
+        let thin = try await document(knockout: true, translucent: true, stroke: true, hairline: true)
+        let thinImage = try await thin.displayImage(1, width: 240)
+        XCTAssertEqual(thinImage.backend, .mvg)
         let stroked = try await document(knockout: true, translucent: true, stroke: true)
         let painted = try await stroked.displayImage(1, width: 240)
         XCTAssertEqual(painted.backend, .mvg)
@@ -49,7 +55,7 @@ final class ViewerCompatibilityTests: XCTestCase {
     }
 
     func testCompatibilityIsLimitedToOnePage() async throws {
-        let viewer = try await document(knockout: true, translucent: true, stroke: true, hairline: true)
+        let viewer = try await document(knockout: true, translucent: true, multiply: true)
         let expected = try await viewer.displayImage(1, width: 240, backend: .quartz)
         let started = await viewer.renderer.startedMetal
         XCTAssertFalse(started)
