@@ -318,6 +318,9 @@ extension SceneBuilder {
             var sourceBlur: Point2D?
             var paintSurface: Rect2D?
             switch stage {
+            case .transparent:
+                output.commands.removeSubrange((index + 1)...)
+                return nil
             case .functions(let steps, let padX, let padY, let options):
                 guard steps.count <= remaining else { throw SVGError.limitExceeded }
                 remaining -= steps.count

@@ -237,3 +237,41 @@ extension GradientTests {
         }
     }
 }
+
+extension GradientTests {
+    func testExternalUseKeepsGradientOwnerAcrossNestedDocuments() throws {
+        let host = ##"""
+        <svg width="80" height="40">
+          <linearGradient id="base"><stop stop-color="blue"/><stop offset="1" stop-color="red"/></linearGradient>
+          <linearGradient id="ink" href="#base"/>
+          <use href="outer.svg#group" fill="url(#ink)" stroke="url(#ink)" stroke-width="2"/>
+        </svg>
+        """##
+        let outer = ##"""
+        <svg><g id="group"><use href="inner.svg#items"/></g></svg>
+        """##
+        let inner = ##"""
+        <svg>
+          <linearGradient id="ink"><stop stop-color="lime"/><stop offset="1" stop-color="black"/></linearGradient>
+          <g id="items">
+            <rect x="2" y="3" width="12" height="8"/>
+            <rect x="20" y="5" width="24" height="10" fill="url(#ink)"/>
+          </g>
+        </svg>
+        """##
+        let doc = try SVGDocument(data: Data(host.utf8), source: "host.svg", limits: SVGLimits())
+        let list = try paints(doc.scene(resources: [
+            "outer.svg": SVGResource(bytes: Data(outer.utf8), revision: "1"),
+            "inner.svg": SVGResource(bytes: Data(inner.utf8), revision: "1")
+        ]))
+        XCTAssertEqual(list.count, 2)
+        guard case .gradient(let inherited) = list.first?.fill,
+              case .gradient(let local) = list.last?.fill,
+              case .gradient(let stroke) = list.last?.stroke else { return XCTFail("missing gradient") }
+        XCTAssertEqual(inherited.stops.first?.color.channels, SIMD4(0, 0, 1, 1))
+        XCTAssertEqual(local.stops.first?.color.channels, SIMD4(0, 1, 0, 1))
+        XCTAssertEqual(stroke.stops.first?.color.channels, SIMD4(0, 0, 1, 1))
+        XCTAssertEqual(inherited.toUser, Affine2D(a: 12, b: 0, c: 0, d: 8, tx: 2, ty: 3))
+        XCTAssertEqual(stroke.toUser, Affine2D(a: 24, b: 0, c: 0, d: 10, tx: 20, ty: 5))
+    }
+}

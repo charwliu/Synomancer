@@ -9868,3 +9868,60 @@ extension ComparisonTests {
         XCTAssertNil(zip(actual, expected).enumerated().first { $0.element.0 != $0.element.1 })
     }
 }
+
+extension ComparisonTests {
+    func testExternalPaintAndNullFilterPixels() throws {
+        let xml = ##"""
+        <svg version="1.1" width="64" height="32">
+          <linearGradient id="ink">
+            <stop stop-color="blue"/><stop offset=".5" stop-color="blue"/>
+            <stop offset=".5" stop-color="red"/><stop offset="1" stop-color="red"/>
+          </linearGradient>
+          <use href="external.svg#items" fill="url(#ink)" color="lime"/>
+          <use href="external.svg#fallback" fill="url(#absent) blue"/>
+          <filter id="empty"/>
+          <filter id="small" x="40%" y="40%" width="20%" height="20%"/>
+          <rect y="16" width="48" height="8" fill="lime"/>
+          <rect y="16" width="16" height="16" fill="red" filter="url(#empty)"/>
+          <rect x="16" y="16" width="16" height="16" fill="red" filter="url(#small)"/>
+          <rect x="32" y="16" width="16" height="16" fill="red" filter="url(#missing)"/>
+          <rect x="48" y="16" width="16" height="16" fill="red" filter="url(#missing) blur(1px)"/>
+        </svg>
+        """##
+        let external = ##"""
+        <svg color="black">
+          <linearGradient id="ink"><stop stop-color="red"/><stop offset="1" stop-color="red"/></linearGradient>
+          <linearGradient id="absent"><stop stop-color="lime"/></linearGradient>
+          <g id="items">
+            <rect width="16" height="16"/>
+            <rect x="16" width="16" height="16" fill="currentColor"/>
+            <rect x="32" width="16" height="16" fill="url(#ink)"/>
+          </g>
+          <rect id="fallback" x="48" width="16" height="16"/>
+        </svg>
+        """##
+        let document = try SVGDocument(data: Data(xml.utf8), source: "host.svg", limits: SVGLimits())
+        let drawing = try document.scene(resources: [
+            "external.svg": SVGResource(bytes: Data(external.utf8), revision: "1")
+        ])
+        let pixels = try bitmapPixels(drawing, 64, 32)
+        var expected = [UInt8](repeating: 0, count: 64 * 32 * 4)
+        for row in 0..<32 {
+            for column in 0..<64 {
+                let channel: Int
+                if row < 16 {
+                    channel = [2, 0, 1, 1, 0, 0, 2, 2][column / 8]
+                } else if column >= 48 {
+                    channel = 0
+                } else if row < 24 {
+                    channel = 1
+                } else { continue }
+                let i = 4 * (row * 64 + column)
+                expected[i + channel] = 255
+                expected[i + 3] = 255
+            }
+        }
+        XCTAssertEqual(pixels.count, expected.count)
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+}

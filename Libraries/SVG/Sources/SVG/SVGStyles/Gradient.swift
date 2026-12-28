@@ -4,7 +4,7 @@
  */
 
 import Foundation
-@_spi(Values) import CSS
+@_spi(Parsing) @_spi(Values) import CSS
 import GraphicsCore
 
 /**
@@ -109,6 +109,28 @@ final class GradientResolver {
     private var styles: [Int: CSSComputedStyle] = [:]
     /// @brief 按渐变节点索引缓存的已解析渐变定义。
     private var definitions: [Int: GradientDefinition] = [:]
+    private var imported: [String: (owner: GradientResolver, reference: String)] = [:]
+
+    // Only inherited URLs travel across the boundary. An explicit declaration
+    // in the target can have exactly the same spelling but a different owner.
+    func inheritPaints(_ style: CSSComputedStyle, from owner: GradientResolver) -> CSSComputedStyle {
+        var replacements = [String: String]()
+        for key in ["fill", "stroke"] {
+            guard let tokens = style[key]?.tokens,
+                  let address = CSSSyntax.address(tokens[...], quoted: false),
+                  address.url.hasPrefix("#") else { continue }
+            // Pattern commands belong to a different scene resource table.
+            // Do not let their IDs accidentally select a child paint server.
+            if let id = owner.document.ids[String(address.url.dropFirst())], owner.document.nodes[id].name == "pattern" {
+                replacements[key] = address.rest.isEmpty ? "none" : String(address.rest)
+                continue
+            }
+            let scoped = "#" + UUID().uuidString
+            imported[scoped] = (owner, address.url)
+            replacements[key] = "url(" + scoped + ") " + address.rest
+        }
+        return replacements.isEmpty ? style : style.replacingTokens(replacements)
+    }
     /// @brief 剩余允许执行的节点与色标访问配额。
     private(set) var remaining: Int
 
@@ -249,6 +271,15 @@ final class GradientResolver {
      * @throws SVGError 当引用为外部资源、目标缺失或渐变解析失败时抛出。
      */
     func resolve(_ reference: String, in space: EffectSpace) throws -> Brush? {
+        if let entry = imported[reference] {
+            // Resolve lazily so an override never loads an unused definition.
+            // Charge the same visits in the child before adoptExternal takes
+            // the difference between the two remaining budgets.
+            let before = entry.owner.remaining
+            let result = Result { try entry.owner.resolve(entry.reference, in: space) }
+            try charge(before - entry.owner.remaining)
+            return try result.get()
+        }
         guard reference.hasPrefix("#") else { throw SVGError.forbiddenResource }
         guard let id = document.ids[String(reference.dropFirst())] else { throw SVGError.missingResource(reference) }
         guard isGradient(id) else {

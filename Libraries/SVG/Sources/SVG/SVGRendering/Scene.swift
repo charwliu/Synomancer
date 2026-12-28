@@ -565,7 +565,8 @@ final class SceneBuilder {
         child.output = Output(target: output.target, toScene: output.toScene)
         child.output.clipping = output.clipping
         child.output.useGeometry = output.useGeometry
-        try child.visit(target, root: target, parent: style, user: user, transform: world,
+        let inherited = child.gradients.inheritPaints(style, from: gradients)
+        try child.visit(target, root: target, parent: inherited, user: user, transform: world,
                         chain: chain, link: link)
         try child.drain(until: 0)
         try adoptExternal(child)

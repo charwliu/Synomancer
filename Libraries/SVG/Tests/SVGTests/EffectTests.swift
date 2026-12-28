@@ -2019,3 +2019,26 @@ extension EffectTests {
         XCTAssertEqual(groups(separate).first?.filterOptions.references, [1: 0])
     }
 }
+
+extension EffectTests {
+    func testMissingLocalFilterUsesDocumentVersionAndKeepsHitGeometry() throws {
+        func render(_ version: String, _ filter: String) throws -> SVGScene {
+            let xml = """
+            <svg \(version) width="32" height="16">
+              <rect id="ink" width="32" height="16" filter="\(filter)"/>
+            </svg>
+            """
+            return try SVGDocument(data: Data(xml.utf8), source: "host.svg", limits: SVGLimits()).scene()
+        }
+        let legacy = "version='1.1'"
+        let empty = try render(legacy, "url('#absent')")
+        XCTAssertFalse(empty.commands.contains { if case .path = $0 { true } else { false } })
+        XCTAssertEqual(empty.hitTest(.init(x: 4, y: 4))?.instance.node, "ink")
+        for (version, filter) in [("", "url(#absent)"), ("version='2.0'", "url(#absent)"),
+                                  (legacy, "url(#absent) blur(1px)"), (legacy, "blur(1px) url(#absent)")] {
+            let visible = try render(version, filter)
+            XCTAssertTrue(visible.commands.contains { if case .path = $0 { true } else { false } })
+        }
+        XCTAssertThrowsError(try render(legacy, "url(https://example.org/f.svg#f)"))
+    }
+}

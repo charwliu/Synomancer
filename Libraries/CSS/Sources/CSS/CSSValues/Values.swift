@@ -148,6 +148,19 @@ public struct CSSComputedStyle: Sendable {
         inheritedKeys.contains(property)
     }
 
+    /// Rebase URL tokens at document boundaries without dropping inherited
+    /// custom properties, declaration sources or decoration layers.
+    @_spi(Values) public func replacingTokens(_ replacements: [String: String]) -> Self {
+        var updated = values
+        for (key, tokens) in replacements {
+            updated[key]?.tokens = tokens
+        }
+        var result = Self(values: updated)
+        result.inheritedKeys = inheritedKeys
+        result.ancestorDecorations = ancestorDecorations
+        return result
+    }
+
     /**
      * @brief 将指定属性的计算词法解析为 `CSSColor`。
      *

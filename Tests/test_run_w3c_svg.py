@@ -22,7 +22,7 @@ class W3CStaticTests(unittest.TestCase):
         self.assertEqual(len(names), 272)
         self.assertEqual(len(set(names)), len(names))
         self.assertEqual({status: len(group) for status, group in baseline.items()},
-                         {"match": 198, "difference": 74})
+                         {"match": 200, "difference": 72})
 
     def test_status_gate(self):
         check = RUNNER["check_baseline"]
