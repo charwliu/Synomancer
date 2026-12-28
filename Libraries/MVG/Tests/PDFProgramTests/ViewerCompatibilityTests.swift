@@ -5,9 +5,10 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class ViewerCompatibilityTests: XCTestCase {
-    private func document(knockout: Bool = false) async throws -> ViewerRevision {
+    private func document(knockout: Bool = false, translucent: Bool = false) async throws -> ViewerRevision {
         let flags = knockout ? "/K true" : ""
-        let bytes = fixture("0 g 20 20 20 20 re f", annotation: "/Group << /S /Transparency /CS /DeviceRGB \(flags) >>",
+        let overlap = translucent ? " /A gs 1 0 0 rg 30 25 20 20 re f" : ""
+        let bytes = fixture("0 g 20 20 20 20 re f" + overlap, annotation: "/Group << /S /Transparency /CS /DeviceRGB \(flags) >>",
                             second: "1 0 0 rg 20 20 20 20 re f")
         return try await ViewerRevision.open(URL(fileURLWithPath: "/unused"),
             snapshot: .init(data: bytes, prefix: bytes.count, diskLength: bytes.count, readOnly: true, write: nil),
@@ -25,8 +26,17 @@ final class ViewerCompatibilityTests: XCTestCase {
         XCTAssertTrue(pixels.contains(255))
     }
 
-    func testCompatibilityIsLimitedToOnePage() async throws {
+    func testOpaqueKnockoutStaysOnMetal() async throws {
         let viewer = try await document(knockout: true)
+        let display = try await viewer.displayImage(1, width: 240)
+        let reference = try await viewer.displayImage(1, width: 240, backend: .quartz)
+        XCTAssertEqual(display.backend, .mvg)
+        XCTAssertEqual(try XCTUnwrap(display.image.dataProvider?.data) as Data,
+                       try XCTUnwrap(reference.image.dataProvider?.data) as Data)
+    }
+
+    func testCompatibilityIsLimitedToOnePage() async throws {
+        let viewer = try await document(knockout: true, translucent: true)
         let expected = try await viewer.displayImage(1, width: 240, backend: .quartz)
         let started = await viewer.renderer.startedMetal
         XCTAssertFalse(started)

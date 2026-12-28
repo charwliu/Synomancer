@@ -114,14 +114,19 @@ extension Interpreter {
         return space
     }
 
+    struct TransparencyGroup {
+        let layer: Bool
+        let masked: Bool
+        let knockoutStart: Int?
+    }
+
     /// Non-isolated source-over groups can be flattened at unit opacity.
     /// With partial opacity isolation is equivalent only for normal blending.
-    func beginTransparency(_ container: Dict, resources: Dict?, pageGroup: Bool) throws -> Bool {
-        guard has(container, "Group") else { return false }
+    func beginTransparency(_ container: Dict, resources: Dict?, pageGroup: Bool) throws -> TransparencyGroup? {
+        guard has(container, "Group") else { return nil }
         let group = try require(dict(container, "Group"), "group dictionary")
-        guard name(group, "S") == "Transparency", try !flag(group, "K") else {
-            throw PDFUnsupported("unsupported group or knockout")
-        }
+        guard name(group, "S") == "Transparency" else { throw PDFUnsupported("unsupported group") }
+        let knockout = try flag(group, "K")
         if has(group, "CS") {
             let space = try groupSpace(group, resources)
             switch space {
@@ -142,8 +147,56 @@ extension Interpreter {
             if let mask = state.softMask { commands.append(.beginSoftMask(mask)) }
             needsBackdrop = !isolated
         }
+        // The invocation's opacity and mask apply outside the group.
+        let result = TransparencyGroup(layer: layer, masked: state.softMask != nil,
+                                       knockoutStart: knockout && !reading ? commands.count : nil)
         try state.resetGroupPaint()
-        return layer
+        return result
+    }
+
+    func endTransparency(_ group: TransparencyGroup?) throws {
+        guard let group else { return }
+        if let start = group.knockoutStart {
+            try validateKnockout(commands[start...])
+        }
+        if group.masked { commands.append(.endSoftMask) }
+        if group.layer { commands.append(.endTransparency) }
+    }
+
+    // With Normal blending and unit opacity, coverage alone determines how
+    // much of a previous object survives. Source-over then equals knockout.
+    // Inspect the emitted commands including nested Forms and text procedures.
+    private func validateKnockout(_ content: ArraySlice<PageCommand>) throws {
+        func opaque(_ brush: Brush?) -> Bool {
+            guard let brush else { return true }
+            guard case .solid(let color) = brush else { return false }
+            return color.components.w == 1
+        }
+        let unsupported = PDFUnsupported("knockout requires opaque normal paint")
+        for command in content {
+            switch command.drawing.command {
+            case .save, .restore, .clip, .endTransparency: break
+            case .beginTransparency(let opacity, let blend):
+                guard opacity == 1, blend == .normal else { throw unsupported }
+            case .path(_, let paint), .text(_, let paint):
+                guard opaque(paint.fill), opaque(paint.stroke) else { throw unsupported }
+            case .image(let id, _, _):
+                if opaqueKnockoutImages.contains(id) { continue }
+                guard let index = Int(id.key), images.indices.contains(index) else { throw unsupported }
+                let image = images[index]
+                guard image.id == id, image.format == .premultipliedRGBA8,
+                      image.rowBytes == image.width * 4 else { throw unsupported }
+                for row in 0..<image.height {
+                    try Task.checkCancellation()
+                    let offset = row * image.rowBytes
+                    for i in stride(from: offset + 3, to: offset + image.rowBytes, by: 4) {
+                        guard image.bytes[i] == 255 else { throw unsupported }
+                    }
+                }
+                opaqueKnockoutImages.insert(id)
+            case .beginSoftMask, .endSoftMask, .transformedStroke: throw unsupported
+            }
+        }
     }
 
     func appendPaint(_ command: PageCommand, opacity: Double = 1) throws {

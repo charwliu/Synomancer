@@ -189,7 +189,7 @@ public struct PageProgram: Sendable {
         let resources = parent.flatMap { dict($0, "Resources") }
         let grouped = try engine.beginTransparency(d, resources: resources, pageGroup: true)
         try engine.run(content, resources, depth: 0)
-        if grouped { engine.commands.append(.endTransparency) }
+        try engine.endTransparency(grouped)
         return engine
     }
 }

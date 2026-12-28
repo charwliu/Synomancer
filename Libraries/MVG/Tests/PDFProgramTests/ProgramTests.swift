@@ -7009,14 +7009,14 @@ final class ProgramTests: XCTestCase {
         for angle in [0, 90, 180, 270] {
             let control = fixture("q /A gs 1 0 0 rg 18 25 30 20 re f Q 0 0 1 rg 58 25 10 20 re f", rotation: angle)
             let expected = try await PDFMetalDocument(data: control).pageImage(page: 1, width: 240)
-            for group in ["/I true /CS /DeviceRGB", "/I false /K false"] {
+            for group in ["/I true /CS /DeviceRGB", "/I false /K false", "/I true /K true", "/I false /K true"] {
                 let data = transparencyPage(content, rotation: angle, group: group)
                 let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
                 XCTAssertEqual(try XCTUnwrap(image.dataProvider?.data) as Data,
                                try XCTUnwrap(expected.dataProvider?.data) as Data, "\(group) \(angle)")
             }
         }
-        let source = transparencyPage(content + " BT /F 10 Tf 18 54 Td (AB) Tj ET")
+        let source = transparencyPage(content + " BT /F 10 Tf 18 54 Td (AB) Tj ET", group: "/I true /K true")
         let reader = try PDFReadingDocument(data: source)
         let hits = try await reader.find("AB")
         XCTAssertEqual(hits.count, 1)
@@ -7316,9 +7316,48 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(pixel(55), [0,0,0,255])
     }
 
+    @MainActor func testKnockoutPageAndFormPreserveOpaquePaint() async throws {
+        let content = """
+            q 1 0 0 1 18 25 cm /Layer Do Q
+            q 20 0 0 12 43 32 cm /Image Do Q
+            q 1.2 0 0 .8 0 0 cm 0 1 0 RG 3 w 18 35 22 14 re S Q
+            BT /F 10 Tf 18 54 Td (AB) Tj ET
+            """
+        let form = "1 0 0 rg 0 0 20 20 re f 0 0 1 rg 10 0 20 20 re f"
+        let data = transparencyPage(content, pageGroup: "/K true", group: "/I true /K true", form: form)
+        let control = transparencyPage(content, form: form)
+        for width in [CGFloat(80), 240] {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: width)
+            let expected = try await PDFMetalDocument(data: control).pageImage(page: 1, width: width)
+            XCTAssertEqual(try XCTUnwrap(image.dataProvider?.data) as Data,
+                           try XCTUnwrap(expected.dataProvider?.data) as Data)
+        }
+        let editor = try PDFEditingDocument(data: data)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "BA")
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 240)
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
-        for group in ["/K true", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
+        for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
+        }
+        for state in ["/ca .5", "/CA .5", "/BM /Multiply"] {
+            let overlap = "0 0 20 20 re f /Half gs 1 0 0 rg 10 0 20 20 re B"
+            XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: "/K true", state: state, form: overlap)))
+        }
+        XCTAssertThrowsError(try program(transparencyPage("0 0 30 30 re f /Half gs /Layer Do", pageGroup: "/K true")))
+        let masked = fixture("0 0 40 40 re f 20 0 0 20 10 15 cm /Im Do",
+                             annotation: "/Group << /S /Transparency /K true >>", mask: "/Mask [0 0]")
+        XCTAssertThrowsError(try program(masked)) { error in
+            XCTAssertTrue(String(describing: error).contains("knockout"), "\(error)")
+        }
+        let soft = transparencyPage("/Half gs 0 0 30 30 re f", pageGroup: "/K true",
+                                    state: "/SMask << /S /Alpha /G 10 0 R >>")
+        XCTAssertThrowsError(try program(soft)) { error in
+            XCTAssertTrue(String(describing: error).contains("knockout"), "\(error)")
         }
         for state in ["/BM /Unknown", "/SMask << /S /Alpha >>", "/AIS true", "/TK false", "/OP true"] {
             XCTAssertThrowsError(try program(transparencyPage("/Half gs", state: state)), state)
