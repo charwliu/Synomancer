@@ -85,7 +85,7 @@ private func functionArea(_ ranges: [Double]) throws -> CGRect {
 
 private struct SurfaceFunction {
     enum Body {
-        case sampled(Data, bits: Int, width: Int, height: Int, encode: [Double], decode: [Double])
+        case sampled(Data, bits: Int, width: Int, height: Int, encode: [Double], decode: [Double], cubic: Bool)
         case calculator(PDFCalculator)
     }
     let input: CGRect
@@ -109,13 +109,13 @@ private struct SurfaceFunction {
             let bits = try integer(fn, "BitsPerSample")
             guard let width = Int(exactly: size[0]), let height = Int(exactly: size[1]),
                   width > 0, height > 0, [1, 2, 4, 8, 12, 16, 24, 32].contains(bits),
-                  try !has(fn, "Order") || integer(fn, "Order") == 1,
+                  width <= data.count * 8 / height / channels / bits,
                   data.count == (width * height * channels * bits + 7) / 8 else {
                 throw PDFUnsupported("surface sample grid")
             }
             let encode = try has(fn, "Encode") ? numbers(list(fn, "Encode"), 4) : [0, size[0] - 1, 0, size[1] - 1]
             let decode = try has(fn, "Decode") ? numbers(list(fn, "Decode"), channels * 2) : limits
-            body = .sampled(data, bits: bits, width: width, height: height, encode: encode, decode: decode)
+            body = .sampled(data, bits: bits, width: width, height: height, encode: encode, decode: decode, cubic: try PDFSampleAxis.cubic(fn))
         default: throw PDFUnsupported("surface function type")
         }
     }
@@ -127,21 +127,18 @@ private struct SurfaceFunction {
         case .calculator(let program):
             let values = try program.evaluate(x, second: y, outputs: count, budget: &budget)
             for c in 0..<count { result[offset + c] = values[c] }
-        case .sampled(let bytes, let bits, let width, let height, let encode, let decode):
+        case .sampled(let bytes, let bits, let width, let height, let encode, let decode, let cubic):
             let u = (x - input.minX) / input.width, v = (y - input.minY) / input.height
             let px = min(Double(width - 1), max(0, encode[0] + u * (encode[1] - encode[0])))
             let py = min(Double(height - 1), max(0, encode[2] + v * (encode[3] - encode[2])))
-            let x0 = Int(px), x1 = min(x0 + 1, width - 1)
-            let y0 = Int(py), y1 = min(y0 + 1, height - 1)
+            let horizontal = PDFSampleAxis(px, count: width, cubic: cubic)
+            let vertical = PDFSampleAxis(py, count: height, cubic: cubic)
             for c in 0..<count {
-                func row(_ j: Int) -> Double {
-                    let start = j * width * count + c
-                    let left = bytes.pdfSample(start + x0 * count, bits: bits)
-                    let right = bytes.pdfSample(start + x1 * count, bits: bits)
-                    return left + (right - left) * (px - Double(x0))
+                let sample = vertical.interpolate { row in
+                    horizontal.interpolate { column in
+                        bytes.pdfSample((row * width + column) * count + c, bits: bits)
+                    }
                 }
-                let top = row(y0)
-                let sample = top + (row(y1) - top) * (py - Double(y0))
                 result[offset + c] = decode[2 * c] + sample * (decode[2 * c + 1] - decode[2 * c])
             }
         }

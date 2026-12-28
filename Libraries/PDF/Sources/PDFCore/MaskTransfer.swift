@@ -11,7 +11,7 @@ import Foundation
     private enum Body: Sendable {
         case calculator(PDFCalculator)
         case exponential(Double, Double, Double)
-        case sampled(Data, Int, Int, [Double], [Double])
+        case sampled(Data, Int, Int, [Double], [Double], cubic: Bool)
         case stitched([PDFMaskTransfer], [Double], [Double])
     }
 
@@ -65,9 +65,8 @@ import Foundation
         case 0:
             let count = try numbers(list(fn, "Size"), 1)[0]
             let bits = try integer(fn, "BitsPerSample")
-            guard let source, let size = Int(exactly: count), size > 0, let limits,
-                  [1, 2, 4, 8, 12, 16, 24, 32].contains(bits),
-                  try !has(fn, "Order") || integer(fn, "Order") == 1 else {
+            guard let source, let size = Int(exactly: count), size > 0, size <= budget.bytes * 8, let limits,
+                  [1, 2, 4, 8, 12, 16, 24, 32].contains(bits) else {
                 throw PDFUnsupported("sampled mask transfer")
             }
             let length = (size * bits + 7) / 8
@@ -77,7 +76,7 @@ import Foundation
             guard bytes.count == length else { throw PDFUnsupported("mask transfer samples") }
             let encode = try has(fn, "Encode") ? numbers(list(fn, "Encode"), 2) : [0, count - 1]
             let decode = try has(fn, "Decode") ? numbers(list(fn, "Decode"), 2) : limits
-            body = .sampled(bytes, size, bits, encode, decode)
+            body = .sampled(bytes, size, bits, encode, decode, cubic: try PDFSampleAxis.cubic(fn))
         case 3:
             let listOfFunctions = try require(list(fn, "Functions"), "mask transfer functions")
             let count = CGPDFArrayGetCount(listOfFunctions)
@@ -114,12 +113,10 @@ import Foundation
             output = try program.evaluate(x, outputs: 1, budget: &budget)[0]
         case .exponential(let start, let end, let n):
             output = start + (end - start) * pow(x, n)
-        case .sampled(let bytes, let count, let bits, let encode, let decode):
+        case .sampled(let bytes, let count, let bits, let encode, let decode, let cubic):
             let fraction = (x - domain[0]) / (domain[1] - domain[0])
             let position = min(Double(count - 1), max(0, encode[0] + (encode[1] - encode[0]) * fraction))
-            let i = Int(position)
-            let a = bytes.pdfSample(i, bits: bits), b = bytes.pdfSample(min(i + 1, count - 1), bits: bits)
-            let y = a + (b - a) * (position - Double(i))
+            let y = PDFSampleAxis(position, count: count, cubic: cubic).interpolate { bytes.pdfSample($0, bits: bits) }
             output = decode[0] + (decode[1] - decode[0]) * y
         case .stitched(let children, let bounds, let encode):
             // A shared endpoint belongs to the interval on its right.
@@ -133,6 +130,40 @@ import Foundation
         }
         guard let range else { return output }
         return min(range[1], max(range[0], output))
+    }
+}
+
+/// One encoded sample coordinate. Interpolate before Decode and Range,
+/// including between rows of a multidimensional function.
+struct PDFSampleAxis {
+    private let index, last: Int
+    private let fraction: Double
+    private let spline: Bool
+
+    static func cubic(_ function: Dict) throws -> Bool {
+        let order = try has(function, "Order") ? integer(function, "Order") : 1
+        guard order == 1 || order == 3 else { throw PDFUnsupported("sample interpolation order") }
+        return order == 3
+    }
+
+    init(_ position: Double, count: Int, cubic: Bool) {
+        index = Int(position)
+        last = count - 1
+        fraction = position - Double(index)
+        spline = cubic && count >= 4
+    }
+
+    func interpolate(_ sample: (Int) -> Double) -> Double {
+        let a = sample(index)
+        guard fraction > 0, index < last else { return a }
+        let b = sample(index + 1)
+        let t = fraction
+        guard spline else { return a + (b - a) * t }
+        // Catmull-Rom tangents, extending the outermost sample at each edge.
+        let left = (b - sample(max(0, index - 1))) * 0.5
+        let right = (sample(min(last, index + 2)) - a) * 0.5
+        let delta = b - a
+        return a + t * (left + t * (3 * delta - 2 * left - right + t * (left + right - 2 * delta)))
     }
 }
 

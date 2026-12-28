@@ -405,9 +405,10 @@ extension Interpreter {
         let input = try numbers(list(fn, "Domain"), 2)
         let limits = try numbers(list(fn, "Range"), channels * 2)
         guard try integer(fn, "FunctionType") == 0, [1, 2, 4, 8, 12, 16, 24, 32].contains(bits),
-              input[0] < input[1], try !has(fn, "Order") || integer(fn, "Order") == 1,
+              input[0] < input[1],
               let count = Int(exactly: try numbers(list(fn, "Size"), 1)[0]), (1...16384).contains(count)
         else { throw PDFUnsupported("sampled shading function") }
+        let cubic = try PDFSampleAxis.cubic(fn) && count >= 4
         let last = Double(count - 1)
         let encode = try has(fn, "Encode") ? numbers(list(fn, "Encode"), 2) : [0, last]
         let decode = try has(fn, "Decode") ? numbers(list(fn, "Decode"), channels * 2) : limits
@@ -439,25 +440,46 @@ extension Interpreter {
         func values(_ t: Double) -> [Double] {
             let x = min(input[1], max(input[0], domain[0] + span * t))
             let p = min(last, max(0, encode[0] + delta * ((x - input[0]) / width)))
-            let i = Int(p), j = min(i + 1, count - 1)
+            let axis = PDFSampleAxis(p, count: count, cubic: cubic)
             return components.map { c in
-                let a = bytes.pdfSample(i * channels + c, bits: bits)
-                let b = bytes.pdfSample(j * channels + c, bits: bits)
-                let v = a + (b - a) * (p - Double(i))
+                let v = axis.interpolate { bytes.pdfSample($0 * channels + c, bits: bits) }
                 return decode[2*c] + v * (decode[2*c+1] - decode[2*c])
             }
         }
         func clipped(_ v: [Double]) -> [Double] {
             components.map { min(limits[2*$0+1], max(limits[2*$0], v[$0])) }
         }
-        var lo = 0.0, a = values(0)
-        try stop(0, clipped(a))
-        for hi in cuts.sorted().dropFirst() {
-            let b = values(hi)
+        func segment(_ lo: Double, _ a: [Double], _ hi: Double, _ b: [Double], depth: Int) throws {
+            if cubic {
+                // A symmetric S curve can meet its chord exactly at the midpoint.
+                // Bound the deviation with both interior Bezier controls of the
+                // residual cubic. Each interval is within one sample cell.
+                let third = (hi - lo) / 3
+                let p = values(lo + third), q = values(hi - third)
+                for c in components {
+                    let d1 = p[c] - (2 * a[c] + b[c]) / 3
+                    let d2 = q[c] - (a[c] + 2 * b[c]) / 3
+                    let error = max(abs(3 * d1 - 1.5 * d2), abs(3 * d2 - 1.5 * d1))
+                    if error > 1.0 / 1024 {
+                        let mid = (lo + hi) / 2
+                        guard depth > 0, lo < mid, mid < hi else { throw PDFUnsupported("sampled shading precision") }
+                        let m = values(mid)
+                        try segment(lo, a, mid, m, depth: depth - 1)
+                        try segment(mid, m, hi, b, depth: depth - 1)
+                        return
+                    }
+                }
+            }
             for u in crossings(a, b, limits) {
                 try stop(lo + u * (hi - lo), clipped(components.map { a[$0] + u * (b[$0] - a[$0]) }))
             }
             try stop(hi, clipped(b))
+        }
+        var lo = 0.0, a = values(0)
+        try stop(0, clipped(a))
+        for hi in cuts.sorted().dropFirst() {
+            let b = values(hi)
+            try segment(lo, a, hi, b, depth: 16)
             lo = hi
             a = b
         }

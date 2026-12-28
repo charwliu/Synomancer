@@ -7602,6 +7602,22 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    func testSampleSplineAxes() {
+        func value(_ t: Double, _ samples: [Double]) -> Double {
+            PDFSampleAxis(t, count: samples.count, cubic: true).interpolate { samples[$0] }
+        }
+        XCTAssertEqual(value(0, [0.4]), 0.4)
+        XCTAssertEqual(value(0.25, [0, 1]), 0.25)
+        XCTAssertEqual(value(1.25, [0, 1, 0]), 0.75)
+        let step: [Double] = [0, 0, 1, 1]
+        XCTAssertEqual(value(1.25, step), 0.203125)
+        XCTAssertEqual(value(1.75, step), 0.796875)
+        XCTAssertEqual(value(0.5, step), -0.0625)
+        XCTAssertEqual(value(2.5, step), 1.0625)
+        XCTAssertEqual(value(3, step), 1)
+        XCTAssertEqual(value(0.5, [0, 1, 1, 0]), 0.5)
+    }
+
     @MainActor func testFunctionBasedShading() async throws {
         let rgb = "0 1 0 1 0 1"
         func stream(_ attributes: String, _ body: String) -> String {
@@ -7638,6 +7654,19 @@ final class ProgramTests: XCTestCase {
             let actual = try await pixels(sample(functions))
             XCTAssertEqual(actual, image)
         }
+        let short = try await pixels(sample([stream(grid + " /Order 3", "1170>")]))
+        XCTAssertEqual(short, image)
+        // The middle segment of [0,0,1,1] is t*(.5+t*(1.5-t)).
+        // The grid is the outer product of two such steps, packed MSB first.
+        let axis = "dup dup 1.5 exch sub mul .5 add mul"
+        let grayGrid = "/FunctionType 0 /Domain [0 1 0 1] /Range [0 1] /BitsPerSample 1 /Filter /ASCIIHexDecode /Order 3"
+        for (shape, bits, formula) in [("/Size [4 4] /Encode [1 2 1 2]", "0033>", "\(axis) exch \(axis) mul"),
+                                       ("/Size [4 2] /Encode [1 2 0 1]", "03>", "exch \(axis) mul")] {
+            let surface = try sample([stream(grayGrid + " " + shape, bits)], color: "DeviceGray")
+            let actual = try await pixels(surface)
+            let reference = try await pixels(sample([calc(formula)], color: "DeviceGray"))
+            XCTAssertEqual(actual, reference, shape)
+        }
         let swapped = try await pixels(sample([sampled], transform: "0 40 64 0 16 20", extra: "/BBox [24 20 72 60]"))
         XCTAssertEqual(color(swapped, 32, 50), [190,64,48])
         XCTAssertEqual(color(swapped, 20, 40), [255,255,255])
@@ -7662,7 +7691,7 @@ final class ProgramTests: XCTestCase {
                 try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("surface-\(key).pdf"))
             }
         }
-        for bad in [stream(grid, "11>"), stream(grid + " /Order 3", "1170>"),
+        for bad in [stream(grid, "11>"), stream(grid + " /Order 2", "1170>"),
                     stream(grid.replacingOccurrences(of: "[2 2]", with: "[0 1]"), "1170>"),
                     calc("mul", range: rgb), calc("2 copy mul", range: "1 0 0 1 0 1")] {
             XCTAssertThrowsError(try program(sample([bad])))
@@ -7994,6 +8023,24 @@ final class ProgramTests: XCTestCase {
                 let actual = try await pixels(data)
                 XCTAssertEqual(actual, expected, "bits \(bits), radial \(radial)")
             }
+            let spline = sample(radial, 12, "000000111111", "/Order 3 /Encode [1 2]")
+            let forward = try await pixels(spline)
+            let reverse = try await pixels(sample(radial, 1, "111111000000", "/Order 3 /Encode [2 1]"))
+            XCTAssertEqual(forward, reverse)
+            let linear = try await pixels(sample(radial, 8, "000111"))
+            XCTAssertNotEqual(forward, linear)
+            if !radial {
+                let index = (90 * 240 + (32 - 8) * 3) * 4
+                let x = (16 * 3.0 + 0.5) / 192
+                XCTAssertEqual(Double(forward[index]), x * (0.5 + x * (1.5 - x)) * 255, accuracy: 1)
+            }
+            let exported = try erased(spline)
+            let reopenedSpline = try await pixels(exported)
+            XCTAssertNotEqual(reopenedSpline, forward)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let name = radial ? "spline-radial.pdf" : "spline-axial.pdf"
+                try exported.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
             // A decoded ramp from -0.5 to 1.5 saturates at 1/4 and 3/4.
             let clipped = sample(radial, 12, "000111", "/Decode [-.5 1.5 -.5 1.5 -.5 1.5]")
             let limited = sample(radial, 4, "000111", domain: "0 4", input: "1 3")
@@ -8016,6 +8063,7 @@ final class ProgramTests: XCTestCase {
         }
         XCTAssertThrowsError(try program(sample(false, 12, "001010100", truncate: true)))
         XCTAssertThrowsError(try program(sample(false, 3, "100001")))
+        XCTAssertThrowsError(try program(sample(false, 8, "000000111111", "/Order 2")))
         XCTAssertThrowsError(try program(sample(false, 2, "100001", "/Encode [1]")))
         XCTAssertThrowsError(try program(sample(false, 4, "100001", input: "1 1")))
     }
@@ -8257,6 +8305,8 @@ final class ProgramTests: XCTestCase {
             /Bounds [.5] /Encode [.5 1 0 2] >>
             """
         let cases: [(String, Data, [Double])] = [
+            ("spline", source("Luminosity", "/BC [.25] /TR 11 0 R", bits: 1, samples: "30>",
+                size: 4, parameters: "/Order 3 /Encode [1 2]"), [0.203125, 0, 0.654296875, 1, 0.203125]),
             ("calc-alpha", source("Alpha", "/TR 11 0 R", calculator: "{ 1 exch sub }"), [1, 0, 0.5, 0, 1]),
             ("calc-gray", source("Luminosity", "/BC [.5] /TR 11 0 R",
                 calculator: "{ dup .4 lt { pop -1 } { dup mul } ifelse }"), [0.25, 0, 0.5625, 1, 0.25]),
@@ -8296,6 +8346,13 @@ final class ProgramTests: XCTestCase {
             XCTAssertThrowsError(try program(source("Alpha", "/TR 11 0 R", calculator: code)), code)
         }
         XCTAssertThrowsError(try program(source("Alpha", "/TR 11 0 R", calculator: "{ }", range: "")))
+        let overshoot = try program(source("Alpha", "/TR 11 0 R", samples: "0000FFFF>", size: 4,
+            parameters: "/Order 3 /Decode [.25 .75]"))
+        let spline = try XCTUnwrap(overshoot.masks.first?.transfer)
+        var unused = 0
+        XCTAssertEqual(try spline.evaluate(1.0 / 6, budget: &unused), 0.21875, accuracy: 1e-10)
+        XCTAssertEqual(try spline.evaluate(5.0 / 6, budget: &unused), 0.78125, accuracy: 1e-10)
+        XCTAssertThrowsError(try program(source("Alpha", "/TR 11 0 R", parameters: "/Order 2")))
         let direct = try program(source("Alpha", "/TR 11 0 R", calculator: "{ dup mul }"))
         let transfer = try XCTUnwrap(direct.masks.first?.transfer)
         XCTAssertEqual(transfer.coverageTable.count, 256)
