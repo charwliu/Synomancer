@@ -200,6 +200,9 @@ extension Collection where Element == LayerFilter {
             // Convolution weights the same source samples. Keep their edge coverage
             // independent of the convolution radius and offscreen padding.
             case .gaussian, .convolve: return true
+            // A constant flood does not sample the source. Later primitives
+            // can still read SourceGraphic alongside the flood result.
+            case .flood: return true
             // Displacement resamples the source. Its sampling border must
             // not change the curve coverage of the pixels it reads.
             case .displace: return true

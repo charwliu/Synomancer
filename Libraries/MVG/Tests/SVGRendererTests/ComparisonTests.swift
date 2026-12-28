@@ -7480,7 +7480,18 @@ extension ComparisonTests {
         ])
     }
 
-    private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)]) async throws {
+    func testSmallFloodDisplacementTileDiskCoverage() async throws {
+        // Straight red stays (1, 0) in R/G even at half opacity. The map
+        // therefore moves the image by (-scale/2, +scale/2) before clipping.
+        let pass = "feDisplacementMap in='SourceGraphic' in2='map' xChannelSelector='R' yChannelSelector='G'"
+        try await checkTiledDisks("flood-displacement-tile", [
+            (-8, 8, "\(pass) scale='16'"),
+            (8, -8, "\(pass) scale='-16'")
+        ], setup: "<feFlood flood-color='red' flood-opacity='0.5' result='map'/>")
+    }
+
+    private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)],
+                                 setup: String = "") async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]
         for alpha in [1.0, 0.8] {
             let disk = #"<circle cx="64" cy="48" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
@@ -7492,6 +7503,7 @@ extension ComparisonTests {
                 let drawing = try scene("""
                 <svg width="128" height="96">
                   <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="96">
+                    \(setup)
                     <\(primitive) x="43" y="27" width="40" height="40" result="cell"/>
                     <feTile in="cell"/>
                   </filter>
