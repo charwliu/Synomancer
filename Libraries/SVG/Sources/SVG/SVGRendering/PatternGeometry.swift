@@ -16,49 +16,56 @@ extension SVGScene {
             .map { ($0.rect.outline, $0.paint) }
     }
 
-    // Return the visible boundary stroke only when the definition is a
-    // single cell frame. Translation changes its phase, not its pen width.
-    private func gridStroke(_ id: SVGInstance, tile: Rect2D, depth: Int = 0) -> (ink: Brush, inset: Double)? {
+    // Match the frame and its pen in tile coordinates. An axis-aligned
+    // reflection changes the order of the edges but not the inset signs.
+    private func gridStroke(_ id: SVGInstance, tile: Rect2D, depth: Int = 0) -> (ink: Brush, inset: Size2D)? {
         guard depth < 8, let commands = table[id], commands.count <= 32 else { return nil }
-        let w = tile.size.width, h = tile.size.height
-        var offsets = [Point2D(x: 0, y: 0)]
-        var result: (Brush, Double)?
-        var underlay: Double?
+        var stack = [Affine2D.identity]
+        var result: (Brush, Size2D)?
+        var underlay: Size2D?
         for command in commands {
-            guard let offset = offsets.last else { return nil }
-            let x = tile.origin.x - offset.x, y = tile.origin.y - offset.y
+            guard let current = stack.last else { return nil }
             switch command {
-            case .push(_, let t) where t.a == 1 && t.d == 1 && t.b == 0 && t.c == 0:
-                offsets.append(Point2D(x: offset.x + t.tx, y: offset.y + t.ty))
+            case .push(_, let t):
+                guard t.b == 0, t.c == 0, t.a != 0, t.d != 0,
+                      let next = try? Geometry64.compose(current, t) else { return nil }
+                stack.append(next)
             case .pop:
-                guard offsets.count > 1 else { return nil }
-                offsets.removeLast()
+                guard stack.count > 1 else { return nil }
+                stack.removeLast()
             case .pattern(_, _, let child, let cell, let t):
                 // The nested fill is clipped to its own path. Its entire ink
                 // must lie inside the later opaque stroke on this same lattice.
-                guard result == nil, underlay == nil, cell.size == tile.size,
-                      t.a == 1, t.d == 1, t.b == 0, t.c == 0,
-                      cell.origin.x + t.tx == x, cell.origin.y + t.ty == y,
+                guard result == nil, underlay == nil, t.b == 0, t.c == 0,
+                      let placement = try? Geometry64.compose(current, t),
+                      (try? placement.enclosing(cell)) == tile,
                       let inner = gridStroke(child, tile: cell, depth: depth + 1) else { return nil }
-                underlay = inner.inset
+                underlay = Size2D(width: abs(placement.a) * inner.inset.width,
+                                  height: abs(placement.d) * inner.inset.height)
             case .path(let path, let paint, false):
                 guard result == nil, paint.fill == nil, let stroke = paint.stroke,
                       let style = paint.style, style.dash.isEmpty,
-                      PatternGeometry.rectangle(path) == Rect2D(origin: Point2D(x: x, y: y), size: tile.size),
-                      style.width < min(w, h) else { return nil }
+                      let frame = PatternGeometry.rectangle(path),
+                      (try? current.enclosing(frame)) == tile,
+                      style.width < min(frame.size.width, frame.size.height) else { return nil }
                 let alpha: Double
                 switch stroke {
                 case .solid(let color): alpha = color.components.w
                 case .color(let color): alpha = color.channels.w
                 default: return nil
                 }
-                let inset = style.width / 2
-                if let underlay, alpha != 1 || underlay > inset { return nil }
+                let inset = Size2D(width: abs(current.a) * (style.width / 2),
+                                   height: abs(current.d) * (style.width / 2))
+                guard inset.width > 0, inset.height > 0,
+                      inset.width < tile.size.width / 2, inset.height < tile.size.height / 2 else { return nil }
+                if let underlay {
+                    guard alpha == 1, underlay.width <= inset.width, underlay.height <= inset.height else { return nil }
+                }
                 result = (stroke, inset)
             default: return nil
             }
         }
-        return offsets.count == 1 ? result : nil
+        return stack.count == 1 ? result : nil
     }
 
     // Record the holes together so fractional seams and intersections
@@ -92,7 +99,7 @@ extension SVGScene {
             try Task.checkCancellation()
             for column in Int(left)..<Int(right) {
                 let l = x + Double(column) * w, t = y + Double(row) * h
-                rectangle(l + inset, t + inset, l + w - inset, t + h - inset)
+                rectangle(l + inset.width, t + inset.height, l + w - inset.width, t + h - inset.height)
             }
         }
         return (grid, try Paint(fill: ink, rule: .evenOdd), Int(cells))

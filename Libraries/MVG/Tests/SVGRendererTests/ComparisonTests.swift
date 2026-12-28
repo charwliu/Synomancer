@@ -9507,20 +9507,21 @@ extension ComparisonTests {
     }
 }
 
-// The clipped half-strokes on adjacent cells form a 2.5 px continuous
+// The clipped half-strokes on adjacent cells form a continuous
 // stripe. Compute its intersection with each pixel, independent of MVG.
 func checkGridInterior(_ bytes: [UInt8], name: String, rows: Range<Int> = 55..<445,
                        phaseX: Double = 0, phaseY: Double = 0,
+                       halfWidth: Double = 1.25, halfHeight: Double = 1.25,
                        file: StaticString = #filePath, line: UInt = #line) {
-    func overlap(_ index: Int, period: Double, phase: Double) -> Double {
+    func overlap(_ index: Int, period: Double, phase: Double, radius: Double) -> Double {
         let start = Double(index) - phase
         let center = ((start + 0.5) / period).rounded() * period
-        return max(0, min(start + 1, center + 1.25) - max(start, center - 1.25))
+        return max(0, min(start + 1, center + radius) - max(start, center - radius))
     }
     for y in rows {
-        let v = overlap(y, period: 62.5, phase: phaseY)
+        let v = overlap(y, period: 62.5, phase: phaseY, radius: halfHeight)
         for x in 105..<395 {
-            let u = overlap(x, period: 100, phase: phaseX)
+            let u = overlap(x, period: 100, phase: phaseX, radius: halfWidth)
             let area = u + v - u * v
             let i = (y * 500 + x) * 4
             let expected: [UInt8] = [0, UInt8((128 * area).rounded()), 0, UInt8((255 * area).rounded())]
@@ -9618,6 +9619,41 @@ extension ComparisonTests {
             } else {
                 XCTAssertEqual(Double(bytes[i]), 127.5, accuracy: 0.5)
                 XCTAssertEqual(Double(bytes[i + 2]), 127.5, accuracy: 0.5)
+            }
+        }
+    }
+}
+
+extension ComparisonTests {
+    func testScaledBoundaryGrid() async throws {
+        let windows = try [
+            PixelRegion(x: 88, y: 47, width: 311, height: 280),
+            PixelRegion(x: 97, y: 113, width: 215, height: 287)
+        ]
+        for (label, viewport, transform, w, h, rx, ry) in [
+            ("viewBox", "viewBox='0 0 20 25' preserveAspectRatio='none'", "translate(0 0)", 20, 25, 2.5, 1.25),
+            ("mirror", "", "translate(40 0) scale(-2 1)", 20, 25, 2.5, 1.25),
+            ("vertical", "", "translate(0 25) scale(1 -0.5)", 40, 50, 1.25, 0.625)
+        ] {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <pattern id="p" patternUnits="userSpaceOnUse" width="40" height="25" \(viewport)>
+                <g transform="\(transform)">
+                  <rect width="\(w)" height="\(h)" fill="none" stroke="green"/>
+                </g>
+              </pattern>
+              <rect x="20" y="20" width="160" height="160" fill="url(#p)"/>
+            </svg>
+            """)
+            let bytes = try await compare(drawing, label: "scaled-grid-\(label)", replayRegions: windows)
+            checkGridInterior(bytes, name: label, halfWidth: rx, halfHeight: ry)
+            let quartz = try system(drawing, 500, 500)
+            for (x, y) in [(105, 60), (105, 61), (198, 55), (198, 61), (198, 123)] {
+                let i = 4 * (y * 500 + x)
+                for channel in 0..<4 {
+                    XCTAssertEqual(Double(quartz[i + channel]), Double(bytes[i + channel]), accuracy: 1,
+                                   "\(label) (\(x),\(y)) channel \(channel)")
+                }
             }
         }
     }

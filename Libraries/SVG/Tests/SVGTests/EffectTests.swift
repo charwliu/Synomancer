@@ -779,6 +779,34 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testNestedBoundaryGridChecksBothScaledInsets() throws {
+        for (width, height, transform, pen, covered) in [
+            (20, 25, "scale(2 1)", 1.0, true),
+            (20, 25, "scale(2 1)", 1.5, false),
+            (40, 5, "translate(0 25) scale(1 -5)", 0.5, false),
+            (40, 5, "translate(0 25) scale(1 -5)", 0.25, true)
+        ] {
+            let drawing = try scene("""
+                <pattern id="p" width="\(width)" height="\(height)" patternUnits="userSpaceOnUse"
+                         patternTransform="\(transform)">
+                  <rect width="\(width)" height="\(height)" fill="none" stroke="red" stroke-width="\(pen)"/>
+                </pattern>
+                <pattern id="q" width="40" height="25" patternUnits="userSpaceOnUse">
+                  <rect width="40" height="25" fill="url(#p)" stroke="blue" stroke-width="2"/>
+                </pattern>
+                <rect width="80" height="50" fill="url(#q)"/>
+                """)
+            let command = try XCTUnwrap(drawing.commands.first { if case .pattern = $0 { true } else { false } })
+            guard case .pattern(let path, _, let id, let tile, let mapping) = command else { return XCTFail() }
+            // Two rows and two columns plus one cell of padding on each side.
+            var budget = 16
+            let grid = try drawing.boundaryGrid(path, content: id, tile: tile, mapping: mapping,
+                                                limit: 16, budget: &budget)
+            XCTAssertEqual(grid?.cells, covered ? 16 : nil, "\(transform) pen=\(pen)")
+            XCTAssertEqual(budget, covered ? 0 : 16)
+        }
+    }
+
     func testRectangularPatternRespectsCellAndTargetBounds() throws {
         let source = try scene("""
             <pattern id="p" x="1.25" y="2.5" width="5.5" height="4" patternUnits="userSpaceOnUse">
