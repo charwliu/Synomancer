@@ -158,6 +158,8 @@ struct Encoding {
                     } else {
                         flags |= draw.path.curveStyle(transform: t, isClip: false)
                     }
+                case .paint(.solid) where draw.path.pageFill:
+                    flags |= draw.path.ovalStyle(transform: t, usage: .translucentFill)
                 case .clip(.clip, 1) where translucentDepth == nil:
                     flags |= draw.path.curveStyle(transform: t, isClip: true)
                 default: break
@@ -459,7 +461,7 @@ private extension VectorPath {
         return 0
     }
 
-    enum OvalUsage { case fill, clip, translucentGroup }
+    enum OvalUsage { case fill, clip, translucentGroup, translucentFill }
 
     // Only refine a complete four-arc contour. A path with independent
     // subpaths or straight edges must keep its existing winding coverage.
@@ -474,10 +476,10 @@ private extension VectorPath {
         var longChords = true
         // For ordinary page disks, limit the cubic quarter-circle's radial
         // overshoot (~0.000273 R) to 1/32 pixel: chord <= 160, R <= 113.14.
-        let pageDisk = usage == .fill && pageFill
-        // Small disks inside opacity groups (including marker instances)
-        // still expose chord error after compositing.
-        let minCircularChord: Float = usage == .translucentGroup ? 16 : 32
+        let pageDisk = (usage == .fill || usage == .translucentFill) && pageFill
+        // Small page disks need the same detail whether opacity comes
+        // from the fill, a surrounding group, or neither.
+        let minCircularChord: Float = (pageDisk || usage == .translucentGroup) ? 16 : 32
         var circularCoverage = usage != .fill || coverageInput || pageDisk
         var from = start
         for command in commands[1...4] {
@@ -496,6 +498,7 @@ private extension VectorPath {
             from = end
         }
         guard from == start else { return 0 }
+        if usage == .translucentFill { return circularCoverage ? 0x0010_0000 : 0 }
         // Only refine mid-sized disks in translucent groups. Keep their
         // existing large-oval and noncircular coverage paths unchanged.
         if usage == .translucentGroup && longChords { return 0 }

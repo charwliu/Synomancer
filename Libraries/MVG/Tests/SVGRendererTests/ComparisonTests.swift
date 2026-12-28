@@ -6995,19 +6995,31 @@ extension ComparisonTests {
     }
 
     func testSmallTranslucentMarkerCoverage() async throws {
+        try await checkSmallMarkerCoverage(attribute: "opacity", alpha: 0.8)
+    }
+
+    func testSmallOpaqueMarkerCoverage() async throws {
+        try await checkSmallMarkerCoverage(attribute: "opacity", alpha: 1)
+    }
+
+    func testSmallFillOpacityMarkerCoverage() async throws {
+        try await checkSmallMarkerCoverage(attribute: "fill-opacity", alpha: 0.8)
+    }
+
+    private func checkSmallMarkerCoverage(attribute: String, alpha: Double) async throws {
         // painting/shape-rendering/path-with-marker.svg. Remove the star's
         // fill and frame to isolate all five half-pixel marker placements.
         let drawing = try scene("""
         <svg width="500" height="500" viewBox="0 0 200 200">
           <marker id="m" refX="10" refY="10" markerWidth="20" markerHeight="20">
-            <circle cx="10" cy="10" r="6" fill="#39d" opacity=".8"/>
+            <circle cx="10" cy="10" r="6" fill="#39d" \(attribute)="\(alpha)"/>
           </marker>
           <path d="M100 15l50 160-130-100 160 0-130 100" fill="none"
                 marker-start="url(#m)" marker-mid="url(#m)" marker-end="url(#m)"
                 shape-rendering="optimizeSpeed"/>
         </svg>
         """)
-        let metal = try await compare(drawing, label: "small-marker", replayRegions: [
+        let metal = try await compare(drawing, label: "small-marker-\(attribute)-\(alpha)", replayRegions: [
             PixelRegion(x: 231, y: 19, width: 39, height: 38),
             PixelRegion(x: 109, y: 417, width: 283, height: 41)
         ])
@@ -7027,7 +7039,7 @@ extension ComparisonTests {
                 for i in coverage.indices {
                     let offset = 4 * (500 * y + cx - 15 + i)
                     for (c, value) in [51.0, 153, 221, 255].enumerated() {
-                        expected[offset + c] = UInt8((value * 0.8 * coverage[i]).rounded())
+                        expected[offset + c] = UInt8((value * alpha * coverage[i]).rounded())
                     }
                 }
             }
@@ -7037,9 +7049,9 @@ extension ComparisonTests {
             for i in expected.indices {
                 peak[i % 4] = max(peak[i % 4], abs(Int(pixels[i]) - Int(expected[i])))
             }
-            print("small marker peak", peak)
+            print("small marker peak", attribute, alpha, peak)
             for (c, value) in [51.0, 153, 221, 255].enumerated() {
-                XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * 0.8 * sqrt(2.0) / 16)))
+                XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * alpha * sqrt(2.0) / 16)))
             }
         }
     }
