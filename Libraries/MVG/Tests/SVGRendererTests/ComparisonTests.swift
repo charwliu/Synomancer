@@ -7184,17 +7184,29 @@ extension ComparisonTests {
         // A lone k2 or k3 selects exactly one surface. Make the other
         // transparent so selecting the wrong input also fails at the center.
         let clear = #"<feComponentTransfer result="empty"><feFuncA type="linear" slope="0"/></feComponentTransfer>"#
-        for (alpha, weight) in [(1.0, 1.0), (0.8, 1.0), (1.0, 0.5), (0.8, 0.5)] {
+        for (alpha, weight) in [(1.0, 1.0), (0.8, 1.0), (1.0, 0.5), (0.8, 0.5), (1.0, 0.25), (0.8, 0.25)] {
             for alphaOnly in [false, true] {
                 let input = alphaOnly ? "SourceAlpha" : "SourceGraphic"
                 let color = alphaOnly ? "black" : "#39d"
                 let rgba: SIMD4<Double> = alphaOnly ? [0, 0, 0, 255] : [51, 153, 221, 255]
                 var direct = [UInt8]()
-                for (name, steps) in [
+                var cases = [
                     ("direct", ""),
                     ("front", clear + #"<feComposite in="\#(input)" in2="empty" operator="arithmetic" k2="\#(weight)"/>"#),
                     ("back", clear + #"<feComposite in="empty" in2="\#(input)" operator="arithmetic" k3="\#(weight)"/>"#)
-                ] {
+                ]
+                if weight == 0.25 {
+                    let front = clear + #"<feComposite in="\#(input)" in2="empty" operator="arithmetic" k2="0.5" result="half"/>"#
+                    let back = clear + #"<feComposite in="empty" in2="\#(input)" operator="arithmetic" k3="0.5" result="half"/>"#
+                    let copy = #"<feComposite in="half" in2="empty" operator="arithmetic" k2="1" result="copy"/>"#
+                    cases += [
+                        ("front-back", front + #"<feComposite in="empty" in2="half" operator="arithmetic" k3="0.5"/>"#),
+                        ("back-front", back + #"<feComposite in="half" in2="empty" operator="arithmetic" k2="0.5"/>"#),
+                        ("copy-back", front + copy + #"<feComposite in="empty" in2="copy" operator="arithmetic" k3="0.5"/>"#),
+                        ("reuse", front + #"<feOffset in="empty"/><feOffset in="half" result="alias"/><feComposite in="alias" in2="empty" operator="arithmetic" k2="0.5"/>"#)
+                    ]
+                }
+                for (name, steps) in cases {
                     let paint = steps.isEmpty ? "fill='\(color)'" : "fill='#39d' filter='url(#copy)'"
                     // Attenuate after rasterizing the paint, just as the filter does.
                     let disk = #"<circle cx="32" cy="32" r="15" \#(paint) fill-opacity="\#(alpha)"/>"#
@@ -7210,7 +7222,14 @@ extension ComparisonTests {
                     let label = "small-copy-\(input)-\(name)-\(alpha)-\(weight)"
                     let pixels = try await checkSmallDisk(drawing, label: label, alpha: alpha * weight, rgba: rgba)
                     if steps.isEmpty { direct = pixels }
-                    else { XCTAssertTrue(pixels == direct, label) }
+                    else if pixels.count != direct.count {
+                        XCTFail("\(label) unexpected byte count \(pixels.count), expected \(direct.count)")
+                    } else if pixels != direct {
+                        let changed = pixels.indices.filter { pixels[$0] != direct[$0] }
+                        let alphaChanges = changed.filter { $0 % 4 == 3 }.count
+                        let peak = changed.map { abs(Int(pixels[$0]) - Int(direct[$0])) }.max() ?? 0
+                        XCTFail("\(label) changed=\(changed.count) alpha=\(alphaChanges) peak=\(peak)")
+                    }
                 }
             }
         }

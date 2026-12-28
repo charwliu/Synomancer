@@ -336,7 +336,8 @@ extension RasterPlan {
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
                 preciseInputs.insert(index - 1)
             case .composite(let pass, _):
-                if let input = pass.scaledInput, input.weight < 1 {
+                // A unit copy between attenuations must also retain the unrounded input.
+                if let input = pass.scaledInput, input.weight < 1 || preciseInputs.contains(index) {
                     preciseInputs.insert(input.index)
                 }
             case .reference(let source) where preciseInputs.contains(index):
@@ -351,6 +352,7 @@ extension RasterPlan {
         // Compute jobs execute immediately before the next vector batch. Every
         // intermediate is an ordinary budgeted surface retained by MetalWork.
         func step(_ plan: inout RasterPlan, _ values: [Float], other: Int? = nil,
+                  preciseOutput: Bool = false,
                   intermediate: Bool = false, turbulence: LayerTurbulence? = nil, scanAxis: Int? = nil,
                   compensatedScan: Bool = false, reusing target: Int? = nil) throws {
             try Task.checkCancellation()
@@ -358,7 +360,7 @@ extension RasterPlan {
             let id = target ?? plan.surfaces.count
             if target == nil {
                 plan.surfaces.append(Surface(width: rect.width, height: rect.height,
-                                             floating: plan.wide || floatOffset || intermediate || scanAxis != nil,
+                                             floating: plan.wide || floatOffset || preciseOutput || intermediate || scanAxis != nil,
                                              halfPrecision: intermediate && !plan.wide && scanAxis == nil))
             }
             plan.effects[plan.batches.count, default: []].append(
@@ -517,15 +519,17 @@ extension RasterPlan {
                 output = results[pass.source]
                 // Scaling premultiplied RGBA preserves straight RGB. A transfer
                 // round trip can move exact half-byte ties across the boundary.
-                let attenuated = (pass.scaledInput?.weight ?? 1) < 1
-                var values: [Float] = [12, Float(pass.operation.rawValue), attenuated ? 0 : transfer(linear),
+                let input = pass.scaledInput
+                let preciseOutput = input != nil && preciseInputs.contains(index)
+                let scaleOnly = preciseOutput || (input?.weight ?? 1) < 1
+                var values: [Float] = [12, Float(pass.operation.rawValue), scaleOnly ? 0 : transfer(linear),
                     pass.sourceAlpha ? 1 : 0, pass.backdropAlpha ? 1 : 0,
                     k.x, k.y, k.z, k.w, box.x, box.y, box.z, box.w, pass.inputCrop == nil ? 0 : 1]
                 if let inputCrop = pass.inputCrop {
                     let prior = pixelBounds(inputCrop)
                     values.append(contentsOf: [prior.x, prior.y, prior.z, prior.w])
                 }
-                try step(&self, values, other: results[pass.backdrop])
+                try step(&self, values, other: results[pass.backdrop], preciseOutput: preciseOutput)
             case .displace(let pass, let linear):
                 guard results.indices.contains(pass.source), results.indices.contains(pass.map),
                       (0...3).contains(pass.channels.x), (0...3).contains(pass.channels.y) else {
