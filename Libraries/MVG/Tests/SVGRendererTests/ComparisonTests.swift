@@ -7539,6 +7539,21 @@ extension ComparisonTests {
             """, definitions: "<rect id='lime' width='128' height='96' fill='lime'/>")
     }
 
+    func testSmallImageBlendTileDiskCoverage() async throws {
+        // The image paints only the top-left corner, outside either tile's
+        // source footprint. Both blend orders must preserve the original disk.
+        for (name, front, back) in [("front", "SourceGraphic", "image"),
+                                   ("back", "image", "SourceGraphic")] {
+            try await checkTiledDisks("image-blend-\(name)-tile", [
+                (-8, 8, "feOffset in='disk' dx='-8' dy='8'"),
+                (8, -8, "feOffset in='disk' dx='8' dy='-8'")
+            ], setup: """
+                <feImage href="#corner" result="image"/>
+                <feBlend in="\(front)" in2="\(back)" mode="multiply" result="disk"/>
+                """, definitions: "<rect id='corner' width='12' height='12' fill='lime'/>")
+        }
+    }
+
     private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)],
                                  setup: String = "", definitions: String = "") async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]

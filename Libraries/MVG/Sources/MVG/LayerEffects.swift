@@ -429,7 +429,7 @@ extension PageReplay {
             }
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
-        // Displacement and compositing can read retained content before
+        // Displacement, blending and compositing can read retained content before
         // a later offset or tile consumes the combined result.
         let preciseContent: Bool
         if unclipped, layer.inputs.count == 1, let slot = layer.inputs.keys.first,
@@ -437,6 +437,10 @@ extension PageReplay {
             let remaining = layer.filters.dropFirst(slot + 1)
             let readsContent = remaining.last?.combinesInputsPointwise == true || remaining.contains {
                 switch $0 {
+                // A blend reads its saved operand by index. The current
+                // operand can also be restored by a preceding reference.
+                case .blend(let saved, _, _, _), .reference(let saved):
+                    return saved < slot
                 case .displace(let pass, _):
                     return pass.source < slot || pass.map < slot
                 case .composite(let pass, _) where $0.combinesInputsPointwise:
