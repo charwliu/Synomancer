@@ -7511,6 +7511,52 @@ final class ProgramTests: XCTestCase {
         _ = try await pixels(edited)
     }
 
+    @MainActor func testKnockoutSoftMaskUsesShapeEvenAtZeroOpacity() async throws {
+        func pixels(_ data: Data, _ width: Int) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: CGFloat(width))
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func cut(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 24, y: 33, width: 2, height: 4)]], style: .blackout).data
+        }
+        for (kind, alpha) in [("Alpha", "1"), ("Luminosity", ".5")] {
+            for angle in [0, 90] {
+                func sample(knockout: Bool) -> Data {
+                    let background = knockout ? "f" : "5 4 20 12 re f*"
+                    let body = """
+                        q 1 0 0 1 18 25 cm 1 0 0 rg 0 0 30 20 re \(background)
+                        /Half gs 0 1 0 rg 5 4 20 12 re f Q
+                        """
+                    return transparencyPage(body, rotation: angle, pageGroup: "/K \(knockout) /CS /DeviceRGB",
+                        state: "/ca \(alpha) /SMask << /S /\(kind) /G 10 0 R >>", form: "1 g 10 0 10 20 re f")
+                }
+                let original = sample(knockout: true), reference = sample(knockout: false)
+                for width in angle == 0 ? [80, 240] : [60, 180] {
+                    let actual = try await pixels(original, width)
+                    let expected = try await pixels(reference, width)
+                    XCTAssertEqual(actual, expected, "\(kind), \(angle), \(width)")
+                    if width == 80 {
+                        func rgb(_ x: Int) -> [UInt8] {
+                            let i = (35 * width + x) * 4
+                            return [actual[i + 2], actual[i + 1], actual[i]]
+                        }
+                        XCTAssertEqual(rgb(12), [255, 0, 0])
+                        XCTAssertEqual(rgb(17), [255, 255, 255])
+                        XCTAssertEqual(rgb(25), kind == "Alpha" ? [0, 255, 0] : [127, 255, 127])
+                    }
+                }
+                let saved = try cut(original)
+                let reopened = try await pixels(saved, 240)
+                let control = try await pixels(cut(reference), 240)
+                XCTAssertEqual(reopened, control, "\(kind), \(angle)")
+                if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("knockout-mask-\(kind)-\(angle).pdf"))
+                }
+            }
+        }
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
         for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
@@ -7525,7 +7571,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(masked)) { error in
             XCTAssertTrue(String(describing: error).contains("knockout"), "\(error)")
         }
-        let soft = transparencyPage("/Half gs 0 0 30 30 re f", pageGroup: "/K true",
+        let soft = transparencyPage("/Half gs /Layer Do", pageGroup: "/K true",
                                     state: "/SMask << /S /Alpha /G 10 0 R >>")
         XCTAssertThrowsError(try program(soft)) { error in
             XCTAssertTrue(String(describing: error).contains("knockout"), "\(error)")

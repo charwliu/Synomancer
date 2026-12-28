@@ -202,7 +202,8 @@ extension Interpreter {
                     }
                 }
                 opaqueKnockoutImages.insert(id)
-            case .beginSoftMask, .endSoftMask, .transformedStroke: throw unsupported
+            case .beginSoftMask, .endSoftMask: mixed = true
+            case .transformedStroke: throw unsupported
             }
         }
         if mixed { return try resolveKnockoutFills(start: start) }
@@ -289,6 +290,7 @@ extension Interpreter {
         var clip = RedactionClip(pageRect)
         var stack = [RedactionClip]()
         var shapes = [Int: CGPath]()
+        var masked = false
         var budget = 500_000
         func charge(_ path: CGPath) throws {
             path.applyWithBlock { _ in budget -= 1 }
@@ -316,6 +318,17 @@ extension Interpreter {
                 commands[i] = .path(outline, try Paint(fill: paint.stroke))
             }
             switch commands[i] {
+            case .beginSoftMask:
+                // appendPaint wraps one object. A masked subgroup would
+                // require the combined shape of all its children.
+                guard !masked, i + 2 < commands.count, case .endSoftMask = commands[i + 2] else {
+                    throw PDFUnsupported("knockout mask group")
+                }
+                switch commands[i + 1].drawing.command {
+                case .path, .text: masked = true
+                default: throw PDFUnsupported("knockout mask object")
+                }
+            case .endSoftMask: masked = false
             case .save: stack.append(clip)
             case .restore: clip = try require(stack.popLast(), "knockout clip")
             case .clip(let path, let rule):
@@ -331,7 +344,9 @@ extension Interpreter {
                 guard paint.stroke == nil, case .solid(let color) = paint.fill else {
                     throw PDFUnsupported("mixed knockout stroke")
                 }
-                if color.components.w < 1 {
+                // AIS is false. The mask changes opacity only, so even
+                // fully masked parts of the shape erase earlier paint.
+                if masked || color.components.w < 1 {
                     let ink = try shape(path, paint.rule)
                     let clipped = try clip.intersect(ink, rule: .nonZero, budget: &budget)
                     try charge(clipped)
