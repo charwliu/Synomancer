@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFKit
+import class PDFCore.PDFEditingDocument
 
 enum ReaderPDFEditing {
     enum Change {
@@ -189,26 +190,23 @@ enum ReaderPDFEditing {
 
     @concurrent
     static func exportPages(_ request: PageExport, source: Data, pageIDs: [String]) async throws -> ExportedPages {
+        try Task.checkCancellation()
         let allPages = Set(pageIDs)
-        guard allPages.count == pageIDs.count else { throw ReaderFailure.unsupportedPDFEdit }
-
-        func subset(_ ids: Set<String>) throws -> Data {
-            try Task.checkCancellation()
-            guard !ids.isEmpty, ids.isSubset(of: allPages), let copy = PDFDocument(data: source)
-            else { throw ReaderFailure.unsupportedPDFEdit }
-            let retained = try apply(.retain(ids), document: copy, pageIDs: pageIDs)
-            let bytes = try ReaderPDFExportData.normalized(ReaderPDFExportData.representation(of: copy))
-            guard PDFDocument(data: bytes)?.pageCount == retained.count else { throw ReaderFailure.unsupportedPDFEdit }
-            try Task.checkCancellation()
-            return bytes
+        guard allPages.count == pageIDs.count, let provider = CGDataProvider(data: source as CFData),
+              let raw = CGPDFDocument(provider), raw.numberOfPages == pageIDs.count else {
+            throw ReaderFailure.unsupportedPDFEdit
         }
-
+        let editor = try PDFEditingDocument(data: source)
+        let revision = await editor.revision
         switch request {
         case .extract(let ids):
-            return try .extracted(subset(ids))
+            guard !ids.isEmpty, ids.isSubset(of: allPages) else { throw ReaderFailure.unsupportedPDFEdit }
+            let numbers = Set(pageIDs.indices.filter { ids.contains(pageIDs[$0]) }.map { $0 + 1 })
+            return try await .extracted(editor.exportPages(numbers, expected: revision))
         case .split(let page):
             guard let index = pageIDs.firstIndex(of: page), index > 0 else { throw ReaderFailure.unsupportedPDFEdit }
-            return try .split(at: index, earlier: subset(Set(pageIDs[..<index])), later: subset(Set(pageIDs[index...])))
+            let parts = try await editor.split(before: index + 1, expected: revision)
+            return .split(at: index, earlier: parts.earlier, later: parts.later)
         }
     }
 

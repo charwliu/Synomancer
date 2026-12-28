@@ -32,7 +32,13 @@ struct ViewerPages: View {
     @State private var selection = Set<Int>()
     @State private var destination = ""
     @State private var confirmDelete = false
-    @State private var preparing: Set<Int>?
+    private enum ExportRequest: Equatable {
+        case extract(Set<Int>)
+        case split(before: Int)
+    }
+    @State private var preparing: ExportRequest?
+    @State private var parts = [PDFCopy]()
+    @State private var exportingParts = false
     @State private var exportCopy: PDFCopy?
     @State private var exporting = false
     @State private var exportError: String?
@@ -67,7 +73,10 @@ struct ViewerPages: View {
                 Spacer()
                 if preparing != nil { ProgressView().controlSize(.small) }
                 Menu {
-                    Button("Export selected pages…") { preparing = selection }
+                    Button("Export selected pages…") { preparing = .extract(selection) }
+                    if selection.count == 1, let page = selection.first, page > 1 {
+                        Button("Split before page \(page)…") { preparing = .split(before: page) }
+                    }
                     Button("Rotate clockwise") { apply(.rotateClockwise) }
                     Button("Rotate counterclockwise") { apply(.rotateCounterclockwise) }
                     Button("Delete selected pages", role: .destructive) { confirmDelete = true }
@@ -161,14 +170,23 @@ struct ViewerPages: View {
             }
         }
         .padding()
-        .disabled(preparing != nil || exporting)
+        .disabled(preparing != nil || exporting || exportingParts)
         .task(id: preparing) {
-            guard let pages = preparing, let editor = revision.editor else { return }
+            guard let request = preparing, let editor = revision.editor else { return }
             do {
-                let bytes = try await editor.exportPages(pages, expected: revision.id)
-                try Task.checkCancellation()
-                exportCopy = PDFCopy(bytes)
-                exporting = true
+                switch request {
+                case .extract(let pages):
+                    let bytes = try await editor.exportPages(pages, expected: revision.id)
+                    try Task.checkCancellation()
+                    exportCopy = PDFCopy(bytes)
+                    exporting = true
+                case .split(let page):
+                    let output = try await editor.split(before: page, expected: revision.id)
+                    try Task.checkCancellation()
+                    parts = [PDFCopy(output.earlier, filename: "Pages 1-\(page - 1).pdf"),
+                             PDFCopy(output.later, filename: "Pages \(page)-\(revision.reader.count).pdf")]
+                    exportingParts = true
+                }
             } catch {
                 if !Task.isCancelled { exportError = String(describing: error) }
             }
@@ -179,6 +197,11 @@ struct ViewerPages: View {
             exportCopy = nil
             if case .failure(let error) = result { exportError = error.localizedDescription }
         }
+        .fileExporter(isPresented: $exportingParts, documents: parts, contentType: .pdf) { result in
+            if case .failure(let error) = result { exportError = error.localizedDescription }
+        }
+        .onChange(of: exportingParts) { if !exportingParts { parts.removeAll() } }
+        .onChange(of: exporting) { if !exporting { exportCopy = nil } }
         .alert("Page export failed", isPresented: Binding(
             get: { exportError != nil }, set: { if !$0 { exportError = nil } }
         )) {

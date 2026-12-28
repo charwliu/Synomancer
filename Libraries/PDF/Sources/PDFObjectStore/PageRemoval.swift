@@ -22,6 +22,7 @@ extension PDFObjectStore {
             if try pruning.outlines(ref, depth: 0) == 0 { catalog.removeValue(forKey: "Outlines") }
         }
         guard try pruning.pages(tree, depth: 0) == order.count else { throw PDFObjectError.invalid }
+        try pruning.pruneForm(&catalog, patch: &patch)
         patch["PageLabels"] = try labelTree(catalog, order: order, duplicateOf: nil)
         try replace(id, with: Self.encode(catalog, replacing: patch))
         return order
@@ -35,6 +36,8 @@ private final class Removal {
     var names = Set<Data>()
     var legacy = Set<String>()
     var visited = Set<Ref>()
+    var discardedWidgets = Set<Ref>()
+    var fieldNodes = Set<Ref>()
     var remaining = 1_000_000
 
     init(store: PDFObjectStore, removed: Set<Ref>) {
@@ -79,7 +82,11 @@ private final class Removal {
                     let annotation = try store.dictionary(item)
                     guard let kind = annotation["Subtype"]?.name else { throw PDFObjectError.invalid }
                     if discarded {
-                        if kind == "Widget" { throw PDFObjectError.unsupported }
+                        if kind == "Widget" {
+                            guard let widget = item.reference, discardedWidgets.insert(widget).inserted else {
+                                throw PDFObjectError.unsupported
+                            }
+                        }
                         continue
                     }
                     if kind == "Link", try removesLink(annotation) { continue }
@@ -104,6 +111,71 @@ private final class Removal {
             try store.replace(ref, with: PDFObjectStore.encode(fields, replacing: patch))
         }
         return count
+    }
+
+    // A widget can be referenced by both its page and the catalog's field tree.
+    // Prune the latter before validating reachability of discarded objects.
+    func pruneForm(_ catalog: inout PDFDictionary, patch: inout [String: Data]) throws {
+        guard !discardedWidgets.isEmpty, let formValue = catalog["AcroForm"] else { return }
+        let form = try store.dictionary(formValue)
+        guard let fields = form["Fields"], form["XFA"] == nil, form["CO"] == nil else {
+            throw PDFObjectError.unsupported
+        }
+        let roots = try array(fields)
+        let kept = try roots.filter { try keepField($0, inheritedType: nil, depth: 0) }
+        if kept.isEmpty {
+            catalog.removeValue(forKey: "AcroForm")
+        } else if kept.count != roots.count {
+            let encoded = try PDFObjectStore.encode(form, replacing: ["Fields": token(kept.map(\.raw))])
+            if let ref = formValue.reference {
+                try store.replace(ref, with: encoded)
+            } else {
+                patch["AcroForm"] = encoded
+            }
+        }
+    }
+
+    func keepField(_ value: PDFValue, inheritedType: String?, depth: Int) throws -> Bool {
+        try step(depth)
+        guard let ref = value.reference, fieldNodes.insert(ref).inserted else { throw PDFObjectError.unsupported }
+        let field = try store.dictionary(value)
+        if discardedWidgets.contains(ref) {
+            guard field["Kids"] == nil else { throw PDFObjectError.unsupported }
+            return false
+        }
+        guard let kids = field["Kids"] else { return true }
+        let type = field["FT"]?.name ?? inheritedType
+        let children = try array(kids)
+        let indices = try children.indices.filter {
+            try keepField(children[$0], inheritedType: type, depth: depth + 1)
+        }
+        if indices.count == children.count { return true }
+        if indices.isEmpty { return false }
+        let kept = indices.map { children[$0] }
+        var patch = ["Kids": try token(kept.map(\.raw))]
+        if type == "Btn" {
+            if let options = field["Opt"] {
+                let entries = try array(options)
+                guard entries.count == children.count else { throw PDFObjectError.unsupported }
+                patch["Opt"] = try token(indices.map { entries[$0].raw })
+            }
+            // A selected radio option may have lived only on a removed page.
+            // Preserve a value if a surviving widget still offers that appearance.
+            for key in ["V", "DV"] {
+                guard let raw = field[key] else { continue }
+                guard let state = try store.resolve(raw).name else { throw PDFObjectError.unsupported }
+                if state == "Off" { continue }
+                let supported = try kept.contains { child in
+                    let widget = try store.dictionary(child)
+                    if widget["AS"]?.name == state { return true }
+                    guard let ap = widget["AP"], let normal = try store.dictionary(ap)["N"] else { return false }
+                    return try store.dictionary(normal)[state] != nil
+                }
+                if !supported { patch[key] = Data("/Off".utf8) }
+            }
+        }
+        try store.replace(ref, with: PDFObjectStore.encode(field, replacing: patch))
+        return true
     }
 
     func removesLink(_ fields: PDFDictionary) throws -> Bool {

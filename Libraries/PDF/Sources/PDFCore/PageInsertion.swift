@@ -27,6 +27,19 @@ extension PDFEditingDocument {
         return copy
     }
 
+    /// Split before a one-based physical page. Both copies use the same
+    /// revision and are fully rebuilt before either is returned to the caller.
+    public func split(before page: Int, expected: UUID) throws -> (earlier: Data, later: Data) {
+        guard revision == expected, calculation == nil else { throw PDFUnsupported("stale edit") }
+        let count = try Self.open(data).numberOfPages
+        guard page > 1, page <= count else { throw PDFUnsupported("split boundary") }
+        let earlier = try exportPages(Set(1..<page), expected: expected)
+        try Task.checkCancellation()
+        let later = try exportPages(Set(page...count), expected: expected)
+        try Task.checkCancellation()
+        return (earlier, later)
+    }
+
     /// Insert the complete second document after a one-based page in the first.
     public static func inserting(_ incoming: Data, into data: Data, after page: Int) throws -> Data {
         try inserting(incoming, into: data, after: page, group: nil)

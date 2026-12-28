@@ -931,6 +931,63 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try PDFEditingDocument.merging([("one", book), ("two", fixture("", catalog: "/Perms << >>"))]))
     }
 
+    @MainActor func testExportPrunesDiscardedWidgetsAndRadioValues() async throws {
+        let data = fixture("", annotation: "/Annots [13 0 R 15 0 R]", second: "",
+            secondAnnotation: "/Annots [14 0 R]", catalog: "/AcroForm 16 0 R", extraObjects: [
+                "<< /FT /Btn /Ff 32768 /T (Route) /Kids [13 0 R 14 0 R] /Opt [(A) (B)] /V /B /DV /A >>",
+                "<< /Subtype /Widget /Parent 12 0 R /P 3 0 R /Rect [20 22 32 34] /AS /Off /AP << /N << /Off 5 0 R /A 5 0 R >> >> >>",
+                "<< /Subtype /Widget /Parent 12 0 R /P 10 0 R /Rect [20 22 32 34] /AS /B /AP << /N << /Off 5 0 R /B 5 0 R >> >> >>",
+                "<< /Subtype /Widget /P 3 0 R /FT /Tx /T (Note) /V (only-on-first) /Rect [10 40 50 50] >>",
+                "<< /Fields [12 0 R 15 0 R] >>"
+            ])
+        let editor = try PDFEditingDocument(data: data)
+        let id = await editor.revision
+        for (boundary, revision) in [(1, id), (3, id), (2, UUID())] {
+            do {
+                _ = try await editor.split(before: boundary, expected: revision)
+                XCTFail("Accepted invalid split or stale revision")
+            } catch is PDFUnsupported {}
+        }
+        let parts = try await editor.split(before: 2, expected: id)
+        for number in 1...2 {
+            let bytes = number == 1 ? parts.earlier : parts.later
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: bytes as CFData)!))
+            try withExtendedLifetime(doc) {
+                let form = try XCTUnwrap(dict(try XCTUnwrap(doc.catalog), "AcroForm"))
+                let fields = try XCTUnwrap(list(form, "Fields"))
+                XCTAssertEqual(CGPDFArrayGetCount(fields), number == 1 ? 2 : 1)
+                var root: Dict?
+                XCTAssertTrue(CGPDFArrayGetDictionary(fields, 0, &root))
+                let field = try XCTUnwrap(root)
+                XCTAssertEqual(PDFCore.name(field, "V"), number == 1 ? "Off" : "B")
+                XCTAssertEqual(PDFCore.name(field, "DV"), number == 1 ? "A" : "Off")
+                XCTAssertEqual(CGPDFArrayGetCount(try XCTUnwrap(list(field, "Opt"))), 1)
+                let kids = try XCTUnwrap(list(field, "Kids"))
+                XCTAssertEqual(CGPDFArrayGetCount(kids), 1)
+                var widget: Dict?
+                XCTAssertTrue(CGPDFArrayGetDictionary(kids, 0, &widget))
+                let kept = try XCTUnwrap(widget)
+                XCTAssertEqual(dict(kept, "P"), doc.page(at: 1)?.dictionary)
+                XCTAssertEqual(PDFCore.name(kept, "AS"), number == 1 ? "Off" : "B")
+                XCTAssertEqual(bytes.range(of: Data("only-on-first".utf8)) != nil, number == 1)
+            }
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try bytes.write(to: URL(fileURLWithPath: dir).appendingPathComponent("split-form-\(number).pdf"))
+            }
+        }
+        let current = await editor.revision
+        XCTAssertEqual(current, id)
+        let solo = fixture("", annotation: "/Annots [12 0 R]", second: "",
+                           catalog: "/AcroForm << /Fields [12 0 R] >>", extraObjects: [
+                            "<< /Subtype /Widget /FT /Tx /T (Only) /Rect [10 20 40 40] /P 3 0 R >>"
+                           ])
+        let trimmed = try PDFEditingDocument.retaining(solo, pages: [2])
+        let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: trimmed as CFData)!))
+        try withExtendedLifetime(doc) {
+            XCTAssertNil(dict(try XCTUnwrap(doc.catalog), "AcroForm"))
+        }
+    }
+
     @MainActor func testViewerInsertsFileAndExportsSelectionWithoutHistory() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
