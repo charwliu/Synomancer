@@ -3622,6 +3622,66 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testExplicitImageMaskAndMatte() async throws {
+        func sample(_ key: String, _ mask: String, _ hex: String, width: Int = 4, gray: Bool = false) -> Data {
+            fixture("q 48 0 0 32 16 22 cm /P Do Q", annotation: "/Resources << /XObject << /P 10 0 R >> >>",
+                    extraObjects: ["""
+                << /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /\(gray ? "DeviceGray" : "DeviceRGB")
+                /BitsPerComponent 8 \(key) 11 0 R /Filter /ASCIIHexDecode /Length \(gray ? 5 : 13) >>
+                stream
+                \(gray ? "7FFF" : "FF7F7F7F7FFF")>
+                endstream
+                """, """
+                << /Type /XObject /Subtype /Image /Width \(width) /Height 1 \(mask)
+                /Filter /ASCIIHexDecode /Length \(hex.count + 1) >>
+                stream
+                \(hex)>
+                endstream
+                """])
+        }
+        func pixels(_ data: Data) throws -> [UInt8] {
+            try XCTUnwrap(program(data).resources.images.values.first).bytes
+        }
+        let hard = "/ImageMask true"
+        let soft = "/ColorSpace /DeviceGray /BitsPerComponent 8"
+        let source = sample("/Mask", hard, "60")
+        let expected: [UInt8] = [255,127,127,255, 0,0,0,0, 0,0,0,0, 127,127,255,255]
+        XCTAssertEqual(try pixels(source), expected)
+        XCTAssertEqual(try pixels(sample("/Mask", hard + " /Decode [1 0]", "9F")), expected)
+        XCTAssertEqual(try pixels(sample("/Mask", hard, "00", width: 1)), [255,127,127,255, 127,127,255,255])
+        let smooth = sample("/Interpolate true /Mask", hard, "00")
+        XCTAssertEqual(try pixels(smooth), [255,127,127,255, 223,127,159,255, 159,127,223,255, 127,127,255,255])
+        let grayData = sample("/SMask", soft + " /Matte [1]", "8080", width: 2, gray: true)
+        XCTAssertEqual(try pixels(grayData), [0,0,0,128, 128,128,128,128])
+        let matte = sample("/SMask", soft + " /Matte [1 1 1]", "8080", width: 2)
+        XCTAssertEqual(try pixels(matte), [128,0,0,128, 0,0,128,128])
+        XCTAssertEqual(try pixels(sample("/Mask [0 255 0 255 0 255] /SMask", soft, "FF00", width: 2)),
+                       [255,127,127,255, 0,0,0,0])
+        XCTAssertThrowsError(try program(sample("/Mask", soft, "FF00", width: 2)))
+        XCTAssertThrowsError(try program(sample("/Mask", hard + " /BitsPerComponent 2", "00")))
+        XCTAssertThrowsError(try program(sample("/Mask", hard, "00", width: 9)))
+        XCTAssertThrowsError(try program(sample("/SMask", soft + " /Matte [1 1 1]", "80808080")))
+        let editor = try PDFEditingDocument(data: source)
+        let images = try await editor.pageImages(page: 1)
+        try await editor.updatePageImage(XCTUnwrap(images.first), offset: CGSize(width: 4, height: 3))
+        let moved = await editor.data
+        XCTAssertEqual(try pixels(moved), expected)
+        let clean = try PDFRedactedCopy(source: source, pageCount: 1,
+            regions: [1: [CGRect(x: 14, y: 20, width: 52, height: 36)]], style: .erase).data
+        XCTAssertTrue(try program(clean).resources.images.isEmpty)
+        XCTAssertNil(clean.range(of: Data("FF7F7F7F7FFF".utf8)))
+        for (name, data) in [("explicit", moved), ("matte", matte), ("clean", clean)] {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            let i = (30 * 3 * 240 + 32 * 3) * 4
+            let rgb = [bytes[i + 2], bytes[i + 1], bytes[i]]
+            XCTAssertEqual(rgb, name == "matte" ? [127,127,255] : [255,255,255], name)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-\(name).pdf"))
+            }
+        }
+    }
+
     func testGrayscaleSoftMaskAndDecode() throws {
         func masked(_ extra: String) throws -> PageProgram {
             try program(fixture("/Im Do", mask: "/SMask 10 0 R", rgb: true, extraObjects: ["""
@@ -3634,7 +3694,10 @@ final class ProgramTests: XCTestCase {
         }
         XCTAssertEqual(try masked("").resources.images.values.first?.bytes, [0, 0, 0, 0, 171, 205, 239, 255])
         XCTAssertEqual(try masked("/Decode [1 0]").resources.images.values.first?.bytes, [18, 52, 86, 255, 0, 0, 0, 0])
-        XCTAssertThrowsError(try masked("/Matte [0 0 0]"))
+        XCTAssertEqual(try masked("/Matte [0 0 0]").resources.images.values.first?.bytes,
+                       [0, 0, 0, 0, 171, 205, 239, 255])
+        XCTAssertThrowsError(try masked("/Matte [0 0]"))
+        XCTAssertThrowsError(try masked("/Matte [0 0 2]"))
         XCTAssertThrowsError(try masked("/SMask 10 0 R"))
     }
 

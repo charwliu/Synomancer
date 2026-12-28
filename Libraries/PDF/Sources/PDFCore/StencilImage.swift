@@ -272,3 +272,87 @@ struct PDFDeviceRaster {
         return rgba
     }
 }
+
+/// An explicit image mask has stencil polarity, while a soft mask supplies opacity.
+/// Both cover the same unit square as the parent, even at a different resolution.
+struct PDFImageCoverage {
+    let width, height: Int
+    private let plane: PDFDeviceRaster
+    private let bytes: Data
+    private let smooth: Bool
+    private let matte: [Double]?
+
+    init(_ stream: Stream, soft: Bool, parentSpace: String?, width w: Int, height h: Int, budget: Int) throws {
+        let info = try require(CGPDFStreamGetDictionary(stream))
+        width = try integer(info, "Width")
+        height = try integer(info, "Height")
+        guard width > 0, height > 0, width <= min(budget, 16 << 20) / height,
+              name(info, "Subtype") == "Image", !["Mask", "SMask", "OC"].contains(where: { has(info, $0) })
+        else { throw PDFUnsupported("image mask dictionary") }
+        var stencil: CGPDFBoolean = 0, interpolate: CGPDFBoolean = 0
+        guard !has(info, "ImageMask") || CGPDFDictionaryGetBoolean(info, "ImageMask", &stencil),
+              !has(info, "Interpolate") || CGPDFDictionaryGetBoolean(info, "Interpolate", &interpolate)
+        else { throw PDFUnsupported("image mask flags") }
+        smooth = interpolate != 0
+        var range = try has(info, "Decode") ? numbers(list(info, "Decode"), 2) : [0, 1]
+        let depth: Int
+        if soft {
+            guard stencil == 0, name(info, "ColorSpace") == "DeviceGray" else { throw PDFUnsupported("soft mask color") }
+            depth = try integer(info, "BitsPerComponent")
+        } else {
+            guard stencil != 0, !has(info, "ColorSpace"), range == [0, 1] || range == [1, 0],
+                  try !has(info, "BitsPerComponent") || integer(info, "BitsPerComponent") == 1
+            else { throw PDFUnsupported("explicit image mask") }
+            depth = 1
+            range.reverse()
+        }
+        if has(info, "Matte") {
+            guard soft, width == w, height == h, parentSpace == "DeviceGray" || parentSpace == "DeviceRGB"
+            else { throw PDFUnsupported("image matte space or dimensions") }
+            let values = try numbers(list(info, "Matte"), parentSpace == "DeviceGray" ? 1 : 3)
+            guard values.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("image matte range") }
+            matte = values.count == 1 ? Array(repeating: values[0], count: 3) : values
+        } else { matte = nil }
+        plane = try PDFDeviceRaster(width: width, bits: depth, space: .name("DeviceGray"), decode: range, resources: nil)
+        bytes = try decoded(stream)
+        guard bytes.count == plane.rowBytes * height else { throw PDFUnsupported("image mask length") }
+    }
+
+    func apply(to rgba: inout [UInt8], width w: Int, height h: Int, smooth imageSmooth: Bool) throws {
+        let cols = max(w, width), rows = max(h, height)
+        let expanded = cols != w || rows != h
+        let original = expanded ? rgba : []
+        if expanded { rgba = Array(repeating: 0, count: cols * rows * 4) }
+        let maximum = Double((1 << plane.bits) - 1)
+        func opacity(_ x: Int, _ y: Int) -> Double {
+            let t = Double(plane.rawSample(bytes, row: y, index: x)) / maximum
+            return min(1, max(0, plane.decode[0] * (1 - t) + plane.decode[1] * t))
+        }
+        for i in 0..<(cols * rows) {
+            if i.isMultiple(of: 16384) { try Task.checkCancellation() }
+            let x = i % cols, y = i / cols
+            func sample(_ sw: Int, _ sh: Int, _ linear: Bool, _ read: (Int, Int) -> Double) -> Double {
+                if sw == cols && sh == rows { return read(x, y) }
+                let u = (Double(x) + 0.5) * Double(sw) / Double(cols)
+                let v = (Double(y) + 0.5) * Double(sh) / Double(rows)
+                if !linear { return read(Int(u), Int(v)) }
+                let a = max(0, u - 0.5), b = max(0, v - 0.5)
+                let l = Int(a), t = Int(b), r = min(l + 1, sw - 1), d = min(t + 1, sh - 1)
+                let dx = a - Double(l), dy = b - Double(t)
+                return (read(l, t) * (1 - dx) + read(r, t) * dx) * (1 - dy)
+                    + (read(l, d) * (1 - dx) + read(r, d) * dx) * dy
+            }
+            let alpha = sample(width, height, smooth, opacity)
+            let a = Int((255 * alpha).rounded())
+            for c in 0..<3 {
+                let offset = 4 * i + c
+                let value = expanded ? sample(w, h, imageSmooth) { Double(original[($1 * w + $0) * 4 + c]) }
+                                     : Double(rgba[offset])
+                // Recover premultiplied color directly, including the zero-alpha case.
+                let component = matte.map { value - 255 * (1 - alpha) * $0[c] } ?? (value * Double(a) / 255)
+                rgba[offset] = UInt8(min(a, max(0, Int(component.rounded()))))
+            }
+            rgba[4 * i + 3] = UInt8(a)
+        }
+    }
+}

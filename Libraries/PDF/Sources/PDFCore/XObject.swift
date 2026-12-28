@@ -68,7 +68,7 @@ extension Interpreter {
             let bits = try integer(d, "BitsPerComponent")
             guard w > 0, h > 0, w <= (16 << 20) / h, w <= ((256 << 20) - sourcePixels) / h,
                   [1, 2, 4, 8, 16].contains(bits), !has(d, "OC"),
-                  !has(d, "Mask") || (list(d, "Mask") != nil && !has(d, "SMask"))
+                  !has(d, "Mask") || has(d, "SMask") || list(d, "Mask") != nil || stream(d, "Mask") != nil
             else { throw PDFUnsupported("image mask, bits or budget") }
             guard case .solid(let color) = state.fill else {
                 throw PDFUnsupported("image opacity")
@@ -101,7 +101,7 @@ extension Interpreter {
             }
             let decode = try has(d, "Decode") ? numbers(list(d, "Decode"), channels * 2) : nil
             let ranges = decode ?? profile?.limits ?? Array(repeating: [0.0, 1.0], count: channels).flatMap { $0 }
-            let colorKey = try list(d, "Mask").map { values -> [ClosedRange<Int>] in
+            let colorKey = try (has(d, "SMask") ? nil : list(d, "Mask")).map { values -> [ClosedRange<Int>] in
                 let pairs = try numbers(values, channels * 2)
                 return try (0..<channels).map { c in
                     guard let lo = Int(exactly: pairs[2 * c]), let hi = Int(exactly: pairs[2 * c + 1]),
@@ -123,6 +123,17 @@ extension Interpreter {
                     height = Int(ceil(dy * 1.5))
                 }
             }
+            // SMask takes precedence over both explicit and color-key masks.
+            let soft = has(d, "SMask")
+            let maskStream = try soft ? require(stream(d, "SMask"), "image soft mask") : stream(d, "Mask")
+            let coverage = try maskStream.map {
+                try PDFImageCoverage($0, soft: soft, parentSpace: name(d, "ColorSpace"),
+                                     width: w, height: h, budget: (256 << 20) - sourcePixels - w * h)
+            }
+            let gridWidth = max(w, coverage?.width ?? 0), gridHeight = max(h, coverage?.height ?? 0)
+            guard gridWidth <= (16 << 20) / gridHeight else { throw PDFUnsupported("combined mask dimensions") }
+            if width == w && height == h { width = gridWidth; height = gridHeight }
+            if let coverage { sourcePixels += coverage.width * coverage.height }
             guard width * height * 4 <= (64 << 20) - imageBytes else { throw PDFUnsupported("image budget") }
             sourcePixels += w * h
             var format = CGPDFDataFormat.raw
@@ -230,32 +241,15 @@ extension Interpreter {
                     }
                 }
             }
-            if has(d, "SMask") {
-                guard let mask = stream(d, "SMask"), let info = CGPDFStreamGetDictionary(mask),
-                      name(info, "Subtype") == "Image", name(info, "ColorSpace") == "DeviceGray",
-                      try integer(info, "Width") == w, try integer(info, "Height") == h,
-                      !["Matte", "SMask", "Mask", "ImageMask", "OC"].contains(where: { has(info, $0) })
-                else { throw PDFUnsupported("image soft mask") }
-                let range = has(info, "Decode") ? try numbers(list(info, "Decode"), 2) : [0, 1]
-                let depth = try integer(info, "BitsPerComponent")
-                let plane = try PDFDeviceRaster(width: w, bits: depth, space: .name("DeviceGray"),
-                                                decode: range, resources: nil)
-                let alpha = try decoded(mask)
-                guard alpha.count == plane.rowBytes * h else { throw PDFUnsupported("image mask length") }
-                for i in 0..<(w * h) {
-                    if i.isMultiple(of: 16384) { try Task.checkCancellation() }
-                    let x = Double(plane.rawSample(alpha, row: i / w, index: i % w)) / Double((1 << depth) - 1)
-                    let a = Int((255 * min(1, max(0, range[0] * (1 - x) + range[1] * x))).rounded())
-                    for j in 0..<3 { rgba[4 * i + j] = UInt8((Int(rgba[4 * i + j]) * a + 127) / 255) }
-                    rgba[4 * i + 3] = UInt8(a)
-                }
+            if let coverage {
+                try coverage.apply(to: &rgba, width: w, height: h, smooth: interpolate != 0)
             }
-            if width != w || height != h {
+            if width != gridWidth || height != gridHeight {
                 var reduced = [UInt8](repeating: 0, count: width * height * 4)
                 try rgba.withUnsafeMutableBytes { src in
                     try reduced.withUnsafeMutableBytes { dst in
-                        var input = vImage_Buffer(data: src.baseAddress, height: vImagePixelCount(h),
-                                                  width: vImagePixelCount(w), rowBytes: w * 4)
+                        var input = vImage_Buffer(data: src.baseAddress, height: vImagePixelCount(gridHeight),
+                                                  width: vImagePixelCount(gridWidth), rowBytes: gridWidth * 4)
                         var output = vImage_Buffer(data: dst.baseAddress, height: vImagePixelCount(height),
                                                    width: vImagePixelCount(width), rowBytes: width * 4)
                         guard vImageScale_ARGB8888(&input, &output, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
