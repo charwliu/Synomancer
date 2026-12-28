@@ -747,6 +747,37 @@ final class ComparisonTests: XCTestCase {
         XCTAssertNotNil(drawing.hitTest(.init(x: 24, y: 34)))
     }
 
+    func testZeroGapDashAtRectangleSeam() async throws {
+        // stroke-dasharray/n-0.svg. With no phase every corner is a butt-cap
+        // boundary. Half a dash later all four lie inside a run and have miters.
+        for phase in [0, 20] {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <rect x="40" y="40" width="120" height="120" fill="none" stroke="green"
+                    stroke-width="20" stroke-dasharray="40 0" stroke-dashoffset="\(phase)"/>
+            </svg>
+            """)
+            let metal = try await compare(drawing, label: "zero-gap-seam-\(phase)", replayRegions: [
+                PixelRegion(x: 63, y: 67, width: 79, height: 74)
+            ])
+            // Integer boundaries: the union of four strips, plus the four
+            // 25 × 25 exterior squares only for the continuous joins.
+            var expected = [UInt8](repeating: 0, count: 500 * 500 * 4)
+            for y in 75..<425 {
+                for x in 75..<425 {
+                    if (125..<375).contains(x) && (125..<375).contains(y) { continue }
+                    if phase == 0 && !(100..<400).contains(x) && !(100..<400).contains(y) { continue }
+                    let i = 4 * (500 * y + x)
+                    expected[i + 1] = 128
+                    expected[i + 3] = 255
+                }
+            }
+            for pixels in [try system(drawing, 500, 500), metal] {
+                XCTAssertTrue(pixels == expected, "unexpected dash coverage at phase \(phase)")
+            }
+        }
+    }
+
     func testDashes() async throws {
         let s = try scene("""
           <svg width="128" height="64">

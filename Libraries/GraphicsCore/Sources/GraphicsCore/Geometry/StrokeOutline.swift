@@ -41,8 +41,12 @@ extension StrokeStyle {
                     }
                 } while position < length
             }
+            // A dash ending exactly at the seam was already emitted, even
+            // when its following gap is zero. Only an unfinished dash can
+            // wrap into the first run. Coincident endpoints alone are not enough.
+            let wraps = closed && !run.isEmpty && run.last == points.first
             if !run.isEmpty { runs.append(run) }
-            if closed, runs.first?.first == points.first, runs.last?.last == points.first {
+            if wraps, runs.first?.first == points.first {
                 if runs.count == 1 {
                     result.append(.move(points[0]))
                     result += points.dropFirst().dropLast().map(PathElement2D.line)

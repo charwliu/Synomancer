@@ -1,11 +1,27 @@
 import CoreGraphics
 import XCTest
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 
 final class PaintTests: XCTestCase {
     let identity = Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)
     let singular = Affine2D(a: 1, b: 1, c: 1, d: 1, tx: 0, ty: 0)
     let zero = Point2D(x: 0, y: 0)
+
+    func testDashBoundaryAtContourSeam() throws {
+        let square: [PathElement2D] = [.move(zero), .line(.init(x: 10, y: 0)),
+            .line(.init(x: 10, y: 10)), .line(.init(x: 0, y: 10)), .close]
+        func runs(_ dash: [Double]) throws -> [PathElement2D] {
+            try StrokeStyle(width: 2, dash: dash).dashedPath(square)
+        }
+        // A single completed dash keeps its two caps. A longer one wraps.
+        XCTAssertEqual(try runs([40, 0]), Array(square.dropLast()) + [.line(zero)])
+        XCTAssertEqual(try runs([41, 1]), square)
+        for dash: [Double] in [[10, 0], [10, 5]] {
+            let path = try runs(dash)
+            XCTAssertEqual(path.first, .move(zero))
+            XCTAssertEqual(path.last, .line(zero))
+        }
+    }
 
     func testSharedColorSpace() throws {
         for space in [ColorSpace.sRGB, .linearSRGB, .displayP3] {

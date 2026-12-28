@@ -62,7 +62,10 @@ extension Planner {
             let outline = try style.flatMap { style -> CGPath? in
                 let join = style.outlineJoin
                 let cap: CGLineCap = style.startCap == .butt ? .butt : style.startCap == .round ? .round : .square
-                guard join != nil || cap == .square else { return nil }
+                // Quartz ends a zero-gap pattern at the closing vertex even
+                // when the phase places that vertex inside an uninterrupted dash.
+                let zeroGap = style.dash.indices.contains { !$0.isMultiple(of: 2) && style.dash[$0] == 0 }
+                guard join != nil || cap == .square || zeroGap else { return nil }
                 var pen = fixed ?? .identity
                 guard let centerline = path.copy(using: &pen) else { throw SVGError.invalidGeometry }
                 let ink: CGPath
@@ -78,6 +81,19 @@ extension Planner {
                         }
                     } else if let join {
                         ink = try GraphicsCG.outlinedStroke(centerline, style: style, join: join, cap: cap)
+                    } else if zeroGap {
+                        let elements = try GraphicsCG.path(centerline)
+                        // Keep native curve dashing and open paths unchanged.
+                        guard elements.contains(.close), elements.allSatisfy({
+                            switch $0 {
+                            case .move, .line, .close: true
+                            case .quad, .cubic: false
+                            }
+                        }) else { return nil }
+                        let runs = try GraphicsCG.path(style.dashedPath(elements))
+                        ink = runs.copy(strokingWithWidth: style.width, lineCap: cap,
+                            lineJoin: style.join == .miter ? .miter : style.join == .round ? .round : .bevel,
+                            miterLimit: style.miterLimit)
                     } else {
                         return nil
                     }
