@@ -61,6 +61,11 @@ private func flag(_ fields: Dict, _ key: String, default value: Bool = false) th
 }
 
 extension State {
+    // Direct children of an isolated knockout group all see its initial
+    // transparent backdrop. With zero backdrop alpha, the blend function
+    // contributes nothing. Keep the actual BM for graphics state saves.
+    var effectiveBlend: PDFPaintBlend { clearKnockoutBackdrop ? .normal : blend }
+
     mutating func transparency(_ fields: Dict) throws -> Int {
         var count = 0
         if has(fields, "BM") {
@@ -136,10 +141,10 @@ extension Interpreter {
             default: throw PDFUnsupported("group blending color space")
             }
         }
-        let isolated = try flag(group, "I") || pageGroup
+        let isolated = try flag(group, "I") || pageGroup || state.clearKnockoutBackdrop
         guard case .solid(let color) = state.fill else { throw PDFUnsupported("group opacity") }
         let opacity = color.components.w
-        let blend = state.blend
+        let blend = state.effectiveBlend
         let layer = isolated || knockout || state.insideKnockout || state.softMask != nil || opacity != 1 || blend != .normal
         if layer {
             guard !needsBackdrop || blend == .normal else { throw PDFUnsupported("group backdrop blend") }
@@ -154,6 +159,8 @@ extension Interpreter {
         // An enclosing knockout group still needs separate outlines and
         // glyph removal before its children contribute to the group shape.
         state.insideKnockout = state.insideKnockout || knockout
+        // Normal subgroups accumulate their own backdrop between children.
+        state.clearKnockoutBackdrop = knockout && isolated
         return result
     }
 
@@ -174,6 +181,7 @@ extension Interpreter {
         var alpha: Double?
         var mixed = false
         var grouped = false
+        var groupDepth = 0
         func check(_ brush: Brush?) throws {
             guard let brush else { return }
             guard case .solid(let color) = brush else { throw unsupported }
@@ -183,9 +191,13 @@ extension Interpreter {
         }
         for index in start..<commands.count {
             switch commands[index].drawing.command {
-            case .save, .restore, .clip, .endTransparency: break
+            case .save, .restore, .clip: break
+            case .endTransparency: groupDepth -= 1
             case .beginTransparency(let opacity, let blend):
-                guard blend == .normal else { throw unsupported }
+                // A nested source-over group can blend its own children.
+                // Its invocation still has to use the knockout backdrop.
+                guard groupDepth > 0 || blend == .normal else { throw unsupported }
+                groupDepth += 1
                 grouped = true
                 if opacity != 1 { mixed = true }
             case .path(_, let paint), .text(_, let paint):
@@ -444,9 +456,10 @@ extension Interpreter {
     }
 
     func appendPaint(_ command: PageCommand, opacity: Double = 1) throws {
-        let layer = state.blend != .normal || opacity != 1
-        guard !needsBackdrop || state.blend == .normal else { throw PDFUnsupported("non-isolated backdrop blend") }
-        if layer { commands.append(.beginTransparency(opacity, state.blend)) }
+        let blend = state.effectiveBlend
+        let layer = blend != .normal || opacity != 1
+        guard !needsBackdrop || blend == .normal else { throw PDFUnsupported("non-isolated backdrop blend") }
+        if layer { commands.append(.beginTransparency(opacity, blend)) }
         if let mask = state.softMask { commands.append(.beginSoftMask(mask)) }
         if state.insideKnockout, case .image = command {
             // Reserve a private clip before other command indices escape.

@@ -17,6 +17,7 @@ struct State {
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
     var softMask: Int?
     var insideKnockout = false
+    var clearKnockoutBackdrop = false
     var adjustStroke = false
     var blend = PDFPaintBlend.normal
     mutating func lineParameter(_ key: String, _ value: Double) throws {

@@ -54,8 +54,33 @@ final class ViewerCompatibilityTests: XCTestCase {
         XCTAssertEqual(pixels[(y + 81 * 4)..<(y + 82 * 4)], pixels[(y + 111 * 4)..<(y + 112 * 4)])
     }
 
-    func testCompatibilityIsLimitedToOnePage() async throws {
+    func testIsolatedKnockoutMultiplyStaysOnMetal() async throws {
         let viewer = try await document(knockout: true, translucent: true, multiply: true)
+        let normal = try await document(knockout: true, translucent: true)
+        let reference = try await normal.image(1, width: 240, backend: .mvg)
+        let result = try await viewer.displayImage(1, width: 240)
+        XCTAssertEqual(result.backend, .mvg)
+        XCTAssertEqual(try XCTUnwrap(result.image.dataProvider?.data) as Data,
+                       try XCTUnwrap(reference.dataProvider?.data) as Data)
+    }
+
+    func testCompatibilityIsLimitedToOnePage() async throws {
+        let ink = "/Half gs 1 0 0 rg 0 0 30 20 re f"
+        let fields = """
+            /Resources << /ExtGState << /Half << /ca .5 /BM /Multiply >> >> /XObject << /Layer 12 0 R >> >>
+            """
+        let layer = """
+            << /Type /XObject /Subtype /Form /BBox [0 0 30 20] /Length \(ink.utf8.count)
+            /Group << /S /Transparency /K true /I false >> >>
+            stream
+            \(ink)
+            endstream
+            """
+        let bytes = fixture("0 g 20 20 20 20 re f 1 0 0 1 30 25 cm /Layer Do", annotation: fields,
+                            second: "1 0 0 rg 20 20 20 20 re f", extraObjects: [layer])
+        let viewer = try await ViewerRevision.open(URL(fileURLWithPath: "/unused"),
+            snapshot: .init(data: bytes, prefix: bytes.count, diskLength: bytes.count, readOnly: true, write: nil),
+            password: nil)
         let expected = try await viewer.displayImage(1, width: 240, backend: .quartz)
         let started = await viewer.renderer.startedMetal
         XCTAssertFalse(started)

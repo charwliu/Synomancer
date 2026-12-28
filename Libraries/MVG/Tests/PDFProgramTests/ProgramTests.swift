@@ -7706,6 +7706,54 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testClearKnockoutBlendUsesInitialBackdrop() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let background = "0 0 1 rg 10 12 60 48 re "
+        let rect = "18 25 30 20 re "
+        let expected = try await pixels(transparencyPage(background + rect + "f* /Half gs 1 0 0 rg " + rect + "f",
+                                                         state: "/ca .5"))
+        for mode in ["Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",
+                     "HardLight", "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminosity"] {
+            for operation in ["1 0 0 rg " + rect + "f", "1 0 0 1 18 25 cm /Layer Do"] {
+                let data = transparencyPage(background + "f /Half gs " + operation, pageGroup: "/K true",
+                                            state: "/BM /\(mode) /ca .5", form: "1 0 0 rg 0 0 30 20 re f")
+                let actual = try await pixels(data)
+                XCTAssertEqual(actual, expected, "\(mode) \(operation)")
+            }
+        }
+    }
+
+    @MainActor func testClearKnockoutBlendPreservesChildBackdropAndNativeSave() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func cut(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 33, y: 31, width: 2, height: 3)]], style: .blackout).data
+        }
+        let prefix = "1 0 0 1 18 25 cm 0 1 0 rg -4 -4 38 28 re "
+        let ink = "0 0 1 rg 0 0 20 20 re f /Half gs 1 0 0 rg 10 0 20 20 re f"
+        let state = "/BM /Multiply /ca .5"
+        let reference = transparencyPage(prefix + "0 0 30 20 re f* /Layer Do", state: state, form: ink)
+        let expected = try await pixels(reference), savedReference = try await pixels(cut(reference))
+        for isolated in [true, false] {
+            let data = transparencyPage(prefix + "f /Layer Do", pageGroup: "/K true",
+                                        group: "/I \(isolated)", state: state, form: ink)
+            let actual = try await pixels(data)
+            XCTAssertEqual(actual, expected)
+            let saved = try cut(data)
+            let reopened = try await pixels(saved)
+            XCTAssertEqual(reopened, savedReference)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("knockout-blend-\(isolated).pdf"))
+            }
+        }
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
         for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
@@ -7714,8 +7762,8 @@ final class ProgramTests: XCTestCase {
             let overlap = "0 0 20 20 re f /Half gs 1 0 0 rg 10 0 20 20 re B"
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: "/K true", state: state, form: overlap)))
         }
-        XCTAssertThrowsError(try program(transparencyPage("0 0 30 30 re f /Half gs /Layer Do",
-            pageGroup: "/K true", state: "/BM /Multiply")))
+        XCTAssertThrowsError(try program(transparencyPage("0 0 30 30 re f /Layer Do",
+            group: "/K true /I false", state: "/BM /Multiply", form: "/Half gs 0 0 10 10 re f")))
         let masked = fixture("0 0 40 40 re f 20 0 0 20 10 15 cm /Im Do",
                              annotation: "/Group << /S /Transparency /K true >>", mask: "/Mask [0 0] /Interpolate true")
         XCTAssertThrowsError(try program(masked)) { error in
