@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import PDFKit
+import struct PDFCore.PDFRedactedCopy
 import UniformTypeIdentifiers
 
 enum ReaderPDFPageContent {
@@ -285,74 +286,25 @@ enum ReaderPDFPageContent {
     @concurrent
     static func redactedCopy(of source: Data, pages: [String], regions: [Region], style: Redaction,
                              searchable: Bool = false) async throws -> Data {
-        guard let document = PDFDocument(data: source), let raw = document.documentRef,
-              !ReaderPDFEditing.isProtected(document), document.allowsDocumentChanges,
-              document.pageCount == pages.count, !regions.isEmpty, regions.count <= 10_000
-        else { throw ReaderFailure.unsupportedPDFEdit }
-        let grouped = Dictionary(grouping: regions, by: \.pageID)
-        guard Set(grouped.keys).isSubset(of: Set(pages)) else { throw ReaderFailure.unsupportedPDFEdit }
-
-        // Create fresh pages from rendered pixels. No source objects or annotations enter this copy.
-        let outputData = NSMutableData()
-        guard let consumer = CGDataConsumer(data: outputData as CFMutableData),
-              let output = CGContext(consumer: consumer, mediaBox: nil, nil) else { throw ReaderFailure.unsupportedPDFEdit }
-        var masks: [Int: [CGRect]] = [:]
-        for (index, id) in pages.enumerated() {
-            try Task.checkCancellation()
-            try autoreleasepool {
-                guard let page = document.page(at: index), let source = raw.page(at: index + 1) else {
-                    throw ReaderFailure.unsupportedPDFEdit
-                }
-                let box = page.bounds(for: .cropBox)
-                let rotated = !page.rotation.isMultiple(of: 180)
-                var paper = CGRect(origin: .zero, size: rotated ? CGSize(width: box.height, height: box.width) : box.size)
-                guard paper.width.isFinite, paper.height.isFinite, !paper.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
-                let scale = min(300 / 72, 4096 / max(paper.width, paper.height))
-                let width = max(1, Int(ceil(paper.width * scale)))
-                let height = max(1, Int(ceil(paper.height * scale)))
-                guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                             space: CGColorSpaceCreateDeviceRGB(),
-                                             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-                else { throw ReaderFailure.unsupportedPDFEdit }
-                bitmap.scaleBy(x: CGFloat(width) / paper.width, y: CGFloat(height) / paper.height)
-                bitmap.setFillColor(gray: 1, alpha: 1)
-                bitmap.fill(paper)
-                bitmap.saveGState()
-                let transform = source.getDrawingTransform(.cropBox, rect: paper, rotate: 0, preserveAspectRatio: true)
-                bitmap.concatenate(transform)
-                bitmap.clip(to: box)
-                bitmap.drawPDFPage(source)
-                bitmap.restoreGState()
-                for annotation in page.annotations where annotation.shouldDisplay {
-                    bitmap.saveGState()
-                    annotation.draw(with: .cropBox, in: bitmap)
-                    bitmap.restoreGState()
-                }
-                bitmap.setShouldAntialias(false)
-                bitmap.setBlendMode(.copy)
-                bitmap.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
-                let margin = max(paper.width / CGFloat(width), paper.height / CGFloat(height))
-                for region in grouped[id] ?? [] {
-                    let rect = try region.clipped(to: page).applying(transform)
-                    let mask = rect.insetBy(dx: -margin, dy: -margin)
-                    bitmap.fill(mask)
-                    if searchable { masks[index, default: []].append(mask) }
-                }
-                guard let image = bitmap.makeImage() else { throw ReaderFailure.unsupportedPDFEdit }
-                let mediaBox = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
-                output.beginPDFPage([kCGPDFContextMediaBox: mediaBox] as CFDictionary)
-                output.draw(image, in: paper)
-                output.endPDFPage()
-            }
-            guard outputData.length < 512 * 1024 * 1024 else { throw ReaderFailure.unsupportedPDFEdit }
-        }
-        output.closePDF()
-        let bytes = outputData as Data
-        guard let reopened = PDFDocument(data: bytes), reopened.pageCount == pages.count else {
+        guard !regions.isEmpty, regions.count <= 10_000, Set(pages).count == pages.count,
+              let provider = CGDataProvider(data: source as CFData), let pdf = CGPDFDocument(provider),
+              pdf.isUnlocked, !pdf.isEncrypted, pdf.numberOfPages == pages.count else {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        guard searchable else { return bytes }
-        return try reRecognizeRedactedPages(bytes, pages: pages, masks: masks)
+        let indices = Dictionary(uniqueKeysWithValues: pages.enumerated().map { ($1, $0 + 1) })
+        var rects = [Int: [CGRect]]()
+        for region in regions {
+            guard let number = indices[region.pageID], let page = pdf.page(at: number) else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            let crop = page.getBoxRect(.cropBox).intersection(page.getBoxRect(.mediaBox))
+            rects[number, default: []].append(try region.clipped(to: crop))
+        }
+        let copy = try PDFRedactedCopy(source: source, pageCount: pages.count, regions: rects,
+                                       style: style == .blackout ? .blackout : .erase)
+        guard searchable else { return copy.data }
+        let masks = Dictionary(uniqueKeysWithValues: copy.masks.map { ($0.key - 1, $0.value) })
+        return try reRecognizeRedactedPages(copy.data, pages: pages, masks: masks)
     }
 
     private static func reRecognizeRedactedPages(_ pixels: Data, pages: [String], masks: [Int: [CGRect]]) throws -> Data {
@@ -375,7 +327,8 @@ enum ReaderPDFPageContent {
         }
         guard !recognized.isEmpty else { return pixels }
         let bytes = try ReaderPDFTextLayer.write(into: pixels, lines: recognized)
-        guard PDFDocument(data: bytes)?.pageCount == pages.count else { throw ReaderFailure.unsupportedPDFEdit }
+        guard let provider = CGDataProvider(data: bytes as CFData),
+              CGPDFDocument(provider)?.numberOfPages == pages.count else { throw ReaderFailure.unsupportedPDFEdit }
         return bytes
     }
 }

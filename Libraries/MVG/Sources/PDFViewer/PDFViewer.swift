@@ -248,6 +248,7 @@ private struct ViewerScroll: Equatable {
     @State private var showImages = false
     @State private var showCorrections = false
     @State private var showPages = false
+    @State private var showRedaction = false
     @State private var resizeRequest: ViewerPaperRequest?
     @State private var showOutline = false
     @State private var showAnnotations = false
@@ -296,7 +297,7 @@ private struct ViewerScroll: Equatable {
         guard let current = model.current else { return nil }
         let id = current.id
         let blocked = model.operation || exporting || importingFile || stampTarget != nil
-            || resizeRequest != nil || showObjects || showImages || showCorrections || showOutline || showPages || showAnnotations || confirming || confirmingWrite
+            || resizeRequest != nil || showObjects || showImages || showCorrections || showOutline || showPages || showRedaction || showAnnotations || confirming || confirmingWrite
             || confirmingLibrary || !model.canClose(revision: id, discarding: true)
         let live: @MainActor (Bool) -> Bool = { [weak model] discard in
             !blocked && model?.canClose(revision: id, discarding: discard) == true
@@ -513,6 +514,11 @@ private struct ViewerScroll: Equatable {
                 }
             }
         }
+        .sheet(isPresented: $showRedaction) {
+            if let revision = model.current {
+                ViewerRedaction(revision: revision, selection: model.selection, backend: backend)
+            }
+        }
         .sheet(isPresented: $showPages) {
             if let revision = model.current {
                 ViewerPages(revision: revision, current: model.displayPage, jump: { model.jump = $0 }) { action, pages in
@@ -641,6 +647,9 @@ private struct ViewerScroll: Equatable {
                         Button("Underline") { model.mark(.underline) }
                         Button("Squiggly underline") { model.mark(.squiggly) }
                         Button("Strike through") { model.mark(.strikeOut) }
+                        if revision.reader.allowsCopying {
+                            Button("Redact in a Copy…") { showRedaction = true }
+                        }
                     }
                     if excerpt != nil, revision.reader.allowsCopying, !revision.reader.isEncrypted {
                         Button("Save Excerpt…") { saveExcerpt(revision, inbox: false) }

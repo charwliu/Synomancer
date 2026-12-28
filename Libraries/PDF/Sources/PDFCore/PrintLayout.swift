@@ -27,7 +27,7 @@ import PDFObjectStore
     context.drawPDFPage(page)
 }
 
-private func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<Int>, printing: Bool) throws -> Data? {
+func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<Int>, printing: Bool) throws -> Data? {
     let defaults = document.catalog.flatMap { dict($0, "AcroForm") }
     var store: PDFObjectStore?
     for n in pages {

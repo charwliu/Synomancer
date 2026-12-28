@@ -2853,6 +2853,73 @@ extension ProgramTests {
         }
     }
 
+    @MainActor func testRedactionReplacesPixelsInsteadOfCoveringSourceObjects() async throws {
+        for angle in [0, 90, 180, 270] {
+            let source = fixture("0 1 0 rg 8 10 80 60 re f BT /F 11 Tf 23 31 Td (Secret) Tj ET",
+                rotation: angle, form: "1 0 0 rg 0 0 10 10 re f",
+                annotation: """
+                /Annots [
+                << /Subtype /Square /Rect [21 26 63 42] /Contents (private-note) /AP << /N 5 0 R >> >>
+                << /Subtype /Link /Rect [9 48 24 60] /A << /S /URI /URI (https://private.invalid/) >> >>
+                ]
+                """, second: "BT /F 10 Tf 22 30 Td (Hidden) Tj ET", baseFont: "Helvetica")
+            let editor = try PDFEditingDocument(data: source)
+            try await editor.apply([.init(page: 2, action: .square(CGRect(x: 50, y: 10, width: 12, height: 12),
+                                                                    width: 1, color: .red))], expected: editor.revision)
+            let revision = try await ViewerRevision.load(editor)
+            var fragments = [PDFTextFragment]()
+            for number in 1...2 {
+                let text = try await revision.reader.text(number)
+                fragments.append(try XCTUnwrap(text.fragment(0..<text.text.utf8.count)))
+            }
+            for style in [PDFRedactedCopy.Style.blackout, .erase] {
+                let result = try await revision.redactedCopy(fragments, style: style)
+                let output = try XCTUnwrap(PDFDocument(data: result.data))
+                XCTAssertEqual(output.pageCount, 2)
+                for marker in ["Secret", "Hidden", "private-note", "private.invalid", "/Prev ", "/Annots"] {
+                    XCTAssertNil(result.data.range(of: Data(marker.utf8)))
+                }
+                XCTAssertTrue(output.findString("Secret", withOptions: []).isEmpty)
+                for number in 1...2 {
+                    let page = try XCTUnwrap(output.page(at: number - 1))
+                    XCTAssertEqual(page.rotation, 0)
+                    XCTAssertTrue(page.annotations.isEmpty)
+                    XCTAssertEqual(page.numberOfCharacters, 0)
+                    let box = page.bounds(for: .mediaBox)
+                    let w = Int(box.width) * 4, h = Int(box.height) * 4
+                    let context = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                        bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                    context.scaleBy(x: 4, y: 4)
+                    context.drawPDFPage(try XCTUnwrap(page.pageRef))
+                    let bytes = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+                    let quads = fragments[number - 1].quads
+                    XCTAssertFalse(quads.isEmpty)
+                    for quad in quads {
+                        let x = Int((quad.topLeft.x + quad.bottomRight.x) * 2)
+                        let y = Int((quad.topLeft.y + quad.bottomRight.y) * 2)
+                        let offset = (y * w + x) * 4
+                        for channel in 0..<3 {
+                            XCTAssertEqual(Int(bytes[offset + channel]), style == .blackout ? 0 : 255, accuracy: 2)
+                        }
+                    }
+                    if number == 1 {
+                        XCTAssertLessThan(bytes[0], 10)
+                        XCTAssertGreaterThan(bytes[1], 245)
+                    }
+                }
+                if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    let name = "redacted-\(angle)-\(style).pdf"
+                    try result.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+                }
+            }
+            let unchanged = await editor.data
+            XCTAssertEqual(unchanged, revision.copy.data)
+            XCTAssertThrowsError(try PDFRedactedCopy(source: source, pageCount: 2,
+                regions: [1: [CGRect(x: 100, y: 200, width: 10, height: 10)]], style: .erase))
+        }
+    }
+
     @MainActor func testPrintFlagsAndUnsavedRevision() async throws {
         let data = fixture("BT /F 10 Tf 10 48 Td (AB) Tj ET", rotation: 90,
             form: "1 0 0 rg 0 0 10 10 re f", annotation: """

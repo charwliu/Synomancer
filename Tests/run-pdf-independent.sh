@@ -83,6 +83,33 @@ def page_order(path):
     data = subprocess.check_output(["qpdf", "--json", "--json-key=pages", str(path)])
     return [(p["object"], p.get("label")) for p in json.loads(data)["pages"]]
 
+def decoded(path, ref):
+    return subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(path)])
+
+# Inspect the embedded image before any PDF drawing operations. An overlay on
+# top of an unmodified bitmap must not pass this check.
+for angle, (x, y, width, height) in {
+    0: (18, 24, 80, 60), 90: (24, 62, 60, 80),
+    180: (62, 36, 80, 60), 270: (36, 18, 60, 80)
+}.items():
+    for style, value in (("blackout", 0), ("erase", 255)):
+        path = Path(sys.argv[1]) / f"redacted-{angle}-{style}.pdf"
+        doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+        if len(doc["pages"]) != 2 or doc["outlines"] or doc["acroform"]["hasacroform"]:
+            raise SystemExit(f"Unexpected navigation or form in {path}")
+        for page in doc["pages"]:
+            image, = page["images"]
+            stream = b" ".join(decoded(path, obj) for obj in page["contents"]).split()
+            if stream.count(b"Do") != 1 or b"BT" in stream or image["name"].encode() not in stream:
+                raise SystemExit(f"Unexpected page content in {path}")
+            if page["pageposfrom1"] == 1:
+                rgb = decoded(path, image["object"])
+                w, h = image["width"], image["height"]
+                offset = 3 * (int((height - y) * h / height) * w + int(x * w / width))
+                if len(rgb) != 3 * w * h or rgb[offset:offset+3] != bytes([value] * 3):
+                    raise SystemExit(f"Mask was not burned into the source pixels in {path}")
+print("Verified redacted image streams at all four rotations")
+
 widget = Path(sys.argv[1]) / "generated-widget.pdf"
 form = json.loads(subprocess.check_output(["qpdf", "--json", "--json-key=acroform", str(widget)]))["acroform"]
 fields = {field["fullname"]: field for field in form["fields"]}
