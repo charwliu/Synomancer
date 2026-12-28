@@ -143,12 +143,25 @@ public final class EBookImagePlayback: Sendable {
     /// tile immediately, then publish it at the deadline. Native views read the
     /// cursor during drawing and must keep the old pixels until the deadline.
     @_spi(Reader) @concurrent public func prepareNext() async throws -> ContinuousClock.Instant? {
-        try await advance(preparing: true)
+        try await advance(preparing: true)?.deadline
     }
 
-    @concurrent private func advance(preparing: Bool) async throws -> ContinuousClock.Instant? {
+    struct AdvanceTiming: Sendable {
+        let start, decoded, deadline, resumed: ContinuousClock.Instant
+    }
+
+    // The timer can resume much later than the decode completed. Rebase
+    // an exhausted interval at commit, preserving phase for small overruns.
+    static func nextDeadline(due: ContinuousClock.Instant, delay: Duration,
+                             committed: ContinuousClock.Instant) -> ContinuousClock.Instant {
+        let next = due + delay
+        return next > committed ? next : committed + delay
+    }
+
+    @concurrent func advance(preparing: Bool) async throws -> AdvanceTiming? {
         while true {
             try Task.checkCancellation()
+            let started = ContinuousClock.now
             let tracks = state.withLock { state in
                 state.incoming.removeAll()
                 return state.tracks
@@ -201,23 +214,29 @@ public final class EBookImagePlayback: Sendable {
                 }
                 track.step = OSAllocatedUnfairLock(initialState: nil)
                 track.index = index
-                // Keep the authored phase through small overruns. Rebase only
-                // when a whole additional frame would already be overdue.
-                let nextDue = due + delay
-                track.deadline = nextDue > .now ? nextDue : .now + delay
+                track.deadline = due + delay
                 updates[key] = track
             }
+            let decodedAt = ContinuousClock.now
             let changed = updates.values.contains { $0.deadline != nil }
             if !preparing || !changed {
                 try await ContinuousClock().sleep(until: deadline, tolerance: .milliseconds(1))
             }
             try Task.checkCancellation()
+            let resumed = ContinuousClock.now
+            for key in updates.keys {
+                guard let due = tracks[key]?.deadline, let next = updates[key]?.deadline,
+                      next <= resumed else { continue }
+                updates[key]?.deadline = Self.nextDeadline(due: due, delay: next - due, committed: resumed)
+            }
             let ready = updates
             state.withLock { state in
                 state.changed = Set(ready.compactMap { $0.value.deadline == nil ? nil : $0.key })
                 state.tracks.merge(ready) { _, new in new }
             }
-            if changed { return deadline }
+            if changed {
+                return AdvanceTiming(start: started, decoded: decodedAt, deadline: deadline, resumed: resumed)
+            }
         }
     }
 }

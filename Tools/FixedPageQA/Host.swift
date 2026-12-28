@@ -6,6 +6,8 @@ import SwiftUI
             if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
                 || NSClassFromString("XCTestCase") != nil {
                 SwiftUI.Color.black.ignoresSafeArea()
+                    .onAppear { UIApplication.shared.isIdleTimerDisabled = true }
+                    .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
             } else if let review = try? BookReview.load(), !review.frames.isEmpty {
                 Viewer(review: review).statusBarHidden().persistentSystemOverlays(.hidden)
             } else {

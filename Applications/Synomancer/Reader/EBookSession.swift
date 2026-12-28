@@ -1192,6 +1192,23 @@ final class EBookSession: ReaderReflowSession {
         upcoming = (section, source, task)
     }
 
+    // Consult only the existing bounded layout cache. Speculation must
+    // never start navigation, load another chapter or change the cursor.
+    func preparedTurnLeaf(from source: EBookLayout, forward: Bool) async -> (EBookLayout, Int)? {
+        guard layout === source, source.configuration.columnCount == 1,
+              !source.chapter.isFixedPage, source.configuration.appearance.flow == .paginated,
+              let section = neighbor(forward: forward) else { return nil }
+        let token = presentation
+        if let upcoming, upcoming.section == section { await upcoming.task.value }
+        guard !Task.isCancelled, presentation == token, layout === source,
+              let other = recentPageLayouts.first(where: {
+                  $0.chapter.spineIndex == section && $0.configuration == source.configuration
+              }), !other.pages.isEmpty, other.openingLeaf == nil else { return nil }
+        let index = forward ? 0 : other.pages.count - 1
+        guard other.pages[index].continuation == nil else { return nil }
+        return (other, index)
+    }
+
     private func prefetchIllustrations(around index: Int, in layout: EBookLayout) {
         illustrationPrefetch?.cancel()
         illustrationPrefetch = nil

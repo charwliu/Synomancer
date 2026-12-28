@@ -309,13 +309,26 @@ struct EBookReadingSurface: View {
                 return
             }
             guard case .page = frame, let sheet = request.sheets.first else { return }
-            let next = sheet.index + (previous?.layout === sheet.layout && (previous?.index ?? 0) > sheet.index ? -1 : 1)
-            guard sheet.layout.pages.indices.contains(next), next != 0 || sheet.layout.openingLeaf == nil else { return }
+            let forward = previous.map {
+                $0.layout === sheet.layout ? $0.index <= sheet.index :
+                    $0.layout.chapter.spineIndex < sheet.layout.chapter.spineIndex
+            } ?? true
+            let next = sheet.index + (forward ? 1 : -1)
             let token = metalWindow.generation
             await Task.yield()
+            let target: (EBookLayout, Int)
+            if sheet.layout.pages.indices.contains(next), next != 0 || sheet.layout.openingLeaf == nil {
+                target = (sheet.layout, next)
+            } else if let leaf = await session.preparedTurnLeaf(from: sheet.layout, forward: forward) {
+                target = leaf
+            } else { return }
             guard !Task.isCancelled, token == metalWindow.generation, published?.request == request else { return }
-            let neighbor = EBookNativePage(layout: sheet.layout, index: next)
-            if let page = try? EBookTextPageSnapshot(neighbor, pixelsPerPoint: request.scale) {
+            let neighbor = EBookNativePage(layout: target.0, index: target.1)
+            // Keep speculative captures out of the visible cursor. A poster
+            // with live resources must be captured again by its own player.
+            let probe = EBookImagePlayback()
+            if let page = try? probe.capture({ try EBookTextPageSnapshot(neighbor, pixelsPerPoint: request.scale) }),
+               !probe.hasAnimations {
                 metalWindow.prefetch(.page(page))
             }
         } catch is CancellationError {

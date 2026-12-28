@@ -207,8 +207,7 @@ extension LayoutTests {
             var last = CACurrentMediaTime()
             for index in 1...120 {
                 let plan = try window.animation(.page(page), player: player)
-                let advanced = try await player.advance()
-                XCTAssertTrue(advanced)
+                try await timedAdvance(player, label: "fresh " + format, index: index)
                 let trace = MVGFrameTrace()
                 let start = CACurrentMediaTime()
                 let patches = try await MVGFrameTrace.$current.withValue(trace) { try await plan.draw() }

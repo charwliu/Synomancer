@@ -113,6 +113,7 @@ sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/
                 MotionCounters.native += 1\
                 MotionCounters.published(player.motionFrames)
 /if raster.texture == nil/a\
+            if request.mode == .paged && !player.hasAnimations { print("BOOK cache hits=\\(metalWindow.pageHits) promoted=\\(metalWindow.promotions) prefetched=\\(metalWindow.prefetches) bytes=\\(metalWindow.cachedBytes)") }\
             MotionCounters.targetFrame = ObjectIdentifier(raster)\
             MotionCounters.poster()\
             MotionCounters.pages += 1\

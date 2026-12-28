@@ -1403,6 +1403,16 @@ extension LayoutTests {
     }
 
     @MainActor
+    func timedAdvance(_ player: EBookImagePlayback, label: String, index: Int) async throws {
+        let called = ContinuousClock.now
+        let step = try await player.advance(preparing: false)
+        let returned = ContinuousClock.now
+        let t = try XCTUnwrap(step)
+        func ms(_ duration: Duration) -> Double { duration / .milliseconds(1) }
+        print("Pacing \(label) frame=\(index) dispatch=\(ms(t.start - called)) decode=\(ms(t.decoded - t.start)) wait=\(ms(t.resumed - t.decoded)) late=\(ms(t.resumed - t.deadline)) actor=\(ms(returned - t.resumed))")
+    }
+
+    @MainActor
     func testAnimatedLargePlayback() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -1460,8 +1470,7 @@ extension LayoutTests {
             var previous = began
             var intervals = [Double]()
             for index in 1...120 {
-                let advanced = try await live.advance()
-                XCTAssertTrue(advanced)
+                try await timedAdvance(live, label: "live " + format, index: index)
                 let start = CACurrentMediaTime()
                 let trace = MVGFrameTrace()
                 let updates = try await MVGFrameTrace.$current.withValue(trace) { try await plan.draw() }
@@ -1551,6 +1560,13 @@ extension LayoutTests {
 
     @MainActor
     func testAnimatedFinitePlaybackAndCancellation() async throws {
+        let due = ContinuousClock.now
+        let delay = Duration.milliseconds(70)
+        for late in [0, 5, 69, 70, 144] {
+            let resumed = due + .milliseconds(late)
+            let next = EBookImagePlayback.nextDeadline(due: due, delay: delay, committed: resumed)
+            XCTAssertEqual(next, (late >= 70 ? resumed : due) + delay)
+        }
         var gif = try XCTUnwrap(Data(base64Encoded: timedImages[0].1, options: .ignoreUnknownCharacters))
         let marker = try XCTUnwrap(gif.range(of: Data("NETSCAPE2.0".utf8)))
         gif[marker.upperBound + 2] = 1 // one repeat after the first presentation
