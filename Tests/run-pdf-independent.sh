@@ -213,6 +213,8 @@ if shutil.which("pdftotext"):
     if extracted != b"CBA":
         raise SystemExit(f"Poppler inherited CMap extraction failed: {extracted!r}")
     assert subprocess.check_output(["pdftotext", str(state_font), "-"]).strip() == b"CAB"
+    bmp = Path(sys.argv[1]) / "full-bmp.pdf"
+    assert subprocess.check_output(["pdftotext", str(bmp), "-"]).strip() == b"CAB"
     named = Path(sys.argv[1]) / "named-unicode-base.pdf"
     assert subprocess.check_output(["pdftotext", str(named), "-"]).strip() == b"CAB"
     print("Verified inherited and named ToUnicode CMap extraction with Poppler")

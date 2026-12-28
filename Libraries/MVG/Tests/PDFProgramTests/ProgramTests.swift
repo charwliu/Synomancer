@@ -515,6 +515,42 @@ final class ProgramTests: XCTestCase {
     }
 
     #if os(macOS)
+    @MainActor func testFullBMPToUnicodeEditing() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        let body = """
+        /CIDInit /ProcSet findresource begin 12 dict begin begincmap
+        /CMapName /FullBMP def /CMapType 2 def
+        1 begincodespacerange <0000> <FFFF> endcodespacerange
+        1 beginbfrange <0000> <FFFF> <0000> endbfrange
+        endcmap CMapName currentdict /CMap defineresource pop end end
+        """
+        let gids = String(repeating: "0000", count: 65) + "002400250026>"
+        let data = fixture("BT /T 12 Tf 16 35 Td <004100420043> Tj ET",
+            annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: [
+                """
+                << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /Identity-H /ToUnicode 11 0 R
+                /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 600
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                /CIDToGIDMap 12 0 R /FontDescriptor << /FontFile2 7 0 R >> >>] >>
+                """,
+                "<< /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream",
+                "<< /Length \(gids.utf8.count) /Filter /ASCIIHexDecode >>\nstream\n\(gids)\nendstream"
+            ])
+        let reader = try PDFReadingDocument(data: data)
+        let hits = try await reader.find("ABC")
+        XCTAssertEqual(hits.count, 1)
+        let editor = try PDFEditingDocument(data: data)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "CAB")
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "CAB")
+        XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [38, 36, 37])
+        _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 320)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("full-bmp.pdf"))
+        }
+    }
+
     @MainActor func testNamedToUnicodeBaseAndLocalOverrides() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         func sample(_ fields: String, _ prefix: String, _ codes: String, viaState: Bool = false) -> Data {
@@ -1503,6 +1539,29 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(sample("<42> Tj")))
     }
     #endif
+
+    func testIdentityToUnicodeSurrogateSlots() throws {
+        let body = "1 beginbfrange <0000> <FFFF> <0000> endbfrange"
+        let map = try UnicodeMap(Data(body.utf8), width: 2)
+        XCTAssertEqual(map.values.count, 65536 - 2048)
+        XCTAssertEqual(map.values[0xd7ff], "\u{d7ff}")
+        XCTAssertNil(map.values[0xd800])
+        XCTAssertNil(map.values[0xdfff])
+        XCTAssertEqual(map.values[0xe000], "\u{e000}")
+        let blocks = """
+        2 beginbfrange <D800> <D8FF> <D800> <E000> <E0FF> <E000> endbfrange
+        1 beginbfchar <D800> <D83DDE00> endbfchar
+        """
+        let embedded = try UnicodeMap(Data(blocks.utf8), width: 0)
+        XCTAssertEqual(embedded.values[0xd800], "😀")
+        XCTAssertEqual(embedded.values[0xe0ff], "\u{e0ff}")
+        for bad in ["1 beginbfchar <D800> <D800> endbfchar",
+                    "1 beginbfrange <0000> <00FF> <D800> endbfrange",
+                    "1 beginbfrange <D800> <D800> [<D800>] endbfrange",
+                    body + " 1 beginbfchar <0041> <0042> endbfchar"] {
+            XCTAssertThrowsError(try UnicodeMap(Data(bad.utf8), width: 2))
+        }
+    }
 
     func testUnicodeRangesAndMalformedMappings() throws {
         let map = try UnicodeMap(Data("""

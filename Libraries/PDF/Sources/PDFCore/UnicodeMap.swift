@@ -30,14 +30,17 @@ struct UnicodeMap {
                 return width == 0 ? CIDEncoding.key(bytes) : bytes.reduce(0) { $0 * 256 + Int($1) }
             }
             var localCodes = Set<Int>()
-            func insert(_ key: Int, _ bytes: [UInt8]) throws {
+            func store(_ key: Int, _ value: String) throws {
                 guard values.count < 262_144 || values[key] != nil else { throw PDFUnsupported("ToUnicode entry limit") }
+                guard localCodes.insert(key).inserted else { throw PDFUnsupported("CMap mapping") }
+                values[key] = value
+            }
+            func insert(_ key: Int, _ bytes: [UInt8]) throws {
                 budget -= bytes.count
                 guard budget >= 0, !bytes.isEmpty, bytes.count <= 512, bytes.count.isMultiple(of: 2),
-                    let value = String(bytes: bytes, encoding: .utf16BigEndian),
-                    localCodes.insert(key).inserted
+                    let value = String(bytes: bytes, encoding: .utf16BigEndian)
                 else { throw PDFUnsupported("CMap mapping") }
-                values[key] = value
+                try store(key, value)
             }
             var previous: Operand?
             var usedBase = false
@@ -63,6 +66,19 @@ struct UnicodeMap {
                     guard high >= low, CIDEncoding.width(high) == CIDEncoding.width(low), high - low <= 65535 else { throw PDFUnsupported("reversed CMap range") }
                     switch try lexer.next() {
                     case .bytes(var bytes):
+                        // Some producers emit an identity map for the whole BMP
+                        // or in 256-code blocks. Surrogate slots in these blocks
+                        // have no standalone scalar. Keep explicit destinations strict.
+                        if width != 1, high <= 0xffff, low & 255 == 0, high & 255 == 255,
+                           bytes == [UInt8(low >> 8), 0] {
+                            budget -= 2 * (high - low + 1)
+                            guard budget >= 0 else { throw PDFUnsupported("CMap mapping") }
+                            for key in low...high {
+                                guard let scalar = Unicode.Scalar(key) else { continue }
+                                try store(key, String(scalar))
+                            }
+                            continue
+                        }
                         for key in low...high {
                             try insert(key, bytes)
                             if key != high {
