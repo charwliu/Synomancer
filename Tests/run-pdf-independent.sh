@@ -115,6 +115,11 @@ for filename in ("hairline-redacted.pdf", "hairline-cut-black.pdf", "hairline-cu
         raise SystemExit(f"Unexpected intermediate revision in {filename}")
 print("Verified single-revision hairline redaction")
 
+expert = Path(sys.argv[1]) / "expert-type1c.pdf"
+program = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(expert)])
+assert len(program) == 76 and program[22:24] == bytes([140, 16])
+print("Verified embedded CFF ExpertEncoding after editing")
+
 cff2_files = [Path(sys.argv[1]) / f"cff2-{kind}.pdf" for kind in ("Type1", "CIDFontType0", "CIDFontType2")]
 original = Path("Tests/Fixtures/PDFVariableCFF2.otf").read_bytes()
 for path in cff2_files:

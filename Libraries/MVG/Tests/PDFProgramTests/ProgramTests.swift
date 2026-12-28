@@ -878,6 +878,73 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testCFFExpertEncoding() async throws {
+        XCTAssertEqual(CFFExpert.names.count, 165)
+        XCTAssertEqual(Set(CFFExpert.names.values), Set(CFFExpert.text.keys))
+        XCTAssertNil(CFFExpert.names[35])
+        XCTAssertEqual(CFFExpert.names[49], "oneoldstyle")
+        XCTAssertEqual(CFFExpert.names[255], "Ydieresissmall")
+        XCTAssertEqual(SimpleGlyphNames.text("oneoldstyle"), "1")
+        XCTAssertEqual(SimpleGlyphNames.text("Ydieresissmall"), "Ÿ")
+        XCTAssertEqual(SimpleGlyphNames.text("twothirds"), "⅔")
+        // Minimal CFF1 with a custom charset (Asmall, Bsmall, Csmall),
+        // ExpertEncoding and three distinct, equal-advance test marks.
+        var font = Data([1, 0, 4, 1, 0, 1, 1, 1, 7]) + Data("Expert".utf8)
+        font.append(contentsOf: [
+            0, 1, 1, 1, 10, 172, 15, 140, 16, 179, 17, 139, 215, 18,
+            0, 0, 0, 0, 0, 1, 18, 1, 19, 1, 20,
+            0, 4, 1, 1, 2, 11, 20, 29, 14
+        ])
+        for width: UInt8 in [50, 80, 100] {
+            font.append(contentsOf: [139, 139, 21, 139 + width, 248, 136, 139 - width, 6, 14])
+        }
+        XCTAssertEqual(font.count, 76)
+        func sample(_ fields: String = "", text: String = "abc") -> Data {
+            let map = "3 beginbfchar <61> <0058> <62> <0059> <63> <005A> endbfchar"
+            return fixture("BT /T 20 Tf 12 42 Td (\(text)) Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, type1C: true, extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type1 /BaseFont /Expert \(fields)
+                    /FirstChar 97 /LastChar 99 /Widths [600 600 600]
+                    /FontDescriptor << /Type /FontDescriptor /FontName /Expert /Flags 4
+                    /FontBBox [0 0 100 500] /Ascent 500 /Descent 0 /CapHeight 500
+                    /ItalicAngle 0 /StemV 80 /FontFile3 7 0 R >> >>
+                    """,
+                    "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream"
+                ])
+        }
+        let original = sample()
+        XCTAssertEqual(try program(original).glyphs.map { $0.id.value }, [1, 2, 3])
+        XCTAssertEqual(try PDFReadingSnapshot(data: original).text(1).text, "ABC")
+        let reader = try PDFReadingDocument(data: original)
+        let hits = try await reader.find("ABC")
+        XCTAssertEqual(hits.count, 1)
+        let differences = sample("/Encoding << /Differences [97 /Csmall] >>")
+        XCTAssertEqual(try program(differences).glyphs.map { $0.id.value }, [3, 2, 3])
+        XCTAssertEqual(try PDFReadingSnapshot(data: differences).text(1).text, "CBC")
+        let explicit = sample("/ToUnicode 11 0 R")
+        XCTAssertEqual(try program(explicit).glyphs.map { $0.id.value }, [1, 2, 3])
+        XCTAssertEqual(try PDFReadingSnapshot(data: explicit).text(1).text, "XYZ")
+        let editor = try PDFEditingDocument(data: original)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "CAB")
+        let saved = await editor.data
+        XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [3, 1, 2])
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "CAB")
+        func pixels(_ data: Data) async throws -> Data {
+            let page = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(page.dataProvider?.data) as Data
+        }
+        let image = try await pixels(saved)
+        let reference = try await pixels(sample("/Encoding << /BaseEncoding /StandardEncoding /Differences [97 /Csmall /Asmall /Bsmall] >>"))
+        XCTAssertEqual(image, reference)
+        let before = try await pixels(original)
+        XCTAssertNotEqual(image, before)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("expert-type1c.pdf"))
+        }
+    }
+
     @MainActor func testEmbeddedCFFNamesAndOpenTypeRoundTrip() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }

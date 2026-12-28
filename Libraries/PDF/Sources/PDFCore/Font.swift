@@ -28,6 +28,7 @@ final class PageFont {
     var outlineBytes = 0
     let byteCount: Int
     private var standardEncoding = false
+    private var expertEncoding = false
     private var builtInGlyphs = [Int: UInt32]()
     private var builtInText = [Int: String]()
     private(set) var type3: Type3Font?
@@ -40,6 +41,7 @@ final class PageFont {
 
     func decodedCharacter(_ code: Int) -> String? {
         if let custom = simpleNames?.differences[code] { return SimpleGlyphNames.text(custom) }
+        if expertEncoding { return CFFExpert.names[code].flatMap(SimpleGlyphNames.text) }
         if let text = builtInText[code] { return text }
         guard !mappedOnly, let byte = UInt8(exactly: code) else { return nil }
         if standardEncoding {
@@ -257,7 +259,8 @@ final class PageFont {
                 (bytes, cffIDs) = try cff.unpack(simple: simple, container: container)
                 outlineTransform = cff.outlineTransform
                 if simple, simpleNames?.base == nil, cff.encoding != 0 {
-                    if cff.encoding > 1 { builtInGlyphs = try cff.customEncoding() }
+                    expertEncoding = cff.encoding == 1
+                    if !expertEncoding { builtInGlyphs = try cff.customEncoding() }
                     mappedOnly = true
                 }
             }
@@ -329,7 +332,8 @@ final class PageFont {
         if let gid = builtInGlyphs[code], simpleNames?.differences[code] == nil {
             glyph = try fonts.embeddedGlyph(face, scalar: nil, index: gid)
         } else if let simpleNames {
-            let label = simpleNames.differences[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph)
+            let label = simpleNames.differences[code] ?? (expertEncoding ? CFFExpert.names[code]
+                : decodedCharacter(code).flatMap(SimpleGlyphNames.glyph))
             if let label, let named = try? fonts.embeddedGlyph(face, name: label) {
                 glyph = named
             } else if cff2, let text = decodedCharacter(code), text.unicodeScalars.count == 1,

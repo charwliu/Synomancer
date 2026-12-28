@@ -76,7 +76,7 @@ struct SimpleGlyphNames {
 
     static func text(_ name: String) -> String? {
         if name.count == 1, name.first?.isASCII == true, name.first?.isLetter == true { return name }
-        if let text = byName[name] { return text }
+        if let text = byName[name] ?? CFFExpert.text[name] { return text }
         if name.hasPrefix("uni"), name.utf8.count == 7, let value = UInt32(name.dropFirst(3), radix: 16),
            let scalar = Unicode.Scalar(value) { return String(scalar) }
         return nil
