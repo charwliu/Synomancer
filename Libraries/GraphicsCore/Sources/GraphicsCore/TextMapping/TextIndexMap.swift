@@ -119,6 +119,10 @@ public final class TextIndexMap: Hashable, Sendable {
      * @param text 待建立索引映射的源文本。
      */
     public init(_ text: String) {
+        // A bridged NSString can scan from the start for every UTF-8 offset.
+        // Materialize once before indexing so glyph clusters can slice by byte.
+        var text = text
+        text.makeContiguousUTF8()
         self.text = text
         var bytes = [0], units = [0], starts = [0]
         for character in text {

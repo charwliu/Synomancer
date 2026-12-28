@@ -1843,7 +1843,11 @@ public struct EBookTypography {
             result.spacingAfter = max(0, (style.marginAfter ?? (style.listMarkerWidth == nil ? 6 : 0)) * textScale)
             result.lineSpacing = max(0, appearance.lineSpacing.additionalLeading(at: style.size,
                 publicationLineHeight: style.lineHeight) * textScale)
-            if style.listMarkerWidth != nil, head > 0 { result.tabStops = [head] }
+            // HarfBuzz tab stops are relative to the line's pen, after indentation.
+            // Keep the authored margin outside the hanging marker's advance.
+            if let marker = style.listMarkerWidth, marker > 0 {
+                result.tabStops = [marker * textScale]
+            }
             return EBookHBParagraph(result)
         }
         return hbParagraph()

@@ -95,6 +95,20 @@ final class RichTextTests: XCTestCase {
         }
     }
 
+    func testJustifiedFrameDoesNotDiscardLinesAtFractionalWidths() throws {
+        let fonts = try fonts()
+        let input = try whole(String(repeating: "In 2021, Bezos kicked himself upstairs to become Amazon’s chairman. ", count: 4))
+        var paragraph = HBParagraphStyle()
+        paragraph.alignment = .justified
+        for width in [337.1, 409.25, 516.3, 586.0, 592.5] {
+            let style = try style(17.3)
+            let lines = try fonts.layout(input, defaultStyle: style, spans: [], extent: width, paragraph: paragraph)
+            let frame = try fonts.frame(input, defaultStyle: style,
+                path: HBTextPath(rect: Rect2D(origin: .init(x: 0, y: 0), size: .init(width: width, height: 600)), excluding: []), paragraph: paragraph)
+            XCTAssertEqual(frame.lines.map(\.consumed.bounds), lines.map(\.consumed.bounds), "width \(width)")
+        }
+    }
+
     func testParagraphSpacingIndentsAndJustification() throws {
         let fonts = try fonts()
         let input = try whole("ab cd ef gh\nab")

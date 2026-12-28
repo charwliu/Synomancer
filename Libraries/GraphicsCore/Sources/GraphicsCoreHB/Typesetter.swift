@@ -291,7 +291,14 @@ extension HBFonts {
                         let expansion = try mapping.justification(available - result.advance,
                                                                  paragraphStart: start, allowed: allowed)
                         if !expansion.isEmpty {
-                            result = try measure(min(last, low), expansion: expansion)
+                            // Distributed spacing can overshoot the slot by a few ulps.
+                            // Keep the fitted break even if reshaping genuinely expands it.
+                            var justified = try measure(min(last, low), expansion: expansion)
+                            let roundoff = available.ulp * Double(max(8, last - first)) * 2
+                            if justified.advance - available <= roundoff {
+                                justified.advance = min(justified.advance, available)
+                                result = justified
+                            }
                         }
                     }
                     if try append(result, consumed: range(start + edges[first], next), final: final) {

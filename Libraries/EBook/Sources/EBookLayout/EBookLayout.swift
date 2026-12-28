@@ -117,8 +117,6 @@ public final class EBookChapterOpenings: Sendable {
      * @brief 按标准化排版配置维护的章节衔接计算进度与缓存表。
      */
     private struct Entries: Sendable {
-        /// @brief 归一化后的排版配置键（已清除翻页特效差异）。
-        let configuration: EBookLayout.Configuration
         // Background page counting can fill the prefix independently of resumed reading.
         /// @brief 从书籍开头顺序推进时已计算完成的最后一个章节脊柱索引。
         var lastSection = -1
@@ -130,8 +128,50 @@ public final class EBookChapterOpenings: Sendable {
         var illustrationHosts: [Int: Int] = [:]
     }
 
-    /// @brief 受自旋锁保护的配置缓存队列（最多保留最近 2 份配置）。
-    private let entries = OSAllocatedUnfairLock(initialState: [Entries]())
+    private struct Cache: Sendable {
+        let configuration: EBookLayout.Configuration
+        let state = OSAllocatedUnfairLock(initialState: Entries())
+    }
+
+    private let entries = OSAllocatedUnfairLock(initialState: [Cache]())
+
+    private func cache(for configuration: EBookLayout.Configuration) -> Cache {
+        var key = configuration
+        key.appearance.pageTurnEffect = nil
+        return entries.withLock { [key] caches in
+            if let cached = caches.first(where: { $0.configuration == key }) { return cached }
+            let cache = Cache(configuration: key)
+            if caches.count == 2 { caches.removeFirst() }
+            caches.append(cache)
+            return cache
+        }
+    }
+
+    // A background count and a foreground turn may race. Only publish the next
+    // contiguous section, never roll back a cursor or retain an entire layout.
+    private func publish(_ layout: EBookLayout?, section: Int, to cache: Cache) {
+        guard !Task.isCancelled else { return }
+        let boundary = cache.configuration.leftPageSection ?? 0
+        let resumed = boundary > 0 && section >= boundary
+        let illustration = layout?.followingIllustrationSection
+        let target = layout?.followingContinuation.map { ($0.layout.chapter.spineIndex, $0.frame) }
+        cache.state.withLock { state in
+            let last = resumed ? (state.lastResumedSection ?? (boundary - 1)) : state.lastSection
+            guard last + 1 == section else { return }
+            if state.illustrationHosts[section] == nil {
+                if let illustration { state.illustrationHosts[illustration] = section }
+                if let (next, frame) = target {
+                    state.openings[next] = Opening(host: section, frame: frame)
+                }
+            }
+            if resumed { state.lastResumedSection = section }
+            else { state.lastSection = section }
+        }
+    }
+
+    fileprivate func record(_ layout: EBookLayout) {
+        publish(layout, section: layout.chapter.spineIndex, to: cache(for: layout.configuration))
+    }
 
     /**
      * @brief 计算或查询指定章节在双栏流式排版中承接自上一章尾页的开篇栏位。
@@ -147,46 +187,25 @@ public final class EBookChapterOpenings: Sendable {
         let boundary = configuration.leftPageSection ?? 0
         guard chapter.spineIndex != boundary else { return nil }
         let resumed = boundary > 0 && chapter.spineIndex > boundary
-        var normalized = configuration
-        normalized.appearance.pageTurnEffect = nil
-        return entries.withLock { [normalized] configurations in
-            let index: Int
-            if let cached = configurations.firstIndex(where: { $0.configuration == normalized }) {
-                index = cached
-            } else {
-                if configurations.count == 2 { configurations.removeFirst() }
-                index = configurations.count
-                configurations.append(Entries(configuration: normalized))
+        let cache = cache(for: configuration)
+        while !Task.isCancelled {
+            let (section, skip, frame) = cache.state.withLock { state in
+                let last = resumed ? (state.lastResumedSection ?? (boundary - 1)) : state.lastSection
+                let next = last + 1
+                return (next, state.illustrationHosts[next] != nil, state.openings[next]?.frame)
             }
-            let last = resumed ? (configurations[index].lastResumedSection ?? (boundary - 1)) : configurations[index].lastSection
-            if last < chapter.spineIndex - 1 {
-                let start = last + 1
-                for section in start..<chapter.spineIndex {
-                    if Task.isCancelled { break }
-                    if configurations[index].illustrationHosts[section] == nil,
-                       package.spine[section].isLinear, let previous = try? package.chapter(at: section),
-                              !previous.isFixedPage {
-                        let opening = configurations[index].openings[section]
-                        if let images = try? EBookLayout.measureImages(EBookLayout.reflowImages(in: previous), in: package),
-                           let layout = try? EBookLayout(package: package, chapter: previous, configuration: normalized,
-                                                              imageDimensions: images, previous: nil,
-                                                              openingLeaf: opening?.frame, continuesChapters: true) {
-                            if let illustration = layout.followingIllustrationSection {
-                                configurations[index].illustrationHosts[illustration] = section
-                            }
-                            if let continuation = layout.followingContinuation {
-                                configurations[index].openings[continuation.layout.chapter.spineIndex] =
-                                    Opening(host: section, frame: continuation.frame)
-                            }
-                        }
-                    }
-                    if Task.isCancelled { break }
-                    if resumed { configurations[index].lastResumedSection = section }
-                    else { configurations[index].lastSection = section }
-                }
+            guard section < chapter.spineIndex else { break }
+            // Parsing, image I/O and pagination must not block other cache readers.
+            var layout: EBookLayout?
+            if !skip, package.spine[section].isLinear, let previous = try? package.chapter(at: section),
+               !previous.isFixedPage,
+               let images = try? EBookLayout.measureImages(EBookLayout.reflowImages(in: previous), in: package) {
+                layout = try? EBookLayout(package: package, chapter: previous, configuration: cache.configuration,
+                                          imageDimensions: images, previous: nil, openingLeaf: frame, continuesChapters: true)
             }
-            return configurations[index].openings[chapter.spineIndex]
+            publish(layout, section: section, to: cache)
         }
+        return cache.state.withLock { $0.openings[chapter.spineIndex] }
     }
 
     /**
@@ -199,9 +218,10 @@ public final class EBookChapterOpenings: Sendable {
     public func illustrationHost(for section: Int, configuration: EBookLayout.Configuration) -> Int? {
         var normalized = configuration
         normalized.appearance.pageTurnEffect = nil
-        return entries.withLock { [normalized] configurations in
-            configurations.first(where: { $0.configuration == normalized })?.illustrationHosts[section]
+        let cache = entries.withLock { [normalized] configurations in
+            configurations.first(where: { $0.configuration == normalized })
         }
+        return cache?.state.withLock { $0.illustrationHosts[section] }
     }
 }
 
@@ -1048,8 +1068,14 @@ public final class EBookLayout {
            let opening = illustrationHost(for: chapter, in: package, configuration: configuration)?.followingContinuation {
             return opening.layout
         }
-        return try EBookLayout(package: package, chapter: chapter, configuration: configuration,
-                                    imageDimensions: imageDimensions, continuesChapters: continuesChapters)
+        let layout = try EBookLayout(package: package, chapter: chapter, configuration: configuration,
+                                     imageDimensions: imageDimensions, continuesChapters: continuesChapters)
+        if continuesChapters, let flow = package as? any ChapterFlowPublication,
+           flow.spine.indices.contains(chapter.spineIndex), flow.spine[chapter.spineIndex].isLinear,
+           reflowImages(in: chapter).allSatisfy({ imageDimensions[$0] != nil && imageDimensions[$0] != .pending }) {
+            flow.chapterOpenings.record(layout)
+        }
+        return layout
     }
 
     /**

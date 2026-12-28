@@ -2,6 +2,20 @@ import GraphicsCore
 import XCTest
 
 final class TextIndexTests: XCTestCase {
+    func testBridgedChapterUsesContiguousUTF8WithoutChangingOffsets() throws {
+        let paragraph = "Chapter 章节 𠀀 e\u{301} 👩‍💻\r\n"
+        let original = String(repeating: paragraph, count: 1024)
+        let units = Array(original.utf16)
+        let bridged = NSString(characters: units, length: units.count) as String
+        let map = TextIndexMap(bridged)
+        XCTAssertTrue(map.text.isContiguousUTF8)
+        XCTAssertTrue(map.text.utf8.elementsEqual(original.utf8))
+        let last = try map.range((units.count - paragraph.utf16.count)..<units.count, in: .utf16)
+        let bytes = try map.convert(last, to: .utf8)
+        XCTAssertEqual(bytes.bounds, (original.utf8.count - paragraph.utf8.count)..<original.utf8.count)
+        XCTAssertEqual(try map.convert(bytes, to: .utf16).bounds, last.bounds)
+    }
+
     func testExactScalarBoundaries() throws {
         let empty = TextIndexMap("")
         XCTAssertTrue(try empty.graphemes(overlapping: empty.range(0..<0, in: .utf8)).isEmpty)

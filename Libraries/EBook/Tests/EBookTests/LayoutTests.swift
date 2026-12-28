@@ -46,7 +46,11 @@ private struct LayoutBook: ChapterFlowPublication {
         }
     }
 
-    func chapter(at index: Int) throws -> ParsedChapter { chapters[index] }
+    var onChapterRead: (@Sendable (Int) -> Void)?
+    func chapter(at index: Int) throws -> ParsedChapter {
+        onChapterRead?(index)
+        return chapters[index]
+    }
     func isSVGImage(_ reference: EBookReference) -> Bool { images[reference.path] != nil }
     func data(for reference: EBookReference, limit: Int) throws -> Data? {
         guard let data = images[reference.path], data.count <= limit else { return nil }
@@ -4595,6 +4599,24 @@ final class LayoutTests: XCTestCase {
         }
     }
 
+    func testHangingBulletAlignsWithWrappedTextInsideAuthoredMargins() throws {
+        let body = String(repeating: "Several words of text wrap onto another line. ", count: 3)
+        let book = try LayoutBook(["<ul style='margin-left:1em;padding-left:1em'><li style='text-align:left'>\(body)</li></ul>"])
+        let chapter = book.chapters[0]
+        let item = try XCTUnwrap(chapter.elements.first { $0.name == "li" })
+        for scale in [100, 125] {
+            let layout = try EBookLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 460, height: 960),
+                                     appearance: .init(textSize: scale, columns: .single)))
+            let column = try XCTUnwrap(layout.pages.first?.columns.first)
+            let lines = layout.selectionRects(for: item.range, onPage: 0)
+            let first = try XCTUnwrap(lines.first)
+            XCTAssertGreaterThan(lines.count, 1)
+            XCTAssertGreaterThan(first.minX, column.bounds.minX + 20)
+            for line in lines.dropFirst() { XCTAssertEqual(line.minX, first.minX, accuracy: 0.01) }
+        }
+    }
+
     func testEffortlessEnglishChapterFourBulletList() throws {
         try checkEffortlessEnglishChapterFourBulletList()
     }
@@ -4682,6 +4704,19 @@ final class LayoutTests: XCTestCase {
             let hit = try XCTUnwrap(layout.hit(at: .init(x: rect.midX, y: rect.midY), onPage: 0))
             XCTAssertTrue((0...1).contains(hit.logicalOffset))
         }
+    }
+
+    func testDoubleColumnPaginationReusesCompletedHostWithoutReadingItAgain() throws {
+        var book = try LayoutBook(["<p>Prefix</p>", "<p>Host</p>", "<p>Continuation</p>"])
+        let config = EBookLayout.Configuration(viewport: .init(width: 960, height: 640),
+                                               appearance: .init(columns: .double), leftPageSection: 1)
+        let host = try EBookLayout.paginatedSection(package: book, chapter: book.chapters[1],
+                                                     configuration: config, imageDimensions: [:])
+        let frame = try XCTUnwrap(host.followingContinuation?.frame)
+        book.onChapterRead = { _ in XCTFail("Opening lookup repeated pagination") }
+        let opening = book.chapterOpenings.opening(for: book.chapters[2], in: book, configuration: config)
+        XCTAssertEqual(opening?.host, 1)
+        XCTAssertEqual(opening?.frame, frame)
     }
 
     func testDoubleColumnContinuationRespectsReopeningBoundary() throws {
