@@ -15481,12 +15481,16 @@ struct ReaderLibraryTests {
         let store = session.appearanceStore
         var settings = await store.load(for: book.generation, epub: true)
         precondition(settings.epubDrawingBackend == .metal)
-        settings = .init(theme: .paper, columns: .single)
+        settings = .init(theme: .paper, flow: .scrolled, columns: .single)
         settings.epubDrawingBackend = .coreGraphics
         store.save(settings, for: book.generation)
         settings = await store.load(for: book.generation, epub: true)
         precondition(settings.theme == .paper && settings.columns == .single)
         precondition(settings.epubDrawingBackend == .metal)
+        precondition(settings.flow == .paginated)
+        let original = await store.load(for: book.generation)
+        precondition(original.flow == .scrolled)
+        settings.flow = .scrolled
         let unsupported = EBookSession(library: library, readingLease: nil, metalAvailable: { false })
         await unsupported.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
                                location: { _, _, _ in }, restored: nil, external: { _ in })
@@ -15497,6 +15501,7 @@ struct ReaderLibraryTests {
                            location: { _, _, _ in }, restored: nil, external: { _ in })
         precondition(session.ready && session.layout?.textBackend == .harfBuzz)
         guard let layout = session.layout else { preconditionFailure("Missing layout") }
+        precondition(layout.configuration.appearance.flow == .paginated && session.continuousLayouts.isEmpty)
         let presentation = session.presentation
         for drawing in [ReaderWebAppearance.DrawingBackend.coreGraphics, .metal] {
             settings.epubDrawingBackend = drawing
@@ -15521,13 +15526,20 @@ struct ReaderLibraryTests {
                            appearance: .init(flow: .scrolled, columns: .single),
                            location: { _, _, reading in if reading { positions += 1 } }, restored: nil, external: { _ in })
         defer { session.stop() }
-        session.setContinuousScrollActive(true)
-        for _ in 0..<200 where !session.continuousLayouts.contains(where: { $0.chapter.spineIndex == 1 }) {
+        guard let first = session.layout else { preconditionFailure("Missing first chapter") }
+        precondition(first.configuration.appearance.flow == .paginated && session.continuousLayouts.isEmpty)
+        let publication = try EPUBPackage(file: file)
+        let chapter = try publication.chapter(at: 1)
+        let destination = EBookAnchor.location(in: chapter, range: 0..<0, revision: book.id,
+            spineID: publication.spine[1].resource.id, sectionCount: publication.spine.count)!
+        let jump = Task { await session.goToAnchor(destination, recordsReading: false) }
+        for _ in 0..<400 where session.layout?.chapter.spineIndex != 1 {
             try await Task.sleep(for: .milliseconds(5))
         }
-        guard let first = session.layout, let second = session.continuousLayouts.first(where: { $0.chapter.spineIndex == 1 }) else {
-            preconditionFailure("Both chapters must be mounted before measuring narration")
-        }
+        session.showReadingViewport(CGRect(origin: .zero, size: initialSize), for: session.presentation)
+        let confirmed = await jump.value
+        precondition(confirmed != nil)
+        guard let second = session.layout, second.chapter.spineIndex == 1 else { preconditionFailure("Missing second chapter") }
         let anchor = (second.chapter.text.string as NSString).range(of: "岸")
         let previous = EBookSession.NarrationPage(layout: first, index: 0)
         let current = EBookSession.NarrationPage(layout: second, index: 0)
@@ -15541,9 +15553,7 @@ struct ReaderLibraryTests {
 
         session.placeReadingCursor(at: 0, on: first)
         precondition(session.readingCursor == .init(section: 0, offset: 0))
-        session.pageScrolled(to: .init(section: 1, page: 0), visibleOffset: anchor.location,
-                             reachedScrollEnd: false, savesReadingPosition: false)
-        session.showNarrationViewport([previous, current], for: presentation)
+        session.showNarrationViewport([current], for: presentation)
         let pageStart = second.logicalRange(onPage: 0)!.lowerBound
         session.readAloud()
         precondition(streams.count == 1 && session.layout === second && positions == 0)
@@ -15568,13 +15578,13 @@ struct ReaderLibraryTests {
                                notesMarkup: "<html><body><p>新的一章开始了。</p></body></html>", notesLinear: true)
         let library = ReaderLibrary(root: root.appending(path: "Narration Following Library"))
         let book = try await library.importBook(from: file)
-        for flow: ReaderWebAppearance.Flow in [.paginated, .scrolled] {
+        do {
             let session = EBookSession(library: library, readingLease: nil)
             let speech = SpeechSynthesizer.shared
             defer { session.stop(); speech.onRead = nil; speech.readsWholeParagraphs = false }
             session.setViewport(CGSize(width: 340, height: 290))
             await session.open(file: file, book: book, edition: nil, initialPosition: nil,
-                               appearance: .init(flow: flow, columns: .single),
+                               appearance: .init(columns: .single),
                                location: { _, _, _ in }, restored: nil, external: { _ in })
             guard let layout = session.layout, layout.pages.count > 2 else {
                 preconditionFailure("Narration fixture must span multiple pages")
@@ -15659,7 +15669,7 @@ struct ReaderLibraryTests {
             session.readAloud()
             precondition(stream?.position == fragment.start)
         }
-        print("EPUB narration split a paragraph at rendered page boundaries and followed actual playback across pages and chapters in both reading modes")
+        print("EPUB narration split a paragraph at rendered page boundaries and followed actual playback across pages and chapters in paginated mode")
     }
 
     @MainActor
@@ -33253,47 +33263,13 @@ struct ReaderLibraryTests {
             let scrolled = EBookSession(library: library, readingLease: nil, readOnly: true)
             defer { scrolled.stop() }
             scrolled.setViewport(CGSize(width: 360, height: 320))
-            var saved: [ReaderLocation] = []
             await scrolled.open(file: scrollFile, book: scrollBook, edition: nil, initialPosition: start, appearance: settings,
-                                location: { if $2 { saved.append($0) } }, restored: nil, external: { _ in })
-            precondition(scrolled.continuousWritingMode == mode && scrolled.layout?.chapter.spineIndex == 4)
-            for _ in 0..<200 where !scrolled.continuousLayouts.contains(where: { $0.chapter.spineIndex == 5 }) {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            let page = scrolled.continuousLayouts.first { $0.chapter.spineIndex == 5 }!
-            let bounds = page.fixedPageBounds(onPage: 0)!
-            let first = CGRect(x: bounds.minX, y: bounds.minY + 40, width: 100, height: 40)
-            let second = CGRect(x: bounds.minX + 240, y: bounds.minY + 200, width: 100, height: 40)
-            let id = EBookContinuousPageID(section: 5, page: 0)
-            let presentation = scrolled.presentation
-            for exposure in [first, second] {
-                let focus = page.visibleFixedPoint(onPage: 0, in: exposure.bookRect)!
-                scrolled.pageScrolled(to: id, visibleOffset: nil, visibleFixedPoint: focus, reachedScrollEnd: false)
-                precondition(scrolled.fixedPagePoint == focus && saved.last?.pagePoint == focus)
-                precondition(scrolled.presentation == presentation && scrolled.continuousWritingMode == mode)
-            }
-            precondition(saved.count == 2 && saved[0].pagePoint != saved[1].pagePoint)
-            let position = saved[1]
-            precondition(position.spineID == scrollPackage.spine[5].fixedLocationID)
-            let restarted = EBookSession(library: library, readingLease: nil, readOnly: true)
-            defer { restarted.stop() }
-            restarted.setViewport(CGSize(width: 360, height: 320))
-            var restored = false
-            await restarted.open(file: scrollFile, book: scrollBook, edition: nil, initialPosition: position, appearance: settings,
-                                 location: { _, _, _ in }, restored: { restored = true }, external: { _ in })
-            precondition(restarted.fixedSpread == nil && restarted.continuousWritingMode == mode)
-            precondition(restarted.layout?.chapter.spineIndex == 5 && restarted.fixedPagePoint == position.pagePoint)
-            let restoredPaper = restarted.layout!.fixedPageBounds(onPage: 0)!
-            restarted.showReadingViewport(restoredPaper.platformRect, for: restarted.presentation)
-            precondition(restored)
-            for _ in 0..<200 where !restarted.continuousLayouts.contains(where: { $0.chapter.spineIndex == 4 }) {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            restarted.pageScrolled(to: .init(section: 4, page: 0), visibleOffset: 0, reachedScrollEnd: false)
-            precondition(restarted.layout?.chapter.spineIndex == 4 && restarted.continuousWritingMode == mode)
+                                location: { _, _, _ in }, restored: nil, external: { _ in })
+            precondition(scrolled.layout?.chapter.spineIndex == 4 && scrolled.layout?.writingMode == mode)
+            precondition(scrolled.layout?.configuration.appearance.flow == .paginated && scrolled.continuousLayouts.isEmpty)
         }
         print("Native fixed reading order aligned turns, spreads, page counts and scrubbing while preserving direct auxiliary locations")
-        print("Mixed books retained continuous scrolling and visible fixed-page points across reopen in all three writing modes")
+        print("Legacy mixed EPUB settings opened paginated in all three writing modes")
     }
 
     @MainActor
@@ -33360,35 +33336,18 @@ struct ReaderLibraryTests {
         let library = ReaderLibrary(root: root.appending(path: "Mixed standalone SVG library"))
         let book = try await library.importBook(from: file)
         let settings = ReaderWebAppearance(flow: .scrolled, columns: .single, fixedZoom: .actualSize)
-        let session = EBookSession(library: library, readingLease: nil, readOnly: true)
-        defer { session.stop() }
-        session.setViewport(viewport)
-        var position: ReaderLocation?
-        await session.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
-                           location: { if $2 { position = $0 } }, restored: nil, external: { _ in })
-        for _ in 0..<200 where !session.continuousLayouts.contains(where: { $0.chapter.spineIndex == 1 }) {
-            try await Task.sleep(for: .milliseconds(5))
-        }
         let focus = ReaderPagePoint(x: 0.25, y: 0.6)
-        session.pageScrolled(to: .init(section: 1, page: 0), visibleOffset: nil, visibleFixedPoint: focus, reachedScrollEnd: false)
-        guard let position else { preconditionFailure("No saved standalone SVG viewport") }
-        precondition(position.resource == "artwork.svg" && position.pagePoint == focus &&
-                     position.spineID == publication.spine[1].fixedLocationID)
+        let position = ReaderLocation(resource: "artwork.svg", spineID: publication.spine[1].fixedLocationID,
+                                      selectorVersion: 1, publicationRevision: book.id, progression: 0.25,
+                                      reachedPublicationEnd: false, pagePoint: focus)
         let reopened = EBookSession(library: library, readingLease: nil, readOnly: true)
         defer { reopened.stop() }
         reopened.setViewport(CGSize(width: 380, height: 500))
         await reopened.open(file: file, book: book, edition: nil, initialPosition: position, appearance: settings,
                             location: { _, _, _ in }, restored: nil, external: { _ in })
         precondition(reopened.layout?.chapter.spineIndex == 1 && reopened.fixedPagePoint == focus &&
-                     reopened.continuousWritingMode == .verticalRightToLeft)
-        for index in [2, 3, 2, 1, 0] {
-            for _ in 0..<200 where !reopened.continuousLayouts.contains(where: { $0.chapter.spineIndex == index }) {
-                try await Task.sleep(for: .milliseconds(5))
-            }
-            reopened.pageScrolled(to: .init(section: index, page: 0), visibleOffset: nil, reachedScrollEnd: false)
-            precondition(reopened.layout?.chapter.spineIndex == index, "Could not scroll to spine item \(index)")
-        }
-        print("Standalone SVG spine documents rendered, supported links, and retained mixed-book scroll and resume")
+                     reopened.layout?.configuration.appearance.flow == .paginated && reopened.continuousLayouts.isEmpty)
+        print("Standalone SVG spine documents rendered, supported links, and restored fixed-page focus")
     }
 
     @MainActor

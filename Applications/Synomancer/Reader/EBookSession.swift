@@ -432,8 +432,8 @@ final class EBookSession: ReaderReflowSession {
         }
     }
 
-    func readingSurface(acceptsArrows: Bool, pageMode: Bool) -> some View {
-        EBookReadingSurface(session: self, acceptsArrows: acceptsArrows, pageMode: pageMode)
+    func readingSurface(acceptsArrows: Bool) -> some View {
+        EBookReadingSurface(session: self, acceptsArrows: acceptsArrows, pageMode: appearance.flow == .paginated)
     }
 
     func open(file: URL, book: ReaderBook, edition: ReaderDerivedEPUB?, initialPosition: ReaderLocation?, appearance: ReaderWebAppearance,
@@ -443,8 +443,8 @@ final class EBookSession: ReaderReflowSession {
         self.book = book
         let id = sessionID
         revision = edition?.file.fingerprint ?? book.id
-        self.appearance = appearance.layoutSettings
         requiresMetal = edition != nil || book.format == .epub
+        self.appearance = (requiresMetal ? appearance.resolvedForEPUB() : appearance).layoutSettings
         if requiresMetal, !metalAvailable() {
             error = String(localized: "Opening EPUB books requires a Metal device.")
             return
@@ -536,16 +536,6 @@ final class EBookSession: ReaderReflowSession {
             }
             try Task.checkCancellation()
             guard id == sessionID else { return }
-            if usesContinuousLayout, chapter.isFixedPage, let epub = package as? EPUBPackage {
-                let previous = linear.prefix { $0 < opening.section }.last { !epub.isFixedPage(epub.spine[$0]) }
-                let following = linear.first { $0 > opening.section && !epub.isFixedPage(epub.spine[$0]) }
-                if let neighbor = previous ?? following, let reflow = try? await loader.chapter(at: neighbor) {
-                    try Task.checkCancellation()
-                    guard id == sessionID else { return }
-                    continuousWritingMode = EBookTypography.reflowWritingMode(
-                        in: reflow, stylesheet: EBookCSS(chapter: reflow, publication: epub))
-                }
-            }
             if let restoredPanel {
                 companionChapter = restoredPanel.companion
             } else if let plan = spreadPlan(for: chapter, region: opening.region, panelID: opening.panel?.id),
@@ -603,7 +593,7 @@ final class EBookSession: ReaderReflowSession {
         guard fits != fitsHalfBuiltInScreen else { return }
         let wasSingle = macEPUBAutomaticUsesSinglePage
         fitsHalfBuiltInScreen = fits
-        guard package is EPUBPackage, appearance.columns == .automatic, !usesContinuousLayout,
+        guard package is EPUBPackage, appearance.columns == .automatic,
               macEPUBAutomaticUsesSinglePage != wasSingle else { return }
         retainVisibleFixedPanFocus()
         zoomFocus = nil
@@ -3255,9 +3245,10 @@ final class EBookSession: ReaderReflowSession {
 
     func applyAppearance(_ settings: ReaderWebAppearance) {
         guard let book else { return }
+        let settings = requiresMetal ? settings.resolvedForEPUB() : settings
         let layoutSettings = settings.layoutSettings
         guard appearance != layoutSettings else { return }
-        if !readOnly { appearanceStore.save(requiresMetal ? settings.resolvedForEPUB() : settings, for: book.generation) }
+        if !readOnly { appearanceStore.save(settings, for: book.generation) }
         let wasReadingPanels = isReadingPanels
         if fixed, settings.columns != appearance.columns || settings.fixedZoom != appearance.fixedZoom {
             retainVisibleFixedPanFocus()

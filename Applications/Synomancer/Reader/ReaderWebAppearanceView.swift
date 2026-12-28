@@ -3,6 +3,7 @@ import SwiftUI
 struct ReaderWebAppearanceView: View {
     @Binding var appearance: ReaderWebAppearance
     let fixed: Bool
+    let isEPUB: Bool
     let showsFixedSpreads: Bool
     var readingPanels = false
     let resetMagnification: () -> Void
@@ -63,9 +64,11 @@ struct ReaderWebAppearanceView: View {
                 Text("Paper").tag(ReaderWebAppearance.Theme.paper)
                 Text("Dark").tag(ReaderWebAppearance.Theme.dark)
             }
-            Picker("Page Flow", selection: $appearance.flow) {
-                Text("Page Turning").tag(ReaderWebAppearance.Flow.paginated)
-                Text("Continuous Scroll").tag(ReaderWebAppearance.Flow.scrolled)
+            if !isEPUB {
+                Picker("Page Flow", selection: $appearance.flow) {
+                    Text("Page Turning").tag(ReaderWebAppearance.Flow.paginated)
+                    Text("Continuous Scroll").tag(ReaderWebAppearance.Flow.scrolled)
+                }
             }
             Picker("Columns", selection: $appearance.columns) {
                 Text("Automatic").tag(ReaderWebAppearance.Columns.automatic)

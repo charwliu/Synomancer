@@ -16,7 +16,7 @@ private struct MouseReader: View {
     var body: some View {
         GeometryReader { geometry in
             if let session {
-                session.readingSurface(acceptsArrows: true, pageMode: true)
+                session.readingSurface(acceptsArrows: true)
                     .onChange(of: session.selection) { _, next in print("SELECT", next as Any) }
                     .onChange(of: session.marks) { _, marks in
                         print("MARKS", marks.map { ($0.color.rawValue, $0.style?.rawValue) })

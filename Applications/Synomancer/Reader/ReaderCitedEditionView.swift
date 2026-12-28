@@ -145,7 +145,7 @@ private struct ReaderCitedReflowView: View {
     var body: some View {
         Color.clear
             .overlay {
-                session.readingSurface(acceptsArrows: verified, pageMode: true)
+                session.readingSurface(acceptsArrows: verified)
                     .opacity(verified ? 1 : 0)
                     .allowsHitTesting(verified)
                     .accessibilityHidden(!verified)

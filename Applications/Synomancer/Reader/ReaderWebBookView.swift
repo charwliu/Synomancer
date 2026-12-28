@@ -346,8 +346,7 @@ struct ReaderReflowBookView: View {
         let footerInk = progressInFooter ? Color(cgColor: EBookTypography.foreground(theme).systemColor) : nil
         return ZStack {
             session.readingSurface(acceptsArrows: isTabActive && session.ready && !editingNote && !showingAppearance
-                                       && !showingPublicationPanel,
-                                   pageMode: appearance.flow == .paginated)
+                                       && !showingPublicationPanel)
                 #if os(macOS)
                 .environment(\.readerUsesSharedPaper, true)
                 .environment(\.readerEPUBBookmarkNavigatorIsOpen, isTabActive && editsDesktopBookmarks && sidebarSection == .bookmarks)
@@ -677,6 +676,7 @@ struct ReaderReflowBookView: View {
             session.applyAppearance(settings)
         })
         return ReaderWebAppearanceView(appearance: settings, fixed: session.fixed,
+                                       isEPUB: book.format == .epub || edition != nil,
                                        showsFixedSpreads: session.supportsFixedSpreads,
                                        readingPanels: session.isReadingPanels,
                                        resetMagnification: session.resetMagnification)

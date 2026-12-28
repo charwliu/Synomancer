@@ -164,13 +164,12 @@ private func footprint() -> Int {
 
 @MainActor private struct MotionRoot: View {
     @State private var session: EBookSession?
-    let scroll = CommandLine.arguments.contains("scroll")
     let metal = CommandLine.arguments.contains("metal")
     var body: some View {
         GeometryReader { geometry in
             ZStack {
                 if let session {
-                    session.readingSurface(acceptsArrows: true, pageMode: !scroll)
+                    session.readingSurface(acceptsArrows: true)
                 } else { Color.white }
             }
             .task {
@@ -195,7 +194,7 @@ private func footprint() -> Int {
         let book = try await library.importBook(from: file)
         let imported = footprint()
         let reader = EBookSession(library: library, readingLease: nil)
-        var settings = ReaderWebAppearance(flow: scroll ? .scrolled : .paginated, columns: .single)
+        var settings = ReaderWebAppearance(columns: .single)
         guard metal else { throw CocoaError(.featureUnsupported) }
         settings.epubDrawingBackend = .metal
         reader.setViewport(size)
@@ -208,7 +207,7 @@ private func footprint() -> Int {
         try await Task.sleep(for: .seconds(1))
         guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
             .flatMap(\.windows).first(where: \.isKeyWindow) else { throw CocoaError(.fileNoSuchFile) }
-        print("MOTION start metal=\(metal) scroll=\(scroll) size=\(size) pages=\(reader.layout?.pages.count ?? 0) baseline=\(baseline)")
+        print("MOTION start metal=\(metal) size=\(size) pages=\(reader.layout?.pages.count ?? 0) baseline=\(baseline)")
         print("MOTION memory imported=\(imported) opened=\(opened) visible=\(footprint())")
         if let sample {
             if Burst.enabled {
@@ -228,17 +227,7 @@ private func footprint() -> Int {
         try await Task.sleep(for: .milliseconds(8400))
         probe.report("steady")
         probe.begin()
-        if scroll {
-            guard let view = probe.scroller(window) else { throw CocoaError(.fileReadUnknown) }
-            print("MOTION scroll size=\(view.contentSize) bounds=\(view.bounds)")
-            let start = view.contentOffset
-            for _ in 0..<4 {
-                view.setContentOffset(CGPoint(x: start.x, y: start.y + 64), animated: true)
-                try await Task.sleep(for: .milliseconds(400))
-                view.setContentOffset(start, animated: true)
-                try await Task.sleep(for: .milliseconds(400))
-            }
-        } else if Burst.enabled {
+        if Burst.enabled {
             try await Burst.run(reader, animated: true)
         } else {
             let rapid = CommandLine.arguments.contains("rapid")
@@ -284,12 +273,6 @@ private func footprint() -> Int {
                           bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
         super.init()
-    }
-
-    func scroller(_ view: UIView) -> UIScrollView? {
-        if let scroll = view as? UIScrollView, scroll.contentSize.height > window.bounds.height + 64 { return scroll }
-        for child in view.subviews { if let scroll = scroller(child) { return scroll } }
-        return nil
     }
 
     func begin() {
@@ -350,8 +333,6 @@ private func footprint() -> Int {
             }
             start = y + 1
         }
-        // The layer renders bottom-up. A continuous viewport can expose
-        // the next chapter too. Track only the first chapter's six flags.
         return Array(result.suffix(6).reversed())
     }
 

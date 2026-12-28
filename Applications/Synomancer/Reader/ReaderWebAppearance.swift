@@ -5,10 +5,11 @@ import Observation
 typealias ReaderWebAppearance = LayoutAppearance
 
 extension ReaderWebAppearance {
-    /// Normalize both absent and obsolete Core Graphics choices for existing EPUBs.
+    /// Older editions can persist both continuous flow and a retired drawing backend.
     func resolvedForEPUB() -> Self {
         var result = self
         result.epubDrawingBackend = .metal
+        result.flow = .paginated
         return result
     }
 

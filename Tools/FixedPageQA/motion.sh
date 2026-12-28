@@ -173,17 +173,14 @@ test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.synoman
 test -f "$app/signals.epub"
 xcrun devicectl device install app --device "$device" "$app"
 pace=normal
-modes=(scroll page)
 if [[ ${EBOOK_RAPID:-0} == 1 ]]; then
     pace=rapid
-    modes=(page)
 fi
-for mode in "${modes[@]}"; do
-    log="$base/$mode-$backend.log"
-    xcrun devicectl device process launch --device "$device" --console \
+mode=page
+log="$base/$mode-$backend.log"
+xcrun devicectl device process launch --device "$device" --console \
         com.synomancer.ebook.motion.qa "$mode" "$backend" "$pace" 2>&1 | tee "$log"
-    python3 Tools/FixedPageQA/check_motion.py "$log" "$mode" "$backend"
-done
+python3 Tools/FixedPageQA/check_motion.py "$log" "$mode" "$backend"
 
 if [[ -n ${fixtures:-} ]]; then
     for book in English Chinese; do

@@ -219,11 +219,10 @@ struct EBookReadingSurface: View {
             // Native page views already move with the scroll stack. Screen
             // coordinates must not cancel their animation task on every tick.
             for i in sheets.indices { sheets[i].origin = .zero }
-        } else if mode == .continuous, session.requiresMetal || (!reduceMotion &&
-                  sheets.contains(where: { animatedScrollPages.contains(pageAddress(in: $0.layout, index: $0.index)) })) {
+        } else if mode == .continuous, !reduceMotion &&
+                  sheets.contains(where: { animatedScrollPages.contains(pageAddress(in: $0.layout, index: $0.index)) }) {
             // Anchor animated artwork to the complete visible sheets. The
             // SwiftUI stack supplies the translation, including fractional pans.
-            // EPUB must also keep static leaves attached during a pan.
             var canvas = CGRect.null
             for item in sheets {
                 let crop = item.layout.continuousFrame(onPage: item.index, mode: item.layout.writingMode).platformRect
@@ -282,9 +281,9 @@ struct EBookReadingSurface: View {
     }
 
     // Keep overlapping leaves visible while the next viewport is prepared.
-    private func keepsScrollingLeaves(_ next: DisplayRequest?) -> Bool {
+    private func keepsFixedPages(_ next: DisplayRequest?) -> Bool {
         guard session.requiresMetal, let next, let previous = published?.request,
-              next.mode != .paged, next.mode == previous.mode,
+              next.mode == .fixed, next.mode == previous.mode,
               next.presentation == previous.presentation, next.scale == previous.scale else { return false }
         return next.sheets.contains { leaf in
             previous.sheets.contains { $0.layout === leaf.layout && $0.index == leaf.index }
@@ -396,7 +395,7 @@ struct EBookReadingSurface: View {
         nativePlayback = nil
         let previous = published?.request.sheets.first
         failedRequest = nil
-        if !bridgesTurn(to: request) && !bridgesHighlight(to: request) && !keepsScrollingLeaves(request) { published = nil }
+        if !bridgesTurn(to: request) && !bridgesHighlight(to: request) && !keepsFixedPages(request) { published = nil }
         guard let request else {
             if !metalEnabled || scenePhase != .active || session.layout == nil { metalWindow.releaseResources() }
             else { metalWindow.invalidate() }
@@ -692,8 +691,8 @@ struct EBookReadingSurface: View {
             }
             .environment(\.ebookMetalOutput, published.flatMap { output in
                 guard let request, output.request == request || bridgesTurn(to: request) || bridgesHighlight(to: request)
-                        || keepsScrollingLeaves(request) else { return nil }
-                let origins = keepsScrollingLeaves(request) ? output.request.sheets : request.sheets
+                        || keepsFixedPages(request) else { return nil }
+                let origins = keepsFixedPages(request) ? output.request.sheets : request.sheets
                 return EBookMetalOutput(raster: output.raster, image: output.image, edits: output.edits, updates: output.updates, scale: output.request.scale,
                     bridgingMarks: !bridgesHighlight(to: request) ? [:] : Dictionary(uniqueKeysWithValues: output.request.sheets.map {
                         (pageAddress(in: $0.layout, index: $0.index), $0.highlights.compactMap(\.markID))

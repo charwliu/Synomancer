@@ -47,9 +47,9 @@ if mode == "English" and backend == "metal":
         sys.exit("Missing rapid turns out of the short English chapter")
     sys.exit(0)
 
-if "MOTION done" not in text or "MOTION failure" in text:
+if mode != "page" or "MOTION done" not in text or "MOTION failure" in text:
     sys.exit("Reader playback did not complete")
-if f"MOTION start metal={str(backend == 'metal').lower()} scroll={str(mode == 'scroll').lower()}" not in text:
+if f"MOTION start metal={str(backend == 'metal').lower()}" not in text:
     sys.exit("Wrong reader configuration")
 active, inactive = ("metal", "native") if backend == "metal" else ("native", "metal")
 turns = 8 if burst else 20 if "MOTION rapid=true" in text else 4
@@ -64,7 +64,7 @@ for stage in ("steady", "motion", "settled"):
         sys.exit(f"Unexpected renderer or missing memory sample in {stage}")
     if len(counts) != 6 or min(counts) == 0:
         sys.exit(f"Missing animation in {stage}")
-    if stage == "motion" and mode == "page":
+    if stage == "motion":
         if int(fields["starts"]) != turns:
             sys.exit("Expected one display task per chapter change")
         if not burst and re.findall(r"MOTION turn section=(\d+)", text) != ["1", "0"] * (turns // 2):
@@ -84,8 +84,6 @@ for stage in ("steady", "motion", "settled"):
         if float(fields["worst"]) >= 140:
             sys.exit("No color change for two frame intervals")
         continue
-    if stage == "motion" and int(fields["travel"]) < 50:
-        sys.exit("The scroll stack did not move far enough to exercise playback")
     if int(fields["starts"]) or int(fields["missing"]):
         sys.exit(f"Playback restarted or flags disappeared in {stage}")
     # Allow an interval at either edge of the observation window.
@@ -107,18 +105,15 @@ if backend == "metal":
     if not stages or not all(float(stages[i]) > 0 for i in (3, 4, 5)):
         sys.exit("Missing Metal decode, draw or presentation measurements")
     posters = [float(value) for value in stages[6].split(",") if value.strip()]
-    if mode == "page" and (len(posters) != turns or int(stages[1]) > turns or min(posters) <= 0):
+    if (len(posters) != turns or int(stages[1]) > turns or min(posters) <= 0):
         sys.exit("Invalid handoff or incoming poster timing")
-    if mode == "scroll" and (posters or int(stages[1])):
-        sys.exit("Unexpected page handoff during scrolling")
     copies = re.search(r"MOTION copies refreshes=(\d+) pixels=(\d+) full=(\d+) initial=(\d+)", text)
     if not copies:
         sys.exit("Missing drawable copy measurements")
     refreshes, pixels, full, initial = map(int, copies.groups())
     # This centered six-flag fixture fits inside one narrow strip per leaf.
     # Static sides share the poster. Only the moving center needs a drawable.
-    layers = 1 if mode == "page" else 2
-    if refreshes < minimum or not 0 < pixels < full / 2 or not 0 < initial <= layers:
+    if refreshes < minimum or not 0 < pixels < full / 2 or not 0 < initial <= 1:
         sys.exit("Expected persistent drawable layers and localized animation blits")
     storage = re.search(r"MOTION storage pages=(\d+) sharedPages=(\d+) patches=(\d+) sharedPatches=(\d+)", text)
     if not storage:
@@ -130,5 +125,5 @@ if backend == "metal":
     if len(sizes) != pages or any(int(width) <= 0 or int(height) <= 0 or int(margin) <= 0
                                     for width, height, margin in sizes):
         sys.exit("Expected compact Metal posters for all centered six-image sheets")
-    if pages != shared_pages or (mode == "page" and pages < turns + 1):
+    if pages != shared_pages or (pages < turns + 1):
         sys.exit("Expected shared base textures for all viewport and page publications")

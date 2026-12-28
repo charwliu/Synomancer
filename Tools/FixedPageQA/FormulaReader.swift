@@ -12,7 +12,7 @@ struct FormulaReader: App {
         GeometryReader { geometry in
             ZStack {
                 if let session {
-                    session.readingSurface(acceptsArrows: true, pageMode: true)
+                    session.readingSurface(acceptsArrows: true)
                 } else { Color.white }
             }
             .task {

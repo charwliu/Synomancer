@@ -59,7 +59,7 @@ protocol ReaderReflowSession: AnyObject {
     var markError: String? { get }
     var searchNavigationError: String? { get }
 
-    func readingSurface(acceptsArrows: Bool, pageMode: Bool) -> ReadingSurface
+    func readingSurface(acceptsArrows: Bool) -> ReadingSurface
     func open(file: URL, book: ReaderBook, edition: ReaderDerivedEPUB?, initialPosition: ReaderLocation?, appearance: ReaderWebAppearance,
               location: @escaping (ReaderLocation, Bool, Bool) -> Void, restored: (() -> Void)?,
               external: @escaping (URL) -> Void) async

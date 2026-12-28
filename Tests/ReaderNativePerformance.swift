@@ -103,7 +103,7 @@ struct ReaderNativePerformance {
             throw InvalidRun(message: "Book cannot open in the native reader")
         }
         let session = EBookSession(library: library, readingLease: nil)
-        let window = host(session.readingSurface(acceptsArrows: true, pageMode: true))
+        let window = host(session.readingSurface(acceptsArrows: true))
         defer { session.stop(); window.orderOut(nil) }
         var appearance = ReaderWebAppearance()
         appearance.pageTurnEffect = .instant
