@@ -129,6 +129,13 @@ enum TextAntialiasing: Hashable, Sendable {
 }
 
 struct RenderOptions: Sendable {
+    // Evaluate geometry in a bounded 4096px frame (Float resolves Q12).
+    // Distant coordinates retain only the tile phase to avoid cancellation.
+    static func gridCoordinate(_ value: Int) -> Int {
+        (0..<4096).contains(value) ? value : value & 15
+    }
+
+    var gridOffset: SIMD2<Int> = .zero
     let canvas: PixelRect
     let pageToPixels: Affine2D
     let region: PixelRect

@@ -454,10 +454,18 @@ void write_line(uint line_ix,
                 float2 p1,
                 const device Config& config,
                 device LineSoup* lines,
-                thread float4& bbox, bool local_intersection = false) {
+                thread float4& bbox) {
+    // Snap only within one Float ULP at the 16px tile boundary. Both
+    // incident segments must agree before bounds and DDA are computed.
+    p0 = select(p0, rint(p0), abs(p0 - rint(p0)) < 0x1p-19f);
+    p1 = select(p1, rint(p1), abs(p1 - rint(p1)) < 0x1p-19f);
+    // Strip whole tiles only after endpoints have been evaluated.
+    float2 base = float2(config.grid_x & ~15u, config.grid_y & ~15u);
+    p0 -= base;
+    p1 -= base;
     bbox = float4(min(bbox.xy, min(p0, p1)), max(bbox.zw, max(p0, p1)));
     if (line_ix < config.lines_size) {
-        lines[line_ix] = {path_ix, uint(local_intersection), p0, p1};
+        lines[line_ix] = {path_ix, 0u, p0, p1};
     }
 }
 
@@ -471,10 +479,10 @@ void write_line_with_transform(uint line_ix,
                                Transform t,
                                const device Config& config,
                                device LineSoup* lines,
-                               thread float4& bbox, bool local_intersection = false) {
+                               thread float4& bbox) {
     float2 tp0 = transform_apply(t, p0);
     float2 tp1 = transform_apply(t, p1);
-    write_line(line_ix, path_ix, tp0, tp1, config, lines, bbox, local_intersection);
+    write_line(line_ix, path_ix, tp0, tp1, config, lines, bbox);
     return;
 }
 
@@ -1159,6 +1167,7 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
     bool is_stroke = (style_flags & STYLE_FLAGS_STYLE) != 0u;
 
     Transform transform = read_transform(config.transform_base, trans_ix, scene);
+    transform.translate += float2(config.grid_x, config.grid_y);
     CubicPoints pts = read_path_segment(tag, is_stroke, scene, pathdata_base);
 
     if (is_stroke) {
@@ -1225,13 +1234,12 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
 
             float2 n_next = (offset * normalize(tan_next).yx) * float2(-1.0, 1.0);
             if (round_line && any(pts.p0 != pts.p3)) {
-                // A straight offset has exactly two sides. Only these sides
-                // need tile-relative clipping, not the adjacent arc chords.
+                // A straight offset has exactly two sides. Emit them directly.
                 uint first = atomic_fetch_add_explicit(&bump.lines, 2u, memory_order_relaxed);
                 write_line_with_transform(first, path_ix, pts.p0 + n_start, pts.p3 + n_prev,
-                                          transform, config, lines, bbox, true);
+                                          transform, config, lines, bbox);
                 write_line_with_transform(first + 1u, path_ix, pts.p3 - n_prev, pts.p0 - n_start,
-                                          transform, config, lines, bbox, true);
+                                          transform, config, lines, bbox);
             } else {
                 // Only the inner offset at a sharp cubic junction
                 // needs the extra knots. Never look across subpath markers.
@@ -1298,11 +1306,11 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
         }
         bool longArc = (style_flags & STYLE_FLAGS_OVAL_FILL) != 0;
         if ((style_flags & STYLE_FLAGS_CIRCULAR_DASH) && seg_type == PATH_TAG_LINETO) {
-            // The annular sector is already subdivided. Intersect in tile
+            // Do not reparameterize straight edges. Intersect in tile
             // coordinates so a crop cannot change the coverage of a cap.
             uint ix = atomic_fetch_add_explicit(&bump.lines, 1u, memory_order_relaxed);
             write_line(ix, path_ix, transform_apply(transform, pts.p0),
-                       transform_apply(transform, pts.p3), config, lines, bbox, true);
+                       transform_apply(transform, pts.p3), config, lines, bbox);
         } else if (seg_type >= PATH_TAG_QUADTO && !outline && !compactQuad && !longArc) {
             // Keep the same subpixel grid when a replay changes the viewport origin.
             float2 start = transform_apply(transform, pts.p0);
@@ -1311,6 +1319,17 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             float2 b = rint((transform_apply(transform, pts.p1) - origin) * 4096.0f) / 4096.0f;
             float2 c = rint((transform_apply(transform, pts.p2) - origin) * 4096.0f) / 4096.0f;
             float2 d = rint((transform_apply(transform, pts.p3) - origin) * 4096.0f) / 4096.0f;
+            if (seg_type == PATH_TAG_QUADTO) {
+                // Elevate the original quadratic in the same local frame on
+                // every replay, before rounding the two cubic controls.
+                uint offset = tag.monoid.pathseg_offset;
+                float2 q = (tag.tag_byte & PATH_TAG_F32) != 0u
+                    ? read_f32_point(offset + 2u, scene, pathdata_base)
+                    : read_i16_point(offset + 1u, scene, pathdata_base);
+                q = transform_apply(transform, q) - origin;
+                b = rint((a + 2.0f * q) * (4096.0f / 3.0f)) / 4096.0f;
+                c = rint((d + 2.0f * q) * (4096.0f / 3.0f)) / 4096.0f;
+            }
             // A cubic's second derivative is bounded by 6m. Equal parameter
             // intervals therefore have chord error <= 3m/(4n²). Target
             // 1/32 pixel for round corners and 1/64 for general curves.
@@ -1332,8 +1351,8 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             for (uint i = 1; i <= n; ++i) {
                 float t = float(i) / float(n), u = 1.0f - t;
                 float2 p = u * u * (u * a + 3.0f * t * b) + t * t * (3.0f * u * c + t * d);
-                float2 next = origin + rint(p * 4096.0f) / 4096.0f;
-                write_line(first + i - 1u, path_ix, prev, next, config, lines, bbox, true);
+                float2 next = origin + (i == n ? d : rint(p * 4096.0f) / 4096.0f);
+                write_line(first + i - 1u, path_ix, prev, next, config, lines, bbox);
                 prev = next;
             }
         } else {

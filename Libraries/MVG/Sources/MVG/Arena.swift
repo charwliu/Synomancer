@@ -30,10 +30,11 @@ struct Arena {
     init(
         _ e: Encoding, width: Int, height: Int, background: RGBA, growth: Int = 1,
         capacityHint: ScratchCapacity = .init(), compactPDF: Bool = false,
-        antialiasing: Antialiasing = .area, continuation: Bool = false, x: Int = 0, y: Int = 0
+        antialiasing: Antialiasing = .area, continuation: Bool = false, x: Int = 0, y: Int = 0,
+        gridOffset: SIMD2<Int> = .zero
     ) throws {
-        let w = (width + 15) / 16
-        let h = (height + 15) / 16
+        let w = (width + (gridOffset.x & 15) + 15) / 16
+        let h = (height + (gridOffset.y & 15) + 15) / 16
         let columns = (w + 15) / 16
         let rows = (h + 15) / 16
         // The binning kernel has 256 threadgroup-local bin slots.
@@ -70,7 +71,7 @@ struct Arena {
         let commandSlots = max(4096, paths * 16, w * h * 8)
         let commands = w * h * 64 + max(commandSlots, dense ? e.points.count : 0) * growth
         let sizes = [
-            27 * 4, scene, reduced * 20, 256 * 20, reduced * 20, tags * 256 * 20, paths * 24, groups * 16,
+            29 * 4, scene, reduced * 20, 256 * 20, reduced * 20, tags * 256 * 20, paths * 24, groups * 16,
             paths * 16,
             e.info * 4, clips * 8, clips * 32, (clips / 256) * 8, clips * 16, paths * 16, 32, 12,
             groups * 256 * 8, groups * 256 * 32, lines * 24, (e.info + bins) * 4, tiles * 8, segments * 8,
@@ -91,7 +92,7 @@ struct Arena {
         config = [
             w, h, width, height, Int(color), paths, paths, clips, e.info, 0, pathData, drawTags, drawData,
             transforms, styles, lines, bins, tiles, segments, segments, blend, commands, continuation ? 1 : 0, x, y,
-            e.wide ? colorBase : 0, knotBase,
+            e.wide ? colorBase : 0, knotBase, gridOffset.x, gridOffset.y,
         ].map(UInt32.init)
         var steps = [Pass("pathtag_reduce", tags)]
         if large {

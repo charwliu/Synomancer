@@ -94,8 +94,10 @@ public struct RenderRequest: Sendable {
             case .atlas: .glyphAtlas
             }
         }
-        return try RenderOptions(canvas: area, pageToPixels: shift.compose(pageToPixels), region: area,
+        var options = try RenderOptions(canvas: area, pageToPixels: shift.compose(pageToPixels), region: area,
                                  antialiasing: sampling == .analytic ? .area : .msaa4, textRasterization: mode)
+        options.gridOffset = SIMD2(RenderOptions.gridCoordinate(region.x), RenderOptions.gridCoordinate(region.y))
+        return options
     }
 }
 

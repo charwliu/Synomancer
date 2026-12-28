@@ -12,8 +12,8 @@ struct ScratchCapacity: Sendable {
         let wide: Bool
 
         init(_ batch: RasterBatch) {
-            columns = (batch.rect.width + 15) / 16
-            rows = (batch.rect.height + 15) / 16
+            columns = (batch.rect.width + (batch.gridOffset.x & 15) + 15) / 16
+            rows = (batch.rect.height + (batch.gridOffset.y & 15) + 15) / 16
             let e = batch.encoding
             draws = e.draws.count
             clips = e.clips

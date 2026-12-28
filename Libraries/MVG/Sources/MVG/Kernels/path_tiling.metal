@@ -21,6 +21,17 @@
 
 using namespace metal;
 
+// Always evaluate from the top endpoint, including on reversed edges.
+// Adjacent tiles use the same source edge for entry and exit.
+inline float crossing(float2 a, float2 b, float boundary) {
+    float p = a.x + (b.x - a.x) * (boundary - a.y) / (b.y - a.y);
+    // A pair of Q12 vertices already shares the subdivision grid. Avoid
+    // rounding their interpolant twice (notably at half-byte alpha ties).
+    // Stabilize off-grid crossings to one eighth of a subdivision step.
+    if (all(rint(a * 4096.0f) == a * 4096.0f) && all(rint(b * 4096.0f) == b * 4096.0f)) return p;
+    return rint(p * 32768.0f) / 32768.0f;
+}
+
 /**
  * @brief 路径瓦片化内核函数。
  * @param global_id 线程的全局唯一ID，用于索引 `seg_counts` 缓冲区。
@@ -94,23 +105,17 @@ kernel void path_tiling(uint3 global_id [[thread_position_in_grid]],
     }
 
     // --- 将原始线段裁剪到当前瓦片的边界内 ---
-    float2 tile_xy = float2(static_cast<float>(x) * static_cast<float>(TILE_WIDTH),
-                            static_cast<float>(y) * static_cast<float>(TILE_HEIGHT));
-    // Long offset lines can straddle a byte rounding boundary if the
-    // tile intersection is rounded in viewport coordinates first.
-    float2 extent = abs(xy1 - xy0);
-    bool shortIntegerEdge = all(extent <= float2(TILE_WIDTH, TILE_HEIGHT))
-        && all(xy0 == floor(xy0)) && all(xy1 == floor(xy1));
-    if (count > 1u && all(extent > 0.0f) && (line.local_intersection || shortIntegerEdge)) {
-        xy0 -= tile_xy;
-        xy1 -= tile_xy;
-        tile_xy = float2(0);
-    }
-    float2 tile_xy1 = tile_xy + float2(static_cast<float>(TILE_WIDTH), static_cast<float>(TILE_HEIGHT));
+    const float2 size = float2(TILE_WIDTH, TILE_HEIGHT);
+    const float2 origin = float2(x, y) * size;
+    // All edges use the same tile frame. Compute both crossings from
+    // the original endpoints, never from a previously clipped entry.
+    xy0 -= origin;
+    xy1 -= origin;
+    const float2 start = xy0, end = xy1;
     // An exact vertical edge spanning the entire left side has no
     // horizontal crossing. Biasing its endpoints inward loses coverage
     // in column zero, visible at half-byte opacity ties.
-    if (xy0.x == tile_xy.x && xy1.x == tile_xy.x && xy0.y <= tile_xy.y && xy1.y >= tile_xy1.y) {
+    if (xy0.x == 0.0f && xy1.x == 0.0f && xy0.y <= 0.0f && xy1.y >= size.y) {
         float2 top = float2(0), bottom = float2(0, TILE_HEIGHT);
         segments[seg_start + seg_within_slice] = Segment{is_down ? top : bottom, is_down ? bottom : top, 1e9};
         return;
@@ -120,14 +125,14 @@ kernel void path_tiling(uint3 global_id [[thread_position_in_grid]],
         float z_prev = floor((a * (static_cast<float>(seg_within_line) - 1.0)) + b);
         if (z == z_prev) {
             // 从瓦片顶部进入
-            auto xt = xy0.x + (xy1.x - xy0.x) * (tile_xy.y - xy0.y) / (xy1.y - xy0.y);
-            xt = clamp(xt, tile_xy.x + 0.001, tile_xy1.x);
-            xy0 = float2(xt, tile_xy.y);
+            auto xt = crossing(start, end, 0.0f);
+            xt = clamp(xt, 0.001f, size.x);
+            xy0 = float2(xt, 0.0f);
         } else {
             // 从瓦片侧边进入
-            float x_clip = is_positive_slope ? tile_xy.x : tile_xy1.x;
-            auto yt = xy0.y + (xy1.y - xy0.y) * (x_clip - xy0.x) / (xy1.x - xy0.x);
-            yt = clamp(yt, tile_xy.y + 0.001, tile_xy1.y);
+            float x_clip = is_positive_slope ? 0.0f : size.x;
+            auto yt = crossing(start.yx, end.yx, x_clip);
+            yt = clamp(yt, 0.001f, size.y);
             xy0 = float2(x_clip, yt);
         }
     }
@@ -136,23 +141,22 @@ kernel void path_tiling(uint3 global_id [[thread_position_in_grid]],
         float z_next = floor((a * (static_cast<float>(seg_within_line) + 1.0)) + b);
         if (z == z_next) {
             // 从瓦片底部离开
-            auto xt = xy0.x + (xy1.x - xy0.x) * (tile_xy1.y - xy0.y) / (xy1.y - xy0.y);
-            xt = clamp(xt, tile_xy.x + 0.001, tile_xy1.x);
-            xy1 = float2(xt, tile_xy1.y);
+            auto xt = crossing(start, end, size.y);
+            xt = clamp(xt, 0.001f, size.x);
+            xy1 = float2(xt, size.y);
         } else {
             // 从瓦片侧边离开
-            float x_clip = is_positive_slope ? tile_xy1.x : tile_xy.x;
-            auto yt = xy0.y + (xy1.y - xy0.y) * (x_clip - xy0.x) / (xy1.x - xy0.x);
-            yt = clamp(yt, tile_xy.y + 0.001, tile_xy1.y);
+            float x_clip = is_positive_slope ? size.x : 0.0f;
+            auto yt = crossing(start.yx, end.yx, x_clip);
+            yt = clamp(yt, 0.001f, size.y);
             xy1 = float2(x_clip, yt);
         }
     }
 
     // --- 处理边缘情况并生成最终的 Segment ---
     float y_edge = 1e9;
-    // 将裁剪后的坐标转换为相对于瓦片左上角的局部坐标。
-    auto p0 = xy0 - tile_xy;
-    auto p1 = xy1 - tile_xy;
+    auto p0 = xy0;
+    auto p1 = xy1;
     constexpr float EPSILON = 1e-6;
     // 鲁棒性处理：处理垂直线和与瓦片边缘重合的线段，避免除以零等问题。
     if (p0.x == 0.0) {

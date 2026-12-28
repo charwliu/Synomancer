@@ -42,7 +42,7 @@ extension RecordedPath {
             // Align radial vertices before narrowing to Float so integer
             // tile translations do not change the fractional endpoint.
             let value: Point
-            if circularDash && placement.isIdentity {
+            if circularDash && placement.a == 1 && placement.b == 0 && placement.c == 0 && placement.d == 1 {
                 value = Point(Point2D((exact.x * 4096).rounded(.toNearestOrEven) / 4096,
                               (exact.y * 4096).rounded(.toNearestOrEven) / 4096))
             } else {
@@ -118,6 +118,20 @@ final class PageReplay {
         self.options = options
         canvas = Rect2D(x: 0, y: 0, width: Double(options.sample.width), height: Double(options.sample.height))
         scene = Scene(background: options.background)
+        let start = options.gridOffset &+ SIMD2(options.sample.x, options.sample.y)
+        scene.gridOffset = SIMD2(RenderOptions.gridCoordinate(start.x), RenderOptions.gridCoordinate(start.y))
+    }
+
+    private var gridPlacement: Affine2D {
+        Affine2D(translationX: -Double(scene.gridOffset.x), y: -Double(scene.gridOffset.y))
+    }
+
+    private func beginClip(_ path: RecordedPath, matrix: Affine2D, rule: FillRule = .nonZero,
+                           blend: Blend, opacity: Float) throws {
+        let placement = gridPlacement
+        let local = try placement.inverted().compose(matrix)
+        scene.beginClip(try path.vectorPath(local, canvas: canvas, placement: placement),
+                        rule: rule, transform: placement.localTransform, blend: blend, opacity: opacity)
     }
 
     func record(_ plan: PagePlan, clipToBounds: Bool = true) throws {
@@ -137,7 +151,7 @@ final class PageReplay {
         if clipToBounds {
             visible = visible.intersection(bounds.integral)
             let boundary = try RecordedPath(plan.bounds.mvgPath)
-            scene.beginClip(try boundary.vectorPath(transform, canvas: canvas), blend: blend, opacity: opacity)
+            try beginClip(boundary, matrix: transform, blend: blend, opacity: opacity)
         }
         defer { if clipToBounds { scene.endClip() } }
         var suppressed = 0
@@ -243,7 +257,7 @@ final class PageReplay {
                 clipBounds.append(visible)
                 // Clip coverage can occupy any sample pixel touching the path's bounds.
                 visible = visible.intersection(box.integral)
-                scene.beginClip(try path.vectorPath(placement, canvas: canvas), rule: rule, blend: mode, opacity: alpha)
+                try beginClip(path, matrix: placement, rule: rule, blend: mode, opacity: alpha)
             case .end:
                 guard let previous = clipBounds.popLast() else { throw MVGError.invalidState }
                 visible = previous
@@ -288,7 +302,8 @@ final class PageReplay {
 
         // Move the origin near the viewport in user space. Preserve the linear part
         // for non-uniform strokes and for gradients that share the path's coordinates.
-        let origin = try matrix.inverted().mapPoint(.zero)
+        let anchor = Point2D(-Double(scene.gridOffset.x), -Double(scene.gridOffset.y))
+        let origin = try matrix.inverted().mapPoint(anchor)
         let offset = Affine2D(translationX: -origin.x, y: -origin.y)
         var placement = try matrix.compose(.init(translationX: origin.x, y: origin.y))
         var local = offset
@@ -296,7 +311,12 @@ final class PageReplay {
         switch brush {
         case .solid(let color):
             paint = .solid(color.faded(opacity))
-            if stroke == nil { local = matrix; placement = .identity }
+            if stroke == nil {
+                // Apply the crop in the shader after subdivision. Narrow the
+                // same device point to Float for both the page and its crops.
+                placement = gridPlacement
+                local = try Affine2D(translationX: -anchor.x, y: -anchor.y).compose(matrix)
+            }
             else if stroke?.join == .round {
                 // Keep the same pen coordinates for every crop. Large page
                 // coordinates still need the viewport-relative Float origin.

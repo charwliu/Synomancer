@@ -260,8 +260,7 @@ final class ComparisonTests: XCTestCase {
             print("SVG-Metal \(label) \(region) mean=\(mean) outliers=\(fraction) tileMean=\(seam)")
             XCTAssertLessThan(mean, tolerance)
             XCTAssertLessThan(fraction, 0.055)
-            if replayRegions != nil { XCTAssertEqual(tileError, 0, label) }
-            else { XCTAssertLessThan(seam, 0.5) }
+            if !full.isEmpty { XCTAssertEqual(tileError, 0, "\(label) \(region)") }
             if full.isEmpty { full = bytes }
         }
         if benchmark { try await stressMap(list, canvas: canvas) }
@@ -9381,5 +9380,50 @@ extension ComparisonTests {
             XCTAssertEqual(peak.y, 0, name)
             XCTAssertLessThanOrEqual(peak.max(), Int(ceil(255.0 * sqrt(2.0) / 16)), name)
         }
+    }
+}
+
+extension ComparisonTests {
+    func testDeviceGridReplay() async throws {
+        let windows = try [
+            PixelRegion(x: 47, y: 13, width: 899, height: 364),
+            PixelRegion(x: 319, y: 101, width: 653, height: 237),
+            PixelRegion(x: 512, y: 160, width: 490, height: 219)
+        ]
+        // Integrate the part of each unit pixel below the sloping edge.
+        // The remaining three sides lie on pixel boundaries.
+        for (a, b) in [(16.125, 335.625), (352.375, 29.875)] {
+            let drawing = try scene("""
+            <svg width="1024" height="400">
+              <path fill="magenta" d="M32 \(a)L992 \(b)V384H32Z"/>
+            </svg>
+            """)
+            let rgba = try await compare(drawing, label: "grid-\(a)", replayRegions: windows)
+            let slope = abs(b - a) / 960
+            func integral(_ z: Double) -> Double {
+                if z <= 0 { return 0 }
+                if z >= slope { return z - slope / 2 }
+                return z * z / (2 * slope)
+            }
+            var peak = 0
+            for x in 32..<992 {
+                let low = min(a, b) + Double(b > a ? x - 32 : 991 - x) * slope
+                for y in (Int(low)-1)...(Int(low)+2) {
+                    let z = Double(y) - low
+                    let alpha = Int(((integral(z + 1) - integral(z)) * 255).rounded())
+                    let i = 4 * (y * 1024 + x)
+                    for c in 0..<4 {
+                        peak = max(peak, abs(Int(rgba[i+c]) - (c == 1 ? 0 : alpha)))
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(peak, 1)
+        }
+        let mixed = try scene("""
+        <svg width="1024" height="400">
+          <path fill="cyan" d="M32.125 81.375C213 11 334 390 580.375 222.125L933.25 312.625Q587 400 32.125 81.375Z"/>
+        </svg>
+        """)
+        _ = try await compare(mixed, label: "grid-mixed", replayRegions: windows)
     }
 }

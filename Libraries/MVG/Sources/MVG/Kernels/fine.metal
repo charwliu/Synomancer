@@ -197,6 +197,9 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
     // 当前线程处理的像素块的左上角坐标（全局）。
     float2 xy = float2(static_cast<float>(global_id.x * PIXELS_PER_THREAD), static_cast<float>(global_id.y));
 
+    // Only geometry is shifted. Preserve viewport coordinates for paints
+    // and use signed conversion before rejecting pixels in the leading margin.
+    xy -= float2(config.grid_x & 15u, config.grid_y & 15u);
     // 初始化像素颜色为背景色。
     float4 rgba[PIXELS_PER_THREAD] = {};
     bool wide = config.color_base != 0;
@@ -205,7 +208,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
     for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
         // External images use slots 3...66. Slot 2 carries the previous
         // batch in full precision when the Swift renderer resumes a tile.
-        uint2 pixel = uint2(xy) + uint2(i, 0u);
+        uint2 pixel = uint2(int2(xy)) + uint2(i, 0u);
         rgba[i] = config.continuation && pixel.x < config.target_width && pixel.y < config.target_height
             ? image_atlas.read(pixel, 0) : base_color;
     }
@@ -402,7 +405,8 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             float dr = 1.0f - r;
             float a = dot(rad.delta, rad.delta) - dr * dr;
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
-                float2 p = fma(rad.matrx.xy, xy.x + float(i) + 0.5f, fma(rad.matrx.zw, xy.y + 0.5f, rad.xlat));
+                float2 center = xy + float2(config.grid_x, config.grid_y) + float2(float(i) + 0.5f, 0.5f);
+                float2 p = fma(rad.matrx.xy, center.x, fma(rad.matrx.zw, center.y, rad.xlat));
                 // |p - t * delta|^2 = (r + t * dr)^2. Take the last
                 // nonnegative-radius solution in the original paint direction.
                 float t;
@@ -522,12 +526,16 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                     if (area[i] != 0.0) {
                         // Map the destination pixel center into source texel space.
                         float2 my_xy = float2(xy.x + static_cast<float>(i), xy.y) + 0.5f;
+                        if (image.quality == IMAGE_QUALITY_HIGH && (config.grid_x | config.grid_y) != 0u)
+                            my_xy = float2(int2(xy) + int2(config.grid_x + i, config.grid_y)) + 0.5f;
                         float4 uv_quad;
                         float2 uv_frac;
                         if (affine != nullptr) {
-                            fixed_image_sample(affine, uint2(my_xy), uint2(image.extents), uv_quad, uv_frac);
+                            fixed_image_sample(affine, uint2(max(my_xy, 0.0f)), uint2(image.extents), uv_quad, uv_frac);
                         } else {
-                            float2 atlas_uv = ((image.matrx.xy * my_xy.x) + (image.matrx.zw * my_xy.y)) + image.xlat;
+                            float2 atlas_uv = any(image.matrx.yz == 0.0f)
+                                ? fma(image.matrx.xy, my_xy.x, image.matrx.zw * my_xy.y) + image.xlat
+                                : fma(image.matrx.xy, my_xy.x, fma(image.matrx.zw, my_xy.y, image.xlat));
                             atlas_uv.x = extend_mode(atlas_uv.x, image.x_extend_mode, image.extents.x);
                             atlas_uv.y = extend_mode(atlas_uv.y, image.y_extend_mode, image.extents.y);
                             atlas_uv = (atlas_uv + image.atlas_offset) - float2(0.5f);
@@ -610,7 +618,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
     }
 
     // --- 最终颜色写入 ---
-    uint2 xy_uint = static_cast<uint2>(xy);
+    uint2 xy_uint = uint2(int2(xy));
     for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
         uint2 coords = xy_uint + uint2(i, 0u);
         if ((coords.x < config.target_width) && (coords.y < config.target_height)) {

@@ -94,10 +94,12 @@ struct RasterBatch: Sendable {
     let previous: Int?
     let target: Int
     let rect: PixelRect
+    var gridOffset: SIMD2<Int> = .zero
 
     func arena(growth: Int, capacityHint: ScratchCapacity = .init(), compactPDF: Bool = false) throws -> Arena {
         try Arena(encoding, width: rect.width, height: rect.height, background: background,
-                  growth: growth, capacityHint: capacityHint, compactPDF: compactPDF, antialiasing: aa, continuation: previous != nil, x: rect.x, y: rect.y)
+                  growth: growth, capacityHint: capacityHint, compactPDF: compactPDF, antialiasing: aa, continuation: previous != nil, x: rect.x, y: rect.y,
+                  gridOffset: gridOffset)
     }
 }
 
@@ -144,17 +146,23 @@ struct RasterPlan: Sendable {
         let sample = options.sample
         output = Surface(width: sample.width, height: sample.height, floating: wide)
         // Large samples are subdivided before building any command streams.
-        let columns = (sample.width + 255) / 256
-        let step = (256 / columns) * 256
+        // Count leading partial tiles in the bin limit. A whole-tile band
+        // stride preserves the phase on every subsequent strip.
+        let phase = (options.gridOffset &+ SIMD2(sample.x, sample.y)) & 15
+        let columns = (sample.width + phase.x + 255) / 256
+        let rows = 256 / columns
+        guard rows > 0 else { throw MVGError.capacityExceeded }
+        let step = rows * 256 - (phase.y == 0 ? 0 : 16)
         let patternFallbackBudget = PatternFallbackBudget()
         for y in stride(from: 0, to: sample.height, by: step) {
             try Task.checkCancellation()
             let part = PixelRect(x: sample.x, y: sample.y + y, width: sample.width,
                                  height: min(step, sample.height - y))
-            let local = RenderOptions(canvas: options.canvas, pageToPixels: options.pageToPixels,
+            var local = RenderOptions(canvas: options.canvas, pageToPixels: options.pageToPixels,
                                       region: part, background: options.background,
                                       antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                       textAntialiasing: options.textAntialiasing, priority: options.priority)
+            local.gridOffset = options.gridOffset
             let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas),
                                     wide: wide, atlas: atlas,
                                     patternFallbackBudget: patternFallbackBudget)
@@ -230,7 +238,7 @@ struct RasterPlan: Sendable {
         if ids.isEmpty, scene.draws.count <= 65536 {
             let encoding = try encode(scene, images: [])
             batches.append(.init(encoding: encoding, background: scene.background, aa: aa,
-                                 inputs: [], previous: nil, target: target, rect: rect))
+                                 inputs: [], previous: nil, target: target, rect: rect, gridOffset: scene.gridOffset))
             return
         }
         var sources = ids
@@ -243,7 +251,8 @@ struct RasterPlan: Sendable {
             let sizes = inputs.map { SIMD2(UInt32(plan.surfaces[$0].width), UInt32(plan.surfaces[$0].height)) }
             let encoding = try plan.encode(stream, images: sizes)
             plan.batches.append(.init(encoding: encoding, background: scene.background, aa: aa, inputs: inputs,
-                                      previous: previous, target: destination, rect: destination == target ? rect : local))
+                                      previous: previous, target: destination, rect: destination == target ? rect : local,
+                                      gridOffset: scene.gridOffset))
             previous = destination
             stream.draws.removeAll(keepingCapacity: true)
             inputs.removeAll(keepingCapacity: true)
@@ -276,6 +285,7 @@ struct RasterPlan: Sendable {
                 // Keep the clip in the parent and composite its contents once.
                 guard case .clip(.clip, 1) = first.operation else { throw MVGError.capacityExceeded }
                 var inner = Scene()
+                inner.gridOffset = scene.gridOffset
                 inner.draws = Array(unit.dropFirst().dropLast())
                 let id = surfaces.count
                 surfaces.append(.init(width: rect.width, height: rect.height, floating: true))

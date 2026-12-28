@@ -181,6 +181,7 @@ public struct Scene: Sendable {
         var stableImage = false
         var fixedImageSampling: FixedImageSampling?
     }
+    var gridOffset: SIMD2<Int> = .zero
     var draws: [Draw] = []
     public var background: RGBA
     public init(background: RGBA = .clear) { self.background = background }

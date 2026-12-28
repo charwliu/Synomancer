@@ -162,6 +162,9 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
                 float2 p1 = as_type<float2>(uint2(scene[dd + 3u], scene[dd + 4u]));
                 float r0 = as_type<float>(scene[dd + 5u]);
                 float r1 = as_type<float>(scene[dd + 6u]);
+                // Invert in the same frame used for the pixel center in fine.
+                // Rebasing after normalization changes radial roots near stops.
+                transform.translate += float2(config.grid_x, config.grid_y);
                 Transform inv = transform_inverse(transform);
                 // Work relative to the first center in units of the final radius.
                 float4 m = inv.matrx / r1;
@@ -197,6 +200,10 @@ kernel void draw_leaf(uint3 local_id [[thread_position_in_threadgroup]],
                 info[di] = draw_flags;
                 // Keep diagonal nearest transforms in forward form. Inverting
                 // translation separately can move a texel tie across its edge.
+                // Only high quality uses the bounded grid. Nearest, periodic
+                // and fixed-point sampling have their own origin conventions.
+                if (((scene[dd + 2u] >> 12u) & 3u) == 2u && (config.grid_x | config.grid_y) != 0u)
+                    transform.translate += float2(config.grid_x, config.grid_y);
                 bool nearestPad = ((scene[dd + 2u] >> 8u) & 0x3fu) == 0u;
                 bool diagonal = all(transform.matrx.yz == 0.0f);
                 Transform inv = nearestPad && diagonal ? transform : transform_inverse(transform);

@@ -351,9 +351,14 @@ extension PageReplay {
         }
         guard fitsSurface(sample) else { throw MVGError.capacityExceeded }
         let size = PixelRect(x: 0, y: 0, width: Int(sample.width), height: Int(sample.height))
-        let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
+        var local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                   textAntialiasing: options.textAntialiasing)
+        // An offscreen raster owns a separate texel grid, anchored to its uncropped extent.
+        guard let x = Int(exactly: sample.minX), let y = Int(exactly: sample.minY) else {
+            throw MVGError.capacityExceeded
+        }
+        local.gridOffset = SIMD2(RenderOptions.gridCoordinate(x), RenderOptions.gridCoordinate(y))
         func raster(_ list: DisplayList, crop: Rect2D?) throws -> LayerRaster {
             guard let child = plan.children[list.id] else { throw MVGError.invalidResource }
             let replay = PageReplay(options: local, wide: wide, atlas: atlasCache,
