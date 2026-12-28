@@ -120,11 +120,12 @@ if shutil.which("pdftotext"):
         if text != b"ABC":
             raise SystemExit(f"Poppler extraction failed for {filename}: {text!r}")
     print("Verified edited Type1C and OpenType CFF text with Poppler")
-    type3 = Path(sys.argv[1]) / "type3-edited.pdf"
-    text = subprocess.check_output(["pdftotext", str(type3), "-"]).strip()
-    if text != b"DCBA":
-        raise SystemExit(f"Type 3 extraction failed: {text!r}")
-    print("Verified edited Type 3 text with Poppler")
+    for filename, expected in (("type3-edited.pdf", b"DCBA"), ("type3-nested.pdf", b"AB")):
+        type3 = Path(sys.argv[1]) / filename
+        text = subprocess.check_output(["pdftotext", str(type3), "-"]).strip()
+        if text != expected:
+            raise SystemExit(f"Type 3 extraction failed for {filename}: {text!r}")
+    print("Verified edited and nested Type 3 text with Poppler")
 else:
     print("Skipped Poppler text extraction (pdftotext unavailable)")
 

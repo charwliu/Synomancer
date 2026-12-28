@@ -80,12 +80,21 @@ extension Interpreter {
               abs(body.width * type3.transform.a * 1000 - width) < 0.01 else {
             throw PDFUnsupported("Type 3 width mismatch")
         }
+        guard activeProcedures.insert(stream).inserted else { throw PDFUnsupported("cyclic Type 3 procedure") }
         let saved = state
+        let enclosingStencil = type3Stencil
+        let glyphStart = glyphs.count
+        let spanStart = spans.count
         defer {
+            // Local text is artwork. Only the enclosing character contributes
+            // page glyphs and marked-content ranges, including ActualText.
+            glyphs.removeSubrange(glyphStart...)
+            spans.removeSubrange(spanStart...)
+            activeProcedures.remove(stream)
             state = saved
-            type3Stencil = nil
+            type3Stencil = enclosingStencil
         }
-        type3Stencil = body.stencil
+        type3Stencil = enclosingStencil == true || body.stencil
         state.font = nil
         // Text geometry has a downward y axis. CharProcs use PDF glyph space.
         state.ctm = type3.transform.concatenating(CGAffineTransform(scaleX: 1, y: -1)).concatenating(transform)
@@ -93,6 +102,7 @@ extension Interpreter {
         commands.append(.save)
         try run(body.content, type3.resources ?? resources, depth: depth + 1)
         commands.append(.restore)
-        if scale == nil { procedureRanges[first] = commands.count }
+        // Native redaction treats even recursively composed artwork as one glyph.
+        if scale == nil, enclosingStencil == nil { procedureRanges[first] = commands.count }
     }
 }

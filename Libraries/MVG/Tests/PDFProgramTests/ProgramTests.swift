@@ -1147,10 +1147,11 @@ final class ProgramTests: XCTestCase {
     private func type3Sample(_ text: String, rotation: Int = 0,
                              first: String = "6 0 0 0 5 7 d1 0 0 1 7 re f 4 0 1 7 re f",
                              second: String = "6 0 d0 0 0 1 rg 0 0 5 7 re f",
-                             matrix: String = ".1 0 0 .1 0 0") -> Data {
+                             matrix: String = ".1 0 0 .1 0 0", nested: Bool = false) -> Data {
         func body(_ content: String, fields: String = "") -> String {
             "<< \(fields) /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"
         }
+        let inner = nested ? "/Font << /T 10 0 R /Inner << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>" : ""
         return fixture("1 0 0 rg BT /T 20 Tf 16 30 Td \(text) ET 66 30 4 14 re f",
             rotation: rotation, annotation: "/Resources << /Font << /T 10 0 R >> >>", extraObjects: [
                 """
@@ -1158,7 +1159,7 @@ final class ProgramTests: XCTestCase {
                 /Encoding << /Type /Encoding /Differences [65 /A /B /C /D] >>
                 /CharProcs << /A 11 0 R /B 12 0 R /C 13 0 R /D 14 0 R >>
                 /FirstChar 65 /LastChar 68 /Widths [6 6 6 6] /ToUnicode 15 0 R
-                /Resources << /XObject << /Dot 16 0 R >> >> >>
+                /Resources << \(inner) /XObject << /Dot 16 0 R >> >> >>
                 """,
                 body(first), body(second),
                 body("6 0 0 0 5 7 d1 5 0 0 7 0 0 cm /Dot Do"),
@@ -1207,6 +1208,92 @@ final class ProgramTests: XCTestCase {
         try await editor.replaceBodyText([(try XCTUnwrap(updated.first), "CAB")])
         let shorter = await editor.data
         XCTAssertEqual(try PDFReadingSnapshot(data: shorter).text(1).text, "CAB")
+    }
+
+    @MainActor func testType3NestedTextDrawsWithoutLeakingIntoSearch() async throws {
+        let leaf = """
+            6 0 0 0 5 7 d1 /Span << /ActualText (hidden) /MCID 9 >> BDC
+            BT /Inner 5 Tf (X) Tj ET EMC 4 0 1 7 re f
+            """
+        let parent = "6 0 d0 /Artifact BMC BT /T 10 Tf (A) Tj ET EMC"
+        for angle in [0, 90, 180, 270] {
+            let data = type3Sample("/Span << /MCID 3 >> BDC (BA) Tj EMC", rotation: angle,
+                                   first: leaf, second: parent, nested: true)
+            let control = fixture("""
+                1 0 0 rg BT /F 10 Tf 16 30 Td (X) Tj ET 24 30 2 14 re f
+                BT /F 10 Tf 28 30 Td (X) Tj ET 36 30 2 14 re f 66 30 4 14 re f
+                """, rotation: angle, baseFont: "Helvetica")
+            let scene = try program(data)
+            XCTAssertEqual(scene.glyphs.map(\.code), [66, 65])
+            XCTAssertEqual(scene.spans.map(\.mcid), [3])
+            XCTAssertEqual(scene.spans.first?.glyphRange, 0..<2)
+            XCTAssertEqual(scene.procedureRanges.count, 2)
+            let actual = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            let expected = try await PDFMetalDocument(data: control).pageImage(page: 1, width: 320)
+            XCTAssertEqual(try XCTUnwrap(actual.dataProvider?.data) as Data,
+                           try XCTUnwrap(expected.dataProvider?.data) as Data)
+            let reader = try PDFReadingDocument(data: data)
+            let words = try await reader.text(1)
+            XCTAssertEqual(words.text, "BA")
+            XCTAssertEqual(words.clusters.count, 2)
+            let hits = try await reader.find("BA")
+            let hit = try XCTUnwrap(hits.first)
+            let selection = try await reader.selection(from: hit.end, to: hit.start)
+            XCTAssertEqual(selection.map(\.text).joined(), "BA")
+            XCTAssertEqual(selection.flatMap(\.quads).count, 2)
+            let internalHits = try await reader.find("X")
+            XCTAssertTrue(internalHits.isEmpty)
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            XCTAssertEqual(runs.map(\.text), ["BA"])
+            try await editor.correct(XCTUnwrap(runs.first), text: "AB")
+            let saved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "AB")
+            XCTAssertEqual(try program(saved).glyphs.map(\.code), [65, 66])
+            if angle == 0, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("type3-nested.pdf"))
+            }
+        }
+    }
+
+    func testType3NestedTextRedactionAndRecursion() throws {
+        let leaf = "6 0 0 0 5 7 d1 BT /Inner 5 Tf (X) Tj ET 4 0 1 7 re f"
+        let parent = "6 0 d0 BT /T 10 Tf (A) Tj ET"
+        let other = "6 0 d0 BT /T 10 Tf (B) Tj ET"
+        for (a, b) in [(parent, leaf), (other, parent)] {
+            XCTAssertThrowsError(try program(type3Sample("(A) Tj", first: a, second: b, nested: true))) {
+                XCTAssertTrue(String(describing: $0).contains("cyclic Type 3 procedure"))
+            }
+        }
+        let inside = String(repeating: "X", count: 250)
+        let outside = String(repeating: "A", count: 200)
+        let bulk = "6 0 d0 BT /Inner 1 Tf 3 Tr (\(inside)) Tj ET"
+        XCTAssertThrowsError(try program(type3Sample("(\(outside)) Tj", first: bulk, nested: true))) {
+            XCTAssertTrue(String(describing: $0).contains("glyph budget"))
+        }
+        let colored = "6 0 d0 0 1 0 rg 0 0 1 7 re f"
+        let stencil = "6 0 0 0 5 7 d1 BT /T 10 Tf (B) Tj ET"
+        XCTAssertThrowsError(try program(type3Sample("(A) Tj", first: stencil, second: colored, nested: true)))
+        for angle in [0, 90, 180, 270] {
+            for x in [17, 24] {
+                func redact(_ text: String) throws -> PageProgram {
+                    let source = type3Sample(text, rotation: angle, first: leaf, second: parent, nested: true)
+                    let result = try PDFRedactedCopy(source: source, pageCount: 1,
+                        regions: [1: [CGRect(x: x, y: 32, width: 1, height: 2)]], style: .blackout, resolution: .native)
+                    return try program(result.data)
+                }
+                let removed = try redact("(BA) Tj")
+                let reference = try redact("[-600 (A)] TJ")
+                XCTAssertTrue(removed.glyphs.isEmpty)
+                let paths = [removed, reference].map { page in
+                    page.commands.map { command in
+                        if case .path(let elements, _) = command { return elements }
+                        return []
+                    }.filter { !$0.isEmpty }
+                }
+                XCTAssertEqual(paths[0], paths[1])
+            }
+        }
     }
 
     func testType3FontRetainsProceduresAfterCacheRelease() throws {

@@ -75,6 +75,13 @@ extension PageProgram {
                 if !parts.isEmpty { draw(parts, rule: .evenOdd) }
             }
         }
+        func outlinePath(_ glyph: PositionedGlyph, in run: GlyphRun) throws -> CGPath {
+            guard let fonts = resources.fonts, let outline = try fonts.outline(glyph.id, in: run.font),
+                  let t = glyph.transform else { throw PDFUnsupported("redaction glyph") }
+            var matrix = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d,
+                                           tx: glyph.position.x, ty: glyph.position.y)
+            return try require(GraphicsCG.path(outline).copy(using: &matrix))
+        }
         func paintCommand(_ command: PageCommand, in clip: CGRect) throws {
             switch command {
             case .save, .restore, .clip: throw PDFUnsupported("unexpected clipping state")
@@ -93,14 +100,8 @@ extension PageProgram {
                 }
             case .text(let run, let paint):
                 guard paint.stroke == nil else { throw PDFUnsupported("stroked glyph") }
-                guard let fonts = resources.fonts else { throw PDFUnsupported("redaction fonts") }
                 for glyph in run.glyphs {
-                    guard let outline = try fonts.outline(glyph.id, in: run.font), let t = glyph.transform else {
-                        throw PDFUnsupported("redaction glyph")
-                    }
-                    var matrix = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d,
-                                                   tx: glyph.position.x, ty: glyph.position.y)
-                    let path = try require(GraphicsCG.path(outline).copy(using: &matrix))
+                    let path = try outlinePath(glyph, in: run)
                     let bounds = path.boundingBoxOfPath
                     guard clip.intersects(bounds), try hits(bounds).isEmpty else { continue }
                     guard clip.contains(bounds) else { throw PDFUnsupported("partially clipped glyph") }
@@ -179,7 +180,11 @@ extension PageProgram {
                     case .image(_, let transform, _):
                         bounds = try bounds.union(CGRect(x: 0, y: 0, width: 1, height: 1)
                             .applying(GraphicsCG.transform(transform)))
-                    case .text: throw PDFUnsupported("nested Type 3 text")
+                    case .text(let run, let paint):
+                        guard paint.stroke == nil else { throw PDFUnsupported("stroked Type 3 text") }
+                        for glyph in run.glyphs {
+                            bounds = try bounds.union(outlinePath(glyph, in: run).boundingBoxOfPath)
+                        }
                     case .save, .restore, .clip: break
                     }
                 }

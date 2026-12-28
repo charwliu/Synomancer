@@ -44,7 +44,10 @@ final class Interpreter {
     var maskSamples = [Stream: Data]()
     var stencilImages = [StencilImage: ImageID]()
     var procedures = [Stream: Type3Font.Body]()
+    var activeProcedures = Set<Stream>()
     var type3Stencil: Bool?
+    // Count every decoded glyph even when a CharProc hides its local text.
+    private var expandedGlyphs = 0
     var procedureRanges = [Int: Int]()
     var commands = [PageCommand]()
     var reading = false
@@ -130,14 +133,15 @@ final class Interpreter {
                     var i = 0
                     while i < bytes.count {
                         let code = try font.nextCode(bytes, at: &i)
-                        if glyphCount % 256 == 0 { try Task.checkCancellation() }
+                        if expandedGlyphs % 256 == 0 { try Task.checkCancellation() }
+                        guard expandedGlyphs < 50_000 else { throw PDFUnsupported("glyph budget") }
+                        expandedGlyphs += 1
                         let metric = font.verticalMetric(for: code)
                         let t = CGAffineTransform(
                             a: state.size * state.horizontal, b: 0, c: 0, d: -state.size,
                             tx: -(metric?.x ?? 0) * state.size * state.horizontal / 1000,
                             ty: state.rise - (metric?.y ?? 0) * state.size / 1000
                         ).concatenating(text).concatenating(state.ctm)
-                        guard glyphCount < 50000 else { throw PDFUnsupported("glyph budget") }
                         let advance = (metric?.advance ?? font.width(for: code)) * state.size / 1000
                             + state.spacing + (font.isWordSpace(code) ? state.word : 0)
                         let dx = vertical ? 0 : advance * state.horizontal
@@ -238,8 +242,6 @@ final class Interpreter {
             do {
                 if let stencil = type3Stencil {
                     switch op {
-                    case "BT", "Tf", "Tj", "TJ", "BMC", "BDC":
-                        throw PDFUnsupported("nested Type 3 text or marked content")
                     case "cs", "CS", "sc", "SC", "scn", "SCN", "g", "G", "rg", "RG", "k", "K":
                         if stencil { throw PDFUnsupported("color in Type 3 stencil") }
                     default: break
