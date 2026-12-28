@@ -7452,19 +7452,36 @@ extension ComparisonTests {
     }
 
     func testSmallTileDiskCoverage() async throws {
+        try await checkTiledDisks("tile", [
+            (0, 0, "feOffset dx='0' dy='0'"),
+            (5, -8, "feOffset dx='5' dy='-8'")
+        ])
+    }
+
+    func testSmallConvolutionTileDiskCoverage() async throws {
+        // SVG reverses the kernel. Opposite corner taps translate the disk
+        // by one kernel unit per axis before the primitive clips its result.
+        let pass = "feConvolveMatrix order='3' kernelUnitLength='5 8' color-interpolation-filters='sRGB'"
+        try await checkTiledDisks("convolution-tile", [
+            (0, 0, "\(pass) kernelMatrix='0 0 0 0 1 0 0 0 0'"),
+            (5, -8, "\(pass) kernelMatrix='0 0 1 0 0 0 0 0 0'"),
+            (-5, 8, "\(pass) kernelMatrix='0 0 0 0 0 0 1 0 0'")
+        ])
+    }
+
+    private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)]) async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]
         for alpha in [1.0, 0.8] {
             let disk = #"<circle cx="64" cy="48" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
             let original = try scene("<svg width='128' height='96'>\(disk)</svg>")
             let direct = [try system(original, 128, 96),
                           try await compare(original, label: "tile-source-\(alpha)")]
-            // The second translation cuts through the disk at two tile edges.
-            for (dx, dy) in [(0, 0), (5, -8)] {
-                let label = "small-tile-\(dx)-\(dy)-\(alpha)"
+            for (dx, dy, primitive) in cases {
+                let label = "small-\(name)-\(dx)-\(dy)-\(alpha)"
                 let drawing = try scene("""
                 <svg width="128" height="96">
                   <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="96">
-                    <feOffset dx="\(dx)" dy="\(dy)" x="43" y="27" width="40" height="40" result="cell"/>
+                    <\(primitive) x="43" y="27" width="40" height="40" result="cell"/>
                     <feTile in="cell"/>
                   </filter>
                   <g filter="url(#f)">\(disk)</g>

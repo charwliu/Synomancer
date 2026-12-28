@@ -197,9 +197,9 @@ extension Collection where Element == LayerFilter {
             // Min/max selects existing sample values. A coarse source edge
             // can propagate to an entire row or column of the output.
             case .morphology: return true
-            // Blur weights the same source samples. Keep their edge coverage
+            // Convolution weights the same source samples. Keep their edge coverage
             // independent of the convolution radius and offscreen padding.
-            case .gaussian: return true
+            case .gaussian, .convolve: return true
             // Lighting differentiates source alpha, amplifying edge errors.
             case .lighting: return true
             // Tiling repeats the input edge coverage across the output.
