@@ -717,6 +717,44 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(line.bounds.width, 24, accuracy: 0.01)
     }
 
+    @MainActor func testOverprintedLabelsCollapseWithoutMovingSearchOrSelection() async throws {
+        for rotation in [0, 90, 180, 270] {
+            let data = fixture("""
+                BT /G 8 Tf 12 54 Td (AB) Tj 0.2 0 Td (AB) Tj 0.2 0 Td (AB) Tj
+                40 0 Td (AB) Tj -40 -20 Td (AA) Tj ET
+                """, rotation: rotation, baseFont: "Helvetica")
+            let reader = try PDFReadingDocument(data: data)
+            let page = try await reader.text(1)
+            XCTAssertEqual(page.text, "AB AB\nAA")
+            XCTAssertTrue(page.isOverprinted(atUTF16: 0))
+            XCTAssertTrue(page.isOverprinted(atUTF16: 1))
+            XCTAssertFalse(page.isOverprinted(atUTF16: 3))
+            XCTAssertEqual(page.clusters.map(\.glyphs), [0..<1, 1..<2, 6..<7, 7..<8, 8..<9, 9..<10])
+            let hits = try await reader.find("AB")
+            XCTAssertEqual(hits.count, 2)
+            let first = try XCTUnwrap(hits.first), last = try XCTUnwrap(hits.last)
+            let selection = try await reader.selection(from: last.end, to: first.start)
+            XCTAssertEqual(selection.map(\.text), ["AB AB"])
+            XCTAssertEqual(selection.first?.quads.count, 4)
+            let document = try XCTUnwrap(PDFCore.PDFDocument(data: data))
+            let source = try XCTUnwrap(document.page(at: 0))
+            let matches = document.findString("AB")
+            XCTAssertEqual(matches.count, 2)
+            XCTAssertEqual(try XCTUnwrap(matches.first).bounds(for: source).minX, 12, accuracy: 0.01)
+            XCTAssertEqual(try XCTUnwrap(matches.last).bounds(for: source).minX, 52.4, accuracy: 0.01)
+            XCTAssertEqual(source.selection(for: NSRange(0..<5))?.string, "AB AB")
+        }
+    }
+
+    func testOverprintPreservesAuthoredReplacementsAndInvisibleLayers() throws {
+        for suffix in ["3 Tr (AB) Tj", "/Span << /ActualText (AB) >> BDC (AB) Tj EMC",
+                       "/G 10 Tf (AB) Tj", "(AC) Tj"] {
+            let data = fixture("BT /G 8 Tf 12 54 Td (AB) Tj 0.2 0 Td \(suffix) ET", baseFont: "Helvetica")
+            let page = try PDFReadingSnapshot(data: data).text(1)
+            XCTAssertEqual(page.text.filter { !$0.isWhitespace }, suffix == "(AC) Tj" ? "ABAC" : "ABAB")
+        }
+    }
+
     func testReadingLineRangesKeepRepeatedAndSupplementaryText() throws {
         let data = fixture("""
             BT /G 8 Tf 12 54 Td (AB) Tj 44 0 Td (AB) Tj

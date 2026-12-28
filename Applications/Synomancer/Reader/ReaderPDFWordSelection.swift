@@ -75,7 +75,7 @@ enum ReaderPDFSelectionCopies {
         return copies
     }
 
-    private static func overlaps(_ first: CGRect, _ second: CGRect) -> Bool {
+    static func overlaps(_ first: CGRect, _ second: CGRect) -> Bool {
         // Equal text in adjacent diagram nodes is still two distinct selections.
         let shared = first.intersection(second)
         let height = min(first.height, second.height)

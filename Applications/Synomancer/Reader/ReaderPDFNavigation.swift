@@ -1,7 +1,7 @@
 import EBookSystemRenderer
 import Foundation
 import PDFKit
-import struct PDFCore.PDFReadingPage
+@_spi(PDFRendering) import struct PDFCore.PDFReadingPage
 import struct PDFCore.PageGeometry
 @_spi(PDFRendering) import struct PDFCore.PDFPagePreview
 import os
@@ -5152,8 +5152,18 @@ extension ReaderPDFNativeSearch {
                 guard NSMaxRange(first) <= page.numberOfCharacters,
                       let glyph = page.selection(for: first),
                       glyph.bounds(for: page).insetBy(dx: -1, dy: -1).contains(center) else { continue }
-                guard match == nil else { return nil }
-                match = NSRange(start..<(to[NSMaxRange(found) - 1] + 1))
+                let candidate = NSRange(start..<(to[NSMaxRange(found) - 1] + 1))
+                if let match {
+                    // PDFCore collapses simulated bold. The legacy view may
+                    // still expose multiple text ranges at the same position.
+                    guard native.isOverprinted(atUTF16: range.location),
+                          NSMaxRange(match) <= start, NSMaxRange(candidate) <= page.numberOfCharacters,
+                          let original = page.selection(for: match), let duplicate = page.selection(for: candidate),
+                          ReaderPDFSelectionCopies.overlaps(original.bounds(for: page), duplicate.bounds(for: page))
+                    else { return nil }
+                } else {
+                    match = candidate
+                }
             }
             return match
         }

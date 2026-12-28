@@ -31,6 +31,7 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - `displaysAnnotations` 默认为真，绘制时包含当前页可序列化的未保存批注。若无法生成批注外观，绘制仅保留页面正文。预览不会写入文件。以上接口使用 Core Graphics，Metal 绘制继续使用独立的 `PDFRenderer`。
 - `PDFSelection(document:)` 创建空选区。用 `add(_:)` 合并同文档选区，重叠和相邻范围合并，间隔保留。支持 `copy()`、`color`、`extend(atStart:)`、`extend(atEnd:)` 和 `extendForLineBoundaries()`。正数可跨页扩选，负数按已选 UTF-16 单元缩选。全文选择使用 `selectionForEntireDocument`。
 - 选区的 `string` 在不同页之间插入换行符，`attributedString` 使用换页符 U+000C，暂未还原字体、字号或颜色属性。
+- 读取文字时，若同一组可见字形连续叠印以模拟粗体，`PDFCore` 按文字、变换矩阵和位置合并重复项。单次匹配最多检查 128 个字形。搜索、复制和选区共用合并后的文本位置，原始绘制指令保持不变。不同位置的同名标签、不可见 OCR 层和 `ActualText` 替代文本保留独立内容。系统 PDFKit 的字符偏移可能不同，跨引擎定位需结合页面坐标核对。
 - `findString` 逐页搜索。`findString(_:fromSelection:withOptions:)` 从已选范围之后查找首个匹配，指定 `.backwards` 时从范围之前向前查找。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。
 - `PDFPage.annotations` 包含暂存的修改。`dataRepresentation()` 和 `write(to:)` 合并批注后生成增量更新。`pageRef` 和 `documentRef` 仍指向打开时的页面与文档。重新打开保存的结果可读取新原始对象。增量保存保留历史字节，不适用于安全涂黑。
 - 支持新建文本便签、自由文本、矩形、圆形及高亮、下划线、删除线和波浪线。已有批注支持修改备注和移除，受原文件权限及关联对象限制。除链接矩形外，修改已有批注的颜色或矩形会导致序列化失败。需要详细错误时使用 `try document.serialized()`。

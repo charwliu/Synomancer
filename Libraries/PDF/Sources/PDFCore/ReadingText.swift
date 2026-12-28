@@ -56,6 +56,45 @@ struct ReadingGlyph {
         }
     }
 
+    // Some producers simulate bold by painting the same label repeatedly.
+    // Compare the full glyph transform, not just overlapping word rectangles.
+    private func overprints(_ other: Self) -> Bool {
+        guard quad.visible, other.quad.visible, let text, !text.isEmpty, text == other.text,
+              matrix.a == other.matrix.a, matrix.b == other.matrix.b,
+              matrix.c == other.matrix.c, matrix.d == other.matrix.d else { return false }
+        let advance = hypot(end.x - start.x, end.y - start.y)
+        let tolerance = min(advance * 0.45, hypot(matrix.a, matrix.b) * 0.1)
+        return tolerance > 0 && hypot(start.x - other.start.x, start.y - other.start.y) <= tolerance
+    }
+
+    static func overprint(in records: [Self], at index: Int, since lower: Int,
+                          replacements: [Int: PageSpan]) throws -> (length: Int, end: Int)? {
+        guard index > lower else { return nil }
+        let next = records[index], prior = records[index - 1]
+        // A normal advance, including small negative kerning, can't repeat the run.
+        let x = next.start.x - (prior.start.x + prior.end.x) / 2
+        let y = next.start.y - (prior.start.y + prior.end.y) / 2
+        guard next.quad.visible, let text = next.text, !text.isEmpty,
+              x * prior.matrix.a + y * prior.matrix.b < 0 else { return nil }
+        let limit = min(128, index - lower, records.count - index)
+        for length in 1...limit {
+            let first = index - length
+            guard next.overprints(records[first]) else { continue }
+            // Compare additional passes with the original to avoid merging
+            // a sequence of slowly drifting labels. Keep ActualText intact.
+            var cursor = index
+            while cursor + length <= records.count {
+                guard (0..<length).allSatisfy({
+                    replacements[cursor + $0] == nil && records[cursor + $0].overprints(records[first + $0])
+                }) else { break }
+                try Task.checkCancellation()
+                cursor += length
+            }
+            if cursor > index { return (length, cursor) }
+        }
+        return nil
+    }
+
     func separator(after previous: Self) -> String {
         let t = previous.matrix
         let em = hypot(t.a, t.b)
@@ -107,6 +146,16 @@ public struct PDFReadingPage: Sendable {
     public let clusters: [PDFTextCluster]
     public let unmapped: Int
     let identity: UUID
+    private let overprints: [Range<Int>]
+
+    /// A legacy view can expose several physical ranges for one reading position.
+    @_spi(PDFRendering) public func isOverprinted(atUTF16 offset: Int) -> Bool {
+        guard !overprints.isEmpty, offset >= 0, offset < text.utf16.count else { return false }
+        let index = String.Index(utf16Offset: offset, in: text)
+        guard let byte = index.samePosition(in: text.utf8) else { return false }
+        let position = text.utf8.distance(from: text.utf8.startIndex, to: byte)
+        return overprints.contains { $0.contains(position) }
+    }
 
     init(number: Int, size: CGSize, identity: UUID, records: [ReadingGlyph], spans: [PageSpan]) throws {
         self.number = number
@@ -122,10 +171,22 @@ public struct PDFReadingPage: Sendable {
         var i = 0
         var missing = 0
         var previous: ReadingGlyph?
+        var overprints = [Range<Int>]()
+        var runStart = 0
         while i < records.count {
             if i % 256 == 0 { try Task.checkCancellation() }
-            let record = records[i]
             let span = replacements[i]
+            if let span {
+                runStart = span.glyphRange.upperBound
+            } else if let run = try ReadingGlyph.overprint(in: records, at: i, since: runStart,
+                                                          replacements: replacements) {
+                let first = entries[entries.count - run.length]
+                overprints.append(first.utf8.lowerBound..<result.utf8.count)
+                i = run.end
+                runStart = i
+                continue
+            }
+            let record = records[i]
             let range = span?.glyphRange ?? i..<(i + 1)
             let value = try span?.replacement() ?? record.text
             i = range.upperBound
@@ -159,6 +220,7 @@ public struct PDFReadingPage: Sendable {
                 merged.append(entry)
             }
         }
+        self.overprints = overprints
         clusters = merged
         unmapped = missing
     }

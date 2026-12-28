@@ -8413,6 +8413,14 @@ struct ReaderLibraryTests {
 
         let document = try expect(PDFDocument(data: data as Data))
         let page = try expect(document.page(at: 0))
+        let native = try PDFReadingPage.nativeText(on: expect(page.pageRef))
+        precondition(native.text == "Signal Signal\nVery very close")
+        for (location, x) in [(0, 45.0), (7, 220.0)] {
+            let hit = ReaderSearchHit(unit: 0, passage: 0, range: NSRange(location: location, length: 6),
+                                      match: "Signal", excerpt: native.text)
+            let mapped = try expect(ReaderPDFNativeSearch.selection(for: hit, on: page))
+            precondition(mapped.string == "Signal" && abs(mapped.bounds(for: page).minX - x) < 2)
+        }
         let entirePage = try expect(page.selection(for: paper))
         let original = try expect(entirePage.string)
         let cleaned = try expect(ReaderPDFSelectionCopies.textWithoutOverlaps(in: entirePage))
@@ -8426,6 +8434,14 @@ struct ReaderLibraryTests {
         if let sample {
             let diagramDocument = try expect(PDFDocument(url: sample))
             let diagram = try expect(diagramDocument.page(at: 18))
+            let indexed = try PDFReadingPage.nativeText(on: expect(diagram.pageRef))
+            precondition(indexed.text.components(separatedBy: "缠论的完整递归分析链").count == 2)
+            precondition(indexed.text.components(separatedBy: "包含处理").count == 3)
+            let title = "缠论的完整递归分析链"
+            let hit = ReaderSearchHit(unit: 18, passage: 0, range: (indexed.text as NSString).range(of: title),
+                                      match: title, excerpt: title)
+            let mapped = try expect(ReaderPDFNativeSearch.selection(for: hit, on: diagram))
+            precondition(mapped.string == title)
             let selected = try expect(diagram.selection(for: diagram.bounds(for: .cropBox)))
             let result = try expect(ReaderPDFSelectionCopies.textWithoutOverlaps(in: selected))
             precondition(result.components(separatedBy: "缠论的完整递归分析链").count == 2)
