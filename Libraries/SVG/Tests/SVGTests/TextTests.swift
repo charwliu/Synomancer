@@ -1648,3 +1648,43 @@ extension TextTests {
         XCTAssertFalse(layouts(result).isEmpty)
     }
 }
+
+extension TextTests {
+    func testExternalOutlineFontKerningAndFallback() throws {
+        let xml = """
+        <svg width="180" height="80">
+          <defs><font-face font-family="Demo" unicode-range="U+0-7F"><font-face-src>
+            <font-face-uri href="../fonts/face.svg#sample"/>
+          </font-face-src></font-face></defs>
+          <text x="10" y="30" font-size="20" font-family="Demo,sans-serif">AA </text>
+          <text x="10" y="60" font-size="20" font-family="Demo,sans-serif">AB</text>
+        </svg>
+        """
+        let font = """
+        <svg><defs><font id="sample" horiz-adv-x="600"><font-face units-per-em="1000" ascent="800" descent="-200"/>
+          <glyph unicode="A" glyph-name="a" d="M0 800H500V0H0Z"/><hkern g1="a" g2="a" k="100"/>
+        </font></defs></svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "svg/a.svg", limits: SVGLimits())
+        let provider = SVGHarfBuzzProvider()
+        let result = try doc.scene(resources: ["fonts/face.svg": SVGResource(bytes: Data(font.utf8), revision: "1")],
+                                   text: provider)
+        let parts = layouts(result)
+        let first = try XCTUnwrap(parts.first?.text.runs.first)
+        XCTAssertEqual(parts[0].text.runs.flatMap(\.glyphs).map(\.id.value), [65, 65])
+        XCTAssertEqual(parts[0].text.runs.map { $0.runToUser.tx + $0.glyphs[0].position.x }, [10, 20])
+        let path = try parts[0].text.fonts.outline(GlyphID(65), in: first.font)
+        XCTAssertEqual(path?.first, .move(Point2D(x: 0, y: -0.8)))
+        let fallback = try layouts(doc.scene(text: provider))
+        XCTAssertEqual(parts.last?.text.runs.first?.font, fallback.last?.text.runs.first?.font)
+        XCTAssertNotEqual(first.font, fallback.first?.text.runs.first?.font)
+
+        // The file contains A, but the declaration only admits B.
+        let restricted = try SVGDocument(data: Data(xml.replacingOccurrences(of: "U+0-7F", with: "U+0042").utf8),
+                                         source: "svg/a.svg", limits: SVGLimits())
+        let excluded = try restricted.scene(resources: [
+            "fonts/face.svg": SVGResource(bytes: Data(font.utf8), revision: "1")
+        ], text: provider)
+        XCTAssertEqual(layouts(excluded).first?.text.runs.first?.font, fallback.first?.text.runs.first?.font)
+    }
+}

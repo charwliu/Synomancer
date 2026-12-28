@@ -128,7 +128,7 @@ extension SceneBuilder {
         try content.collect(id, style: style, parent: base, parentSize: base.size, path: nil, link: link, preserve: false)
         guard !content.parts.isEmpty else { return (nil, nil) }
         try gradients.charge(content.positions.count)
-        guard let text else { throw SVGError.unsupported("text provider") }
+        guard let text = try documentTextProvider(for: content.parts) else { throw SVGError.unsupported("text provider") }
         let map = TextIndexMap(content.value)
         try content.alignGraphemes(map)
         guard !content.parts.isEmpty else { return (nil, nil) }

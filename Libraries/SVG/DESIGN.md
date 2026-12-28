@@ -4027,3 +4027,9 @@ python3 Tests/run-resvg.py --text-backend harfbuzz --prefix text/text/xml-lang=j
 根 SVGZ 共用单成员校验，压缩和解压后数据分别受 inputBytes 限制。嵌入 SVGZ 仍按共享预算累计扣费，解码后直接交给 XML 入口。图片、feImage、外部 use 与 tref 按 XML 祖先逐级解析 xml:base，目录基准保留尾斜杠。预取以基准和引用共同去重，资源只能取自宿主提供的相对键。
 
 ID 声明由预检消费，禁止默认值和外部实体。仅对声明的外来元素和 defs 直接子级 foreignObject 内的 SVG text 保存字面文本，供 tref 读取。一次只采集一个子树，未注册为可绘制节点，禁止活动内容。altGlyph 使用作者提供的字符走 HarfBuzz 回退，不解析 SVG Fonts 字形替换表。
+
+### 第 312 阶段 · SVG 1.1 外部轮廓字体
+
+文档可通过 `font-face → font-face-src → font-face-uri` 指向外部 SVG 的 `font` 片段。场景按首选字体族首次使用的顺序解析，沿用节点的 xml:base、宿主已提供的相对资源表、外部文档缓存和字节预算。只读取字形路径和度量，不执行外部文档，也不向系统注册字体。每个字面在当前提供器的资源作用域中分配独立实例，允许同一场景混用 HarfBuzz 回退字形。
+
+支持单区间 unicode-range、横排单个 ASCII 标量、字面与字形的 horiz-adv-x、带单个 g1/g2 字形名的 hkern。字形按 units-per-em 归一化并翻转 y 轴，按路径段数和访问预算计费。塑形结果保留源范围、字形簇和插入点，继续走已有定位、选区与 Metal 绘制流程。缺少资源、未命中字形或范围、竖排与非 ASCII 片段交回原塑形器。尚未实现完整的 SVG Fonts 选面、连字、字形子树和 altGlyph 替换，专项 SVG Fonts 排除清单保持不变。
