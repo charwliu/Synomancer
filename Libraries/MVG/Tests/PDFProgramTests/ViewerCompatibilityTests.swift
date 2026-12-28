@@ -5,9 +5,9 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class ViewerCompatibilityTests: XCTestCase {
-    private func document(knockout: Bool = false, translucent: Bool = false) async throws -> ViewerRevision {
+    private func document(knockout: Bool = false, translucent: Bool = false, stroke: Bool = false) async throws -> ViewerRevision {
         let flags = knockout ? "/K true" : ""
-        let overlap = translucent ? " /A gs 1 0 0 rg 30 25 20 20 re f" : ""
+        let overlap = translucent ? " /A gs 1 0 0 rg 30 25 20 20 re \(stroke ? "B" : "f")" : ""
         let bytes = fixture("0 g 20 20 20 20 re f" + overlap, annotation: "/Group << /S /Transparency /CS /DeviceRGB \(flags) >>",
                             second: "1 0 0 rg 20 20 20 20 re f")
         return try await ViewerRevision.open(URL(fileURLWithPath: "/unused"),
@@ -35,8 +35,18 @@ final class ViewerCompatibilityTests: XCTestCase {
                        try XCTUnwrap(reference.image.dataProvider?.data) as Data)
     }
 
-    func testCompatibilityIsLimitedToOnePage() async throws {
+    func testTranslucentKnockoutStaysOnMetal() async throws {
         let viewer = try await document(knockout: true, translucent: true)
+        let display = try await viewer.displayImage(1, width: 240)
+        XCTAssertEqual(display.backend, .mvg)
+        let pixels = try XCTUnwrap(display.image.dataProvider?.data) as Data
+        let y = 105 * display.image.bytesPerRow
+        // Red over black inside the overlap must match red over bare paper.
+        XCTAssertEqual(pixels[(y + 81 * 4)..<(y + 82 * 4)], pixels[(y + 111 * 4)..<(y + 112 * 4)])
+    }
+
+    func testCompatibilityIsLimitedToOnePage() async throws {
+        let viewer = try await document(knockout: true, translucent: true, stroke: true)
         let expected = try await viewer.displayImage(1, width: 240, backend: .quartz)
         let started = await viewer.renderer.startedMetal
         XCTAssertFalse(started)

@@ -140,7 +140,7 @@ extension Interpreter {
         guard case .solid(let color) = state.fill else { throw PDFUnsupported("group opacity") }
         let opacity = color.components.w
         let blend = state.blend
-        let layer = isolated || state.softMask != nil || opacity != 1 || blend != .normal
+        let layer = isolated || knockout || state.softMask != nil || opacity != 1 || blend != .normal
         if layer {
             guard !needsBackdrop || blend == .normal else { throw PDFUnsupported("group backdrop blend") }
             commands.append(.beginTransparency(opacity, blend))
@@ -157,30 +157,37 @@ extension Interpreter {
     func endTransparency(_ group: TransparencyGroup?) throws {
         guard let group else { return }
         if let start = group.knockoutStart {
-            try validateKnockout(commands[start...])
+            try resolveKnockout(start: start, layer: start - (group.masked ? 2 : 1))
         }
         if group.masked { commands.append(.endSoftMask) }
         if group.layer { commands.append(.endTransparency) }
     }
 
-    // With Normal blending and unit opacity, coverage alone determines how
-    // much of a previous object survives. Source-over then equals knockout.
-    // Inspect the emitted commands including nested Forms and text procedures.
-    private func validateKnockout(_ content: ArraySlice<PageCommand>) throws {
-        func opaque(_ brush: Brush?) -> Bool {
-            guard let brush else { return true }
-            guard case .solid(let color) = brush else { return false }
-            return color.components.w == 1
+    // Normal knockout replaces previous color in proportion to shape,
+    // independently of opacity. If all objects share one alpha, draw them
+    // opaque and apply that factor once, preserving antialiased edges.
+    private func resolveKnockout(start: Int, layer: Int) throws {
+        let unsupported = PDFUnsupported("unsupported knockout paint")
+        var alpha: Double?
+        var mixed = false
+        func check(_ brush: Brush?) throws {
+            guard let brush else { return }
+            guard case .solid(let color) = brush else { throw unsupported }
+            let value = color.components.w
+            if let alpha, alpha != value { mixed = true }
+            alpha = value
         }
-        let unsupported = PDFUnsupported("knockout requires opaque normal paint")
-        for command in content {
-            switch command.drawing.command {
+        for index in start..<commands.count {
+            switch commands[index].drawing.command {
             case .save, .restore, .clip, .endTransparency: break
             case .beginTransparency(let opacity, let blend):
                 guard opacity == 1, blend == .normal else { throw unsupported }
             case .path(_, let paint), .text(_, let paint):
-                guard opaque(paint.fill), opaque(paint.stroke) else { throw unsupported }
+                try check(paint.fill)
+                try check(paint.stroke)
             case .image(let id, _, _):
+                if let alpha, alpha != 1 { mixed = true }
+                alpha = 1
                 if opaqueKnockoutImages.contains(id) { continue }
                 guard let index = Int(id.key), images.indices.contains(index) else { throw unsupported }
                 let image = images[index]
@@ -195,6 +202,89 @@ extension Interpreter {
                 }
                 opaqueKnockoutImages.insert(id)
             case .beginSoftMask, .endSoftMask, .transformedStroke: throw unsupported
+            }
+        }
+        if mixed { return try resolveKnockoutFills(start: start) }
+        guard let alpha, alpha != 1 else { return }
+        guard case .beginTransparency(let opacity, let blend) = commands[layer] else { throw unsupported }
+        commands[layer] = .beginTransparency(opacity * alpha, blend)
+        func opaque(_ brush: Brush?) throws -> Brush? {
+            guard case .solid(let color) = brush else { return nil }
+            let v = color.components
+            return .solid(try SRGBA(v.x, v.y, v.z))
+        }
+        func paint(_ p: Paint) throws -> Paint {
+            try Paint(fill: opaque(p.fill), rule: p.rule, stroke: opaque(p.stroke), style: p.style)
+        }
+        for i in start..<commands.count {
+            let (item, space) = commands[i].drawing
+            let result: PageCommand
+            switch item {
+            case .path(let path, let p): result = .path(path, try paint(p))
+            case .text(let run, let p): result = .text(run, try paint(p))
+            default: continue
+            }
+            commands[i] = space.map { .transformedStroke(result, $0) } ?? result
+        }
+    }
+
+    // A translucent fill removes earlier paint even at alpha zero. Collect
+    // its clipped shape before walking backwards. Keep command indices stable
+    // for editing, mask replay and native redaction.
+    private func resolveKnockoutFills(start: Int) throws {
+        var clip = RedactionClip(pageRect)
+        var stack = [RedactionClip]()
+        var shapes = [Int: CGPath]()
+        var budget = 500_000
+        func charge(_ path: CGPath) throws {
+            path.applyWithBlock { _ in budget -= 1 }
+            guard budget >= 0 else { throw PDFUnsupported("knockout path complexity") }
+        }
+        func shape(_ path: [PathElement2D], _ rule: FillRule) throws -> CGPath {
+            budget -= path.count
+            guard budget >= 0 else { throw PDFUnsupported("knockout path complexity") }
+            return try GraphicsCG.path(path).normalized(using: rule == .evenOdd ? .evenOdd : .winding)
+        }
+        for i in start..<commands.count {
+            try Task.checkCancellation()
+            switch commands[i] {
+            case .save: stack.append(clip)
+            case .restore: clip = try require(stack.popLast(), "knockout clip")
+            case .clip(let path, let rule) where textClips[i] == nil:
+                try clip.constrain(GraphicsCG.path(path), rule: rule, budget: &budget)
+            case .path(let path, let paint):
+                guard paint.stroke == nil, case .solid(let color) = paint.fill else {
+                    throw PDFUnsupported("mixed knockout stroke")
+                }
+                if color.components.w < 1 {
+                    let ink = try shape(path, paint.rule)
+                    let clipped = try clip.intersect(ink, rule: .nonZero, budget: &budget)
+                    try charge(clipped)
+                    shapes[i] = clipped
+                }
+            default: throw PDFUnsupported("mixed knockout objects")
+            }
+        }
+        var covered: CGPath?
+        for i in (start..<commands.count).reversed() {
+            guard case .path(let path, let paint) = commands[i] else { continue }
+            try Task.checkCancellation()
+            if let covered {
+                let original = try shape(path, paint.rule)
+                if original.boundingBox.intersects(covered.boundingBox) {
+                    try charge(covered)
+                    let remaining = original.subtracting(covered)
+                    try charge(remaining)
+                    commands[i] = .path(try GraphicsCG.path(remaining), try Paint(fill: paint.fill))
+                }
+            }
+            if let ink = shapes[i], !ink.isEmpty {
+                if let previous = covered {
+                    try charge(previous)
+                    let union = previous.union(ink)
+                    try charge(union)
+                    covered = union
+                } else { covered = ink }
             }
         }
     }

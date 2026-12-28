@@ -7340,6 +7340,62 @@ final class ProgramTests: XCTestCase {
         _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 240)
     }
 
+    @MainActor func testUniformKnockoutOpacityPreservesEdgesAndText() async throws {
+        let body = """
+            1 0 0 rg 0 0 15 20 re f
+            0 0 1 rg 5 0 m 5 12 15 17 20 20 c 20 0 l h f
+            0 1 0 RG 2 w 2 5 m 26 18 l S
+            BT /F 10 Tf 5 4 Td (AB) Tj ET
+            """
+        let prefix = "0 0 0 rg 8 10 80 60 re f q 1 0 0 1 18 25 cm "
+        for isolated in ["true", "false"] {
+            let data = transparencyPage(prefix + "/Layer Do Q", group: "/I \(isolated) /K true",
+                                        state: "/ca .5 /CA .5", form: "/Half gs " + body)
+            let reference = transparencyPage(prefix + "/Half gs /Layer Do Q", form: body)
+            for width in [CGFloat(80), 237] {
+                let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: width)
+                let expected = try await PDFMetalDocument(data: reference).pageImage(page: 1, width: width)
+                XCTAssertEqual(try XCTUnwrap(image.dataProvider?.data) as Data,
+                               try XCTUnwrap(expected.dataProvider?.data) as Data)
+            }
+            XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, "AB")
+        }
+    }
+
+    @MainActor func testMixedKnockoutOpacityRespectsClipsAndRedaction() async throws {
+        let content = "0 0 1 rg 8 10 80 60 re f q 1 0 0 1 18 25 cm /Layer Do Q"
+        let form = """
+            1 0 0 rg 0 0 30 20 re f
+            q 10 0 10 20 re W n /Half gs 0 1 0 rg 5 0 20 20 re 12 5 6 10 re f* Q
+            """
+        for alpha in ["0", ".5"] {
+            let data = transparencyPage(content, group: "/I true /K true", state: "/ca \(alpha)", form: form)
+            let model = """
+                1 0 0 rg 0 0 10 20 re 20 0 10 20 re 12 5 6 10 re f
+                /Half gs 0 1 0 rg 10 0 10 20 re 12 5 6 10 re f*
+                """
+            let reference = transparencyPage(content, state: "/ca \(alpha)", form: model)
+            let expected = try await PDFMetalDocument(data: reference).pageImage(page: 1, width: 160)
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 160)
+            XCTAssertEqual(try XCTUnwrap(image.dataProvider?.data) as Data,
+                           try XCTUnwrap(expected.dataProvider?.data) as Data)
+            let cut = try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 20, y: 28, width: 3, height: 4)]], style: .blackout, resolution: .native)
+            let saved = try await PDFMetalDocument(data: cut.data).pageImage(page: 1, width: 160)
+            let pixels = try XCTUnwrap(saved.dataProvider?.data) as Data
+            let original = try XCTUnwrap(image.dataProvider?.data) as Data
+            for x in [16, 21, 25, 35] {
+                let i = 70 * saved.bytesPerRow + 2 * x * 4
+                XCTAssertEqual(pixels[i..<(i + 4)], original[i..<(i + 4)])
+            }
+            let i = 80 * saved.bytesPerRow + 27 * 4
+            XCTAssertEqual(Array(pixels[i..<(i + 3)]), [0, 0, 0])
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try cut.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("knockout-\(alpha)-redacted.pdf"))
+            }
+        }
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
         for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
