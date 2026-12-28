@@ -1,5 +1,6 @@
 import PDFRenderer
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ViewerNumbering: Sendable {
     let count: Int
@@ -31,6 +32,10 @@ struct ViewerPages: View {
     @State private var selection = Set<Int>()
     @State private var destination = ""
     @State private var confirmDelete = false
+    @State private var preparing: Set<Int>?
+    @State private var exportCopy: PDFCopy?
+    @State private var exporting = false
+    @State private var exportError: String?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
 
@@ -60,7 +65,9 @@ struct ViewerPages: View {
             HStack {
                 Text("Selected: \(selection.count)").monospacedDigit()
                 Spacer()
+                if preparing != nil { ProgressView().controlSize(.small) }
                 Menu {
+                    Button("Export selected pages…") { preparing = selection }
                     Button("Rotate clockwise") { apply(.rotateClockwise) }
                     Button("Rotate counterclockwise") { apply(.rotateCounterclockwise) }
                     Button("Delete selected pages", role: .destructive) { confirmDelete = true }
@@ -154,6 +161,31 @@ struct ViewerPages: View {
             }
         }
         .padding()
+        .disabled(preparing != nil || exporting)
+        .task(id: preparing) {
+            guard let pages = preparing, let editor = revision.editor else { return }
+            do {
+                let bytes = try await editor.exportPages(pages, expected: revision.id)
+                try Task.checkCancellation()
+                exportCopy = PDFCopy(bytes)
+                exporting = true
+            } catch {
+                if !Task.isCancelled { exportError = String(describing: error) }
+            }
+            if !Task.isCancelled { preparing = nil }
+        }
+        .fileExporter(isPresented: $exporting, document: exportCopy, contentType: .pdf,
+                      defaultFilename: "Pages") { result in
+            exportCopy = nil
+            if case .failure(let error) = result { exportError = error.localizedDescription }
+        }
+        .alert("Page export failed", isPresented: Binding(
+            get: { exportError != nil }, set: { if !$0 { exportError = nil } }
+        )) {
+            Button("OK") { exportError = nil }
+        } message: {
+            Text(verbatim: exportError ?? "")
+        }
         #if os(macOS)
         .frame(minWidth: 360, idealWidth: 600, minHeight: 360, idealHeight: 580)
         #endif

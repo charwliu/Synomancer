@@ -5,6 +5,28 @@ import PDFLabelCore
 import PDFObjectStore
 
 extension PDFEditingDocument {
+    /// Insert one file as a single undoable edit. Keep the original prefix for library anchors.
+    public func insertPages(from incoming: Data, after page: Int, expected: UUID) throws {
+        guard revision == expected, calculation == nil else { throw PDFUnsupported("stale edit") }
+        try Task.checkCancellation()
+        let bytes = incoming.startIndex == 0 ? incoming : Data(incoming)
+        try publish(Self.inserting(bytes, into: data, after: page))
+    }
+
+    /// Export selected pages in physical order without publishing a document revision.
+    /// Rebuild the reachable graph so incremental history is not copied into the new file.
+    /// Shared resources and metadata may remain. This is not a redaction operation.
+    public func exportPages(_ pages: Set<Int>, expected: UUID) throws -> Data {
+        guard revision == expected, calculation == nil else { throw PDFUnsupported("stale edit") }
+        try Task.checkCancellation()
+        let retained = try Self.retaining(data, pages: pages.sorted())
+        let copy = try PDFObjectStore(retained).mergedCopy()
+        let document = try Self.open(copy)
+        guard document.numberOfPages == pages.count, try PDFObjectStore(copy).pages.count == pages.count,
+              try PDFCatalogInspection(document).allowsEditing else { throw PDFUnsupported("page export") }
+        return copy
+    }
+
     /// Insert the complete second document after a one-based page in the first.
     public static func inserting(_ incoming: Data, into data: Data, after page: Int) throws -> Data {
         try inserting(incoming, into: data, after: page, group: nil)

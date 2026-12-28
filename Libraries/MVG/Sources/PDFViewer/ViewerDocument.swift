@@ -369,6 +369,23 @@ struct ViewerRevision: Sendable {
         }
     }
 
+    func insertPDF(_ url: URL, after page: Int, revision: UUID) {
+        guard let current, current.id == revision, current.canEditPages,
+              page > 0, page <= current.reader.count else { return }
+        change(target: page + 1) { editor, id in
+            let bytes = try Self.readPDF(url)
+            try await editor.insertPages(from: bytes, after: page, expected: id)
+        }
+    }
+
+    nonisolated private static func readPDF(_ url: URL) throws -> Data {
+        guard url.isFileURL else { throw PDFUnsupported("PDF file") }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        try Task.checkCancellation()
+        return try Data(contentsOf: url)
+    }
+
     func insertImage(_ url: URL, page: Int, signature: Bool) {
         guard let revision = current, revision.canEditPages, revision.sizes.indices.contains(page - 1) else { return }
         let size = revision.sizes[page - 1]

@@ -229,10 +229,18 @@ private struct ViewerScroll: Equatable {
     @State private var frames = [Int: CGRect]()
     @State private var scope = UUID()
     @State private var exporting = false
-    @State private var importingImage = false
+    @State private var importingFile = false
     @State private var replyDraft: String?
     @State private var stampTarget: (revision: UUID, page: Int, signature: Bool)?
-    @State private var imageTarget: (revision: UUID, page: Int, signature: Bool)?
+    private enum ImportKind {
+        case image(signature: Bool)
+        case pdf
+    }
+    @State private var importTarget: (revision: UUID, page: Int, kind: ImportKind)?
+    private var importTypes: [UTType] {
+        if case .pdf = importTarget?.kind { return [.pdf] }
+        return [.png, .jpeg, .heic, .tiff]
+    }
     @State private var confirming = false
     @State private var confirmingWrite = false
     @State private var confirmingLibrary = false
@@ -287,7 +295,7 @@ private struct ViewerScroll: Equatable {
     private var commands: PDFViewerCommands? {
         guard let current = model.current else { return nil }
         let id = current.id
-        let blocked = model.operation || exporting || importingImage || stampTarget != nil
+        let blocked = model.operation || exporting || importingFile || stampTarget != nil
             || resizeRequest != nil || showObjects || showImages || showCorrections || showOutline || showPages || showAnnotations || confirming || confirmingWrite
             || confirmingLibrary || !model.canClose(revision: id, discarding: true)
         let live: @MainActor (Bool) -> Bool = { [weak model] discard in
@@ -348,13 +356,18 @@ private struct ViewerScroll: Equatable {
                 pages(revision)
                     .id(revision.id)
                     .disabled(model.operation)
-                    .fileImporter(isPresented: $importingImage, allowedContentTypes: [.png, .jpeg, .heic, .tiff]) { result in
-                        guard let target = imageTarget, target.revision == model.current?.id else { return }
-                        imageTarget = nil
+                    .fileImporter(isPresented: $importingFile, allowedContentTypes: importTypes) { result in
+                        guard let target = importTarget, target.revision == model.current?.id else { return }
+                        importTarget = nil
                         switch result {
                         case .success(let url):
-                            model.insertImage(url, page: target.page, signature: target.signature)
-                            tool = .move
+                            switch target.kind {
+                            case .pdf:
+                                model.insertPDF(url, after: target.page, revision: target.revision)
+                            case .image(let signature):
+                                model.insertImage(url, page: target.page, signature: signature)
+                                tool = .move
+                            }
                         case .failure(let error): model.error = error.localizedDescription
                         }
                     }
@@ -656,12 +669,12 @@ private struct ViewerScroll: Equatable {
                             stampTarget = (revision.id, model.displayPage, true)
                         }
                         Button("Image stamp…") {
-                            imageTarget = (revision.id, model.displayPage, false)
-                            importingImage = true
+                            importTarget = (revision.id, model.displayPage, .image(signature: false))
+                            importingFile = true
                         }
                         Button("Signature image…") {
-                            imageTarget = (revision.id, model.displayPage, true)
-                            importingImage = true
+                            importTarget = (revision.id, model.displayPage, .image(signature: true))
+                            importingFile = true
                         }
                     } label: {
                         Label("Stamps and signatures", systemImage: "signature")
@@ -727,6 +740,10 @@ private struct ViewerScroll: Equatable {
                             Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)
                             Button("Move later") { model.organize(.moveLater) }.disabled(model.displayPage >= revision.reader.count)
                             Button("Duplicate page") { model.organize(.duplicate) }
+                            Button("Insert PDF after this page…") {
+                                importTarget = (revision.id, model.displayPage, .pdf)
+                                importingFile = true
+                            }
                             Button("Insert blank page after") { model.organize(.insertBlank) }
                             Button("Delete page", role: .destructive) { model.organize(.delete) }
                                 .disabled(revision.reader.count <= 1)

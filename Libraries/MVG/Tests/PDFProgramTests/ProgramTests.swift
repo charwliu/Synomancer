@@ -931,6 +931,58 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try PDFEditingDocument.merging([("one", book), ("two", fixture("", catalog: "/Perms << >>"))]))
     }
 
+    @MainActor func testViewerInsertsFileAndExportsSelectionWithoutHistory() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = fixture("% omitted-host-artwork", second: "% omitted-tail")
+        let incoming = fixture("BT /F 10 Tf 12 22 Td (A) Tj ET", rotation: 90, second: "",
+                               catalog: "/PageLabels << /Nums [0 << /S /r /St 5 >>] >>", baseFont: "Helvetica")
+        let file = dir.appendingPathComponent("host.pdf")
+        let other = dir.appendingPathComponent("source.pdf")
+        try host.write(to: file)
+        try incoming.write(to: other)
+        let access = PDFViewerFileAccess(readEdition: { (try Data(contentsOf: file), host.count) },
+                                         write: { _, data, _ in try data.write(to: file, options: .atomic) })
+        let model = ViewerModel()
+        await model.open(file, initial: 1, access: access)
+        let original = try XCTUnwrap(model.current)
+        model.insertPDF(other, after: 1, revision: original.id)
+        for _ in 0..<500 where model.operation { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNil(model.error)
+        XCTAssertEqual(model.displayPage, 2)
+        let revision = try XCTUnwrap(model.current)
+        XCTAssertEqual(revision.sourcePages, [1, nil, nil, 2])
+        XCTAssertTrue(model.dirty)
+        let editor = try XCTUnwrap(revision.editor)
+        let exported = try await editor.exportPages([2, 3], expected: revision.id)
+        let selected = try XCTUnwrap(PDFDocument(data: exported))
+        XCTAssertEqual(selected.pageCount, 2)
+        XCTAssertEqual(selected.page(at: 0)?.rotation, 90)
+        XCTAssertEqual(selected.page(at: 0)?.string, "A")
+        XCTAssertEqual(selected.page(at: 0)?.label, "v")
+        XCTAssertNil(exported.range(of: Data("omitted-host-artwork".utf8)))
+        XCTAssertNil(exported.range(of: Data("omitted-tail".utf8)))
+        XCTAssertNil(exported.range(of: Data("/Prev ".utf8)))
+        do {
+            try await editor.insertPages(from: incoming, after: 1, expected: original.id)
+            XCTFail("Accepted stale import")
+        } catch is PDFUnsupported {}
+        let same = await editor.revision
+        XCTAssertEqual(same, revision.id)
+        XCTAssertTrue(model.dirty)
+        await model.save()
+        let saved = try await ViewerRevision.open(file, access: access)
+        XCTAssertEqual(saved.sourcePages, revision.sourcePages)
+        XCTAssertEqual(try Data(contentsOf: other), incoming)
+        await editor.undo()
+        let undone = await editor.data
+        XCTAssertEqual(undone, host)
+        await editor.redo()
+        let redone = await editor.data
+        XCTAssertEqual(redone, revision.copy.data)
+    }
+
     @MainActor func testInsertPageGraphWithCollidingNamesAndBinaryContent() async throws {
         let host = fixture("", second: "", catalog: "/Names << /Dests << /Names [(here) [3 0 R /Fit]] >> >>")
         let source = fixture("BT /F 10 Tf 12 22 Td (A) Tj ET", rotation: 90,
