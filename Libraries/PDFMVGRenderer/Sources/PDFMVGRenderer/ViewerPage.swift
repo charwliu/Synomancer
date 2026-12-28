@@ -48,6 +48,7 @@ struct ViewerPage: View {
     let width: CGFloat
     let tool: ViewerTool
     let scope: UUID
+    var spoken: [CGRect] = []
     @Environment(\.displayScale) var displayScale
     @State private var image: CGImage?
     @State private var error: String?
@@ -104,6 +105,12 @@ struct ViewerPage: View {
                 Text(verbatim: error).foregroundStyle(.red)
             } else {
                 ProgressView()
+            }
+            if !spoken.isEmpty {
+                Path { shape in
+                    let transform = CGAffineTransform(scaleX: factor, y: factor)
+                    for bounds in spoken { shape.addRect(bounds.applying(transform)) }
+                }.fill(Color.orange.opacity(0.35)).allowsHitTesting(false)
             }
             if let selected = model.selection.first(where: { $0.page == page }) {
                 Path { shape in

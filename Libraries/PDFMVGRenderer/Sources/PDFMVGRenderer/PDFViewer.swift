@@ -4,6 +4,42 @@ import UniformTypeIdentifiers
 
 public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> [PDFOCRLine]
 
+/// The host owns playback. The viewer supplies its live revision and selection.
+/// Highlight rectangles use top-left page coordinates, just like selection quads.
+@MainActor public struct PDFViewerSpeech {
+    public struct Highlight: Equatable, Sendable {
+        let page: Int
+        let regions: [CGRect]
+
+        public init(page: Int, regions: [CGRect]) {
+            self.page = page
+            self.regions = regions
+        }
+    }
+
+    let playing: Bool
+    let paused: Bool
+    let failure: String?
+    let highlight: Highlight?
+    let start: (PDFReadingDocument, Int, [PDFTextFragment]?) -> Void
+    let pauseOrResume: () -> Void
+    let stop: () -> Void
+    let retry: () -> Void
+
+    public init(playing: Bool, paused: Bool, failure: String?, highlight: Highlight?,
+                start: @escaping (PDFReadingDocument, Int, [PDFTextFragment]?) -> Void,
+                pauseOrResume: @escaping () -> Void, stop: @escaping () -> Void, retry: @escaping () -> Void) {
+        self.playing = playing
+        self.paused = paused
+        self.failure = failure
+        self.highlight = highlight
+        self.start = start
+        self.pauseOrResume = pauseOrResume
+        self.stop = stop
+        self.retry = retry
+    }
+}
+
 /// Page numbers here refer to the immutable library edition, starting at one.
 /// A nil page means there is no corresponding page in that edition.
 @MainActor public struct PDFViewerNavigation {
@@ -75,6 +111,7 @@ private struct ViewerLayout: Equatable {
 
 private struct ViewerScroll: Equatable {
     let layout: ViewerLayout
+    let point: CGPoint?
     let page: Int?
     let request: String?
 }
@@ -82,6 +119,15 @@ private struct ViewerScroll: Equatable {
 /// A standalone viewer exports through the document picker. A host may
 /// additionally supply coordinated access for explicit in-place saves.
 @MainActor public struct PDFViewer: View {
+    private var speech: PDFViewerSpeech?
+    @State private var spokenPoint: (page: Int, point: CGPoint)?
+
+    public func narration(_ controls: PDFViewerSpeech) -> Self {
+        var viewer = self
+        viewer.speech = controls
+        return viewer
+    }
+
     let file: URL
     let access: PDFViewerFileAccess?
     let navigation: PDFViewerNavigation?
@@ -226,7 +272,27 @@ private struct ViewerScroll: Equatable {
             tool = .scroll
             await model.open(file, initial: initialPage, access: access)
         }
+        .onChange(of: model.current?.id) { previous, _ in
+            if previous != nil { speech?.stop() }
+            spokenPoint = nil
+        }
+        .onChange(of: speech?.highlight) { _, highlight in
+            guard let highlight, let revision = model.current, revision.reader.allowsCopying,
+                  revision.sizes.indices.contains(highlight.page - 1), let first = highlight.regions.first,
+                  let layout = settled, layout.revision == revision.id else { return }
+            let page = highlight.page
+            let geometry = revision.geometries[page - 1]
+            let center = CGPoint(x: first.midX, y: first.midY)
+            if let frame = frames[page] {
+                let scale = frame.width / geometry.size.width
+                let point = CGPoint(x: frame.minX + center.x * scale, y: frame.minY + center.y * scale)
+                if CGRect(origin: .zero, size: layout.viewport).insetBy(dx: 4, dy: 4).contains(point) { return }
+            }
+            spokenPoint = (page, center.applying(geometry.userToPage.inverted()))
+            model.jump = page
+        }
         .onDisappear {
+            speech?.stop()
             password = ""
             unlockTask?.cancel()
             model.cancel()
@@ -295,6 +361,29 @@ private struct ViewerScroll: Equatable {
         unlockTask?.cancel()
         unlockTask = Task {
             await model.open(file, initial: initialPage, access: access, password: input)
+        }
+    }
+
+    @ViewBuilder private func speechControls(_ revision: ViewerRevision) -> some View {
+        if let speech, revision.reader.allowsCopying {
+            Menu {
+                Button("Read from This Page") { speech.start(revision.reader, model.displayPage, nil) }
+                Button("Read Selection") { speech.start(revision.reader, model.displayPage, model.selection) }
+                    .disabled(model.selection.isEmpty)
+                if let failure = speech.failure {
+                    Text(verbatim: failure)
+                    Button("Try Again", action: speech.retry)
+                }
+            } label: {
+                Label("Read Aloud", systemImage: speech.failure == nil ? "speaker.wave.2" : "exclamationmark.triangle")
+            }.disabled(model.operation)
+            if speech.playing {
+                Button(action: speech.pauseOrResume) {
+                    if speech.paused { Label("Resume Reading", systemImage: "play.fill") }
+                    else { Label("Pause Reading", systemImage: "pause.fill") }
+                }.disabled(speech.failure != nil)
+                Button(action: speech.stop) { Label("Stop Reading", systemImage: "stop.fill") }
+            }
         }
     }
 
@@ -407,6 +496,7 @@ private struct ViewerScroll: Equatable {
                 } label: {
                     Label("Annotations", systemImage: "list.bullet")
                 }
+                speechControls(revision)
                 if revision.reader.allowsPrinting {
                     Button {
                         printRevision(revision)
@@ -495,6 +585,9 @@ private struct ViewerScroll: Equatable {
     }
 
     private func restore(_ command: ViewerScroll, revision: ViewerRevision, scroll: ScrollViewProxy) async {
+        defer {
+            if !Task.isCancelled, spokenPoint?.point == command.point { spokenPoint = nil }
+        }
         let layout = command.layout
         guard layout.viewport.width > 0, layout.viewport.height > 0 else { return }
         let request = command.request == handledRequest ? nil : command.request
@@ -514,7 +607,9 @@ private struct ViewerScroll: Equatable {
             page = command.page ?? model.displayPage
             guard revision.sizes.indices.contains(page - 1) else { model.jump = nil; return }
             let source = revision.sourcePage(page)
-            if settled == nil {
+            if let target = command.point {
+                point = target
+            } else if settled == nil {
                 point = source == initialPage ? navigation?.initialPoint : nil
             } else if settled != layout, source == focus?.source, source != nil || settled?.revision == revision.id {
                 point = focus?.point
@@ -568,7 +663,8 @@ private struct ViewerScroll: Equatable {
         GeometryReader { proxy in
             let width = max(80, proxy.size.width - 32) * zoom
             let layout = ViewerLayout(revision: revision.id, viewport: proxy.size, width: width)
-            let command = ViewerScroll(layout: layout, page: model.jump, request: navigation?.request)
+            let command = ViewerScroll(layout: layout, point: spokenPoint?.page == model.jump ? spokenPoint?.point : nil,
+                                       page: model.jump, request: navigation?.request)
             ScrollViewReader { scroll in
                 ScrollView([.horizontal, .vertical]) {
                     // Keep the gap inside each row. LazyVStack otherwise shifts
@@ -576,7 +672,8 @@ private struct ViewerScroll: Equatable {
                     LazyVStack(spacing: 0) {
                         ForEach(1...revision.reader.count, id: \.self) { page in
                             ViewerPage(
-                                model: model, revision: revision, page: page, width: width, tool: tool, scope: scope
+                                model: model, revision: revision, page: page, width: width, tool: tool, scope: scope,
+                                spoken: speech?.highlight?.page == page ? speech?.highlight?.regions ?? [] : []
                             )
                             .padding(.vertical, ViewerPageViewport.margin)
                             .id(page)

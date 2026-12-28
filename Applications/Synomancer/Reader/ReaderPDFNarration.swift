@@ -1,0 +1,203 @@
+import Foundation
+import PDFPageProgram
+import SwiftText
+
+/// Read the current immutable viewer revision, including unsaved edits and OCR.
+/// Only the current page's text index is retained between speech requests.
+actor ReaderPDFNarration {
+    private struct Glyph {
+        let range: Range<Int>
+        let bounds: CGRect
+        let vertical: Bool
+    }
+
+    private struct Page {
+        let number: Int
+        let segmenter: TextSegmenter
+        let glyphs: [Glyph]
+
+        init(_ page: PDFReadingPage, geometry: PageGeometry, selection: PDFTextFragment?) throws {
+            number = page.number
+            let bytes = Array(page.text.utf8)
+            let limits: Range<Int>
+            if let selection {
+                guard selection.page == number, selection.utf8.lowerBound >= 0, selection.utf8.upperBound <= bytes.count,
+                      bytes[selection.utf8].elementsEqual(selection.text.utf8) else { throw ReaderFailure.pdfRevisionChanged }
+                let start = String(decoding: bytes[..<selection.utf8.lowerBound], as: UTF8.self).utf16.count
+                limits = start..<(start + selection.text.utf16.count)
+            } else {
+                limits = 0..<page.text.utf16.count
+            }
+
+            let lines = try page.lines(geometry: geometry)
+            var passages = [Range<Int>]()
+            var previous: CGRect?
+            let text = page.text as NSString
+            for line in lines {
+                let range = line.range.clamped(to: limits)
+                guard !range.isEmpty else { continue }
+                let box = line.bounds.applying(geometry.userToPage)
+                // Join soft wraps, never a column jump or an omitted text run.
+                if let last = passages.last, let prior = previous, last.upperBound <= range.lowerBound,
+                   range.lowerBound - last.upperBound <= 4, box.minY > prior.minY,
+                   box.minY - prior.maxY <= max(prior.height, box.height) * 0.7,
+                   abs(box.minX - prior.minX) <= max(prior.height, box.height) * 1.5,
+                   text.substring(with: NSRange(last.upperBound..<range.lowerBound)).allSatisfy(\.isWhitespace) {
+                    passages[passages.count - 1] = last.lowerBound..<range.upperBound
+                } else {
+                    passages.append(range)
+                }
+                previous = box
+            }
+            segmenter = try TextSegmenter(TextUnit(page.text, origin: .pdfPage, visibleUTF16: passages,
+                                                   policy: "independent-pdf-speech/1"))
+            let crop = CGRect(origin: .zero, size: page.size)
+            var result = [Glyph]()
+            var cursor = 0
+            var offset = 0
+            for (index, cluster) in page.clusters.enumerated() {
+                if index.isMultiple(of: 256) { try Task.checkCancellation() }
+                offset += String(decoding: bytes[cursor..<cluster.utf8.lowerBound], as: UTF8.self).utf16.count
+                let start = offset
+                offset += String(decoding: bytes[cluster.utf8], as: UTF8.self).utf16.count
+                cursor = cluster.utf8.upperBound
+                guard (start..<offset).overlaps(limits) else { continue }
+                for quad in cluster.quads {
+                    let box = quad.points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.intersection(crop)
+                    let vertical = abs(quad.topRight.y - quad.topLeft.y) > abs(quad.topRight.x - quad.topLeft.x)
+                    if !box.isEmpty { result.append(.init(range: start..<offset, bounds: box, vertical: vertical)) }
+                }
+            }
+            glyphs = result
+        }
+
+        func regions(in range: Range<Int>) -> [CGRect] {
+            var low = 0
+            var high = glyphs.count
+            while low < high {
+                let mid = (low + high) / 2
+                if glyphs[mid].range.upperBound <= range.lowerBound { low = mid + 1 }
+                else { high = mid }
+            }
+            var boxes = [CGRect]()
+            var vertical: Bool?
+            for glyph in glyphs[low...] {
+                guard glyph.range.lowerBound < range.upperBound else { break }
+                let box = glyph.bounds
+                if let last = boxes.last, vertical == glyph.vertical {
+                    let aligned = glyph.vertical
+                        ? abs(box.midX - last.midX) < min(box.width, last.width) / 3
+                        : abs(box.midY - last.midY) < min(box.height, last.height) / 3
+                    let nearby = glyph.vertical ? last.insetBy(dx: 0, dy: -box.width * 0.5)
+                                                : last.insetBy(dx: -box.height * 0.5, dy: 0)
+                    if aligned && box.intersects(nearby) {
+                        boxes[boxes.count - 1] = last.union(box)
+                        continue
+                    }
+                }
+                vertical = glyph.vertical
+                boxes.append(box)
+            }
+            return boxes
+        }
+    }
+
+    private let document: PDFReadingDocument
+    private let selected: [Int: PDFTextFragment]?
+    private let bySentence: Bool
+    private let first: Int
+    private let last: Int
+    private var cached: Page?
+
+    init(document: PDFReadingDocument, page: Int, selection: [PDFTextFragment]?, wholeParagraphs: Bool) throws {
+        guard document.allowsCopying, (1...document.count).contains(page) else { throw ReaderFailure.unsupportedPDFEdit }
+        self.document = document
+        bySentence = !wholeParagraphs
+        if let selection {
+            var map = [Int: PDFTextFragment]()
+            for part in selection {
+                guard (1...document.count).contains(part.page), map.updateValue(part, forKey: part.page) == nil else {
+                    throw ReaderFailure.unsupportedPDFEdit
+                }
+            }
+            guard let start = map.keys.min(), let end = map.keys.max() else { throw ReaderFailure.unsupportedPDFEdit }
+            selected = map
+            first = start
+            last = end
+        } else {
+            selected = nil
+            first = page
+            last = document.count
+        }
+    }
+
+    nonisolated func stream() -> SpeechReadingStream {
+        SpeechReadingStream(start: .init(section: first - 1, offset: 0)) { position in
+            try await self.segment(at: position)
+        }
+    }
+
+    private func segment(at position: SpeechReadingStream.Position) async throws -> SpeechReadingStream.Segment? {
+        var number = position.section + 1
+        while number >= first && number <= last {
+            try Task.checkCancellation()
+            defer { number += 1 }
+            if let selected, selected[number] == nil { continue }
+            let page: Page
+            if let cached, cached.number == number { page = cached }
+            else {
+                let text = try await document.text(number)
+                if text.clusters.isEmpty { continue }
+                page = try await Page(text, geometry: document.geometry(number), selection: selected?[number])
+                cached = page
+            }
+            let start = position.section == number - 1 ? position.offset : 0
+            let end = page.segmenter.bounds.upperBound
+            guard start >= 0, start < end, let part = try page.segmenter.next(in: start..<end, bySentence: bySentence,
+                render: { $0.text.replacingOccurrences(of: "\u{00AD}", with: "") }) else { continue }
+            return .init(text: part.text, language: part.language,
+                         start: .init(section: number - 1, offset: part.range.lowerBound),
+                         end: .init(section: number - 1, offset: part.range.upperBound),
+                         pageRegions: page.regions(in: part.range))
+        }
+        return nil
+    }
+}
+
+#if canImport(PDFMVGRenderer) && !READER_LIBRARY_TESTS
+import PDFMVGRenderer
+import SwiftUI
+
+struct ReaderNarratedPDF: View {
+    let viewer: PDFViewer
+    @ObservedObject private var speech = SpeechSynthesizer.shared
+    @State private var session = UUID()
+    @State private var message: String?
+
+    var body: some View {
+        let active = speech.isReading(for: session)
+        let highlight = speech.readingHighlight(for: session).map {
+            PDFViewerSpeech.Highlight(page: $0.start.section + 1, regions: $0.pageRegions)
+        }
+        viewer.narration(.init(playing: active, paused: speech.isReaderPaused,
+                               failure: speech.readingError(for: session), highlight: highlight,
+                               start: read, pauseOrResume: {
+            if speech.isReaderPaused { speech.continueReading(for: session) }
+            else { speech.pauseReading(for: session) }
+        }, stop: { speech.stopReading(for: session) }, retry: { speech.retryReading(for: session) }))
+        .alert("Read Aloud", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            Button("OK") { message = nil }
+        } message: { Text(verbatim: message ?? "") }
+    }
+
+    private func read(_ document: PDFReadingDocument, page: Int, selection: [PDFTextFragment]?) {
+        do {
+            let source = try ReaderPDFNarration(document: document, page: page, selection: selection,
+                                                wholeParagraphs: speech.readsWholeParagraphs)
+            try speech.read(source.stream(), for: session, onEmpty: {
+                message = String(appLocalized: "There is no readable text at this position.")
+            }, onInterrupted: { message = $0 })
+        } catch { message = error.localizedDescription }
+    }
+}
+#endif

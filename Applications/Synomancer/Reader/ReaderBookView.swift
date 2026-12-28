@@ -199,14 +199,16 @@ struct ReaderBookView: View {
                                                        replacing: baseline, annotations: state)
                 }
             })
-            PDFViewer(file: file, initialPage: index + 1, access: access, navigation: independentNavigation,
+            let viewer = PDFViewer(file: file, initialPage: index + 1, access: access, navigation: independentNavigation,
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
                 independentBook = nil
             }
             #if os(macOS)
-            .printCommand(\.readerPrint, active: isActive)
+            let narrated = ReaderNarratedPDF(viewer: viewer.printCommand(\.readerPrint, active: isActive))
+            #else
+            let narrated = ReaderNarratedPDF(viewer: viewer)
             #endif
-            .id(book.generation)
+            narrated.id(book.generation)
             .sheet(isPresented: $showPDFBookmarks) {
                 VStack {
                     HStack {

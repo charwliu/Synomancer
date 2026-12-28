@@ -663,6 +663,10 @@ struct ReaderLibraryTests {
             print("Verified journal recovery, publication retry, branching, merge and resize")
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--pdf-independent-narration" {
+            try await checkIndependentNarration(samples: CommandLine.arguments.dropFirst(2).map { URL(fileURLWithPath: $0) })
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--pdf-save" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
@@ -8824,6 +8828,79 @@ struct ReaderLibraryTests {
         try await first.setRemoved(true, for: book.id)
         let removed = try await first.registerHomeBook(path: "Duplicate.pdf", root: home, digest: digest, automatic: true)
         precondition(removed == nil)
+    }
+
+    @MainActor
+    private static func checkIndependentNarration(samples: [URL]) async throws {
+        let commands = "BT /F 12 Tf 25 160 Td (Repeat. Repeat.) Tj ET"
+        let bytes = makeClassicPDF([
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 3 /Kids [3 0 R 4 0 R 5 0 R] /MediaBox [0 0 300 250] /Resources << /Font << /F 7 0 R >> >> >>",
+            "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /Rotate 90 /Contents 6 0 R >>",
+            "<< /Length \(commands.utf8.count) >>\nstream\n\(commands)\nendstream",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+        ])
+        let document = try PDFReadingDocument(data: bytes)
+        let stream = try ReaderPDFNarration(document: document, page: 1, selection: nil, wholeParagraphs: false).stream()
+        let first = try expect(try await stream.load(stream.position))
+        let second = try expect(try await stream.load(first.end))
+        precondition(first.text.trimmingCharacters(in: .whitespaces) == "Repeat." && second.text == "Repeat.")
+        precondition(first.end <= second.start && first.pageRegions[0].midX < second.pageRegions[0].midX)
+        let third = try expect(try await stream.load(second.end))
+        precondition(third.start.section == 2 && third.pageRegions[0].height > third.pageRegions[0].width)
+        let startPage = try await document.text(1)
+        let endPage = try await document.text(3)
+        let start = try expect(startPage.position(at: startPage.clusters[8].quads[0].topLeft))
+        let end = try expect(endPage.position(at: endPage.clusters[6].quads[0].topLeft))
+        let selected = try await document.selection(from: end, to: start)
+        let snippet = try ReaderPDFNarration(document: document, page: 2, selection: selected, wholeParagraphs: true).stream()
+        let a = try expect(try await snippet.load(snippet.position))
+        let b = try expect(try await snippet.load(a.end))
+        let exhausted = try await snippet.load(b.end)
+        precondition(a.text == selected[0].text && b.text == selected[1].text && exhausted == nil)
+        precondition(a.start.section == 0 && b.start.section == 2 && a.pageRegions[0].minX > first.pageRegions[0].minX)
+        let repeated = try await snippet.load(snippet.position)
+        precondition(repeated == a)
+        let edited = try PDFEditingDocument(data: bytes)
+        try await edited.addOCR([.init(text: "阅读书库", start: CGPoint(x: 30, y: 70),
+                                       end: CGPoint(x: 114, y: 70), height: 20)], page: 2, expected: edited.revision)
+        let recognized = try await PDFReadingDocument(data: edited.data)
+        let hits = try await recognized.find("书库", ignoreSpaces: true)
+        let hit = try expect(hits.first)
+        let chosen = try await recognized.selection(from: hit.start, to: hit.end)
+        let ocr = try ReaderPDFNarration(document: recognized, page: 2, selection: chosen, wholeParagraphs: false).stream()
+        let words = try expect(try await ocr.load(ocr.position))
+        let done = try await ocr.load(words.end)
+        precondition(words.text == "书库" && words.start.section == 1 && !words.pageRegions.isEmpty && done == nil)
+        precondition(chosen[0].quads.allSatisfy { !$0.visible })
+        let unchanged = try await stream.load(second.end)
+        precondition(unchanged == third)
+        print("Independent narration verified repeated sentences, blank pages, rotation, OCR and bounded cross-page selection")
+        for file in samples {
+            let reader = try PDFReadingDocument(data: Data(contentsOf: file))
+            let narration = try ReaderPDFNarration(document: reader, page: 1, selection: nil, wholeParagraphs: false).stream()
+            var position = narration.position
+            var pages = Set<Int>()
+            var count = 0
+            var chinese = false
+            while let next = try await narration.load(position) {
+                precondition(next.start >= position && next.end > next.start && !next.pageRegions.isEmpty)
+                let text = try await reader.text(next.start.section + 1)
+                let range = NSRange(next.start.offset..<next.end.offset)
+                let excerpt = (text.text as NSString).substring(with: range)
+                precondition(next.text == excerpt.replacingOccurrences(of: "\u{00AD}", with: ""))
+                let crop = CGRect(origin: .zero, size: text.size)
+                precondition(next.pageRegions.allSatisfy { !$0.isEmpty && crop.contains($0) })
+                chinese = chinese || next.text.unicodeScalars.contains { (0x4e00...0x9fff).contains($0.value) }
+                pages.insert(next.start.section)
+                position = next.end
+                count += 1
+            }
+            precondition(chinese && pages.count == reader.count)
+            print("Verified narration text and highlight geometry", file.lastPathComponent, pages.count, "pages", count, "segments")
+        }
     }
 
     @MainActor

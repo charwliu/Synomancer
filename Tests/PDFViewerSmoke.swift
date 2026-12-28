@@ -48,12 +48,65 @@ import SwiftUI
             }
             if ink > 150 && paper > 500 {
                 print("MVG window displayed", ink, paper)
+                try await verifyNarration(file, window: window)
                 try await verifyBookmark(file, window: window)
                 try await verifyCitation(file, window: window)
                 return
             }
         }
         throw PDFUnsupported("no page pixels displayed")
+    }
+
+    @MainActor static func verifyNarration(_ file: URL, window: NSWindow) async throws {
+        let bytes = try Data(contentsOf: file)
+        let source = try PDFReadingDocument(data: bytes)
+        let access = PDFViewerFileAccess(readEdition: { (bytes, bytes.count) },
+                                         write: { _, _, _ in throw PDFUnsupported("unexpected narration save") })
+        let page = source.count
+        let geometry = try await source.geometry(page)
+        let text = try await source.lines(page)
+        let regions = text.map { $0.bounds.applying(geometry.userToPage) }
+        guard let line = regions.max(by: { $0.width < $1.width }) else { throw PDFUnsupported("no spoken line") }
+        let previous = window.frame.size
+        window.setContentSize(CGSize(width: 720, height: 400))
+        defer { window.setContentSize(previous) }
+        var visible: Int?
+        func viewer(_ reading: Bool) -> PDFViewer {
+            let navigation = PDFViewerNavigation(request: nil, page: nil, bookmarks: {}) { current, _, _, _ in
+                visible = current
+            }
+            return PDFViewer(file: file, access: access, navigation: navigation, onClose: { _ in })
+                .narration(.init(playing: reading, paused: false, failure: nil,
+                                 highlight: reading ? .init(page: page, regions: [line]) : nil,
+                                 start: { _, _, _ in }, pauseOrResume: {}, stop: {}, retry: {}))
+        }
+        let host = NSHostingView(rootView: viewer(false))
+        window.contentView = host
+        for _ in 0..<100 where visible == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard visible == 1 else { throw PDFUnsupported("speech initial page") }
+        host.rootView = viewer(true)
+        for _ in 0..<100 where visible != page { try await Task.sleep(for: .milliseconds(50)) }
+        guard visible == page else { throw PDFUnsupported("speech did not follow page") }
+        func coloredPixels() -> Int {
+            let area = host.bounds.insetBy(dx: 24, dy: 48)
+            guard let pixels = host.bitmapImageRepForCachingDisplay(in: area) else { return 0 }
+            host.cacheDisplay(in: area, to: pixels)
+            var count = 0
+            for y in stride(from: 0, to: pixels.pixelsHigh, by: 3) {
+                for x in stride(from: 0, to: pixels.pixelsWide, by: 3) {
+                    if let c = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                       c.redComponent - c.blueComponent > 0.2, c.redComponent > 0.8 { count += 1 }
+                }
+            }
+            return count
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        let active = coloredPixels()
+        host.rootView = viewer(false)
+        try await Task.sleep(for: .milliseconds(200))
+        let cleared = coloredPixels()
+        guard active > cleared + 15, visible == page else { throw PDFUnsupported("speech highlight") }
+        print("Narration followed page", page, "and cleared", active - cleared, "highlight samples")
     }
 
     @MainActor static func verifyBookmark(_ file: URL, window: NSWindow) async throws {
