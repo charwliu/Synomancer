@@ -18,12 +18,12 @@ if [[ ${EBOOK_MARK_LATENCY:-0} == 1 && -n ${EBOOK_MARK_BASE:-} ]]; then
 fi
 cat "$work/Tools/FixedPageQA/PBRTNavigation.swift" >> "$target/Reader/EBookSession.swift"
 if [[ ${EBOOK_MARK_LATENCY:-0} == 1 ]]; then
-    cat "$work/Tools/FixedPageQA/MarkLatency.swift" >> "$target/Reader/EBookSession.swift"
+    cat "$PWD/Tools/FixedPageQA/MarkLatency.swift" >> "$target/Reader/EBookSession.swift"
     sed -i '' '/NSApp.activate/a\
-        Task { try await MarkLatency.run(reader) }
+        Task { await MarkLatency.run(reader) }
 ' "$target/SynomancerApp.swift"
     sed -i '' '/^ *published = output$/a\
-            MarkLatency.publish(request.sheets.first?.highlights.first, patch: output.edits.last)
+            MarkLatency.publish(request.sheets.map { $0.highlights }, patch: output.edits.last)
 ' "$target/Reader/EBookReadingSurface.swift"
     if [[ -n ${EBOOK_MARK_BASE:-} ]]; then
         sed -i '' 's/patch: output.edits.last/patch: nil/' "$target/Reader/EBookReadingSurface.swift"
@@ -39,4 +39,12 @@ xcodebuild -project "$work/Synomancer.xcodeproj" -scheme Synomancer-Release \
 app="$derived/Build/Products/Release/Synomancer.app"
 test "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" = com.synomancer.ebook.mouse.qa
 test -s "$app/Contents/Resources/PBRT4.epub"
-NSUnbufferedIO=YES "$app/Contents/MacOS/Synomancer"
+if [[ ${EBOOK_MARK_LATENCY:-0} == 1 ]]; then
+    # AppKit exits cleanly even for an invalid sample. Only a complete run passes.
+    NSUnbufferedIO=YES "$app/Contents/MacOS/Synomancer" | awk '
+        { print; fflush() }
+        /^FINISHED$/ { done = 1 }
+        END { if (!done) exit 1 }'
+else
+    NSUnbufferedIO=YES "$app/Contents/MacOS/Synomancer"
+fi

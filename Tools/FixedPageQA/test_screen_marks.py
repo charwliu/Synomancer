@@ -1,0 +1,42 @@
+"""Check timing correlation without a Mac, a display or a copy of the book."""
+import runpy
+import tempfile
+import unittest
+from pathlib import Path
+
+intervals = runpy.run_path(str(Path(__file__).with_name("screen-marks.py")))["intervals"]
+CLICK = "EVENT 3 1\nEVENT 1 1.5\nEVENT 2 1.55\n"
+CHANGE = CLICK + "PUBLISHED blue 1.59\n"
+FRAMES = "FRAME green 0.9\nFRAME blue 1.60\n"
+
+
+class ScreenMarksTests(unittest.TestCase):
+    def measure(self, events, frames):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "events.log").write_text(events)
+            (folder / "frames.log").write_text(frames)
+            return list(intervals(folder))
+
+    def test_first_visible_frame(self):
+        [(name, publication, visible, total)] = self.measure("PUBLISHED yellow 0.1\n" + CHANGE, FRAMES + "FRAME blue 1.9\n")
+        self.assertEqual(name, "blue")
+        self.assertAlmostEqual(publication, 40)
+        self.assertAlmostEqual(visible, 50)
+        self.assertAlmostEqual(total, 100)
+
+    def test_incomplete_or_unrelated_changes_fail(self):
+        for events, frames in [
+            (CLICK, FRAMES),
+            (CHANGE + CLICK, FRAMES),
+            (CHANGE, FRAMES.replace("green", "blue")),
+            (CHANGE, FRAMES.replace("1.60", "3.56")),
+            (CHANGE, FRAMES.replace("1.60", "1.58")),
+            (CHANGE + "EVENT 3 1.595\n", FRAMES),
+        ]:
+            with self.subTest(events=events, frames=frames), self.assertRaises(ValueError):
+                self.measure(events, frames)
+
+
+if __name__ == "__main__":
+    unittest.main()
