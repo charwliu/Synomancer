@@ -6918,6 +6918,48 @@ extension ComparisonTests {
         }
     }
 
+    func testTranslucentGroupDiskCoverage() async throws {
+        // painting/opacity/group-opacity.svg without the frame. Composite
+        // the three opaque disks in order, then halve the entire group.
+        let drawing = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <g opacity=".5">
+            <circle cx="100" cy="60" fill="#f00" r="40"/>
+            <circle cx="70" cy="100" fill="#0f0" r="40"/>
+            <circle cx="130" cy="100" fill="#00f" r="40"/>
+          </g>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "group-disks", replayRegions: [
+            PixelRegion(x: 93, y: 69, width: 318, height: 145),
+            PixelRegion(x: 77, y: 211, width: 342, height: 176)
+        ])
+        for pixels in [try system(drawing, 500, 500), metal] {
+            var peak = [Int](repeating: 0, count: 4)
+            for y in 0..<500 {
+                for x in 0..<500 {
+                    func disk(_ cx: Double, _ cy: Double) -> Double {
+                        diskCoverage(radius: 100, left: abs(Double(x) + 0.5 - cx) - 0.5,
+                                     bottom: abs(Double(y) + 0.5 - cy) - 0.5)
+                    }
+                    let blue = disk(325, 250)
+                    let middle = disk(175, 250)
+                    let green = middle * (1 - blue)
+                    let red = disk(250, 150) * (1 - middle) * (1 - blue)
+                    for (c, value) in [red, green, blue, red + green + blue].enumerated() {
+                        let expected = Int((127.5 * value).rounded())
+                        let error = abs(Int(pixels[4 * (500 * y + x) + c]) - expected)
+                        peak[c] = max(peak[c], error)
+                    }
+                }
+            }
+            print("group disk peak", peak)
+            for error in peak {
+                XCTAssertLessThanOrEqual(error, Int(ceil(127.5 * sqrt(2.0) / 16)))
+            }
+        }
+    }
+
     func testLargeCircularClipCoverage() async throws {
         // For the viewport disk, the intersections with the square have
         // offsets 150 and 200 from its center (a 3:4:5 triangle).

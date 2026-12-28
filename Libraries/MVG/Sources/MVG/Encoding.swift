@@ -150,11 +150,15 @@ struct Encoding {
                 flags |= 0x0008_0000 // STYLE_FLAGS_CIRCULAR_DASH
             } else if draw.path.patternFill {
                 flags |= 0x0001_0000 // STYLE_FLAGS_PATTERN_FILL
-            } else if translucentDepth == nil {
+            } else {
                 switch draw.operation {
                 case .paint(.solid(let color)) where color.value.w == 1:
-                    flags |= draw.path.curveStyle(transform: t, isClip: false)
-                case .clip(.clip, 1):
+                    if translucentDepth != nil {
+                        flags |= draw.path.ovalStyle(transform: t, usage: .translucentGroup)
+                    } else {
+                        flags |= draw.path.curveStyle(transform: t, isClip: false)
+                    }
+                case .clip(.clip, 1) where translucentDepth == nil:
                     flags |= draw.path.curveStyle(transform: t, isClip: true)
                 default: break
                 }
@@ -446,7 +450,7 @@ private extension VectorPath {
     // Use the same corner tessellation for an opaque fill and its clip.
     // Elongated ovals and partial arc contours retain their fill-only hints.
     func curveStyle(transform t: Transform, isClip: Bool) -> UInt32 {
-        let oval = ovalStyle(transform: t, isClip: isClip)
+        let oval = ovalStyle(transform: t, usage: isClip ? .clip : .fill)
         if oval != 0 { return oval }
         if hasRoundedCorners(transform: t, requireCircular: isClip) {
             return 0x0010_0000 // STYLE_FLAGS_ROUNDED_CORNERS
@@ -455,9 +459,11 @@ private extension VectorPath {
         return 0
     }
 
+    enum OvalUsage { case fill, clip, translucentGroup }
+
     // Only refine a complete four-arc contour. A path with independent
     // subpaths or straight edges must keep its existing winding coverage.
-    func ovalStyle(transform: Transform, isClip: Bool) -> UInt32 {
+    func ovalStyle(transform: Transform, usage: OvalUsage) -> UInt32 {
         guard commands.count == 6, case .move(let start) = commands[0],
               case .close = commands[5] else { return 0 }
         func squaredSpan(_ v: Point) -> Float {
@@ -468,7 +474,7 @@ private extension VectorPath {
         var longChords = true
         // Clip and mask layers draw disks as opaque fills. Their edges
         // need the same precision as disks encoded directly as clips.
-        var circularCoverage = isClip || coverageInput
+        var circularCoverage = usage != .fill || coverageInput
         var from = start
         for command in commands[1...4] {
             guard case .cubic(let a, let b, let end) = command else { return 0 }
@@ -485,12 +491,15 @@ private extension VectorPath {
             from = end
         }
         guard from == start else { return 0 }
+        // Only refine mid-sized disks in translucent groups. Keep their
+        // existing large-oval and noncircular coverage paths unchanged.
+        if usage == .translucentGroup && longChords { return 0 }
         if longChords { return 0x0002_0000 } // STYLE_FLAGS_OVAL_FILL
         if circularCoverage { return 0x0010_0000 } // STYLE_FLAGS_ROUNDED_CORNERS
         // A circle's diameter is sqrt(2) times its quarter chord. Check
         // both opposite vertex pairs so shortening the minor axis cannot
         // coarsen a long ellipse.
-        guard !isClip, case .cubic(_, _, let first) = commands[1],
+        guard usage == .fill, case .cubic(_, _, let first) = commands[1],
               case .cubic(_, _, let second) = commands[2],
               case .cubic(_, _, let third) = commands[3] else { return 0 }
         let diameter2 = max(squaredSpan(second - start), squaredSpan(third - first))
