@@ -200,6 +200,8 @@ extension Collection where Element == LayerFilter {
             // Blur weights the same source samples. Keep their edge coverage
             // independent of the convolution radius and offscreen padding.
             case .gaussian: return true
+            // Lighting differentiates source alpha, amplifying edge errors.
+            case .lighting: return true
             case .composite(let pass, _) where pass.scaledInput != nil: return true
             case .offset(let dx, let dy, _, let passthrough): return passthrough || dx != 0 || dy != 0
             default: return $0.combinesInputsPointwise

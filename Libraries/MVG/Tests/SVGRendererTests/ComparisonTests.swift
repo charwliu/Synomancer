@@ -7451,6 +7451,68 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallLightingDiskCoverage() async throws {
+        // At azimuth and elevation 45 degrees, the light has equal x/y
+        // components. The specular half-vector has elevation 67.5 degrees.
+        for alpha in [1.0, 0.8] {
+            let disk = #"<circle cx="32" cy="32" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
+            let original = try scene("<svg width='64' height='64'>\(disk)</svg>")
+            let direct = [try system(original, 64, 64),
+                          try await checkSmallDisk(original, label: "lighting-source-\(alpha)", alpha: alpha)]
+            for specular in [false, true] {
+                let tag = specular ? "feSpecularLighting" : "feDiffuseLighting"
+                let exponent = specular ? "specularExponent='4'" : ""
+                let elevation = specular ? 3 * Double.pi / 8 : Double.pi / 4
+                let lateral = cos(elevation) / sqrt(2.0)
+                let vertical = sin(elevation)
+                let label = "small-lighting-\(tag)-\(alpha)"
+                let drawing = try scene("""
+                <svg width="64" height="64">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64"
+                          color-interpolation-filters="sRGB">
+                    <\(tag) surfaceScale="10" \(exponent)>
+                      <feDistantLight azimuth="45" elevation="45"/>
+                    </\(tag)>
+                  </filter>
+                  <g filter="url(#f)">\(disk)</g>
+                </svg>
+                """)
+                let metal = try await compare(drawing, label: label, replayRegions: [
+                    PixelRegion(x: 13, y: 21, width: 26, height: 29)
+                ])
+                for (pixels, source) in zip([try system(drawing, 64, 64), metal], direct) {
+                    var peak = [Int](repeating: 0, count: 4)
+                    for y in 0..<64 {
+                        for x in 0..<64 {
+                            // The disk has a transparent margin wider than the Sobel stencil.
+                            func height(_ i: Int, _ j: Int) -> Double {
+                                guard (0..<64).contains(i), (0..<64).contains(j) else { return 0 }
+                                return 10 * Double(source[(j * 64 + i) * 4 + 3]) / 255
+                            }
+                            var nx = 0.0, ny = 0.0
+                            for d in -1...1 {
+                                let weight = d == 0 ? 0.5 : 0.25
+                                nx += weight * (height(x - 1, y + d) - height(x + 1, y + d))
+                                ny += weight * (height(x + d, y - 1) - height(x + d, y + 1))
+                            }
+                            let cosine = (lateral * (nx + ny) + vertical) / sqrt(nx * nx + ny * ny + 1)
+                            let intensity = pow(max(0, cosine), specular ? 4.0 : 1.0)
+                            let gray = Int((255 * intensity).rounded())
+                            for c in peak.indices {
+                                let expected = c == 3 && !specular ? 255 : gray
+                                peak[c] = max(peak[c], abs(Int(pixels[(y * 64 + x) * 4 + c]) - expected))
+                            }
+                        }
+                    }
+                    print(label, "peak", peak)
+                    for c in peak.indices {
+                        XCTAssertEqual(peak[c], 0, label)
+                    }
+                }
+            }
+        }
+    }
+
     func testSmallBackgroundGaussianDiskCoverage() async throws {
         // Convolve the directly drawn left half in Double, independently
         // of the renderer's kernel planner, offscreen surfaces and GPU.
