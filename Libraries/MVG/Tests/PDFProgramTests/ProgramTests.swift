@@ -3500,6 +3500,45 @@ final class ProgramTests: XCTestCase {
         _ = try await PDFMetalDocument(data:data).render(page:1,pixels:CGSize(width:160,height:120))
     }
 
+    @MainActor func testSimpleEncodingDictionaries() async throws {
+        let arial = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        for embedded in [false, true] {
+            func sample(_ encoding: String, _ text: String = "ABC") -> Data {
+                let font = embedded
+                    ? "/Subtype /TrueType /BaseFont /ArialMT /FirstChar 65 /LastChar 67 /Widths [600 600 600] /FontDescriptor << /FontFile2 7 0 R >>"
+                    : "/Subtype /Type1 /BaseFont /Helvetica"
+                return fixture("BT /T 14 Tf 14 35 Td (\(text)) Tj ET",
+                    annotation: "/Resources << /Font << /T << /Type /Font \(font) /Encoding \(encoding) >> >> >>",
+                    font: embedded ? arial : Data())
+            }
+            let source = sample("<< /BaseEncoding /WinAnsiEncoding /Differences [65 /B /uni0041] >>")
+            let reference = sample("/WinAnsiEncoding", "BAC")
+            XCTAssertEqual(try PDFReadingSnapshot(data: source).text(1).text, "BAC")
+            XCTAssertEqual(try program(source).glyphs.map { $0.id.value }, try program(reference).glyphs.map { $0.id.value })
+            let editor = try PDFEditingDocument(data: source)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "ABC")
+            let saved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "ABC")
+            let plain = sample("/WinAnsiEncoding")
+            XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, try program(plain).glyphs.map { $0.id.value })
+            func pixels(_ data: Data) async throws -> Data {
+                let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+                return try XCTUnwrap(image.dataProvider?.data) as Data
+            }
+            let actual = try await pixels(saved)
+            let expected = try await pixels(plain)
+            XCTAssertEqual(actual, expected)
+            let custom = sample("<< /Differences [65 /B /A /C] >>")
+            XCTAssertEqual(try PDFReadingSnapshot(data: custom).text(1).text, "BAC")
+            XCTAssertThrowsError(try program(sample("<< /Differences [255 /B /A] >>")))
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let name = embedded ? "differences-ttf.pdf" : "differences-base.pdf"
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
+        }
+    }
+
     @MainActor func testMoveMixedObjectsAcrossRotations() async throws {
         for angle in [0, 90, 180, 270] {
             let stream = """
