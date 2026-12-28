@@ -29,10 +29,10 @@ extension PageReplay {
                     var fill = state
                     fill.fill = state.stroke
                     try paint(shape.stroked(stroke), brush: brush, rule: .nonZero, stroke: nil,
-                              state: fill, matrix: matrix, plan: plan)
+                              state: fill, matrix: matrix, plan: plan, glyphOutline: true)
                 } else {
                     try paint(shape, brush: brush, rule: .nonZero, stroke: run.stroke, state: state,
-                              matrix: matrix, plan: plan)
+                              matrix: matrix, plan: plan, glyphOutline: true)
                 }
             } else {
                 guard options.textRasterization != .outline else {
@@ -54,7 +54,7 @@ extension PageReplay {
                     let path = try contour(for: bitmap).applying(pen).stroked(stroke).applying(run.penToPaint)
                     var fill = state
                     fill.fill = state.stroke
-                    try paint(path, brush: brush, rule: .nonZero, stroke: nil, state: fill, matrix: matrix, plan: plan)
+                    try paint(path, brush: brush, rule: .nonZero, stroke: nil, state: fill, matrix: matrix, plan: plan, glyphOutline: true)
                     continue
                 }
                 guard bitmap.boundsInEm.applying(pixels).intersects(canvas) else { continue }

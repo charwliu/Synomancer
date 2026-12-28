@@ -1137,7 +1137,7 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
         if ((tag.tag_byte & PATH_TAG_PATH) != 0u) {
             uint style_flags = scene[config.style_base + style_ix];
             uint draw_flags = ((style_flags & STYLE_FLAGS_FILL) == 0u) ? 0u : DRAW_INFO_FLAGS_FILL_RULE_BIT;
-            path_bboxes[path_ix].draw_flags = draw_flags;
+            path_bboxes[path_ix].draw_flags = draw_flags | ((style_flags & (STYLE_FLAGS_STYLE | STYLE_FLAGS_EXPANDED_OUTLINE)) ? DRAW_INFO_FLAGS_OUTLINE_BIT : 0u);
             path_bboxes[path_ix].trans_ix = trans_ix;
         }
         return;
@@ -1146,7 +1146,7 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
     uint style_flags = scene[config.style_base + style_ix];
     uint draw_flags = ((style_flags & STYLE_FLAGS_FILL) == 0u) ? 0u : DRAW_INFO_FLAGS_FILL_RULE_BIT;
     if ((tag.tag_byte & PATH_TAG_PATH) != 0u) {
-        path_bboxes[path_ix].draw_flags = draw_flags;
+        path_bboxes[path_ix].draw_flags = draw_flags | ((style_flags & (STYLE_FLAGS_STYLE | STYLE_FLAGS_EXPANDED_OUTLINE)) ? DRAW_INFO_FLAGS_OUTLINE_BIT : 0u);
         path_bboxes[path_ix].trans_ix = trans_ix;
     }
 

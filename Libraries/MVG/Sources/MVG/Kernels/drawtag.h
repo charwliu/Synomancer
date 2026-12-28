@@ -25,6 +25,7 @@ constant uint DRAWTAG_BLURRED_ROUNDED_RECT = 724u;
 constant uint DRAWTAG_BEGIN_CLIP = 73u;
 constant uint DRAWTAG_END_CLIP = 33u;
 constant uint DRAW_INFO_FLAGS_FILL_RULE_BIT = 1u;
+constant uint DRAW_INFO_FLAGS_OUTLINE_BIT = 2u;
 
 inline DrawMonoid draw_monoid_identity() {
     return DrawMonoid{};

@@ -17,7 +17,7 @@ constant uchar pattern16[16] = {1, 8, 4, 11, 15, 7, 3, 12, 0, 9, 5, 13, 2, 10, 6
 
 template <uint N>
 struct MsaaFiller {
-    static void fill(CmdFill fill, uint2 local, thread float* result, const device Segment* segments) {
+    static void fill(CmdFill fill, uint2 local, thread float* result, const device Segment* segments, bool) {
         // Each lane handles four adjacent pixels. Only coverage is multisampled.
         const float4 columns = float(local.x * PIXELS_PER_THREAD) + float4(0, 1, 2, 3);
         const float row = float(local.y);
@@ -222,11 +222,12 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
             break;
         }
         switch (tag) {
+        case CMD_STROKE:
         case CMD_FILL:
         {
             // 计算路径覆盖区域 - 委托给模板化的 Filler。
             CmdFill fill = read_fill(cmd_ix, ptcl);
-            Filler::fill(fill, local_id.xy, area, segments);
+            Filler::fill(fill, local_id.xy, area, segments, tag == CMD_STROKE);
             cmd_ix += 4u;
             break;
         }
@@ -741,6 +742,90 @@ inline float paired_coverage(CmdFill fill, float2 xy, const device Segment* segm
     return folded_coverage(fill, xy, t, segments, total, coverage, true);
 }
 
+// Multiple fractional contributions can cover the same part of a pixel.
+// Integrate the fill predicate, not its signed winding integral. Scan the
+// existing tile slice in place: no per-pixel edge limit or scratch allocation.
+inline float winding_coverage(CmdFill fill, float2 xy, const device Segment* segments,
+                              float simpleCoverage) {
+    uint count = fill.size_and_rule >> 1u;
+    bool parity = (fill.size_and_rule & 1u) != 0;
+    float area = 0, low = 0;
+    int least = 0, greatest = 0;
+    while (low < 1) {
+        // Split at vertices, tile backdrop changes and pixel side crossings.
+        float high = 1;
+        for (uint i = 0; i < count; ++i) {
+            Segment s = segments[fill.seg_data + i];
+            float2 p = s.point0 - xy, q = s.point1 - xy;
+            float entry = s.y_edge - xy.y;
+            if (entry > low) high = min(high, entry);
+            if (p.y > low) high = min(high, p.y);
+            if (q.y > low) high = min(high, q.y);
+            if (p.x == q.x || max(p.y, q.y) <= low || min(p.y, q.y) >= high) continue;
+            for (uint wall = 0; wall <= 1; ++wall) {
+                if (min(p.x, q.x) < float(wall) && float(wall) < max(p.x, q.x)) {
+                    float y = p.y + (float(wall) - p.x) * ((q.y - p.y) / (q.x - p.x));
+                    if (y > low) high = min(high, y);
+                }
+            }
+        }
+
+        // Each active edge has linear x across this band. Stream distinct
+        // endpoint pairs in lexicographic order, grouping coincident events.
+        // If adjacent edges exchange order, only integrate up to the first
+        // intersection. Widths at both ends extrapolate to that cut.
+        float2 previous = float2(-1), width = 0;
+        float fraction = 1;
+        int winding = fill.backdrop;
+        while (true) {
+            float2 next = float2(1);
+            int step = 0;
+            for (uint i = 0; i < count; ++i) {
+                Segment s = segments[fill.seg_data + i];
+                float2 p = s.point0 - xy, q = s.point1 - xy;
+                if (previous.x < 0 && s.y_edge - xy.y <= low)
+                    winding += int(copysign(1.0f, s.point1.x - s.point0.x));
+                if (min(p.y, q.y) > low || max(p.y, q.y) <= low) continue;
+                if (p.y > q.y) { float2 tmp = p; p = q; q = tmp; }
+                float2 xs = saturate(p.x + (float2(low, high) - p.y) * ((q.x - p.x) / (q.y - p.y)));
+                if (xs.x < previous.x || (xs.x == previous.x && xs.y <= previous.y)) continue;
+                if (xs.x < next.x || (xs.x == next.x && xs.y < next.y)) {
+                    next = xs;
+                    step = 0;
+                }
+                if (all(xs == next)) step += s.point1.y > s.point0.y ? -1 : 1;
+            }
+            float2 gap = next - max(previous, float2(0));
+            if (gap.y < 0) fraction = min(fraction, gap.x / (gap.x - gap.y));
+            if (any(gap > 0)) {
+                least = min(least, winding);
+                greatest = max(greatest, winding);
+                if ((parity ? (winding & 1) : winding) != 0) width += gap;
+            }
+            if (all(next == float2(1))) break;
+            winding += step;
+            previous = next;
+        }
+        float end = fraction == 1 ? high : low + fraction * (high - low);
+        // A crossing rounded back onto the current scanline must advance.
+        if (end <= low) end = min(high, as_type<float>(max(0x00800000u, as_type<uint>(low) + 1u)));
+        area += (end - low) * mix(width.x, width.y, fraction * 0.5f);
+        low = end;
+    }
+    // Keep the order-independent Q30 result for simple contours, including
+    // byte ties at vertices where two consecutive segments share a pixel.
+    float result = greatest - least <= 1 ? simpleCoverage : saturate(area);
+    // Subtracting nearby sloped edges can straddle an exact half byte.
+    // Keep coverage floating point, nudging a tie one ULP toward even.
+    float units = result * 255.0f;
+    float halfByte = floor(units) + 0.5f;
+    if (abs(units - halfByte) <= 0.0001f) {
+        uint bits = as_type<uint>(halfByte / 255.0f);
+        result = as_type<float>(rint(halfByte) < halfByte ? bits - 1u : bits + 1u);
+    }
+    return result;
+}
+
 /**
  * @brief 计算路径覆盖区域。
  *
@@ -755,7 +840,7 @@ inline float paired_coverage(CmdFill fill, float2 xy, const device Segment* segm
  * @param result [输出] 存储每个像素覆盖率的数组指针。
  * @param segments 全局线段缓冲区。
  */
-void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segment* segments) {
+void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segment* segments, bool outline) {
     // path_count assigns segment slots atomically. A float sum in slot order
     // can round the same contour to different bytes on successive draws.
     // Each segment contributes at most two units including its left edge.
@@ -764,6 +849,9 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
     long area[PIXELS_PER_THREAD];
     uint crossing = 0, spanning = 0, paired = 0;
     float4 cuts = float4(1.0f);
+    // With at most one nonconstant contribution, winding spans only
+    // adjacent integers and folding the signed integral is exact.
+    uint partial = 0, multiple = 0;
     uint n_segs = fill.size_and_rule >> 1u;
     bool even_odd = (fill.size_and_rule & 1u) != 0u;
     for (uint i = 0u; i < PIXELS_PER_THREAD; ++i) {
@@ -793,12 +881,15 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
                 // 对每个像素计算线段下方的面积。
                 float i_f = static_cast<float>(j);
                 float a = edge_area(xmin0_ - i_f, xmax0_ - i_f);
-                if (a > 0.0f && a < 1.0f) {
+                if (outline && a > 0.0f && a < 1.0f) {
                     if (delta.x != 0.0f) crossing |= 1u << j;
                     if (abs(dy) == 1 || spans_row(segment, xy.y)) {
                         paired |= spanning & (1u << j);
                         spanning |= 1u << j;
                     }
+                } else if (!outline && a > 0 && (a < 1 || abs(dy) < 1)) {
+                    multiple |= partial & (1u << j);
+                    partial |= 1u << j;
                 }
                 area[j] += int(rint((a * dy) * float(unit)));
             }
@@ -806,7 +897,7 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
         // A horizontal return can cross the inner offset of a tight bend.
         // Select cuts per pixel in geometric order, independent of segment
         // slots and lane alignment. Account for path_tiling's integer bias.
-        if (!even_odd && delta.y == 0.0f && y > 0.0f && y < 1.0f) {
+        if (outline && delta.y == 0.0f && y > 0.0f && y < 1.0f) {
             float4 left = xy.x + float4(0, 1, 2, 3);
             bool4 spans = (min(segment.point0.x, segment.point1.x) <= left)
                         & (max(segment.point0.x, segment.point1.x) >= left + 1.0f - 1e-6f);
@@ -816,6 +907,10 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
         // 与 Rust f32::signum / CPU std::copysign 保持一致：+0.0 的符号也必须贡献 +1。
         // Metal sign(0.0) 返回 0，会丢失垂直边的绕数，使 EvenOdd 复合路径出现错误覆盖。
         float y_edge = copysign(1.0f, delta.x) * clamp((xy.y - segment.y_edge) + 1.0, 0.0, 1.0);
+        if (!outline && abs(y_edge) > 0 && abs(y_edge) < 1) {
+            multiple |= partial;
+            partial = (1u << PIXELS_PER_THREAD) - 1;
+        }
         int edge = int(rint(y_edge * float(unit)));
         for (uint j = 0u; j < PIXELS_PER_THREAD; ++j) {
             area[j] += edge;
@@ -831,7 +926,7 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
             if (value > unit) value = 2 * unit - value;
         }
         float coverage = saturate(abs(float(value)) / float(unit));
-        if (!even_odd && (crossing & (1u << i))) {
+        if (outline && (crossing & (1u << i))) {
             float2 pixel = xy + float2(float(i), 0);
             if (cuts[i] < 1.0f) {
                 coverage = folded_coverage(fill, pixel, cuts[i], segments, value, coverage, false);
@@ -839,6 +934,8 @@ void fill_path(CmdFill fill, float2 xy, thread float* result, const device Segme
                 coverage = paired_coverage(fill, pixel, segments, value, coverage);
             }
         }
+        if (!outline && (multiple & (1u << i)))
+            coverage = winding_coverage(fill, xy + float2(float(i), 0), segments, coverage);
         result[i] = coverage;
     }
 }
@@ -857,10 +954,10 @@ struct AreaFiller {
      * @param result [输出] 存储每个像素覆盖率的数组指针。
      * @param segments 全局线段缓冲区。
      */
-    static void fill(CmdFill fill, uint2 local_xy_uint, thread float* result, const device Segment* segments) {
+    static void fill(CmdFill fill, uint2 local_xy_uint, thread float* result, const device Segment* segments, bool outline) {
         float2 local_xy =
             float2(static_cast<float>(local_xy_uint.x * PIXELS_PER_THREAD), static_cast<float>(local_xy_uint.y));
-        fill_path(fill, local_xy, result, segments);
+        fill_path(fill, local_xy, result, segments, outline);
     }
 };
 

@@ -442,6 +442,7 @@ extension MVGRecorder {
         let shape = try RecordedPath(path).stroked(style).applying(local)
         var fill = state
         fill.fill = state.stroke
+        fill.outlinedStroke = true
         fill.transform = try transform.compose(placement).checked()
         commands.append(.shape(shape, paint, .nonZero, nil, fill))
     }

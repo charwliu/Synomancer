@@ -286,7 +286,7 @@ final class PageReplay {
 
     func paint(_ shape: RecordedPath, brush: RasterBrush, rule: FillRule, stroke: StrokeStyle?,
                state: GraphicsState, matrix: Affine2D, plan: PagePlan, patternFill: Bool = false,
-               pageFill: Bool = false) throws {
+               pageFill: Bool = false, glyphOutline: Bool = false) throws {
         let opacity = stroke == nil ? state.fill : state.stroke
         guard opacity > 0, !shape.path.isEmpty else { return }
         if stroke == nil && !shape.bounds.applying(matrix).intersects(canvas) { return }
@@ -329,6 +329,7 @@ final class PageReplay {
         }
         var path = try shape.vectorPath(local, canvas: canvas, placement: placement, stroke: stroke)
         // Only recorded shapes opt in. Glyph outlines also pass through paint().
+        path.expandedOutline = glyphOutline || state.outlinedStroke
         path.patternFill = patternFill && stroke == nil
         path.coverageInput = isCoverageInput && stroke == nil && !state.outlinedStroke
         path.pageFill = pageFill && stroke == nil

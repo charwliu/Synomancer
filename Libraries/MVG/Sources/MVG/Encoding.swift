@@ -170,6 +170,7 @@ struct Encoding {
                 }
             }
             let width = (draw.stroke?.width ?? 0).bitPattern
+            if draw.path.expandedOutline { flags |= 0x0020_0000 } // STYLE_FLAGS_EXPANDED_OUTLINE
             if styles.isEmpty || styles[styles.count - 2] != flags || styles.last != width {
                 tags.append(0x40)
                 styles += [flags, width]

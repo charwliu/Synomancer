@@ -39,6 +39,7 @@ public struct VectorPath: Sendable {
         case close
     }
     package private(set) var commands: [Command] = []
+    var expandedOutline = false
     var stableCoverage = false
     var patternFill = false
     var coverageInput = false
