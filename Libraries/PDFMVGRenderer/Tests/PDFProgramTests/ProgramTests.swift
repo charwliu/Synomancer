@@ -922,6 +922,79 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try PDFEditingDocument.insertingBlank(protected, after: 1))
     }
 
+    @MainActor func testResizePaperAcrossRotationsAndHistory() async throws {
+        let size = CGSize(width: 200, height: 200)
+        for rotation in [0, 90, 180, 270] {
+            let input = fixture("0 g 0 0 96 80 re f", rotation: rotation, second: "", baseFont: "Helvetica",
+                                continuation: "\n1 g BT /F 10 Tf 20 40 Td (AB) Tj ET")
+            let editor = try PDFEditingDocument(data: input)
+            let ink = PDFPageEdit.ink(paths: [[CGPoint(x: 10, y: 12), CGPoint(x: 32, y: 35)]], width: 2, color: .red)
+            try await editor.apply([.init(page: 1, action: ink)], expected: editor.revision)
+            let before = await editor.data
+            let old = await editor.revision
+            let original = try PDFReadingSnapshot(data: before)
+            XCTAssertEqual(try original.text(1).text, "AB")
+            let oldMarks = try await PDFReadingDocument(data: before).annotations(1)
+            let bounds = try XCTUnwrap(oldMarks.first).bounds
+            try await editor.resize(pages: [1], to: size, expected: old)
+            let result = await editor.data
+            XCTAssertTrue(result.starts(with: before))
+            XCTAssertEqual(try PDFEditingDocument.sourcePageOrder(in: result, editionLength: input.count), [1, 2])
+            let reader = try PDFReadingSnapshot(data: result)
+            XCTAssertEqual(try reader.geometry(1).size, size)
+            XCTAssertEqual(try reader.geometry(1).rotation, rotation)
+            XCTAssertEqual(try reader.geometry(2).size, try original.geometry(2).size)
+            XCTAssertEqual(try reader.text(1).text, "AB")
+            let fit = CGAffineTransform(a: 2.5, b: 0, c: 0, d: 2.5,
+                                        tx: rotation % 180 == 0 ? 0 : 25, ty: rotation % 180 == 0 ? 25 : 0)
+            let newMarks = try await PDFReadingDocument(data: result).annotations(1)
+            let moved = try XCTUnwrap(newMarks.first).bounds
+            XCTAssertEqual(moved, bounds.applying(fit))
+            let revision = try await ViewerRevision.load(editor)
+            for backend in [PDFDrawingBackend.quartz, .mvg] {
+                let image = try await revision.image(1, width: 200, backend: backend)
+                let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                let margin = rotation % 180 == 0 ? 10 * image.bytesPerRow + 400 : 100 * image.bytesPerRow + 40
+                XCTAssertGreaterThan(bytes[margin], 245)
+                XCTAssertLessThan(bytes[100 * image.bytesPerRow + 400], 40)
+            }
+            do {
+                try await editor.resize(pages: [1], to: size, expected: old)
+                XCTFail("stale resize")
+            } catch is PDFUnsupported {}
+            await editor.undo()
+            let undo = await editor.data
+            XCTAssertEqual(undo, before)
+            await editor.redo()
+            let redo = await editor.data
+            XCTAssertEqual(redo, result)
+            let batch = try PDFEditingDocument.resizing(result, pages: [1, 2], to: CGSize(width: 240, height: 320))
+            let check = try PDFReadingSnapshot(data: batch)
+            for number in 1...2 { XCTAssertEqual(try check.geometry(number).size, CGSize(width: 240, height: 320)) }
+        }
+    }
+
+    @MainActor func testRejectInvalidResizeWithoutPublishing() async throws {
+        let input = fixture("", annotation: "/Annots [12 0 R]", second: "", secondAnnotation: "/Annots [12 0 R]",
+                            extraObjects: ["<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] >>"])
+        let editor = try PDFEditingDocument(data: input)
+        let old = await editor.revision
+        for pages in [[], [0], [3], [1, 1], [1], [2], [1, 2]] {
+            do {
+                try await editor.resize(pages: pages, to: CGSize(width: 120, height: 160), expected: old)
+                XCTFail("invalid resize")
+            } catch is PDFUnsupported {}
+        }
+        for width in [CGFloat.nan, .infinity, 0, -1, 14_401] {
+            XCTAssertThrowsError(try PDFEditingDocument.resizing(fixture(""), pages: [1],
+                                                                  to: CGSize(width: width, height: 100)))
+        }
+        let after = await editor.data
+        let revision = await editor.revision
+        XCTAssertEqual(after, input)
+        XCTAssertEqual(revision, old)
+    }
+
     @MainActor func testPageOrganization() async throws {
         let data = fixture("0 g 10 10 6 6 re f", rotation:90, second:"")
         let editor = try PDFEditingDocument(data:data)

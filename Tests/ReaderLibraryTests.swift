@@ -39303,12 +39303,12 @@ struct ReaderLibraryTests {
             ])
             try fixture.write(to: mixed)
             do {
-                try ReaderPDFExportData.resizePages(["a"], in: ["a", "b"], to: .zero, file: mixed)
+                try ReaderPDFRevision.resizePages(["a"], in: ["a", "b"], to: .zero, file: mixed)
                 preconditionFailure("Accepted empty paper")
             } catch ReaderFailure.unsupportedPDFEdit {}
             let intact = try Data(contentsOf: mixed)
             precondition(intact == fixture)
-            try ReaderPDFExportData.resizePages(["a", "b"], in: ["a", "b"], to: target, file: mixed)
+            try ReaderPDFRevision.resizePages(["a", "b"], in: ["a", "b"], to: target, file: mixed)
             let changed = PDFDocument(url: mixed)!
             precondition(changed.page(at: 0)!.bounds(for: .cropBox).size == target)
             precondition(changed.page(at: 1)!.bounds(for: .cropBox).size == CGSize(width: 540, height: 720))

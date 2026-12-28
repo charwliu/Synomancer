@@ -458,6 +458,8 @@ import PDF
 
 运行 `bash Tests/run-pdf-independent.sh` 验证样书合并、重开后逐页文字和目录分组，运行 `bash Tests/run-reader-library-tests.sh --pdf-journal output/pdf/*.pdf` 检查修订选择和合并期间的版本变更。
 
+[纸张尺寸调整](../PDFMVGRenderer/Sources/PDFPageProgram/PageResize.swift) 接收旋转后显示的宽高，单位为点，每边限制在 1 至 14400 点。独立窗口可调整当前页或全部页面，书库队列按稳定页标识选择任意多页。写入器保留页面对象、旋转和原内容流，通过前后两个流等比缩放、居中并裁切到原可见范围。新媒体框与裁切框一致，移除页面原有的 TrimBox、BleedBox 和 ArtBox。同步变换批注矩形、标记四边形、顶点、引线、内边距和墨迹点。外观流由新矩形定位，保留链接目标页面，尚未重算指向目标页内部的显式坐标。遇到共享批注、非标准页面单位、测量标记或不支持的视口时拒绝修改。导出后再次校验页序和尺寸，整个操作只生成一次撤销记录。运行 bash Tests/run-reader-library-tests.sh --pdf-grid-library output/pdf/*.pdf 检查链接、原始文件、未选页面和旋转裁切。
+
 书库的跨文档插页使用 [PageInsertion](../PDFMVGRenderer/Sources/PDFObjectStore/PageInsertion.swift) 复制另一份文档的全部页面和引用对象。先为页面保留编号，再按引用复制资源、批注和表单，循环引用与共享资源沿用同一份编号映射。流数据按声明的长度原样复制，支持间接长度。导入页保留自己的继承属性，命名目标转换为指向新页面的显式跳转，重建组合页码标签。表单根字段同名时为导入字段分配独立名称。保留宿主目录和打开动作，不导入另一份文档的目录和打开动作。不同表单的默认资源冲突尚未全面处理。结构树、文章线程及外部文件流等不支持的结构会限制插入。旧窗口的剪贴板仍有 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-insertion output/pdf/*.pdf` 检查样书、链接参数、标签、表单和队列重开。
 
 [PDFEditingDocument](../PDFMVGRenderer/Sources/PDFPageProgram/Editing.swift) 要求调用方提供当前修订 ID。写入先通过 [PDFObjectStore](../PDFMVGRenderer/Sources/PDFObjectStore) 解析交叉引用和页树，按对象追加修改，再用对象解析器和 CGPDF 重开校验。验证成功才发布新修订。撤销和重做复用增量数据，导出通过系统文件选择器保存副本。

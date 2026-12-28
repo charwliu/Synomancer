@@ -2513,7 +2513,7 @@ actor ReaderLibrary {
                 if command.hasPreparedPageContent {
                     switch command {
                     case .resize(let ids, let size):
-                        try ReaderPDFExportData.resizePages(ids, in: pages, to: size, file: inputTarget)
+                        try ReaderPDFRevision.resizePages(ids, in: pages, to: size, file: inputTarget)
                     case .translate(let group):
                         guard let index = pages.firstIndex(of: group.pageID) else { throw ReaderFailure.unsupportedPDFEdit }
                         try ReaderPDFPageContent.translate(group, on: index, into: inputTarget)

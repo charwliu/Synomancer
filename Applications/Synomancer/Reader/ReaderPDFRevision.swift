@@ -1,6 +1,22 @@
 import Foundation
+import class PDFPageProgram.PDFEditingDocument
 
 struct ReaderPDFRevision: Codable, Equatable, Identifiable, Sendable {
+    static func resizePages(_ ids: Set<String>, in pageIDs: [String], to size: CGSize, file: URL) throws {
+        let data = try Data(contentsOf: file)
+        guard !ids.isEmpty, ids.isSubset(of: pageIDs), Set(pageIDs).count == pageIDs.count,
+              PDFCatalogSource(url: file, data: data)?.pageCount == pageIDs.count else {
+            throw ReaderFailure.unsupportedPDFEdit
+        }
+        let pages = pageIDs.indices.compactMap { ids.contains(pageIDs[$0]) ? $0 + 1 : nil }
+        let updated: Data
+        do { updated = try PDFEditingDocument.resizing(data, pages: pages, to: size) }
+        catch is CancellationError { throw CancellationError() }
+        catch { throw ReaderFailure.unsupportedPDFEdit }
+        try Task.checkCancellation()
+        try updated.write(to: file, options: .atomic)
+    }
+
     let id: String
     let bookID: String
     let parentID: String?

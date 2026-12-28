@@ -118,3 +118,66 @@ private struct ViewerThumbnail: View {
         .onDisappear { image = nil }
     }
 }
+
+struct ViewerPaperRequest: Identifiable {
+    let id: UUID
+    let page: Int
+    let count: Int
+    let size: CGSize
+}
+
+struct ViewerPaperSheet: View {
+    let request: ViewerPaperRequest
+    let apply: ([Int], CGSize) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var width: String
+    @State private var height: String
+    @State private var all = false
+
+    init(request: ViewerPaperRequest, apply: @escaping ([Int], CGSize) -> Void) {
+        self.request = request
+        self.apply = apply
+        _width = State(initialValue: Double(request.size.width).formatted(.number.grouping(.never)))
+        _height = State(initialValue: Double(request.size.height).formatted(.number.grouping(.never)))
+    }
+
+    private var size: CGSize? {
+        guard let w = try? Double(width, format: .number.grouping(.never), lenient: false),
+              let h = try? Double(height, format: .number.grouping(.never), lenient: false),
+              (1...14400).contains(w), (1...14400).contains(h) else { return nil }
+        return CGSize(width: w, height: h)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("Pages", selection: $all) {
+                    Text("Current page (\(request.page))").tag(false)
+                    Text("All pages (\(request.count))").tag(true)
+                }
+                Section {
+                    TextField("Width (pt)", text: $width)
+                    TextField("Height (pt)", text: $height)
+                    Button("Swap Width and Height") { (width, height) = (height, width) }
+                } footer: {
+                    Text("Enter 1–14,400 points per side. Content is centered and scaled proportionally.")
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Resize Pages")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Resize") {
+                        guard let size else { return }
+                        apply(all ? Array(1...request.count) : [request.page], size)
+                        dismiss()
+                    }.disabled(size == nil)
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(width: 410, height: 330)
+        #endif
+    }
+}

@@ -238,6 +238,7 @@ private struct ViewerScroll: Equatable {
     @State private var confirmingLibrary = false
     @State private var showCorrections = false
     @State private var showPages = false
+    @State private var resizeRequest: ViewerPaperRequest?
     @State private var showOutline = false
     @State private var showAnnotations = false
 
@@ -285,7 +286,7 @@ private struct ViewerScroll: Equatable {
         guard let current = model.current else { return nil }
         let id = current.id
         let blocked = model.operation || exporting || importingImage || stampTarget != nil
-            || showCorrections || showOutline || showPages || showAnnotations || confirming || confirmingWrite
+            || resizeRequest != nil || showCorrections || showOutline || showPages || showAnnotations || confirming || confirmingWrite
             || confirmingLibrary || !model.canClose(revision: id, discarding: true)
         let live: @MainActor (Bool) -> Bool = { [weak model] discard in
             !blocked && model?.canClose(revision: id, discarding: discard) == true
@@ -477,6 +478,14 @@ private struct ViewerScroll: Equatable {
         .sheet(isPresented: $showCorrections) {
             if let editor = model.current?.editor {
                 ViewerCorrections(model: model, editor: editor, page: model.displayPage)
+            }
+        }
+        .sheet(item: $resizeRequest) { request in
+            ViewerPaperSheet(request: request) { pages, size in
+                guard model.current?.id == request.id else { return }
+                model.change { editor, id in
+                    try await editor.resize(pages: pages, to: size, expected: id)
+                }
             }
         }
         .sheet(isPresented: $showPages) {
@@ -684,6 +693,12 @@ private struct ViewerScroll: Equatable {
                                 Button("Recognize page text", systemImage: "text.viewfinder") {
                                     model.recognizePage(backend: backend, using: recognize)
                                 }
+                            }
+                            Button("Resize Pages…", systemImage: "rectangle.expand.vertical") {
+                                let page = model.displayPage
+                                guard revision.sizes.indices.contains(page - 1) else { return }
+                                resizeRequest = ViewerPaperRequest(id: revision.id, page: page,
+                                                                   count: revision.reader.count, size: revision.sizes[page - 1])
                             }
                             Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)
                             Button("Move later") { model.organize(.moveLater) }.disabled(model.displayPage >= revision.reader.count)
