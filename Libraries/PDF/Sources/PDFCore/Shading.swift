@@ -147,9 +147,55 @@ extension Interpreter {
             }
         } else {
             let data = try require(stream(fields, "Function"))
-            try sampledShading(data, domain: domain, channels: space.count, stop: stop)
+            let fn = try require(CGPDFStreamGetDictionary(data))
+            if try integer(fn, "FunctionType") == 4 {
+                try calculatorShading(fn, data, domain: domain, channels: space.count, stop: stop)
+            } else {
+                try sampledShading(data, domain: domain, channels: space.count, stop: stop)
+            }
         }
         return stops
+    }
+
+    private func calculatorShading(_ fn: Dict, _ data: Stream, domain: [Double], channels: Int,
+                                   stop: (Double, [Double]) throws -> Void) throws {
+        let input = try numbers(list(fn, "Domain"), 2)
+        let limits = try numbers(list(fn, "Range"), 2 * channels)
+        guard input[0] < input[1] else { throw PDFUnsupported("calculator domain") }
+        for c in 0..<channels {
+            let lo = limits[2 * c], hi = limits[2 * c + 1]
+            guard lo >= 0, lo <= hi, hi <= 1 else { throw PDFUnsupported("calculator range") }
+        }
+        let calculator = try PDFCalculator(decoded(data))
+        func color(_ t: Double) throws -> [Double] {
+            let x = domain[0] + t * (domain[1] - domain[0])
+            let result = try calculator.evaluate(min(input[1], max(input[0], x)), outputs: channels,
+                                                 budget: &calculatorBudget)
+            return result.indices.map { min(limits[2 * $0 + 1], max(limits[2 * $0], result[$0])) }
+        }
+
+        // Refine curved segments and conditional transitions. Both the
+        // evaluation budget and the gradient stop budget span the whole page.
+        func segment(_ lo: Double, _ a: [Double], _ hi: Double, _ b: [Double], depth: Int) throws {
+            if depth > 0 {
+                let mid = (lo + hi) / 2
+                let m = try color(mid)
+                if m.indices.contains(where: { abs(m[$0] - (a[$0] + b[$0]) / 2) > 1.0 / 1024 }) {
+                    try segment(lo, a, mid, m, depth: depth - 1)
+                    try segment(mid, m, hi, b, depth: depth - 1)
+                    return
+                }
+            }
+            try stop(hi, b)
+        }
+        var previous = try color(0)
+        try stop(0, previous)
+        for i in 1...256 {
+            let t = Double(i) / 256
+            let next = try color(t)
+            try segment(Double(i - 1) / 256, previous, t, next, depth: 12)
+            previous = next
+        }
     }
 
     private func sampledShading(_ data: Stream, domain: [Double], channels: Int,

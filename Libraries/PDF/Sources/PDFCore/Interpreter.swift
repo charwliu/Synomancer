@@ -117,6 +117,7 @@ final class Interpreter {
     var state = State()
     var pageRect = CGRect.zero
     var shadingStops = 0
+    var calculatorBudget = 8 << 20
     var needsBackdrop = false
     var masks = [PDFSoftMask]()
     var transferBudget = PDFMaskTransfer.Budget()

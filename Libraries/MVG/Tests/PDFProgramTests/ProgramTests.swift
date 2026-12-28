@@ -4885,6 +4885,79 @@ final class ProgramTests: XCTestCase {
                        extraObjects: [group(mask), overlap])
     }
 
+    func testCalculatorStackAndLimits() throws {
+        func run(_ body: String, _ n: Int = 1, budget: Int = 4096) throws -> [Double] {
+            var remaining = budget
+            return try PDFCalculator(Data(("{ " + body + " }").utf8)).evaluate(0.25, outputs: n, budget: &remaining)
+        }
+        XCTAssertEqual(try run("dup .5 lt { 2 mul } { 0 div } ifelse"), [0.5])
+        XCTAssertEqual(try run("true false xor { 4 mul } if"), [1])
+        XCTAssertEqual(try run("pop 1 2 3 3 -1 roll 2 copy 4 index", 6), [2,3,1,3,1,2])
+        XCTAssertEqual(try run("pop 7 2 idiv 8 3 mod add 1 bitshift"), [10])
+        XCTAssertEqual(try run("pop -1 -1 bitshift 255 and"), [255])
+        XCTAssertEqual(try run("pop 1 0 atan sin"), [1])
+        XCTAssertEqual(try run("pop -1.5 round"), [-1])
+        XCTAssertEqual(try run("pop 2 3 exp 2 div sqrt"), [2])
+        XCTAssertEqual(try run("dup % multiply\n mul"), [0.0625])
+        for bad in ["false { file } if", "true { pop }", "pop pop", "0 div", "neg sqrt", "dup",
+                    "true add", "pop 1 0 mod", "pop -2147483648 -1 idiv", "1 index",
+                    "pop false", "1 2 5 roll", "1e5 mul", String(repeating: "dup ", count: 100)] {
+            XCTAssertThrowsError(try run(bad), bad)
+        }
+        XCTAssertThrowsError(try run("dup mul", budget: 1))
+        XCTAssertThrowsError(try PDFCalculator(Data("{} {}".utf8)))
+        XCTAssertThrowsError(try PDFCalculator(Data(String(repeating: "{", count: 33).utf8)))
+    }
+
+    @MainActor func testCalculatorShadingAndRedaction() async throws {
+        func sample(_ radial: Bool, _ body: String?, domain: String = "0 1", range: String = "0 1 0 1 0 1") -> Data {
+            let spec = radial ? "/ShadingType 3 /Coords [45 40 0 48 40 28]" : "/ShadingType 2 /Coords [16 40 80 40]"
+            let function = body.map {
+                "<< /FunctionType 4 /Domain [0 1] /Range [\(range)] /Length \($0.utf8.count) >>\nstream\n\($0)\nendstream"
+            } ?? "<< /FunctionType 2 /Domain [0 1] /N 2 /C0 [1 0 0] /C1 [0 0 1] >>"
+            return fixture("/S sh", annotation: "/Resources << /Shading << /S 10 0 R >> >>", extraObjects: [
+                "<< \(spec) /Domain [\(domain)] /ColorSpace /DeviceRGB /Function 11 0 R /Extend [true true] >>",
+                function
+            ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func erase(_ source: Data) throws -> Data {
+            try PDFRedactedCopy(source: source, pageCount: 1,
+                                regions: [1: [CGRect(x: 41, y: 35, width: 8, height: 10)]], style: .erase).data
+        }
+        for radial in [false, true] {
+            let source = sample(radial, "{ dup mul dup 1 exch sub 0 3 -1 roll }")
+            let reference = sample(radial, nil)
+            let expected = try await pixels(reference)
+            let actual = try await pixels(source)
+            XCTAssertEqual(actual, expected)
+            let saved = try erase(source)
+            let reopened = try await pixels(saved)
+            let control = try await pixels(erase(reference))
+            XCTAssertEqual(reopened, control)
+            XCTAssertNotEqual(reopened, actual)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let name = radial ? "calculator-radial.pdf" : "calculator-axial.pdf"
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
+        }
+        let split = sample(false, "{ .375 lt { 2 0 0 } { 0 0 1 } ifelse }",
+                           domain: "-1 2", range: "0 .5 0 1 0 1")
+        let image = try await pixels(split)
+        func rgb(_ x: Int) -> [UInt8] {
+            let i = (90 * 240 + (x - 8) * 3) * 4
+            return [image[i+2], image[i+1], image[i]]
+        }
+        XCTAssertEqual(Int(rgb(45)[0]), 128, accuracy: 1)
+        XCTAssertEqual(rgb(46), [0,0,255])
+        XCTAssertThrowsError(try program(sample(false, "{ dup .5 lt { dup dup } { exit } ifelse }")))
+        XCTAssertThrowsError(try program(sample(false, "{ dup }")))
+        XCTAssertThrowsError(try program(sample(false, "{ dup dup }", range: "0 1 1 0 0 1")))
+    }
+
     @MainActor func testPackedSampledShading() async throws {
         func sample(_ radial: Bool, _ bits: Int, _ colors: String, _ parameters: String = "",
                     domain: String = "0 1", input: String = "0 1", truncate: Bool = false) -> Data {
