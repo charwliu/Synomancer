@@ -3061,7 +3061,11 @@ struct ReaderLibraryTests {
                                      quote: "anchor", progression: 0.4, sectionProgression: 0.2)
         let activity = NSUserActivity(activityType: ReaderHandoff.activityType)
         precondition(ReaderHandoff(activity: activity) == nil)
-        for (book, location) in [(pdf, page), (epub, chapter)] {
+        var kindle = chapter
+        kindle.publicationRevision = id
+        var azw3 = ReaderBook(id: id, format: .azw3, bytes: 100, addedAt: Date(), title: "KF8", author: "")
+        let mobi = ReaderBook(id: id, format: .mobi, bytes: 100, addedAt: Date(), title: "MOBI", author: "")
+        for (book, location) in [(pdf, page), (epub, chapter), (azw3, kindle), (mobi, kindle)] {
             let payload = ReaderHandoff(book: book, location: location)!
             payload.publish(to: activity)
             precondition(activity.isEligibleForHandoff && !activity.isEligibleForSearch)
@@ -3072,6 +3076,21 @@ struct ReaderLibraryTests {
             precondition(!payload.matches(other))
             precondition(!payload.matches(book.format == .pdf ? epub : pdf))
         }
+        let native = ReaderHandoff(book: azw3, location: kindle)!
+        precondition(!native.matches(mobi))
+        precondition(ReaderHandoff(book: mobi, location: page) == nil)
+        kindle.publicationRevision = String(repeating: "b", count: 64)
+        precondition(ReaderHandoff(book: azw3, location: kindle) == nil)
+        azw3.preferredEditionID = UUID().uuidString
+        precondition(!native.matches(azw3))
+        let derived = ReaderHandoff(book: azw3, location: kindle)!
+        let edition = ReaderDerivedEPUB(id: azw3.preferredEditionID!, bookID: id,
+                                        file: .init(fingerprint: kindle.publicationRevision!, bytes: 100),
+                                        converter: "test", createdAt: Date(), libraryGeneration: nil)
+        precondition(derived.matchesOpenedBook(azw3, edition: edition))
+        precondition(!derived.matchesOpenedBook(azw3, edition: nil))
+        kindle.publicationRevision = id
+        precondition(!ReaderHandoff(book: azw3, location: kindle)!.matchesOpenedBook(azw3, edition: edition))
         let revision = ReaderHandoff(book: pdf, location: page)!
         pdf.pdfRevisionID = nil
         precondition(!revision.matches(pdf))

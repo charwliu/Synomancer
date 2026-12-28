@@ -103,14 +103,16 @@ struct ReaderBookView: View {
         #endif
         guard isActive, scenePhase == .active, handoffInbox != nil, translationSource == nil,
               loadedRevision == cloud.libraryRevision, file != nil, let book, let lastPosition else { return nil }
-        return ReaderHandoff(book: book, location: lastPosition)
+        guard let payload = ReaderHandoff(book: book, location: lastPosition),
+              payload.matchesOpenedBook(book, edition: edition) else { return nil }
+        return payload
     }
 
-    private func takeHandoff(for book: ReaderBook) -> ReaderLocation? {
+    private func takeHandoff(for book: ReaderBook, edition: ReaderDerivedEPUB?) -> ReaderLocation? {
         guard isActive, translationSource == nil, direct == nil, let request = handoffInbox?.pending,
               request.account == cloud.libraryRevision, request.payload.generation.bookID == book.id else { return nil }
         handoffInbox?.pending = nil
-        guard request.payload.matches(book) else {
+        guard request.payload.matchesOpenedBook(book, edition: edition) else {
             error = ReaderFailure.externalBookChanged.localizedDescription
             return nil
         }
@@ -308,7 +310,7 @@ struct ReaderBookView: View {
         }
         .onChange(of: isActive ? handoffInbox?.pending?.id : nil, initial: true) {
             guard let book, file != nil, loadedRevision == cloud.libraryRevision,
-                  let location = takeHandoff(for: book) else { return }
+                  let location = takeHandoff(for: book, edition: edition) else { return }
             pendingResume = .init(request: .init(location: location), basis: positionBasis)
         }
         .task(id: cloud.libraryRevision) { await load() }
@@ -442,31 +444,13 @@ struct ReaderBookView: View {
     }
 
     private var bookToolbar: ReaderBookToolbar {
-        // EPUB uses Handoff directly. A library refresh must not add a
-        // temporary resume control beside the playback options.
-        let manualResume = book?.format != .epub
-        let latest = manualResume ? book?.primaryPosition : nil
-        let alternate = manualResume ? book?.alternatePosition : nil
-        let resumeLatest: (() -> Void)? = if let latest, alternate != nil ||
-            (latest != positionBasis.current && latest.location != lastPosition) {
-            { resume(latest, resolving: alternate) }
-        } else { nil }
-        let resumeAlternate: (() -> Void)? = if let alternate {
-            { resume(alternate, resolving: latest) }
-        } else { nil }
         let switchEdition: (() -> Void)? = if let book, book.format == .azw3, book.epubRevisionID != edition?.id {
             { Task { await load(keepingEdition: true) } }
         } else { nil }
-        return ReaderBookToolbar(continueLatest: resumeLatest, continueOther: resumeAlternate,
-                                 canBookmark: lastPosition != nil && !changingBookmark, addBookmark: { addBookmark() },
+        return ReaderBookToolbar(canBookmark: lastPosition != nil && !changingBookmark, addBookmark: { addBookmark() },
                                  removeBookmarks: removePageBookmarks,
                                  switchEdition: switchEdition, switchingEdition: switchingEdition,
                                  bookmarkFeedback: bookmarkFeedback)
-    }
-
-    private func resume(_ position: ReaderPositionCandidate, resolving other: ReaderPositionCandidate?) {
-        pendingResume = .init(request: .init(location: position.location),
-                              basis: .init(current: position, resolving: other))
     }
 
     private func didRestorePDFPosition(_ location: ReaderLocation) {
@@ -615,7 +599,7 @@ struct ReaderBookView: View {
                 openingPosition = prepared.book.primaryPosition
             }
             // Supply the anchor before creating either renderer, avoiding a jump from the saved page.
-            if let location = takeHandoff(for: prepared.book) {
+            if let location = takeHandoff(for: prepared.book, edition: prepared.edition) {
                 handoffStart = location
                 openingPosition = nil
                 beginPositionBranch(.init(current: prepared.book.primaryPosition))

@@ -4029,26 +4029,6 @@
         }
       }
     },
-    "Continue from Latest Position" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从最新位置继续"
-          }
-        }
-      }
-    },
-    "Continue from Other Device" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "从另一台设备的位置继续"
-          }
-        }
-      }
-    },
     "Continue from This Answer" : {
       "localizations" : {
         "zh-Hans" : {

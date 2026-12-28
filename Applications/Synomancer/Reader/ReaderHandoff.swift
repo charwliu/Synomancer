@@ -27,6 +27,13 @@ struct ReaderHandoff: Codable, Equatable, Sendable {
             revision == (format == .pdf ? book.pdfRevisionID : book.epubRevisionID)
     }
 
+    // A catalog update can select a different edition while the old one is still open.
+    func matchesOpenedBook(_ book: ReaderBook, edition: ReaderDerivedEPUB?) -> Bool {
+        guard matches(book) else { return false }
+        guard format == .azw3 || format == .mobi else { return true }
+        return revision == edition?.id && location.publicationRevision == (edition?.file.fingerprint ?? book.id)
+    }
+
     private var valid: Bool {
         guard version == 1, generation.isValid, location.schemaVersion == 1,
               location.progression.map({ (0...1).contains($0) }) ?? true,
@@ -41,8 +48,12 @@ struct ReaderHandoff: Codable, Equatable, Sendable {
             return true
         case .epub:
             return location.resource?.isEmpty == false && location.pageIndex == nil
-        default:
-            return false
+        case .azw3, .mobi:
+            // Native KF8 and MOBI anchors identify a spine resource, including
+            // fixed pages. A derived reading edition has its own fingerprint.
+            guard location.resource?.isEmpty == false, location.pageIndex == nil,
+                  let fingerprint = location.publicationRevision else { return false }
+            return revision == nil ? fingerprint == generation.bookID : ReaderCloudMerge.isFingerprint(fingerprint)
         }
     }
 

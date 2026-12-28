@@ -45,8 +45,6 @@ struct ReaderBookmarkFeedback: Equatable {
 }
 
 struct ReaderBookToolbar: View {
-    let continueLatest: (() -> Void)?
-    let continueOther: (() -> Void)?
     let canBookmark: Bool
     var addBookmark: () -> Void
     let removeBookmarks: (Set<String>) -> Void
@@ -70,14 +68,6 @@ struct ReaderBookToolbar: View {
             ProgressView().controlSize(.small).accessibilityLabel("Opening Reading Edition")
         } else if let switchEdition {
             Button("Switch Reading Edition", systemImage: "books.vertical", action: switchEdition)
-        }
-        if let continueLatest, let continueOther {
-            Menu("Continue Reading", systemImage: "rectangle.on.rectangle") {
-                Button("Continue from Latest Position", action: continueLatest)
-                Button("Continue from Other Device", action: continueOther)
-            }
-        } else if let resume = continueOther ?? continueLatest {
-            Button("Continue from Other Device", systemImage: "rectangle.on.rectangle", action: resume)
         }
     }
 
