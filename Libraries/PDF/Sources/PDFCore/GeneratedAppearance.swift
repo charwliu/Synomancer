@@ -92,7 +92,7 @@ struct GeneratedAppearance {
         let kind = try require(name(item, "Subtype"))
         guard (!has(item, "AP") || choice != nil || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
               !has(item, "Path"), !has(item, "BE"), !has(item, "Measure"),
-              !has(item, "LL"), !has(item, "Cap"), !has(item, "OC"), !has(item, "BM") else {
+              !has(item, "LL"), !has(item, "Cap"), !has(item, "BM") else {
             throw PDFUnsupported("custom annotation appearance")
         }
         let r = try numbers(list(item, "Rect"), 4)

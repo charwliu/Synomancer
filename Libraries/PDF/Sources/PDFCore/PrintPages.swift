@@ -140,11 +140,12 @@ extension PDFDocument {
         let entries = try require(list(dictionary, "Annots"))
         let count = CGPDFArrayGetCount(entries)
         guard count <= 4096 else { throw PDFUnsupported("print annotation count") }
+        let layers = PageLayers(page)
         let defaults = documentRef?.catalog.flatMap { dict($0, "AcroForm") }
         for i in 0..<count {
             var entry: Dict?
             guard CGPDFArrayGetDictionary(entries, i, &entry), let entry,
-                  try annotationAppearance(entry, printing: true, defaults: defaults) == nil else {
+                  try annotationAppearance(entry, printing: true, defaults: defaults, layers: layers) == nil else {
                 throw PDFUnsupported("protected print appearance requires the viewer")
             }
         }

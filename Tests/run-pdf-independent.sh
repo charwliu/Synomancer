@@ -368,6 +368,23 @@ if shutil.which("pdftotext"):
     assert result.stdout.strip() == b"CAB" and not result.stderr, (result.stdout, result.stderr)
 print("Verified visible edit, hidden layer and default visibility after reopening")
 
+path = Path(sys.argv[1]) / "annotation-layers.pdf"
+doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+page, = doc["pages"]
+objects = doc["qpdf"][1]
+def layer_object(value):
+    return objects["obj:" + value]["value"] if isinstance(value, str) else value
+layers = layer_object(objects["trailer"]["value"]["/Root"])["/OCProperties"]
+shown, hidden = layers["/OCGs"]
+assert layers["/D"]["/OFF"] == [hidden]
+entries = layer_object(layer_object(page["object"])["/Annots"])
+square, link, widget, active = map(layer_object, entries)
+assert square["/OC"] == shown and square["/Contents"] == "u:Checked"
+assert layer_object(link["/OC"])["/OCGs"] == [shown, hidden]
+assert widget["/OC"] == hidden and widget["/V"] == "u:Hidden"
+assert layer_object(active["/OC"])["/VE"] == ["/And", shown, ["/Not", hidden]]
+print("Verified saved annotation layer bindings and hidden widget value")
+
 # ActualText alone can make extraction appear correct. Check both the
 # edited code sequence and the expanded parent and child mappings.
 path = Path(sys.argv[1]) / "rectangular-cmap.pdf"

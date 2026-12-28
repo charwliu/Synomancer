@@ -102,10 +102,27 @@ final class OptionalContent {
     }
 }
 
+/// Resolve only when a layer is referenced, and cache invalid configurations
+/// too. A page may contain thousands of annotations sharing one configuration.
+final class PageLayers {
+    private let page: CGPDFPage
+    private lazy var configuration = Result { try OptionalContent(page) }
+
+    init(_ page: CGPDFPage) { self.page = page }
+
+    func visible(_ item: Dict) throws -> Bool {
+        try configuration.get().visible(item)
+    }
+
+    func allows(_ item: Dict) throws -> Bool {
+        guard has(item, "OC") else { return true }
+        return try visible(require(dict(item, "OC"), "optional content reference"))
+    }
+}
+
 extension Interpreter {
     func layerVisible(_ item: Dict) throws -> Bool {
-        if layers == nil { layers = try OptionalContent(page) }
-        let visible = try require(layers).visible(item)
+        let visible = try layers.visible(item)
         if !visible { suppressedLayers += 1 }
         return visible
     }

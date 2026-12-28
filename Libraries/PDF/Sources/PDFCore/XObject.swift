@@ -300,7 +300,7 @@ extension Interpreter {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
             guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
-                                                       viewport: viewport) else { continue }
+                                                            layers: layers, viewport: viewport) else { continue }
             state = State()
             switch appearance {
             case .form(let stream, _, let transform):
@@ -326,11 +326,12 @@ enum AnnotationAppearance {
 }
 
 func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
-                          viewport: (PageGeometry, CGFloat)? = nil) throws -> AnnotationAppearance? {
+                          layers: PageLayers, viewport: (PageGeometry, CGFloat)? = nil) throws -> AnnotationAppearance? {
     let flags = has(item, "F") ? try integer(item, "F") : 0
     if printing {
         guard flags & 6 == 4 else { return nil }
     } else if flags & 0x22 != 0 { return nil }
+    guard try layers.allows(item) else { return nil }
     if name(item, "Subtype") == "Popup", !has(item, "AP") { return nil }
     if name(item, "Subtype") == "Link", !has(item, "AP"), !has(item, "BS"), let border = list(item, "Border"),
         try number(border, 2) == 0
@@ -342,7 +343,7 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     if viewport != nil, name(item, "Subtype") == "Link",
        let ap = dict(item, "AP"), CGPDFDictionaryGetCount(ap) == 0,
        let color = list(item, "C"), CGPDFArrayGetCount(color) == 0 { return nil }
-    guard flags & 0x100 == 0, flags & 0x18 == 0 || viewport != nil, !has(item, "OC"), !has(item, "BM") else {
+    guard flags & 0x100 == 0, flags & 0x18 == 0 || viewport != nil, !has(item, "BM") else {
         throw PDFUnsupported("annotation visibility or blending")
     }
     // Anchor the upper-left corner in PDF user space. NoZoom cancels
@@ -379,6 +380,7 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     guard let normal = selected, let d = CGPDFStreamGetDictionary(normal),
         name(d, "Subtype") == "Form"
     else { throw PDFUnsupported("annotation appearance") }
+    guard try layers.allows(d) else { return nil }
     let values = try numbers(list(item, "Rect"), 4)
     let box = try numbers(list(d, "BBox"), 4)
     let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])

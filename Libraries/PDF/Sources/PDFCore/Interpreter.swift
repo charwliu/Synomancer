@@ -141,7 +141,7 @@ final class Interpreter {
     var redactionCuts = [CGRect]()
     private var knockoutCutBudget = 20_000_000
     var reading = false
-    var layers: OptionalContent?
+    lazy var layers = PageLayers(page)
     var suppressedLayers = 0
     var corrections: CorrectionIndex?
     var movement: MovementIndex?

@@ -93,6 +93,7 @@ public final class PDFAnnotation {
     }
     private(set) var annotationFlags = 4
     private var originalFlags = 0
+    fileprivate var layerVisible = true
     public var shouldDisplay: Bool {
         get { annotationFlags & 32 == 0 }
         set { annotationFlags = newValue ? annotationFlags & ~32 : annotationFlags | 32 }
@@ -604,7 +605,8 @@ extension PDFAnnotation {
 
 extension PDFPage {
     private func loadAnnotations() throws -> [PDFAnnotation] {
-        guard let dictionary = pageRef?.dictionary, let entries = list(dictionary, "Annots") else { return [] }
+        guard let pageRef, let dictionary = pageRef.dictionary, let entries = list(dictionary, "Annots") else { return [] }
+        let layers = PageLayers(pageRef)
         let count = CGPDFArrayGetCount(entries)
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
         var result = [PDFAnnotation]()
@@ -657,6 +659,7 @@ extension PDFPage {
             }
             mark.contents = PDFCore.string(item, "Contents")
             try mark.loadMetadata(item)
+            mark.layerVisible = (try? layers.allows(item)) ?? false
             if mark.isShape {
                 do { try mark.loadShapeColors(item) }
                 catch is PDFUnsupported { mark.supportsRedraw = false }
@@ -680,7 +683,7 @@ extension PDFPage {
     }
 
     public func annotation(at point: CGPoint) -> PDFAnnotation? {
-        annotations.last { $0.shouldDisplay && $0.bounds.contains(point) }
+        annotations.last { $0.layerVisible && $0.shouldDisplay && $0.bounds.contains(point) }
     }
 
     public func addAnnotation(_ annotation: PDFAnnotation) {
@@ -689,6 +692,7 @@ extension PDFPage {
         guard marks != nil else { return }
         annotation.page = self
         annotation.original = nil
+        annotation.layerVisible = true
         marks?.append(annotation)
     }
 

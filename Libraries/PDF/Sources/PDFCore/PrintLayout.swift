@@ -55,7 +55,8 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
     var store: PDFObjectStore?
     for n in pages {
         try Task.checkCancellation()
-        let d = try require(document.page(at: n)?.dictionary)
+        let source = try require(document.page(at: n))
+        let d = try require(source.dictionary)
         guard has(d, "Annots") else { continue }
         let annotations = try require(list(d, "Annots"))
         let count = CGPDFArrayGetCount(annotations)
@@ -64,11 +65,13 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
         let viewport = try displayZoom.map { zoom in
             (try PageGeometry(require(document.page(at: n))), zoom)
         }
+        let layers = PageLayers(source)
         var visible = [(Int, AnnotationAppearance)]()
         for i in 0..<count {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults, viewport: viewport) else { continue }
+            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
+                                                            layers: layers, viewport: viewport) else { continue }
             visible.append((i, appearance))
         }
         if visible.isEmpty && !printing { continue }

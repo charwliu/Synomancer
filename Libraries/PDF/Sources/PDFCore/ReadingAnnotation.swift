@@ -281,6 +281,7 @@ extension PDFReadingDocument {
         guard let pageDict = page.dictionary, let annotations = list(pageDict, "Annots") else { return [] }
         let count = CGPDFArrayGetCount(annotations)
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
+        let layers = PageLayers(page)
         var indices = [Dict: Int]()
         for index in 0..<count {
             var entry: Dict?
@@ -295,13 +296,14 @@ extension PDFReadingDocument {
             else { throw PDFUnsupported("annotation") }
             let flags = has(annotation, "F") ? try integer(annotation, "F") : 0
             if kind == "Popup" || flags & 0x22 != 0 { continue }
+            guard try layers.allows(annotation) else { continue }
             let rect = try numbers(list(annotation, "Rect"), 4)
             let bounds = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
                 .standardized.applying(geometry.userToPage)
             let field = kind == "Widget" ? try WidgetInfo(annotation).field : nil
             var popupBounds: CGRect?
             if let popup = dict(annotation, "Popup"), name(popup, "Subtype") == "Popup",
-               dict(popup, "Parent") == annotation, let r = try? numbers(list(popup, "Rect"), 4) {
+               dict(popup, "Parent") == annotation, try layers.allows(popup), let r = try? numbers(list(popup, "Rect"), 4) {
                 popupBounds = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1])
                     .standardized.applying(geometry.userToPage)
             }

@@ -4328,6 +4328,95 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    private func annotationLayers(_ entries: String) -> Data {
+        fixture("", form: "0 0 10 10 re f", annotation: "/Annots [\(entries)]",
+                catalog: "/OCProperties << /OCGs [10 0 R 11 0 R] /D << /OFF [11 0 R] >> >>",
+                extraObjects: [
+                    "<< /Type /OCG /Name (Shown) >>", "<< /Type /OCG /Name (Hidden) >>",
+                    "<< /Type /OCMD /OCGs [10 0 R 11 0 R] /P /AllOn >>",
+                    "<< /Type /OCMD /VE [/And 10 0 R [/Not 11 0 R]] >>"
+                ])
+    }
+
+    @MainActor func testLayeredAnnotationScreenAndPrint() async throws {
+        let square = "/Subtype /Square /Rect [14 20 38 44] /C [1 0 0] /IC [0 1 0] /F 4"
+        let stamp = "/Subtype /Stamp /Rect [45 20 63 45] /AP << /N 5 0 R >> /F 36"
+        let source = annotationLayers("""
+            << \(square) /OC 13 0 R >>
+            << \(stamp) /OC 10 0 R >>
+            << /Subtype /Circle /Rect [20 30 75 55] /IC [0 0 1] /F 4 /OC 11 0 R >>
+            << /Subtype /Stamp /Rect [50 12 78 40] /AP << /N 5 0 R >> /F 4 /OC 12 0 R >>
+            """)
+        let reference = fixture("", form: "0 0 10 10 re f", annotation: "/Annots [<< \(square) >> << \(stamp) >>]")
+        let actual = try await ViewerRevision.load(PDFEditingDocument(data: source))
+        let expected = try await ViewerRevision.load(PDFEditingDocument(data: reference))
+        func pixels(_ image: CGImage) throws -> Data { try XCTUnwrap(image.dataProvider?.data) as Data }
+        for backend in [PDFDrawingBackend.quartz, .mvg] {
+            let screen = try await actual.image(1, width: 240, backend: backend)
+            let printed = try await actual.image(1, width: 240, annotations: .print, backend: backend)
+            let plain = try await actual.image(1, width: 240, annotations: .omitted, backend: backend)
+            let referenceScreen = try await expected.image(1, width: 240, backend: backend)
+            let referencePrint = try await expected.image(1, width: 240, annotations: .print, backend: backend)
+            XCTAssertEqual(try pixels(screen), try pixels(referenceScreen))
+            XCTAssertEqual(try pixels(printed), try pixels(referencePrint))
+            XCTAssertNotEqual(try pixels(screen), try pixels(plain))
+            XCTAssertNotEqual(try pixels(screen), try pixels(printed))
+        }
+        let flattened = try vectorPrintSource(source)
+        let output = try program(flattened)
+        XCTAssertEqual(output.commands.filter { if case .path = $0 { return true }; return false }.count,
+                       try program(vectorPrintSource(reference)).commands.filter { if case .path = $0 { return true }; return false }.count)
+    }
+
+    @MainActor func testLayeredAnnotationHitTestingAndRoundTrip() async throws {
+        let source = annotationLayers("""
+            << /Subtype /Square /Rect [14 20 38 44] /C [1 0 0] /F 4 /OC 10 0 R >>
+            << /Subtype /Link /Rect [14 20 38 44] /Border [0 0 0] /OC 12 0 R /Dest [3 0 R /Fit] >>
+            << /Subtype /Widget /FT /Tx /T (Private) /V (Hidden) /Rect [45 20 80 44] /OC 11 0 R >>
+            << /Subtype /Link /Rect [14 50 38 60] /Border [0 0 0] /OC 13 0 R /Dest [3 0 R /Fit] >>
+            """)
+        func check(_ data: Data) async throws -> PDFDocument {
+            let doc = try XCTUnwrap(PDFDocument(data: data))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            XCTAssertEqual(page.annotations.count, 4)
+            XCTAssertTrue(page.annotations.allSatisfy(\.shouldDisplay))
+            XCTAssertEqual(page.annotation(at: CGPoint(x: 16, y: 30))?.type, "Square")
+            XCTAssertNil(page.annotation(at: CGPoint(x: 56, y: 30)))
+            XCTAssertEqual(page.annotation(at: CGPoint(x: 16, y: 55))?.type, "Link")
+            let items = try await PDFReadingDocument(data: data).annotations(1)
+            XCTAssertEqual(items.map(\.id), [0, 3])
+            XCTAssertEqual(items.map(\.kind), ["Square", "Link"])
+            XCTAssertNotNil(items.last?.link)
+            return doc
+        }
+        let doc = try await check(source)
+        let square = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+        square.bounds.origin.x += 1
+        square.contents = "Checked"
+        let saved = try doc.serialized()
+        let reopened = try await check(saved)
+        XCTAssertEqual(reopened.page(at: 0)?.annotations.first?.contents, "Checked")
+        XCTAssertEqual(reopened.page(at: 0)?.annotations.first?.bounds, square.bounds)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("annotation-layers.pdf"))
+        }
+    }
+
+    @MainActor func testUnknownAnnotationLayerDoesNotBecomeInteractive() async throws {
+        let source = annotationLayers("""
+            << /Subtype /Link /Rect [14 20 38 44] /OC << /Type /OCG /Name (Shown) >> /Dest [3 0 R /Fit] >>
+            """)
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        XCTAssertEqual(page.annotations.count, 1)
+        XCTAssertNil(page.annotation(at: CGPoint(x: 16, y: 30)))
+        XCTAssertThrowsError(try program(source))
+        do {
+            _ = try await PDFReadingDocument(data: source).annotations(1)
+            XCTFail("unknown layer exposed a link")
+        } catch is PDFUnsupported {}
+    }
+
     @MainActor func testSwiftVisibilityScreenAndPrint() async throws {
         let size = CGSize(width: 80, height: 60)
         func pixels(_ image: CGImage) throws -> Data { try XCTUnwrap(image.dataProvider?.data) as Data }
