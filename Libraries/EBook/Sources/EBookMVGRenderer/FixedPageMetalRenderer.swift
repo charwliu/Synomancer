@@ -753,6 +753,13 @@ private func rectanglePath(_ rect: Rect2D) throws -> [PathElement2D] {
         }
         fileprivate let regions: [Region]
 
+        /// All potential changes, including animations that have not advanced yet.
+        /// Keep the partition stable across frame delays and finite loops.
+        public var pixelBounds: Rect2D? {
+            guard let first = regions.first else { return nil }
+            return regions.dropFirst().reduce(first.rect) { $0.union($1.rect) }
+        }
+
         // Replay in the original coordinate system so that antialiasing, paper,
         // transparent disposal and overlays agree with a full frame.
         @concurrent public func draw() async throws -> [Patch] {

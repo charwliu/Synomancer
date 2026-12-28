@@ -55,18 +55,17 @@ The indexed API remains available for random access.
 ## iPad Pro 13-inch M5 · iPadOS 27.3 · Release
 
 On 2026-12-28, FixedPageQA ran on the device using an isolated copy of
-663a1516 with the EPUB changes through 4e576f4b and the viewport and drawable changes.
+663a1516 with the EPUB changes through 7ef6cfd2 and the drawable partition changes.
 The device build retained the original SVG module names in that checkout.
 The local Release suite and audit used SVGRenderer and SVGCGRenderer.
 The three sample profiles repeated eight tests each. The suite included
-seven raster tests, 16 additional rendering checks, a six-image comparison,
-a cursor handoff test and a single-image screen test. All 50 executions of
-34 distinct tests passed without skips. The macOS Release suite passed
+seven raster tests, 17 additional rendering checks, a six-image comparison,
+a cursor handoff test and a single-image screen test. All 51 executions of
+35 distinct tests passed without skips. The macOS Release suite passed
 125 tests with three book fixtures. The strict audit passed for the 20 objects and linked
-products. All 73 selected MVG Release tests passed, including padded rows,
-band placement, invalid blit regions and output budget lifetime. The iPad Release reader ran eight final measured sessions after the
-handoff, animated canvas and responder changes. The standalone profiles
-preceded those reader fixes and exercised the new static strip renderer.
+products. The full reader ran eight measured sessions on the iPad.
+The device suite also checked narrow vertical and horizontal bands,
+clipping at a leaf edge, and the single-layer path for broad animations.
 
 ### Six animations in the iPad reader
 
@@ -88,8 +87,8 @@ column of each final drawable into shared memory. A presented handler
 makes the column available to the probe, which maps it to window coordinates
 using the presentation layer. This measures presented content, with
 callback latency. It cannot detect every occlusion or measure panel scanout.
-The probes impose different loads. Earlier Metal results used window
-capture, so changes in sampling overhead also affect timings and footprints.
+The probes impose different loads. The previous build (7ef6cfd2) also
+used presented columns for Metal, but sampled a single layer per leaf.
 
 The second pass reversed test order. Changes are the range
 per band across both runs. Window edges can shift counts by one. Gap is
@@ -102,18 +101,18 @@ does not isolate GPU allocations. All intervals are in ms.
 
 | Mode / backend | Phase | Changes | Gap | Callback p95 / max | >25 | Unknown / callbacks | Peak MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| scroll / Metal | steady | 120 | 75.03 | 8.33 / 8.37 | 0 | 0 / 2018 | 621.1–637.2 |
-| scroll / Metal | motion | 47 | 75.00 | 8.33 / 8.33 | 0 | 0 / 797 | 615.9–620.9 |
-| scroll / Metal | settled | 20 | 75.00 | 8.33 / 8.33 | 0 | 0 / 337 | 615.1–619.8 |
-| scroll / CG | steady | 120 | 76.60 | 16.20 / 27.11 | 3 | 0 / 1770 | 375.9–503.9 |
-| scroll / CG | motion | 48 | 76.05 | 17.20 / 25.00 | 1 | 0 / 710 | 372.2–495.5 |
-| scroll / CG | settled | 20 | 75.94 | 16.31 / 16.84 | 0 | 0 / 298 | 372.1–495.2 |
-| page / Metal | steady | 120 | 75.03 | 8.33 / 8.37 | 0 | 0 / 2017 | 607.6–607.8 |
-| page / Metal | motion | 47 | 100.00 | 8.33 / 33.33 | 1 | 0 / 766 | 652.6–656.6 |
-| page / Metal | settled | 20 | 75.00 | 8.33 / 8.33 | 0 | 0 / 343 | 630.7–631.0 |
-| page / CG | steady | 120 | 83.33 | 8.33 / 16.67 | 0 | 0 / 1957 | 486.1 |
-| page / CG | motion | 47 | 83.33 | 9.24 / 17.61 | 0 | 0 / 759 | 484.6 |
-| page / CG | settled | 20–21 | 83.37 | 8.33 / 16.67 | 0 | 0 / 330 | 484.0–484.4 |
+| scroll / Metal | steady | 120 | 75.00 | 8.33 / 8.37 | 0 | 0 / 2019 | 463.0–596.6 |
+| scroll / Metal | motion | 47–48 | 75.00 | 8.33 / 8.37 | 0 | 0 / 800 | 460.8–596.4 |
+| scroll / Metal | settled | 20 | 75.00 | 8.33 / 8.37 | 0 | 0 / 337 | 460.4–595.8 |
+| scroll / CG | steady | 120 | 75.77 | 16.25 / 17.16 | 0 | 0 / 1778 | 368.0–499.7 |
+| scroll / CG | motion | 48–49 | 77.47 | 17.77 / 21.35 | 0 | 0 / 694 | 367.1–492.1 |
+| scroll / CG | settled | 20 | 75.37 | 16.15 / 16.63 | 0 | 0 / 298 | 363.3–489.5 |
+| page / Metal | steady | 120 | 75.03 | 8.33 / 8.37 | 0 | 0 / 2017 | 461.7–590.0 |
+| page / Metal | motion | 46–48 | 108.33 | 8.33 / 8.33 | 0 | 0 / 792 | 485.2–610.8 |
+| page / Metal | settled | 20 | 75.03 | 8.33 / 8.37 | 0 | 0 / 338 | 484.9–610.8 |
+| page / CG | steady | 120 | 75.03 | 8.33 / 8.37 | 0 | 0 / 2019 | 358.1–486.0 |
+| page / CG | motion | 47 | 83.33 | 8.33 / 25.00 | 2 | 0 / 779 | 356.3–484.9 |
+| page / CG | settled | 20 | 75.00 | 8.33 / 8.33 | 0 | 0 / 338 | 356.0–484.5 |
 
 ### GPU viewport and page presentation
 
@@ -126,65 +125,72 @@ including reverse movement, exact reuse and fractional offsets. The Mac
 suite also covered both vertical writing directions. The 2× six-image poster
 matched full Metal byte for byte. Both patched states had zero MAE against CG.
 
-The iOS reader uses a double-buffered CAMetalLayer for each visible leaf.
-It copies the cropped base texture and replaces pixels with intersecting
-animation patches in one blit encoder. Unchanged leaves skip submission.
-This path creates no per-frame CGImage or CPU pixel copy. GPU copies
-into drawables still consume bandwidth. The shared image path remains
-available for unsupported targets and the Mac. An unsupported viewport
-allocation may still require CPU assembly. All decoding stays in GraphicsCore.
+The previous reader copied the full visible base into a drawable for
+every animation update. Its responder could also repaint underneath the
+outgoing texture during an animated turn, and the view cached the previous
+patch objects. These are sources of avoidable work and overlapping lifetimes.
+Process footprint cannot identify individual GPU allocations.
 
-Paged runs shared 10/10 base and 2406/2406 patch publications. Scroll runs
-shared 2/2 base and 4860/4860 patch publications. These include preroll and
-reused patches. The probe observed 409 paged and 808 scrolling
-drawable presentations. Multiple leaves can present in a single refresh.
-The six-image scroll fixture moves within the prepared canvas. The separate
-sample-book scroll sequences below exercise new strip rendering.
+The reader now partitions a leaf into at most three non-overlapping bands
+when all possible animation regions fit within half its width or height.
+The middle band receives animation updates. The others keep their last
+presentation until the base or geometry changes. Each layer uses at most
+two drawables. Every submitted drawable receives all its pixels, regardless
+of its previous contents. Stable slots preserve layers across compatible
+turns. The view compares publication IDs without retaining old patch textures.
+The responder checks the actual overlay during the handoff. Partial coverage,
+tables and reading carets keep native drawing. Decoding stays in GraphicsCore.
+
+The QA app counts encoded base and patch pixels on animation updates with
+an unchanged base. The full estimate adds the same patch pixels to the
+previous full-leaf copy for each update. Both exclude new posters, the
+presentation probe, decoder work and external compositor traffic. Initial
+submissions count first uses of layer views across both launches. They
+do not measure physical Metal allocations. MP denotes millions of pixels.
+
+| Mode | Initial submissions | Updates | Copied MP | Full estimate MP | Reduction |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Page | 6 | 405 | 421.0 | 2452.2 | 82.8% |
+| Scroll | 12 | 814 | 698.9 | 3665.0 | 80.9% |
+
+Paged runs shared 10/10 base and 2430/2430 patch publications. Scroll runs
+shared 2/2 base and 4884/4884 patch publications. These include preroll and
+reused patches. The six-image scroll fixture moves within an anchored
+canvas. The book profiles separately measure actual strip reconstruction.
 
 Each backend made eight live turns across two launches. At publication
 the probe checks the loop, index and pixel color for all six images.
 First update measures display task start to patch publication or native
 redraw request, excluding chapter loading and subsequent presentation.
 The first update depends on the phase of the 70 ms animation. Peak and
-gap compare the worst motion sample with 4e576f4b. Two launches do not
+gap compare the worst motion sample with 7ef6cfd2. Two launches do not
 establish a stable upper bound.
 
 | Backend | Previous / current MiB | Peak change | Previous / current max color gap, ms | First update median / max, ms | Publications | Discontinuities |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Metal | 635.2 / 656.6 | +3.4% | 114.79 / 100.00 | 50.32 / 66.09 | 93 | 0 |
-| Core Graphics | 484.8 / 484.6 | <0.1% decrease | 83.33 / 83.33 | 61.96 / 71.62 | 95 | 0 |
+| Metal | 656.6 / 610.8 | -6.98% | 100.00 / 108.33 | 26.36 / 67.27 | 94 | 0 |
+| Core Graphics | 484.6 / 484.9 | +0.07% | 83.33 / 83.33 | 33.65 / 74.30 | 94 | 0 |
 
-In 4e576f4b, peak scroll motion footprints were 630.2 MiB for Metal and
-432.5 MiB for Core Graphics. Their maximum color gaps during scrolling
-were 86.97 and 76.49 ms respectively.
+In 7ef6cfd2 the maximum scroll motion footprints were 620.9 MiB for Metal
+and 495.5 MiB for Core Graphics. Metal's first update during turns was
+50.32 / 66.09 ms (median / max), with a maximum callback gap of 33.33 ms.
+The new worst turn footprint was 45.8 MiB lower. Both backends showed
+large launch-to-launch differences. Comparing the turn peak with the
+steady peak in each Metal process gives a smaller estimate of the change
+specific to turns. Each pair below follows launch order.
 
-Metal's scroll peak fell 9.3 MiB (1.5%). During turns the longest
-observed color gap improved by 14.79 ms but peak memory increased by
-21.4 MiB. First update rose from 48.62 / 49.56 ms to 50.32 / 66.09 ms.
-One callback interval during Metal turns reached 33.33 ms. No cursor
-discontinuities or unreadable six-band samples were observed in the
-final runs. The drawable pool and retained base can coexist during
-a turn. This test cannot attribute process footprint changes to a
-particular allocation.
+| Build | Turn peak minus steady peak, MiB | Max color gap, ms | First update median / max, ms |
+| --- | ---: | ---: | ---: |
+| 7ef6cfd2 | 48.8 / 45.0 | 100.00 | 50.32 / 66.09 |
+| Partitioned | 23.5 / 20.8 | 108.33 | 26.36 / 67.27 |
 
-### Handoff and memory checks during development
-
-In the first direct-display build, removing the old layer before the
-next one presented left 24 unclassified callbacks and a 208.34 ms
-color gap in one turn sequence. The other sequence had 20 unclassified
-callbacks. The six decoder indices advanced together. This probe could
-not determine what was visible on the native surface underneath.
-
-The reader now keeps the previous layer for same-sized animated page
-turns until the next base texture is available. Animated scrolling bypasses
-the static strip cache and uses banded rendering for the anchored canvas.
-With these changes the intermediate build passed both runs in each mode,
-with maximum Metal motion peaks of 649.4 MiB scrolling and 674.0 MiB
-turning. The final build also releases the native responder's bitmap
-when the animated texture covers the entire leaf. Partial coverage, tables,
-spreads and reading carets retain their normal native drawing path. The
-responder and accessibility hierarchy remain in place. VoiceOver and
-interactive text selection were not tested in the automation.
+The reduction in extra footprint is consistent with avoiding a redundant
+full-page surface (2064 × 2752 BGRA pixels occupy 21.7 MiB). It does not
+prove the allocation source. The longest Metal color gap increased by
+8.33 ms, despite shorter callback gaps and an earlier median first update.
+Both backends stayed under the 140 ms limit. All six bands were readable
+throughout the final tests. The runs do not prove zero physical display
+drops. VoiceOver and text selection were outside these automated runs.
 
 ### Earlier cancellation regression (ec6f509f)
 
@@ -249,12 +255,12 @@ poster and final-frame observation windows. All intervals are in ms.
 
 | Format | Backend | Changes | Period p95 / max | Max callback gap |
 | --- | --- | ---: | ---: | ---: |
-| GIF | Metal | 120 / 120 | 75.00 / 84.35 | 20.83 |
-| GIF | Core Graphics | 120 / 120 | 75.00 / 81.72 | 8.37 |
-| Animated WebP | Metal | 120 / 120 | 75.00 / 81.31 | 8.37 |
-| Animated WebP | Core Graphics | 120 / 120 | 75.00 / 81.84 | 18.07 |
-| APNG | Metal | 120 / 120 | 75.00 / 81.61 | 12.47 |
-| APNG | Core Graphics | 120 / 120 | 75.00 / 88.19 | 16.67 |
+| GIF | Metal | 120 / 120 | 75.00 / 81.91 | 8.37 |
+| GIF | Core Graphics | 120 / 120 | 75.00 / 81.98 | 8.37 |
+| Animated WebP | Metal | 120 / 120 | 75.00 / 81.85 | 8.33 |
+| Animated WebP | Core Graphics | 120 / 120 | 75.00 / 81.70 | 17.80 |
+| APNG | Metal | 120 / 120 | 75.00 / 81.75 | 12.69 |
+| APNG | Core Graphics | 120 / 120 | 75.00 / 81.53 | 17.46 |
 
 All 720 expected color transitions were observed. No samples were
 unclassifiable. The median callback interval was 8.33 ms in every pass.
@@ -270,9 +276,9 @@ the deadline before hopping to the UI actor.
 
 | Format | Max decode | Max draw | Min lead | Max wake delay |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 38.54 | 4.59 | 27.20 | 1.28 |
-| Animated WebP | 26.42 | 5.40 | 38.55 | 1.27 |
-| APNG | 29.22 | 5.71 | 36.30 | 1.25 |
+| GIF | 38.29 | 4.28 | 27.53 | 1.24 |
+| Animated WebP | 25.56 | 6.08 | 40.14 | 1.20 |
+| APNG | 30.78 | 5.62 | 34.59 | 1.20 |
 
 ### English and Chinese EPUB samples
 
@@ -289,25 +295,26 @@ MAE below 3 and fewer than 5.5% of pixels above 32.
 
 | Page | Metal first / warm, ms | Core Graphics first / warm, ms | MAE | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English 2 | 7.67 / 2.05 | 11.12 / 9.62 | 0.8443 | 0.4449% |
-| Chinese 1 | 10.70 / 1.86 | 20.83 / 14.66 | 0.2836 | 0.0419% |
+| English 2 | 7.44 / 2.02 | 10.71 / 9.21 | 0.8443 | 0.4449% |
+| Chinese 1 | 10.74 / 1.90 | 20.89 / 14.64 | 0.2836 | 0.0419% |
 
 The scroll test includes cached pixels and strip updates. Values are
 medians of 36 viewport renders per book. All 72 traces reported zero
-explicit readback time. Metal medians in 4e576f4b were 9.03 ms for English
-and 3.96 ms for Chinese. MAE and outlier rates were unchanged.
+explicit readback time. Metal medians in 7ef6cfd2 were 6.99 ms for English
+and 3.93 ms for Chinese. MAE and outlier rates were unchanged.
 
 | Scroll sequence | Metal, ms | Core Graphics, ms | MAE | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English | 6.99 | 8.81 | 0.6496 | 0.3467% |
-| Chinese | 3.93 | 17.57 | 0.3216 | 0.0544% |
+| English | 7.08 | 8.74 | 0.6496 | 0.3467% |
+| Chinese | 3.68 | 17.56 | 0.3216 | 0.0544% |
 
 ### Animated inline artwork
 
 The reader keeps the published page and the captured artwork for the
 lifetime of a display request. On each tick it rebinds GraphicsCore pixels,
 replays the original commands into changed Metal regions and publishes
-those tiles. The iOS drawable also receives the visible base pixels. Each image has a one-pixel guard band. Overlapping
+those tiles. The updated drawable also receives its band of base pixels.
+Each image has a one-pixel guard band. Overlapping
 regions merge. The original transform and command order retain the paper,
 clipping and foreground content. A new display request starts with a fresh
 page. Disjoint tiles share one compiled scene per tick.
@@ -334,9 +341,9 @@ Full renders alternate the two snapshots and vary backend order.
 
 | Format | Decode 0 | Decode 1 | Metal tile | Metal full | Core Graphics full |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| GIF | 0.154 | 0.258 | 1.350 | 2.134 | 0.564 |
-| Animated WebP | 0.074 | 0.096 | 1.723 | 2.063 | 0.548 |
-| APNG | 0.080 | 0.109 | 1.707 | 2.070 | 0.551 |
+| GIF | 0.154 | 0.259 | 1.414 | 2.234 | 0.588 |
+| Animated WebP | 0.074 | 0.098 | 1.743 | 2.125 | 0.539 |
+| APNG | 0.083 | 0.111 | 1.707 | 2.147 | 0.590 |
 
 Both frames in all three formats had MAE 0.2866 and 0.0544% of pixels
 above 32 against Core Graphics.
@@ -352,13 +359,12 @@ the median of 12 calls per format, in tile, full Metal, Core Graphics order.
 
 | Format | Metal tile | Metal full | Core Graphics full | Metal time saved |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 2.688 | 7.885 | 2.565 | 65.9% |
-| Animated WebP | 2.642 | 8.072 | 2.651 | 67.3% |
-| APNG | 2.681 | 8.048 | 2.632 | 66.7% |
+| GIF | 2.708 | 8.038 | 2.614 | 66.3% |
+| Animated WebP | 2.671 | 8.024 | 2.635 | 66.7% |
+| APNG | 2.596 | 7.891 | 2.606 | 67.1% |
 
 For both sizes the regional Metal path reduced draw time compared with
-full Metal. Core Graphics was faster for the small flags. The large WebP tile and
-full Core Graphics draw differed by less than 0.01 ms.
+full Metal. Core Graphics was faster for the small flags. The large-frame comparison depends on format and scheduling.
 
 #### Renderer control and sequential decode
 
@@ -377,9 +383,9 @@ and the maximum is over all three runs. Loop times are medians against an 8.40 s
 
 | Format | Loop, s | Period p95 / max, ms | Metal tile, ms | Core Graphics full, ms |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 8.398 | 70.60 / 71.68 | 3.362 | 5.272 |
-| Animated WebP | 8.400 | 71.20 / 72.95 | 4.905 | 7.260 |
-| APNG | 8.400 | 71.07 / 73.01 | 4.529 | 6.135 |
+| GIF | 8.398 | 70.61 / 71.78 | 3.349 | 5.263 |
+| Animated WebP | 8.400 | 70.99 / 72.07 | 4.954 | 7.430 |
+| APNG | 8.400 | 71.06 / 72.55 | 4.560 | 6.197 |
 
 All 1,080 transitions produced the expected color on both paths. The
 control measures renderer completion independently of display timing.
@@ -394,9 +400,9 @@ and p95 pool 360 calls per format. All values are milliseconds.
 
 | Format | Setup | Frame 0 | Frame 60 | Frame 119 | Median | P95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| GIF | 0.116 | 13.467 | 7.936 | 7.938 | 7.919 | 8.425 |
-| Animated WebP | 0.081 | 3.067 | 3.035 | 3.105 | 3.025 | 3.137 |
-| APNG | 0.040 | 4.487 | 4.480 | 4.399 | 4.471 | 4.631 |
+| GIF | 0.111 | 13.296 | 7.970 | 7.959 | 7.937 | 8.366 |
+| Animated WebP | 0.082 | 3.095 | 3.064 | 3.042 | 3.054 | 3.137 |
+| APNG | 0.041 | 4.491 | 4.483 | 4.500 | 4.522 | 4.637 |
 
 Independent indexed decodes use the same in-memory inputs. Values are
 medians of three calls per index. The final column compares the indexed
@@ -404,9 +410,9 @@ and sequential medians at frame 119. Indices are zero-based.
 
 | Format | Indexed 0 | Indexed 60 | Indexed 119 | Speedup at 119 |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 7.981 | 334.283 | 654.291 | 82.4× |
-| Animated WebP | 3.117 | 35.470 | 67.350 | 21.7× |
-| APNG | 4.573 | 119.141 | 231.721 | 52.7× |
+| GIF | 8.028 | 333.910 | 653.968 | 82.2× |
+| Animated WebP | 3.224 | 35.851 | 67.753 | 22.3× |
+| APNG | 4.620 | 119.602 | 232.471 | 51.7× |
 
 The decoder no longer replays earlier frames on each sequential advance.
 Solid-color images exercise full-canvas work but cannot predict the cost

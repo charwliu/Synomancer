@@ -136,3 +136,27 @@ extension LayoutTests {
         }
     }
 }
+
+extension LayoutTests {
+    @MainActor
+    func testDrawablePartition() {
+        let visible = CGRect(x: 12, y: 35, width: 400, height: 600)
+        for (rect, count) in [(CGRect(x: 100, y: 90, width: 80, height: 500), 3),
+                              (CGRect(x: 0, y: 129, width: 400, height: 100), 3),
+                              (CGRect(x: 390, y: 12, width: 120, height: 600), 2),
+                              (visible, 1), (CGRect.zero, 1)] {
+            let parts = EBookTextureSlice.bands(visible, animated: rect)
+            XCTAssertEqual(parts.count, count)
+            XCTAssertEqual(parts.first?.slot, 0)
+            if visible.intersects(rect) { XCTAssertTrue(parts[0].rect.contains(visible.intersection(rect))) }
+            XCTAssertEqual(parts.reduce(CGFloat.zero) { $0 + $1.rect.width * $1.rect.height },
+                           visible.width * visible.height)
+            for (index, band) in parts.enumerated() {
+                XCTAssertTrue(visible.contains(band.rect))
+                for other in parts.prefix(index) {
+                    XCTAssertTrue(band.rect.intersection(other.rect).isEmpty)
+                }
+            }
+        }
+    }
+}

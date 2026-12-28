@@ -3,6 +3,7 @@ import SwiftUI
 import UIKit
 import Darwin
 import Metal
+@_spi(Reader) import EBookMVGRenderer
 
 /// CAMetalLayer is absent from CALayer.render(in:). Sample the center column
 /// of each final drawable and publish the result only on presentation.
@@ -15,6 +16,26 @@ private final class ColumnBytes: @unchecked Sendable {
 @MainActor enum MotionColumn {
     private static let columns = NSMapTable<CAMetalLayer, ColumnBytes>.weakToStrongObjects()
     static var presented = 0
+    static var created = 0
+    static var refreshes = 0
+    static var copied = 0
+    static var full = 0
+
+    // Compare actual base + patch blits on animation updates with copying
+    // the same visible leaf and patches into a single drawable each time.
+    static func record(_ first: Bool, _ old: EBookMetalFrame?, _ frame: EBookMetalFrame, _ rect: CGRect,
+                       _ leaf: CGRect, _ patches: [EBookMetalPatch], _ scale: CGFloat) {
+        if first { created += 1 }
+        guard old === frame, !patches.isEmpty else { return }
+        let patchPixels = patches.reduce(0) { total, patch in
+            let r = CGRect(x: (patch.origin.x * scale).rounded(), y: (patch.origin.y * scale).rounded(),
+                           width: CGFloat(patch.frame.width), height: CGFloat(patch.frame.height)).intersection(rect)
+            return total + Int(r.width * r.height)
+        }
+        copied += Int(rect.width * rect.height) + patchPixels
+        full += Int(leaf.width * leaf.height) + patchPixels
+        refreshes += 1
+    }
 
     static func capture(_ layer: CAMetalLayer, _ drawable: any CAMetalDrawable, _ blit: any MTLBlitCommandEncoder) {
         let t = drawable.texture
@@ -177,6 +198,7 @@ private func footprint() -> Int {
         reader.stop()
         session = nil
         try await Task.sleep(for: .milliseconds(400))
+        print("MOTION copies refreshes=\(MotionColumn.refreshes) pixels=\(MotionColumn.copied) full=\(MotionColumn.full) initial=\(MotionColumn.created)")
         print("MOTION drawables presented=\(MotionColumn.presented)")
         print("MOTION storage pages=\(MotionCounters.pages) sharedPages=\(MotionCounters.sharedPages) patches=\(MotionCounters.patches) sharedPatches=\(MotionCounters.sharedPatches)")
         print("MOTION done footprint=\(footprint())")

@@ -58,6 +58,13 @@ if not drawables or (backend == "system" and int(drawables[1])):
 if backend == "metal":
     if int(drawables[1]) < 180:
         sys.exit("Expected direct Metal presentations throughout playback")
+    copies = re.search(r"MOTION copies refreshes=(\d+) pixels=(\d+) full=(\d+) initial=(\d+)", text)
+    if not copies:
+        sys.exit("Missing drawable copy measurements")
+    refreshes, pixels, full, initial = map(int, copies.groups())
+    # This centered six-flag fixture fits inside one narrow strip per leaf.
+    if refreshes < 180 or not 0 < pixels < full / 2 or not 0 < initial <= 6:
+        sys.exit("Expected persistent drawable layers and localized animation blits")
     storage = re.search(r"MOTION storage pages=(\d+) sharedPages=(\d+) patches=(\d+) sharedPatches=(\d+)", text)
     if not storage:
         sys.exit("Missing Metal storage counters")

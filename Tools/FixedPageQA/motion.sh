@@ -48,6 +48,7 @@ extension EBookImagePlayback {
 SWIFT
 # Only the QA app samples the drawable. Read one column after all blits.
 sed -i '' '/^        blit.endEncoding()/i\
+        MotionColumn.record(view.rect.isNull, view.base, frame, visible, leaf, changes, scale)\
         MotionColumn.capture(layer, drawable, blit)
 ' Applications/Synomancer/Reader/EBookAnimationSurface.swift
 # Count actual publications and viewport restarts, including native fallback.

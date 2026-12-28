@@ -253,11 +253,12 @@ struct EBookReadingSurface: View {
             let raster = try await metalWindow.displayFrame(frame)
             if raster.texture == nil { _ = try raster.presentationBytes() }
             try Task.checkCancellation()
-            let updates = request.animates && player.hasAnimations ? EBookLayerUpdates() : nil
+            let animation = request.animates && player.hasAnimations
+                ? try metalWindow.animation(frame, player: player) : nil
+            let updates = animation.map { EBookLayerUpdates(bounds: $0.pixelBounds?.platformRect) }
             published = (request, raster, updates)
             Self.renderLog.debug("MVG generation \(metalWindow.generation) \(String(describing: request.mode))")
-            if let updates {
-                let animation = try metalWindow.animation(frame, player: player)
+            if let updates, let animation {
                 var playback = EBookMetalPlayback(animation: animation, player: player, scale: request.scale)
                 #if os(iOS)
                 playback.textureOnly = raster.texture != nil
@@ -2912,12 +2913,15 @@ private struct EBookSelectionHandle: View {
 // Only the slice observes patch mutations. The parent layout, native
 // responder and viewport task keep their original page identity.
 @MainActor @Observable fileprivate final class EBookLayerUpdates {
+    let bounds: CGRect?
+    init(bounds: CGRect?) { self.bounds = bounds }
     var patches = [EBookMetalPatch]()
 }
 
 struct EBookMetalOutput: Sendable {
     let raster: EBookMetalFrame
     fileprivate let updates: EBookLayerUpdates?
+    var isAnimated: Bool { updates != nil }
     let scale: CGFloat
     let origins: [EBookPageFrames.Address: CGPoint]
 }
@@ -2939,7 +2943,8 @@ private struct EBookMetalSlice: View {
                 let offset = CGPoint(x: origin.x + (crop?.minX ?? 0), y: origin.y + (crop?.minY ?? 0))
                 let patches = output.updates?.patches ?? []
                 #if os(iOS)
-                EBookTextureSlice(frame: output.raster, patches: patches, scale: output.scale,
+                EBookTextureSlice(frame: output.raster, patches: patches, animated: output.updates?.bounds,
+                                  scale: output.scale,
                                   viewport: CGRect(origin: offset, size: geometry.size))
                 #else
                 if let image = try? output.raster.systemImage() {

@@ -1321,12 +1321,20 @@ extension LayoutTests {
         let poster = try await window.display(.page(first))
         XCTAssertEqual(window.cachedBytes, 0, "Animated posters should not occupy the neighbor cache")
         let plan = try window.animation(.page(first), player: player)
+        let animated = try XCTUnwrap(plan.pixelBounds)
+        XCTAssertLessThan(animated.width, Double(poster.width) / 2)
         for index in 1...2 {
             let advanced = try await player.advance()
             XCTAssertTrue(advanced)
             let tiles = try await plan.draw()
             XCTAssertEqual(tiles.count, 6)
-            for tile in tiles { try verifyStorage(tile.image) }
+            for tile in tiles {
+                try verifyStorage(tile.image)
+                XCTAssertGreaterThanOrEqual(Double(tile.x), animated.minX)
+                XCTAssertGreaterThanOrEqual(Double(tile.y), animated.minY)
+                XCTAssertLessThanOrEqual(Double(tile.x + tile.image.width), animated.maxX)
+                XCTAssertLessThanOrEqual(Double(tile.y + tile.image.height), animated.maxY)
+            }
             let merged = try rgba(poster.width, poster.height) { context in
                 context.draw(poster, in: CGRect(x: 0, y: 0, width: poster.width, height: poster.height))
                 for tile in tiles {

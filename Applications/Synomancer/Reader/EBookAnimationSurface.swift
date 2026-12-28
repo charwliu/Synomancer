@@ -5,6 +5,8 @@ import SwiftUI
 @_spi(Reader) import EBookSystemRenderer
 
 struct EBookMetalPatch: Sendable {
+    // Identity survives copies without retaining old GPU outputs in the view.
+    let publication = UUID()
     let preparedImage: CGImage?
     var image: CGImage? { preparedImage ?? (try? frame.systemImage()) }
     let origin: CGPoint
@@ -137,19 +139,50 @@ import Metal
 struct EBookTextureSlice: View {
     let frame: EBookMetalFrame
     let patches: [EBookMetalPatch]
+    let animated: CGRect?
     let scale: CGFloat
     let viewport: CGRect
     @State private var unavailable = false
+
+    struct Band {
+        let slot: Int
+        let rect: CGRect
+    }
+
+    // Never rely on nextDrawable preserving a previous frame. Only the
+    // animated band rotates its drawables. The sides keep their last present.
+    static func bands(_ visible: CGRect, animated: CGRect?) -> [Band] {
+        let whole = [Band(slot: 0, rect: visible)]
+        guard let active = animated?.integral.intersection(visible), !active.isEmpty else { return whole }
+        let x = active.width / visible.width
+        let y = active.height / visible.height
+        guard min(x, y) <= 0.5 else { return whole }
+        let axis: CGRectEdge = x <= y ? .minXEdge : .minYEdge
+        let start = x <= y ? active.minX - visible.minX : active.minY - visible.minY
+        let length = x <= y ? active.width : active.height
+        let (before, rest) = visible.divided(atDistance: start, from: axis)
+        let (middle, after) = rest.divided(atDistance: length, from: axis)
+        return [Band(slot: 0, rect: middle), Band(slot: 1, rect: before),
+                Band(slot: 2, rect: after)].filter { !$0.rect.isEmpty }
+    }
 
     var body: some View {
         let bounds = CGRect(x: 0, y: 0, width: CGFloat(frame.width), height: CGFloat(frame.height))
         let visible = viewport.applying(CGAffineTransform(scaleX: scale, y: scale)).integral.intersection(bounds)
         if !visible.isEmpty {
             if !unavailable, frame.texture != nil, patches.allSatisfy({ $0.frame.texture != nil }) {
-                EBookDrawable(frame: frame, patches: patches, scale: scale, visible: visible) {
-                    unavailable = true
+                ZStack(alignment: .topLeading) {
+                    ForEach(Self.bands(visible, animated: animated), id: \.slot) { band in
+                        EBookDrawable(frame: frame, patches: band.slot == 0 ? patches : [],
+                                      scale: scale, visible: band.rect, leaf: visible) {
+                            unavailable = true
+                        }
+                        .frame(width: band.rect.width / scale, height: band.rect.height / scale)
+                        .offset(x: (band.rect.minX - visible.minX) / scale,
+                                y: (band.rect.minY - visible.minY) / scale)
+                    }
                 }
-                .frame(width: visible.width / scale, height: visible.height / scale)
+                .frame(width: visible.width / scale, height: visible.height / scale, alignment: .topLeading)
                 .offset(x: visible.minX / scale - viewport.minX, y: visible.minY / scale - viewport.minY)
             } else if let image = try? frame.systemImage() {
                 EBookAnimationSurface(image: image, patches: patches, scale: scale)
@@ -164,6 +197,7 @@ private struct EBookDrawable: UIViewRepresentable {
     let patches: [EBookMetalPatch]
     let scale: CGFloat
     let visible: CGRect
+    let leaf: CGRect
     let failed: @MainActor @Sendable () -> Void
 
     final class Surface: UIView {
@@ -171,7 +205,7 @@ private struct EBookDrawable: UIViewRepresentable {
         static let queue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
         weak var base: EBookMetalFrame?
         var rect = CGRect.null
-        var last = [EBookMetalPatch]()
+        var last = [UUID]()
     }
 
     func makeUIView(context: Context) -> Surface {
@@ -193,7 +227,7 @@ private struct EBookDrawable: UIViewRepresentable {
                                       width: CGFloat($0.frame.width), height: CGFloat($0.frame.height)))
         }
         guard view.base !== frame || view.rect != visible ||
-                !view.last.elementsEqual(changes, by: { $0.frame === $1.frame && $0.origin == $1.origin }) else { return }
+                !view.last.elementsEqual(changes.lazy.map(\.publication)) else { return }
         let layer = view.layer as! CAMetalLayer
         layer.contentsScale = scale
         if layer.drawableSize != visible.size { layer.drawableSize = visible.size }
@@ -228,7 +262,7 @@ private struct EBookDrawable: UIViewRepresentable {
         command.commit()
         view.base = frame
         view.rect = visible
-        view.last = changes
+        view.last = changes.map(\.publication)
     }
 }
 #endif

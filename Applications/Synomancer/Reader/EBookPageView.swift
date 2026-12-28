@@ -929,9 +929,9 @@ private struct EBookPlatformPage: UIViewRepresentable {
     // Keep the responder for gestures and accessibility, but only release
     // its bitmap if the Metal overlay covers the entire leaf, including crop.
     private var covered: Bool {
-        guard page.hasMetalAnimation, page.readingCaret == nil, page.table == nil,
+        guard page.readingCaret == nil, page.table == nil,
               page.spreadCompanion == nil, !page.artworkDrawnExternally,
-              let address = page.frameAddress, let metal, let origin = metal.origins[address],
+              let address = page.frameAddress, let metal, metal.isAnimated, let origin = metal.origins[address],
               metal.raster.texture != nil, page.layout.pages.indices.contains(page.index) else { return false }
         let bounds = CGRect(x: 0, y: 0, width: CGFloat(metal.raster.width) / metal.scale,
                             height: CGFloat(metal.raster.height) / metal.scale)
