@@ -342,7 +342,8 @@ extension RasterPlan {
                 }
             case .reference(let source) where preciseInputs.contains(index):
                 preciseInputs.insert(source)
-            case .offset(0, 0, _, _) where preciseInputs.contains(index):
+            // Translating a precise intermediate must not quantize either side.
+            case .offset where preciseInputs.contains(index):
                 preciseInputs.insert(index - 1)
             default: break
             }
@@ -392,8 +393,11 @@ extension RasterPlan {
                 break
             case .offset(let x, let y, let pixelAligned, _):
                 let dx = x * layer.scale.x, dy = y * layer.scale.y
-                try step(&self, [wide || floatOffset ? 8 : 1, Float(pixelAligned ? dx.rounded() : dx),
-                                 Float(pixelAligned ? dy.rounded() : dy)])
+                // A shared source may be floating even when this branch ends here.
+                let manual = surfaces[output].floating
+                try step(&self, [manual ? 8 : 1, Float(pixelAligned ? dx.rounded() : dx),
+                                 Float(pixelAligned ? dy.rounded() : dy)],
+                         preciseOutput: preciseInputs.contains(index))
             case .tile(let input, let output):
                 let source = (SIMD2(input.origin.x, input.origin.y) - layer.origin) * layer.scale
                 let period = SIMD2(input.size.width, input.size.height) * layer.scale

@@ -7195,21 +7195,37 @@ extension ComparisonTests {
                     ("front", clear + #"<feComposite in="\#(input)" in2="empty" operator="arithmetic" k2="\#(weight)"/>"#),
                     ("back", clear + #"<feComposite in="empty" in2="\#(input)" operator="arithmetic" k3="\#(weight)"/>"#)
                 ]
+                let front = clear + #"<feComposite in="\#(input)" in2="empty" operator="arithmetic" k2="0.5" result="half"/>"#
+                var translated: [(String, String)] = []
                 if weight == 0.25 {
-                    let front = clear + #"<feComposite in="\#(input)" in2="empty" operator="arithmetic" k2="0.5" result="half"/>"#
                     let back = clear + #"<feComposite in="empty" in2="\#(input)" operator="arithmetic" k3="0.5" result="half"/>"#
                     let copy = #"<feComposite in="half" in2="empty" operator="arithmetic" k2="1" result="copy"/>"#
+                    let shift = #"<feOffset in="half" dx="5" dy="-3" result="moved"/>"#
+                    let undo = #"<feOffset dx="-5" dy="3" result="restored"/>"#
+                    let finish = #"<feComposite in="restored" in2="empty" operator="arithmetic" k2="0.5"/>"#
+                    translated.append(("one-way", front + shift + #"<feComposite in="moved" in2="empty" operator="arithmetic" k2="0.5"/>"#))
                     cases += [
+                        ("round-trip", front + shift + undo + finish),
+                        ("round-trip-reuse", back + shift + #"<feOffset in="empty"/><feOffset in="moved"/>"# + undo + finish),
+                        ("round-trip-copy", front + copy + #"<feOffset in="copy" dx="5" dy="-3"/>"# + undo + finish),
                         ("front-back", front + #"<feComposite in="empty" in2="half" operator="arithmetic" k3="0.5"/>"#),
                         ("back-front", back + #"<feComposite in="half" in2="empty" operator="arithmetic" k2="0.5"/>"#),
                         ("copy-back", front + copy + #"<feComposite in="empty" in2="copy" operator="arithmetic" k3="0.5"/>"#),
                         ("reuse", front + #"<feOffset in="empty"/><feOffset in="half" result="alias"/><feComposite in="alias" in2="empty" operator="arithmetic" k2="0.5"/>"#)
                     ]
                 }
-                for (name, steps) in cases {
+                if weight == 0.5 {
+                    // A sibling consumes the precise half result before the final offset reads it.
+                    let sibling = #"<feComposite in="half" in2="empty" operator="arithmetic" k2="0.5"/>"#
+                    translated.append(("shared", front + sibling + #"<feOffset in="half" dx="5" dy="-3"/>"#))
+                }
+                // A one-way shift also checks direction, which a round trip cannot distinguish.
+                let centered = cases.map { ($0.0, $0.1, 32, 32) }
+                let shifted = translated.map { ($0.0, $0.1, 27, 35) }
+                for (name, steps, x, y) in centered + shifted {
                     let paint = steps.isEmpty ? "fill='\(color)'" : "fill='#39d' filter='url(#copy)'"
                     // Attenuate after rasterizing the paint, just as the filter does.
-                    let disk = #"<circle cx="32" cy="32" r="15" \#(paint) fill-opacity="\#(alpha)"/>"#
+                    let disk = #"<circle cx="\#(x)" cy="\#(y)" r="15" \#(paint) fill-opacity="\#(alpha)"/>"#
                     let content = steps.isEmpty && weight < 1 ? #"<g opacity="\#(weight)">\#(disk)</g>"# : disk
                     let drawing = try scene("""
                     <svg width="64" height="64">
