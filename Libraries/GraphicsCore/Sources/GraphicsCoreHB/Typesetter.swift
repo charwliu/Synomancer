@@ -154,7 +154,7 @@ extension HBFonts {
                     descent = ascent
                 }
                 let slack = max(0, available - line.advance)
-                let offset = switch settings.alignment {
+                let offset = switch settings.alignment(final: final) {
                 case .start: 0.0
                 case .center: slack / 2
                 case .end: slack
@@ -295,6 +295,7 @@ extension HBFonts {
                     }
                     var last = low
                     var inserted: ComposedLine?
+                    var suffix: String?
                     if low < edges.count - 1 && !settings.wrapByCharacter {
                         while last > first {
                             let edge = edges[last]
@@ -304,6 +305,7 @@ extension HBFonts {
                             if let dash = hyphens[edge], !blocked.contains(edge - 1) {
                                 let candidate = try measure(last, hyphen: dash)
                                 if candidate.advance <= available {
+                                    suffix = dash
                                     inserted = candidate
                                     break
                                 }
@@ -317,16 +319,45 @@ extension HBFonts {
                         last = low
                     }
                     var result = try inserted ?? measure(min(last, low))
-                    let next = last == edges.count - 1 ? boundary : start + edges[last]
-                    let final = last == edges.count - 1
-                    if !final, settings.alignment == .justified, result.supplements.isEmpty, result.advance < available,
-                       let mapping = result.blob.mapping, !units[edges[first]..<edges[last]].contains(9) {
+                    let limit = edges.count - 1
+                    // Try the next legal break only. A modest reduction in glue can
+                    // keep the next word or a closing punctuation mark on this row.
+                    let originalRTL = rtl
+                    if settings.alignment == .justified, last < limit, settings.allowsWrapping,
+                       !settings.wrapByCharacter, !settings.breakSpaces, groups.isEmpty,
+                       !units[edges[first]..<edges[last]].contains(9) {
+                        var candidate = last + 1
+                        while candidate < limit && candidate <= low + 4 && allowed[edges[candidate]] == 0 {
+                            candidate += 1
+                        }
+                        if candidate <= low + 4, units[edges[candidate] - 1] != 0xad,
+                           !units[edges[last]..<edges[candidate]].contains(9) {
+                            let wider = try measure(candidate)
+                            if wider.advance > available, let mapping = wider.blob.mapping {
+                                let change = try mapping.justification(available - wider.advance,
+                                    paragraphStart: start, allowed: allowed, em: initial.font.size)
+                                if !change.isEmpty {
+                                    var fitted = try measure(candidate, expansion: change)
+                                    if fitted.advance - available <= available.ulp * Double(max(8, candidate - first)) * 2 {
+                                        fitted.advance = min(available, fitted.advance)
+                                        result = fitted
+                                        last = candidate
+                                        suffix = nil
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    rtl = originalRTL
+                    let final = last == limit
+                    let next = final ? boundary : start + edges[last]
+                    if settings.alignment(final: final) == .justified, result.supplements.count == (suffix == nil ? 0 : 1),
+                       available - result.advance > 1e-7, let mapping = result.blob.mapping,
+                       !units[edges[first]..<edges[last]].contains(9) {
                         let expansion = try mapping.justification(available - result.advance,
-                                                                 paragraphStart: start, allowed: allowed)
+                            paragraphStart: start, allowed: allowed, em: initial.font.size)
                         if !expansion.isEmpty {
-                            // Distributed spacing can overshoot the slot by a few ulps.
-                            // Keep the fitted break even if reshaping genuinely expands it.
-                            var justified = try measure(min(last, low), expansion: expansion)
+                            var justified = try measure(min(last, low), hyphen: suffix, expansion: expansion)
                             let roundoff = available.ulp * Double(max(8, last - first)) * 2
                             if justified.advance - available <= roundoff {
                                 justified.advance = min(justified.advance, available)
@@ -361,29 +392,59 @@ extension HBFonts {
 }
 
 private extension TextMapping {
-    /// Prefer inter-word spaces. For unspaced writing use legal internal break
-    /// opportunities only, preserving punctuation rules and ligatures.
-    func justification(_ slack: Double, paragraphStart: Int, allowed: [UInt8]) throws -> [Int: Double] {
+    /// Distribute adjustments over shaped clusters. ICU controls legal breaks,
+    /// including opening and closing punctuation. Keep source and caret maps intact.
+    func justification(_ slack: Double, paragraphStart: Int, allowed: [UInt8], em: Double) throws -> [Int: Double] {
         let logical = clusters.sorted { $0.source.bounds.lowerBound < $1.source.bounds.lowerBound }
-        var spaces: [Int] = [], breaks: [Int] = []
+        var spaces: [Int] = [], breaks: [Int] = [], tracking: [Int] = [], punctuation: [Int] = []
         var pending: [Int] = []
         var previous: TextRange?
+        var prior = ""
         for cluster in logical {
             let span = cluster.source
-            if try span.substring() == " " {
+            let text = try span.substring()
+            if text == " " {
                 if previous != nil { pending.append(span.bounds.lowerBound) }
                 continue
             }
             if let previous {
-                let end = try span.source.convert(previous, to: .utf16).bounds.upperBound
-                if allowed[end - paragraphStart] != 0 { breaks.append(previous.bounds.lowerBound) }
-                spaces += pending
-                pending.removeAll(keepingCapacity: true)
+                let index = previous.bounds.lowerBound
+                if !pending.isEmpty {
+                    spaces += pending
+                    pending.removeAll(keepingCapacity: true)
+                } else {
+                    let end = try span.source.convert(previous, to: .utf16).bounds.upperBound
+                    if allowed[end - paragraphStart] != 0 {
+                        breaks.append(index)
+                        if "，。、：；！？）》】」』".contains(prior) || "（《【「『".contains(text) {
+                            punctuation.append(index)
+                        }
+                    } else if prior.last?.isASCII == true, prior.last?.isLetter == true,
+                              text.first?.isASCII == true, text.first?.isLetter == true {
+                        tracking.append(index)
+                    }
+                }
             }
             previous = span
+            prior = text
         }
-        let targets = spaces.isEmpty ? breaks : spaces
-        guard !targets.isEmpty else { return [:] }
-        return Dictionary(uniqueKeysWithValues: targets.map { ($0, slack / Double(targets.count)) })
+        var changes: [Int: Double] = [:]
+        var remaining = slack
+        func distribute(_ indices: [Int], limit: Double) {
+            guard !indices.isEmpty, abs(remaining) > 1e-8 else { return }
+            let step = min(limit, max(-limit, remaining / Double(indices.count)))
+            for i in indices { changes[i, default: 0] += step }
+            remaining -= step * Double(indices.count)
+        }
+        if slack < 0 {
+            distribute(spaces, limit: em * 0.09)
+            distribute(punctuation, limit: em * 0.25)
+            distribute(tracking, limit: em * 0.012)
+            return abs(remaining) < 1e-7 ? changes : [:]
+        }
+        distribute(spaces, limit: em * 0.25)
+        distribute(tracking, limit: em * 0.018)
+        distribute(breaks.isEmpty ? spaces : breaks, limit: slack)
+        return changes
     }
 }

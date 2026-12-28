@@ -191,6 +191,25 @@ final class RichTextTests: XCTestCase {
         }
     }
 
+    func testLastLineAlignmentAndBoundedCompression() throws {
+        let fonts = try fonts()
+        let input = try whole("ab cd")
+        let base = try style()
+        var paragraph = HBParagraphStyle()
+        paragraph.alignment = .justified
+        func lines(_ width: Double) throws -> [HBLine] {
+            try fonts.layout(input, defaultStyle: base, spans: [], extent: width, paragraph: paragraph)
+        }
+        let width = try XCTUnwrap(lines(200).first).advance
+        XCTAssertEqual(try lines(200)[0].origin.x, 0)
+        XCTAssertEqual(try lines(width - 0.5).count, 1)
+        XCTAssertGreaterThan(try lines(width - 8).count, 1)
+        paragraph.lastLineAlignment = .center
+        XCTAssertEqual(try lines(200)[0].origin.x, (200 - width) / 2, accuracy: 0.001)
+        paragraph.lastLineAlignment = .justified
+        XCTAssertEqual(try lines(200)[0].advance, 200, accuracy: 0.001)
+    }
+
     func testJustifiedFrameDoesNotDiscardLinesAtFractionalWidths() throws {
         let fonts = try fonts()
         let input = try whole(String(repeating: "In 2021, Bezos kicked himself upstairs to become Amazon’s chairman. ", count: 4))
@@ -445,6 +464,10 @@ extension RichTextTests {
         XCTAssertEqual(first.supplements.first?.kind, .hyphen)
         XCTAssertEqual(first.advance, width, accuracy: 0.01)
         XCTAssertTrue(try fonts.layout(soft, request: base.font, extent: 500)[0].supplements.isEmpty)
+        var disabled = HBParagraphStyle()
+        disabled.hyphenation = .disabled
+        let unhyphenated = try fonts.layout(soft, defaultStyle: base, spans: [], extent: width + 0.2, paragraph: disabled)
+        XCTAssertTrue(unhyphenated.allSatisfy { $0.supplements.isEmpty })
         guard HBHyphenation.available(for: "en-US") else { throw XCTSkip("English dictionary unavailable") }
         let input = try whole("typography")
         var paragraph = HBParagraphStyle()

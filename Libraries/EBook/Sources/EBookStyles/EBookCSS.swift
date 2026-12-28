@@ -74,7 +74,7 @@ public struct EBookCSS {
         "font-synthesis", "font-synthesis-weight",
         "font-feature-settings", "font-variant-ligatures", "direction",
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "text-orientation", "glyph-orientation-vertical",
-        "line-height", "letter-spacing", "word-spacing", "text-align", "text-indent", "vertical-align", "baseline-source",
+        "line-height", "letter-spacing", "word-spacing", "text-align", "text-align-last", "hyphens", "-webkit-hyphens", "-epub-hyphens", "text-indent", "vertical-align", "baseline-source",
         "text-combine-upright", "-epub-text-combine", "-webkit-text-combine",
         "text-decoration", "text-decoration-line", "color", "position", "inset", "top", "right", "bottom", "left", "width", "min-width",
         "max-width", "height", "min-height", "max-height", "min-inline-size", "column-span",

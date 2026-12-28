@@ -1,6 +1,7 @@
 import Foundation
 
 public enum HBHyphenation: Sendable {
+    case disabled
     /// Honor discretionary soft hyphens only.
     case manual
     /// Use each word's font language, falling back to the supplied language.
@@ -12,6 +13,7 @@ public enum HBHyphenation: Sendable {
 
     /// UTF-16 insertion offsets. Do not modify the paragraph passed to ICU or the source map.
     func opportunities(_ text: String, start: Int, styles: StyledInput) throws -> [Int: String] {
+        if case .disabled = self { return [:] }
         if case .manual = self, !text.contains("\u{ad}") { return [:] }
         let string = text as CFString
         var result: [Int: String] = [:]

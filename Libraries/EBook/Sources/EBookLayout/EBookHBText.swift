@@ -186,6 +186,8 @@ struct EBookHBText {
                 var paragraph = HBParagraphStyle()
                 paragraph.alignment = alignment == 0 ? .start : alignment == 1 ? .end : .center
                 if let authored = style.paragraph {
+                    paragraph.lastLineAlignment = authored.lastLineAlignment
+                    paragraph.hyphenation = authored.hyphenation
                     paragraph.allowsWrapping = authored.allowsWrapping
                     paragraph.breakSpaces = authored.breakSpaces
                     if orientation == .horizontal {

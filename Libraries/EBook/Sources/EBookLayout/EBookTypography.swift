@@ -294,6 +294,9 @@ public struct EBookTypography {
         var inlineRise: Double = 0
         /// @brief 段落水平对齐方式。
         var alignment: ParagraphAlignment = .natural
+        var prose = false
+        var lastAlignment: String?
+        var hyphens: String?
         /// @brief 嵌套列表项累计的起始侧缩进量。
         var listInset: Double = 0
         var listMarkerWidth: Double?
@@ -548,7 +551,18 @@ public struct EBookTypography {
                     ?? max(0, font.leading) / 2
                 strut = HBLineStrut(ascent: font.ascent + half, descent: font.descent + half)
             }
-            let key = ParagraphKey(whitespace: paragraph.whitespace, alignment: paragraph.alignment, direction: paragraph.direction,
+            var alignment = paragraph.alignment
+            if paragraph.prose, let justify = appearance.justify {
+                switch alignment {
+                case .natural, .left, .justified:
+                    if justify { alignment = .justified }
+                    else if alignment == .justified { alignment = .natural }
+                default: break
+                }
+            }
+            let key = ParagraphKey(whitespace: paragraph.whitespace, alignment: alignment,
+                                   lastAlignment: paragraph.lastAlignment, hyphens: paragraph.hyphens,
+                                   language: paragraph.language, direction: paragraph.direction,
                                    size: paragraph.size, lineHeight: paragraph.lineHeight.absolute(size: paragraph.size),
                                    strut: strut,
                                    listInset: paragraph.listInset, firstLineIndent: paragraph.firstLineIndent,
@@ -667,6 +681,9 @@ public struct EBookTypography {
             let declarations = chapter.fixedMarkup && element.namespace == EBookMarkup.svgNamespace
                 ? stylesheet.svgDeclarations(for: element) : stylesheet.declarations(for: element)
             var style = resolve(element, declarations: declarations, inherited: inherited)
+            style.prose = !chapter.fixedMarkup && documentMode == .horizontal && !tableContent.contains(parent)
+                && !style.whitespace.preservesSpaces && style.whitespace.wraps
+                && ["p", "li", "blockquote", "div", "body"].contains(element.name)
             style.listMarkerWidth = nil
             let display = declarations["display"]?.lowercased()
             if display == "none" || hidden.contains(parent) { hidden.insert(element.path) }
@@ -1781,6 +1798,20 @@ public struct EBookTypography {
                 style.firstLineIndent = length.resolve(relative: 0, em: style.size, rem: baseSize)
             }
         }
+        if let last = declarations["text-align-last"]?.lowercased() {
+            switch last {
+            case "auto", "initial": style.lastAlignment = nil
+            case "left", "right", "start", "end", "justify", "center": style.lastAlignment = last
+            default: break
+            }
+        }
+        if let value = declarations["hyphens"] ?? declarations["-webkit-hyphens"] ?? declarations["-epub-hyphens"] {
+            switch value.lowercased() {
+            case "auto", "manual", "none": style.hyphens = value.lowercased()
+            case "initial": style.hyphens = "manual"
+            default: break
+            }
+        }
         switch declarations["text-align"]?.lowercased() {
         case "center": style.alignment = .center
         case "justify": style.alignment = .justified
@@ -1964,6 +1995,9 @@ public struct EBookTypography {
         let whitespace: EBookTextBuilder.Whitespace
         /// @brief 段落文本对齐方式。
         let alignment: ParagraphAlignment
+        let lastAlignment: String?
+        let hyphens: String?
+        let language: String?
         /// @brief 段落基础书写方向。
         let direction: ParagraphDirection
         /// @brief 段落基准字号（未叠加外观缩放）。
@@ -2006,6 +2040,20 @@ public struct EBookTypography {
             case .right: .end
             case .justified: .justified
             default: .natural
+            }
+            result.lastLineAlignment = switch style.lastAlignment {
+            case "left": .start
+            case "right": .end
+            case "start": .natural
+            case "end": rtl ? .start : .end
+            case "center": .center
+            case "justify": .justified
+            default: nil
+            }
+            if style.hyphens == "none" {
+                result.hyphenation = .disabled
+            } else if style.hyphens == "auto" || (style.hyphens == nil && alignment == .justified && appearance.justify == true) {
+                result.hyphenation = .automatic(language: style.language ?? "en")
             }
             result.direction = direction == .rightToLeft ? .rightToLeft : direction == .leftToRight ? .leftToRight : .natural
             result.headIndent = max(0, head)

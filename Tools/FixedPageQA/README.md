@@ -427,3 +427,11 @@ python3 Tools/FixedPageQA/test_screen_marks.py
 起点使用 NSEvent.timestamp。终点使用 ScreenCaptureKit 完整帧的 displayTime，按主机时钟换算成秒。取窗口中央 80% 宽高范围，每行每八像素采样一次，sRGB 各通道容差为 8，匹配数最多且超过窗口像素数的 1/4000 才认定样式。仅适用于这一页和这段大面积标注。每次必须依次收到右键按下、左键按下、左键松开、目标标注发布，并在下一次操作前且松开后两秒内看到新样式。缺事件、旧色未变、首帧缺失均判失败。
 
 自动发布探针另做了启动同步。最多等待 10 秒让窗口成为前台键窗口，再等待新标注同时出现在模型和已发布页面中，初始高亮有独立的 2 秒期限。取消原来固定等待两秒后的一次性查询。初始同步版完成一次 30 次切换和末尾突发写入检查。增加键窗口等待后的复测中，窗口在第 10、13、6、5、13 步附近失去前台，均判 INVALID 并由脚本返回非零，未计入完整轮次。窗口失焦不能据此认定为以前蓝色超时的原因。
+
+### 分页与两端对齐复测
+
+macOS 的 ReaderLibraryTests 通过了 --epub-backends、--epub-narration 和 --ebook-containers。测试覆盖旧滚动偏好、无 Metal 提示、跨章定位确认、标注和朗读，以及 MOBI6 链接与文本恢复、KF8 字体与文本偏移。Kindle 测试使用构造的记录，未测商业原书的显示效果。
+
+GraphicsCoreHB 的 20 项 RichTextTests 和 EBook 的 12 项 testReflow 测试通过。另用 PBRT 第四版原书通过 testPBRT4ChapterOpeningAndCode 和 testPBRT4MetalHighlightColors。原书两项使用默认排版设置，开关效果用中英文短段落单独测量。
+
+外观中的“两端对齐”控制可重排横排正文。未设偏好时采用原书，显式关闭时取消正文的两端对齐，恢复原书排版会清除该偏好。保留居中、右对齐和预格式化内容。默认末行靠行首，作者可用 text-align-last 指定。开启时按语言尝试自动断字，缺少语言标记时使用英语，支持 hyphens 的 auto、manual、none。自动断字依赖本机可用词典。测试覆盖中英文行宽、全角标点挤压、断字开关、继承和末行样式。

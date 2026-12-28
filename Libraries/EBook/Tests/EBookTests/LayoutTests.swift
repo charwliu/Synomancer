@@ -4354,6 +4354,66 @@ final class LayoutTests: XCTestCase {
     }
     #endif
 
+    func testReflowInheritedHyphenation() throws {
+        for css in ["auto", "manual", "none"] {
+            let book = try LayoutBook(["<div lang='en-US' style='hyphens:\(css)'><p>typography</p></div>"])
+            let chapter = try book.chapter(at: 0)
+            var appearance = LayoutAppearance()
+            appearance.justify = true
+            let typography = try EBookTypography(chapter: chapter, stylesheet: EBookCSS(chapter: chapter, publication: book),
+                                                appearance: appearance, publication: book)
+            let paragraph = try XCTUnwrap(typography.attributed.attribute(.ebookHBParagraph, at: 0,
+                                                                         effectiveRange: nil) as? EBookHBParagraph)
+            switch paragraph.style.hyphenation {
+            case .automatic(let language):
+                XCTAssertEqual(css, "auto")
+                XCTAssertEqual(language, "en-US")
+            case .manual: XCTAssertEqual(css, "manual")
+            case .disabled: XCTAssertEqual(css, "none")
+            }
+        }
+    }
+
+    func testReflowJustificationAndLastLine() throws {
+        func rows(_ css: String, _ text: String, justify: Bool? = nil, width: Double = 180) throws
+            -> [(x: Double, width: Double)] {
+            let book = try LayoutBook(["<div style='font-size:16px;\(css)'><p>\(text)</p></div>"])
+            let chapter = try book.chapter(at: 0)
+            var settings = LayoutAppearance()
+            settings.justify = justify
+            let typography = try EBookTypography(chapter: chapter, stylesheet: EBookCSS(chapter: chapter, publication: book),
+                                                appearance: settings, publication: book)
+            let hb = try typography.hbText(typography.attributed, chapter: chapter, mode: .horizontal)
+            let frame = Rect2D(origin: .zero, size: .init(width: width, height: 500))
+            return try hb.frame(0..<typography.attributed.length, in: frame, mode: .horizontal, exclusions: [])
+                .map { ($0.origin.x, $0.advance) }
+        }
+        let english = try rows("hyphens:manual", "One two three four five six seven eight nine ten", justify: true)
+        XCTAssertGreaterThan(english.count, 1)
+        XCTAssertEqual(english[0].width, 180, accuracy: 0.01)
+        XCTAssertEqual(english.last?.x, 0)
+        XCTAssertLessThan(try XCTUnwrap(english.last).width, 180)
+        let chinese = try rows("text-align:justify", "一二三四五六，七八九十。春天来了。", width: 130)
+        XCTAssertGreaterThan(chinese.count, 1)
+        XCTAssertEqual(chinese[0].width, 130, accuracy: 0.01)
+        let natural = try rows("", "天地，玄")[0].width
+        let tight = try rows("text-align:justify", "天地，玄", width: natural - 1)
+        XCTAssertEqual(tight.count, 1)
+        XCTAssertEqual(tight[0].width, natural - 1, accuracy: 0.01)
+        let disabled = try rows("text-align:justify", "One two three four five six seven eight nine ten", justify: false)
+        XCTAssertLessThan(disabled[0].width, 180)
+        let center = try rows("text-align:justify;text-align-last:center", "short line")[0]
+        XCTAssertEqual(center.x * 2 + center.width, 180, accuracy: 0.01)
+        let end = try rows("text-align-last:right", "short line", justify: true)[0]
+        XCTAssertEqual(end.x + end.width, 180, accuracy: 0.01)
+        XCTAssertEqual(try rows("text-align-last:justify", "short line")[0].width, 180, accuracy: 0.01)
+        var settings = LayoutAppearance()
+        settings.justify = true
+        XCTAssertEqual(try JSONDecoder().decode(LayoutAppearance.self, from: JSONEncoder().encode(settings)).justify, true)
+        settings.restorePublicationTypography()
+        XCTAssertNil(settings.justify)
+    }
+
     func testReflowTrackingAndKerning() throws {
         func measure(_ css: String) throws -> Double {
             let book = try LayoutBook(["<p style='font-family:Arial;font-size:40px;\(css)'><span>AVAV</span></p>"])

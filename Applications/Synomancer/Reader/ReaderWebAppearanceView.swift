@@ -99,6 +99,10 @@ struct ReaderWebAppearanceView: View {
         Stepper(value: $appearance.textSize, in: ReaderWebAppearance.textSizes, step: 5) {
             Text("Text Size \(Double(appearance.textSize) / 100, format: .percent)")
         }
+        Toggle("Justify", isOn: Binding(
+            get: { appearance.justify ?? false },
+            set: { appearance.justify = $0 }
+        ))
         Picker("Line Spacing", selection: $appearance.lineSpacing) {
             Text("Book Default").tag(ReaderWebAppearance.LineSpacing.publication)
             Text("Compact").tag(ReaderWebAppearance.LineSpacing.compact)

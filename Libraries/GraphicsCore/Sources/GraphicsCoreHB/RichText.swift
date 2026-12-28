@@ -29,6 +29,13 @@ public struct HBParagraphStyle: Sendable {
     public var lineStrut: HBLineStrut?
     public var direction: HBDirection = .natural
     public var alignment: HBAlignment = .start
+    /// Nil follows alignment, except justified paragraphs end at their natural leading edge.
+    public var lastLineAlignment: HBAlignment?
+
+    func alignment(final: Bool) -> HBAlignment {
+        guard final else { return alignment }
+        return lastLineAlignment ?? (alignment == .justified ? .natural : alignment)
+    }
     /// Insets from the logical leading/trailing edges. A nil first indent inherits headIndent.
     public var firstLineHeadIndent: Double?
     public var headIndent = 0.0

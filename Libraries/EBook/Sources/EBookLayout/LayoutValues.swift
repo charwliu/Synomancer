@@ -191,6 +191,8 @@ public struct LayoutAppearance: Codable, Equatable, Sendable {
     public var lineSpacing: LineSpacing
     /// @brief 当前字距档位。
     public var letterSpacing: LetterSpacing
+    /// Nil preserves the publication alignment, including in older saved preferences.
+    public var justify: Bool?
     /// @brief 当前页边距档位。
     public var margins: Margins
     /// @brief 当前分栏模式。
@@ -211,6 +213,7 @@ public struct LayoutAppearance: Codable, Equatable, Sendable {
         textSize = 100
         lineSpacing = .publication
         letterSpacing = .publication
+        justify = nil
         margins = .publication
         columns = .automatic
     }
