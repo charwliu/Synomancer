@@ -5289,6 +5289,57 @@ final class ProgramTests: XCTestCase {
         _ = try await PDFMetalDocument(data:data).render(page:1,pixels:CGSize(width:160,height:120))
     }
 
+    @MainActor func testStandardSymbolFontsAndEditing() async throws {
+        func sample(_ base: String, _ codes: String, extra: String = "") -> Data {
+            fixture("BT /T 12 Tf 12 35 Td <\(codes)> Tj ET",
+                annotation: "/Resources << /Font << /T << /Type /Font /Subtype /Type1 /BaseFont /\(base) \(extra) >> >> >>")
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for (base, codes, text, replacement, advance) in [
+            ("Symbol", "416162A5E5", "Ααβ∞∑", "∑∞βαΑ", 722.0),
+            ("ZapfDingbats", "33342548AC", "✓✔☎★①", "①★☎✔✓", 755.0)
+        ] {
+            let defined = base == "Symbol" ? StandardSymbols.symbol : StandardSymbols.dingbats
+            XCTAssertEqual(defined.count, base == "Symbol" ? 189 : 202)
+            let all = defined.keys.sorted().map { String(format: "%02X", $0) }.joined()
+            XCTAssertEqual(try program(sample(base, all)).glyphs.count, defined.count)
+            let data = sample(base, codes)
+            let parsed = try program(data)
+            XCTAssertEqual(parsed.glyphs.count, 5)
+            XCTAssertEqual(Set(parsed.glyphs.map { $0.id.value }).count, 5)
+            XCTAssertEqual(parsed.glyphs[1].transform.tx - parsed.glyphs[0].transform.tx, advance * 0.012, accuracy: 0.02)
+            XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, text)
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.replaceBodyText([(try XCTUnwrap(runs.first), replacement)])
+            let saved = await editor.data
+            let edited = try program(saved)
+            XCTAssertEqual(edited.glyphs.map { $0.id.value }, parsed.glyphs.reversed().map { $0.id.value })
+            let hits = try await PDFReadingDocument(data: saved).find(replacement)
+            XCTAssertEqual(hits.count, 1)
+            let output = try await pixels(saved)
+            XCTAssertGreaterThan(output.filter { $0 < 128 }.count, 200)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("standard-\(base).pdf"))
+            }
+        }
+        for (base, names, codes, text) in [("Symbol", "/alpha /beta", "6162", "αβ"),
+                                           ("ZapfDingbats", "/a19 /a20", "3334", "✓✔")] {
+            let custom = sample(base, "4142", extra: "/Encoding << /Differences [65 \(names)] >>")
+            XCTAssertEqual(try PDFReadingSnapshot(data: custom).text(1).text, text)
+            let actual = try await pixels(custom)
+            let reference = try await pixels(sample(base, codes))
+            XCTAssertEqual(actual, reference)
+        }
+        let custom = try program(sample("Symbol", "6162", extra: "/FirstChar 97 /LastChar 98 /Widths [700 800]"))
+        XCTAssertEqual(custom.glyphs[1].transform.tx - custom.glyphs[0].transform.tx, 8.4, accuracy: 0.001)
+        XCTAssertThrowsError(try program(sample("Symbol", "41", extra: "/Encoding << /Differences [65 /UnknownSymbol] >>")))
+        XCTAssertThrowsError(try program(sample("ZapfDingbats", "FF")))
+    }
+
     @MainActor func testEmbeddedTrueTypeSymbolEncoding() async throws {
         let arial = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         func read(_ offset: Int, _ length: Int) -> Int {

@@ -334,6 +334,19 @@ def page_order(path):
 def decoded(path, ref):
     return subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(path)])
 
+for name, codes, text in (("Symbol", b"E5A5626141", "∑∞βαΑ"), ("ZapfDingbats", b"AC48253433", "①★☎✔✓")):
+    path = Path(sys.argv[1]) / f"standard-{name}.pdf"
+    doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+    page, = doc["pages"]
+    font = doc["qpdf"][1]["obj:" + page["object"]]["value"]["/Resources"]["/Font"]["/T"]
+    assert font["/BaseFont"] == "/" + name and "/Encoding" not in font
+    content = b" ".join(decoded(path, ref) for ref in page["contents"])
+    assert b"<%s> Tj" % codes in content and b"/ActualText" not in content
+    if shutil.which("pdftotext"):
+        result = subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"], check=True, capture_output=True)
+        assert result.stdout.strip() == text.encode() and not result.stderr, (name, result.stdout, result.stderr)
+print("Verified edited Symbol and ZapfDingbats byte encodings")
+
 # ActualText alone can make extraction appear correct. Check both the
 # edited code sequence and the expanded parent and child mappings.
 path = Path(sys.argv[1]) / "rectangular-cmap.pdf"

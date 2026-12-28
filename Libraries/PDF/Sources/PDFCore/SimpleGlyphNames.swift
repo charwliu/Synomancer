@@ -86,3 +86,37 @@ struct SimpleGlyphNames {
         return nil
     }
 }
+
+/// The two symbolic Standard 14 faces have their own byte encodings.
+/// Use scalar positions, including the private-use pieces of large operators.
+enum StandardSymbols {
+    private static func table(_ rows: [(Int, String)]) -> [Int: String] {
+        var result = [Int: String]()
+        for (start, row) in rows {
+            for (offset, scalar) in row.unicodeScalars.enumerated() {
+                result[start + offset] = String(scalar)
+            }
+        }
+        return result
+    }
+
+    static let symbol = table([
+        (0x20, " !∀#∃%&∍()∗+,−./"), (0x30, "0123456789:;<=>?"),
+        (0x40, "≅ΑΒΧΔΕΦΓΗΙϑΚΛΜΝΟ"), (0x50, "ΠΘΡΣΤΥςΩΞΨΖ[∴]⊥_"),
+        (0x60, "\u{F8E5}αβχδεφγηιϕκλμνο"), (0x70, "πθρστυϖωξψζ{|}∼"),
+        (0xA0, "€ϒ′≤⁄∞ƒ♣♦♥♠↔←↑→↓"), (0xB0, "°±″≥×∝∂•÷≠≡≈…\u{F8E6}\u{F8E7}↵"),
+        (0xC0, "ℵℑℜ℘⊗⊕∅∩∪⊃⊇⊄⊂⊆∈∉"), (0xD0, "∠∇\u{F8E8}\u{F8E9}\u{F8EA}∏√⋅¬∧∨⇔⇐⇑⇒⇓"),
+        (0xE0, "◊〈®©™∑\u{F8EB}\u{F8EC}\u{F8ED}\u{F8EE}\u{F8EF}\u{F8F0}\u{F8F1}\u{F8F2}\u{F8F3}\u{F8F4}"),
+        (0xF1, "〉∫⌠\u{F8F5}⌡\u{F8F6}\u{F8F7}\u{F8F8}\u{F8F9}\u{F8FA}\u{F8FB}\u{F8FC}\u{F8FD}\u{F8FE}")
+    ])
+
+    static let dingbats = table([
+        (0x20, " ✁✂✃✄☎✆✇✈✉☛☞✌✍✎✏"), (0x30, "✐✑✒✓✔✕✖✗✘✙✚✛✜✝✞✟"),
+        (0x40, "✠✡✢✣✤✥✦✧★✩✪✫✬✭✮✯"), (0x50, "✰✱✲✳✴✵✶✷✸✹✺✻✼✽✾✿"),
+        (0x60, "❀❁❂❃❄❅❆❇❈❉❊❋●❍■❏"), (0x70, "❐❑❒▲▼◆❖◗❘❙❚❛❜❝❞"),
+        (0x80, "❨❩❪❫〈〉❮❯❰❱〔〕❴❵"), (0xA1, "❡❢❣❤❥❦❧♣♦♥♠①②③④"),
+        (0xB0, "⑤⑥⑦⑧⑨⑩❶❷❸❹❺❻❼❽❾❿"), (0xC0, "➀➁➂➃➄➅➆➇➈➉➊➋➌➍➎➏"),
+        (0xD0, "➐➑➒➓➔→↔↕➘➙➚➛➜➝➞➟"), (0xE0, "➠➡➢➣➤➥➦➧➨➩➪➫➬➭➮➯"),
+        (0xF1, "➱➲➳➴➵➶➷➸➹➺➻➼➽➾")
+    ])
+}

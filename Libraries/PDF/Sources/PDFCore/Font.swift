@@ -30,6 +30,7 @@ final class PageFont {
     var outlineBytes = 0
     let byteCount: Int
     private var standardEncoding = false
+    private var symbolText: [Int: String]?
     private var expertEncoding = false
     private var builtInGlyphs = [Int: UInt32]()
     private var builtInText = [Int: String]()
@@ -42,6 +43,7 @@ final class PageFont {
     }
 
     func decodedCharacter(_ code: Int) -> String? {
+        if let symbolText { return symbolText[code] }
         if let custom = simpleNames?[code] { return SimpleGlyphNames.text(custom) }
         if expertEncoding { return CFFExpert.names[code].flatMap(SimpleGlyphNames.text) }
         if let text = builtInText[code] { return text }
@@ -83,7 +85,8 @@ final class PageFont {
             readingFace = ReadingFace(base, descriptor: descriptor)
             guard ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
                 "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic",
-                "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"].contains(base),
+                "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
+                "Symbol", "ZapfDingbats"].contains(base),
                 descriptor.map({ !has($0, "FontFile") && !has($0, "FontFile2") && !has($0, "FontFile3") }) ?? true
             else { throw PDFUnsupported("Type1 base font") }
             simpleNames = try SimpleGlyphNames(root)
@@ -92,12 +95,28 @@ final class PageFont {
             case "MacRomanEncoding": encoding = .macOSRoman
             case "WinAnsiEncoding": break
             case "StandardEncoding": standardEncoding = true
+            case nil where base == "Symbol": symbolText = StandardSymbols.symbol
+            case nil where base == "ZapfDingbats": symbolText = StandardSymbols.dingbats
             case nil: standardEncoding = true
             default: throw PDFUnsupported("Type1 encoding")
             }
             let system = HBSystemFonts.shared
-            let local = try system.fonts(for: "", families: [base])
-            let matched = try require(local.pdfFace(postScriptName: base), "base font")
+            let candidates = base == "ZapfDingbats" ? [base, "ZapfDingbatsITC"] : [base]
+            let local = try system.fonts(for: "", families: candidates)
+            let matched = try require(candidates.compactMap { local.pdfFace(postScriptName: $0) }.first, "base font")
+            if var table = symbolText, let overrides = simpleNames?.differences, !overrides.isEmpty {
+                // Resolve glyph names against the unmodified table so swapped
+                // names and duplicate assignments are order independent.
+                var names = [String: String]()
+                for text in table.values {
+                    guard let scalar = text.unicodeScalars.first,
+                          let id = try? local.embeddedGlyph(matched, scalar: scalar, index: 0),
+                          let name = local.embeddedGlyphName(matched, index: id.value) else { continue }
+                    names[name] = text
+                }
+                for (code, name) in overrides { table[code] = names[name] ?? SimpleGlyphNames.text(name) }
+                symbolText = table
+            }
             source = (local, matched)
             metrics = try local.face(matched).metrics
             darkened = nil
