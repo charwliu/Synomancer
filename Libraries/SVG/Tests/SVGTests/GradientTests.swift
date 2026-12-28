@@ -275,3 +275,33 @@ extension GradientTests {
         XCTAssertEqual(stroke.toUser, Affine2D(a: 24, b: 0, c: 0, d: 10, tx: 20, ty: 5))
     }
 }
+
+extension GradientTests {
+    func testCurrentColorPaintInheritanceBySVGVersion() throws {
+        func render(_ version: String) throws -> [Paint] {
+            let xml = ##"""
+            <svg \##(version) width="64" height="16" color="lime" fill="currentColor">
+              <style>.pen { stroke: url('#missing') currentColor; color: blue }</style>
+              <g class="pen">
+                <rect width="12" height="12" color="red" fill="inherit"/>
+                <rect x="16" width="12" height="12" color="red" fill="currentColor" stroke="currentColor"/>
+              </g>
+            </svg>
+            """##
+            let doc = try SVGDocument(data: Data(xml.utf8), source: "paint.svg", limits: SVGLimits())
+            return try paints(doc.scene())
+        }
+        for version in ["version='1.1'", "version='2.0'", ""] {
+            let items = try render(version)
+            XCTAssertEqual(items.count, 2)
+            guard case .color(let fill) = items.first?.fill, case .color(let stroke) = items.first?.stroke,
+                  case .color(let ownFill) = items.last?.fill, case .color(let ownStroke) = items.last?.stroke
+            else { return XCTFail("Missing paints for \(version)") }
+            let legacy = version == "version='1.1'"
+            XCTAssertEqual(fill.channels, legacy ? SIMD4(0, 1, 0, 1) : SIMD4(1, 0, 0, 1))
+            XCTAssertEqual(stroke.channels, legacy ? SIMD4(0, 0, 1, 1) : SIMD4(1, 0, 0, 1))
+            XCTAssertEqual(ownFill.channels, SIMD4(1, 0, 0, 1))
+            XCTAssertEqual(ownStroke.channels, SIMD4(1, 0, 0, 1))
+        }
+    }
+}

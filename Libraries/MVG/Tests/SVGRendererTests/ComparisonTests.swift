@@ -9981,3 +9981,34 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testSVG11CurrentColorPixels() throws {
+        let xml = ##"""
+        <svg version="1.1" width="64" height="16">
+          <defs><rect id="instance" width="12" height="12" color="red"/></defs>
+          <g fill="currentColor" color="lime">
+            <rect width="12" height="12" color="red"/>
+            <rect x="16" width="12" height="12" color="red" fill="currentColor"/>
+            <use href="#instance" x="32"/>
+            <g style="color:blue;fill:url(#absent) currentColor">
+              <path color="red" d="M48 0h12v12H48Z"/>
+            </g>
+          </g>
+        </svg>
+        """##
+        let actual = try bitmapPixels(scene(xml), 64, 16)
+        var expected = [UInt8](repeating: 0, count: 64 * 16 * 4)
+        for (slot, channel) in [1, 0, 1, 2].enumerated() {
+            for y in 0..<12 {
+                for x in 0..<12 {
+                    let index = (y * 64 + 16 * slot + x) * 4
+                    expected[index + channel] = 255
+                    expected[index + 3] = 255
+                }
+            }
+        }
+        XCTAssertEqual(actual.count, expected.count)
+        XCTAssertNil(zip(actual, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+}

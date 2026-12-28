@@ -198,3 +198,29 @@ extension GraphicsCore.Gradient {
                   spread: spread, toUser: Geometry64.compose(transform, toUser))
     }
 }
+
+extension CSSCascade {
+    // SVG 1.1 inherits a computed paint color. Later CSS resolves currentColor
+    // at use time, so preserve the keyword in unversioned and SVG 2 documents.
+    func svgStyle(for id: Int, in tree: Tree, inheriting parent: CSSComputedStyle?) throws -> CSSComputedStyle {
+        let computed = try style(for: id, in: tree, inheriting: parent)
+        guard tree.nodes[0].attributes["version"] == "1.1" else { return computed }
+        var replacements = [String: String]()
+        for key in ["fill", "stroke"] {
+            guard let token = computed[key]?.tokens else { continue }
+            let prefix: String
+            if CSSColorParser.isCurrent(token) {
+                prefix = ""
+            } else if let url = CSSSyntax.address(token[...], quoted: false),
+                      CSSColorParser.isCurrent(String(url.rest)) {
+                prefix = String(token[..<url.rest.startIndex]) + " "
+            } else { continue }
+            if case .value = computed.color("color"), let color = computed["color"] {
+                replacements[key] = prefix + color.tokens
+            } else {
+                replacements[key] = prefix + "black"
+            }
+        }
+        return replacements.isEmpty ? computed : computed.replacingTokens(replacements)
+    }
+}

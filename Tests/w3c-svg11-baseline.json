@@ -1,7 +1,6 @@
 {
   "difference": [
     "color-prop-04-t.svg",
-    "color-prop-05-t.svg",
     "coords-units-03-b.svg",
     "coords-viewattr-03-b.svg",
     "filters-blend-01-b.svg",
@@ -77,6 +76,7 @@
     "color-prop-01-b.svg",
     "color-prop-02-f.svg",
     "color-prop-03-t.svg",
+    "color-prop-05-t.svg",
     "conform-viewers-01-t.svgz",
     "coords-coord-01-t.svg",
     "coords-coord-02-t.svg",

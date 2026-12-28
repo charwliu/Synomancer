@@ -225,7 +225,7 @@ public struct SVGDocument: Sendable {
         let active = styles.filter { media.matches($0.media) }.map(\.sheet)
         let resolved = try resolvedSheets(sheets + active, resources: resources)
         let cascade = try CSSCascade(sheets: resolved, profile: .svg, viewport: size)
-        let rootStyle = try cascade.style(for: 0, in: Tree(nodes: nodes), inheriting: inherited)
+        let rootStyle = try cascade.svgStyle(for: 0, in: Tree(nodes: nodes), inheriting: inherited)
         var fontLengths: ShapeFontLengths?
         func rootLength(_ key: String, basis: Double) throws -> (used: Double?, intrinsic: Double?) {
             func resolve(_ token: String?) throws -> (Double?, Double?) {

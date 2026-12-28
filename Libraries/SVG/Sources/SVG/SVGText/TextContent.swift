@@ -367,7 +367,7 @@ final class TextContent {
                 // A nested textPath cannot start a second path or consume
                 // character positions from the valid outer text.
                 if name == "textPath" && pathID != nil { continue }
-                let css = try builder.cascade.style(for: child, in: tree, inheriting: style)
+                let css = try builder.cascade.svgStyle(for: child, in: tree, inheriting: style)
                 try collect(child, style: css, parent: font, parentSize: resolved.size,
                             path: pathID, link: target, preserve: keep, kerning: kerning, baselineShift: baselineShift,
                             dominantBaseline: dominantBaseline)

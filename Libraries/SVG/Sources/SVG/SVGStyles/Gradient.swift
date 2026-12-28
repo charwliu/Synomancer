@@ -160,7 +160,7 @@ final class GradientResolver {
         var parent = cursor.flatMap { styles[$0] } ?? inherited
         let tree = Tree(nodes: document.nodes)
         for index in chain.reversed() {
-            parent = try cascade.style(for: index, in: tree, inheriting: parent)
+            parent = try cascade.svgStyle(for: index, in: tree, inheriting: parent)
             styles[index] = parent
         }
         guard let result = parent else { throw SVGError.invalidDocument }

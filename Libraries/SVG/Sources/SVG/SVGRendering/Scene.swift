@@ -802,7 +802,7 @@ final class SceneBuilder {
                 style = match.style
                 shared = match
             } else {
-                style = try cascade.style(for: id, in: tree, inheriting: parent)
+                style = try cascade.svgStyle(for: id, in: tree, inheriting: parent)
                 if cache.entries.count < 128 {
                     let entry = PathStyle(style)
                     cache.entries[key] = entry
@@ -810,7 +810,7 @@ final class SceneBuilder {
                 }
             }
         } else {
-            style = try cascade.style(for: id, in: tree, inheriting: parent)
+            style = try cascade.svgStyle(for: id, in: tree, inheriting: parent)
         }
         let maskDefinition = node.name == "mask"
         // display on a definition does not hide its referenced content.
