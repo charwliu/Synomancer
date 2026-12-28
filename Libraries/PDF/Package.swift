@@ -19,7 +19,7 @@ let package = Package(
             "PDFObjectStore", "PDFCatalogCore", "PDFLabelCore", "GraphicsCore",
             .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
-        ]),
+        ], resources: [.copy("CMaps")]),
         // The standalone system comparison runners compile the old view adapters directly.
         .target(name: "PDF", dependencies: ["PDFLabelCore", "PDFCatalogCore"],
                 exclude: ["PDFKitLayout.swift", "PDFPageBuffer.swift", "PDFTaggedSelection.swift"]),

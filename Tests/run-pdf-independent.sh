@@ -114,6 +114,12 @@ if shutil.which("pdftotext"):
     if extracted != b"CBA":
         raise SystemExit(f"Poppler inherited CMap extraction failed: {extracted!r}")
     print("Verified inherited CMap extraction with Poppler")
+    for encoding in ("UniGB-UCS2-H", "UniGB-UCS2-V", "GBK-EUC-H", "Identity-H"):
+        path = Path(sys.argv[1]) / f"named-{encoding}.pdf"
+        text = subprocess.check_output(["pdftotext", "-enc", "UTF-8", str(path), "-"]).strip()
+        if text != "文中".encode("utf-8"):
+            raise SystemExit(f"Poppler extraction failed for {encoding}: {text!r}")
+    print("Verified edited Chinese text without ToUnicode with Poppler")
     for filename in ("opentype-cff.pdf", "type1c.pdf"):
         path = Path(sys.argv[1]) / filename
         text = subprocess.check_output(["pdftotext", str(path), "-"]).strip()

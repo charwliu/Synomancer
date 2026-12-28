@@ -7,6 +7,9 @@ struct CIDEncoding {
     private(set) var cids = [Int: Int]()
     private var lengths = [UInt8](repeating: 0, count: 256)
 
+    mutating func markPredefined() { inherited = false }
+    var collection: String?
+    var ucs2 = false
     private(set) var vertical = false
     private(set) var identity = false
     private(set) var inherited = false
@@ -19,10 +22,10 @@ struct CIDEncoding {
     init(layers: [CMapLayer]) throws {
         var ranges = Set<Int>()
         for layer in layers { try apply(layer, ranges: &ranges) }
-        inherited = identity || layers.count > 1
+        inherited = identity || collection != nil || layers.count > 1
         if identity {
             spaces = [0...65535]
-        } else if layers.count > 1 {
+        } else if inherited {
             spaces.removeAll(keepingCapacity: true)
             for code in ranges.sorted() {
                 if let last = spaces.last, last.upperBound + 1 == code, code != Self.single {
@@ -105,11 +108,25 @@ struct CIDEncoding {
                 else { throw PDFUnsupported("encoding CMap terminator") }
             }
             if let baseName, !layer.hasParentStream {
-                guard baseName == "Identity-H" || baseName == "Identity-V", !lengths.contains(1)
-                else { throw PDFUnsupported("unavailable encoding CMap base") }
-                identity = true
-                lengths = Array(repeating: 2, count: 256)
-                vertical = baseName == "Identity-V"
+                if baseName == "Identity-H" || baseName == "Identity-V" {
+                    guard !lengths.contains(1) else { throw PDFUnsupported("ambiguous identity CMap") }
+                    identity = true
+                    lengths = Array(repeating: 2, count: 256)
+                    vertical = baseName == "Identity-V"
+                } else {
+                    let base = try PredefinedCMap.encoding(baseName)
+                    for i in lengths.indices where base.lengths[i] != 0 {
+                        guard lengths[i] == 0 || lengths[i] == base.lengths[i] else {
+                            throw PDFUnsupported("ambiguous inherited codespace")
+                        }
+                        lengths[i] = base.lengths[i]
+                    }
+                    for space in base.spaces { ranges.formUnion(space) }
+                    cids.merge(base.cids) { local, _ in local }
+                    collection = base.collection
+                    ucs2 = base.ucs2
+                    vertical = base.vertical
+                }
             }
             ranges.formUnion(localRanges)
             guard localCodes.allSatisfy({ identity ? $0 < Self.single : ranges.contains($0) }) else {

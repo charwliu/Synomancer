@@ -61,8 +61,16 @@ struct UnicodeMap {
                         for key in low...high {
                             try insert(key, bytes)
                             if key != high {
-                                guard let last = bytes.last, last < 255 else { throw PDFUnsupported("CMap overflow") }
-                                bytes[bytes.count - 1] = last + 1
+                                // Adobe collection maps contain ranges crossing xxFF.
+                                // Carry within the last UTF-16BE unit only.
+                                let last = bytes.count - 1
+                                if bytes[last] == 255 {
+                                    guard bytes[last - 1] < 255 else { throw PDFUnsupported("CMap overflow") }
+                                    bytes[last - 1] += 1
+                                    bytes[last] = 0
+                                } else {
+                                    bytes[last] += 1
+                                }
                             }
                         }
                     case .array(let items) where op == "beginbfrange" && items.count == high - low + 1:
@@ -89,6 +97,21 @@ extension PageFont {
             let layers = try CMapLayer.resolve(s)
             inheritedUnicode = layers.count > 1
             unicode = try UnicodeMap(layers: layers, width: simple ? 1 : cidEncoding == nil ? 2 : 0).values
+        } else if let collection = cidCollection {
+            if let encoding = cidEncoding, encoding.ucs2 {
+                unicode = encoding.cids.keys.reduce(into: [:]) { result, code in
+                    if code < CIDEncoding.single, let scalar = Unicode.Scalar(code) { result[code] = String(scalar) }
+                }
+            } else {
+                let table = try PredefinedCMap.unicode(collection)
+                if let encoding = cidEncoding {
+                    var mapped = encoding.identity ? table : [:]
+                    for (code, cid) in encoding.cids { mapped[code] = table[cid] }
+                    unicode = mapped
+                } else {
+                    unicode = table
+                }
+            }
         } else {
             unicode = [:]
         }

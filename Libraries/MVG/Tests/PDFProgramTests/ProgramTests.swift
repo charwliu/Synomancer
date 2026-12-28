@@ -396,6 +396,80 @@ final class ProgramTests: XCTestCase {
     }
     #endif
 
+    func testPredefinedTablesAndInheritance() throws {
+        for (family, collection) in PredefinedCMap.families {
+            for mode in ["H", "V"] {
+                let map = try PredefinedCMap.encoding("\(family)-\(mode)")
+                XCTAssertEqual(map.vertical, mode == "V", family)
+                XCTAssertEqual(map.collection, collection)
+                XCTAssertFalse(map.inherited)
+                XCTAssertGreaterThan(map.cids.count, 5000)
+            }
+            let values = try PredefinedCMap.unicode(collection)
+            XCTAssertGreaterThan(values.count, 5000)
+        }
+        let carry = try UnicodeMap(Data("1 beginbfrange <01> <02> <6fff> endbfrange".utf8), width: 1)
+        XCTAssertEqual(carry.values[2], "\u{7000}")
+        XCTAssertThrowsError(try UnicodeMap(Data("1 beginbfrange <01> <02> <ffff> endbfrange".utf8), width: 1))
+        let gbk = try PredefinedCMap.encoding("GBK-EUC-H")
+        XCTAssertEqual(gbk.length(0x41), 1)
+        XCTAssertEqual(gbk.length(0xd6), 2)
+        XCTAssertEqual(gbk.cid(0xd6d0), 4559)
+        let child = try CIDEncoding(Data("/UniGB-UCS2-V usecmap 1 begincidchar <4e2d> 99 endcidchar".utf8))
+        XCTAssertTrue(child.vertical)
+        XCTAssertTrue(child.inherited)
+        XCTAssertEqual(child.cid(0x4e2d), 99)
+        XCTAssertEqual(child.cid(0x6587), 3795)
+        XCTAssertEqual(try PredefinedCMap.encoding("UniGB-UCS2-V").cid(0x4e2d), 4559)
+        XCTAssertThrowsError(try PredefinedCMap.encoding("../UniGB-UCS2-H"))
+        XCTAssertThrowsError(try CIDEncoding(Data("/GBK-EUC-H usecmap 1 begincodespacerange <81> <81> endcodespacerange".utf8)))
+    }
+
+    @MainActor func testPredefinedCIDEditingWithoutToUnicode() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        // Synthetic subset maps the two Chinese CIDs to distinct known outlines.
+        var gids = [String](repeating: "0000", count: 4560)
+        gids[4559] = "0024"
+        gids[3795] = "0025"
+        let hex = gids.joined() + ">"
+        func sample(_ encoding: String, _ codes: String, override: Bool = false) -> Data {
+            let unicode = "1 beginbfrange <4e2d> <4e2d> <0041> endbfrange 1 beginbfchar <6587> <0042> endbfchar"
+            return fixture("BT /T 10 Tf 42 54 Td <\(codes)> Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /\(encoding) \(override ? "/ToUnicode 12 0 R" : "")
+                    /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 600 /CIDToGIDMap 11 0 R
+                    /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 5 >>
+                    /FontDescriptor << /Type /FontDescriptor /FontName /ArialMT /Flags 4 /FontBBox [-665 -325 2000 1040]
+                    /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 /FontFile2 7 0 R >> >>] >>
+                    """,
+                    "<< /Filter /ASCIIHexDecode /Length \(hex.utf8.count) >>\nstream\n\(hex)\nendstream",
+                    "<< /Length \(unicode.utf8.count) >>\nstream\n\(unicode)\nendstream"
+                ])
+        }
+        for (key, codes) in [("UniGB-UCS2-H", "4e2d6587"), ("UniGB-UCS2-V", "4e2d6587"),
+                             ("GBK-EUC-H", "d6d0cec4"), ("Identity-H", "11cf0ed3")] {
+            let data = sample(key, codes)
+            XCTAssertEqual(try program(data).glyphs.map { $0.id.value }, [36, 37], key)
+            let reader = try PDFReadingDocument(data: data)
+            let matches = try await reader.find("中文")
+            XCTAssertEqual(matches.count, 1, key)
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "文中")
+            let saved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "文中", key)
+            XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [37, 36], key)
+            _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 160)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("named-\(key).pdf"))
+            }
+        }
+        let explicit = sample("UniGB-UCS2-H", "4e2d6587", override: true)
+        XCTAssertEqual(try PDFReadingSnapshot(data: explicit).text(1).text, "AB")
+        XCTAssertThrowsError(try program(sample("UniJIS-UCS2-H", "4e2d6587")))
+    }
+
     func testNamedIdentityBaseAndLocalCMapConflicts() throws {
         let identity = try CIDEncoding(Data("/Identity-V usecmap 1 begincidchar <0001> 17 endcidchar".utf8))
         XCTAssertTrue(identity.vertical)

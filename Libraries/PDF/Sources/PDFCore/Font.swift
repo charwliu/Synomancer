@@ -14,6 +14,7 @@ final class PageFont {
     private var cffIDs: [UInt16: UInt16]?
     private var cidMap: Data?
     var cidEncoding: CIDEncoding?
+    var cidCollection: String?
     var verticalMetrics: VerticalMetrics?
     var inheritedUnicode = false
     var systemInfo = "<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>"
@@ -154,8 +155,13 @@ final class PageFont {
             case "Identity-H": break
             case "Identity-V": verticalMetrics = try VerticalMetrics(font)
             default:
-                let encoding = try require(stream(root, "Encoding"), "font encoding CMap")
-                let mapping = try CIDEncoding(layers: CMapLayer.resolve(encoding))
+                let mapping: CIDEncoding
+                if let key = name(root, "Encoding") {
+                    mapping = try PredefinedCMap.encoding(key)
+                } else {
+                    let encoding = try require(stream(root, "Encoding"), "font encoding CMap")
+                    mapping = try CIDEncoding(layers: CMapLayer.resolve(encoding))
+                }
                 cidEncoding = mapping
                 if mapping.inherited, let info = dict(font, "CIDSystemInfo") {
                     func field(_ key: String) throws -> String {
@@ -165,6 +171,12 @@ final class PageFont {
                     systemInfo = try "<< /Registry <\(field("Registry"))> /Ordering <\(field("Ordering"))> /Supplement \(integer(info, "Supplement")) >>"
                 }
                 if mapping.vertical { verticalMetrics = try VerticalMetrics(font) }
+            }
+            cidCollection = cidEncoding?.collection
+            if let info = dict(font, "CIDSystemInfo"), string(info, "Registry", limit: 256) == "Adobe",
+               let ordering = string(info, "Ordering", limit: 256), PredefinedCMap.families.values.contains(ordering) {
+                guard cidCollection == nil || cidCollection == ordering else { throw PDFUnsupported("CID collection mismatch") }
+                cidCollection = ordering
             }
             var dw: CGFloat = 1000
             if CGPDFDictionaryGetNumber(font, "DW", &dw) { defaultWidth = dw }
@@ -215,7 +227,7 @@ final class PageFont {
         }
         // OCR exports use Identity-H, a ToUnicode map and descriptor metrics.
         // Their invisible text needs no outline, and must not select a substitute.
-        if !simple, name(font, "Subtype") == "CIDFontType2", stream(root, "ToUnicode") != nil,
+        if !simple, name(font, "Subtype") == "CIDFontType2", stream(root, "ToUnicode") != nil || cidCollection != nil,
            !has(descriptor, "FontFile"), !has(descriptor, "FontFile2"), !has(descriptor, "FontFile3"),
            !has(font, "CIDToGIDMap") || name(font, "CIDToGIDMap") == "Identity" {
             source = nil
