@@ -449,7 +449,8 @@ private extension VectorPath {
             let chord = end - from
             let error = (a - from) + (end - b) - chord * 0.55228475
             let span = transform.x * chord.x + transform.y * chord.y
-            guard (span * span).sum() >= 256 * 256,
+            // Include eccentric ovals whose quarter chords span 14 device tiles.
+            guard (span * span).sum() >= 224 * 224,
                   (error * error).sum() <= (chord * chord).sum() * 1e-8 else { return false }
             from = end
         }

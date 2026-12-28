@@ -6701,6 +6701,45 @@ extension ComparisonTests {
         return a - left + integral(b) - integral(a) - bottom * (b - a)
     }
 
+    func testLargeEllipticalFillCoverage() async throws {
+        // shapes/ellipse/simple-case.svg without the red underlay or frame.
+        let drawing = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <ellipse cx="90" cy="100" rx="80" ry="60" fill="#39d"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "large-ellipse", replayRegions: [
+            PixelRegion(x: 319, y: 111, width: 105, height: 98)
+        ])
+        // Integrate the upper edge of the ellipse over each first-quadrant
+        // pixel, splitting off the part completely covered by the ellipse.
+        func edge(_ y: Double) -> Double { 200 * sqrt(max(0, 1 - y * y / 22500)) }
+        func integral(_ x: Double) -> Double {
+            let u = x / 200
+            return 15000 * (u * sqrt(max(0, 1 - u * u)) + asin(u))
+        }
+        for (backend, pixels) in [try system(drawing, 500, 500), metal].enumerated() {
+            var peak = [Int](repeating: 0, count: 4)
+            for y in 100..<400 {
+                let bottom = abs(Double(y) - 249.5) - 0.5
+                for x in 25..<425 {
+                    let left = abs(Double(x) - 224.5) - 0.5
+                    let a = min(left + 1, max(left, edge(bottom + 1)))
+                    let b = min(left + 1, max(left, edge(bottom)))
+                    let area = a - left + integral(b) - integral(a) - bottom * (b - a)
+                    let i = 4 * (500 * y + x)
+                    for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                        peak[c] = max(peak[c], abs(Int(pixels[i+c]) - Int((area * value).rounded())))
+                    }
+                }
+            }
+            print("ellipse peak", backend, peak)
+            for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 16)), "channel \(c)")
+            }
+        }
+    }
+
     func testLargeCircularFillCoverage() async throws {
         for (index, shape) in [
             #"<circle cx="100" cy="100" r="80"/>"#,
