@@ -4221,6 +4221,113 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testSwiftVisibilityScreenAndPrint() async throws {
+        let size = CGSize(width: 80, height: 60)
+        func pixels(_ image: CGImage) throws -> Data { try XCTUnwrap(image.dataProvider?.data) as Data }
+        for flags in [0, 4, 32, 36] {
+            let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            let mark = PDFAnnotation(bounds: CGRect(x: 18, y: 20, width: 50, height: 30), forType: .square,
+                                     withProperties: [PDFAnnotationKey.flags: flags])
+            mark.interiorColor = .blue
+            page.addAnnotation(mark)
+            let point = CGPoint(x: 30, y: 30)
+            XCTAssertEqual(page.annotation(at: point) === mark, flags & 32 == 0)
+            let data = try doc.serialized()
+            let saved = try XCTUnwrap(PDFDocument(data: data))
+            let item = try XCTUnwrap(saved.page(at: 0)?.annotations.first)
+            XCTAssertEqual(item.shouldDisplay, flags & 32 == 0)
+            XCTAssertEqual(item.shouldPrint, flags & 4 != 0)
+            let annotations = try await PDFReadingDocument(data: data).annotations(1)
+            XCTAssertEqual(annotations.isEmpty, !item.shouldDisplay)
+            let renderer = try PDFMetalDocument(data: data)
+            let plain = try await renderer.pageImage(page: 1, width: 160, size: size, annotations: .omitted)
+            let screen = try await renderer.pageImage(page: 1, width: 160, size: size, annotations: .screen)
+            let printed = try await renderer.pageImage(page: 1, width: 160, size: size, annotations: .print)
+            XCTAssertEqual(try pixels(screen) != pixels(plain), item.shouldDisplay)
+            XCTAssertEqual(try pixels(printed) != pixels(plain), item.shouldPrint)
+        }
+    }
+
+    @MainActor func testSwiftVisibilityPreservesFlagsAndLocks() throws {
+        let source = fixture("", annotation: """
+            /Annots [<< /Subtype /Square /Rect [14 18 75 55] /F 28 >>
+                     << /Subtype /Text /Rect [12 20 22 30] >>
+                     << /Subtype /Circle /Rect [13 21 30 40] /F 128 >>]
+            """)
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let marks = try XCTUnwrap(doc.page(at: 0)?.annotations)
+        XCTAssertEqual(marks.count, 3)
+        guard marks.count == 3 else { return }
+        XCTAssertTrue(marks[1].shouldDisplay)
+        XCTAssertFalse(marks[1].shouldPrint)
+        marks[0].shouldDisplay = false
+        marks[0].shouldPrint = false
+        marks[1].shouldPrint = true
+        let saved = try XCTUnwrap(PDFDocument(data: doc.serialized()))
+        let page = try XCTUnwrap(saved.page(at: 0))
+        let entries = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.pageRef?.dictionary), "Annots"))
+        for (index, expected) in [56, 4, 128].enumerated() {
+            var raw: CGPDFDictionaryRef?
+            XCTAssertTrue(CGPDFArrayGetDictionary(entries, index, &raw))
+            XCTAssertEqual(try integer(XCTUnwrap(raw), "F"), expected)
+        }
+        let hidden = try XCTUnwrap(page.annotations.first)
+        hidden.shouldPrint = true
+        hidden.bounds.origin.x += 1
+        XCTAssertThrowsError(try saved.serialized())
+        hidden.bounds.origin.x -= 1
+        XCTAssertNoThrow(try saved.serialized())
+        marks[2].shouldPrint = true
+        XCTAssertThrowsError(try doc.serialized())
+    }
+
+    @MainActor func testSwiftVisibilitySharedLinkIsPageLocal() throws {
+        let list = "/Annots [12 0 R]"
+        let source = fixture("", annotation: list, second: "", secondAnnotation: list, extraObjects: [
+            "<< /Subtype /Link /Rect [15 15 65 25] /F 32 /A << /S /URI /URI (https://example.org/) >> >>"
+        ])
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let link = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+        link.shouldPrint = true
+        let saved = try XCTUnwrap(PDFDocument(data: doc.serialized()))
+        for index in 0...1 {
+            let item = try XCTUnwrap(saved.page(at: index)?.annotations.first)
+            XCTAssertFalse(item.shouldDisplay)
+            XCTAssertEqual(item.shouldPrint, index == 0)
+            XCTAssertEqual(item.url?.absoluteString, "https://example.org/")
+        }
+    }
+
+    @MainActor func testSwiftVisibilityWidgetAndLink() throws {
+        let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let widget = PDFAnnotation(bounds: CGRect(x: 15, y: 40, width: 60, height: 20), forType: .widget, withProperties: nil)
+        widget.fieldName = "Name"
+        widget.widgetStringValue = "Amy"
+        let link = PDFAnnotation(bounds: CGRect(x: 15, y: 15, width: 50, height: 10), forType: .link, withProperties: nil)
+        link.url = URL(string: "https://example.org/")
+        for item in [widget, link] {
+            item.shouldDisplay = false
+            item.shouldPrint = false
+            page.addAnnotation(item)
+        }
+        let saved = try XCTUnwrap(PDFDocument(data: doc.serialized()))
+        let items = try XCTUnwrap(saved.page(at: 0)?.annotations)
+        XCTAssertEqual(items.count, 2)
+        for item in items {
+            XCTAssertFalse(item.shouldDisplay)
+            XCTAssertFalse(item.shouldPrint)
+            item.shouldDisplay = true
+            item.shouldPrint = true
+        }
+        let result = try XCTUnwrap(PDFDocument(data: saved.serialized()))
+        let final = try XCTUnwrap(result.page(at: 0)?.annotations)
+        XCTAssertTrue(final.allSatisfy { $0.shouldDisplay && $0.shouldPrint })
+        XCTAssertEqual(final.first { $0.type == "Widget" }?.widgetStringValue, "Amy")
+        XCTAssertEqual(final.first { $0.type == "Link" }?.url, link.url)
+    }
+
     @MainActor func testSwiftReviewMetadataRoundTrip() throws {
         let date = Date(timeIntervalSince1970: 1700000000)
         let original = try XCTUnwrap(PDFDocument(data: fixture("")))

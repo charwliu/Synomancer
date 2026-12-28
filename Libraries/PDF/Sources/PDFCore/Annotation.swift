@@ -76,6 +76,7 @@ public struct PDFAnnotationKey: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let contents = Self(rawValue: "/Contents")
+    public static let flags = Self(rawValue: "/F")
     public static let textLabel = Self(rawValue: "/T")
     public static let date = Self(rawValue: "/M")
 }
@@ -90,11 +91,24 @@ public final class PDFAnnotation {
         get { author }
         set { if type != "Widget" && type != "Link" { author = newValue } }
     }
+    private(set) var annotationFlags = 4
+    private var originalFlags = 0
+    public var shouldDisplay: Bool {
+        get { annotationFlags & 32 == 0 }
+        set { annotationFlags = newValue ? annotationFlags & ~32 : annotationFlags | 32 }
+    }
+    public var shouldPrint: Bool {
+        get { annotationFlags & 4 != 0 }
+        set { annotationFlags = newValue ? annotationFlags | 4 : annotationFlags & ~4 }
+    }
+
     private var author: String?
     private var originalAuthor: String?
     private var originalDate: Date?
 
-    fileprivate func loadMetadata(_ item: Dict) {
+    fileprivate func loadMetadata(_ item: Dict) throws {
+        originalFlags = try has(item, "F") ? integer(item, "F") : 0
+        annotationFlags = originalFlags
         userName = PDFCore.string(item, "T")
         var value: CGPDFStringRef?
         if CGPDFDictionaryGetString(item, "M", &value), let value, CGPDFStringGetLength(value) <= 128 {
@@ -113,6 +127,10 @@ public final class PDFAnnotation {
 
     fileprivate func metadataChanges() throws -> AnnotationMetadata {
         var change = AnnotationMetadata()
+        if original == nil || annotationFlags != originalFlags {
+            change.restoresDisplay = originalFlags & 32 != 0 && shouldDisplay
+            change.fields["F"] = Data(String(annotationFlags).utf8)
+        }
         if originalAuthor != userName {
             if let userName {
                 guard userName.utf8.count <= 1024 else { throw PDFUnsupported("annotation author") }
@@ -316,6 +334,10 @@ public final class PDFAnnotation {
             startPoint = CGPoint(x: 0.5, y: 0.5)
             endPoint = CGPoint(x: bounds.width - 0.5, y: bounds.height - 0.5)
         }
+        if let value = (properties?[PDFAnnotationKey.flags] ?? properties?["/F"]) as? NSNumber,
+           let flags = Int(exactly: value), (0...1_000_000).contains(flags) {
+            annotationFlags = flags
+        }
         userName = (properties?[PDFAnnotationKey.textLabel] ?? properties?["/T"]) as? String
         modificationDate = (properties?[PDFAnnotationKey.date] ?? properties?["/M"]) as? Date
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
@@ -386,6 +408,7 @@ public final class PDFAnnotation {
         if let originalOpacity, components[3] == 1 { alpha = originalOpacity }
         var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
+        result.annotationFlags = annotationFlags
         result.omitAuthor = userName == nil
         if type == "Line" { result.lineEnds = (startLineStyle, endLineStyle) }
         if type == "Ink" || isShape {
@@ -633,7 +656,7 @@ extension PDFPage {
                 mark.originalBorder = mark.border?.copy() as? PDFBorder
             }
             mark.contents = PDFCore.string(item, "Contents")
-            mark.loadMetadata(item)
+            try mark.loadMetadata(item)
             if mark.isShape {
                 do { try mark.loadShapeColors(item) }
                 catch is PDFUnsupported { mark.supportsRedraw = false }
@@ -657,7 +680,7 @@ extension PDFPage {
     }
 
     public func annotation(at point: CGPoint) -> PDFAnnotation? {
-        annotations.last { $0.bounds.contains(point) }
+        annotations.last { $0.shouldDisplay && $0.bounds.contains(point) }
     }
 
     public func addAnnotation(_ annotation: PDFAnnotation) {
@@ -696,7 +719,8 @@ extension PDFPage {
                 let recolor = original.map { mark.color != $0.color } ?? mark.assignedColor
                 let comment = mark.contents != original?.contents
                 let preserveBounds = original?.bounds == mark.bounds
-                if metadata.isEmpty, !changed, !comment, !recolor, !mark.changedBorder, preserveBounds { continue }
+                let metadataOnly = !changed && !comment && !recolor && !mark.changedBorder && preserveBounds
+                if metadataOnly && metadata.isEmpty { continue }
                 let box = mark.bounds.applying(try reader.geometry(index + 1).userToPage)
                 var edit: PDFEdit
                 if let original {
@@ -708,6 +732,7 @@ extension PDFPage {
                 edit.linkPatch.preserveBounds = preserveBounds
                 edit.linkPatch.fields = metadata.fields
                 edit.metadata = metadata
+                if metadataOnly { edit.metadata.mode = .only }
                 if mark.changedBorder {
                     let stroke = try mark.border?.validated(allowZero: true) ?? AnnotationStroke(width: 0, dash: [])
                     edit.linkPatch.fields["BS"] = Data(try stroke.dictionary.utf8)

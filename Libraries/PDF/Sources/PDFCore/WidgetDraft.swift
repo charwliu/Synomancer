@@ -156,7 +156,7 @@ struct WidgetDraft {
                     let (page, mark) = pending[index]
                     let b = mark.bounds, draft = mark.draft
                     let rect = try "\(pointString(b.origin)) \(pointString(CGPoint(x: b.maxX, y: b.maxY)))"
-                    var body = "<< /Type /Annot /Subtype /Widget /F 4 /Rect [\(rect)] /P \(store.pages[page].token) \(binding)"
+                    var body = "<< /Type /Annot /Subtype /Widget /F \(mark.annotationFlags) /Rect [\(rect)] /P \(store.pages[page].token) \(binding)"
                     if let date = try mark.checkedDate() { body += " /M (\(snapshotDate(date)))" }
                     if draft.type == .button {
                         let active = draft.state == .onState || (draft.unison && selected == draft.on)

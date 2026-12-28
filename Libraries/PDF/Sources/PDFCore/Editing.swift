@@ -56,6 +56,7 @@ public enum PDFPageEdit: Sendable {
 struct AnnotationMetadata: Sendable {
     enum Mode: Sendable { case combined, only, widget }
     var mode = Mode.combined
+    var restoresDisplay = false
     var fields = [String: Data]()
     var removing = Set<String>()
     var isEmpty: Bool { fields.isEmpty && removing.isEmpty }
@@ -443,7 +444,7 @@ struct AnnotationWriter {
                 encoded.append(value.raw)
             }
         } else {
-            encoded.append(Data(" /F 4".utf8))
+            encoded.append(Data(" /F \(snapshot?.annotationFlags ?? 4)".utf8))
         }
         encoded.append(Data(" >>".utf8))
         try store.replace(annotation, with: encoded)
@@ -632,7 +633,7 @@ public actor PDFEditingDocument {
             var changing = Set<Int>(), deleting = Set<Int>(), replying = Set<Int>()
             for edit in edits {
                 switch edit.action {
-                case .move(let i, _), .comment(let i, _):
+                case .move(let i, _), .comment(let i, _), .reshapeLink(let i, _, _):
                     if edit.metadata.mode != .widget { changing.insert(i) }
                 case .remove(let i): deleting.insert(i)
                 case .reply(let i, _, _): replying.insert(i)
@@ -718,7 +719,7 @@ public actor PDFEditingDocument {
                     }
                     var annotation = try relations.fields[i] ?? store.dictionary(old[i])
                     for key in edit.metadata.removing { annotation.removeValue(forKey: key) }
-                    let flags = try annotation["F"].map { try require($0.integer) } ?? 0
+                    let flags = try annotation["F"].map { try require(store.resolve($0).integer) } ?? 0
                     if edit.metadata.mode == .widget {
                         // Preserve the original reference shared with the AcroForm field tree.
                         var item: Dict?
@@ -727,8 +728,9 @@ public actor PDFEditingDocument {
                               let item, annotation["P"] == nil || annotation["P"]?.reference == ref,
                               edit.metadata.fields["T"] == nil, !edit.metadata.removing.contains("T")
                         else { throw PDFUnsupported("widget metadata") }
-                        let field = try WidgetInfo(item).field
-                        guard !field.readOnly, !field.password else { throw PDFUnsupported("protected widget") }
+                        let info = try WidgetInfo(item)
+                        guard !info.metadataReadOnly, !info.field.password,
+                              flags & 32 == 0 || edit.metadata.fields["F"] != nil else { throw PDFUnsupported("protected widget") }
                         try store.replace(widget, with: PDFObjectStore.encode(annotation, replacing: edit.metadata.fields))
                         continue
                     }
@@ -762,8 +764,10 @@ public actor PDFEditingDocument {
                         let form = try GeneratedAppearance(item, replacement: text).write(to: store)
                         return Data("<< /N \(form.token) >>".utf8)
                     }
+                    let visible = flags & 3 == 0 && (flags & 32 == 0 || edit.metadata.restoresDisplay)
                     if subtype == "Link" {
-                        guard flags & (1 | 2 | 32) == 0, annotation["AA"] == nil,
+                        let flagsOnly = edit.metadata.mode == .only && edit.metadata.fields["F"] != nil
+                        guard visible || (flagsOnly && flags & 3 == 0), annotation["AA"] == nil,
                               annotation["IRT"] == nil, annotation["StructParent"] == nil else {
                             throw PDFUnsupported("protected link")
                         }
@@ -772,7 +776,7 @@ public actor PDFEditingDocument {
                             let updated = try store.reshapeLink(annotation, box: box, geometry: PageGeometry(page),
                                                                 target: link, landing: edit.landing ?? linkLanding,
                                                                 zoom: edit.zoom, changes: edit.linkPatch)
-                            if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
+                            try store.replace(require(relations.refs[i]), with: updated)
                         case .retarget(_, let link):
                             let updated = try link.updating(annotation, store: store)
                             if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
@@ -788,14 +792,14 @@ public actor PDFEditingDocument {
                         let id = try require(relations.refs[i])
                         try store.replace(id, with: PDFObjectStore.encode(annotation, replacing: edit.metadata.fields))
                     } else if case .move(_, let delta) = edit.action {
-                        guard flags & (1 | 2 | 32) == 0 else { throw PDFUnsupported("hidden annotation") }
+                        guard visible else { throw PDFUnsupported("hidden annotation") }
                         let updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
                                                                 size: PageGeometry(page).size, appearance: missingAppearance(),
                                                                 metadata: edit.metadata.fields)
                         if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
                         if let mark = edit.redraw {
-                            guard flags & (1 | 2 | 32) == 0, let ref = relations.refs[i],
+                            guard visible, let ref = relations.refs[i],
                                   !["A", "AA", "AS", "RC", "Rotate", "Path", "Measure"].contains(where: { annotation[$0] != nil })
                             else { throw PDFUnsupported("protected or complex annotation appearance") }
                             let redraw = AnnotationWriter(store: store, page: writer.page, map: .identity)
@@ -832,7 +836,7 @@ public actor PDFEditingDocument {
                         }
                         let updated: Data
                         if let delta = edit.commentTranslation {
-                            guard flags & (1 | 2 | 32) == 0 else { throw PDFUnsupported("hidden annotation") }
+                            guard visible else { throw PDFUnsupported("hidden annotation") }
                             updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
                                 size: geometry.size, appearance: nil, metadata: changes)
                         } else {

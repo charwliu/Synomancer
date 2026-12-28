@@ -156,6 +156,7 @@ func string(_ d: Dict, _ key: String, limit: Int = 1 << 20) -> String? {
 
 /// The dictionaries are borrowed from the current CGPDFDocument only.
 struct WidgetInfo {
+    let metadataReadOnly: Bool
     let field: PDFReadingField
     let flags: Int
     let hierarchy: [Dict]
@@ -196,8 +197,9 @@ struct WidgetInfo {
         let names = chain.reversed().compactMap { string($0, "T") }
         let locked = chain.contains { has($0, "A") || has($0, "AA") }
         let annotationFlags = try has(item, "F") ? integer(item, "F") : 0
+        metadataReadOnly = locked || flags & 1 != 0 || annotationFlags & 0x2c3 != 0
         field = .init(name: names.joined(separator: "."), type: type, value: value,
-                      readOnly: locked || flags & 1 != 0 || annotationFlags & 0x2e3 != 0,
+                      readOnly: metadataReadOnly || annotationFlags & 32 != 0,
                       password: password, choice: choice, isCheckbox: checkbox, isRadioButton: radio,
                       isSelected: radio ? (name(item, "AS") ?? "Off") != "Off" : checkbox && (value ?? "Off") != "Off",
                       allowsDeselect: checkbox || (radio && flags & 16384 == 0))

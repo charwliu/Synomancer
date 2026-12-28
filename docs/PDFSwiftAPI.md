@@ -71,6 +71,7 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - `findString` 逐页搜索。`findString(_:fromSelection:withOptions:)` 从已选范围之后查找首个匹配，指定 `.backwards` 时从范围之前向前查找。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。
 - `PDFPage.annotations` 包含暂存的修改。`dataRepresentation()` 和 `write(to:)` 合并批注后生成增量更新。`pageRef` 和 `documentRef` 仍指向打开时的页面与文档。重新打开保存的结果可读取新原始对象。增量保存保留历史字节，不适用于安全涂黑。
 - 支持新建文本便签、自由文本、矩形、圆形、直线、手写笔迹及高亮、下划线、删除线和波浪线。已有可编辑批注支持修改备注、平移和移除，受原文件权限及关联对象限制。平移会同步更新页面坐标中的顶点和笔迹，可同时修改 `contents`。文字标记、直线、矩形和圆形还支持修改 `bounds` 尺寸和 `color`。保存时重建标准外观并保留批注标识、作者、弹窗和回复。移出页面、修改受保护批注或重绘不支持的复杂样式时，序列化失败。需要详细错误时使用 `try document.serialized()`。
+- 批注、链接和表单控件支持独立设置 `shouldDisplay` 和 `shouldPrint`。新建时默认两者均为真，可通过 `PDFAnnotationKey.flags` 指定初值。读取未提供 `/F` 的批注时默认显示、不打印。两个开关只改变 NoView 和 Print 位，保留锁定等标志。关闭显示后仍能从 `annotations` 读取并恢复显示，`annotation(at:)` 会跳过该批注。
 - 普通标记批注通过 `userName` 和 `modificationDate` 读写作者与修改时间。新建时也可用 `PDFAnnotationKey.textLabel` 和 `.date` 传入字符串和 `Date`。默认不填入系统用户名或当前时间。作者最多 1024 个 UTF-8 字节，写入日期使用 UTC，精确到秒。设为 `nil` 可删除已读取的相应字段。仅修改这两个字段会保留原有外观、创建时间与回复。链接和表单控件仅支持修改时间，控件的 `/T` 仍由 `fieldName` 表示。
 - 直线批注使用 `.line`。相对批注矩形左下角设置 `startPoint` 和 `endPoint`，两个端点须在矩形内且不能重合。用 `startLineStyle` 和 `endLineStyle` 分别设置 `PDFLineStyle` 的 `.none`、`.square`、`.circle`、`.diamond`、`.openArrow` 或 `.closedArrow`。可调用 `PDFAnnotation.name(for:)` 和 `PDFAnnotation.lineStyle(fromName:)` 转换带斜杠的名称。线端外观受批注矩形裁剪，请为装饰留出空间。暂不支持重绘带引线、测量或说明文字的复杂直线。
 - 矩形、圆形和直线的封闭线端可以读写 `interiorColor`。设为 `nil` 清除填充，填充与描边可分别指定透明度。已有的灰度、RGB 和 CMYK 填充在只修改边框时保留原颜色数组。写出时同步更新 `/IC`、透明度和标准外观。
