@@ -1,5 +1,5 @@
 HarfBuzz 15.2.0 source subset from https://github.com/harfbuzz/harfbuzz/tree/15.2.0.
-SwiftPM compiles the upstream src/harfbuzz.cc amalgamation with the native OpenType backend.
+SwiftPM compiles the upstream src/harfbuzz.cc amalgamation with HAVE_CORETEXT for installed font access. The Swift bridge requests only the OpenType shaper.
 See COPYING for the upstream license.
 
 Source archive SHA-256

@@ -1,10 +1,122 @@
 import Foundation
 import GraphicsCore
-@_spi(PDFText) import GraphicsCoreHB
-@_spi(PDFText) import GraphicsCoreHBCG
+@_spi(PDFText) @testable import GraphicsCoreHB
+import CoreText
+@_spi(PDFText) @_spi(QuartzText) import GraphicsCoreHBCG
 import XCTest
 
 final class SystemFontsTests: XCTestCase {
+    private func shape(_ text: String, family: String, weight: Double) throws -> TextBlob {
+        let catalog = HBSystemFonts.shared
+        let fonts = try catalog.fonts(for: text, families: [family], languages: ["zh-Hans"])
+        let request = try FontRequest(descriptor: .init(families: [family], weight: weight),
+                                      size: 32, style: .normal, language: "zh-Hans", script: nil,
+                                      features: FontFeatures([:]), orientation: .horizontal)
+        return try fonts.shape(TextIndexMap(text).range(0..<text.utf8.count, in: .utf8), request: request)
+    }
+
+    func testHeitiRejectsSubstitutionAndBoundsRetry() {
+        let substitute = CTFontCreateWithName("PingFangSC-Light" as CFString, 32, nil)
+        var attempts = [String]()
+        for region in ["SC", "TC"] {
+            for style in ["Light", "Medium"] {
+                let name = "STHeiti\(region)-\(style)"
+                attempts.removeAll()
+                XCTAssertNil(InstalledFace(name) { key in
+                    attempts.append(key)
+                    return substitute
+                })
+                XCTAssertEqual(attempts, [name, "Heiti \(region) \(style)"])
+            }
+        }
+    }
+
+    func testHeitiRetryAndShaping() throws {
+        let catalog = HBSystemFonts.shared
+        var checked = 0
+        for region in ["SC", "TC"] {
+            for (style, weight) in [("Light", 300.0), ("Medium", 500.0)] {
+                let name = "STHeiti\(region)-\(style)"
+                let full = "Heiti \(region) \(style)"
+                let exact = CTFontCreateWithName(full as CFString, 32, nil)
+                guard CTFontCopyPostScriptName(exact) as String == name else { continue }
+                let recovered = InstalledFace(name) { key in
+                    key == full ? exact : CTFontCreateWithName("PingFangSC-Light" as CFString, 32, nil)
+                }
+                XCTAssertEqual(recovered?.postScript, name)
+                XCTAssertEqual(recovered?.weight, weight)
+                for key in [name, full, "Heiti " + region] {
+                    let blob = try shape("黑体黑體", family: key, weight: weight)
+                    let run = try XCTUnwrap(blob.runs.first)
+                    XCTAssertEqual(catalog.matches(name), [run.font], key)
+                    XCTAssertEqual(blob.runs.count, 1)
+                    XCTAssertEqual(run.glyphs.count, 4)
+                    for glyph in run.glyphs {
+                        XCTAssertNotEqual(glyph.id.value, 0)
+                        XCTAssertFalse(try XCTUnwrap(blob.fonts.outline(glyph.id, in: run.font)).isEmpty)
+                    }
+                }
+                checked += 1
+            }
+        }
+        if checked == 0 { throw XCTSkip("Requires installed Heiti") }
+    }
+
+    func testInstalledNamedInstanceRetainsExactWeight() throws {
+        let family = "PingFang SC"
+        let fonts = try HBSystemFonts.shared.fonts(for: "字", families: [family])
+        let base = try XCTUnwrap(fonts.ordered.first { $0.postScriptName == "pingfangsc-regular" })
+        let request = try FontRequest(descriptor: .init(families: [family], weight: 700), size: 32,
+                                      style: .normal, language: "zh-Hans", script: nil,
+                                      features: FontFeatures([:]), orientation: .horizontal)
+        let bold = try base.instance(for: request, named: nil, embolden: 0.03)
+        XCTAssertTrue(bold === base)
+        XCTAssertEqual(fonts.drawingFont(bold.id)?.postScriptName as String?, "PingFangSC-Regular")
+        XCTAssertEqual(fonts.graphicsFont(bold.id)?.postScriptName as String?, "PingFangSC-Regular")
+    }
+
+    func testInstalledNamedFaces() throws {
+        let catalog = HBSystemFonts.shared
+        let cases: [(String, Double, String)] = [
+            ("Kaiti SC", 400, "STKaitiSC-Regular"), ("Kaiti SC", 700, "STKaitiSC-Bold"),
+            ("Kaiti SC", 900, "STKaitiSC-Black"), ("Libian SC", 400, "STLibianSC-Regular")
+        ] + ["Ultralight", "Thin", "Light", "Regular", "Medium", "Semibold"].enumerated().map {
+            ("PingFang SC", Double($0.offset + 1) * 100, "PingFangSC-" + $0.element)
+        }
+        var checked = 0
+        for (family, weight, name) in cases where !catalog.matches(name).isEmpty {
+            let blob = try shape("汉", family: family, weight: weight)
+            let run = try XCTUnwrap(blob.runs.first)
+            XCTAssertEqual(catalog.matches(name), [run.font], name)
+            let glyph = try XCTUnwrap(run.glyphs.first)
+            XCTAssertFalse(try XCTUnwrap(blob.fonts.outline(glyph.id, in: run.font)).isEmpty)
+            let fonts = try XCTUnwrap(blob.fonts as? HBFonts)
+            XCTAssertEqual(fonts.graphicsFont(run.font)?.postScriptName as String?, name)
+            checked += 1
+        }
+        if checked == 0 { throw XCTSkip("Requires installed Apple CJK fonts") }
+    }
+
+    func testHandwrittenTraditionalFallbackKeepsFamilyAndWeight() throws {
+        let catalog = HBSystemFonts.shared
+        var checked = 0
+        for (family, regular, bold) in [("Hannotate", "W5", "W7"), ("HanziPen", "W3", "W5")] {
+            for (weight, suffix) in [(400.0, regular), (700.0, bold)] {
+                let tc = family + "TC-" + suffix
+                let sc = family + "SC-" + suffix
+                guard !catalog.matches(tc).isEmpty, !catalog.matches(sc).isEmpty else { continue }
+                let expected = [catalog.matches(tc), catalog.matches(sc), catalog.matches(tc)]
+                for name in [family + " TC", tc] {
+                    let blob = try shape("繁简繁", family: name, weight: weight)
+                    XCTAssertEqual(blob.runs.map { [$0.font] }, expected, name)
+                    XCTAssertTrue(blob.runs.flatMap(\.glyphs).allSatisfy { $0.id.value != 0 })
+                }
+                checked += 1
+            }
+        }
+        if checked == 0 { throw XCTSkip("Requires installed SC and TC handwriting faces") }
+    }
+
     func testSimplifiedChineseWithoutInstalledFonts() throws {
         #if os(iOS)
         let catalog = HBSystemFonts.shared

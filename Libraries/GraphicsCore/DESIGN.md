@@ -12,8 +12,14 @@
 
 GraphicsCoreHB 是独立的塑形与排版产品，使用包内 CHarfBuzz、CTextBoundary 和共享 GraphicsCore 类型。它随 SwiftPM 构建。九包校验从两个 SDK 的实际公开符号图计算接口指纹，另用宿主传入的字体请求、字体集合和路径编译下列两个示例。[HarfBuzz 来源与许可证](Sources/CHarfBuzz/README.md)
 
+[系统字面](Sources/GraphicsCoreHB/InstalledFace.swift) 通过启用 HAVE_CORETEXT 的 CHarfBuzz 访问 Apple 平台已安装字体。iPad 宿主使用 Use Installed Fonts 的 app-usage 权限，不主动下载字体。默认系统目录之外的自定义目录保持隔离。按 PostScript 名核对实际字面，拒绝系统静默替换，再结合样式名、轴和字重特征选面。Core Text 提供字面、度量和轮廓，塑形显式限定为 HarfBuzz ot，MVG 使用 Metal 绘制矢量轮廓。
+
+Heiti SC 和 Heiti TC 的 Light、Medium 四个静态字面可能在首次枚举时缺席。系统目录快照将四个 PostScript 名与枚举结果去重，逐一探测。首次失败按完整英文名重试一次。只有 Core Text 返回的 PostScript 名和 HarfBuzz 读取的 OpenType name ID 6 都匹配目标时才注册系统字面。连续失败时保留已有文件字面，不将苹方登记为黑体。此项双重校验仅用于这四个静态字面，可变字体的不同实例可能共用默认名称表。
+
+Hannotate TC 和 HanziPen TC 缺字时，在显式候选之后、通用回退之前尝试同族 SC 对应字重，保留原字符和字素边界。只允许主家族时不跨家族补字。验收分开记录字面覆盖、回退来源、缺字、空轮廓和 Metal 空白。扩展区覆盖取决于设备已安装的字体，不能从开发机覆盖率推断 iPad 覆盖率。
+
 [HBFonts.layout](Sources/GraphicsCoreHB/Typesetter.swift) 支持统一样式和富文本两种入口。
-调用方传入字体文件，系统 ICU 通过 CTextBoundary 提供双向算法和断行机会。
+调用方可传入字体文件，系统 ICU 通过 CTextBoundary 提供双向算法和断行机会。
 横排按段落解析方向，软换行继承段落上下文。竖排沿正 y 轴推进，列按书写方向排列。
 当整词无法放入一行时按字素换行，至少容纳一个完整字素。
 每行的 `consumed` 包含行末换行符和溢出的普通空格，`mapping.coverage` 仅覆盖实际排版的文字。
@@ -624,3 +630,9 @@ public enum GraphicsCG {
 几何、颜色、画刷与描边已进入纯值产品。图片、字体、文本映射和 GraphicsCoreCG 完成第二阶段接入。GraphicsCoreCT 已提供注册、回退、塑形和轮廓提取。各消费包的接入范围由各自的实施进展说明。
 
 - [平台测试](Tests/GraphicsCoreCTTests/FontsTests.swift) 包含系统字体及两份自制的最小 TrueType 样本。样本的家族名、面名和字形编号相同，A 是宽度分别为 400 和 800 单位的三角形，每 em 1000 单位，用于检验文档隔离、数据修订、并发注册和快照持有。测试不依赖外部书库。
+
+### Apple 已安装字体验证
+
+macOS 27.3（M4 Max）与 iPadOS 27.3（M5 真机）使用独立测试包，iPad 签名仅申请字体使用权限。Heiti 简繁各两个字重分别按家族与字重、完整名称和 PostScript 名请求。两端各 12 组均匹配预期字面，每组 14 个简繁汉字均有轮廓和 Metal 像素。iPad 重启测试包后复测一致。[回归测试](Tests/GraphicsCoreHBTests/SystemFontsTests.swift) 还注入首次和连续替换，检查重试次数与错误字面拒绝。
+
+两端分别以苹方、手札体、翩翩体、楷体和隶变共 14 个简体字面验证 GB 2312 的 6,763 个汉字。另以四个繁体手写字面逐字检查 GB 18030-2022 含第 1 号修改单的 97,680 个汉字，每个首选字面覆盖 19,904 字，同族简体补齐 9,314 字。计入其他可用字体后，Mac 覆盖 97,680 字，iPad 覆盖 34,366 字。另测扩展 J 区，Mac 覆盖 4,298 字，iPad 缺全部 4,298 字。已匹配字形均有轮廓和可见像素。结果只代表测试设备的字体集合，不代表字形规范符合性认证。

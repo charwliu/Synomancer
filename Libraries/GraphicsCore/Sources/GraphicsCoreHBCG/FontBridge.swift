@@ -21,12 +21,18 @@ private final class FontCache: @unchecked Sendable {
 }
 
 extension HBFonts {
+    private func installedFont(_ id: FontID) -> CGFont? {
+        guard let name = installedPostScriptName(id), let font = CGFont(name as CFString),
+              font.postScriptName as String? == name else { return nil }
+        return font
+    }
+
     @_spi(PDFText) public func graphicsFont(_ id: FontID) -> CGFont? {
-        fontFile(id).flatMap(FontCache.shared.resolve)
+        fontFile(id).flatMap(FontCache.shared.resolve) ?? installedFont(id)
     }
 
     @_spi(QuartzText) public func drawingFont(_ id: FontID) -> CGFont? {
-        drawingFontFile(id).flatMap(FontCache.shared.resolve)
+        drawingFontFile(id).flatMap(FontCache.shared.resolve) ?? installedFont(id)
     }
 
     @_spi(PDFText) public static var pdfRightToLeftMark: (font: CGFont, glyph: CGGlyph)? {

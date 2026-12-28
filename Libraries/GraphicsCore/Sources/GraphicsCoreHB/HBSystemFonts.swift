@@ -5,8 +5,8 @@ import GraphicsCore
 import GraphicsCoreCJK
 #endif
 
-/// A snapshot of readable OpenType files. No registration or platform font
-/// matching is involved. Build a new snapshot after installing fonts.
+/// A snapshot of readable files and installed Apple fonts. Explicit directory
+/// catalogs stay isolated. Build a new snapshot after installing fonts.
 public final class HBSystemFonts: Sendable {
     public static let shared = HBSystemFonts()
 
@@ -60,11 +60,16 @@ public final class HBSystemFonts: Sendable {
                     let id = FontID(scope: scope, instance: SIMD2(UInt64(files.count), UInt64(member)))
                     guard let face = try? OpenTypeFace(blob: blob, index: member, id: id, localized: true), !face.names.isEmpty else { continue }
                     faces.append(face)
-                    for name in Set(face.names + face.namedStyles.compactMap(\.postScript)) {
-                        index[name, default: []].append(face)
-                    }
                 }
                 if faces.count != start { files.append(url) }
+            }
+        }
+        if directories == Self.systemDirectories {
+            InstalledFace.supplement(&faces, scope: scope)
+        }
+        for face in faces {
+            for name in Set(face.names + face.namedStyles.compactMap(\.postScript)) {
+                index[name, default: []].append(face)
             }
         }
         self.files = files
@@ -122,7 +127,14 @@ public final class HBSystemFonts: Sendable {
             add(fonts.ordered)
         }
         let installedStart = chosen.count
-        for name in families { family(name) }
+        for name in families {
+            let key = name.lowercased()
+            family(key)
+            if let companion = CJKFallback.handwrittenCompanion(key)
+                ?? index[key]?.first?.names.compactMap(CJKFallback.handwrittenCompanion).first {
+                family(companion)
+            }
+        }
         if chosen.count == installedStart {
             for name in ["helvetica", "arial", "noto sans", "dejavu sans"] where chosen.count == installedStart { family(name) }
             if chosen.count == installedStart, let first = faces.first { add([first]) }

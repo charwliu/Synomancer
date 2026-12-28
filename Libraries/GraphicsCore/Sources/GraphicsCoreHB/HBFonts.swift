@@ -1,4 +1,5 @@
 import CHarfBuzz
+import struct GraphicsCore.GlyphID
 import Foundation
 @_spi(FontTables) import GraphicsCore
 
@@ -103,6 +104,10 @@ public struct HBFonts: FontResources {
     private func lookup(_ id: FontID) throws -> OpenTypeFace {
         guard let face = faces[id] else { throw FontError.invalidResource }
         return face
+    }
+
+    package func installedPostScriptName(_ id: FontID) -> String? {
+        faces[id]?.installedName
     }
 
     /// Quartz needs the same glyph numbering as the face that shaped this run.
@@ -259,10 +264,12 @@ final class OpenTypeFace: @unchecked Sendable {
     }
 
     func fontFile() -> HBFontFile? {
+        guard installedName == nil else { return nil }
         if let baseFace { return baseFace.fontFile() }
         return fileLock.withLock { cachedFontFile }
     }
 
+    fileprivate let installedName: String?
     let font: OpaquePointer
     let id: FontID
     let units: Int
@@ -277,27 +284,50 @@ final class OpenTypeFace: @unchecked Sendable {
     let namedStyles: [NamedStyle]
     var scale: Double { Double(units) }
 
-    init(blob: OpaquePointer, index: UInt32, id: FontID, localized: Bool = false) throws {
+    convenience init(blob: OpaquePointer, index: UInt32, id: FontID, localized: Bool = false) throws {
         guard let face = hb_face_create_or_fail(blob, index) else { throw FontError.invalidResource }
         defer { hb_face_destroy(face) }
+        try self.init(face: face, id: id, localized: localized)
+    }
+
+    init(face: OpaquePointer, id: FontID, localized: Bool, installed: InstalledFace? = nil) throws {
         units = Int(hb_face_get_upem(face))
         guard units > 0, hb_face_get_glyph_count(face) > 0 else { throw FontError.invalidResource }
         self.id = id
         baseFace = nil
         restrictedFamily = nil
         coverage = nil
-        font = hb_font_create(face)!
-        hb_ot_font_set_funcs(font)
+        if let installed {
+            font = hb_font_reference(installed.font)!
+            installedName = installed.postScript
+        } else {
+            font = hb_font_create(face)!
+            hb_ot_font_set_funcs(font)
+            installedName = nil
+        }
         baselines = Self.readBaselines(in: face)
         let identifiers = [HB_OT_NAME_ID_TYPOGRAPHIC_FAMILY, HB_OT_NAME_ID_FONT_FAMILY,
                  HB_OT_NAME_ID_FULL_NAME, HB_OT_NAME_ID_POSTSCRIPT_NAME].map(\.rawValue)
-        var aliases = identifiers.compactMap { Self.name(in: face, id: $0) }
+        let nameIDs = installed == nil ? identifiers : Array(identifiers.prefix(2))
+        var aliases = nameIDs.compactMap { Self.name(in: face, id: $0) }
         var count: UInt32 = 0
         if localized, let entries = hb_ot_name_list_names(face, &count) {
-            for entry in UnsafeBufferPointer(start: entries, count: Int(count)) where identifiers.contains(entry.name_id) {
+            for entry in UnsafeBufferPointer(start: entries, count: Int(count)) where nameIDs.contains(entry.name_id) {
                 if let alias = Self.name(in: face, id: entry.name_id, language: entry.language),
                    !aliases.contains(alias) { aliases.append(alias) }
             }
+        }
+        if let installed {
+            // System named instances can share the default face’s name table.
+            // Only family aliases are common to all weights.
+            names = installed.names + aliases.filter { !installed.names.contains($0) }
+            axes = []
+            namedStyles = []
+            weight = installed.weight
+            width = installed.width
+            italic = installed.italic
+            hb_font_make_immutable(font)
+            return
         }
         names = aliases
         var axisCount = hb_ot_var_get_axis_count(face)
@@ -319,6 +349,7 @@ final class OpenTypeFace: @unchecked Sendable {
         id = FontID(scope: base.id.scope, instance: SIMD2(
             UInt64.random(in: (1 << 63) ... .max), UInt64.random(in: .min ... .max)))
         self.font = font
+        installedName = base.installedName
         baseFace = base
         units = base.units
         baselines = base.baselines
@@ -341,10 +372,10 @@ final class OpenTypeFace: @unchecked Sendable {
     }
 
     var postScriptName: String? {
-        Self.name(in: hb_font_get_face(font), id: HB_OT_NAME_ID_POSTSCRIPT_NAME.rawValue)
+        installedName?.lowercased() ?? Self.name(in: hb_font_get_face(font), id: HB_OT_NAME_ID_POSTSCRIPT_NAME.rawValue)
     }
 
-    private static func name(in face: OpaquePointer?, id: hb_ot_name_id_t, language: hb_language_t? = nil) -> String? {
+    static func name(in face: OpaquePointer?, id: hb_ot_name_id_t, language: hb_language_t? = nil) -> String? {
         guard id != HB_OT_NAME_ID_INVALID.rawValue else { return nil }
         let locale = language ?? hb_language_from_string("en", -1)
         let length = hb_ot_name_get_utf8(face, id, locale, nil, nil)
@@ -363,7 +394,7 @@ final class OpenTypeFace: @unchecked Sendable {
     }
 
     func instance(for request: FontRequest, named index: UInt32?, embolden: Float) throws -> OpenTypeFace {
-        guard !axes.isEmpty || embolden > 0 else { return self }
+        guard installedName == nil, !axes.isEmpty || embolden > 0 else { return self }
         var preferred: [hb_tag_t: Double] = [:]
         let face = hb_font_get_face(font)
         if let index {
@@ -427,6 +458,17 @@ final class OpenTypeFace: @unchecked Sendable {
 }
 
 enum CJKFallback {
+    // A TC handwritten face can lack simplified characters. Match its SC
+    // counterpart before falling back to an unrelated print typeface.
+    static func handwrittenCompanion(_ name: String) -> String? {
+        switch name {
+        case "hannotate tc", "hanzipen tc": return String(name.dropLast(2)) + "sc"
+        case "hannotatetc-w5", "hannotatetc-w7", "hanzipentc-w3", "hanzipentc-w5":
+            return name.replacingOccurrences(of: "tc-", with: "sc-")
+        default: return nil
+        }
+    }
+
     static func familySuffix(for language: String?, containsKana: @autoclosure () -> Bool) -> String {
         let parts = language?.lowercased().split(separator: "-") ?? []
         switch parts.first {
@@ -449,7 +491,7 @@ enum CJKFallback {
         case "kr": systemFamilies = ["apple sd gothic neo"]
         case "hk": systemFamilies = ["pingfang hk", "pingfang tc"]
         case "tc": systemFamilies = ["pingfang tc"]
-        default: systemFamilies = ["source han serif sc", "pingfang sc", "hiragino sans gb"]
+        default: systemFamilies = ["pingfang sc", "source han serif sc", "source han sans sc", "hiragino sans gb"]
         }
         return ["noto sans cjk " + suffix, "noto sans " + suffix,
                 "noto serif cjk " + suffix, "noto serif " + suffix] + systemFamilies
@@ -576,6 +618,7 @@ extension HBFonts {
             }
         }
         var embolden: [FontID: Float] = [:]
+        var companions: [String] = []
         for family in families {
             if canSynthesize {
                 let matches = fallback.filter { $0.names.contains(family) }
@@ -591,7 +634,20 @@ extension HBFonts {
                 }
             }
             appendExactMatches(for: family)
+            if !primaryFamilyOnly {
+                if let companion = CJKFallback.handwrittenCompanion(family) {
+                    companions.append(companion)
+                } else if let matched = requested.first(where: { $0.names.contains(family) }),
+                          let companion = matched.names.compactMap(CJKFallback.handwrittenCompanion).first {
+                    companions.append(companion)
+                }
+            }
         }
+        if let explicit = request.descriptor.face?.lowercased(),
+           let companion = CJKFallback.handwrittenCompanion(explicit), !primaryFamilyOnly {
+            appendExactMatches(for: companion)
+        }
+        for companion in companions { appendExactMatches(for: companion) }
         guard let primary = (requested.first ?? fallback.first) else { throw FontError.missingGlyph }
         let suffix = CJKFallback.familySuffix(for: request.language, containsKana: containsKana)
         let japanese = suffix == "jp"
@@ -770,7 +826,9 @@ extension HBFonts {
             let features = request.features.values.sorted { $0.key < $1.key }.map { tag, value in
                 hb_feature_t(tag: hb_tag_from_string(tag, -1), value: UInt32(clamping: value), start: 0, end: .max)
             }
-            hb_shape(face.font, buffer, features, UInt32(features.count))
+            guard graphicscore_shape_ot(face.font, buffer, features, UInt32(features.count)) != 0 else {
+                throw FontError.invalidResource
+            }
             var count: UInt32 = 0
             guard let info = hb_buffer_get_glyph_infos(buffer, &count),
                   let positions = hb_buffer_get_glyph_positions(buffer, nil), count > 0 else { continue }

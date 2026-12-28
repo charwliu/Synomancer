@@ -1,4 +1,5 @@
 import CHarfBuzz
+import struct GraphicsCore.GlyphID
 import GraphicsCore
 
 extension HBFonts {

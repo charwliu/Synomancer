@@ -37,7 +37,7 @@ build_reader_hb_dependencies() {
         -c "$raster"/*.c "$raster"/webp/src/{dec,demux,dsp,utils}/*.c "$raster"/{lcms,tiff,jpeg,jpeg/wrapper}/*.c &&
         xcrun libtool -static -o ../../libCRasterCodec.a ./*.o && rm -- ./*.o)
     rmdir "$objects"
-    xcrun clang++ "${flags[@]}" -std=c++17 -I "$root/CHarfBuzz/include" \
+    xcrun clang++ "${flags[@]}" -std=c++17 -DHAVE_CORETEXT -I "$root/CHarfBuzz/include" \
         -c "$root/CHarfBuzz/upstream/harfbuzz.cc" -o "$out/CHarfBuzz.o"
     xcrun clang "${flags[@]}" -I "$root/CTextBoundary/include" \
         -c "$root/CTextBoundary/Boundary.c" -o "$out/CTextBoundary.o"
@@ -48,7 +48,7 @@ build_ebook_modules() {
     shift
     mkdir -p "$out"
     build_reader_hb_dependencies "$out" "$@"
-    ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" "$out/libCRasterCodec.a" -lz -lc++ -licucore)
+    ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" "$out/libCRasterCodec.a" -lz -lc++ -licucore -framework CoreText -framework CoreGraphics)
     local package
     for module in GraphicsCore GraphicsCoreCG GraphicsCoreHB GraphicsCoreHBCG CSS SwiftMathCore SwiftMath SVG SVGHBText SVGCGRenderer; do
         case "$module" in

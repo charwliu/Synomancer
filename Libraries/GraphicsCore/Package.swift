@@ -13,7 +13,9 @@ let package = Package(
     ],
     targets: [
         .target(name: "CHarfBuzz", exclude: ["COPYING", "README.md"],
-                sources: ["upstream/harfbuzz.cc"]),
+                sources: ["upstream/harfbuzz.cc"],
+                cxxSettings: [.define("HAVE_CORETEXT")],
+                linkerSettings: [.linkedFramework("CoreText"), .linkedFramework("CoreGraphics")]),
         .target(name: "CTextBoundary", linkerSettings: [.linkedLibrary("icucore")]),
         .target(name: "GraphicsCoreCJK", resources: [.copy("Fonts")]),
         .target(name: "GraphicsCoreHB", dependencies: [
