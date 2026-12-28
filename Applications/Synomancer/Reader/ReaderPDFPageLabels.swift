@@ -1,9 +1,9 @@
-import PDFKit
+import CoreGraphics
 import PDF
 
 extension PDFPageLabels {
-    static func ranges(in document: PDFDocument) throws -> [LabelRange] {
-        do { return try read(in: document) }
+    static func ranges(pageCount: Int, pageAt: (Int) -> CGPDFPage?) throws -> [LabelRange] {
+        do { return try read(pageCount: pageCount, pageAt: pageAt) }
         catch { throw ReaderFailure.unsupportedPDFEdit }
     }
 }

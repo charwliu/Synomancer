@@ -96,18 +96,47 @@ public final class PDFDocument {
         return result.joined(separator: "\n")
     }
 
+    public var selectionForEntireDocument: PDFSelection? {
+        guard allowsCopying else { return nil }
+        var parts = [PDFSelection.Part]()
+        for index in 0..<pageCount {
+            guard let page = page(at: index), let text = page.string else { return nil }
+            if !text.isEmpty { parts.append(.init(page: page, range: NSRange(location: 0, length: text.utf16.count))) }
+        }
+        return parts.isEmpty ? nil : PDFSelection(parts)
+    }
+
     public func findString(_ query: String, withOptions options: NSString.CompareOptions = []) -> [PDFSelection] {
+        matches(query, from: nil, options: options, firstOnly: false)
+    }
+
+    public func findString(_ query: String, fromSelection selection: PDFSelection?,
+                           withOptions options: NSString.CompareOptions = []) -> PDFSelection? {
+        matches(query, from: selection, options: options, firstOnly: true).first
+    }
+
+    private func matches(_ query: String, from selection: PDFSelection?, options: NSString.CompareOptions,
+                         firstOnly: Bool) -> [PDFSelection] {
+        if let selection, selection.document !== self { return [] }
         guard allowsCopying, !query.isEmpty else { return [] }
         var result = [PDFSelection]()
         let reverse = options.contains(.backwards)
-        for i in 0..<pageCount {
-            guard let page = page(at: reverse ? pageCount - i - 1 : i), let string = page.string else { continue }
+        let edge = reverse ? selection?.parts.first : selection?.parts.last
+        let start = edge?.page.index ?? (reverse ? pageCount - 1 : 0)
+        for i in stride(from: start, to: reverse ? -1 : pageCount, by: reverse ? -1 : 1) {
+            guard let page = page(at: i), let string = page.string else { continue }
             let text = string as NSString
             var range = NSRange(location: 0, length: text.length)
+            if let edge, page === edge.page {
+                range = reverse ? NSRange(0..<edge.range.location) : NSRange(NSMaxRange(edge.range)..<text.length)
+            }
             while range.length > 0 {
                 let hit = text.range(of: query, options: options, range: range)
                 guard hit.location != NSNotFound, hit.length > 0 else { break }
-                if let selection = page.selection(for: hit) { result.append(selection) }
+                if let match = page.selection(for: hit) {
+                    result.append(match)
+                    if firstOnly { return result }
+                }
                 range = reverse ? NSRange(location: 0, length: hit.location)
                     : NSRange(location: NSMaxRange(hit), length: text.length - NSMaxRange(hit))
                 if options.contains(.anchored) { break }
@@ -178,7 +207,7 @@ public enum PDFDisplayBox: Int, Sendable {
     }
 }
 
-public final class PDFPage {
+public final class PDFPage: NSObject {
     public private(set) weak var document: PDFDocument?
     let reader: PDFReadingSnapshot
     private let ref: CGPDFPage

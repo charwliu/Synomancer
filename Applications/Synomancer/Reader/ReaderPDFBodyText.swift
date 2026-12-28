@@ -1,7 +1,37 @@
 import CoreGraphics
 import CoreText
 import Foundation
-import PDFKit
+import PDFCore
+
+protocol ReaderBodySelection {
+    var string: String? { get }
+}
+
+protocol ReaderBodyPage {
+    associatedtype Selection: ReaderBodySelection
+    func editingBounds(of selection: Selection) -> CGRect
+    var string: String? { get }
+    var rotation: Int { get }
+    var numberOfCharacters: Int { get }
+    func selection(for range: NSRange) -> Selection?
+    func selectionForLine(at point: CGPoint) -> Selection?
+    func editingColumns() -> [[[ReaderPDFTranslation.Line]]]
+}
+
+extension PDFSelection: ReaderBodySelection {}
+extension PDFPage: ReaderBodyPage {
+    func editingBounds(of selection: PDFSelection) -> CGRect { selection.bounds(for: self) }
+
+    func editingColumns() -> [[[ReaderPDFTranslation.Line]]] {
+        guard let pageRef, let lines = try? readingPage().lines(geometry: PageGeometry(pageRef)) else { return [] }
+        let rows = lines.map { line in
+            ReaderPDFTranslation.Line(text: line.text, page: 0,
+                bounds: CGRect(x: line.bounds.minX, y: -line.bounds.maxY,
+                               width: line.bounds.width, height: line.bounds.height), sourceRange: line.range)
+        }
+        return ReaderPDFTranslation.searchColumns(in: rows, keepsWrappedSpanningRows: true)
+    }
+}
 
 enum ReaderPDFBodyText {
     enum Alignment: String, CaseIterable, Codable, Sendable {
@@ -27,7 +57,7 @@ enum ReaderPDFBodyText {
         let bounds: CGRect
         let ranges: [Range<Int>]
 
-        func selection(at point: CGPoint, on page: PDFPage) -> (source: Line, lines: [PDFSelection])? {
+        func selection<P: ReaderBodyPage>(at point: CGPoint, on page: P) -> (source: Line, lines: [P.Selection])? {
             guard let lines = ReaderPDFBodyText.selections(for: ranges, on: page) else { return nil }
             let text = ReaderPDFBodyText.paragraphText(lines)
             guard !text.isEmpty else { return nil }
@@ -47,7 +77,7 @@ enum ReaderPDFBodyText {
         let frame: CGRect
         private let rows: [Row]
 
-        init?(paragraph: Paragraph, lines: [PDFSelection], page: PDFPage) {
+        init?<P: ReaderBodyPage>(paragraph: Paragraph, lines: [P.Selection], page: P) {
             guard let source = page.string as NSString?, paragraph.ranges.count == lines.count else { return nil }
             var rows: [Row] = []
             var joined = ""
@@ -57,7 +87,7 @@ enum ReaderPDFBodyText {
                 let match = source.range(of: text, options: .literal, range: NSRange(range))
                 guard match.location != NSNotFound else { return nil }
                 if joined.isEmpty { joined = text } else { ReaderTranslationText.append(text, to: &joined) }
-                let bounds = line.bounds(for: page)
+                let bounds = page.editingBounds(of: line)
                 // PDFKit characterBounds indexes glyphs and may skip line separators.
                 // The saved ranges and the editor both use UTF-16 string offsets.
                 var boxes: [CGRect] = []
@@ -66,7 +96,7 @@ enum ReaderPDFBodyText {
                     let span = NSRange(location: match.location + boxes.count, length: length)
                     // Some embedded fonts omit the bounds of spaces or soft hyphens.
                     // Keep the UTF-16 slot without losing the rest of the paragraph.
-                    let box = page.selection(for: span)?.bounds(for: page) ?? .null
+                    let box = page.selection(for: span).map { page.editingBounds(of: $0) } ?? .null
                     boxes.append(contentsOf: repeatElement(box, count: length))
                 }
                 rows.append(Row(start: joined.utf16.count - match.length, boxes: boxes, bounds: bounds))
@@ -131,16 +161,16 @@ enum ReaderPDFBodyText {
         }
     }
 
-    static func selection(at point: CGPoint, on page: PDFPage) -> PDFSelection? {
+    static func selection<P: ReaderBodyPage>(at point: CGPoint, on page: P) -> P.Selection? {
         guard let selection = page.selectionForLine(at: point),
               let text = selection.string, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              selection.bounds(for: page).insetBy(dx: -1, dy: -1).contains(point) else { return nil }
+              page.editingBounds(of: selection).insetBy(dx: -1, dy: -1).contains(point) else { return nil }
         return selection
     }
 
-    static func paragraphs(on page: PDFPage) -> [Paragraph] {
+    static func paragraphs<P: ReaderBodyPage>(on page: P) -> [Paragraph] {
         guard page.rotation == 0 else { return [] }
-        return ReaderPDFTranslation.searchColumns(on: page, keepsWrappedSpanningRows: true).flatMap { column in
+        return page.editingColumns().flatMap { column in
             column.flatMap { rows in
                 var blocks: [[ReaderPDFTranslation.Line]] = []
                 for row in rows {
@@ -180,8 +210,8 @@ enum ReaderPDFBodyText {
         return true
     }
 
-    static func selections(for ranges: [Range<Int>], on page: PDFPage) -> [PDFSelection]? {
-        var selections: [PDFSelection] = []
+    static func selections<P: ReaderBodyPage>(for ranges: [Range<Int>], on page: P) -> [P.Selection]? {
+        var selections: [P.Selection] = []
         let count = page.numberOfCharacters
         for range in ranges {
             guard range.lowerBound >= 0, range.upperBound <= count, !range.isEmpty,
@@ -191,7 +221,7 @@ enum ReaderPDFBodyText {
         return selections.isEmpty ? nil : selections
     }
 
-    static func paragraphText(_ lines: [PDFSelection]) -> String {
+    static func paragraphText<S: ReaderBodySelection>(_ lines: [S]) -> String {
         var result = ""
         for line in lines {
             guard let text = line.string?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { continue }

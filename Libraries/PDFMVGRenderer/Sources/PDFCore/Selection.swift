@@ -1,26 +1,136 @@
 import CoreGraphics
 import Foundation
 
-public final class PDFSelection {
+public final class PDFSelection: NSObject, NSCopying {
     struct Part {
         let page: PDFPage
         let range: NSRange
     }
-    private var parts: [Part]
-    init(_ parts: [Part]) { self.parts = parts }
+    private(set) var parts: [Part]
+    private(set) weak var document: PDFDocument?
+    public var color: PDFAnnotationColor?
+
+    public init(document: PDFDocument) {
+        self.document = document
+        parts = []
+    }
+
+    init(_ parts: [Part]) {
+        self.parts = parts
+        document = parts.first?.page.document
+    }
+
+    public func copy(with zone: NSZone? = nil) -> Any {
+        let result = PDFSelection(parts)
+        result.document = document
+        result.color = color
+        return result
+    }
+
+    public func add(_ selection: PDFSelection) { add([selection]) }
+
+    public func add(_ selections: [PDFSelection]) {
+        guard let document else { return }
+        var combined = parts
+        for selection in selections where selection.document === document {
+            combined.append(contentsOf: selection.parts)
+        }
+        normalize(combined)
+    }
+
+    private func normalize(_ input: [Part]) {
+        let sorted = input.sorted { ($0.page.index, $0.range.location) < ($1.page.index, $1.range.location) }
+        var merged = [Part]()
+        for item in sorted {
+            if let last = merged.last, last.page === item.page, NSMaxRange(last.range) >= item.range.location {
+                merged[merged.count - 1] = Part(page: item.page, range: NSUnionRange(last.range, item.range))
+            } else {
+                merged.append(item)
+            }
+        }
+        parts = merged
+    }
+
+    public func extend(atStart count: Int) { resize(count, start: true) }
+    public func extend(atEnd count: Int) { resize(count, start: false) }
+
+    private func resize(_ count: Int, start: Bool) {
+        guard count != 0, let endpoint = start ? parts.first : parts.last else { return }
+        if count < 0 {
+            // Consume selected units only, skipping gaps between disjoint ranges.
+            var remaining = count.magnitude
+            var kept = [Part]()
+            for i in parts.indices {
+                let part = parts[start ? i : parts.count - 1 - i]
+                let n = Int(min(remaining, UInt(part.range.length)))
+                remaining -= UInt(n)
+                if n < part.range.length {
+                    let lower = part.range.location + (start ? n : 0)
+                    kept.append(Part(page: part.page, range: NSRange(location: lower, length: part.range.length - n)))
+                }
+            }
+            parts = start ? kept : Array(kept.reversed())
+            return
+        }
+        guard let document else { return }
+        var index = endpoint.page.index
+        var remaining = count
+        var expanded = parts
+        while remaining > 0, (0..<document.pageCount).contains(index) {
+            guard let page = document.page(at: index), let text = page.string else { return }
+            let length = text.utf16.count
+            let boundary = page === endpoint.page
+                ? (start ? endpoint.range.location : NSMaxRange(endpoint.range))
+                : (start ? length : 0)
+            let n = min(remaining, start ? boundary : length - boundary)
+            if n > 0 {
+                expanded.append(Part(page: page, range: NSRange(location: start ? boundary - n : boundary, length: n)))
+                remaining -= n
+            }
+            index += start ? -1 : 1
+        }
+        normalize(expanded)
+    }
+
+    public func extendForLineBoundaries() {
+        var expanded = [Part]()
+        for part in parts {
+            guard let lines = try? part.page.lines() else { return }
+            var range = part.range
+            for line in lines where NSIntersectionRange(part.range, NSRange(line.range)).length > 0 {
+                range = NSUnionRange(range, NSRange(line.range))
+            }
+            expanded.append(Part(page: part.page, range: range))
+        }
+        normalize(expanded)
+    }
 
     public var pages: [PDFPage] {
         var seen = Set<ObjectIdentifier>()
         return parts.compactMap { seen.insert(ObjectIdentifier($0.page)).inserted ? $0.page : nil }
     }
 
-    public var string: String? {
-        var values = [String]()
+    public var string: String? { text(pageSeparator: "\n") }
+
+    private func text(pageSeparator: String) -> String? {
+        guard !parts.isEmpty else { return nil }
+        var result = ""
+        var previous: PDFPage?
+        var source: NSString?
         for part in parts {
-            guard let text = part.page.string else { return nil }
-            values.append((text as NSString).substring(with: part.range))
+            if previous !== part.page {
+                if previous != nil { result.append(pageSeparator) }
+                previous = part.page
+                source = part.page.string as NSString?
+            }
+            guard let source else { return nil }
+            result += source.substring(with: part.range)
         }
-        return values.joined(separator: "\n")
+        return result
+    }
+
+    public var attributedString: NSAttributedString? {
+        text(pageSeparator: "\u{0C}").map { NSAttributedString(string: $0) }
     }
 
     public func numberOfTextRanges(on page: PDFPage) -> Int {
@@ -48,6 +158,7 @@ public final class PDFSelection {
             for line in lines {
                 let overlap = NSIntersectionRange(part.range, NSRange(line.range))
                 if overlap.length > 0, let selection = part.page.selection(for: overlap) {
+                    selection.color = color
                     result.append(selection)
                 }
             }

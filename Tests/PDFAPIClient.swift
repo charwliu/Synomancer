@@ -74,6 +74,35 @@ import PDFCore
         let range = hit.range(at: 0, on: first)
         precondition(hit.string == "Alpha" && range == NSRange(location: 0, length: 5))
         precondition(hit.numberOfTextRanges(on: first) == 1 && hit.pages.first === first)
+        let group = PDFSelection(document: doc)
+        precondition(group.string == nil && group.pages.isEmpty)
+        group.add([last.selection(for: NSRange(1..<4))!, first.selection(for: NSRange(0..<3))!,
+                   first.selection(for: NSRange(2..<5))!])
+        precondition(group.pages == [first, last] && group.string == "Alpha\nelt")
+        precondition(group.numberOfTextRanges(on: first) == 1 && group.range(at: 0, on: first) == range)
+        precondition(group.attributedString?.string == "Alpha\u{0C}elt")
+        group.color = .yellow
+        let copy = group.copy() as! PDFSelection
+        precondition(copy.color == group.color)
+        copy.extend(atEnd: -1)
+        precondition(copy.string == "Alpha\nel" && group.string == "Alpha\nelt")
+        let disjoint = PDFSelection(document: doc)
+        disjoint.add(first.selection(for: NSRange(0..<2))!)
+        disjoint.add(first.selection(for: NSRange(4..<5))!)
+        precondition(disjoint.numberOfTextRanges(on: first) == 2 && disjoint.string == "Ala")
+        let joined = last.selection(for: NSRange(0..<3))!
+        joined.extend(atStart: 2)
+        joined.extend(atEnd: 2)
+        precondition(joined.string == "ma\nDelta")
+        let line = first.selection(for: NSRange(1..<3))!
+        line.extendForLineBoundaries()
+        precondition(line.string == "Alpha beta")
+        let entire = doc.selectionForEntireDocument!
+        precondition(entire.pages == [first, last] && entire.string == "Alpha beta\nGamma\nDelta")
+        let next = doc.findString("Delta", fromSelection: hit, withOptions: [])!
+        precondition(next.pages.first === last && next.string == "Delta")
+        precondition(doc.findString("Alpha", fromSelection: next, withOptions: [.backwards])?.string == "Alpha")
+        precondition(doc.findString("Alpha", fromSelection: hit, withOptions: []) == nil)
         let bounds = hit.bounds(for: first)
         precondition(abs(bounds.minX - 30) < 1 && bounds.contains(CGPoint(x: 44, y: 93)))
         let box = first.characterBounds(at: 1)

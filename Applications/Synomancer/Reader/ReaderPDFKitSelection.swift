@@ -4,6 +4,15 @@ import PDFKit
 // Only the previous viewer consumes PDFKit selections. The shared reading
 // order, OCR and citation code operates on value types and PDFCore.
 
+extension PDFSelection: ReaderBodySelection {}
+extension PDFPage: ReaderBodyPage {
+    func editingBounds(of selection: PDFSelection) -> CGRect { selection.bounds(for: self) }
+
+    func editingColumns() -> [[[ReaderPDFTranslation.Line]]] {
+        ReaderPDFTranslation.searchColumns(on: self, keepsWrappedSpanningRows: true)
+    }
+}
+
 extension ReaderAIPDFCitation {
     struct ViewportTarget {
         enum Highlight {

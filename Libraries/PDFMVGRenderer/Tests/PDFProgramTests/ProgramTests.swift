@@ -2328,6 +2328,43 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(doc.dataRepresentation(), source)
     }
 
+    func testSelectionMutationAndDirectionalFind() throws {
+        let stream = "BT /G 10 Tf 16 50 Td (abc abc) Tj ET"
+        let bytes = fixture(stream, second: stream, baseFont: "Helvetica")
+        let doc = try XCTUnwrap(PDFDocument(data: bytes))
+        let other = try XCTUnwrap(PDFDocument(data: bytes))
+        let first = try XCTUnwrap(doc.page(at: 0))
+        let last = try XCTUnwrap(doc.page(at: 1))
+        let foreign = try XCTUnwrap(other.selectionForEntireDocument)
+        let selected = PDFSelection(document: doc)
+        selected.add(foreign)
+        XCTAssertTrue(selected.pages.isEmpty)
+        XCTAssertNil(doc.findString("abc", fromSelection: foreign, withOptions: []))
+        selected.add([try XCTUnwrap(last.selection(for: NSRange(0..<3))),
+                      try XCTUnwrap(first.selection(for: NSRange(5..<7))),
+                      try XCTUnwrap(first.selection(for: NSRange(4..<5)))])
+        selected.add(selected)
+        XCTAssertEqual(selected.pages, [first, last])
+        XCTAssertEqual(selected.numberOfTextRanges(on: first), 1)
+        XCTAssertEqual(selected.string, "abc\nabc")
+        let previous = try XCTUnwrap(doc.findString("ABC", fromSelection: selected, withOptions: [.caseInsensitive, .backwards]))
+        let next = try XCTUnwrap(doc.findString("abc", fromSelection: selected, withOptions: []))
+        XCTAssertEqual(previous.range(at: 0, on: first), NSRange(0..<3))
+        XCTAssertEqual(next.range(at: 0, on: last), NSRange(4..<7))
+        let copy = try XCTUnwrap(selected.copy() as? PDFSelection)
+        copy.extend(atStart: -4)
+        XCTAssertEqual(copy.string, "bc")
+        copy.extend(atStart: Int.max)
+        copy.extend(atEnd: Int.max)
+        XCTAssertEqual(copy.string, "abc abc\nabc abc")
+        copy.extend(atEnd: Int.min)
+        XCTAssertNil(copy.string)
+        XCTAssertEqual(selected.string, "abc\nabc")
+        selected.extendForLineBoundaries()
+        XCTAssertEqual(selected.string, doc.selectionForEntireDocument?.string)
+        XCTAssertEqual(selected.selectionsByLine().count, 2)
+    }
+
     func testDocumentAPINavigationEdits() throws {
         let source = fixture("", annotation: "/Annots [<< /Subtype /Link /Dest /last /Rect [12 12 44 44] >>]",
             second: "", catalog: """
@@ -2385,6 +2422,12 @@ final class ProgramTests: XCTestCase {
             let query = try XCTUnwrap(text.split(whereSeparator: \.isWhitespace).first.map { String($0.prefix(6)) })
             let match = try XCTUnwrap(document.findString(query, withOptions: []).first)
             XCTAssertEqual(match.string, query)
+            let cursor = try XCTUnwrap(document.findString(query, fromSelection: nil, withOptions: []))
+            XCTAssertEqual(cursor.range(at: 0, on: first), match.range(at: 0, on: first))
+            let selected = PDFSelection(document: document)
+            selected.add([match, cursor])
+            XCTAssertEqual(selected.string, query)
+            XCTAssertEqual(selected.numberOfTextRanges(on: first), 1)
             XCTAssertTrue(match.pages.first === first)
             let annotation = PDFAnnotation(bounds: match.bounds(for: first), forType: .highlight, withProperties: nil)
             annotation.contents = "API 批注"

@@ -17,9 +17,18 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFKit
-import class PDFCore.PDFEditingDocument
-import class PDFCore.PDFReadingDocument
-import class PDFCore.PDFReadingSnapshot
+import PDFCore
+import class PDFKit.PDFDocument
+import class PDFKit.PDFPage
+import class PDFKit.PDFSelection
+import class PDFKit.PDFAnnotation
+import class PDFKit.PDFOutline
+import class PDFKit.PDFDestination
+import class PDFKit.PDFActionGoTo
+import class PDFKit.PDFActionURL
+import struct PDFKit.PDFAnnotationKey
+import struct PDFKit.PDFAnnotationSubtype
+import enum PDFKit.PDFDisplayBox
 import SQLite3
 import SwiftUI
 import Synchronization
@@ -6872,7 +6881,16 @@ struct ReaderLibraryTests {
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
         ])
         try source.write(to: file)
-        let edit = ReaderPDFBodyText.Edit(pageID: "page", original: .init(point: CGPoint(x: 24, y: 64), string: "Repeat"),
+        let native = try expect(PDFCore.PDFDocument(data: source))
+        let nativePage = try expect(native.page(at: 0))
+        let point = CGPoint(x: 24, y: 64)
+        let line = try expect(ReaderPDFBodyText.selection(at: point, on: nativePage))
+        precondition(line.string == "Repeat" && line.bounds(for: nativePage).midY < 80)
+        let paragraph = try expect(ReaderPDFBodyText.paragraphs(on: nativePage).first { $0.bounds.contains(point) })
+        let selected = try expect(paragraph.selection(at: point, on: nativePage))
+        let layout = try expect(ReaderPDFBodyText.SourceLayout(paragraph: paragraph, lines: selected.lines, page: nativePage))
+        precondition(!layout.selection(NSRange(0..<2)).isEmpty && selected.source.string == "Repeat")
+        let edit = ReaderPDFBodyText.Edit(pageID: "page", original: selected.source,
             text: "", frame: CGRect(x: 20, y: 55, width: 100, height: 18), style: ReaderPDFTextStyle(), alignment: .left)
         try ReaderPDFBodyText.write(edit, on: 0, into: file)
         let data = try Data(contentsOf: file)
