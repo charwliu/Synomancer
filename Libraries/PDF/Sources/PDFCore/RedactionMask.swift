@@ -2,7 +2,7 @@ import CoreGraphics
 import GraphicsCore
 import GraphicsCoreCG
 
-/// A soft mask resolved into disjoint regions of constant coverage.
+/// A soft mask resolved into disjoint regions of constant or gradient coverage.
 /// No mask stream, source font or unpainted mask outline goes into the copy.
 struct RedactionMask {
     struct Region {
@@ -26,6 +26,7 @@ struct RedactionMask {
 
     private struct Layer {
         let parent: [Patch]
+        let parentRamps: [Region]
         let clip: CGPath
         let opacity: Double
         let mask: Resolved?
@@ -37,7 +38,7 @@ struct RedactionMask {
     private var budget: Int
     private let luminosity: Bool
     private var needsRGB = false
-    private var ramp: (CGPath, Gradient)?
+    private var ramps = [Region]()
 
     init(paper: CGRect, luminosity: Bool, budget: Int) {
         clip = CGPath(rect: paper, transform: nil)
@@ -89,8 +90,8 @@ struct RedactionMask {
         if !needsRGB, zip(stops, stops.dropFirst()).contains(where: {
             $0.offset < $1.offset && abs(rgb($0).pdfLight - rgb($1).pdfLight) >= 1e-12
         }) {
-            guard ramp == nil else { throw PDFUnsupported("multiple mask ramps") }
-            ramp = (ink, gradient)
+            guard regions.isEmpty, ramps.isEmpty else { throw PDFUnsupported("multiple mask ramps") }
+            ramps = [Region(path: ink, opacity: 1, ramp: gradient)]
             return
         }
         var remaining = ink
@@ -182,6 +183,7 @@ struct RedactionMask {
     private mutating func composite(_ ink: CGPath, rgb: SIMD3<Double>, alpha: Double,
                                     blend: PDFPaintBlend = .normal) throws {
         guard alpha > 0, !ink.isEmpty else { return }
+        guard ramps.isEmpty else { throw PDFUnsupported("paint over mask ramp") }
         var next = [Patch]()
         var fresh = ink
         func add(_ shape: CGPath, _ value: SIMD3<Double>, _ opacity: Double) throws {
@@ -216,10 +218,57 @@ struct RedactionMask {
         regions = next
     }
 
+    private mutating func scale(_ region: Region, by factor: Double, inside bounds: CGPath?) throws {
+        guard factor > 0 else { return }
+        try Task.checkCancellation()
+        var path = region.path
+        if let bounds {
+            try charge(bounds)
+            try charge(path)
+            path = path.intersection(bounds)
+        }
+        guard !path.isEmpty else { return }
+        try charge(path)
+        guard ramps.count < 256 else { throw PDFUnsupported("soft mask ramp regions") }
+        ramps.append(Region(path: path, opacity: factor * region.opacity, ramp: region.ramp))
+    }
+
     private mutating func finish(_ layer: Layer) throws {
         clip = layer.clip
         let group = regions
+        let gradients = ramps
         regions = layer.parent
+        ramps = layer.parentRamps
+        guard !group.isEmpty || !gradients.isEmpty else { return }
+        guard ramps.isEmpty else { throw PDFUnsupported("group over mask ramp") }
+        // A constant patch scales a ramp without changing its parameterization.
+        // Two varying factors would require a new, nonlinear shading function.
+        let varyingMask = layer.mask?.regions.contains { $0.ramp != nil } == true
+        if varyingMask || !gradients.isEmpty {
+            guard regions.isEmpty, !needsRGB, layer.blend == .normal,
+                  !varyingMask || gradients.isEmpty else {
+                throw PDFUnsupported("combined luminosity gradient")
+            }
+            if varyingMask, let mask = layer.mask {
+                for patch in group {
+                    let factor = luminosity ? min(1, max(0, patch.rgb.pdfLight)) : patch.alpha
+                    for area in mask.regions {
+                        try scale(area, by: factor, inside: patch.path)
+                    }
+                }
+            } else {
+                for gradient in gradients {
+                    if let mask = layer.mask {
+                        for area in mask.regions {
+                            try scale(gradient, by: area.opacity, inside: area.path)
+                        }
+                    } else {
+                        try scale(gradient, by: layer.opacity, inside: nil)
+                    }
+                }
+            }
+            return
+        }
         // Apply a mask or constant alpha once to the isolated result,
         // including where several objects inside the group overlap.
         if regions.isEmpty, layer.mask == nil, layer.opacity == 1 {
@@ -281,20 +330,19 @@ struct RedactionMask {
             case .save: stack.append(clip)
             case .restore: clip = try require(stack.popLast())
             case .beginTransparency(let opacity, let blend):
-                layers.append(Layer(parent: regions, clip: clip, opacity: opacity, mask: nil,
+                layers.append(Layer(parent: regions, parentRamps: ramps, clip: clip, opacity: opacity, mask: nil,
                                     blend: luminosity ? blend : .normal))
                 regions = []
+                ramps = []
             case .beginSoftMask(let id):
                 let child = try require(nested[id], "nested soft mask")
-                guard !child.regions.contains(where: { $0.ramp != nil }) else {
-                    throw PDFUnsupported("nested continuous mask")
-                }
                 if !child.excluded.isEmpty {
                     try charge(child.excluded)
                     excluded.addPath(child.excluded)
                 }
-                layers.append(Layer(parent: regions, clip: clip, opacity: 1, mask: child, blend: .normal))
+                layers.append(Layer(parent: regions, parentRamps: ramps, clip: clip, opacity: 1, mask: child, blend: .normal))
                 regions = []
+                ramps = []
             case .endTransparency, .endSoftMask:
                 try finish(require(layers.popLast()))
             case .clip(let path, let rule):
@@ -348,28 +396,8 @@ struct RedactionMask {
             }
         }
         guard stack.isEmpty, layers.isEmpty else { throw PDFUnsupported("soft mask stack") }
-        if let (ink, gradient) = ramp {
-            // Each mask must be independently representable by one ramp.
-            // Do not discard sibling paint, transfers, or group effects.
-            var paints = 0
-            for item in mask.commands {
-                switch item {
-                case .save, .restore, .clip: break
-                case .beginTransparency(1, .normal), .endTransparency: break
-                case .path(_, let paint) where paint.stroke == nil: paints += 1
-                default: throw PDFUnsupported("complex luminosity gradient")
-                }
-            }
-            guard paints == 1, mask.transfer == nil, regions.isEmpty, excluded.isEmpty else {
-                throw PDFUnsupported("combined luminosity gradient")
-            }
-            var visible = ink
-            for cut in cuts where visible.boundingBox.intersects(cut) {
-                try charge(visible)
-                visible = visible.subtracting(CGPath(rect: cut, transform: nil))
-            }
-            let result = visible.isEmpty ? [] : [Region(path: visible, opacity: 1, ramp: gradient)]
-            return (Resolved(regions: result, excluded: excluded), budget)
+        guard ramps.isEmpty || (regions.isEmpty && mask.transfer == nil) else {
+            throw PDFUnsupported("combined luminosity gradient")
         }
         // Merge equal coverage before replay to avoid seams where two
         // adjacent opaque shapes meet and to keep the copy compact.
@@ -397,8 +425,9 @@ struct RedactionMask {
             }
         }
         var result = [Region]()
-        for opacity in combined.keys.sorted() {
-            var path = try require(combined[opacity])
+        let flat = try combined.keys.sorted().map { Region(path: try require(combined[$0]), opacity: $0) }
+        for area in ramps + flat {
+            var path = area.path
             if (luminosity || mask.transfer != nil) && !excluded.isEmpty {
                 try charge(path)
                 try charge(excluded)
@@ -412,7 +441,7 @@ struct RedactionMask {
                 try charge(path)
                 path = path.subtracting(CGPath(rect: cut, transform: nil))
             }
-            if !path.isEmpty { result.append(Region(path: path, opacity: opacity)) }
+            if !path.isEmpty { result.append(Region(path: path, opacity: area.opacity, ramp: area.ramp)) }
         }
         return (Resolved(regions: result, excluded: excluded), budget)
     }

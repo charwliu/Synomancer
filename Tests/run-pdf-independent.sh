@@ -121,7 +121,7 @@ for kind in ("Alpha", "Luminosity"):
         raw = subprocess.check_output(["qpdf", "--json", str(path)])
         assert all(key not in raw for key in (b'"/SMask"', b'"/Image"', b'"/Shading"', b'"/FunctionType"', b'"/Prev"')), path
 print("Verified removal of gradient mask resources and original functions")
-for label in ("axial", "radial", "hidden"):
+for label in ("axial", "radial", "hidden", "nested-Alpha", "nested-Luminosity"):
     path = Path(sys.argv[1]) / f"ramp-{label}.pdf"
     raw = subprocess.check_output(["qpdf", "--json", str(path)])
     assert b'"/SMask"' in raw and b'"/ShadingType"' in raw
@@ -134,6 +134,14 @@ for label in ("axial", "radial", "hidden"):
     ramp = form["/Resources"]["/Shading"]["/Ramp"]
     assert ramp["/ColorSpace"] == "/DeviceGray" and ramp["/ShadingType"] == (3 if label == "radial" else 2)
     fn = ramp["/Function"]
+    if label.startswith("nested-"):
+        limit = 0.5 if label == "nested-Alpha" else 0.15
+        # Outside the retained clip the endpoint colors are clamped.
+        assert fn["/Bounds"] == [1 / 16, 15 / 16], path
+        lo, hi = limit / 16, limit * 15 / 16
+        assert [(part["/C0"][0], part["/C1"][0]) for part in fn["/Functions"]] == [
+            (lo, lo), (lo, hi), (hi, hi)], path
+        continue
     segments = fn.get("/Functions", [fn])
     for segment in segments:
         for endpoint in ("/C0", "/C1"):

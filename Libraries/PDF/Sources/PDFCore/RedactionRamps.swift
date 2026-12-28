@@ -10,7 +10,7 @@ import PDFObjectStore
 struct RedactionRamps {
     private var forms = [Int: Data]()
 
-    mutating func install(_ ramp: Gradient, on output: CGContext, paper: CGRect) throws {
+    mutating func install(_ ramp: Gradient, opacity: Double, on output: CGContext, paper: CGRect) throws {
         guard forms.count < 4096 else { throw PDFUnsupported("gradient mask count") }
         // The width identifies the generated form even if the writer
         // reorders the page's graphics state dictionary.
@@ -19,7 +19,7 @@ struct RedactionRamps {
         let provider = try require(CGDataProvider(data: bytes as CFData))
         let image = try require(CGImage(maskWidth: width, height: 2, bitsPerComponent: 8, bitsPerPixel: 8,
             bytesPerRow: width, provider: provider, decode: nil, shouldInterpolate: false))
-        forms[width] = try Self.form(ramp, paper: paper)
+        forms[width] = try Self.form(ramp, opacity: opacity, paper: paper)
         output.clip(to: paper, mask: image)
     }
 
@@ -57,13 +57,13 @@ struct RedactionRamps {
         return try PDFObjectStore(store.export()).mergedCopy()
     }
 
-    private static func form(_ ramp: Gradient, paper: CGRect) throws -> Data {
+    private static func form(_ ramp: Gradient, opacity: Double, paper: CGRect) throws -> Data {
         func numbers(_ values: [Double]) throws -> String {
             try values.map { try numberString($0) }.joined(separator: " ")
         }
         func light(_ stop: ColorStop) throws -> String {
             let v = stop.color.channels
-            return try numberString((0.30 * v.x + 0.59 * v.y + 0.11 * v.z) * v.w)
+            return try numberString((0.30 * v.x + 0.59 * v.y + 0.11 * v.z) * v.w * opacity)
         }
         let type: Int, coords: [Double]
         switch ramp.geometry {

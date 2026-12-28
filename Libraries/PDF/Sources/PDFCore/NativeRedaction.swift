@@ -384,7 +384,7 @@ extension PageProgram {
                             let clean = try ramp.retainingColors(in: visible, rule: .winding, budget: &budget)
                             output.saveGState()
                             defer { output.restoreGState() }
-                            try ramps.install(clean, on: output, paper: paper)
+                            try ramps.install(clean, opacity: region.opacity, on: output, paper: paper)
                             clips.append(next)
                             try replay(index..<end, depth: depth + 1)
                             clips.removeLast()

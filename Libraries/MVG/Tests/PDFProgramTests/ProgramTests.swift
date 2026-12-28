@@ -5075,6 +5075,49 @@ final class ProgramTests: XCTestCase {
         ]
     }
 
+    @MainActor func testNestedGradientSoftMasks() async throws {
+        func form(_ body: String) -> String {
+            """
+            << /Type /XObject /Subtype /Form /BBox [0 0 96 80] /Length \(body.utf8.count)
+            /Group << /S /Transparency /I true /CS /DeviceRGB >> >>
+            stream
+            \(body)
+            endstream
+            """
+        }
+        func copy(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 53, y: 36, width: 6, height: 8)]], style: .erase).data
+        }
+        for mode in ["Alpha", "Luminosity"] {
+            let original = fixture("q /Outer gs 0 g 8 10 80 60 re f Q", annotation: """
+                /Resources << /ExtGState << /Outer << /SMask << /S /\(mode) /G 10 0 R >> >>
+                /Inner << /SMask << /S /Luminosity /G 11 0 R >> >> /Half << /ca .5 >> >>
+                /Shading << /Ramp << /ShadingType 2 /Coords [16 40 80 40] /ColorSpace /DeviceGray
+                /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >> >>
+                /XObject << /Layer 12 0 R >> >>
+                """, extraObjects: [form("q 20 20 56 40 re W n /Half gs /Layer Do Q"),
+                    form("/Ramp sh"), form("/Inner gs 1 0 0 rg 8 10 80 60 re f")])
+            let clean = try copy(original)
+            let again = try copy(clean)
+            for (data, cut) in [(original, false), (clean, true), (again, true)] {
+                let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 160, height: 120))
+                var row = [UInt8](repeating: 0, count: 640)
+                tile.texture.getBytes(&row, bytesPerRow: 640, from: MTLRegionMake2D(0, 60, 160, 1), mipmapLevel: 0)
+                for x in [18, 24, 40, 56, 72, 78] {
+                    let t = (Double(x) + 0.25 - 16) / 64
+                    let light = t * 0.5 * (mode == "Alpha" ? 1 : 0.30)
+                    let blank = x < 20 || x >= 76 || (cut && x == 56)
+                    XCTAssertEqual(Double(row[(x - 8) * 8]), blank ? 255 : (1 - light) * 255,
+                                   accuracy: 2, "\(mode) \(x) cut \(cut)")
+                }
+            }
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ramp-nested-\(mode).pdf"))
+            }
+        }
+    }
+
     @MainActor func testNativeGradientSoftMasks() async throws {
         func ramp(_ a: String, _ b: String) -> String {
             "<< /FunctionType 2 /Domain [0 1] /C0 [\(a)] /C1 [\(b)] /N 1 >>"
