@@ -10,7 +10,9 @@ struct State {
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
     mutating func alpha(_ d: Dict) throws {
-        var keys = 0
+        // Quartz includes the optional type name when encoding translucent fills.
+        // Only this exact name is metadata. Unknown state entries still fail.
+        var keys = name(d, "Type") == "ExtGState" ? 1 : 0
         for key in ["CA", "ca"] where has(d, key) {
             var alpha: CGFloat = 0
             guard CGPDFDictionaryGetNumber(d, key, &alpha), case .solid(let color) = key == "CA" ? stroke : fill else {

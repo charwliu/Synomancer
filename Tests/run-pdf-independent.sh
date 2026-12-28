@@ -117,6 +117,17 @@ for dpi in (150, 300):
         offset = 3 * (((72 - y) * dpi // 72) * 2 * dpi + x * dpi // 72)
         assert rgb[offset:offset + 3] == bytes([value]) * 3, (path, x, y)
 
+# Inspect the sanitized native samples even if an alpha mask hides them.
+for angle in (0, 90, 180, 270):
+    path = Path(sys.argv[1]) / f"native-{angle}.pdf"
+    page, = json.loads(subprocess.check_output(["qpdf", "--json", "--json-key=pages", str(path)]))["pages"]
+    image, = page["images"]
+    assert (image["width"], image["height"]) == (2, 1)
+    assert decoded(path, image["object"]) == bytes.fromhex("000000abcdef")
+    tokens = b" ".join(decoded(path, ref) for ref in page["contents"]).split()
+    assert b"BT" not in tokens and b"c" in tokens
+print("Verified native redaction outlines and raw RGB at all four rotations")
+
 # Inspect the embedded image before any PDF drawing operations. An overlay on
 # top of an unmodified bitmap must not pass this check.
 for angle, (x, y, width, height) in {

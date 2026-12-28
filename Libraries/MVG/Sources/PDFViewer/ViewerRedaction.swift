@@ -59,11 +59,17 @@ struct ViewerRedaction: View {
                 Text("Erase").tag(PDFRedactedCopy.Style.erase)
             }.pickerStyle(.segmented)
             Picker("Resolution", selection: $resolution) {
+                Text("Native").tag(PDFRedactedCopy.Resolution.native)
                 Text("300 DPI").tag(PDFRedactedCopy.Resolution.dpi300)
                 Text("600 DPI").tag(PDFRedactedCopy.Resolution.dpi600)
             }.pickerStyle(.segmented)
-            Text("Check the masked areas before exporting. The copy turns every page into an image. Text, links and editable annotations are removed. The original file is unchanged.")
-                .font(.callout)
+            Group {
+                if resolution == .native {
+                    Text("Check the preview. Native output converts text to outlines, removes whole glyphs touching a mark and preserves image resolution. Links and editable annotations are removed. If unsupported, choose a DPI setting.")
+                } else {
+                    Text("Check the masked areas before exporting. The copy turns every page into an image. Text, links and editable annotations are removed. The original file is unchanged.")
+                }
+            }.font(.callout)
             if let failure {
                 ContentUnavailableView("Cannot prepare copy", systemImage: "exclamationmark.triangle",
                                        description: Text(verbatim: failure))

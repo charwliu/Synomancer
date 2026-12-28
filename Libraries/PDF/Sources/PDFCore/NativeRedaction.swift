@@ -1,0 +1,211 @@
+import CoreGraphics
+import Foundation
+import GraphicsCore
+import GraphicsCoreCG
+
+extension PageProgram {
+    /// Rebuild from resolved paint operations. Never copy source streams, fonts,
+    /// text strings, form resources or an image's original compressed bytes.
+    func writeRedacted(to output: CGContext, masks: [CGRect], style: PDFRedactedCopy.Style) throws {
+        let paper = CGRect(origin: .zero, size: geometry.size)
+        var clips = [[paper]]
+        var budget = 20_000_000
+        func hits(_ bounds: CGRect) throws -> [CGRect] {
+            budget -= masks.count
+            guard budget >= 0 else { throw PDFUnsupported("native redaction complexity") }
+            return masks.filter { $0.intersects(bounds) }
+        }
+        func fill(_ brush: Brush?) throws {
+            guard case .solid(let color) = brush else {
+                throw PDFUnsupported("native redaction requires solid fills")
+            }
+            output.setFillColor(try GraphicsCG.color(color))
+        }
+        func draw(_ path: CGPath, rule: FillRule) {
+            output.addPath(path)
+            output.fillPath(using: rule == .evenOdd ? .evenOdd : .winding)
+        }
+        func emit(_ path: CGPath, brush: Brush, rule: FillRule, clip: CGRect) throws {
+            let bounds = path.boundingBoxOfPath
+            guard clip.intersects(bounds) else { return }
+            let cuts = try hits(bounds)
+            if cuts.contains(where: { $0.contains(bounds) }) { return }
+            try fill(brush)
+            if cuts.isEmpty && clip.contains(bounds) {
+                draw(path, rule: rule)
+                return
+            }
+            // Don't serialize the original path behind a clip or a cover.
+            var pieces = [bounds.intersection(clip)]
+            for cut in cuts {
+                budget -= pieces.count
+                guard budget >= 0 else { throw PDFUnsupported("redaction fragments") }
+                pieces = pieces.flatMap { piece -> [CGRect] in
+                    let hole = piece.intersection(cut)
+                    guard !hole.isEmpty else { return [piece] }
+                    return [
+                        CGRect(x: piece.minX, y: piece.minY, width: piece.width, height: hole.minY - piece.minY),
+                        CGRect(x: piece.minX, y: hole.maxY, width: piece.width, height: piece.maxY - hole.maxY),
+                        CGRect(x: piece.minX, y: hole.minY, width: hole.minX - piece.minX, height: hole.height),
+                        CGRect(x: hole.maxX, y: hole.minY, width: piece.maxX - hole.maxX, height: hole.height)
+                    ].filter { !$0.isEmpty }
+                }
+            }
+            guard !pieces.isEmpty else { return }
+            var rect = CGRect.zero
+            if path.isRect(&rect) {
+                output.fill(pieces)
+            } else {
+                let parts = CGMutablePath()
+                var count = 0
+                path.applyWithBlock { _ in count += 1 }
+                for piece in pieces {
+                    budget -= count
+                    guard budget >= 0 else { throw PDFUnsupported("redaction path complexity") }
+                    let part = path.intersection(CGPath(rect: piece, transform: nil),
+                                                 using: rule == .evenOdd ? .evenOdd : .winding)
+                    guard !part.isEmpty else { continue }
+                    // Only emit geometry in the retained region. Allow for
+                    // rounding well within the extra 0.01 point mask margin.
+                    guard piece.insetBy(dx: -0.001, dy: -0.001).contains(part.boundingBoxOfPath) else {
+                        throw PDFUnsupported("redaction intersection bounds")
+                    }
+                    parts.addPath(part)
+                }
+                if !parts.isEmpty { draw(parts, rule: .evenOdd) }
+            }
+        }
+        func paintCommand(_ command: PageCommand, in clip: CGRect) throws {
+            switch command {
+            case .save, .restore, .clip: throw PDFUnsupported("unexpected clipping state")
+            case .path(let elements, let paint):
+                let path = try GraphicsCG.path(elements)
+                if let brush = paint.fill { try emit(path, brush: brush, rule: paint.rule, clip: clip) }
+                if let brush = paint.stroke, let pen = paint.style {
+                    guard pen.startCap == pen.endCap else { throw PDFUnsupported("asymmetric stroke") }
+                    let dashed = pen.dash.isEmpty ? path : path.copy(
+                        dashingWithPhase: pen.phase, lengths: pen.dash.map { CGFloat($0) })
+                    let stroke = dashed.copy(strokingWithWidth: pen.width,
+                        lineCap: pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt,
+                        lineJoin: pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel,
+                        miterLimit: pen.miterLimit)
+                    try emit(stroke, brush: brush, rule: .nonZero, clip: clip)
+                }
+            case .text(let run, let paint):
+                guard paint.stroke == nil else { throw PDFUnsupported("stroked glyph") }
+                guard let fonts = resources.fonts else { throw PDFUnsupported("redaction fonts") }
+                for glyph in run.glyphs {
+                    guard let outline = try fonts.outline(glyph.id, in: run.font), let t = glyph.transform else {
+                        throw PDFUnsupported("redaction glyph")
+                    }
+                    var matrix = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d,
+                                                   tx: glyph.position.x, ty: glyph.position.y)
+                    let path = try require(GraphicsCG.path(outline).copy(using: &matrix))
+                    let bounds = path.boundingBoxOfPath
+                    guard clip.intersects(bounds), try hits(bounds).isEmpty else { continue }
+                    guard clip.contains(bounds) else { throw PDFUnsupported("partially clipped glyph") }
+                    try fill(paint.fill)
+                    draw(path, rule: paint.rule)
+                }
+            case .image(let id, let transform, let nearest):
+                let t = try GraphicsCG.transform(transform)
+                let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+                let bounds = unit.applying(t)
+                guard clip.intersects(bounds) else { return }
+                guard (t.a == 0 && t.d == 0) || (t.b == 0 && t.c == 0),
+                      abs(t.a * t.d - t.b * t.c) > 1e-12 else { throw PDFUnsupported("skewed image") }
+                let image = try resources.image(id)
+                let pixels = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+                let grid = t.inverted().concatenating(CGAffineTransform(scaleX: pixels.width, y: pixels.height))
+                var bytes = image.bytes
+                func clear(_ area: CGRect) throws {
+                    guard !area.isEmpty else { return }
+                    let row = Int(area.width) * 4
+                    budget -= Int(area.height)
+                    guard budget >= 0 else { throw PDFUnsupported("redaction image complexity") }
+                    // Clear both the color and alpha samples before encoding.
+                    bytes.withUnsafeMutableBytes { buffer in
+                        for y in Int(area.minY)..<Int(area.maxY) {
+                            let start = y * image.rowBytes + Int(area.minX) * 4
+                            memset(buffer.baseAddress! + start, 0, row)
+                        }
+                    }
+                }
+                for cut in try hits(bounds) {
+                    let area = cut.applying(grid).integral.intersection(pixels)
+                    guard !area.isEmpty else { throw PDFUnsupported("redaction image mapping") }
+                    try clear(area)
+                }
+                if !clip.contains(bounds) {
+                    // A PDF clipping operator alone would retain the entire original image.
+                    // Keep only samples contributing to the visible rectangle.
+                    let visible = clip.intersection(bounds).applying(grid).integral.intersection(pixels)
+                    guard !visible.isEmpty else { throw PDFUnsupported("image clip mapping") }
+                    try clear(CGRect(x: 0, y: 0, width: pixels.width, height: visible.minY))
+                    try clear(CGRect(x: 0, y: visible.maxY, width: pixels.width, height: pixels.height - visible.maxY))
+                    try clear(CGRect(x: 0, y: visible.minY, width: visible.minX, height: visible.height))
+                    try clear(CGRect(x: visible.maxX, y: visible.minY,
+                                     width: pixels.width - visible.maxX, height: visible.height))
+                }
+                let provider = try require(CGDataProvider(data: Data(bytes) as CFData))
+                let clean = try require(CGImage(width: image.width, height: image.height, bitsPerComponent: 8,
+                    bitsPerPixel: 32, bytesPerRow: image.rowBytes, space: try require(CGColorSpace(name: CGColorSpace.sRGB)),
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                    provider: provider, decode: nil, shouldInterpolate: !nearest, intent: .defaultIntent))
+                output.saveGState()
+                if !clip.contains(bounds) { output.clip(to: clip) }
+                output.concatenate(t)
+                output.translateBy(x: 0, y: 1)
+                output.scaleBy(x: 1, y: -1)
+                output.draw(clean, in: unit)
+                output.restoreGState()
+            }
+        }
+        for command in commands {
+            try Task.checkCancellation()
+            guard let current = clips.last else { throw PDFUnsupported("redaction clip") }
+            switch command {
+            case .save: clips.append(current)
+            case .restore:
+                guard clips.count > 1 else { throw PDFUnsupported("redaction stack") }
+                clips.removeLast()
+            case .clip(let elements, _):
+                // TeX may clip a figure to disjoint rectangles and append empty
+                // move subpaths. Overlapping rectangles depend on the fill rule.
+                var rectangles = [CGRect]()
+                var start = 0
+                for (index, element) in elements.enumerated() {
+                    switch element {
+                    case .move:
+                        guard index == start else { throw PDFUnsupported("open redaction subpath") }
+                    case .close:
+                        var box = CGRect.zero
+                        guard rectangles.count < 256,
+                              try GraphicsCG.path(Array(elements[start...index])).isRect(&box),
+                              !rectangles.contains(where: { !$0.intersection(box).isEmpty }) else {
+                            throw PDFUnsupported("complex redaction clip")
+                        }
+                        rectangles.append(box)
+                        start = index + 1
+                    default: break
+                    }
+                }
+                for tail in elements[start...] {
+                    guard case .move = tail else { throw PDFUnsupported("unclosed redaction clip") }
+                }
+                budget -= current.count * rectangles.count
+                guard budget >= 0 else { throw PDFUnsupported("redaction clip complexity") }
+                let regions = current.flatMap { parent in
+                    rectangles.map { parent.intersection($0) }.filter { !$0.isEmpty }
+                }
+                guard regions.count <= 256 else { throw PDFUnsupported("redaction clip count") }
+                clips[clips.count - 1] = regions
+            default:
+                for clip in current { try paintCommand(command, in: clip) }
+            }
+        }
+        guard clips.count == 1 else { throw PDFUnsupported("unbalanced redaction stack") }
+        output.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
+        if !masks.isEmpty { output.fill(masks) }
+    }
+}

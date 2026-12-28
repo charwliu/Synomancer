@@ -3032,6 +3032,112 @@ extension ProgramTests {
         }
     }
 
+    @MainActor func testNativeRedactionSamplePages() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let source = env["PDF_PRINT_SAMPLES"], let output = env["PDF_PRINT_OUTPUT"] else { return }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
+            includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let bytes = try Data(contentsOf: file)
+            let editor = try PDFEditingDocument(data: bytes)
+            let reader = try PDFReadingSnapshot(data: bytes)
+            var page = 1
+            while page < reader.count, try reader.text(page).text.count < 200 { page += 1 }
+            let single = try await editor.exportPages([page], expected: editor.revision)
+            let viewer = try await ViewerRevision.load(PDFEditingDocument(data: single))
+            let text = try await viewer.reader.text(1)
+            let fragment = try XCTUnwrap(text.fragment(0..<text.text.prefix(4).utf8.count))
+            let result = try await viewer.redactedCopy([fragment], style: .blackout, resolution: .native)
+            let reopened = try XCTUnwrap(PDFDocument(data: result.data))
+            XCTAssertEqual(reopened.page(at: 0)?.numberOfCharacters, 0)
+            let scene = try program(result.data)
+            XCTAssertGreaterThan(scene.commands.count, 100)
+            _ = try await PDFMetalDocument(data: result.data).render(page: 1, pixels: CGSize(width: 640, height: 800))
+            try result.data.write(to: URL(fileURLWithPath: output).appendingPathComponent("redacted-outlines-" + file.lastPathComponent))
+            print("Verified native redaction on page", page, file.lastPathComponent)
+        }
+    }
+
+    func testNativeRedactionRemovesCoveredOutlinesAndImageSamples() throws {
+        for angle in [0, 90, 180, 270] {
+            let mark = CGRect(x: 18, y: 20, width: 18, height: 30)
+            func redact(_ text: String) throws -> PDFRedactedCopy {
+                let data = fixture("""
+                    0 1 0 rg 8 10 80 60 re f
+                    q 40 0 0 20 18 20 cm /Im Do Q
+                    0 g BT /F 10 Tf 21 30 Td (\(text)) Tj ET
+                    BT /F 10 Tf 62 30 Td (B) Tj ET
+                    """, rotation: angle, rgb: true, baseFont: "Helvetica")
+                return try PDFRedactedCopy(source: data, pageCount: 1, regions: [1: [mark]],
+                                           style: .blackout, resolution: .native)
+            }
+            let result = try redact("A")
+            let scene = try program(result.data)
+            XCTAssertTrue(scene.glyphs.isEmpty)
+            XCTAssertEqual(scene.resources.images.count, 1)
+            let image = try XCTUnwrap(scene.resources.images.values.first)
+            XCTAssertEqual(image.width, 2)
+            XCTAssertEqual(image.height, 1)
+            XCTAssertEqual(Array(image.bytes.prefix(3)), [0, 0, 0])
+            // Compare every output path with an otherwise identical document
+            // where the sensitive glyph never existed.
+            let reference = try program(redact("").data)
+            let paths = [scene, reference].map { page in
+                page.commands.map { command in
+                    if case .path(let elements, _) = command { return elements }
+                    return []
+                }.filter { !$0.isEmpty }
+            }
+            XCTAssertEqual(paths[0], paths[1])
+            XCTAssertTrue(paths[0].joined().contains {
+                switch $0 {
+                case .cubic, .quad: true
+                default: false
+                }
+            })
+            XCTAssertEqual(Array(image.bytes.suffix(4)), [171, 205, 239, 255])
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try result.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("native-\(angle).pdf"))
+            }
+        }
+    }
+
+    func testNativeRedactionClearsClippedImageData() throws {
+        let data = fixture("q 8 10 20 20 re 28 30 m W n 40 0 0 20 8 10 cm /Im Do Q", rgb: true)
+        let result = try PDFRedactedCopy(source: data, pageCount: 1,
+            regions: [1: [CGRect(x: 55, y: 40, width: 5, height: 5)]], style: .erase, resolution: .native)
+        let scene = try program(result.data)
+        let image = try XCTUnwrap(scene.resources.images.values.first)
+        XCTAssertEqual(image.bytes, [18, 52, 86, 255, 0, 0, 0, 0])
+    }
+
+    func testNativeRedactionPreservesDisjointClipRegions() throws {
+        let data = fixture("q 8 10 20 20 re 48 10 20 20 re 68 30 m W n 8 10 60 20 re f Q")
+        let result = try PDFRedactedCopy(source: data, pageCount: 1,
+            regions: [1: [CGRect(x: 55, y: 40, width: 5, height: 5)]], style: .erase, resolution: .native)
+        let scene = try program(result.data)
+        let rectangles = scene.commands.filter {
+            if case .path = $0 { return true }
+            return false
+        }
+        XCTAssertEqual(rectangles.count, 3)
+    }
+
+    func testNativeRedactionCutsPathsAndRejectsComplexClips() throws {
+        let mark = CGRect(x: 20, y: 20, width: 6, height: 6)
+        let result = try PDFRedactedCopy(source: fixture("q /A gs 10 10 m 70 20 l 30 50 l h f Q"), pageCount: 1,
+                                         regions: [1: [mark]], style: .erase, resolution: .native)
+        let scene = try program(result.data)
+        XCTAssertTrue(scene.commands.contains {
+            guard case .path(let elements, _) = $0 else { return false }
+            return elements.count > 8
+        })
+        let data = fixture("10 10 m 70 20 l 30 50 l h W n 8 10 80 60 re f")
+        XCTAssertThrowsError(try PDFRedactedCopy(source: data, pageCount: 1,
+            regions: [1: [CGRect(x: 20, y: 20, width: 6, height: 6)]], style: .erase, resolution: .native))
+    }
+
     @MainActor func testMetalReopensHighResolutionRedaction() async throws {
         let source = fixture("0 1 0 rg 0 0 600 480 re f", pageBoxes: "/MediaBox [0 0 600 480]")
         let result = try PDFRedactedCopy(source: source, pageCount: 1,

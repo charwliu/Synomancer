@@ -2,11 +2,11 @@ import CoreGraphics
 import Foundation
 import PDFCatalogCore
 
-/// A new image-only document. Page numbers start at one. Both input rectangles
+/// A new document with no source objects or text layer. Page numbers start at one. Both input rectangles
 /// and output masks are in their respective PDF files' bottom-left user spaces.
 public struct PDFRedactedCopy: Sendable {
     public enum Style: Sendable { case blackout, erase }
-    public enum Resolution: Int, Sendable { case dpi300 = 300, dpi600 = 600 }
+    public enum Resolution: Int, Sendable { case native = 0, dpi300 = 300, dpi600 = 600 }
     public let data: Data
     public let masks: [Int: [CGRect]]
 
@@ -37,6 +37,7 @@ public struct PDFRedactedCopy: Sendable {
         }
         var closed = false
         defer { if !closed { output.closePDF() } }
+        let cache = PageFontCache()
         var applied = [Int: [CGRect]]()
         for number in 1...pageCount {
             try Task.checkCancellation()
@@ -44,6 +45,24 @@ public struct PDFRedactedCopy: Sendable {
                 let page = try require(drawing.page(at: number))
                 let geometry = try PageGeometry(page)
                 var paper = CGRect(origin: .zero, size: geometry.size)
+                if resolution == .native {
+                    let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: paper.height)
+                    let masks = try (regions[number] ?? []).map { rect in
+                        guard [rect.minX, rect.minY, rect.maxX, rect.maxY].allSatisfy({ $0.isFinite && abs($0) <= 1e7 }),
+                              !rect.isEmpty else { throw PDFUnsupported("redaction bounds") }
+                        let clipped = rect.intersection(geometry.userBounds)
+                        guard !clipped.isEmpty else { throw PDFUnsupported("redaction outside crop") }
+                        return clipped.applying(geometry.userToPage).insetBy(dx: -0.01, dy: -0.01).intersection(paper)
+                    }
+                    if !masks.isEmpty { applied[number] = masks.map { $0.applying(flip) } }
+                    let program = try PageProgram(page: page, geometry: geometry, cache: cache, annotations: .omitted)
+                    let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
+                    output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
+                    defer { output.endPDFPage() }
+                    output.concatenate(flip)
+                    try program.writeRedacted(to: output, masks: masks, style: style)
+                    return
+                }
                 let scale = CGFloat(resolution.rawValue) / 72
                 let width = max(1, Int(ceil(paper.width * scale)))
                 let height = max(1, Int(ceil(paper.height * scale)))
