@@ -115,6 +115,14 @@ for filename in ("hairline-redacted.pdf", "hairline-cut-black.pdf", "hairline-cu
         raise SystemExit(f"Unexpected intermediate revision in {filename}")
 print("Verified single-revision hairline redaction")
 
+for mode in ("ColorDodge", "ColorBurn", "HardLight", "SoftLight", "Difference", "Exclusion",
+             "Hue", "Saturation", "Color", "Luminosity"):
+    path = Path(sys.argv[1]) / f"blend-{mode}.pdf"
+    objects = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))["qpdf"][1]
+    assert any(isinstance(o.get("value"), dict) and o["value"].get("/BM") == "/" + mode
+               for o in objects.values()), mode
+print("Verified ten additional native PDF blend modes after redaction")
+
 state_font = Path(sys.argv[1]) / "graphics-state-font.pdf"
 objects = json.loads(subprocess.check_output(["qpdf", "--json", str(state_font)]))["qpdf"][1]
 resources = objects["obj:3 0 R"]["value"]["/Resources"]

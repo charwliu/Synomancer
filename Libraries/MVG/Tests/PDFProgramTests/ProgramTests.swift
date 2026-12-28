@@ -4789,6 +4789,45 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(gray.last, 255)
     }
 
+    @MainActor func testAdvancedPDFBlendModesAndNativeExport() async throws {
+        // Opaque RGB backdrop (0.2, 0.6, 0.8) and source (0.8, 0.4, 0.4).
+        // Their luminosities are 0.502 and 0.52, saturations 0.6 and 0.4.
+        let modes: [(String, [Double])] = [
+            ("ColorDodge", [1, 1, 1]), ("ColorBurn", [0, 0, 0.5]),
+            ("HardLight", [0.68, 0.48, 0.64]), ("SoftLight", [0.3488, 0.552, 0.768]),
+            ("Difference", [0.6, 0.2, 0.4]), ("Exclusion", [0.68, 0.52, 0.56]),
+            ("Hue", [0.922, 0.322, 0.322]), ("Saturation", [0.30066667, 0.56733333, 0.70066667]),
+            ("Color", [0.782, 0.382, 0.382]), ("Luminosity", [0.218, 0.618, 0.818])
+        ]
+        func check(_ data: Data, _ rgb: [Double], _ label: String) async throws {
+            let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 80, height: 60))
+            var bgra = [UInt8](repeating: 0, count: 4)
+            tile.texture.getBytes(&bgra, bytesPerRow: 4, from: MTLRegionMake2D(22, 35, 1, 1), mipmapLevel: 0)
+            for c in 0..<3 { XCTAssertEqual(Double(bgra[2 - c]), (rgb[c] * 255).rounded(), accuracy: 1, label) }
+            XCTAssertEqual(bgra[3], 255)
+        }
+        let background = ".2 .6 .8 rg 8 10 80 60 re f q /Half gs "
+        let foreground = ".8 .4 .4 rg 18 25 30 20 re f Q"
+        for (mode, rgb) in modes {
+            let data = transparencyPage(background + foreground, state: "/BM /\(mode)")
+            try await check(data, rgb, mode)
+            let group = transparencyPage(background + "1 0 0 1 18 25 cm /Layer Do Q",
+                state: "/BM [/Vendor /\(mode) /Normal] /ca .6",
+                form: ".8 .4 .4 rg 0 0 20 20 re f 10 0 20 20 re f")
+            let partial = zip(rgb, [0.2, 0.6, 0.8]).map { $0 * 0.6 + $1 * 0.4 }
+            try await check(group, partial, mode + " group")
+            let redacted = try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 18, y: 25, width: 4, height: 6)]], style: .blackout, resolution: .native)
+            try await check(redacted.data, rgb, mode + " reopened")
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try redacted.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("blend-\(mode).pdf"))
+            }
+        }
+        for value in ["[]", "[/Vendor]", "[1 /Normal]", "[/HardLight 1]"] {
+            XCTAssertThrowsError(try program(transparencyPage("/Half gs", state: "/BM \(value)")))
+        }
+    }
+
     @MainActor func testNestedTransparencyResetsAlphaAndRestoresBackdrop() async throws {
         func form(_ content: String) -> String {
             """

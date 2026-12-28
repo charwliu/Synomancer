@@ -409,17 +409,27 @@ public actor PDFMetalDocument {
                                      mode: program.masks[id].luminosity ? .pdfLuminosity : .alpha, opacity: 1)
                 recorder = parent
             case .beginTransparency(let opacity, let blend):
-                let mode: MVGBlend = switch blend {
+                let mode: MVG.Blend = switch blend {
                 case .normal: .normal
                 case .multiply: .multiply
                 case .screen: .screen
                 case .overlay: .overlay
                 case .darken: .darken
                 case .lighten: .lighten
+                case .colorDodge: .colorDodge
+                case .colorBurn: .colorBurn
+                case .hardLight: .hardLight
+                case .softLight: .softLight
+                case .difference: .difference
+                case .exclusion: .exclusion
+                case .hue: .hue
+                case .saturation: .saturation
+                case .color: .color
+                case .luminosity: .luminosity
                 }
                 // Match the 8-bit alpha used by MVG for solid PDF paints.
                 let alpha = (opacity * 255).rounded() / 255
-                try recorder.beginLayer(MVGLayer(bounds: GraphicsCG.rect(rect), opacity: alpha, blend: mode))
+                try recorder.beginLayer(MVGLayer(bounds: GraphicsCG.rect(rect), opacity: alpha), blend: mode)
             case .endTransparency: try recorder.endLayer()
             case .save: try recorder.save()
             case .restore: try recorder.restore()

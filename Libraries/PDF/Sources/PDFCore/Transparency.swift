@@ -5,6 +5,10 @@ public enum PDFPaintBlend: String, Sendable {
     case normal = "Normal", multiply = "Multiply", screen = "Screen"
     case overlay = "Overlay", darken = "Darken", lighten = "Lighten"
 
+    case colorDodge = "ColorDodge", colorBurn = "ColorBurn", hardLight = "HardLight", softLight = "SoftLight"
+    case difference = "Difference", exclusion = "Exclusion"
+    case hue = "Hue", saturation = "Saturation", color = "Color", luminosity = "Luminosity"
+
     var cgMode: CGBlendMode {
         switch self {
         case .normal: .normal
@@ -13,20 +17,38 @@ public enum PDFPaintBlend: String, Sendable {
         case .overlay: .overlay
         case .darken: .darken
         case .lighten: .lighten
+        case .colorDodge: .colorDodge
+        case .colorBurn: .colorBurn
+        case .hardLight: .hardLight
+        case .softLight: .softLight
+        case .difference: .difference
+        case .exclusion: .exclusion
+        case .hue: .hue
+        case .saturation: .saturation
+        case .color: .color
+        case .luminosity: .luminosity
         }
     }
 
     init(_ fields: Dict) throws {
-        var selected = name(fields, "BM")
-        if let modes = list(fields, "BM") {
-            // Use the first entry only. An unsupported standard PDF blend must
-            // not silently change to Normal on a rendering or export path.
-            var raw: UnsafePointer<CChar>?
-            guard CGPDFArrayGetName(modes, 0, &raw), let raw else { throw PDFUnsupported("blend array") }
-            selected = String(cString: raw)
+        func mode(_ key: String) -> Self? {
+            key == "Compatible" ? .normal : Self(rawValue: key)
         }
-        let mode = try require(selected, "blend mode")
-        self = try mode == "Compatible" ? .normal : require(Self(rawValue: mode), "blend mode")
+        if let modes = list(fields, "BM") {
+            // PDF preference lists may start with a vendor-specific mode.
+            // Only use a fallback that the author explicitly provided.
+            let count = CGPDFArrayGetCount(modes)
+            guard (1...65536).contains(count) else { throw PDFUnsupported("blend array length") }
+            var selected: Self?
+            for i in 0..<count {
+                var raw: UnsafePointer<CChar>?
+                guard CGPDFArrayGetName(modes, i, &raw), let raw else { throw PDFUnsupported("blend array") }
+                if selected == nil { selected = mode(String(cString: raw)) }
+            }
+            self = try require(selected, "blend mode")
+        } else {
+            self = try require(name(fields, "BM").flatMap(mode), "blend mode")
+        }
     }
 }
 
