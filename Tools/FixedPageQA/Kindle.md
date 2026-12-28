@@ -193,3 +193,82 @@ the first eight. A separate vmmap sample for 国富论 showed dirty memory in
 `owned unmapped (graphics)` moving from 262.7 to 470.7 MiB. This does not
 identify a specific allocation or prove a leak. The additional footprint
 remains a limitation. This diagnostic did not measure display latency.
+
+### Metal neighbor retention on reversal (2026-12-28)
+
+We repeated the same macOS Release window test with the Metal reader from
+`851fd4d2` and the cache change. Both QA builds used the same isolated source
+snapshot, original files, section indices, scale and frame logging. No EPUB
+conversion or Quartz display was involved.
+
+Both visible textures already hit on every measured turn. The third cache
+slot alternated between two unused neighbors, including a page across the
+section boundary. Disabling prefetch in a diagnostic build removed the rise
+in both illustrated books. With prefetch enabled, the old window completed
+eight more speculative draws per eight turns. The updated window completed
+zero during that loop. The device allocation counter did not grow by hundreds
+of MiB, so the footprint change cannot be attributed to retained texture
+bytes alone.
+
+The window tracks whether a prefetched frame has ever been displayed. When
+the two most recent pages would evict their unused outer neighbor to admit
+the opposite one, both neighbors can stay within the existing 144 MiB cap.
+The next ordinary insertion returns to three slots. The tradeoff is one
+extra resident frame on reversal. For 国富论 the cache settled at 65.4 MiB
+instead of alternating between 43.2 and 55.0 MiB. The budget includes image
+storage and referenced bitmaps. It is separate from the process footprint.
+
+**Eight measured turns per title.** Each pair is old / new. Growth is the
+highest sampled footprint including the initial sample minus that initial
+sample. Zero means no observed increase. The edge score was identical.
+
+| Original | Peak MiB | Growth MiB | Median ms | Edge |
+| --- | ---: | ---: | ---: | ---: |
+| 国富论 | 1768.2 / 1423.1 | 243.4 / 0.0 | 35.87 / 34.86 | 136.86 |
+| Automate the Boring Stuff | 1787.8 / 1374.0 | 253.3 / 9.7 | 35.98 / 34.50 | 134.41 |
+| 历史深处的民国壹晚清 | 1547.7 / 1569.8 | 10.2 / 0.7 | 35.15 / 36.55 | 134.44 |
+| 14 Habits of Highly Productive Developers | 1537.4 / 1523.2 | 15.0 / 3.3 | 35.39 / 35.49 | 134.94 |
+| 大明王朝的七张面孔 | 1467.5 / 1543.3 | 9.3 / 0.0 | 35.56 / 36.36 | 134.50 |
+| Practical SQL | 1441.6 / 1529.5 | 15.0 / 1.4 | 35.16 / 36.49 | 134.46 |
+| Financially Forward | 1459.3 / 1710.4 | 14.1 / 8.8 | 36.15 / 35.74 | 135.18 |
+| The Master Money Blueprint | 1572.8 / 1597.9 | 2.7 / 3.7 | 35.27 / 34.50 | 134.24 |
+
+All 64 turns per build matched at first capture. P50/P95/max in ms were
+35.56/40.20/43.25 and 35.54/45.46/50.17. The median was stable, but the
+tail was slower during the new run, which overlapped a Release build.
+Absolute peaks rose on five other books. Financially Forward started at
+1701.6 vs 1445.2 MiB and ended at 1457.1 vs 1455.1 MiB. Small in-loop
+growth cannot establish lower total memory across titles.
+
+The two target pages, drag and green mark had zero changed RGB pixels
+between versions in all 32 comparisons below the 64 px title bar.
+Returning, clearing selection and removing a mark restored the original
+page exactly. This measures consistency at the tested 2× scale.
+
+**Forty turns without capture polling.** Set `KINDLE_STRESS=1` with the
+same QA inputs. After setup each turn waits 160 ms, checks the expected
+index, then samples footprint and Metal device allocation. Both builds
+passed all 80 index checks. Values are MiB. These samples cannot detect
+brief spikes or measure presentation latency.
+
+| Original | Build | Start | Peak | Growth | End | Max sampled device allocation |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 国富论 | Old | 1584.9 | 1833.9 | 249.0 | 1798.1 | 36.1 |
+| 国富论 | New | 1450.5 | 1451.1 | 0.6 | 1192.8 | 46.6 |
+| Automate the Boring Stuff | Old | 1420.3 | 1675.7 | 255.4 | 1651.6 | 36.5 |
+| Automate the Boring Stuff | New | 1418.3 | 1428.3 | 10.1 | 1170.5 | 47.0 |
+
+The focused Metal tests `testMetalNeighborReversal`, `testBookPageCache`
+and `testRenderWindowLifetime` passed in the isolated package. They cover
+unused neighbor hits, promotion counts, eviction after advancing, a budget
+one byte below the four-frame cost and zero charged CPU/GPU bytes and
+outstanding jobs after drain. The shared Metal window also serves EPUB.
+This run only exercised the eight native Kindle originals.
+
+**Repeat after the Release build finished.** Financially Forward, 14 Habits
+and Practical SQL contributed 24 turns per version. P50/P95/max were
+34.53/37.51/39.37 ms before and 34.73/37.96/38.15 ms after. The 50 ms
+outlier did not recur. In that order, peak samples were 1565.7 / 1598.8,
+1559.3 / 1602.2 and 1381.9 / 1390.6 MiB. Growth was 16.6 / 3.1,
+22.4 / 1.1 and 10.5 / 0.0 MiB. The repeat again shows a cost in absolute
+residency and a reduction in turn-time growth. All 12 RGB pairs matched.

@@ -2908,6 +2908,62 @@ extension LayoutTests {
     }
 
     @MainActor
+    func testMetalNeighborReversal() async throws {
+        let engine = try EBookMetalPageRenderer.makeDefault()
+        let book = try LayoutBook(["<p>" + String(repeating: "Wind and water. ", count: 240) + "</p>"])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: .init(width: 340, height: 290),
+                                 appearance: .init(columns: .single)))
+        let pages = try (0...4).map { index in
+            try XCTUnwrap(EBookTextPageSnapshot(.init(layout: layout, index: index), pixelsPerPoint: 2))
+        }
+        let window = EBookMetalWindow(renderer: engine)
+        func warm(_ window: EBookMetalWindow, _ index: Int) async {
+            let count = window.prefetches
+            window.prefetch(.page(pages[index]))
+            let deadline = ContinuousClock.now + .seconds(5)
+            while window.prefetches == count && ContinuousClock.now < deadline { await Task.yield() }
+            XCTAssertEqual(window.prefetches, count + 1)
+        }
+        _ = try await window.displayFrame(.page(pages[1]))
+        await warm(window, 2)
+        _ = try await window.displayFrame(.page(pages[2]))
+        await warm(window, 3)
+        _ = try await window.displayFrame(.page(pages[1]))
+        await warm(window, 0)
+        let full = window.cachedBytes
+        let hits = window.pageHits
+        for index in [2, 1, 2, 1, 2] {
+            _ = try await window.displayFrame(.page(pages[index]))
+            window.prefetch(.page(pages[index == 2 ? 3 : 0]))
+        }
+        _ = try await window.displayFrame(.page(pages[3]))
+        XCTAssertEqual(window.pageHits, hits + 6)
+        XCTAssertEqual(window.promotions, 0)
+        XCTAssertEqual(window.prefetches, 3)
+        await warm(window, 4)
+        XCTAssertLessThan(window.cachedBytes, full)
+        await window.releaseResources().value
+        XCTAssertEqual(window.cachedBytes, 0)
+
+        // The extra neighbor must still fit the original byte budget.
+        let tight = EBookMetalWindow(renderer: engine, pageBudget: full - 1)
+        _ = try await tight.displayFrame(.page(pages[1]))
+        await warm(tight, 2)
+        _ = try await tight.displayFrame(.page(pages[2]))
+        await warm(tight, 3)
+        _ = try await tight.displayFrame(.page(pages[1]))
+        await warm(tight, 0)
+        XCTAssertLessThan(tight.cachedBytes, full)
+        let previousHits = tight.pageHits
+        _ = try await tight.displayFrame(.page(pages[1]))
+        XCTAssertEqual(tight.pageHits, previousHits + 1)
+        await tight.releaseResources().value
+        let usage = await engine.usage()
+        XCTAssertEqual(usage.gpuBytes + usage.cpuBytes + usage.inFlight, 0)
+    }
+
+    @MainActor
     func testRenderWindowLifetime() async throws {
         try await exerciseWindow(profile: false)
     }

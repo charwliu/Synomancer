@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ScreenCaptureKit
+import Metal
 
 @main @MainActor struct KindleQA {
     static func main() {
@@ -121,11 +122,22 @@ private struct KindleReader: View {
         reader.cancelSpineSelection()
         try await Task.sleep(for: .milliseconds(300))
         try save(try await capture(), "clear")
+        let device = MTLCreateSystemDefaultDevice()
         let initial = footprint()
         var peak = initial
-        for turn in 0..<8 {
+        let stress = env["KINDLE_STRESS"] == "1"
+        print("BASE", initial, device?.currentAllocatedSize ?? 0)
+        for turn in 0..<(stress ? 40 : 8) {
             let startTime = CACurrentMediaTime()
             reader.turnWithArrow(turn.isMultiple(of: 2))
+            if stress {
+                try await Task.sleep(for: .milliseconds(160))
+                guard reader.pageIndex == (turn.isMultiple(of: 2) ? 1 : 0) else { throw CocoaError(.fileReadUnknown) }
+                let current = footprint()
+                peak = max(peak, current)
+                print("SAMPLE", turn, reader.pageIndex, current, device?.currentAllocatedSize ?? 0)
+                continue
+            }
             let expected = references[1 - turn % 2]
             var attempts = 0
             while true {
@@ -135,7 +147,7 @@ private struct KindleReader: View {
                 attempts += 1
                 guard actual.count == expected.count, elapsed < 3000 else { throw CocoaError(.fileReadUnknown) }
                 if actual == expected {
-                    print("TURN", turn, elapsed, attempts)
+                    print("TURN", turn, elapsed, attempts, footprint(), device?.currentAllocatedSize ?? 0)
                     break
                 }
             }

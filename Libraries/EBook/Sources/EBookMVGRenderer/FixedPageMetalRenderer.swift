@@ -609,7 +609,7 @@ import EBookLayout
     private var speculative: (key: Key, job: Job)?
     private var active: [UUID: Job] = [:]
     private let limit: Int
-    private var entries: [(key: Key, output: Output, cost: Int)] = []
+    private var entries: [(key: Key, output: Output, cost: Int, unusedNeighbor: Bool)] = []
     public private(set) var cachedBytes = 0
     public private(set) var pageHits = 0
     public private(set) var prefetches = 0
@@ -623,10 +623,16 @@ import EBookLayout
         guard cost <= limit else { return }
         // A speculative result may replace older neighbors, never the visible page.
         if adjacent, let last = entries.last, last.cost > limit - cost { return }
-        while entries.count >= 3 || cachedBytes > limit - cost {
+        // On reversal keep both outer neighbors of a hot pair. Otherwise
+        // every turn evicts the opposite unused texture and redraws it.
+        // Return to three slots when navigation advances. Never raise the byte cap.
+        let reversing = adjacent && entries.count == 3 && entries[0].unusedNeighbor
+            && !entries[1].unusedNeighbor && !entries[2].unusedNeighbor
+        let slots = reversing ? 4 : 3
+        while entries.count >= slots || cachedBytes > limit - cost {
             cachedBytes -= entries.removeFirst().cost
         }
-        entries.insert((key, output, cost), at: adjacent ? max(0, entries.count - 1) : entries.count)
+        entries.insert((key, output, cost, adjacent), at: adjacent ? max(0, entries.count - 1) : entries.count)
         cachedBytes += cost
     }
 
@@ -750,7 +756,8 @@ import EBookLayout
         let token = generation
         defer { if token == generation { pending = nil } }
         if let key, let i = entries.firstIndex(where: { $0.key == key }) {
-            let hit = entries.remove(at: i)
+            var hit = entries.remove(at: i)
+            hit.unusedNeighbor = false
             entries.append(hit)
             pageHits += 1
             path = .mvg
