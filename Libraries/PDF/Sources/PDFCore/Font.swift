@@ -238,13 +238,14 @@ final class PageFont {
             metrics = try descriptorMetrics()
             return
         }
-        // OCR exports use Identity-H, a ToUnicode map and descriptor metrics.
-        // Their invisible text needs no outline, and must not select a substitute.
-        if !simple, name(font, "Subtype") == "CIDFontType2",
+        // Both CID descendants can describe OCR text without a usable face.
+        // Keep the CMap, W/W2 and descriptor metrics. The interpreter rejects
+        // painting and clipping with a metrics-only font.
+        if !simple, let kind = name(font, "Subtype"), kind == "CIDFontType0" || kind == "CIDFontType2",
            stream(root, "ToUnicode") != nil || cidCollection != nil ||
            name(root, "ToUnicode").flatMap(UnicodeMap.collection(for:)) != nil,
-           !has(descriptor, "FontFile"), !has(descriptor, "FontFile2"), !has(descriptor, "FontFile3"),
-           !has(font, "CIDToGIDMap") || name(font, "CIDToGIDMap") == "Identity" {
+           metricsOnly || (!has(descriptor, "FontFile") && !has(descriptor, "FontFile2") && !has(descriptor, "FontFile3")),
+           !has(font, "CIDToGIDMap") || name(font, "CIDToGIDMap") == "Identity" || stream(font, "CIDToGIDMap") != nil {
             source = nil
             darkened = nil
             darkFace = nil
@@ -475,9 +476,20 @@ final class OutlineBatch {
             // An unsupported embedded outline must not hide a valid OCR layer.
             // A metrics-only face still rejects every visible drawing operation.
             try Task.checkCancellation()
-            guard name(d, "Subtype") == "Type1", stream(d, "ToUnicode") != nil,
-                  has(d, "Widths"), let descriptor = dict(d, "FontDescriptor"),
-                  stream(descriptor, "FontFile3") != nil else { throw error }
+            switch name(d, "Subtype") {
+            case "Type1":
+                guard stream(d, "ToUnicode") != nil, has(d, "Widths"),
+                      let descriptor = dict(d, "FontDescriptor"),
+                      stream(descriptor, "FontFile3") != nil else { throw error }
+            case "Type0":
+                var descendant: Dict?
+                guard let list = list(d, "DescendantFonts"), CGPDFArrayGetDictionary(list, 0, &descendant),
+                      let descendant, let descriptor = dict(descendant, "FontDescriptor"),
+                      stream(descriptor, "FontFile2") != nil || stream(descriptor, "FontFile3") != nil,
+                      stream(d, "ToUnicode") != nil || name(d, "ToUnicode").flatMap(UnicodeMap.collection(for:)) != nil
+                else { throw error }
+            default: throw error
+            }
             entry = try PageFont(d, page: page, metricsOnly: true)
         }
         // Small embedded subsets should not flush the book's body fonts.

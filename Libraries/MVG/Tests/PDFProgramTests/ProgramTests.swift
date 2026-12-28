@@ -2244,6 +2244,55 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture(visible, ocr: true)))
     }
 
+    @MainActor func testCIDTextWithoutUsableOutlinesSurvivesAnnotationSave() async throws {
+        let map = "2 beginbfchar <0001> <4E2D> <0002> <D83DDE00> endbfchar"
+        func sample(_ subtype: String, file: String, mode: Int, vertical: Bool = false,
+                    widths: String = "[1 [600 1000]]", unicode: String = "/ToUnicode 11 0 R") -> Data {
+            fixture("0 g 10 12 5 5 re f BT /T 10 Tf \(mode) Tr 12 45 Td <00010002> Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: Data([1, 0]), openType: true,
+                extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type0 /BaseFont /Scan /Encoding /Identity-\(vertical ? "V" : "H")
+                    \(unicode) /DescendantFonts [<< /Type /Font /Subtype /\(subtype) /BaseFont /Scan
+                    /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                    /W \(widths) /DW2 [880 -1100] /FontDescriptor << /Ascent 800 /Descent -200 \(file) >> >>] >>
+                    """,
+                    "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream"
+                ])
+        }
+        let pixels = CGSize(width: 80, height: 60)
+        let reference = try await PDFMetalDocument(data: fixture("0 g 10 12 5 5 re f"))
+            .pageImage(page: 1, width: 80, size: pixels, annotations: .screen)
+        for (subtype, file) in [("CIDFontType0", ""), ("CIDFontType0", "/FontFile3 7 0 R"),
+                                ("CIDFontType2", "/FontFile2 7 0 R")] {
+            let data = sample(subtype, file: file, mode: 3)
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 80, size: pixels, annotations: .screen)
+            XCTAssertEqual(try XCTUnwrap(image.dataProvider?.data) as Data,
+                           try XCTUnwrap(reference.dataProvider?.data) as Data)
+            let doc = try XCTUnwrap(PDFDocument(data: data))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            page.addAnnotation(PDFAnnotation(bounds: CGRect(x: 40, y: 20, width: 8, height: 8),
+                                             forType: .square, withProperties: nil))
+            let saved = try doc.serialized()
+            XCTAssertEqual(PDFDocument(data: saved)?.page(at: 0)?.annotations.count, 1)
+            let reader = try PDFReadingDocument(data: saved)
+            let matches = try await reader.find("中😀")
+            let match = try XCTUnwrap(matches.first)
+            let fragments = try await reader.selection(from: match.start, to: match.end)
+            let quads = try XCTUnwrap(fragments.first?.quads)
+            XCTAssertEqual(quads.map(\.visible), [false, false])
+            XCTAssertEqual(quads.last?.topLeft.x, 10)
+            let vertical = try program(sample(subtype, file: file, mode: 3, vertical: true))
+            XCTAssertEqual(vertical.glyphs.count, 2)
+            XCTAssertEqual(vertical.glyphs.last!.transform.ty - vertical.glyphs.first!.transform.ty, 11, accuracy: 0.001)
+            for mode in [0, 7] {
+                XCTAssertThrowsError(try program(sample(subtype, file: file, mode: mode)))
+            }
+            XCTAssertThrowsError(try program(sample(subtype, file: file, mode: 3, widths: "[1]")))
+            XCTAssertThrowsError(try program(sample(subtype, file: file, mode: 3, unicode: "")))
+        }
+    }
+
     private func type3Sample(_ text: String, rotation: Int = 0,
                              first: String = "6 0 0 0 5 7 d1 0 0 1 7 re f 4 0 1 7 re f",
                              second: String = "6 0 d0 0 0 1 rg 0 0 5 7 re f",
