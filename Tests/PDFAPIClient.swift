@@ -86,6 +86,10 @@ import PDFCore
             precondition(child.parent === chapter && child.index == 0)
             let dest = child.destination ?? (child.action as? PDFActionGoTo)?.destination
             precondition(dest?.page === doc.page(at: 1) && dest?.point == CGPoint(x: 36, y: 80))
+            let drawing = doc.page(at: 1)!.annotations.first { $0.type == "Ink" }!
+            precondition(drawing.contents == "手写笔迹")
+            precondition(drawing.paths?.count == 2)
+            precondition(drawing.paths?.first?.bounds == CGRect(x: 3, y: 4, width: 20, height: 8))
             let links = doc.page(at: 1)!.annotations.filter { $0.type == "Link" }
             let web = links.first { $0.url?.absoluteString == "https://example.org/" }!
             precondition(web.contents == "外部资料")
@@ -389,6 +393,22 @@ import PDFCore
             let back = PDFAnnotation(bounds: CGRect(x: 20, y: 55, width: 40, height: 12), forType: .link, withProperties: nil)
             back.destination = PDFDestination(page: first, at: CGPoint(x: 30, y: 90))
             last.addAnnotation(back)
+            let drawing = PDFAnnotation(bounds: CGRect(x: 75, y: 35, width: 60, height: 42),
+                                        forType: .ink, withProperties: nil)
+            drawing.contents = "手写笔迹"
+            drawing.color = .blue
+            let firstStroke = NSBezierPath()
+            firstStroke.move(to: CGPoint(x: 3, y: 4))
+            firstStroke.line(to: CGPoint(x: 23, y: 12))
+            let secondStroke = NSBezierPath()
+            secondStroke.move(to: CGPoint(x: 5, y: 21))
+            secondStroke.curve(to: CGPoint(x: 48, y: 20), controlPoint1: CGPoint(x: 13, y: 39),
+                               controlPoint2: CGPoint(x: 35, y: 3))
+            drawing.add(secondStroke)
+            drawing.remove(secondStroke)
+            drawing.add(firstStroke)
+            drawing.add(secondStroke)
+            last.addAnnotation(drawing)
         }
         precondition(doc.write(to: output))
         verify(output, navigation: navigation)

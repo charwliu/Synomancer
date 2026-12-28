@@ -1,10 +1,14 @@
 import CoreGraphics
 import Foundation
+@_spi(Rendering) import GraphicsCore
+import GraphicsCoreCG
 #if os(macOS)
 import AppKit
+public typealias PDFAnnotationPath = NSBezierPath
 public typealias PDFAnnotationColor = NSColor
 #else
 import UIKit
+public typealias PDFAnnotationPath = UIBezierPath
 public typealias PDFAnnotationColor = UIColor
 #endif
 
@@ -12,6 +16,7 @@ public struct PDFAnnotationSubtype: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let widget = Self(rawValue: "/Widget")
+    public static let ink = Self(rawValue: "/Ink")
     public static let link = Self(rawValue: "/Link")
     public static let text = Self(rawValue: "/Text")
     public static let freeText = Self(rawValue: "/FreeText")
@@ -53,6 +58,85 @@ public final class PDFAnnotation {
     public var bounds: CGRect
     /// Top left, top right, bottom left, bottom right in annotation-local coordinates.
     public var quadrilateralPoints: [NSValue]?
+    /// Stroke coordinates are local to the annotation's lower-left corner.
+    public private(set) var paths: [PDFAnnotationPath]?
+    private var originalPaths: [CGPath]?
+
+    public func add(_ path: PDFAnnotationPath) {
+        guard type == "Ink" else { return }
+        if paths == nil { paths = [] }
+        paths?.append(path)
+    }
+
+    public func remove(_ path: PDFAnnotationPath) {
+        guard let index = paths?.firstIndex(where: { $0 === path }) else { return }
+        paths?.remove(at: index)
+    }
+
+    // Callers may modify a returned Bezier path in place.
+    fileprivate var changedInk: Bool {
+        guard let paths else { return false }
+        guard let originalPaths, paths.count == originalPaths.count else { return true }
+        return !zip(paths, originalPaths).allSatisfy { $0.cgPath == $1 }
+    }
+
+    fileprivate func loadInk(_ item: Dict) throws {
+        let ink = try require(list(item, "InkList"))
+        let count = CGPDFArrayGetCount(ink)
+        guard (1...2048).contains(count) else { throw PDFUnsupported("ink strokes") }
+        var result = [PDFAnnotationPath]()
+        var budget = 65536
+        for i in 0..<count {
+            var array: List?
+            guard CGPDFArrayGetArray(ink, i, &array), let array else { throw PDFUnsupported("ink stroke") }
+            let n = CGPDFArrayGetCount(array)
+            guard n >= 2, n.isMultiple(of: 2), n / 2 <= budget else { throw PDFUnsupported("ink points") }
+            budget -= n / 2
+            let path = CGMutablePath()
+            for j in stride(from: 0, to: n, by: 2) {
+                let point = try CGPoint(x: number(array, j) - bounds.minX, y: number(array, j + 1) - bounds.minY)
+                if j == 0 { path.move(to: point) }
+                if j != 0 || n == 2 { path.addLine(to: point) }
+            }
+            result.append(PDFAnnotationPath(cgPath: path))
+        }
+        originalPaths = try result.map { try require($0.cgPath.copy()) }
+        paths = result
+    }
+
+    private func inkStrokes() throws -> [[CGPoint]] {
+        guard let paths, (1...2048).contains(paths.count) else { throw PDFUnsupported("empty or oversized ink") }
+        var strokes = [[CGPoint]]()
+        var budget = 65536
+        for path in paths {
+            try Task.checkCancellation()
+            let elements = try GraphicsCG.path(path.cgPath)
+            guard !elements.isEmpty, elements.count <= budget else { throw PDFUnsupported("ink path") }
+            // InkList is a polyline per subpath. Preserve pen lifts instead
+            // of connecting the end of one contour to the next.
+            let flat = try PathMeasure.flattened(elements, tolerance: 0.025)
+            guard !flat.isEmpty, flat.count <= budget else { throw PDFUnsupported("ink path complexity") }
+            budget -= flat.count
+            for element in flat {
+                switch element {
+                case .move(let p), .line(let p):
+                    if case .move = element { strokes.append([]) }
+                    let point = CGPoint(x: bounds.minX + p.x, y: bounds.minY + p.y)
+                    guard !strokes.isEmpty, strokes.count <= 2048,
+                          bounds.insetBy(dx: -0.00001, dy: -0.00001).contains(point) else {
+                        throw PDFUnsupported("ink outside bounds")
+                    }
+                    strokes[strokes.count - 1].append(point)
+                case .close:
+                    guard let first = strokes.last?.first else { throw PDFUnsupported("ink close") }
+                    strokes[strokes.count - 1].append(first)
+                default: throw PDFUnsupported("unflattened ink")
+                }
+            }
+        }
+        return strokes
+    }
+
     fileprivate var originalPoints: [NSValue]?
     fileprivate var originalOpacity: CGFloat?
     fileprivate var borderWidth: CGFloat = 1
@@ -135,6 +219,7 @@ public final class PDFAnnotation {
             switch type {
             case "Text": action = .note(at: CGPoint(x: bounds.midX, y: bounds.midY), text: contents ?? "", color: ink)
             case "FreeText": action = .freeText(in: bounds, text: contents ?? "", size: 12, color: ink)
+            case "Ink": action = .ink(paths: try inkStrokes(), width: borderWidth, color: ink)
             case "Square": action = .square(bounds, width: borderWidth, color: ink)
             case "Circle": action = .ellipse(bounds, width: borderWidth, color: ink)
             default: throw PDFUnsupported("annotation subtype")
@@ -345,6 +430,14 @@ extension PDFPage {
                 }
             }
             mark.supportsRedraw = PDFMarkupStyle(rawValue: kind) != nil || kind == "Square" || kind == "Circle"
+            if kind == "Ink" {
+                do {
+                    try mark.loadInk(item)
+                    mark.supportsRedraw = true
+                } catch is PDFUnsupported {
+                    mark.supportsRedraw = false
+                }
+            }
             if has(item, "QuadPoints"), mark.originalPoints == nil { mark.supportsRedraw = false }
             if has(item, "CA") {
                 var opacity: CGFloat = 0
@@ -352,7 +445,7 @@ extension PDFPage {
                     mark.originalOpacity = opacity
                 } else { mark.supportsRedraw = false }
             }
-            if kind == "Square" || kind == "Circle" {
+            if kind == "Square" || kind == "Circle" || kind == "Ink" {
                 if has(item, "IC") || has(item, "BE") || has(item, "Border") { mark.supportsRedraw = false }
                 if let border = dict(item, "BS") {
                     if (name(border, "S") ?? "S") != "S" || has(border, "D") { mark.supportsRedraw = false }
@@ -446,7 +539,7 @@ extension PDFPage {
             }
             guard mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
             if let original = mark.original {
-                if changedPoints || mark.bounds.size != original.bounds.size || mark.color != original.color {
+                if changedPoints || mark.changedInk || mark.bounds.size != original.bounds.size || mark.color != original.color {
                     guard mark.supportsRedraw, try reader.geometry(index + 1).userBounds
                         .insetBy(dx: -0.00001, dy: -0.00001).contains(mark.bounds) else {
                         throw PDFUnsupported("unsupported annotation style or bounds")

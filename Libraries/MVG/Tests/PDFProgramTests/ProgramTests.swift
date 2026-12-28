@@ -4004,6 +4004,79 @@ final class ProgramTests: XCTestCase {
         XCTAssertFalse(tail.contains("/Dest "))
     }
 
+    #if os(macOS)
+    @MainActor func testSwiftInkMutablePathsAndRotation() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 180,
+                size: CGSize(width: 180, height: 240), annotations: .screen)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let source = fixture("", rotation: 90)
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let mark = PDFAnnotation(bounds: CGRect(x: 16, y: 18, width: 54, height: 38), forType: .ink, withProperties: nil)
+        XCTAssertNil(mark.paths)
+        let first = PDFAnnotationPath()
+        first.move(to: CGPoint(x: 3, y: 4))
+        first.line(to: CGPoint(x: 15, y: 12))
+        let second = PDFAnnotationPath()
+        second.move(to: CGPoint(x: 6, y: 17))
+        second.curve(to: CGPoint(x: 45, y: 17), controlPoint1: CGPoint(x: 10, y: 36), controlPoint2: CGPoint(x: 38, y: 36))
+        mark.add(first)
+        mark.add(second)
+        XCTAssertTrue(mark.paths?.first === first)
+        mark.contents = "笔迹"
+        mark.color = .blue
+        page.addAnnotation(mark)
+        let saved = try doc.serialized()
+        let blank = try await pixels(source), original = try await pixels(saved)
+        XCTAssertNotEqual(original, blank)
+        let reopened = try XCTUnwrap(PDFDocument(data: saved))
+        let ink = try XCTUnwrap(reopened.page(at: 0)?.annotations.first)
+        XCTAssertEqual(ink.paths?.count, 2)
+        XCTAssertEqual(ink.paths?.first?.bounds, first.bounds)
+        XCTAssertGreaterThan(try XCTUnwrap(ink.paths?.last).elementCount, 4)
+        XCTAssertEqual(try reopened.serialized(), saved)
+        let path = try XCTUnwrap(ink.paths?.first)
+        path.line(to: CGPoint(x: 36, y: 9))
+        let changed = try reopened.serialized()
+        let extended = try await pixels(changed)
+        XCTAssertNotEqual(extended, original)
+        XCTAssertEqual(PDFDocument(data: changed)?.page(at: 0)?.annotations.first?.paths?.first?.currentPoint,
+                       CGPoint(x: 36, y: 9))
+        ink.remove(try XCTUnwrap(ink.paths?.last))
+        ink.color = .red
+        ink.bounds.origin = CGPoint(x: 22, y: 24)
+        ink.contents = "一笔"
+        let final = try reopened.serialized()
+        let edited = try XCTUnwrap(PDFDocument(data: final))
+        let remaining = try XCTUnwrap(edited.page(at: 0)?.annotations.first)
+        XCTAssertEqual(remaining.paths?.count, 1)
+        XCTAssertEqual(remaining.paths?.first?.bounds, path.bounds)
+        XCTAssertEqual(remaining.bounds, ink.bounds)
+        XCTAssertEqual(remaining.contents, "一笔")
+        let last = try await pixels(final)
+        XCTAssertNotEqual(last, extended)
+        edited.page(at: 0)?.removeAnnotation(remaining)
+        let removed = try await pixels(edited.serialized())
+        XCTAssertEqual(removed, blank)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try final.write(to: URL(fileURLWithPath: dir).appendingPathComponent("swift-ink.pdf"))
+        }
+    }
+
+    @MainActor func testSwiftInkRejectsUnsafeEdits() throws {
+        for flags in ["/F 128", "/BS << /W 2 /S /D /D [2 1] >>"] {
+            let fields = "/Annots [<< /Type /Annot /Subtype /Ink /Rect [20 20 60 50] /InkList [[22 23 40 42]] \(flags) >>]"
+            let doc = try XCTUnwrap(PDFDocument(data: fixture("", annotation: fields)))
+            let ink = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+            XCTAssertEqual(ink.paths?.first?.currentPoint, CGPoint(x: 20, y: 22))
+            ink.paths?.first?.line(to: CGPoint(x: 30, y: 15))
+            XCTAssertThrowsError(try doc.serialized())
+        }
+    }
+    #endif
+
     @MainActor func testSwiftLinkColorAndContentsRoundTrip() async throws {
         func pixels(_ data: Data) async throws -> Data {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240,

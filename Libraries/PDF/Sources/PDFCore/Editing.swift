@@ -117,6 +117,7 @@ struct AnnotationWriter {
               replacing: (ref: PDFObjectReference, fields: PDFDictionary, subtype: String)? = nil,
               preserveMetadata: Bool = false) throws -> Data {
         var quadPoints: Data?
+        var inkList: Data?
         var bounds = CGRect.null
         func convert(_ p: CGPoint) throws -> CGPoint {
             let q = p.applying(map)
@@ -168,20 +169,22 @@ struct AnnotationWriter {
             margin = width
             var budget = 65536
             body = try "\(numberString(width)) w 1 J 1 j\n"
-            extra = try "/BS << /W \(numberString(width)) >> /InkList ["
+            var lines = "["
             for path in paths {
                 guard path.count >= 2, path.count <= budget else { throw PDFUnsupported("ink path") }
                 budget -= path.count
-                extra += "["
+                lines += "["
                 for (index, p) in path.enumerated() {
                     let pair = try pointString(convert(p))
                     body += pair + (index == 0 ? " m " : " l ")
-                    extra += pair + " "
+                    lines += pair + " "
                 }
-                extra += "]"
+                lines += "]"
                 body += "S\n"
             }
-            extra += "]"
+            lines += "]"
+            extra = try "/BS << /W \(numberString(width)) >> /InkList " + lines
+            if preserveMetadata { inkList = Data(lines.utf8) }
         case .square(let rect, let width, let tint), .ellipse(let rect, let width, let tint):
             guard !rect.isEmpty, !rect.isInfinite, (0.01...100).contains(width) else { throw PDFUnsupported("shape") }
             color = tint
@@ -321,7 +324,7 @@ struct AnnotationWriter {
         let annotation = try replacing?.ref ?? store.allocate()
         if preserveMetadata {
             guard let replacing, replacing.subtype == kind, let snapshot,
-                  quadPoints != nil || kind == "Square" || kind == "Circle" else {
+                  quadPoints != nil || inkList != nil || kind == "Square" || kind == "Circle" else {
                 throw PDFUnsupported("annotation redraw type")
             }
             // Keep the cloned discussion references, identifier, author and unknown extension keys.
@@ -332,6 +335,7 @@ struct AnnotationWriter {
                 "AP": Data("<< /N \(appearance.token) >>".utf8), "P": Data(page.token.utf8)
             ]
             if let quadPoints { patch["QuadPoints"] = quadPoints }
+            if let inkList { patch["InkList"] = inkList }
             let updated = try PDFObjectStore.encode(replacing.fields, replacing: patch)
             try store.replace(annotation, with: updated)
             return Data(annotation.token.utf8)
