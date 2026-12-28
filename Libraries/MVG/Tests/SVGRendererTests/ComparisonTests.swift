@@ -7254,10 +7254,33 @@ extension ComparisonTests {
         }
     }
 
-    private func checkSmallBackgroundDisks(_ operation: String, _ combine: String) async throws {
-        // With disjoint disks, even a non-normal blend must preserve both inputs.
+    func testSmallBackgroundCompositeDiskCoverage() async throws {
+        // Disjoint inputs make out select the front disk and atop the back.
+        for op in ["over", "out", "atop", "xor"] {
+            for (front, back, column) in [("copy", "SourceGraphic", 1), ("SourceGraphic", "copy", 2)] {
+                let visible: Set<Int> = switch op {
+                case "out": [column]
+                case "atop": [3 - column]
+                default: [1, 2]
+                }
+                try await checkSmallBackgroundDisks("composite-\(op)-\(front)", """
+                    <feComposite in="\(front)" in2="\(back)" operator="\(op)"/>
+                    """, visible: visible)
+            }
+        }
+        // An opaque rectangle over the copy makes "in" preserve its entire edge.
+        try await checkSmallBackgroundDisks("composite-in", """
+            <feComposite in="copy" in2="SourceGraphic" operator="in"/>
+            """, visible: [1], opaqueMask: true)
+    }
+
+    private func checkSmallBackgroundDisks(_ operation: String, _ combine: String,
+                                           visible: Set<Int> = [1, 2], opaqueMask: Bool = false) async throws {
         for alpha in [1.0, 0.8] {
             for input in ["BackgroundImage", "BackgroundAlpha"] {
+                let foreground = opaqueMask
+                    ? "<rect x='64' width='64' height='64' filter='url(#combine)'/>"
+                    : "<circle cx='160' cy='32' r='15' fill='#39d' fill-opacity='\(alpha)' filter='url(#combine)'/>"
                 let drawing = try scene("""
                 <svg width="192" height="64">
                   <filter id="combine" filterUnits="userSpaceOnUse" x="0" y="0" width="192" height="64">
@@ -7266,7 +7289,7 @@ extension ComparisonTests {
                   </filter>
                   <g style="isolation:isolate">
                     <circle cx="32" cy="32" r="15" fill="#39d" fill-opacity="\(alpha)"/>
-                    <circle cx="160" cy="32" r="15" fill="#39d" fill-opacity="\(alpha)" filter="url(#combine)"/>
+                    \(foreground)
                   </g>
                 </svg>
                 """)
@@ -7276,6 +7299,13 @@ extension ComparisonTests {
                 ])
                 for pixels in [try system(drawing, 192, 64), metal] {
                     for column in [1, 2] {
+                        if !visible.contains(column) {
+                            for y in 0..<64 {
+                                let start = (y * 192 + column * 64) * 4
+                                XCTAssertTrue(pixels[start..<(start + 64 * 4)].allSatisfy { $0 == 0 }, label)
+                            }
+                            continue
+                        }
                         let alphaOnly = column == 1 && input == "BackgroundAlpha"
                         let ink: SIMD4<Double> = alphaOnly ? [0, 0, 0, 255] : [51, 153, 221, 255]
                         var peak = [Int](repeating: 0, count: 4)
