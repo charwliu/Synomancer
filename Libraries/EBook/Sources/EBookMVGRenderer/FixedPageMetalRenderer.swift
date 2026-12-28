@@ -32,18 +32,28 @@ import EBookLayout
     fileprivate static func shared(_ texture: any MTLTexture) -> Bool {
         guard let buffer = texture.buffer else { return false }
         return buffer.storageMode == .shared && texture.pixelFormat == .bgra8Unorm
-            && texture.bufferOffset == 0 && texture.bufferBytesPerRow == texture.width * 4
+            && texture.bufferOffset == 0 && texture.bufferBytesPerRow >= texture.width * 4
             && buffer.length == texture.bufferBytesPerRow * texture.height
+    }
+
+    public var isShared: Bool { texture.map(Self.shared) ?? false }
+
+    public func presentationBytes() throws -> (data: NSData, stride: Int) {
+        if let tile, let texture, Self.shared(texture), let buffer = texture.buffer {
+            let data = NSData(bytesNoCopy: buffer.contents(), length: buffer.length) { _, _ in
+                withExtendedLifetime(tile) {}
+            }
+            return (data, texture.bufferBytesPerRow)
+        }
+        return (try bgraBytes(), bytesPerRow)
     }
 
     public func bgraBytes() throws -> NSData {
         if let pixels { return pixels as NSData }
         guard let tile, let texture, texture.width == width, texture.height == height,
               texture.pixelFormat == .bgra8Unorm else { throw EBookFallbackReason.gpu }
-        if Self.shared(texture), let buffer = texture.buffer {
-            return NSData(bytesNoCopy: buffer.contents(), length: buffer.length) { _, _ in
-                withExtendedLifetime(tile) {}
-            }
+        if Self.shared(texture), texture.bufferBytesPerRow == bytesPerRow {
+            return try presentationBytes().data
         }
         return try cached.withLockUnchecked { stored in
             if let stored { return stored as NSData }
@@ -369,34 +379,43 @@ import EBookLayout
                 patch?.scene.withLock { $0 = compiled }
             }
             trace?.mark(.compile)
-            // A turning animated page needs a CPU presentation image while
-            // the previous one is still visible. Bound transient GPU work to
-            // one band. Keep direct texture clients and patch renders intact.
+            // Only animated window output needs a shared presentation
+            // surface. Preserve tight bytes for callers explicitly requesting them.
+            var bands = [RenderRequest]()
             if banded, width * height > 2 << 20, width * height <= 16 << 20 {
                 let rows = max(1, (2 << 20) / width)
-                var bytes = Data(count: width * height * 4)
                 for y in stride(from: 0, to: height, by: rows) {
-                    try Task.checkCancellation()
-                    let count = min(rows, height - y)
-                    let part = try PixelRegion(x: 0, y: y, width: width, height: count)
-                    let band: RenderRequest
+                    let part = try PixelRegion(x: 0, y: y, width: width, height: min(rows, height - y))
                     switch mode {
                     case .outlines:
-                        band = try .outlinePage(pageToPixels: matrix, region: part, quantize: quantizeHB)
+                        bands.append(try .outlinePage(pageToPixels: matrix, region: part, quantize: quantizeHB))
                     case .paths:
-                        band = try RenderRequest(pageToPixels: matrix, region: part)
+                        bands.append(try RenderRequest(pageToPixels: matrix, region: part))
                     }
-                    let tile = try await renderer.render(compiled, request: band)
-                    guard tile.texture.pixelFormat == .bgra8Unorm else { throw EBookFallbackReason.gpu }
+                }
+            } else if banded || patch != nil {
+                bands.append(request)
+            }
+            let tile: RenderedTile
+            if !bands.isEmpty, let shared = try await renderer.renderShared(compiled, bands: bands) {
+                tile = shared
+            } else if bands.count > 1 {
+                var bytes = Data(count: width * height * 4)
+                for band in bands {
+                    let part = try await renderer.render(compiled, request: band)
+                    let region = band.region
+                    guard part.texture.pixelFormat == .bgra8Unorm else { throw EBookFallbackReason.gpu }
                     bytes.withUnsafeMutableBytes { data in
-                        tile.texture.getBytes(data.baseAddress!.advanced(by: y * width * 4), bytesPerRow: width * 4,
-                                              from: MTLRegionMake2D(0, 0, width, count), mipmapLevel: 0)
+                        part.texture.getBytes(data.baseAddress!.advanced(by: region.y * width * 4),
+                            bytesPerRow: width * 4, from: MTLRegionMake2D(0, 0, width, region.height), mipmapLevel: 0)
                     }
+                    cache.state.withLock { $0.stats.readbacks += 1 }
                 }
                 trace?.mark(.wait)
                 return Output(image: EBookMetalFrame(width: width, height: height, pixels: bytes), tile: nil)
+            } else {
+                tile = try await renderer.render(compiled, request: request)
             }
-            let tile = try await renderer.render(compiled, request: request)
             trace?.mark(.wait)
             try Task.checkCancellation()
             if update == nil {

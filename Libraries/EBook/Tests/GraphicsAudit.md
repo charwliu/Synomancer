@@ -55,7 +55,7 @@ The indexed API remains available for random access.
 ## iPad Pro 13-inch M5 · iPadOS 27.3 · Release
 
 On 2026-12-28, FixedPageQA ran on the device using an isolated copy of
-663a1516 with the EPUB changes through 8f9b01ae and the handoff changes.
+663a1516 with the EPUB changes through ec6f509f and the shared texture changes.
 The device build retained the original SVG module names in that checkout.
 The local Release suite and audit used SVGRenderer and SVGCGRenderer.
 The three sample profiles repeated eight tests each. The suite included
@@ -63,7 +63,8 @@ seven raster tests, 15 additional rendering checks, a six-image comparison,
 a cursor handoff test and a single-image screen test. All 49 executions of
 33 distinct tests passed without skips. The macOS Release suite passed
 125 tests with three book fixtures. The strict audit passed for the 20 objects and linked
-products. The iPad Release reader ran eight measured sessions.
+products. All 72 selected MVG Release tests passed, including padded rows,
+band placement and output budget lifetime. The iPad Release reader ran eight measured sessions.
 
 ### Six animations in the iPad reader
 
@@ -94,57 +95,65 @@ does not isolate GPU allocations. All intervals are in ms.
 
 | Mode / backend | Phase | Changes | Gap | Callback p95 / max | >25 | Unknown / callbacks | Peak MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| scroll / Metal | steady | 120 | 91.05 | 23.17 / 23.93 | 0 | 0 / 1012 | 511.7–639.6 |
-| scroll / Metal | motion | 48 | 88.72 | 22.17 / 24.43 | 0 | 0 / 398 | 480.8–614.6 |
-| scroll / Metal | settled | 20 | 91.67 | 23.64 / 23.71 | 0 | 0 / 170 | 472.1–611.4 |
-| scroll / CG | steady | 120 | 75.93 | 16.10 / 17.44 | 0 | 0 / 1778 | 375.9–504.0 |
-| scroll / CG | motion | 48 | 77.98 | 17.50 / 21.92 | 0 | 0 / 698 | 367.8–497.4 |
-| scroll / CG | settled | 20 | 75.20 | 16.09 / 16.67 | 0 | 0 / 298 | 367.7–497.0 |
-| page / Metal | steady | 120–121 | 89.11 | 22.41 / 25.00 | 3 | 0 / 1012 | 471.3–598.0 |
-| page / Metal | motion | 47–48 | 114.37 | 22.35 / 26.32 | 2 | 0 / 396 | 550.3–668.9 |
-| page / Metal | settled | 20 | 83.33 | 22.10 / 22.84 | 0 | 0 / 171 | 512.6–621.6 |
-| page / CG | steady | 120 | 83.33 | 8.33 / 16.67 | 0 | 0 / 1954 | 358.2–486.2 |
-| page / CG | motion | 47–48 | 83.33 | 9.27 / 25.00 | 1 | 0 / 759 | 355.5–484.7 |
-| page / CG | settled | 20 | 75.00 | 8.33 / 16.67 | 0 | 0 / 327 | 355.5–484.4 |
+| scroll / Metal | steady | 121 | 90.87 | 22.57 / 23.29 | 0 | 0 / 1014 | 658.1 |
+| scroll / Metal | motion | 48 | 86.97 | 22.89 / 25.00 | 2 | 0 / 394 | 628.5–630.2 |
+| scroll / Metal | settled | 20 | 83.37 | 22.34 / 22.59 | 0 | 0 / 170 | 627.6–630.2 |
+| scroll / CG | steady | 120 | 75.51 | 16.18 / 25.00 | 0 | 0 / 1777 | 376.0–439.9 |
+| scroll / CG | motion | 48 | 76.49 | 17.65 / 20.98 | 0 | 0 / 697 | 372.0–432.5 |
+| scroll / CG | settled | 20 | 75.66 | 16.13 / 16.85 | 0 | 0 / 298 | 367.8–431.4 |
+| page / Metal | steady | 120–121 | 86.54 | 21.81 / 25.00 | 6 | 0 / 1010 | 462.9–570.6 |
+| page / Metal | motion | 47–48 | 114.79 | 22.26 / 25.03 | 1 | 0 / 399 | 513.3–635.2 |
+| page / Metal | settled | 20 | 83.33 | 21.89 / 25.00 | 3 | 0 / 169 | 484.4–611.0 |
+| page / CG | steady | 120 | 83.33 | 8.33 / 16.74 | 0 | 0 / 1987 | 486.2 |
+| page / CG | motion | 47–48 | 83.33 | 8.33 / 17.63 | 0 | 0 / 776 | 484.6–484.8 |
+| page / CG | settled | 20 | 83.33 | 8.33 / 16.67 | 0 | 0 / 332 | 484.5–484.7 |
 
-### Cross-page continuity and memory
+### Shared Metal output and page turns
 
-The isolated app now reads each cursor's loop count and index on animation
-publication. A pixel from each image must match the expected color for
-that frame. All six indices must agree and advance by one, including
-the boundary from steady playback into page turns. A display
-task still starts for each destination. The four turns in each run used the
-live paper edge. First update spans task start to the first Metal patch
-publication or native redraw request. It excludes chapter loading and
-subsequent display latency. The previous build is 8f9b01ae. Footprints
-compare the largest sample per backend across two runs per build.
+On supported unified-memory devices the animated page window renders
+into one linear BGRA texture. Pages up to 16 Mi pixels use bands of at
+most 2 Mi pixels with views into the same allocation. A CGImage provider
+retains the completed tile and uses its native row stride. A 2× poster
+and six patches were checked against the Metal buffer addresses. The
+poster and patched states matched full Metal byte for byte. Both patched
+states had zero MAE against Core Graphics.
+
+Across the two paged runs, 10/10 poster and 2442/2442 patch publications
+used shared storage, including preroll. Scroll runs shared 4896/4896 patch
+publications and 0/2 viewport images. These counts include reused images.
+The shared path avoids explicit texture readback and CPU band assembly.
+Scroll strip stitching, unsupported allocations and explicit packed-byte
+requests can still copy pixels. All decoding stays in GraphicsCore.
+
+On iOS the reader observes patch changes in the image surface and keeps
+the base and patch CALayers across updates. Only changed contents or
+geometry need reassignment. This still uses CGImage and does not measure
+internal Core Animation copies or isolate SwiftUI CPU time.
+
+Each backend made eight live turns across two launches. At publication
+the probe checks the loop, index and pixel color for each of six images.
+First update measures display task start to Metal patch publication or
+native redraw request, excluding chapter loading and subsequent presentation.
+Peak and gap compare the worst motion sample against ec6f509f. Launch
+variation and the sampling interval limit the precision of this comparison.
 
 | Backend | Previous / current MiB | Peak change | Previous / current max color gap, ms | First update median / max, ms | Publications | Discontinuities |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Metal | 702.2 / 668.9 | -4.7% | 158.33 / 114.37 | 49.14 / 70.82 | 95 | 0 |
-| Core Graphics | 485.6 / 484.7 | -0.2% | 82.96 / 83.33 | 36.23 / 68.39 | 95 | 0 |
+| Metal | 668.9 / 635.2 | -5.0% | 114.37 / 114.79 | 48.62 / 49.56 | 94 | 0 |
+| Core Graphics | 484.7 / 484.8 | +0.0% | 83.33 / 83.33 | 66.47 / 67.93 | 94 | 0 |
 
-Each backend published 95 updates during turns across the two runs.
-Each band also changed color 95 times. The final build passed the
-140 ms gap limit. Two Metal display callbacks and one native callback
-exceeded 25 ms during turns. The two data streams were counted separately.
-These results cannot establish zero physical panel drops.
+Metal's first update fell from 49.14 / 70.82 ms (median / maximum).
+Its worst callback during turns fell from 26.32 to 25.03 ms, but the
+worst visible color gap did not improve. The 33.7 MiB reduction in peak
+footprint is smaller than the spread between Metal launches. During
+scroll motion the Metal peak rose from 614.6 to 630.2 MiB. Core Graphics
+still used less memory and its first-update median rose from 36.23 ms.
+The first update depends on where the turn lands in the 70 ms cycle.
+Callback threshold counts use unrounded values.
+Both backends stayed below the 140 ms color gap limit during
+turns. Publication counts and presentation samples use separate clocks.
 
-A preliminary Core Graphics run had a 141.67 ms gap on one flag despite
-consecutive indices. Pinning each draw alone did not fix it. The issue
-recurred in both native runs before the cancellation fix. That interval
-was absent in the final two runs.
-
-Animated single-page Metal window renders above 2 and up to 16 Mi pixels
-compile once and draw horizontal bands of at most 2 Mi pixels each. Each
-BGRA band needs at most 8 MiB of output storage. The final image remains
-full resolution. Direct texture clients and animation patches retain
-their original path. A 2× six-image poster matched a full Metal render
-byte for byte. The two patch states matched full Metal and had zero MAE
-against Core Graphics. Launch-to-launch memory variation is visible in
-the steady samples above. Peak differences include the entire process.
-
-### Cancellation regression
+### Earlier cancellation regression (ec6f509f)
 
 The reader used to restart each chapter from its poster. A held color
 could therefore span two 70 ms periods plus display latency. There was
@@ -206,12 +215,12 @@ poster and final-frame observation windows. All intervals are in ms.
 
 | Format | Backend | Changes | Period p95 / max | Max callback gap |
 | --- | --- | ---: | ---: | ---: |
-| GIF | Metal | 120 / 120 | 75.00 / 81.50 | 8.37 |
-| GIF | Core Graphics | 120 / 120 | 75.00 / 81.62 | 8.33 |
-| Animated WebP | Metal | 120 / 120 | 75.00 / 81.58 | 12.49 |
-| Animated WebP | Core Graphics | 120 / 120 | 75.00 / 81.75 | 18.13 |
-| APNG | Metal | 120 / 120 | 75.00 / 81.79 | 8.33 |
-| APNG | Core Graphics | 120 / 120 | 75.00 / 81.87 | 17.68 |
+| GIF | Metal | 120 / 120 | 75.00 / 81.49 | 8.37 |
+| GIF | Core Graphics | 120 / 120 | 75.00 / 81.80 | 8.37 |
+| Animated WebP | Metal | 120 / 120 | 75.00 / 81.77 | 8.33 |
+| Animated WebP | Core Graphics | 120 / 120 | 75.00 / 81.76 | 18.36 |
+| APNG | Metal | 120 / 120 | 75.00 / 81.62 | 12.31 |
+| APNG | Core Graphics | 120 / 120 | 75.00 / 81.86 | 17.32 |
 
 All 720 expected color transitions were observed. No samples were
 unclassifiable. The median callback interval was 8.33 ms in every pass.
@@ -227,9 +236,9 @@ the deadline before hopping to the UI actor.
 
 | Format | Max decode | Max draw | Min lead | Max wake delay |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 37.88 | 5.19 | 27.54 | 1.24 |
-| Animated WebP | 25.76 | 6.38 | 38.59 | 1.25 |
-| APNG | 31.46 | 5.92 | 33.35 | 1.26 |
+| GIF | 38.42 | 4.21 | 27.23 | 1.25 |
+| Animated WebP | 27.23 | 5.65 | 38.22 | 1.26 |
+| APNG | 22.14 | 5.50 | 43.20 | 1.25 |
 
 ### English and Chinese EPUB samples
 
@@ -246,16 +255,16 @@ MAE below 3 and fewer than 5.5% of pixels above 32.
 
 | Page | Metal first / warm, ms | Core Graphics first / warm, ms | MAE | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English 2 | 7.42 / 2.02 | 11.19 / 9.01 | 0.8443 | 0.4449% |
-| Chinese 1 | 10.79 / 1.89 | 20.67 / 14.42 | 0.2836 | 0.0419% |
+| English 2 | 7.36 / 2.02 | 10.87 / 9.29 | 0.8443 | 0.4449% |
+| Chinese 1 | 10.72 / 1.92 | 20.51 / 14.53 | 0.2836 | 0.0419% |
 
 The scroll test includes cached pixels and strip updates. Values are
 medians of 36 viewport renders per book.
 
 | Scroll sequence | Metal, ms | Core Graphics, ms | MAE | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English | 9.21 | 8.68 | 0.6496 | 0.3467% |
-| Chinese | 3.95 | 17.36 | 0.3216 | 0.0544% |
+| English | 9.03 | 8.73 | 0.6496 | 0.3467% |
+| Chinese | 3.96 | 17.54 | 0.3216 | 0.0544% |
 
 ### Animated inline artwork
 
@@ -289,9 +298,9 @@ Full renders alternate the two snapshots and vary backend order.
 
 | Format | Decode 0 | Decode 1 | Metal tile | Metal full | Core Graphics full |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| GIF | 0.154 | 0.258 | 1.386 | 2.112 | 0.599 |
-| Animated WebP | 0.074 | 0.097 | 1.860 | 2.089 | 0.552 |
-| APNG | 0.081 | 0.108 | 1.746 | 2.122 | 0.555 |
+| GIF | 0.154 | 0.258 | 1.493 | 2.187 | 0.585 |
+| Animated WebP | 0.074 | 0.096 | 1.732 | 2.193 | 0.586 |
+| APNG | 0.080 | 0.108 | 1.662 | 2.208 | 0.607 |
 
 Both frames in all three formats had MAE 0.2866 and 0.0544% of pixels
 above 32 against Core Graphics.
@@ -307,12 +316,13 @@ the median of 12 calls per format, in tile, full Metal, Core Graphics order.
 
 | Format | Metal tile | Metal full | Core Graphics full | Metal time saved |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 3.149 | 7.884 | 2.619 | 60.1% |
-| Animated WebP | 3.074 | 7.903 | 2.680 | 61.1% |
-| APNG | 3.112 | 7.821 | 2.622 | 60.2% |
+| GIF | 2.748 | 8.103 | 2.613 | 66.1% |
+| Animated WebP | 2.633 | 8.030 | 2.623 | 67.2% |
+| APNG | 2.621 | 7.949 | 2.630 | 67.0% |
 
 For both sizes the regional Metal path reduced draw time compared with
-full Metal. Core Graphics remained faster on these sparse pages.
+full Metal. Core Graphics was faster for the small flags. The large APNG tile and
+full Core Graphics draw differed by less than 0.01 ms.
 
 #### Renderer control and sequential decode
 
@@ -331,9 +341,9 @@ and the maximum is over all three runs. Loop times are medians against an 8.40 s
 
 | Format | Loop, s | Period p95 / max, ms | Metal tile, ms | Core Graphics full, ms |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 8.397 | 70.80 / 71.78 | 4.319 | 5.216 |
-| Animated WebP | 8.399 | 71.09 / 72.40 | 5.941 | 6.856 |
-| APNG | 8.398 | 70.68 / 73.07 | 4.711 | 5.797 |
+| GIF | 8.398 | 70.62 / 71.69 | 3.338 | 5.173 |
+| Animated WebP | 8.400 | 70.90 / 72.19 | 4.992 | 7.284 |
+| APNG | 8.400 | 70.90 / 72.12 | 4.611 | 6.146 |
 
 All 1,080 transitions produced the expected color on both paths. The
 control measures renderer completion independently of display timing.
@@ -348,9 +358,9 @@ and p95 pool 360 calls per format. All values are milliseconds.
 
 | Format | Setup | Frame 0 | Frame 60 | Frame 119 | Median | P95 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| GIF | 0.114 | 13.150 | 7.889 | 7.898 | 7.896 | 8.287 |
-| Animated WebP | 0.075 | 3.030 | 3.095 | 3.069 | 3.060 | 3.176 |
-| APNG | 0.042 | 4.509 | 4.549 | 4.469 | 4.489 | 4.558 |
+| GIF | 0.113 | 13.469 | 7.881 | 7.854 | 7.909 | 8.381 |
+| Animated WebP | 0.071 | 3.047 | 3.053 | 2.949 | 3.029 | 3.133 |
+| APNG | 0.042 | 4.420 | 4.520 | 4.432 | 4.459 | 4.575 |
 
 Independent indexed decodes use the same in-memory inputs. Values are
 medians of three calls per index. The final column compares the indexed
@@ -358,9 +368,9 @@ and sequential medians at frame 119. Indices are zero-based.
 
 | Format | Indexed 0 | Indexed 60 | Indexed 119 | Speedup at 119 |
 | --- | ---: | ---: | ---: | ---: |
-| GIF | 7.953 | 333.919 | 654.634 | 82.9× |
-| Animated WebP | 3.136 | 35.713 | 67.620 | 22.0× |
-| APNG | 4.631 | 119.250 | 231.655 | 51.8× |
+| GIF | 7.935 | 334.010 | 653.244 | 83.2× |
+| Animated WebP | 3.157 | 35.512 | 67.237 | 22.8× |
+| APNG | 4.543 | 118.953 | 231.695 | 52.3× |
 
 The decoder no longer replays earlier frames on each sequential advance.
 Solid-color images exercise full-canvas work but cannot predict the cost

@@ -54,7 +54,7 @@ final class ResidentInstances {
 
     init?(buffer: any MTLBuffer, bytes: Int, pool: ResourcePool) {
         self.bytes = bytes
-        guard pool.pinAtlas(bytes) else { return nil }
+        guard pool.pinStorage(bytes) else { return nil }
         self.pool = pool
         self.buffer = buffer
     }
@@ -91,7 +91,7 @@ final class ResidentGlyphSheet {
         let size = device.heapTextureSizeAndAlign(descriptor: d).size
         let metadataBytes = page.pageLocal ? 4096 + page.stamps.count * 32 : 4096 * 64
         guard size <= pool.budget.gpuBytes / 8,
-              let metadata = try? pool.retainCPU(metadataBytes), pool.pinAtlas(size) else { return nil }
+              let metadata = try? pool.retainCPU(metadataBytes), pool.pinStorage(size) else { return nil }
         guard let texture = device.makeTexture(descriptor: d), texture.allocatedSize <= size else {
             pool.releasePinned(size)
             return nil

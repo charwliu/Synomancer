@@ -1293,7 +1293,22 @@ extension LayoutTests {
         let window = EBookMetalWindow(renderer: metal)
         defer { window.releaseResources() }
         let large = try player.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }
-        let banded = try await window.display(.page(large))
+        func verifyStorage(_ frame: EBookMetalFrame) throws {
+            guard frame.isShared else {
+                #if os(iOS) && !targetEnvironment(simulator)
+                XCTFail("Expected a shared Metal texture on the test iPad")
+                #endif
+                return
+            }
+            let texture = try XCTUnwrap(frame.texture)
+            let buffer = try XCTUnwrap(texture.buffer)
+            let presentation = try frame.presentationBytes()
+            XCTAssertEqual(presentation.data.bytes, UnsafeRawPointer(buffer.contents()))
+            XCTAssertEqual(presentation.stride, texture.bufferBytesPerRow)
+        }
+        let bandFrame = try await window.displayFrame(.page(large))
+        try verifyStorage(bandFrame)
+        let banded = try bandFrame.systemImage()
         let full = try await metal.render(large)
         XCTAssertTrue(try rgba(banded) == rgba(full), "Banded poster must match a single Metal render")
         let first = try capture()
@@ -1305,6 +1320,7 @@ extension LayoutTests {
             XCTAssertTrue(advanced)
             let tiles = try await plan.draw()
             XCTAssertEqual(tiles.count, 6)
+            for tile in tiles { try verifyStorage(tile.image) }
             let merged = try rgba(poster.width, poster.height) { context in
                 context.draw(poster, in: CGRect(x: 0, y: 0, width: poster.width, height: poster.height))
                 for tile in tiles {

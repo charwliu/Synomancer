@@ -9,7 +9,7 @@ import enum GraphicsCore.PathElement2D
 import CoreGraphics
 import Metal
 import XCTest
-@_spi(PDFReplay) @testable import MVG
+@_spi(PDFReplay) @_spi(EBook) @testable import MVG
 
 private func options(_ size: Int = 32) -> RenderOptions {
     let rect = PixelRect(x: 0, y: 0, width: size, height: size)
@@ -47,6 +47,34 @@ private func expect(_ expected: MVGError, _ run: () async throws -> Void,
 }
 
 final class SubmissionTests: XCTestCase, @unchecked Sendable {
+    func testSharedPageBandsAndPadding() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        guard device.hasUnifiedMemory, device.supportsFamily(.apple4) else {
+            throw XCTSkip("Linear render targets require Apple GPU family 4 or newer")
+        }
+        let renderer = try MVGRenderer(device: device)
+        let scene = try await renderer.compile(makeList(35))
+        func part(_ y: Int, _ height: Int) throws -> RenderRequest {
+            try RenderRequest(pageToPixels: .identity,
+                              region: PixelRegion(x: 0, y: y, width: 35, height: height))
+        }
+        let invalid = try await renderer.renderShared(scene, bands: [part(0, 13), part(14, 21)])
+        XCTAssertNil(invalid)
+        let pool = renderer.backend.pool
+        let before = pool.usage.pinned
+        var tile = try await renderer.renderShared(scene, bands: [part(0, 13), part(13, 22)])
+        let storage = try XCTUnwrap(tile?.texture.buffer)
+        XCTAssertEqual(tile?.region.height, 35)
+        let stride = try XCTUnwrap(tile?.texture.bufferBytesPerRow)
+        XCTAssertGreaterThanOrEqual(stride, 35 * 4)
+        tile = nil
+        XCTAssertGreaterThan(pool.usage.pinned, before)
+        for y in 0..<35 {
+            let row = storage.contents().advanced(by: y * stride).assumingMemoryBound(to: UInt32.self)
+            XCTAssertTrue((0..<35).allSatisfy { row[$0] == 0xffffffff })
+        }
+    }
+
     func testSharedRecordAndCancellation() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let renderer = try MVGRenderer(device: device)

@@ -152,6 +152,63 @@ extension MVGRenderer {
         } catch { throw MVGError.convert(error) }
     }
 
+    /// Render adjacent horizontal bands into a single immutable linear
+    /// texture. Each view has local coordinates and the same padded stride.
+    /// Return nil before submission when a shared target is unavailable.
+    @_spi(EBook) public func renderShared(_ scene: CompiledScene, bands: [RenderRequest]) async throws -> RenderedTile? {
+        try Task.checkCancellation()
+        let device = backend.device
+        guard device.hasUnifiedMemory, device.supportsFamily(.apple4),
+              let first = bands.first else { return nil }
+        let width = first.region.width
+        var height = 0
+        for band in bands {
+            guard band.format == .bgra8Unorm, band.region.width == width,
+                  band.region.x == first.region.x, band.region.y == first.region.y + height,
+                  band.region.height <= 16384 - height else { return nil }
+            height += band.region.height
+        }
+        guard width <= 16384, width * height <= 16 << 20 else { return nil }
+        let alignment = max(1, device.minimumLinearTextureAlignment(for: .bgra8Unorm))
+        let stride = (width * 4 + alignment - 1) / alignment * alignment
+        let length = stride * height
+        guard length <= device.maxBufferLength else { return nil }
+        let size = try pageAlignedAllocation(device.heapBufferSizeAndAlign(length: length, options: .storageModeShared).size)
+        guard backend.pool.pinStorage(size) else { return nil }
+        var reserved = true
+        defer { if reserved { backend.pool.releasePinned(size) } }
+        guard let buffer = device.makeBuffer(length: length, options: .storageModeShared),
+              buffer.allocatedSize <= size else { return nil }
+        func view(y: Int, rows: Int) -> (any MTLTexture)? {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width,
+                                                               height: rows, mipmapped: false)
+            desc.storageMode = .shared
+            desc.usage = [.renderTarget, .shaderRead]
+            return buffer.makeTexture(descriptor: desc, offset: y * stride, bytesPerRow: stride)
+        }
+        guard let texture = view(y: 0, rows: height) else { return nil }
+        let output = PageOutput(texture, pool: backend.pool, bytes: size)
+        reserved = false
+        output.publish()
+        var targets = [Destination]()
+        for band in bands {
+            guard let target = bands.count == 1 ? texture :
+                    view(y: band.region.y - first.region.y, rows: band.region.height) else { return nil }
+            targets.append(Destination(texture: target))
+        }
+        for (band, target) in zip(bands, targets) {
+            try Task.checkCancellation()
+            let prepared = try await prepare(scene, request: band)
+            MVGFrameTrace.current?.mark(.prepare)
+            let ticket = try await start(prepared, destination: target)
+            _ = try await withTaskCancellationHandler {
+                try await ticket.result()
+            } onCancel: { ticket.cancel() }
+        }
+        let region = try PixelRegion(x: first.region.x, y: first.region.y, width: width, height: height)
+        return RenderedTile(region: region, output: output)
+    }
+
     public func render(_ scene: CompiledScene, request: RenderRequest) async throws -> RenderedTile {
         let prepared = try await prepare(scene, request: request)
         MVGFrameTrace.current?.mark(.prepare)

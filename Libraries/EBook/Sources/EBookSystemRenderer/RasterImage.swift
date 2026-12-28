@@ -8,13 +8,13 @@ import Foundation
         guard width > 0, height > 0, width <= 16384, height <= 16384 else {
             throw EBookFallbackReason.budget
         }
-        let data = try bgraBytes()
+        let (data, stride) = try presentationBytes()
         let flags = CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
-        guard data.length == width * height * 4,
+        guard stride >= width * 4, stride <= data.length / height,
               let provider = CGDataProvider(data: data as CFData),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-                                  bytesPerRow: width * 4, space: space, bitmapInfo: .init(rawValue: flags),
+                                  bytesPerRow: stride, space: space, bitmapInfo: .init(rawValue: flags),
                                   provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         else { throw EBookFallbackReason.gpu }
         return image

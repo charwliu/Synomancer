@@ -105,3 +105,9 @@ Core Graphics 启动滚动及分页模式。日志保留在 `.build/motion.*/` �
 必须短于两个帧周期（140 ms）。
 peak 是进程 phys_footprint 采样峰值，单位为字节。样书像素比较和独立解码耗时
 使用上面的 `review.sh` 加 `--profile` 另测。
+
+在支持线性纹理的 Apple GPU 上，`MOTION storage` 分别统计底图和动画块
+发布数及其中共享 Metal 缓冲区的数量。分页模式要求初始页和四次翻页的底图全部
+共享。滚动模式沿用跨页拼接底图，两种模式都要求动画块全部共享。
+`testAnimatedSimultaneousPlayback` 还会检查共享地址、行跨度和合成后的像素。
+这些计数只覆盖阅读器交给系统显示的图像，无法统计系统合成器内部拷贝。

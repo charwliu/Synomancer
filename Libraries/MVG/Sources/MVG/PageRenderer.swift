@@ -30,6 +30,10 @@ final class PageOutput: @unchecked Sendable {
     func publish() {
         if charge.bytes > 0 {
             objc_setAssociatedObject(texture, &Self.key, charge, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            // A linear texture can have sibling views in pending submissions.
+            if let buffer = texture.buffer {
+                objc_setAssociatedObject(buffer, &Self.key, charge, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            }
         }
     }
 

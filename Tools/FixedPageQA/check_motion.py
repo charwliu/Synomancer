@@ -51,3 +51,13 @@ for stage in ("steady", "motion", "settled"):
         sys.exit(f"Unexpected number of frame publications in {stage}")
     if min(counts) < expected - 2:
         sys.exit(f"Too few color transitions in {stage}")
+
+if backend == "metal":
+    storage = re.search(r"MOTION storage pages=(\d+) sharedPages=(\d+) patches=(\d+) sharedPatches=(\d+)", text)
+    if not storage:
+        sys.exit("Missing Metal storage counters")
+    pages, shared_pages, patches, shared_patches = map(int, storage.groups())
+    if not pages or not patches or patches != shared_patches:
+        sys.exit("Expected shared storage for all animation patches")
+    if mode == "page" and (pages < 5 or pages != shared_pages):
+        sys.exit("Expected shared posters for the initial page and every turn")

@@ -6,6 +6,10 @@ import Darwin
 @MainActor enum MotionCounters {
     static var metal = 0
     static var native = 0
+    static var pages = 0
+    static var sharedPages = 0
+    static var patches = 0
+    static var sharedPatches = 0
     static var starts = 0
     static var liveTurns = 0
     static var firstUpdates = [Double]()
@@ -117,6 +121,7 @@ private func footprint() -> Int {
         reader.stop()
         session = nil
         try await Task.sleep(for: .milliseconds(400))
+        print("MOTION storage pages=\(MotionCounters.pages) sharedPages=\(MotionCounters.sharedPages) patches=\(MotionCounters.patches) sharedPatches=\(MotionCounters.sharedPatches)")
         print("MOTION done footprint=\(footprint())")
     }
 }

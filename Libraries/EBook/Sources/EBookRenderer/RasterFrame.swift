@@ -7,6 +7,14 @@ import Foundation
     var width: Int { get }
     var height: Int { get }
     func bgraBytes() throws -> NSData
+    /// Presentation may keep native row padding to avoid repacking a texture.
+    func presentationBytes() throws -> (data: NSData, stride: Int)
+}
+
+@_spi(Reader) public extension EBookRasterFrame {
+    func presentationBytes() throws -> (data: NSData, stride: Int) {
+        (try bgraBytes(), width * 4)
+    }
 }
 
 @_spi(Reader) public protocol EBookPageFrames: Sendable {

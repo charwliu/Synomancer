@@ -53,7 +53,12 @@ sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/
 /animationRevision &+= 1/a\
                 MotionCounters.native += 1\
                 MotionCounters.published(player.motionFrames)
-/published = (request, image, patches)/a\
+/let image = try raster.systemImage()/a\
+            MotionCounters.pages += 1\
+            if raster.isShared { MotionCounters.sharedPages += 1 }
+/updates.patches = patches/a\
+                    MotionCounters.patches += patches.count\
+                    MotionCounters.sharedPatches += patches.filter { $0.shared }.count\
                     MotionCounters.metal += 1\
                     MotionCounters.published(player.motionFrames)
 ' Applications/Synomancer/Reader/EBookReadingSurface.swift

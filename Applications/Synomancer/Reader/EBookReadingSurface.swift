@@ -49,7 +49,7 @@ struct EBookReadingSurface: View {
     @State private var animatedScrollPages = Set<EBookPageFrames.Address>()
     @State private var animationRevision: UInt64 = 0
     @State private var metalWindow = EBookMetalWindow()
-    @State private var published: (request: DisplayRequest, image: CGImage, patches: [EBookMetalPatch])?
+    @State private var published: (request: DisplayRequest, image: CGImage, updates: EBookLayerUpdates?)?
     private static let renderLog = Logger(subsystem: "Synomancer", category: "EBookRenderer")
 
     // Hold the layout references for identity checks only on the main actor.
@@ -232,17 +232,19 @@ struct EBookReadingSurface: View {
                 }
             }
             if request.mode == .paged { pageClock.publish(player) }
-            let image = try await metalWindow.display(frame)
+            let raster = try await metalWindow.displayFrame(frame)
+            let image = try raster.systemImage()
             try Task.checkCancellation()
-            published = (request, image, [])
+            let updates = request.animates && player.hasAnimations ? EBookLayerUpdates() : nil
+            published = (request, image, updates)
             Self.renderLog.debug("MVG generation \(metalWindow.generation) \(String(describing: request.mode))")
-            if request.animates && player.hasAnimations {
+            if let updates {
                 let animation = try metalWindow.animation(frame, player: player)
                 var playback = EBookMetalPlayback(animation: animation, player: player, scale: request.scale)
                 while let patches = try await playback.next() {
                     try Task.checkCancellation()
                     if request.mode == .paged { pageClock.publish(player) }
-                    published = (request, image, patches)
+                    updates.patches = patches
                 }
                 return
             }
@@ -429,7 +431,7 @@ struct EBookReadingSurface: View {
             }
             .environment(\.ebookMetalOutput, published.flatMap { output in
                 guard output.request == request else { return nil }
-                return EBookMetalOutput(image: output.image, patches: output.patches, scale: output.request.scale,
+                return EBookMetalOutput(image: output.image, updates: output.updates, scale: output.request.scale,
                     origins: Dictionary(uniqueKeysWithValues: output.request.sheets.map {
                         (pageAddress(in: $0.layout, index: $0.index), $0.origin)
                     }))
@@ -886,7 +888,7 @@ struct EBookReadingSurface: View {
             }
         }
         #if os(iOS)
-        if let output = published, !output.patches.isEmpty,
+        if let output = published, output.updates != nil,
            output.request.sheets.contains(where: { $0.layout === layout && $0.index == index }) {
             page.hasMetalAnimation = true
         }
@@ -2886,9 +2888,15 @@ private struct EBookSelectionHandle: View {
 }
 #endif
 
+// Only the slice observes patch mutations. The parent layout, native
+// responder and viewport task keep their original page identity.
+@MainActor @Observable private final class EBookLayerUpdates {
+    var patches = [EBookMetalPatch]()
+}
+
 private struct EBookMetalOutput: Sendable {
     let image: CGImage
-    let patches: [EBookMetalPatch]
+    let updates: EBookLayerUpdates?
     let scale: CGFloat
     let origins: [EBookPageFrames.Address: CGPoint]
 }
@@ -2907,7 +2915,7 @@ private struct EBookMetalSlice: View {
     var body: some View {
         if let output, let origin = output.origins[address] {
             GeometryReader { _ in
-                EBookAnimationSurface(image: output.image, patches: output.patches, scale: output.scale)
+                EBookAnimationSurface(image: output.image, patches: output.updates?.patches ?? [], scale: output.scale)
                     .offset(x: -origin.x - (crop?.minX ?? 0), y: -origin.y - (crop?.minY ?? 0))
             }
             .clipped()
