@@ -10098,3 +10098,48 @@ extension ComparisonTests {
         XCTAssertEqual(try bitmapPixels(scene(xml + "</svg>"), 3, 5), expected)
     }
 }
+
+extension ComparisonTests {
+    func testPNGColorSignedConvolution() throws {
+        // gAMA 0.45. Eight equal neighbors almost cancel the center in linear RGB.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAYAAABWKLW/AAAABGdBTUEAAK/INwWK6QAAABhJREFUeJxjOPz22H8YZgAROx/sQXBgGABZ7B79iru+7AAAAABJRU5ErkJggg=="
+        let xml = """
+        <svg width="3" height="3">
+          <filter id="sharp" filterUnits="userSpaceOnUse" x="0" y="0" width="3" height="3">
+            <feConvolveMatrix order="3" kernelMatrix="-1 -1 -1 -1 9 -1 -1 -1 -1"
+                              edgeMode="duplicate" color-interpolation-filters="linearRGB"/>
+          </filter>
+          <image width="3" height="3" href="data:image/png;base64,\(png)" filter="url(#sharp)"/>
+        </svg>
+        """
+        func encode(_ v: Double) -> UInt8 {
+            let x = min(1, max(0, v))
+            let encoded = x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1 / 2.4) - 0.055
+            return UInt8((encoded * 255).rounded())
+        }
+        func sample(_ value: Double) -> Double {
+            let c = Double(encode(pow(value / 255, 1 / 0.45))) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let center = [185.0, 224, 188].map(sample)
+        let outer = [195.0, 237, 198].map(sample)
+        var expected = [UInt8]()
+        for i in 0..<9 {
+            // With duplicated edges every outer footprint sees the center once.
+            for (c, o) in zip(center, outer) {
+                expected.append(encode(i == 4 ? 9 * c - 8 * o : 2 * o - c))
+            }
+            expected.append(255)
+        }
+        XCTAssertEqual(try bitmapPixels(scene(xml), 3, 3), expected)
+    }
+
+    func testPNGColorChromaticityAndOpacity() throws {
+        // sign.png primaries and gAMA, synthetic straight RGBA. Independent
+        // D65-adapted RGB matrix gives (164,165,205), (0,202,253) before alpha.
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAABGdBTUEAANkDQtZPoQAAACBjSFJNAAB6JQAAgIMAAPQkAACEzwAAbV8AAOhqAAA8iwAAG1ep7YEWAAAAFUlEQVR4nGOYPPnwf4UD/xsYGgQYAC4xBdhHctVwAAAAAElFTkSuQmCC"
+        let image = "<image width='3' height='1' href='data:image/png;base64,\(png)'/>"
+        let xml = "<svg width='3' height='1'>\(image)</svg>"
+        XCTAssertEqual(try bitmapPixels(scene(xml), 3, 1), [164,165,205,255, 0,101,127,128, 0,0,0,0])
+    }
+}

@@ -454,8 +454,10 @@ extension RasterPlan {
                 guard rect.width * rect.height <= 256_000_000 / samples else { throw MVGError.capacityExceeded }
                 let direction = transfer(linear)
                 if direction != 0 {
-                    // Share the existing transfer pass instead of converting each tap.
-                    try step(&self, [11, direction], intermediate: true)
+                    // Signed kernels can amplify half-float rounding when large
+                    // neighboring terms cancel, especially near linear black.
+                    let signed = info.weights.contains { $0 < 0 }
+                    try step(&self, [11, direction], preciseOutput: signed, intermediate: true)
                 }
                 let box = info.area.map(pixelBounds) ?? SIMD4<Float>(0, 0, Float(rect.width), Float(rect.height))
                 let values: [Float] = [
