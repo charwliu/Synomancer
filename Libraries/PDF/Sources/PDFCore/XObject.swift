@@ -10,10 +10,11 @@ extension Interpreter {
     @discardableResult
     func object(_ s: Stream, _ resources: Dict?, _ depth: Int) throws -> CGRect? {
         let d = try require(CGPDFStreamGetDictionary(s))
+        if has(d, "OC"), try !layerVisible(require(dict(d, "OC"))) { return nil }
         switch name(d, "Subtype") {
         case "Form":
-            guard !has(d, "OC"), !has(d, "Ref") else {
-                throw PDFUnsupported("optional or referenced Form")
+            guard !has(d, "Ref") else {
+                throw PDFUnsupported("referenced Form")
             }
             let saved = state
             let backdrop = needsBackdrop
@@ -42,7 +43,7 @@ extension Interpreter {
                 guard CGPDFDictionaryGetBoolean(d, "ImageMask", &mask) else { throw PDFUnsupported("ImageMask flag") }
             }
             if mask != 0 {
-                guard !["ColorSpace", "Mask", "SMask", "OC"].contains(where: { has(d, $0) }),
+                guard !["ColorSpace", "Mask", "SMask"].contains(where: { has(d, $0) }),
                       try !has(d, "BitsPerComponent") || integer(d, "BitsPerComponent") == 1 else {
                     throw PDFUnsupported("invalid image stencil")
                 }
@@ -64,7 +65,7 @@ extension Interpreter {
             guard type3Stencil != true else { throw PDFUnsupported("color image in Type 3 stencil") }
             let bits = try integer(d, "BitsPerComponent")
             guard w > 0, h > 0, w <= (16 << 20) / h, w <= ((256 << 20) - sourcePixels) / h,
-                  [1, 2, 4, 8, 16].contains(bits), !has(d, "OC"),
+                  [1, 2, 4, 8, 16].contains(bits),
                   !has(d, "Mask") || has(d, "SMask") || list(d, "Mask") != nil || stream(d, "Mask") != nil
             else { throw PDFUnsupported("image mask, bits or budget") }
             guard case .solid(let color) = state.fill else {

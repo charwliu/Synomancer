@@ -141,6 +141,8 @@ final class Interpreter {
     var redactionCuts = [CGRect]()
     private var knockoutCutBudget = 20_000_000
     var reading = false
+    var layers: OptionalContent?
+    var suppressedLayers = 0
     var corrections: CorrectionIndex?
     var movement: MovementIndex?
     var records = [ReadingGlyph]()
@@ -207,7 +209,10 @@ final class Interpreter {
         // path. Intersect with the graphics clip only at ET.
         var textClip: CGMutablePath?
         var clipGlyphs = [TextClipGlyph]()
-        var marked = [Int]()
+        var marked = [(span: Int, suppressed: Int)]()
+        // Marked content does not save the graphics state. Suppress painting
+        // and extraction while continuing to execute state and cursor changes.
+        var hiddenAt: Int?
         var mirror: (span: Int, start: Int, ordinal: Int, operand: Operand?)?
         func move(_ x: Double, _ y: Double) {
             line = line.translatedBy(x: x, y: y)
@@ -229,7 +234,7 @@ final class Interpreter {
             // System faces share a scope, embedded subsets each own a distinct scope.
             let instance = darken ? try require(font.darkFace).instance : font.instance
             let face = FontID(scope: scope, instance: instance)
-            let visible = (state.paintsText || font.type3 != nil && state.clipsText)
+            let visible = hiddenAt == nil && (state.paintsText || font.type3 != nil && state.clipsText)
                 && state.size != 0 && state.horizontal != 0
             let batch: OutlineBatch?
             // A knockout group can need outlines at group close, before the
@@ -283,6 +288,10 @@ final class Interpreter {
                         let dx = vertical ? 0 : advance * state.horizontal
                         let dy = vertical ? advance : 0
                         text = text.translatedBy(x: dx, y: dy)
+                        if hiddenAt != nil {
+                            guard !state.clipsText else { throw PDFUnsupported("hidden text clipping") }
+                            continue
+                        }
                         if reading {
                             let width = font.width(for: code) / 1000
                             records.append(try ReadingGlyph(text: font.text(code), face: font.readingFace, transform: textPlacement, width: width,
@@ -430,9 +439,9 @@ final class Interpreter {
                 args.append(token)
                 continue
             }
-            if depth == 0, let corrections, let font = state.font,
+            if hiddenAt == nil, depth == 0, let corrections, let font = state.font,
                 state.textMode != 3, state.size > 0, state.horizontal != 0, args.count == 1,
-                marked.allSatisfy({ spans[$0].actualText == nil }) {
+                marked.allSatisfy({ spans[$0.span].actualText == nil }) {
                 if op == "Tj" || op == "TJ" {
                     corrections.record(args[0], resource: state.fontResource, font: font, bytes: operandStart..<lexer.i, start: glyphCount,
                                        size: state.size, spacing: state.spacing, word: state.word, horizontal: state.horizontal)
@@ -551,7 +560,7 @@ final class Interpreter {
                     try arity(0)
                     if op.hasPrefix("b") || op == "s" { path.closeSubpath() }
                     let elements = try GraphicsCG.path(path)
-                    if op != "n" && !elements.isEmpty {
+                    if hiddenAt == nil, op != "n", !elements.isEmpty {
                         let stroke = !op.lowercased().hasPrefix("f")
                         let fill = op.lowercased() != "s"
                         let pen = stroke ? try strokeStyle() : nil
@@ -628,10 +637,18 @@ final class Interpreter {
                 case "BMC", "BDC":
                     try arity(op == "BMC" ? 1 : 2)
                     let tag = try args[0].key()
-                    guard tag != "OC", marked.count < 128 else { throw PDFUnsupported("optional content or depth") }
+                    guard marked.count < 128 else { throw PDFUnsupported("marked content depth") }
+                    if tag == "OC" {
+                        guard op == "BDC", case .name(let key) = args[1],
+                              let resources, let properties = dict(resources, "Properties"),
+                              let item = dict(properties, key) else { throw PDFUnsupported("layer properties") }
+                        if hiddenAt == nil, try !layerVisible(item) {
+                            hiddenAt = marked.count
+                        }
+                    }
                     var mcid: Int?
                     var actual: Data?
-                    if op == "BDC" {
+                    if op == "BDC", tag != "OC", hiddenAt == nil {
                         switch args[1] {
                         case .properties(let pairs):
                             if let value = pairs["MCID"] { mcid = try require(Int(exactly: value.scalar())) }
@@ -639,7 +656,7 @@ final class Interpreter {
                                 guard case .bytes(let bytes) = value else { throw PDFUnsupported("ActualText") }
                                 actual = Data(bytes)
                                 if reading, tag == "Span", pairs.count == 2, case .value(1)? = pairs["SynomancerText"],
-                                   marked.allSatisfy({ spans[$0].actualText == nil }) {
+                                   marked.allSatisfy({ spans[$0.span].actualText == nil }) {
                                     mirror = (spans.count, start, ordinal, nil)
                                 }
                             }
@@ -657,14 +674,22 @@ final class Interpreter {
                         }
                     }
                     if reading, mcid != nil, let formStream { spanStreams[spans.count] = formStream }
-                    marked.append(spans.count)
+                    marked.append((spans.count, suppressedLayers))
                     spans.append(
                         PageSpan(tag: tag, mcid: mcid, actualText: actual, glyphRange: glyphCount..<glyphCount))
                 case "EMC":
                     try arity(0)
-                    let index = try require(marked.popLast(), "EMC")
+                    let (index, suppressed) = try require(marked.popLast(), "EMC")
+                    if hiddenAt == marked.count { hiddenAt = nil }
                     let range = spans[index].glyphRange.lowerBound..<glyphCount
-                    spans[index].glyphRange = range
+                    // A replacement spanning hidden and visible content cannot
+                    // be partitioned. Extract the surviving glyphs instead.
+                    if suppressed != suppressedLayers, spans[index].actualText != nil {
+                        spans[index] = PageSpan(tag: spans[index].tag, mcid: spans[index].mcid,
+                                                actualText: nil, glyphRange: range)
+                    } else {
+                        spans[index].glyphRange = range
+                    }
                     // Only unwrap our own single-command mirrors when the original
                     // glyphs prove every UTF-16 unit. Preserve authored replacements.
                     if let pending = mirror, pending.span == index {
@@ -685,10 +710,12 @@ final class Interpreter {
                     }
                 case "Do":
                     try arity(1)
+                    guard hiddenAt == nil else { break }
                     let table = try require(dict(require(resources), "XObject"))
                     let resource = try require(stream(table, args[0].key()))
-                    if depth == 0, let corrections, let info = CGPDFStreamGetDictionary(resource),
-                        name(info, "Subtype") == "Image" {
+                    let info = try require(CGPDFStreamGetDictionary(resource))
+                    if has(info, "OC"), try !layerVisible(require(dict(info, "OC"))) { break }
+                    if depth == 0, let corrections, name(info, "Subtype") == "Image" {
                         corrections.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm))
                     }
                     let form = try object(resource, resources, depth)
@@ -700,8 +727,8 @@ final class Interpreter {
                 case "BI":
                     try arity(0)
                     guard !inside else { throw PDFUnsupported("inline image in text") }
-                    try inlineImage(&lexer, resources: resources)
-                    if depth == 0 {
+                    try inlineImage(&lexer, resources: resources, paint: hiddenAt == nil)
+                    if hiddenAt == nil, depth == 0 {
                         corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm))
                         movement?.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
                                       matrix: state.ctm, bounds: CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm),
@@ -711,6 +738,7 @@ final class Interpreter {
                 case "sh":
                     try arity(1)
                     guard !inside else { throw PDFUnsupported("shading in text") }
+                    guard hiddenAt == nil else { break }
                     let table = try require(dict(require(resources), "Shading"))
                     let key = try args[0].key()
                     let source = stream(table, key)

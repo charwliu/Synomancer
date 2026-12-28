@@ -543,6 +543,113 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture("", annotation: "/Annots [<< /Subtype /Widget >>]")))
     }
 
+    private func layered(_ body: String, config: String = "/OFF [11 0 R]", membership: String = "",
+                         image: Int = 11, form: Int = 11) -> Data {
+        let drawing = "12 18 6 7 re f"
+        return fixture(body, annotation: """
+            /Resources << /Font << /F 6 0 R >> /XObject << /Im 8 0 R /Fm 13 0 R >>
+            /Properties << /Show 10 0 R /Hide 11 0 R /Both 12 0 R >> >>
+            """, mask: "/OC \(image) 0 R",
+            catalog: "/OCProperties << /OCGs [10 0 R 11 0 R] /D << \(config) >> >>",
+            baseFont: "Courier", extraObjects: [
+                "<< /Type /OCG /Name (Layer) >>", "<< /Type /OCG /Name (Layer) >>",
+                "<< /Type /OCMD /OCGs [10 0 R 11 0 R] \(membership) >>",
+                """
+                << /Type /XObject /Subtype /Form /BBox [0 0 96 80] /OC \(form) 0 R /Length \(drawing.utf8.count) >>
+                stream
+                \(drawing)
+                endstream
+                """
+            ])
+    }
+
+    @MainActor func testOptionalContentPreservesStateAndEditing() async throws {
+        let source = layered("""
+            /OC /Hide BDC 1 0 0 rg /OC /Show BDC 10 12 50 50 re f EMC EMC
+            16 20 10 8 re f
+            BT /F 10 Tf 14 40 Td /OC /Hide BDC [(HIDE) 100] TJ EMC /OC /Show BDC (ABC) Tj EMC ET
+            /Fm Do q 30 0 0 10 15 14 cm /Im Do Q
+            /OC /Hide BDC BI /W 1 /H 1 /BPC 8 /CS /G ID X EI EMC
+            """)
+        func reference(_ text: String) -> Data {
+            fixture("1 0 0 rg 16 20 10 8 re f BT /F 10 Tf 37 40 Td (\(text)) Tj ET", baseFont: "Courier")
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let expected = try await pixels(reference("ABC"))
+        let actual = try await pixels(source)
+        XCTAssertEqual(actual, expected)
+        let page = try program(source)
+        XCTAssertEqual(page.glyphs.map(\.code), [65, 66, 67])
+        XCTAssertEqual(page.glyphs.first?.transform.tx ?? 0, 29, accuracy: 1e-8)
+        XCTAssertTrue(page.resources.images.isEmpty)
+        XCTAssertEqual(try PDFReadingSnapshot(data: source).text(1).text, "ABC")
+        let editor = try PDFEditingDocument(data: source)
+        let runs = try await editor.bodyRuns(page: 1)
+        let images = try await editor.pageImages(page: 1)
+        let objects = try await editor.pageObjects(page: 1)
+        XCTAssertEqual(runs.map(\.text), ["ABC"])
+        XCTAssertTrue(images.isEmpty)
+        XCTAssertEqual(objects.count, 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "CAB")
+        let saved = await editor.data
+        let edited = try await pixels(saved)
+        let changed = try await pixels(reference("CAB"))
+        XCTAssertEqual(edited, changed)
+        let reader = try PDFReadingDocument(data: saved)
+        let hidden = try await reader.find("HIDE")
+        let visible = try await reader.find("CAB")
+        XCTAssertTrue(hidden.isEmpty)
+        XCTAssertEqual(visible.count, 1)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("optional-layers.pdf"))
+        }
+    }
+
+    func testOptionalContentMembershipAndXObjects() throws {
+        let body = "/OC /Both BDC BT /F 10 Tf 14 40 Td (A) Tj ET EMC"
+        for (membership, visible) in [
+            ("", true), ("/P /AnyOn", true), ("/P /AnyOff", true), ("/P /AllOn", false), ("/P /AllOff", false),
+            ("/P /AllOff /VE [/And 10 0 R [/Not 11 0 R]]", true),
+            ("/VE [/Or 11 0 R [/Not 10 0 R]]", false)
+        ] {
+            let source = layered(body, config: "/BaseState /OFF /ON [10 0 R]", membership: membership)
+            XCTAssertEqual(try program(source).glyphs.count, visible ? 1 : 0, membership)
+        }
+        let shown = try program(layered("/Fm Do /Im Do", image: 10, form: 10))
+        XCTAssertEqual(shown.resources.images.count, 1)
+        XCTAssertTrue(shown.commands.contains { if case .path = $0 { return true }; return false })
+        let hidden = try program(layered("/Fm Do /Im Do"))
+        XCTAssertTrue(hidden.resources.images.isEmpty)
+        XCTAssertTrue(hidden.commands.isEmpty)
+    }
+
+    func testOptionalContentDoesNotLeakOuterActualText() throws {
+        let body = """
+            /Span << /ActualText (SECRET) >> BDC
+            BT /F 10 Tf 14 40 Td (A) Tj /OC /Hide BDC (B) Tj EMC ET EMC
+            """
+        let visible = try PDFReadingSnapshot(data: layered(body, config: "/BaseState /ON")).text(1)
+        XCTAssertEqual(visible.text, "SECRET")
+        let mixed = try PDFReadingSnapshot(data: layered(body)).text(1)
+        XCTAssertEqual(mixed.text, "A")
+    }
+
+    func testOptionalContentRejectsInvalidReferences() throws {
+        let body = "/OC /Both BDC EMC"
+        XCTAssertThrowsError(try program(layered("/OC /Absent BDC EMC")))
+        XCTAssertThrowsError(try program(layered("/OC BMC EMC")))
+        XCTAssertThrowsError(try program(layered(body, config: "/ON [10 0 R] /OFF [10 0 R]")))
+        XCTAssertThrowsError(try program(layered(body, config: "/OFF [13 0 R]")))
+        XCTAssertThrowsError(try program(layered(body, membership: "/VE [/Not 11 0 R 10 0 R]")))
+        XCTAssertThrowsError(try program(layered(body, membership: "/VE [/Or 10 0 R 12 0 R]")))
+        XCTAssertThrowsError(try program(layered(body, membership: "/P /Invalid")))
+        let deep = String(repeating: "[/Not ", count: 40) + "10 0 R" + String(repeating: "]", count: 40)
+        XCTAssertThrowsError(try program(layered(body, membership: "/VE " + deep)))
+    }
+
     @MainActor func testStructuredMarkedContent() async throws {
         let body = """
         /Artifact << /Type /Pagination /Subtype /Header /BBox [12 52 58 56] /Attached [/Top /Left] >> BDC

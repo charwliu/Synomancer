@@ -68,7 +68,7 @@ extension Interpreter {
 
     /// Use row stride or a self-terminating filter to consume the precise
     /// payload length, even when its bytes spell an operator or whitespace.
-    func inlineImage(_ lexer: inout Lexer, resources: Dict?) throws {
+    func inlineImage(_ lexer: inout Lexer, resources: Dict?, paint: Bool) throws {
         var width = 0, height = 0
         var filters = [String]()
         var parameters: [Operand]?
@@ -144,7 +144,7 @@ extension Interpreter {
         guard lexer.space(terminator), case .op("EI") = try lexer.next() else {
             throw PDFUnsupported("inline image terminator")
         }
-        guard !reading else { return }
+        guard paint, !reading else { return }
         guard let raster else {
             try stencil(width: width, height: height, samples: samples, decode: decode ?? [0, 1], smooth: smooth)
             return

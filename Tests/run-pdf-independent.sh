@@ -351,6 +351,23 @@ for name, codes, text in (("Symbol", b"E5A5626141", "∑∞βαΑ"), ("ZapfDingb
         assert result.stdout.strip() == text.encode() and not result.stderr, (name, result.stdout, result.stderr)
 print("Verified edited Symbol and ZapfDingbats byte encodings")
 
+# Editing visible text must retain the original layer bindings and hidden bytes.
+path = Path(sys.argv[1]) / "optional-layers.pdf"
+doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+page, = doc["pages"]
+objects = doc["qpdf"][1]
+catalog = objects["obj:" + objects["trailer"]["value"]["/Root"]]["value"]
+layers = catalog["/OCProperties"]
+props = objects["obj:" + page["object"]]["value"]["/Resources"]["/Properties"]
+assert layers["/OCGs"] == [props["/Show"], props["/Hide"]]
+assert layers["/D"]["/OFF"] == [props["/Hide"]]
+content = b" ".join(decoded(path, ref) for ref in page["contents"])
+assert b"(HIDE)" in content and b"<434142> Tj" in content
+if shutil.which("pdftotext"):
+    result = subprocess.run(["pdftotext", str(path), "-"], check=True, capture_output=True)
+    assert result.stdout.strip() == b"CAB" and not result.stderr, (result.stdout, result.stderr)
+print("Verified visible edit, hidden layer and default visibility after reopening")
+
 # ActualText alone can make extraction appear correct. Check both the
 # edited code sequence and the expanded parent and child mappings.
 path = Path(sys.argv[1]) / "rectangular-cmap.pdf"
