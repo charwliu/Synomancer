@@ -391,18 +391,18 @@ struct RedactionMask {
         var combined = [Double: CGPath]()
         // A transfer can make untouched pixels visible, including outside
         // the Form BBox. Resolve the complement before removing redactions.
-        if let transfer = mask.transfer, transfer.evaluate(0) > 0 {
+        if let outside = try mask.transfer?.evaluate(0, budget: &budget), outside > 0 {
             var remaining = clip
             for region in regions {
                 try charge(remaining)
                 try charge(region.path)
                 remaining = remaining.subtracting(region.path)
             }
-            if !remaining.isEmpty { combined[transfer.evaluate(0)] = remaining }
+            if !remaining.isEmpty { combined[outside] = remaining }
         }
         for region in regions {
             let coverage = luminosity ? min(1, max(0, region.rgb.pdfLight)) : region.alpha
-            let opacity = mask.transfer?.evaluate(coverage) ?? coverage
+            let opacity = try mask.transfer?.evaluate(coverage, budget: &budget) ?? coverage
             guard opacity > 0 else { continue }
             if let old = combined[opacity] {
                 try charge(old)

@@ -542,7 +542,8 @@ for filename in ("mask-overlap.pdf", "mask-redacted.pdf", "nested-mask.pdf"):
         assert not subprocess.check_output(["pdftotext", str(path), "-"]).strip()
 print("Verified native and nested soft mask coverage, sanitized image data and removed fonts")
 
-for label in ("rgb", "square", "inverse", "inverse-gray", "sample8", "sample16", "stitched", "reversed", "packed12", "large"):
+for label in ("rgb", "square", "inverse", "inverse-gray", "sample8", "sample16", "stitched", "reversed", "packed12", "large",
+              "calc-alpha", "calc-gray", "calc-stitch"):
     path = Path(sys.argv[1]) / f"transfer-{label}.pdf"
     raw = subprocess.check_output(["qpdf", "--json", str(path)])
     assert all(key not in raw for key in (b'"/SMask"', b'"/TR"', b'"/FunctionType"', b'"/Image"', b'"/Prev"'))

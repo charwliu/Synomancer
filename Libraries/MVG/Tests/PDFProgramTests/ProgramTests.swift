@@ -8205,10 +8205,28 @@ final class ProgramTests: XCTestCase {
 
     @MainActor func testSoftMaskBackdropAndTransfer() async throws {
         func source(_ mode: String, _ options: String, bits: Int = 8, samples: String? = nil,
-                    size: Int = 3, parameters: String = "") -> Data {
+                    size: Int = 3, parameters: String = "", calculator: String? = nil,
+                    range: String = "/Range [0 1]") -> Data {
             let color = options.contains("[1 0 0]") ? "DeviceRGB" : "DeviceGray"
             let ink = "0 g 20 25 10 20 re f q /Half gs 1 g 30 25 10 20 re f Q 1 g 40 25 10 20 re f"
             let bytes = samples ?? (bits == 16 ? "0000FFFF0000>" : "00FF00>")
+            let function: String
+            if let calculator {
+                function = """
+                    << /FunctionType 4 /Domain [0 1] \(range) /Length \(calculator.utf8.count) >>
+                    stream
+                    \(calculator)
+                    endstream
+                    """
+            } else {
+                function = """
+                    << /FunctionType 0 /Domain [0 1] /Range [0 1] /Size [\(size)] /BitsPerSample \(bits) \(parameters)
+                    /Length \(bytes.utf8.count) /Filter /ASCIIHexDecode >>
+                    stream
+                    \(bytes)
+                    endstream
+                    """
+            }
             return fixture("/M gs 0 g 8 10 80 60 re f", annotation: """
                 /Resources << /ExtGState << /M << /SMask << /S /\(mode) /G 10 0 R \(options) >> >>
                 /Half << /ca .5 >> >> >>
@@ -8220,13 +8238,7 @@ final class ProgramTests: XCTestCase {
                     \(ink)
                     endstream
                     """,
-                    """
-                    << /FunctionType 0 /Domain [0 1] /Range [0 1] /Size [\(size)] /BitsPerSample \(bits) \(parameters)
-                    /Length \(bytes.utf8.count) /Filter /ASCIIHexDecode >>
-                    stream
-                    \(bytes)
-                    endstream
-                    """
+                    function
                 ])
         }
         func check(_ data: Data, _ expected: [Double], _ label: String, cut: Bool) async throws {
@@ -8245,6 +8257,10 @@ final class ProgramTests: XCTestCase {
             /Bounds [.5] /Encode [.5 1 0 2] >>
             """
         let cases: [(String, Data, [Double])] = [
+            ("calc-alpha", source("Alpha", "/TR 11 0 R", calculator: "{ 1 exch sub }"), [1, 0, 0.5, 0, 1]),
+            ("calc-gray", source("Luminosity", "/BC [.5] /TR 11 0 R",
+                calculator: "{ dup .4 lt { pop -1 } { dup mul } ifelse }"), [0.25, 0, 0.5625, 1, 0.25]),
+            ("calc-stitch", source("Alpha", stitch, calculator: "{ dup mul }"), [0.25, 0.75, 0.25, 0.75, 0.25]),
             ("rgb", source("Luminosity", "/BC [1 0 0]"), [0.3, 0, 0.65, 1, 0.3]),
             ("square", source("Luminosity", "/BC [.5] " + square), [0.25, 0, 0.5625, 1, 0.25]),
             ("inverse", source("Alpha", invert), [1, 0, 0.5, 0, 1]),
@@ -8276,6 +8292,27 @@ final class ProgramTests: XCTestCase {
                 XCTAssertEqual(table[i], Float(min(i, 255 - i) * 2) / 255, accuracy: 1e-6)
             }
         }
+        for code in ["{ dup }", "{ pop true }", "{ dup .7 gt { 0 div } if }", "{ false { file } if }"] {
+            XCTAssertThrowsError(try program(source("Alpha", "/TR 11 0 R", calculator: code)), code)
+        }
+        XCTAssertThrowsError(try program(source("Alpha", "/TR 11 0 R", calculator: "{ }", range: "")))
+        let direct = try program(source("Alpha", "/TR 11 0 R", calculator: "{ dup mul }"))
+        let transfer = try XCTUnwrap(direct.masks.first?.transfer)
+        XCTAssertEqual(transfer.coverageTable.count, 256)
+        for i in 0...255 {
+            let x = Double(i) / 255
+            XCTAssertEqual(transfer.coverageTable[i], Float(x * x), accuracy: 1e-7)
+        }
+        var budget = 2
+        XCTAssertEqual(try transfer.evaluate(0.5, budget: &budget), 0.25)
+        XCTAssertThrowsError(try transfer.evaluate(0.5, budget: &budget))
+        // A failure between two 8-bit samples must not pass through native redaction.
+        let invalid = source("Alpha", "/TR 11 0 R", calculator: "{ dup .5 eq { 0 div } if }")
+        let exact = try XCTUnwrap(program(invalid).masks.first?.transfer)
+        var remaining = 100
+        XCTAssertThrowsError(try exact.evaluate(0.5, budget: &remaining))
+        XCTAssertThrowsError(try PDFRedactedCopy(source: invalid, pageCount: 1,
+            regions: [1: [CGRect(x: 62, y: 30, width: 6, height: 10)]], style: .erase))
         var nested = "<< /FunctionType 2 /Domain [0 1] /N 2 >>"
         for _ in 0..<8 {
             nested = "<< /FunctionType 3 /Domain [0 1] /Functions [\(nested)] /Bounds [] /Encode [0 1] >>"

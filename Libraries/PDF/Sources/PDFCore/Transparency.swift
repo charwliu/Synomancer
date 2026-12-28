@@ -593,7 +593,7 @@ extension Interpreter {
               name(group, "S") == "Transparency", maskDepth < 8 else {
             throw PDFUnsupported("soft mask group or transfer")
         }
-        let transfer = try PDFMaskTransfer.parse(mask, budget: &transferBudget)
+        let transfer = try PDFMaskTransfer.parse(mask, budget: &transferBudget, calculatorBudget: &calculatorBudget)
         var background: Brush?
         if mode == "Luminosity" {
             guard has(group, "CS") else { throw PDFUnsupported("luminosity mask color space") }

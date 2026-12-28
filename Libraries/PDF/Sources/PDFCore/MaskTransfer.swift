@@ -9,6 +9,7 @@ import Foundation
     }
 
     private enum Body: Sendable {
+        case calculator(PDFCalculator)
         case exponential(Double, Double, Double)
         case sampled(Data, Int, Int, [Double], [Double])
         case stitched([PDFMaskTransfer], [Double], [Double])
@@ -18,12 +19,20 @@ import Foundation
     private let domain: [Double]
     private let range: [Double]?
 
-    static func parse(_ mask: Dict, budget: inout Budget) throws -> Self? {
+    public private(set) var coverageTable = [Float]()
+
+    static func parse(_ mask: Dict, budget: inout Budget, calculatorBudget: inout Int) throws -> Self? {
         if !has(mask, "TR") || name(mask, "TR") == "Identity" { return nil }
         let source = stream(mask, "TR")
         let fields = try require(dict(mask, "TR") ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "mask transfer")
-        let result = try Self(fields, source: source, depth: 0, budget: &budget)
+        var result = try Self(fields, source: source, depth: 0, budget: &budget)
         if case .exponential(0, 1, 1) = result.body { return nil }
+        // Validate every discrete input before replay. Never substitute an
+        // opacity when a calculator branch fails or exhausts the page budget.
+        let table = try (0...255).map { i in
+            Float(try result.evaluate(Double(i) / 255, budget: &calculatorBudget))
+        }
+        result.coverageTable = table
         return result
     }
 
@@ -40,6 +49,12 @@ import Foundation
         domain = bounds
         range = limits
         switch try integer(fn, "FunctionType") {
+        case 4:
+            guard let source, limits != nil else { throw PDFUnsupported("calculator mask transfer") }
+            let code = try decoded(source)
+            budget.bytes -= code.count
+            guard budget.bytes >= 0 else { throw PDFUnsupported("mask transfer program budget") }
+            body = .calculator(try PDFCalculator(code))
         case 2:
             let start = try has(fn, "C0") ? numbers(list(fn, "C0"), 1)[0] : 0
             let end = try has(fn, "C1") ? numbers(list(fn, "C1"), 1)[0] : 1
@@ -87,18 +102,16 @@ import Foundation
         }
     }
 
-    public var coverageTable: [Float] {
-        (0...255).map { Float(evaluate(Double($0) / 255)) }
+    func evaluate(_ input: Double, budget: inout Int) throws -> Double {
+        min(1, max(0, try value(input, budget: &budget)))
     }
 
-    func evaluate(_ input: Double) -> Double {
-        min(1, max(0, value(input)))
-    }
-
-    private func value(_ input: Double) -> Double {
+    private func value(_ input: Double, budget: inout Int) throws -> Double {
         let x = min(domain[1], max(domain[0], input))
         let output: Double
         switch body {
+        case .calculator(let program):
+            output = try program.evaluate(x, outputs: 1, budget: &budget)[0]
         case .exponential(let start, let end, let n):
             output = start + (end - start) * pow(x, n)
         case .sampled(let bytes, let count, let bits, let encode, let decode):
@@ -116,7 +129,7 @@ import Foundation
                 if x < bounds[mid] { high = mid } else { i = mid }
             }
             let t = (x - bounds[i]) / (bounds[i + 1] - bounds[i])
-            output = children[i].value(encode[2 * i] + t * (encode[2 * i + 1] - encode[2 * i]))
+            output = try children[i].value(encode[2 * i] + t * (encode[2 * i + 1] - encode[2 * i]), budget: &budget)
         }
         guard let range else { return output }
         return min(range[1], max(range[0], output))
