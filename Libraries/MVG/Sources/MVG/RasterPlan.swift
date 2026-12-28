@@ -179,7 +179,7 @@ struct RasterPlan: Sendable {
     }
 
     private mutating func append(_ scene: Scene, sources: [RasterSource], aa: Antialiasing,
-                                 target: Int, rect: PixelRect) throws {
+                                 target: Int, rect: PixelRect, preciseInput: Bool = false) throws {
         let local = PixelRect(x: 0, y: 0, width: rect.width, height: rect.height)
         var ids = [Int]()
         // Both sides of source-over need unrounded coverage, even for plain
@@ -200,8 +200,11 @@ struct RasterPlan: Sendable {
             case .effect(let layer):
                 ids[ids.count - 1] = try appendEffect(layer, aa: aa, preserveCoverage: preserveCoverage)
             case .pattern(let tile, let size):
-                surfaces.append(.init(width: size.width, height: size.height, floating: wide))
-                try append(tile.scene, sources: tile.inputs, aa: .area, target: id, rect: size)
+                // A periodic texture is part of the vector input. Do not round
+                // its opacity to bytes before a biased convolution reads it.
+                surfaces.append(.init(width: size.width, height: size.height,
+                                      floating: wide || preciseInput))
+                try append(tile.scene, sources: tile.inputs, aa: .area, target: id, rect: size, preciseInput: preciseInput)
             case .bitmap(let image, let tint):
                 surfaces.append(.init(width: image.width, height: image.height,
                                       upload: .init(image: image, tint: tint), floating: wide))
@@ -320,13 +323,31 @@ extension RasterPlan {
                 }
             }
         let rect = PixelRect(x: 0, y: 0, width: layer.width, height: layer.height)
-        func raster(_ input: LayerRaster, _ plan: inout RasterPlan) throws -> Int {
+        func raster(_ input: LayerRaster, _ plan: inout RasterPlan, biased: Bool = false) throws -> Int {
             let id = plan.surfaces.count
-            plan.surfaces.append(Surface(width: rect.width, height: rect.height, floating: plan.wide || floatOffset))
-            try plan.append(input.scene, sources: input.inputs, aa: aa, target: id, rect: rect)
+            plan.surfaces.append(Surface(width: rect.width, height: rect.height,
+                                         floating: plan.wide || floatOffset || biased))
+            try plan.append(input.scene, sources: input.inputs, aa: aa, target: id, rect: rect, preciseInput: biased)
             return id
         }
-        var output = try raster(layer.content, &self)
+        // Subtracting from alpha exposes premature coverage rounding.
+        // Keep the working color space
+        // unchanged and charge the floating input through the surface plan.
+        // Walk aliases backwards so unrelated branches keep their original
+        // storage. Index -1 is the initial content before primitive zero.
+        var preciseInputs = Set<Int>()
+        for index in layer.filters.indices.reversed() where layer.filterInputs[index] == nil {
+            switch layer.filters[index] {
+            case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
+                preciseInputs.insert(index - 1)
+            case .reference(let source) where preciseInputs.contains(index):
+                preciseInputs.insert(source)
+            case .offset(0, 0, _) where preciseInputs.contains(index):
+                preciseInputs.insert(index - 1)
+            default: break
+            }
+        }
+        var output = try raster(layer.content, &self, biased: preciseInputs.contains(-1))
         var results: [Int] = []
         // Compute jobs execute immediately before the next vector batch. Every
         // intermediate is an ordinary budgeted surface retained by MetalWork.
@@ -357,7 +378,7 @@ extension RasterPlan {
         }
         for (index, filter) in layer.filters.enumerated() {
             if let input = layer.filterInputs[index] {
-                output = try raster(input, &self)
+                output = try raster(input, &self, biased: preciseInputs.contains(index))
                 results.append(output)
                 continue
             }

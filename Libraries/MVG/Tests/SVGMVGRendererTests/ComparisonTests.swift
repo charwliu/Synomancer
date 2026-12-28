@@ -3535,6 +3535,32 @@ extension ComparisonTests {
         }
     }
 
+    func testBiasedConvolutionKeepsPatternAlpha() async throws {
+        // bias=-0.5.svg without the frame. The analytic reference composites
+        // both .75 opacity layers before linearizing and averaging nine taps.
+        let drawing = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <pattern id="p" patternUnits="userSpaceOnUse" width="40" height="40">
+            <rect width="20" height="20" fill="blue" opacity=".75"/>
+            <rect x="10" y="10" width="20" height="20" fill="yellow" opacity=".75"/>
+          </pattern>
+          <filter id="f">
+            <feConvolveMatrix bias="-.5" kernelMatrix=".1 .1 .1 .1 .1 .1 .1 .1 .1"/>
+          </filter>
+          <rect x="20" y="20" width="160" height="160" fill="url(#p)" filter="url(#f)"/>
+        </svg>
+        """)
+        let expected = try XCTUnwrap(ConvolutionReference.pixels("filters/feConvolveMatrix/bias=-0.5.svg",
+            over: [UInt8](repeating: 0, count: 500 * 500 * 4)))
+        let metal = try await compare(drawing, label: "biased-pattern", replayRegions: [
+            PixelRegion(x: 93, y: 91, width: 94, height: 99)
+        ])
+        for pixels in [try system(drawing, 500, 500), metal] {
+            guard let i = pixels.indices.first(where: { pixels[$0] != expected[$0] }) else { continue }
+            XCTFail("pixel (\(i / 4 % 500),\(i / 2000)) channel \(i % 4): \(pixels[i]) != \(expected[i])")
+        }
+    }
+
     func testConvolutionPreservesFractionalOutputCoverage() async throws {
         let region = CGRect(x: 8.5, y: 8.5, width: 16, height: 16)
         let clipped = CGRect(x: 8.5, y: 10.5, width: 12, height: 8)
