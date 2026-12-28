@@ -1855,7 +1855,7 @@ struct EBookReadingSurface: View {
     private func preparePadColor(_ color: ReaderTextMark.Color, for mark: ReaderTextMark?) {
         palettePatch.clear()
         guard let mark, mark.color != color || mark.style == .underline,
-              var request = published?.request, request.mode == .paged, request.usesMetal else { return }
+              var request = published?.request, request.mode == .paged else { return }
         for i in request.sheets.indices {
             request.sheets[i].highlights = request.sheets[i].highlights.map { old in
                 guard old.markID == mark.id else { return old }
