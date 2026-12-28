@@ -30,6 +30,7 @@ extension PageProgram {
         let paper = CGRect(origin: .zero, size: geometry.size)
         var clips = [RedactionClip(paper)]
         var budget = 20_000_000
+        var maskPixels = 256 << 20
         func hits(_ bounds: CGRect) throws -> [CGRect] {
             budget -= masks.count
             guard budget >= 0 else { throw PDFUnsupported("native redaction complexity") }
@@ -386,8 +387,12 @@ extension PageProgram {
                             let clean = try ramp.retainingColors(in: visible, rule: .winding, budget: &budget)
                             output.saveGState()
                             defer { output.restoreGState() }
-                            guard !bitmap else { throw PDFUnsupported("bitmap gradient soft mask") }
-                            try ramps.install(clean, opacity: region.opacity, on: output, paper: paper)
+                            if bitmap {
+                                try clean.clipPrintRamp(to: output, paper: paper, bounds: visible.boundingBoxOfPath,
+                                                        opacity: region.opacity, pixels: &maskPixels)
+                            } else {
+                                try ramps.install(clean, opacity: region.opacity, on: output, paper: paper)
+                            }
                             clips.append(next)
                             try replay(index..<end, depth: depth + 1)
                             clips.removeLast()

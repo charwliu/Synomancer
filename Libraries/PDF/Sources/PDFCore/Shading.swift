@@ -499,8 +499,48 @@ extension Gradient {
         let space = try require(CGColorSpace(name: CGColorSpace.sRGB))
         let ramp = try require(CGGradient(colorsSpace: space, colors: colors as CFArray,
                                           locations: stops.map { CGFloat($0.offset) }))
-        context.concatenate(try GraphicsCG.transform(toUser))
         context.setAlpha(alpha)
+        try drawRamp(ramp, in: context)
+    }
+
+    /// The restricted print path may only produce pixels. Build a DeviceGray
+    /// clip on the destination pixel grid, without a vector PDF intermediate.
+    func clipPrintRamp(to output: CGContext, paper: CGRect, bounds: CGRect,
+                       opacity: Double, pixels: inout Int) throws {
+        let sx = CGFloat(output.width) / paper.width, sy = CGFloat(output.height) / paper.height
+        let scale = CGAffineTransform(scaleX: sx, y: sy)
+        let box = bounds.intersection(paper).applying(scale).integral
+            .intersection(CGRect(x: 0, y: 0, width: output.width, height: output.height))
+        guard !box.isEmpty, output.width <= 4096, output.height <= 4096 else {
+            throw PDFUnsupported("print mask dimensions")
+        }
+        let width = Int(box.width), height = Int(box.height)
+        pixels -= width * height
+        guard pixels >= 0 else { throw PDFUnsupported("print mask pixel budget") }
+        let gray = CGColorSpaceCreateDeviceGray()
+        let mask = try require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue), "print mask bitmap")
+        // These are coverage values. CGColor(gray:alpha:) would convert
+        // generic gray to device gray and change the mask's opacity.
+        var samples = [CGFloat]()
+        samples.reserveCapacity(2 * stops.count)
+        for stop in stops {
+            let v = stop.color.channels
+            samples.append((0.30 * v.x + 0.59 * v.y + 0.11 * v.z) * v.w * opacity)
+            samples.append(1)
+        }
+        let ramp = try require(CGGradient(colorSpace: gray, colorComponents: samples,
+                                          locations: stops.map { CGFloat($0.offset) }, count: stops.count))
+        // The destination already flips page coordinates. The clip image
+        // receives that same flip when drawn into the page-space rectangle.
+        mask.translateBy(x: -box.minX, y: -box.minY)
+        mask.concatenate(scale)
+        try drawRamp(ramp, in: mask)
+        output.clip(to: box.applying(scale.inverted()), mask: try require(mask.makeImage(), "print mask"))
+    }
+
+    private func drawRamp(_ ramp: CGGradient, in context: CGContext) throws {
+        context.concatenate(try GraphicsCG.transform(toUser))
         let options: CGGradientDrawingOptions = [.drawsBeforeStartLocation, .drawsAfterEndLocation]
         switch geometry {
         case .linear(let a, let b):

@@ -823,13 +823,7 @@ final class ProgramTests: XCTestCase {
     }
 
     #if os(macOS)
-    func testLayerUsageProtectedBitmapPrint() throws {
-        let source = usageLayers("""
-            /OC /Screen BDC 14 20 12 12 re f EMC /OC /Paper BDC 35 20 12 12 re f EMC
-            /OC /Never BDC 55 20 12 12 re f EMC
-            """, annotations: """
-                /Annots [<< /Subtype /Stamp /Rect [35 40 47 52] /AP << /N 5 0 R >> /F 4 /OC 11 0 R >>]
-                """)
+    private func checkProtectedBitmapPrint(_ source: Data, check: (CGImage, PageGeometry) throws -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -860,6 +854,18 @@ final class ProgramTests: XCTestCase {
             let dpi = protectedPrintDPI(data, matching: doc)
             XCTAssertEqual(dpi, 150)
             let image = try PDFPrintPages.raster(page, dpi: dpi) { _ in }
+            try check(image, PageGeometry(page))
+        }
+    }
+
+    func testLayerUsageProtectedBitmapPrint() throws {
+        let source = usageLayers("""
+            /OC /Screen BDC 14 20 12 12 re f EMC /OC /Paper BDC 35 20 12 12 re f EMC
+            /OC /Never BDC 55 20 12 12 re f EMC
+            """, annotations: """
+                /Annots [<< /Subtype /Stamp /Rect [35 40 47 52] /AP << /N 5 0 R >> /F 4 /OC 11 0 R >>]
+                """)
+        try checkProtectedBitmapPrint(source) { image, _ in
             XCTAssertEqual(image.width, 166)
             XCTAssertEqual(image.height, 125)
             let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
@@ -870,6 +876,54 @@ final class ProgramTests: XCTestCase {
             XCTAssertEqual(sample(41, 26), 0)
             XCTAssertEqual(sample(61, 26), 255)
             XCTAssertEqual(sample(41, 46), 0)
+        }
+    }
+
+    func testProtectedBitmapGradientMasks() throws {
+        let shading = "/Opacity gs /Ramp sh"
+        let axial = "/ShadingType 2 /Coords [48 20 48 60]"
+        let radial = "/ShadingType 3 /Coords [39 34 0 39 34 19]"
+        for angle in [0, 90, 180, 270] {
+            for geometry in [axial, radial] {
+                let source = fixture("""
+                    /OC /Print BDC q /M gs 8 10 80 60 re f Q EMC
+                    /OC /Screen BDC 1 0 0 rg 8 10 80 60 re f EMC
+                    """, rotation: angle, annotation: """
+                    /Resources << /Properties << /Print 11 0 R /Screen 12 0 R >>
+                    /ExtGState << /M << /SMask << /S /Luminosity /G 10 0 R >> >> >> >>
+                    """, catalog: """
+                    /OCProperties << /OCGs [11 0 R 12 0 R] /D << /OFF [11 0 R]
+                    /AS [<< /Event /Print /Category [/Print] /OCGs [11 0 R 12 0 R] >>] >> >>
+                    """, extraObjects: ["""
+                    << /Type /XObject /Subtype /Form /BBox [15 14 76 62] /Length \(shading.utf8.count)
+                    /Group << /S /Transparency /I true /CS /DeviceRGB >>
+                    /Resources << /ExtGState << /Opacity << /ca .6 >> >>
+                    /Shading << /Ramp << \(geometry) /ColorSpace /DeviceRGB
+                    /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 1 0] /N 1 >> >> >> >> >>
+                    stream
+                    \(shading)
+                    endstream
+                    """, "<< /Type /OCG /Name (Print) /Usage << /Print << /PrintState /ON >> >> >>",
+                         "<< /Type /OCG /Name (Screen) /Usage << /Print << /PrintState /OFF >> >> >>"])
+                try checkProtectedBitmapPrint(source) { image, page in
+                    XCTAssertEqual(image.width, angle % 180 == 0 ? 166 : 125)
+                    XCTAssertEqual(image.height, angle % 180 == 0 ? 125 : 166)
+                    let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                    for (x, y) in [(39, 24), (39, 34), (39, 48), (51, 34), (39, 56), (11, 40), (39, 16)] {
+                        let point = CGPoint(x: x, y: y).applying(page.userToPage)
+                        let column = Int(point.x * CGFloat(image.width) / page.size.width)
+                        let row = Int(point.y * CGFloat(image.height) / page.size.height)
+                        let offset = row * image.bytesPerRow + column * 4
+                        let t = geometry == axial ? Double(y - 20) / 40 : hypot(Double(x - 39), Double(y - 34)) / 19
+                        let white = x < 15 || t < 0 || t > 1
+                        let level = white ? 255 : (1 - 0.6 * (0.30 + 0.29 * t)) * 255
+                        for channel in 0..<3 {
+                            XCTAssertEqual(Double(bytes[offset + channel]), level, accuracy: 2,
+                                           "\(geometry) angle \(angle) x=\(x) y=\(y)")
+                        }
+                    }
+                }
+            }
         }
     }
     #endif
