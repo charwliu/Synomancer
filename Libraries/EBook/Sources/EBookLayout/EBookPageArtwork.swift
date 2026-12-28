@@ -67,11 +67,24 @@ package struct EBookPageArtwork: Sendable {
         }
     }
 
+    package let animations: [ImageID: EBookDecodedImages.Request]
     package let hbAtlas: HBAtlas?
     package let body: Body?
     package let commands: [Command]
     package let resources: ResourceTable
     let hits: [Hit]
+
+    package func updating(_ base: ResourceTable, with player: EBookImagePlayback) throws -> ResourceTable {
+        guard !animations.isEmpty else { return base }
+        let images = try base.images.values.map { image -> ImageResource in
+            guard let key = animations[image.id], let pixels = player.pixels(for: key) else { return image }
+            return try ImageResource(id: image.id, width: pixels.width, height: pixels.height,
+                                     rowBytes: pixels.bytesPerRow, format: .premultipliedRGBA8,
+                                     space: .sRGB, orientation: .up, bytes: Array(pixels.bytes))
+        }
+        return try ResourceTable(scope: base.scope, images: images, fonts: base.fonts,
+                                 maxImageBytes: Builder.maxImageBytes)
+    }
 
     package func link(atPagePoint point: Point2D) -> EBookChapter.Link? {
         guard point.x >= bounds.origin.x, point.y >= bounds.origin.y,
@@ -80,9 +93,10 @@ package struct EBookPageArtwork: Sendable {
     }
 
     struct Builder {
-        private static let maxImageBytes = 32 << 20
+        fileprivate static let maxImageBytes = 32 << 20
         private let scope: SIMD2<UInt64>
         private var images: [EBookDecodedImages.Request: ImageResource] = [:]
+        private var animations: [ImageID: EBookDecodedImages.Request] = [:]
         private var strikes = [ImageResource]()
         private var remainingImageBytes = Self.maxImageBytes
         var commands: [Command] = []
@@ -176,6 +190,7 @@ package struct EBookPageArtwork: Sendable {
             guard byteCount <= remainingImageBytes else { throw ArtworkError.capacity }
             try Task.checkCancellation()
             let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
+            if EBookImagePlayback.current?.pixels(for: request) != nil { animations[id] = request }
             images[request] = try ImageResource(id: id, width: source.width, height: source.height,
                                                 rowBytes: source.bytesPerRow, format: .premultipliedRGBA8,
                                                 space: .sRGB, orientation: .up,
@@ -187,7 +202,17 @@ package struct EBookPageArtwork: Sendable {
         func finish(bounds: Rect2D, paper: Rect2D, fonts: (any FontResources)? = nil, body: Body? = nil) throws -> EBookPageArtwork {
             let resources = try ResourceTable(scope: scope, images: Array(images.values) + strikes, fonts: fonts,
                                               maxImageBytes: Self.maxImageBytes)
-            return EBookPageArtwork(bounds: bounds, paper: paper, hbAtlas: fonts == nil ? makeAtlas() : nil,
+            let atlas = fonts == nil ? makeAtlas() : nil
+            var bindings = animations
+            if let atlas, !animations.isEmpty {
+                for index in commands.indices {
+                    if case .image(let id, _) = commands[index], let request = animations[id],
+                       case .image(let rebound, _) = atlas.commands[index] {
+                        bindings[rebound] = request
+                    }
+                }
+            }
+            return EBookPageArtwork(bounds: bounds, paper: paper, animations: bindings, hbAtlas: atlas,
                                     body: body, commands: commands, resources: resources, hits: hits)
         }
 

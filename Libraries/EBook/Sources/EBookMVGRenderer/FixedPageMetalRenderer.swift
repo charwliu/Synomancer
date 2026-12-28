@@ -65,6 +65,7 @@ import EBookLayout
 @_spi(Reader) public struct EBookMetalPageRenderer: EBookPageFrames {
     private let renderer: MVGRenderer
     private let quantizeHB: Bool
+    fileprivate var patch: (rect: Rect2D, player: EBookImagePlayback)?
 
     private let cache: BodyCache
     public var statistics: Statistics { cache.state.withLock { $0.stats } }
@@ -218,7 +219,8 @@ import EBookLayout
     }
 
     private func record(_ snapshot: EBookArtworkSurface, atlas: EBookPageArtwork.HBAtlas? = nil) throws -> DisplayList {
-        let resources = atlas?.resources ?? snapshot.artwork.resources
+        let base = atlas?.resources ?? snapshot.artwork.resources
+        let resources = try patch.map { try snapshot.artwork.updating(base, with: $0.player) } ?? base
         let pageCommands = atlas?.commands ?? snapshot.artwork.commands
         let recorder = try MVGRecorder(bounds: coreRect(snapshot.artwork.bounds),
                                        resources: resources)
@@ -342,7 +344,7 @@ import EBookLayout
             let scale = Double(viewport.pixelsPerPoint)
             let matrix = Affine2D(a: scale, b: 0, c: 0, d: scale,
                                               tx: -viewport.crop.minX * scale, ty: -viewport.crop.minY * scale)
-            let strip = update?.exposed ?? Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
+            let strip = patch?.rect ?? update?.exposed ?? Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
             let region = try PixelRegion(x: Int(strip.minX), y: Int(strip.minY),
                                          width: Int(strip.width), height: Int(strip.height))
             let request: RenderRequest
@@ -365,7 +367,7 @@ import EBookLayout
             if update == nil {
                 let shared = EBookMetalFrame.shared(tile.texture)
                 if shared { cache.state.withLock { $0.stats.sharedImages += 1 } }
-                let image = EBookMetalFrame(width: width, height: height, tile: tile) { [cache] elapsed in
+                let image = EBookMetalFrame(width: region.width, height: region.height, tile: tile) { [cache] elapsed in
                     cache.state.withLock { $0.stats.readbacks += 1; $0.stats.readbackSeconds += elapsed }
                 }
                 trace?.mark(.image)
@@ -659,4 +661,93 @@ private func rectanglePath(_ rect: Rect2D) throws -> [PathElement2D] {
     _ = try coreRect(rect)
     return [.move(.init(x: rect.minX, y: rect.minY)), .line(.init(x: rect.maxX, y: rect.minY)),
             .line(.init(x: rect.maxX, y: rect.maxY)), .line(.init(x: rect.minX, y: rect.maxY)), .close]
+}
+
+@_spi(Reader) public extension EBookMetalWindow {
+    struct Animation: Sendable {
+        public struct Patch: Sendable {
+            public let index, x, y: Int
+            public let image: EBookMetalFrame
+        }
+
+        fileprivate let frame: Frame
+        fileprivate let renderer: EBookMetalPageRenderer
+        fileprivate let player: EBookImagePlayback
+        fileprivate struct Region: Sendable {
+            var rect: Rect2D
+            var keys: Set<EBookDecodedImages.Request>
+        }
+        fileprivate let regions: [Region]
+
+        // Replay in the original coordinate system so that antialiasing, paper,
+        // transparent disposal and overlays agree with a full frame.
+        @concurrent public func draw() async throws -> [Patch] {
+            var result = [Patch]()
+            var local = renderer
+            for (index, region) in regions.enumerated() where player.changed(region.keys) {
+                let rect = region.rect
+                try Task.checkCancellation()
+                local.patch = (rect, player)
+                let image = try await frame.draw(local, update: nil).image
+                result.append(Patch(index: index, x: Int(rect.minX), y: Int(rect.minY), image: image))
+            }
+            return result
+        }
+    }
+
+    func animation(_ frame: Frame, player: EBookImagePlayback) throws -> Animation {
+        guard let engine else { throw EBookFallbackReason.gpu }
+        var regions = [Animation.Region]()
+        func collect(_ surface: EBookArtworkSurface, in viewport: EBookArtworkSurface.Viewport,
+                     dx: Double = 0, dy: Double = 0) throws {
+            let art = surface.artwork
+            guard !art.animations.isEmpty else { return }
+            let scale = viewport.pixelsPerPoint
+            var matrix = identityMatrix
+            var stack = [Affine2D]()
+            for command in art.commands {
+                switch command {
+                case .save: stack.append(matrix)
+                case .restore: matrix = stack.removeLast()
+                case .transform(let t): matrix = try Geometry64.compose(matrix, t)
+                case .image(let id, let r):
+                    guard let key = art.animations[id] else { continue }
+                    let visible = r.applying(matrix)
+                        .intersection(surface.crop).offsetBy(dx: dx, dy: dy).intersection(viewport.crop)
+                    guard !visible.isEmpty else { continue }
+                    // One pixel of guard space for fractional coverage at image edges.
+                    let left = max(0, floor((visible.minX - viewport.crop.minX) * scale) - 1)
+                    let top = max(0, floor((visible.minY - viewport.crop.minY) * scale) - 1)
+                    let right = min(Double(viewport.pixelWidth), ceil((visible.maxX - viewport.crop.minX) * scale) + 1)
+                    let bottom = min(Double(viewport.pixelHeight), ceil((visible.maxY - viewport.crop.minY) * scale) + 1)
+                    var box = Rect2D(x: left, y: top, width: right - left, height: bottom - top)
+                    var keys: Set = [key]
+                    while let i = regions.firstIndex(where: { $0.rect.intersects(box) }) {
+                        let other = regions.remove(at: i)
+                        box = box.union(other.rect)
+                        keys.formUnion(other.keys)
+                    }
+                    regions.append(.init(rect: box, keys: keys))
+                default: break
+                }
+            }
+        }
+        switch frame {
+        case .page(let page): try collect(page.surface, in: page.surface.viewport)
+        case .spread(let spread):
+            try collect(spread.leading.surface, in: spread.viewport)
+            try collect(spread.following.surface, in: spread.viewport)
+        case .viewport(let view):
+            for item in view.fragments {
+                try collect(item.placement.page.surface, in: view.viewport,
+                            dx: item.originInViewport.x, dy: item.originInViewport.y)
+            }
+        case .fixed(let view):
+            for item in view.placements {
+                try collect(item.page.surface, in: view.viewport, dx: item.anchor.x - item.page.pageCrop.minX,
+                            dy: item.anchor.y - item.page.pageCrop.minY)
+            }
+        }
+        return Animation(frame: frame, renderer: engine, player: player, regions: regions)
+    }
 }

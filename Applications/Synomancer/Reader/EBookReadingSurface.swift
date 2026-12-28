@@ -39,7 +39,7 @@ struct EBookReadingSurface: View {
     @State private var nativePlayback: (request: DisplayRequest, player: EBookImagePlayback)?
     @State private var animationRevision: UInt64 = 0
     @State private var metalWindow = EBookMetalWindow()
-    @State private var published: (request: DisplayRequest, image: CGImage)?
+    @State private var published: (request: DisplayRequest, image: CGImage, patches: [EBookMetalPatch])?
     private static let renderLog = Logger(subsystem: "Synomancer", category: "EBookRenderer")
 
     // Hold the layout references for identity checks only on the main actor.
@@ -184,15 +184,20 @@ struct EBookReadingSurface: View {
             let frame = try player.capture { try request.capture() }
             let image = try await metalWindow.display(frame)
             try Task.checkCancellation()
-            published = (request, image)
+            published = (request, image, [])
             Self.renderLog.debug("MVG generation \(metalWindow.generation) \(String(describing: request.mode))")
             if request.animates && player.hasAnimations {
+                let animation = try metalWindow.animation(frame, player: player)
+                var visible = [Int: EBookMetalPatch]()
                 while try await player.advance() {
+                    let updates = try await animation.draw()
+                    guard !updates.isEmpty else { continue }
+                    for patch in updates {
+                        let origin = CGPoint(x: CGFloat(patch.x) / request.scale, y: CGFloat(patch.y) / request.scale)
+                        visible[patch.index] = EBookMetalPatch(image: try patch.image.systemImage(), origin: origin)
+                    }
                     try Task.checkCancellation()
-                    let updated = try player.capture { try request.capture() }
-                    let output = try await metalWindow.display(updated)
-                    try Task.checkCancellation()
-                    published = (request, output)
+                    published = (request, image, visible.keys.sorted().compactMap { visible[$0] })
                 }
                 return
             }
@@ -379,7 +384,7 @@ struct EBookReadingSurface: View {
             }
             .environment(\.ebookMetalOutput, published.flatMap { output in
                 guard output.request == request else { return nil }
-                return EBookMetalOutput(image: output.image, scale: output.request.scale,
+                return EBookMetalOutput(image: output.image, patches: output.patches, scale: output.request.scale,
                     origins: Dictionary(uniqueKeysWithValues: output.request.sheets.map {
                         (pageAddress(in: $0.layout, index: $0.index), $0.origin)
                     }))
@@ -2817,8 +2822,14 @@ private struct EBookSelectionHandle: View {
 }
 #endif
 
+private struct EBookMetalPatch: Sendable {
+    let image: CGImage
+    let origin: CGPoint
+}
+
 private struct EBookMetalOutput: Sendable {
     let image: CGImage
+    let patches: [EBookMetalPatch]
     let scale: CGFloat
     let origins: [EBookPageFrames.Address: CGPoint]
 }
@@ -2839,6 +2850,14 @@ private struct EBookMetalSlice: View {
             GeometryReader { _ in
                 Image(decorative: output.image, scale: output.scale)
                     .fixedSize()
+                    .overlay(alignment: .topLeading) {
+                        ForEach(output.patches.indices, id: \.self) { index in
+                            let patch = output.patches[index]
+                            Image(decorative: patch.image, scale: output.scale)
+                                .fixedSize()
+                                .offset(x: patch.origin.x, y: patch.origin.y)
+                        }
+                    }
                     .offset(x: -origin.x - (crop?.minX ?? 0), y: -origin.y - (crop?.minY ?? 0))
             }
             .clipped()

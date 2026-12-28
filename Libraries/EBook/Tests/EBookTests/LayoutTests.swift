@@ -15,6 +15,7 @@ import AppKit
 import UIKit
 #endif
 import XCTest
+import zlib
 @_spi(Reader) import EBook
 
 /// No Reader models or format-specific publication objects participate in layout.
@@ -1162,6 +1163,167 @@ extension LayoutTests {
         ]
     }
 
+    // Full-canvas red/blue frames. Build containers outside the timed section.
+    private func largeAnimations() throws -> [(String, Data)] {
+        func be(_ n: Int) -> Data {
+            withUnsafeBytes(of: UInt32(n).bigEndian) { Data($0) }
+        }
+        func le(_ n: Int) -> Data { Data(be(n).reversed()) }
+        func chunk(_ tag: String, _ payload: Data) -> Data {
+            let body = Data(tag.utf8) + payload
+            let crc = body.withUnsafeBytes { crc32(0, $0.bindMemory(to: UInt8.self).baseAddress, uInt(body.count)) }
+            return be(payload.count) + body + be(Int(crc))
+        }
+        // GIF LZW: emit constant runs of length 1,2,...,250, then clear
+        // before widening the nine-bit dictionary.
+        var codes = Data()
+        var bits = 0, pending = 0
+        func emit(_ code: Int) {
+            bits |= code << pending
+            pending += 9
+            while pending >= 8 {
+                codes.append(UInt8(truncatingIfNeeded: bits))
+                bits >>= 8
+                pending -= 8
+            }
+        }
+        var remaining = 1024 * 768
+        while remaining > 0 {
+            emit(256)
+            for length in 1...250 where remaining > 0 {
+                let run = min(remaining, length)
+                emit(run == 1 ? 0 : 256 + run)
+                remaining -= run
+            }
+        }
+        emit(257)
+        if pending > 0 { codes.append(UInt8(bits)) }
+        var blocks = Data([8])
+        for offset in stride(from: 0, to: codes.count, by: 255) {
+            let part = codes[offset...].prefix(255)
+            blocks.append(UInt8(part.count))
+            blocks.append(part)
+        }
+        blocks.append(0)
+        var gif = Data("GIF89a".utf8) + Data([0,4,0,3,0,0,0])
+        gif += Data([33,255,11]) + Data("NETSCAPE2.0".utf8) + Data([3,1,0,0,0])
+        var web = Data("WEBPVP8X".utf8) + le(10) + Data([2,0,0,0,255,3,0,255,2,0])
+        web += Data("ANIM".utf8) + le(6) + Data(count: 6)
+        // Two lossless VP8L chunks for the same solid colors.
+        let vp8 = try [
+            "UklGRkQAAABXRUJQVlA4TDcAAAAv/8O/AAcQ/Y/+BwQCyf7kGxTR/4z//Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+838DAA==",
+            "UklGRkQAAABXRUJQVlA4TDcAAAAv/8O/AAcQ0f/+BwQCyf7kGxTR/4z//Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+838DAA=="
+        ].map { try XCTUnwrap(Data(base64Encoded: $0)).dropFirst(12) }
+        let dimensions = be(1024) + be(768)
+        var png = Data([137,80,78,71,13,10,26,10]) + chunk("IHDR", dimensions + Data([8,2,0,0,0]))
+        png += chunk("acTL", be(120) + be(0))
+        let colors = [Data([255,0,0]), Data([0,0,255])]
+        let compressed = try colors.map { color -> Data in
+            var line = Data([0]), raw = Data()
+            for _ in 0..<1024 { line += color }
+            for _ in 0..<768 { raw += line }
+            var size = compressBound(uLong(raw.count))
+            var out = [UInt8](repeating: 0, count: Int(size))
+            let status = raw.withUnsafeBytes {
+                compress(&out, &size, $0.bindMemory(to: UInt8.self).baseAddress, uLong(raw.count))
+            }
+            guard status == Z_OK else { throw EBookError.invalidConfiguration }
+            return Data(out.prefix(Int(size)))
+        }
+        for i in 0..<120 {
+            let k = i % 2
+            gif += Data([33,249,4,0,7,0,0,0,44,0,0,0,0,0,4,0,3,128])
+            gif += colors[k] + Data(count: 3) + blocks
+            let header = Data(count: 6) + Data([255,3,0,255,2,0,70,0,0,2])
+            web += Data("ANMF".utf8) + le(16 + vp8[k].count) + header + vp8[k]
+            let control = be(max(0, i * 2 - 1)) + dimensions + Data(count: 8) + Data([0,7,0,100,0,0])
+            png += chunk("fcTL", control)
+            png += i == 0 ? chunk("IDAT", compressed[k]) : chunk("fdAT", be(i * 2) + compressed[k])
+        }
+        gif.append(59)
+        png += chunk("IEND", Data())
+        return [("gif", gif), ("webp", Data("RIFF".utf8) + le(web.count) + web), ("png", png)]
+    }
+
+    @MainActor
+    func testAnimatedLargePlayback() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let metal = try EBookMetalPageRenderer.makeDefault()
+        let window = EBookMetalWindow(renderer: metal)
+        defer { window.releaseResources() }
+        let system = SystemPageRenderer()
+        for (format, data) in try largeAnimations() {
+            let markup = """
+                <html xmlns="http://www.w3.org/1999/xhtml"><body>
+                <p>Signal flags</p><p><img src="flag.\(format)" width="512" height="384" alt="flag"/></p>
+                <p>Read the next signal.</p></body></html>
+                """
+            try Data(markup.utf8).write(to: directory.appendingPathComponent("chapter.xhtml"))
+            try data.write(to: directory.appendingPathComponent("flag.\(format)"))
+            let book = FileLayoutBook(source: .directory(directory), paths: ["chapter.xhtml"])
+            let chapter = try book.chapter(at: 0)
+            let images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+            let config = EBookLayout.Configuration(viewport: CGSize(width: 1032, height: 1376).bookSize,
+                                                    appearance: LayoutAppearance())
+            let layout = try EBookLayout(package: book, chapter: chapter, configuration: config, imageDimensions: images)
+            let input = EBookNativePage(layout: layout, index: 0)
+            let player = EBookImagePlayback()
+            func snapshot() throws -> EBookTextPageSnapshot {
+                try player.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }
+            }
+            let first = try snapshot()
+            XCTAssertTrue(player.hasAnimations)
+            let poster = try await window.display(.page(first))
+            let animation = try window.animation(.page(first), player: player)
+            for index in 1...4 {
+                let advanced = try await player.advance()
+                XCTAssertTrue(advanced)
+                let frame = try snapshot()
+                let start = CACurrentMediaTime()
+                let patches = try await animation.draw()
+                let patch = try XCTUnwrap(patches.first)
+                let image = try patch.image.systemImage()
+                let endPatch = CACurrentMediaTime()
+                let full = try await metal.render(frame)
+                let endFull = CACurrentMediaTime()
+                let native = try system.render(frame)
+                let endSystem = CACurrentMediaTime()
+                print("Large draw \(format) frame=\(index) area=\(image.width * image.height) patch=\((endPatch - start) * 1000) full=\((endFull - endPatch) * 1000) system=\((endSystem - endFull) * 1000)")
+                XCTAssertEqual(patches.count, 1)
+                XCTAssertLessThan(image.width * image.height, full.width * full.height)
+                let merged = try rgba(full.width, full.height) { context in
+                    context.draw(poster, in: CGRect(x: 0, y: 0, width: full.width, height: full.height))
+                    context.draw(image, in: CGRect(x: patch.x, y: full.height - patch.y - image.height,
+                                                   width: image.width, height: image.height))
+                }
+                XCTAssertTrue(merged == (try rgba(full)), "Large patch mismatch \(format) \(index)")
+                XCTAssertTrue((try rgba(poster) == merged) == index.isMultiple(of: 2))
+                assertFixedPixels(try rgba(native), merged, label: "large animated \(format) \(index)")
+            }
+        }
+    }
+
+    func testAnimatedLargeSequence() throws {
+        for (format, data) in try largeAnimations() {
+            for index in [0, 60, 119] {
+                let start = CACurrentMediaTime()
+                let decoded = RasterDecoder.decode(data, maxSize: 1024, frameIndex: index)
+                let elapsed = (CACurrentMediaTime() - start) * 1000
+                let frame = try XCTUnwrap(decoded, "\(format) \(index)")
+                XCTAssertEqual(frame.frameCount, 120)
+                XCTAssertEqual(frame.durationMilliseconds, 70)
+                let pixels = try XCTUnwrap(frame.pixels)
+                XCTAssertEqual(pixels.bytes.count, 1024 * 768 * 4)
+                let color: [UInt8] = index % 2 == 0 ? [255,0,0,255] : [0,0,255,255]
+                XCTAssertEqual(Array(pixels.bytes.prefix(4)), color)
+                XCTAssertEqual(Array(pixels.bytes.suffix(4)), color)
+                print("Animation large \(format) frame=\(index) ms=\(elapsed)")
+            }
+        }
+    }
+
     func testAnimationDecodeProfile() throws {
         for (format, encoded) in timedImages {
             let data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
@@ -1241,6 +1403,28 @@ extension LayoutTests {
             XCTAssertTrue(player.hasAnimations)
             let poster = try rgba(system.render(first))
             let gpuPoster = try await window.display(.page(first))
+            let animation = try window.animation(.page(first), player: player)
+            func checkPatch(_ reference: CGImage, index: Int) async throws {
+                for step in 0...10 {
+                    let start = CACurrentMediaTime()
+                    let patches = try await animation.draw()
+                    let patch = try XCTUnwrap(patches.first)
+                    let image = try patch.image.systemImage()
+                    let elapsed = (CACurrentMediaTime() - start) * 1000
+                    XCTAssertEqual(patches.count, 1)
+                    XCTAssertLessThan(image.width * image.height, reference.width * reference.height / 4)
+                    if step == 0 {
+                        let merged = try rgba(reference.width, reference.height) { context in
+                            context.draw(gpuPoster, in: CGRect(x: 0, y: 0, width: reference.width, height: reference.height))
+                            context.draw(image, in: CGRect(x: patch.x, y: reference.height - patch.y - image.height,
+                                                          width: image.width, height: image.height))
+                        }
+                        XCTAssertTrue(merged == (try rgba(reference)), "Patch mismatch \(format) frame \(index)")
+                    } else {
+                        print("Animation draw \(format) Patch frame=\(index) ms=\(elapsed) area=\(image.width * image.height)")
+                    }
+                }
+            }
             guard case .mvg = window.path else { return XCTFail("Expected Metal frame") }
             assertFixedPixels(poster, try rgba(gpuPoster), label: "animated \(format) first")
             let advanced = try await player.advance()
@@ -1251,10 +1435,12 @@ extension LayoutTests {
             let gpuNext = try await window.display(.page(second))
             guard case .mvg = window.path else { return XCTFail("Expected Metal frame") }
             XCTAssertTrue(try rgba(gpuPoster) != rgba(gpuNext))
+            try await checkPatch(gpuNext, index: 1)
             assertFixedPixels(changed, try rgba(gpuNext), label: "animated \(format) next")
             XCTAssertTrue(try rgba(system.render(snapshot())) == poster)
             let looped = try await player.advance()
             XCTAssertTrue(looped)
+            try await checkPatch(gpuPoster, index: 0)
             let loop = try player.capture { try snapshot() }
             XCTAssertTrue(try rgba(system.render(loop)) == poster)
 

@@ -43,6 +43,7 @@ public final class EBookImagePlayback: Sendable {
 
     private struct State: Sendable {
         var tracks: [Key: Track] = [:]
+        var changed = Set<Key>()
         var bytes = 0
     }
 
@@ -56,6 +57,10 @@ public final class EBookImagePlayback: Sendable {
     }
 
     public var hasAnimations: Bool { state.withLock { !$0.tracks.isEmpty } }
+
+    package func changed(_ keys: Set<EBookDecodedImages.Request>) -> Bool {
+        state.withLock { !$0.changed.isDisjoint(with: keys) }
+    }
 
     func pixels(for request: Key) -> RasterPixels? {
         state.withLock { $0.tracks[request]?.pixels }
@@ -122,7 +127,10 @@ public final class EBookImagePlayback: Sendable {
             try await ContinuousClock().sleep(until: deadline)
             try Task.checkCancellation()
             let ready = updates
-            state.withLock { $0.tracks.merge(ready) { _, new in new } }
+            state.withLock { state in
+                state.changed = Set(ready.compactMap { $0.value.deadline == nil ? nil : $0.key })
+                state.tracks.merge(ready) { _, new in new }
+            }
             if ready.values.contains(where: { $0.deadline != nil }) { return true }
         }
     }
