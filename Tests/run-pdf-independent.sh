@@ -334,6 +334,25 @@ def page_order(path):
 def decoded(path, ref):
     return subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(path)])
 
+# ActualText alone can make extraction appear correct. Check both the
+# edited code sequence and the expanded parent and child mappings.
+path = Path(sys.argv[1]) / "rectangular-cmap.pdf"
+doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+page, = doc["pages"]
+objects = doc["qpdf"][1]
+font_ref = objects["obj:" + page["object"]]["value"]["/Resources"]["/Font"]["/T"]
+font = objects["obj:" + font_ref]["value"]
+encoding = decoded(path, font["/Encoding"])
+assert b"6 begincodespacerange" in encoding and b"usecmap" not in encoding
+for lead in (b"91", b"92", b"93"):
+    assert b"<%s40> <%sFE>" % (lead, lead) in encoding.splitlines()
+    assert b"<%s308130> <%s39FE39>" % (lead, lead) in encoding.splitlines()
+for entry in (b"<9141> 36", b"<92318131> 37", b"<9342> 38", b"<9241> 39"):
+    assert entry in encoding.splitlines()
+content = b" ".join(decoded(path, ref) for ref in page["contents"])
+assert b"<9241923181319141> Tj" in content
+print("Verified rectangular CMap prefixes, inherited CIDs and edited source bytes")
+
 # Inspect exact source bytes independently of PDFCore's own decoder. A
 # single-byte 41 and three-byte 000041 have distinct glyphs and text.
 path = Path(sys.argv[1]) / "wide-cmap.pdf"

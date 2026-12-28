@@ -600,6 +600,68 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testRectangularCMapPrefixesAndEditing() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func map(_ body: String, _ fields: String = "") -> String {
+            "<< /Length \(body.utf8.count) \(fields) >>\nstream\n\(body)\nendstream"
+        }
+        let encoding = """
+        2 begincodespacerange <9140> <93FE> <91308130> <9339FE39> endcodespacerange
+        3 begincidchar <9141> 36 <92318131> 37 <9342> 38 endcidchar
+        """
+        let bytes = fixture("BT /T 10 Tf 12 38 Td <9141923181319342> Tj ET",
+            annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: [
+                """
+                << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding 11 0 R /ToUnicode 12 0 R
+                /DescendantFonts [<< /Subtype /CIDFontType2 /DW 600 /BaseFont /ArialMT
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                /FontDescriptor << /FontFile2 7 0 R >> >>] >>
+                """,
+                map("1 begincidchar <9241> 39 endcidchar", "/UseCMap 13 0 R"),
+                map("4 beginbfchar <9141> <0041> <92318131> <0042> <9342> <0043> <9241> <0044> endbfchar"),
+                map(encoding)
+            ])
+        let original = try program(bytes)
+        XCTAssertEqual(original.glyphs.map { $0.id.value }, [36, 37, 38])
+        XCTAssertEqual(try PDFReadingSnapshot(data: bytes).text(1).text, "ABC")
+        let editor = try PDFEditingDocument(data: bytes)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "DBA")
+        let saved = await editor.data
+        let reopened = try program(saved)
+        XCTAssertEqual(reopened.glyphs.map { $0.id.value }, [39, 37, 36])
+        XCTAssertEqual(reopened.glyphs.map(\.transform), original.glyphs.map(\.transform))
+        let hits = try await PDFReadingDocument(data: saved).find("DBA")
+        XCTAssertEqual(hits.count, 1)
+        _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 240)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("rectangular-cmap.pdf"))
+        }
+        let parsed = try CIDEncoding(Data(encoding.utf8))
+        var index = 0
+        XCTAssertThrowsError(try parsed.nextCode([0x92, 0x31, 0x81], at: &index))
+        XCTAssertEqual(index, 0)
+        for bad in [encoding.replacingOccurrences(of: "9140", with: "9131"),
+                    encoding + " 1 begincidchar <9220> 42 endcidchar"] {
+            XCTAssertThrowsError(try CIDEncoding(Data(bad.utf8)))
+        }
+    }
+
+    func testThirdByteSeparatesVariableCodeLengths() throws {
+        let map = try CIDEncoding(Data("""
+            2 begincodespacerange <812040> <8222FE> <81203000> <822239FF> endcodespacerange
+            2 begincidchar <81213000> 37 <822141> 39 endcidchar
+            """.utf8))
+        let data: [UInt8] = [0x81, 0x21, 0x30, 0, 0x82, 0x21, 0x41]
+        var offset = 0
+        XCTAssertEqual(try map.cid(map.nextCode(data, at: &offset)), 37)
+        XCTAssertEqual(try map.cid(map.nextCode(data, at: &offset)), 39)
+        XCTAssertEqual(offset, data.count)
+        // A genuine conflict cannot be resolved by splitting the ranges.
+        let conflict = "2 begincodespacerange <812040> <8222FE> <81203000> <822241FF> endcodespacerange "
+        XCTAssertThrowsError(try CIDEncoding(Data((conflict + "1 begincidchar <812141> 1 endcidchar").utf8)))
+    }
+
     func testWideCMapSpacesAndInvalidPrefixes() throws {
         let full = try CIDEncoding(Data("""
             1 begincodespacerange <00000000> <FFFFFFFF> endcodespacerange

@@ -70,6 +70,56 @@ struct CIDEncoding {
         guard identity || !cids.isEmpty || !notDef.isEmpty else { throw PDFUnsupported("empty encoding CMap") }
     }
 
+    private static func prefix(_ range: ClosedRange<Int>) -> ClosedRange<Int> {
+        let shift = 8 * (4 - width(range.lowerBound))
+        return (raw(range.lowerBound) << shift)...(((raw(range.upperBound) + 1) << shift) - 1)
+    }
+
+    // In GBK2K and custom multibyte encodings, byte ranges can be
+    // rectangular. For example, 9140..93FE excludes 9231, which may
+    // begin a longer code. Partition only colliding numeric intervals.
+    private static func disambiguate(_ ranges: [ClosedRange<Int>]) throws -> [ClosedRange<Int>] {
+        guard let first = ranges.first, ranges.contains(where: { width($0.lowerBound) != width(first.lowerBound) })
+        else { return ranges }
+        var result = ranges
+        // Each subdivision fixes one more leading byte of a 2–4 byte code.
+        for _ in 1...3 {
+            try Task.checkCancellation()
+            let projected = result.map(prefix)
+            let order = result.indices.sorted { projected[$0].lowerBound < projected[$1].lowerBound }
+            var split = Set<Int>()
+            var farthest = order[0]
+            for index in order.dropFirst() {
+                if projected[farthest].overlaps(projected[index]) {
+                    split.insert(farthest)
+                    split.insert(index)
+                }
+                if projected[index].upperBound > projected[farthest].upperBound { farthest = index }
+            }
+            if split.isEmpty { break }
+            var next = [ClosedRange<Int>]()
+            for (index, range) in result.enumerated() {
+                let low = range.lowerBound, high = range.upperBound
+                let diff = low ^ high
+                guard split.contains(index), diff >= 256 else { next.append(range); continue }
+                let shift = ((Int.bitWidth - diff.leadingZeroBitCount - 1) / 8) * 8
+                let step = 1 << shift
+                let start = low % step, end = high % step
+                guard start <= end, start != 0 || end != step - 1 else { next.append(range); continue }
+                let count = high / step - low / step + 1
+                guard next.count + count + result.count - index - 1 <= 262_144 else {
+                    throw PDFUnsupported("CMap codespace limit")
+                }
+                for base in stride(from: low - start, through: high - end, by: step) {
+                    next.append((base + start)...(base + end))
+                }
+            }
+            guard next.count > result.count else { break }
+            result = next
+        }
+        return result
+    }
+
     /// Merge inherited intervals without enumerating the possible codes.
     /// Project each prefix onto four bytes to detect ambiguous lengths.
     private mutating func mergeSpaces(_ local: [ClosedRange<Int>]) throws {
@@ -87,10 +137,7 @@ struct CIDEncoding {
                 merged.append(range)
             }
         }
-        let prefixes = merged.map { range -> ClosedRange<Int> in
-            let shift = 8 * (4 - Self.width(range.lowerBound))
-            return (Self.raw(range.lowerBound) << shift)...(((Self.raw(range.upperBound) + 1) << shift) - 1)
-        }.sorted { $0.lowerBound < $1.lowerBound }
+        let prefixes = merged.map(Self.prefix).sorted { $0.lowerBound < $1.lowerBound }
         for (left, right) in zip(prefixes, prefixes.dropFirst()) where left.overlaps(right) {
             throw PDFUnsupported("ambiguous CMap codespace")
         }
@@ -226,22 +273,7 @@ struct CIDEncoding {
                 }
             }
             guard cids.count <= 262_144 else { throw PDFUnsupported("CMap entry limit") }
-            // GBK2K distinguishes two and four bytes by the second byte.
-            // Split its rectangular prefix ranges before numeric overlap checks.
-            let long = Self.key([0x81, 0x30, 0x81, 0x30])...Self.key([0xfe, 0x39, 0xfe, 0x39])
-            if let shortIndex = localRanges.firstIndex(of: 0x8140...0xfefe),
-               let longIndex = localRanges.firstIndex(of: long) {
-                for index in [shortIndex, longIndex].sorted(by: >) {
-                    let range = localRanges.remove(at: index)
-                    let shift = 8 * (Self.width(range.lowerBound) - 1)
-                    for prefix in 0x81...0xfe {
-                        let low = range.lowerBound + ((prefix - 0x81) << shift)
-                        let high = range.upperBound - ((0xfe - prefix) << shift)
-                        localRanges.append(low...high)
-                    }
-                }
-            }
-            try mergeSpaces(localRanges)
+            try mergeSpaces(Self.disambiguate(localRanges))
             try mergeNotDef(localNotDef)
             guard localCodes.allSatisfy({ contains($0) }) else {
                 throw PDFUnsupported("encoding outside CMap codespace")
