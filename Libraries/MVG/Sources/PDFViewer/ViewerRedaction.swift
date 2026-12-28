@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 extension ViewerRevision {
     func redactedCopy(_ selection: [PDFTextFragment], style: PDFRedactedCopy.Style,
-                      resolution: PDFRedactedCopy.Resolution = .dpi300) async throws -> PDFRedactedCopy {
+                      resolution: PDFRedactedCopy.Resolution = .native) async throws -> PDFRedactedCopy {
         guard canEditPages, reader.allowsCopying else { throw PDFUnsupported("Redaction is unavailable for this document") }
         var regions = [Int: [CGRect]]()
         var budget = 10_000
@@ -37,7 +37,7 @@ struct ViewerRedaction: View {
     let backend: PDFDrawingBackend
     @Environment(\.dismiss) private var dismiss
     @State private var style = PDFRedactedCopy.Style.blackout
-    @State private var resolution = PDFRedactedCopy.Resolution.dpi300
+    @State private var resolution = PDFRedactedCopy.Resolution.native
     @State private var result: PDFRedactedCopy?
     @State private var renderer: PDFMetalDocument?
     @State private var preview: CGImage?

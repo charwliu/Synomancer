@@ -3048,7 +3048,7 @@ extension ProgramTests {
             let viewer = try await ViewerRevision.load(PDFEditingDocument(data: single))
             let text = try await viewer.reader.text(1)
             let fragment = try XCTUnwrap(text.fragment(0..<text.text.prefix(4).utf8.count))
-            let result = try await viewer.redactedCopy([fragment], style: .blackout, resolution: .native)
+            let result = try await viewer.redactedCopy([fragment], style: .blackout)
             let reopened = try XCTUnwrap(PDFDocument(data: result.data))
             XCTAssertEqual(reopened.page(at: 0)?.numberOfCharacters, 0)
             let scene = try program(result.data)
@@ -3127,7 +3127,7 @@ extension ProgramTests {
     func testNativeRedactionCutsPathsAndRejectsComplexClips() throws {
         let mark = CGRect(x: 20, y: 20, width: 6, height: 6)
         let result = try PDFRedactedCopy(source: fixture("q /A gs 10 10 m 70 20 l 30 50 l h f Q"), pageCount: 1,
-                                         regions: [1: [mark]], style: .erase, resolution: .native)
+                                         regions: [1: [mark]], style: .erase)
         let scene = try program(result.data)
         XCTAssertTrue(scene.commands.contains {
             guard case .path(let elements, _) = $0 else { return false }
@@ -3135,7 +3135,12 @@ extension ProgramTests {
         })
         let data = fixture("10 10 m 70 20 l 30 50 l h W n 8 10 80 60 re f")
         XCTAssertThrowsError(try PDFRedactedCopy(source: data, pageCount: 1,
-            regions: [1: [CGRect(x: 20, y: 20, width: 6, height: 6)]], style: .erase, resolution: .native))
+            regions: [1: [mark]], style: .erase)) { error in
+            XCTAssertTrue(String(describing: error).contains("page 1"))
+        }
+        let raster = try PDFRedactedCopy(source: data, pageCount: 1, regions: [1: [mark]],
+                                         style: .erase, resolution: .dpi300)
+        XCTAssertFalse(raster.data.isEmpty)
     }
 
     @MainActor func testMetalReopensHighResolutionRedaction() async throws {
@@ -3193,7 +3198,7 @@ extension ProgramTests {
                 fragments.append(try XCTUnwrap(text.fragment(0..<text.text.utf8.count)))
             }
             for style in [PDFRedactedCopy.Style.blackout, .erase] {
-                let result = try await revision.redactedCopy(fragments, style: style)
+                let result = try await revision.redactedCopy(fragments, style: style, resolution: .dpi300)
                 let output = try XCTUnwrap(PDFDocument(data: result.data))
                 XCTAssertEqual(output.pageCount, 2)
                 for marker in ["Secret", "Hidden", "private-note", "private.invalid", "/Prev ", "/Annots"] {

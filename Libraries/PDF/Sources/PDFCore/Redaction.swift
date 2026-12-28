@@ -11,7 +11,7 @@ public struct PDFRedactedCopy: Sendable {
     public let masks: [Int: [CGRect]]
 
     public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style,
-                resolution: Resolution = .dpi300) throws {
+                resolution: Resolution = .native) throws {
         let original = try PDFEditingDocument.open(source)
         guard original.numberOfPages == pageCount, try PDFCatalogInspection(original).allowsEditing,
               !regions.isEmpty, regions.count <= pageCount else { throw PDFUnsupported("redaction source") }
@@ -55,12 +55,16 @@ public struct PDFRedactedCopy: Sendable {
                         return clipped.applying(geometry.userToPage).insetBy(dx: -0.01, dy: -0.01).intersection(paper)
                     }
                     if !masks.isEmpty { applied[number] = masks.map { $0.applying(flip) } }
-                    let program = try PageProgram(page: page, geometry: geometry, cache: cache, annotations: .omitted)
-                    let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
-                    output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
-                    defer { output.endPDFPage() }
-                    output.concatenate(flip)
-                    try program.writeRedacted(to: output, masks: masks, style: style)
+                    do {
+                        let program = try PageProgram(page: page, geometry: geometry, cache: cache, annotations: .omitted)
+                        let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
+                        output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
+                        defer { output.endPDFPage() }
+                        output.concatenate(flip)
+                        try program.writeRedacted(to: output, masks: masks, style: style)
+                    } catch let error as PDFUnsupported {
+                        throw PDFUnsupported("Native redaction failed on page \(number). \(error)")
+                    }
                     return
                 }
                 let scale = CGFloat(resolution.rawValue) / 72
