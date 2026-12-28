@@ -536,35 +536,41 @@ final class ProgramTests: XCTestCase {
     #endif
 
     func testPredefinedTablesAndInheritance() throws {
-        for (family, collection) in PredefinedCMap.families {
-            for mode in ["H", "V"] {
-                let map = try PredefinedCMap.encoding("\(family)-\(mode)")
-                XCTAssertEqual(map.vertical, mode == "V", family)
-                XCTAssertEqual(map.collection, collection)
-                XCTAssertFalse(map.inherited)
-                XCTAssertGreaterThan(map.cids.count, 5000)
-                if family.contains("-UTF") {
-                    let sample: (String, Int)
-                    switch collection {
-                    case "GB1": sample = ("\u{20087}", 22048)
-                    case "CNS1": sample = ("\u{20021}", 15861)
-                    case "Japan1": sample = ("\u{1b132}", mode == "V" ? 12270 : 12269)
-                    default: sample = ("가", 1086)
-                    }
-                    let encoding: String.Encoding = family.hasSuffix("8") ? .utf8
-                        : family.hasSuffix("16") ? .utf16BigEndian : .utf32BigEndian
-                    let bytes = Array(try XCTUnwrap(sample.0.data(using: encoding)))
-                    var index = 0
-                    let code = try map.nextCode(bytes, at: &index)
-                    XCTAssertEqual(index, bytes.count)
-                    XCTAssertEqual(map.cid(code), sample.1, family)
-                    XCTAssertEqual(map.sourceEncoding?.text(code), sample.0, family)
-                }
+        XCTAssertEqual(PredefinedCMap.encodings.count, 138)
+        let kanaCounts = ["Hankaku": 221, "Hiragana": 92, "Katakana": 95, "Roman": 95, "WP-Symbol": 117]
+        for (key, collection) in PredefinedCMap.encodings.sorted(by: { $0.key < $1.key }) {
+            let family = String(key.dropLast(2))
+            let mode = key.suffix(1)
+            let map = try PredefinedCMap.encoding(key)
+            XCTAssertEqual(map.vertical, mode == "V", family)
+            XCTAssertEqual(map.collection, collection)
+            XCTAssertFalse(map.inherited)
+            if let count = kanaCounts[key] {
+                XCTAssertEqual(map.cids.count, count, key)
+            } else {
+                XCTAssertGreaterThan(map.cids.count, 5000, key)
             }
+            if family.contains("-UTF") {
+                let sample: (String, Int)
+                switch collection {
+                case "GB1": sample = ("\u{20087}", 22048)
+                case "CNS1": sample = ("\u{20021}", 15861)
+                case "Japan1": sample = ("\u{1b132}", mode == "V" ? 12270 : 12269)
+                default: sample = ("가", 1086)
+                }
+                let encoding: String.Encoding = family.hasSuffix("8") ? .utf8
+                    : family.hasSuffix("16") ? .utf16BigEndian : .utf32BigEndian
+                let bytes = Array(try XCTUnwrap(sample.0.data(using: encoding)))
+                var index = 0
+                let code = try map.nextCode(bytes, at: &index)
+                XCTAssertEqual(index, bytes.count)
+                XCTAssertEqual(map.cid(code), sample.1, family)
+                XCTAssertEqual(map.sourceEncoding?.text(code), sample.0, family)
+            }
+        }
+        for collection in Set(PredefinedCMap.encodings.values) {
             let values = try PredefinedCMap.unicode(collection)
             XCTAssertGreaterThan(values.count, 5000)
-        }
-        for collection in Set(PredefinedCMap.families.values) {
             let base = "Adobe-\(collection)-UCS2"
             let layer = CMapLayer(bytes: Data("/\(base) usecmap".utf8), writingMode: nil,
                                   parentName: base, hasParentStream: false)
@@ -579,6 +585,24 @@ final class ProgramTests: XCTestCase {
         let carry = try UnicodeMap(Data("1 beginbfrange <01> <02> <6fff> endbfrange".utf8), width: 1)
         XCTAssertEqual(carry.values[2], "\u{7000}")
         XCTAssertThrowsError(try UnicodeMap(Data("1 beginbfrange <01> <02> <ffff> endbfrange".utf8), width: 1))
+        XCTAssertEqual(try PredefinedCMap.encoding("KSCms-UHC-H").cid(0xb0a1), 1086)
+        XCTAssertEqual(try PredefinedCMap.encoding("HKscs-B5-H").cid(0x8943), 17718)
+        XCTAssertEqual(try PredefinedCMap.encoding("90msp-RKSJ-H").cid(0x82a0), 843)
+        XCTAssertEqual(try PredefinedCMap.encoding("CNS-EUC-H").cid(CIDEncoding.key([0x8e, 0xa1, 0xa1, 0xa1])), 99)
+        let half = try PredefinedCMap.encoding("UniJIS-UCS2-HW-H")
+        XCTAssertEqual(half.cid(0x41), 264)
+        XCTAssertEqual(half.sourceEncoding?.text(0x41), "A")
+        let gbk2k = try PredefinedCMap.encoding("GBK2K-H")
+        let mixed: [UInt8] = [0x81, 0x30, 0x84, 0x36, 0xd6, 0xd0, 0x41]
+        var offset = 0
+        for expected in [22354, 4559, 34] {
+            let code = try gbk2k.nextCode(mixed, at: &offset)
+            XCTAssertEqual(gbk2k.cid(code), expected)
+        }
+        XCTAssertEqual(offset, mixed.count)
+        offset = 0
+        XCTAssertThrowsError(try gbk2k.nextCode([0x81, 0x30, 0x84], at: &offset))
+        XCTAssertEqual(offset, 0)
         let gbk = try PredefinedCMap.encoding("GBK-EUC-H")
         XCTAssertEqual(gbk.length(0x41), 1)
         XCTAssertEqual(gbk.length(0xd6), 2)
@@ -596,7 +620,8 @@ final class ProgramTests: XCTestCase {
     @MainActor func testPredefinedCIDEditingWithoutToUnicode() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         // Synthetic subset maps the two Chinese CIDs to distinct known outlines.
-        var gids = [String](repeating: "0000", count: 22049)
+        var gids = [String](repeating: "0000", count: 22355)
+        gids[22354] = "0027"
         gids[22048] = "0026"
         gids[4559] = "0024"
         gids[3795] = "0025"
@@ -619,8 +644,18 @@ final class ProgramTests: XCTestCase {
                     "<< /Length \(child.utf8.count) >>\nstream\n\(child)\nendstream"
                 ])
         }
+        let mixed = sample("GBK2K-H", "81308436d6d0")
+        XCTAssertEqual(try program(mixed).glyphs.map { $0.id.value }, [39, 36])
+        XCTAssertEqual(try PDFReadingSnapshot(data: mixed).text(1).text, "¥中")
+        let mixedEditor = try PDFEditingDocument(data: mixed)
+        let mixedRuns = try await mixedEditor.bodyRuns(page: 1)
+        try await mixedEditor.correct(XCTUnwrap(mixedRuns.first), text: "中¥")
+        let mixedSaved = await mixedEditor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: mixedSaved).text(1).text, "中¥")
+        XCTAssertEqual(try program(mixedSaved).glyphs.map { $0.id.value }, [36, 39])
+        _ = try await PDFMetalDocument(data: mixedSaved).pageImage(page: 1, width: 160)
         for (key, codes) in [("UniGB-UCS2-H", "4e2d6587"), ("UniGB-UCS2-V", "4e2d6587"),
-                             ("GBK-EUC-H", "d6d0cec4"), ("Identity-H", "11cf0ed3")] {
+                             ("GBK-EUC-H", "d6d0cec4"), ("GBK2K-H", "d6d0cec4"), ("Identity-H", "11cf0ed3")] {
             let data = sample(key, codes)
             XCTAssertEqual(try program(data).glyphs.map { $0.id.value }, [36, 37], key)
             let reader = try PDFReadingDocument(data: data)

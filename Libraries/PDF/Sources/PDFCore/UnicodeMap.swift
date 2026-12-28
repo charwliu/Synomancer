@@ -93,7 +93,7 @@ struct UnicodeMap {
             // The bundled Adobe UCS2 tables map two-byte source codes.
             // A referenced stream takes precedence even if its name is known.
             if !layer.hasParentStream, let base {
-                guard width != 1, let collection = PredefinedCMap.families.values.first(where: {
+                guard width != 1, let collection = PredefinedCMap.encodings.values.first(where: {
                     base == "Adobe-\($0)-UCS2"
                 }) else { throw PDFUnsupported("unavailable ToUnicode base") }
                 var table = try PredefinedCMap.unicode(collection)

@@ -179,7 +179,7 @@ final class PageFont {
             }
             cidCollection = cidEncoding?.collection
             if let info = dict(font, "CIDSystemInfo"), string(info, "Registry", limit: 256) == "Adobe",
-               let ordering = string(info, "Ordering", limit: 256), PredefinedCMap.families.values.contains(ordering) {
+               let ordering = string(info, "Ordering", limit: 256), PredefinedCMap.encodings.values.contains(ordering) {
                 guard cidCollection == nil || cidCollection == ordering else { throw PDFUnsupported("CID collection mismatch") }
                 cidCollection = ordering
             }

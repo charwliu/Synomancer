@@ -177,6 +177,21 @@ struct CIDEncoding {
                 }
             }
             guard cids.count <= 262_144 else { throw PDFUnsupported("CMap entry limit") }
+            // GBK2K distinguishes two and four bytes by the second byte.
+            // Split its rectangular prefix ranges before numeric overlap checks.
+            let long = Self.key([0x81, 0x30, 0x81, 0x30])...Self.key([0xfe, 0x39, 0xfe, 0x39])
+            if let shortIndex = localRanges.firstIndex(of: 0x8140...0xfefe),
+               let longIndex = localRanges.firstIndex(of: long) {
+                for index in [shortIndex, longIndex].sorted(by: >) {
+                    let range = localRanges.remove(at: index)
+                    let shift = 8 * (Self.width(range.lowerBound) - 1)
+                    for prefix in 0x81...0xfe {
+                        let low = range.lowerBound + ((prefix - 0x81) << shift)
+                        let high = range.upperBound - ((0xfe - prefix) << shift)
+                        localRanges.append(low...high)
+                    }
+                }
+            }
             try mergeSpaces(localRanges)
             guard localCodes.allSatisfy(contains) else {
                 throw PDFUnsupported("encoding outside CMap codespace")
