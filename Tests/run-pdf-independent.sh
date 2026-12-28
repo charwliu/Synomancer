@@ -121,6 +121,28 @@ for kind in ("Alpha", "Luminosity"):
         raw = subprocess.check_output(["qpdf", "--json", str(path)])
         assert all(key not in raw for key in (b'"/SMask"', b'"/Image"', b'"/Shading"', b'"/FunctionType"', b'"/Prev"')), path
 print("Verified removal of gradient mask resources and original functions")
+for label in ("axial", "radial", "hidden"):
+    path = Path(sys.argv[1]) / f"ramp-{label}.pdf"
+    raw = subprocess.check_output(["qpdf", "--json", str(path)])
+    assert b'"/SMask"' in raw and b'"/ShadingType"' in raw
+    assert all(key not in raw for key in (b'"/Image"', b'"/Prev"')), path
+    objects = json.loads(raw)["qpdf"][1]
+    forms = [obj["stream"]["dict"] for obj in objects.values()
+             if obj.get("stream", {}).get("dict", {}).get("/Subtype") == "/Form"]
+    form, = forms
+    assert form["/Group"]["/CS"] == "/DeviceGray", path
+    ramp = form["/Resources"]["/Shading"]["/Ramp"]
+    assert ramp["/ColorSpace"] == "/DeviceGray" and ramp["/ShadingType"] == (3 if label == "radial" else 2)
+    fn = ramp["/Function"]
+    segments = fn.get("/Functions", [fn])
+    for segment in segments:
+        for endpoint in ("/C0", "/C1"):
+            light, = segment[endpoint]
+            # Visible red and blue endpoints have premultiplied light
+            # 0.18 and 0.066. The hidden green segment would contribute 0.354.
+            assert 0.066 <= light <= 0.18, (path, light)
+    assert segments[0]["/C0"] == [0.18] and segments[-1]["/C1"] == [0.066]
+print("Verified compact vector luminosity masks without temporary images or hidden stops")
 
 for mode in ("Normal", "Multiply", "Screen", "Overlay", "Darken", "Lighten", "ColorDodge", "ColorBurn",
              "HardLight", "SoftLight", "Difference", "Exclusion", "Hue", "Saturation", "Color", "Luminosity"):

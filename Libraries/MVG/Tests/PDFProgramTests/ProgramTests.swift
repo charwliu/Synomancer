@@ -5126,7 +5126,39 @@ final class ProgramTests: XCTestCase {
                 }
             }
         }
-        XCTAssertThrowsError(try copy(source("Luminosity", axial, continuous)))
+        for (label, geometry) in [("axial", axial), ("radial", radial)] {
+            let original = source("Luminosity", geometry, continuous)
+            let clean = try copy(original)
+            let again = try copy(clean)
+            for (data, cut) in [(original, false), (clean, true), (again, true)] {
+                let scene = try program(data)
+                XCTAssertEqual(scene.masks.count, 1)
+                XCTAssertTrue(scene.resources.images.isEmpty)
+                let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 160, height: 120))
+                var row = [UInt8](repeating: 0, count: 640)
+                tile.texture.getBytes(&row, bytesPerRow: 640, from: MTLRegionMake2D(0, 60, 160, 1), mipmapLevel: 0)
+                for x in [12, 24, 40, 56, 72, 84] {
+                    let t = label == "axial" ? Double(x - 16) / 64 : Double(abs(x - 48)) / 32
+                    let light = (0.30 - 0.19 * t) * 0.6
+                    let blank = x < 16 || x >= 80 || (cut && x == 56)
+                    XCTAssertEqual(Double(row[(x - 8) * 8]), blank ? 255 : (1 - light) * 255,
+                                   accuracy: 2, "\(label) \(x) cut \(cut)")
+                }
+            }
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ramp-\(label).pdf"))
+            }
+        }
+        let hidden = """
+            << /FunctionType 3 /Domain [0 1] /Functions [\(continuous) \(ramp("0 1 0", "0 1 0")) \(continuous)]
+            /Bounds [.4 .6] /Encode [0 1 0 1 0 1] >>
+            """
+        let stripped = try PDFRedactedCopy(source: source("Luminosity", axial, hidden), pageCount: 1,
+            regions: [1: [CGRect(x: 40, y: 10, width: 16, height: 60)]], style: .erase).data
+        XCTAssertEqual(try program(stripped).masks.count, 1)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try stripped.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ramp-hidden.pdf"))
+        }
     }
 
     @MainActor func testSoftMaskBlendRedaction() async throws {

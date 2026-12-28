@@ -8,6 +8,7 @@ struct RedactionMask {
     struct Region {
         let path: CGPath
         let opacity: Double
+        var ramp: Gradient? = nil
     }
 
     struct Resolved {
@@ -36,6 +37,7 @@ struct RedactionMask {
     private var budget: Int
     private let luminosity: Bool
     private var needsRGB = false
+    private var ramp: (CGPath, Gradient)?
 
     init(paper: CGRect, luminosity: Bool, budget: Int) {
         clip = CGPath(rect: paper, transform: nil)
@@ -83,6 +85,13 @@ struct RedactionMask {
         func rgb(_ stop: ColorStop) -> SIMD3<Double> {
             let v = stop.color.channels
             return SIMD3(v.x, v.y, v.z)
+        }
+        if !needsRGB, zip(stops, stops.dropFirst()).contains(where: {
+            $0.offset < $1.offset && abs(rgb($0).pdfLight - rgb($1).pdfLight) >= 1e-12
+        }) {
+            guard ramp == nil else { throw PDFUnsupported("multiple mask ramps") }
+            ramp = (ink, gradient)
+            return
         }
         var remaining = ink
         for (left, right) in zip(stops, stops.dropFirst()) {
@@ -277,6 +286,9 @@ struct RedactionMask {
                 regions = []
             case .beginSoftMask(let id):
                 let child = try require(nested[id], "nested soft mask")
+                guard !child.regions.contains(where: { $0.ramp != nil }) else {
+                    throw PDFUnsupported("nested continuous mask")
+                }
                 if !child.excluded.isEmpty {
                     try charge(child.excluded)
                     excluded.addPath(child.excluded)
@@ -336,6 +348,29 @@ struct RedactionMask {
             }
         }
         guard stack.isEmpty, layers.isEmpty else { throw PDFUnsupported("soft mask stack") }
+        if let (ink, gradient) = ramp {
+            // Each mask must be independently representable by one ramp.
+            // Do not discard sibling paint, transfers, or group effects.
+            var paints = 0
+            for item in mask.commands {
+                switch item {
+                case .save, .restore, .clip: break
+                case .beginTransparency(1, .normal), .endTransparency: break
+                case .path(_, let paint) where paint.stroke == nil: paints += 1
+                default: throw PDFUnsupported("complex luminosity gradient")
+                }
+            }
+            guard paints == 1, mask.transfer == nil, regions.isEmpty, excluded.isEmpty else {
+                throw PDFUnsupported("combined luminosity gradient")
+            }
+            var visible = ink
+            for cut in cuts where visible.boundingBox.intersects(cut) {
+                try charge(visible)
+                visible = visible.subtracting(CGPath(rect: cut, transform: nil))
+            }
+            let result = visible.isEmpty ? [] : [Region(path: visible, opacity: 1, ramp: gradient)]
+            return (Resolved(regions: result, excluded: excluded), budget)
+        }
         // Merge equal coverage before replay to avoid seams where two
         // adjacent opaque shapes meet and to keep the copy compact.
         var combined = [Double: CGPath]()

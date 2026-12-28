@@ -6,7 +6,8 @@ import GraphicsCoreCG
 extension PageProgram {
     /// Rebuild from resolved paint operations. Never copy source streams, fonts,
     /// text strings, form resources or an image's original compressed bytes.
-    func writeRedacted(to output: CGContext, masks: [CGRect], style: PDFRedactedCopy.Style) throws -> Int {
+    func writeRedacted(to output: CGContext, masks: [CGRect], style: PDFRedactedCopy.Style,
+                       ramps: inout RedactionRamps) throws -> Int {
         var hairlines = 0
         let paper = CGRect(origin: .zero, size: geometry.size)
         var clips = [RedactionClip(paper)]
@@ -377,6 +378,18 @@ extension PageProgram {
                         var next = current
                         try next.constrain(region.path, rule: .nonZero, budget: &budget)
                         if next.rectangles.isEmpty { continue }
+                        if let ramp = region.ramp {
+                            guard depth == 0, openLayers == 0 else { throw PDFUnsupported("nested gradient replay") }
+                            let visible = try require(next.contour)
+                            let clean = try ramp.retainingColors(in: visible, rule: .winding, budget: &budget)
+                            output.saveGState()
+                            defer { output.restoreGState() }
+                            try ramps.install(clean, on: output, paper: paper)
+                            clips.append(next)
+                            try replay(index..<end, depth: depth + 1)
+                            clips.removeLast()
+                            continue
+                        }
                         clips.append(next)
                         if region.opacity < 1 {
                             output.saveGState()

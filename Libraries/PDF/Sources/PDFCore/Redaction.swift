@@ -50,6 +50,7 @@ public struct PDFRedactedCopy: Sendable {
         var closed = false
         defer { if !closed { output.closePDF() } }
         let cache = PageFontCache()
+        var ramps = RedactionRamps()
         var hairlines = [Int: Int]()
         var applied = [Int: [CGRect]]()
         for number in 1...pageCount {
@@ -74,7 +75,7 @@ public struct PDFRedactedCopy: Sendable {
                         output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
                         defer { output.endPDFPage() }
                         output.concatenate(flip)
-                        let count = try program.writeRedacted(to: output, masks: masks, style: style)
+                        let count = try program.writeRedacted(to: output, masks: masks, style: style, ramps: &ramps)
                         if count > 0 { hairlines[number] = count }
                     } catch let error as PDFUnsupported {
                         throw PDFUnsupported("Native redaction failed on page \(number). \(error)")
@@ -147,7 +148,8 @@ public struct PDFRedactedCopy: Sendable {
         output.closePDF()
         closed = true
         try Task.checkCancellation()
-        let bytes = try Self.restoreHairlines(buffer as Data, counts: hairlines)
+        let restored = try Self.restoreHairlines(buffer as Data, counts: hairlines)
+        let bytes = try ramps.finalize(restored)
         guard bytes.count <= 512 << 20, try PDFEditingDocument.open(bytes).numberOfPages == pageCount else {
             throw PDFUnsupported("redaction verification")
         }
