@@ -429,6 +429,7 @@ import Foundation
      * 并通过步数预算防止复杂选择器回溯导致性能退化。
      */
     public final class Match<ID: Hashable> {
+        let interaction: (ID) -> CSSInteraction
         /// @brief 当前匹配过程共享的语言与兄弟过滤位置缓存。
         let cache: Cache<ID>
         /// @brief 查询元素 `(命名空间 URI, 本地标签名)` 的回调。
@@ -479,7 +480,9 @@ import Foundation
                     children: @escaping (ID) -> [ID],
                     position: @escaping (ID, Bool) -> (Int, Int)?,
                     language: @escaping (ID) -> String?, cacheKey: @escaping (ID) -> String?,
-                    root: @escaping (ID) -> Bool, foldNames: Bool = true) {
+                    root: @escaping (ID) -> Bool, foldNames: Bool = true,
+                    interaction: @escaping (ID) -> CSSInteraction = { _ in [] }) {
+            self.interaction = interaction
             self.foldNames = foldNames
             self.cache = cache
             self.name = name
@@ -698,6 +701,8 @@ import Foundation
         let logicalSelectors: [LogicalSelector]
         /// @brief 语言伪类列表。
         let languageSelectors: [LanguageSelector]
+        enum State: String { case link, visited, hover, active, anyLink = "any-link" }
+        let states: [State]
         /// @brief `:root` 伪类出现次数（影响优先级）。
         let rootCount: Int
 
@@ -705,7 +710,7 @@ import Foundation
         var key: String { ids.first.map { "#\($0)" } ?? classes.first.map { ".\($0)" } ?? tag ?? "*" }
         /// @brief 当前复合选择器的总优先级。
         var specificity: Specificity {
-            let base = Specificity(ids: ids.count, classes: classes.count + attributes.count + languageSelectors.count + rootCount,
+            let base = Specificity(ids: ids.count, classes: classes.count + attributes.count + languageSelectors.count + rootCount + states.count,
                                    types: tag == nil ? 0 : 1)
             let structural = positions.reduce(base) { $0 + $1.specificity }
             return logicalSelectors.reduce(structural) { $0 + $1.specificity }
@@ -726,6 +731,7 @@ import Foundation
             var positions: [ChildPosition] = []
             var logicalSelectors: [LogicalSelector] = []
             var languageSelectors: [LanguageSelector] = []
+            var states = [State]()
             var rootCount = 0
             var index = source.startIndex
             var scope: AttributeSelector.Namespace = namespaces[""].map { .named($0) } ?? .any
@@ -773,6 +779,8 @@ import Foundation
                     }
                     if key == "root", argument == nil {
                         rootCount += 1
+                    } else if argument == nil, let state = State(rawValue: key) {
+                        states.append(state)
                     } else if key == "lang", let argument, let selector = LanguageSelector(argument) {
                         languageSelectors.append(selector)
                     } else if let position = ChildPosition(key, argument: argument, namespaces: namespaces, depth: depth) {
@@ -796,6 +804,7 @@ import Foundation
             self.positions = positions
             self.logicalSelectors = logicalSelectors
             self.languageSelectors = languageSelectors
+            self.states = states
             self.rootCount = rootCount
         }
 
@@ -815,6 +824,22 @@ import Foundation
             case .none: guard actual.namespace == nil else { return false }
             case .named(let uri): guard actual.namespace == uri else { return false }
             case .any: break
+            }
+            if !states.isEmpty {
+                guard context.spend(states.count) else { return false }
+                let state = context.interaction(element)
+                for test in states {
+                    switch test {
+                    case .hover: guard state.contains(.hover) else { return false }
+                    case .active: guard state.contains(.active) else { return false }
+                    case .link, .visited, .anyLink:
+                        let name = context.foldNames ? actual.local.lowercased() : actual.local
+                        guard name == "a" || name == "area",
+                              context.attribute(element, "href", nil) != nil ||
+                              context.attribute(element, "href", "http://www.w3.org/1999/xlink") != nil,
+                              test == .anyLink || (test == .visited) == state.contains(.visited) else { return false }
+                    }
+                }
             }
             guard rootCount == 0 || context.root(element), tag == nil || (context.foldNames ? tag?.lowercased() == actual.local.lowercased() : tag == actual.local),
                   ids.allSatisfy({ $0 == context.attribute(element, "id", nil) }),

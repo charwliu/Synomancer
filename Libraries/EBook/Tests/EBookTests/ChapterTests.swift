@@ -51,6 +51,36 @@ private func makeChapter(_ index: Int, text: String = "A😀中文") throws -> P
 }
 
 final class ChapterTests: XCTestCase {
+    func testLinkStatesAndSpecificity() throws {
+        let chapter = try makeChapter(0, text: """
+        <a id="marker"/><a id="dest" href="next.xhtml"><span id="label">Chapter</span></a>
+        """)
+        let marker = try XCTUnwrap(chapter.element(withFragment: "marker"))
+        let anchor = try XCTUnwrap(chapter.element(withFragment: "dest"))
+        let label = try XCTUnwrap(chapter.element(withFragment: "label"))
+        let css = EBookCSS(sources: ["""
+            a:link, a:visited, a:active { text-decoration:none }
+            a:link { color:black }
+            a:visited { color:purple }
+            a:hover { color:red }
+            a:active { color:green }
+            a:any-link > span { font-weight:bold }
+            a { color:blue }
+            """], chapter: chapter)
+        XCTAssertNil(css.declarations(for: marker)["text-decoration"])
+        XCTAssertEqual(css.declarations(for: anchor)["text-decoration"], "none")
+        XCTAssertEqual(css.declarations(for: anchor)["color"], "black")
+        XCTAssertEqual(css.declarations(for: label)["font-weight"], "bold")
+        var state = EBookCSS.LinkState()
+        state.visited.insert(try XCTUnwrap(anchor.link))
+        XCTAssertEqual(css.interacting(state).declarations(for: anchor)["color"], "purple")
+        state.hoveredPath = label.path
+        XCTAssertEqual(css.interacting(state).declarations(for: anchor)["color"], "red")
+        state.activePath = anchor.path
+        XCTAssertEqual(css.interacting(state).declarations(for: anchor)["color"], "green")
+        XCTAssertEqual(css.declarations(for: anchor)["color"], "black")
+    }
+
     func testCascadeAcrossOriginalSiblingsAndInlineStyle() throws {
         let chapter = try makeChapter(0, text: """
         first</p><p hidden="hidden">second</p><p id="last" style="color: red">third

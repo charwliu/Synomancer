@@ -90,6 +90,14 @@ struct EBookReadingSurface: View {
     @State private var published: PublishedPage?
     @State private var failedRequest: DisplayRequest?
     @State private var retryID = 0
+    @State private var visitedLinks = Set<EBookChapter.Link>()
+    @State private var linkPointer: LinkPointer?
+
+    private struct LinkPointer: Equatable {
+        let address: EBookPageFrames.Address
+        let path: [Int]
+        let active: Bool
+    }
     private struct RenderKey: Equatable {
         let request: DisplayRequest?
         let retry: Int
@@ -106,15 +114,19 @@ struct EBookReadingSurface: View {
         let offset: CGFloat
         var origin: CGPoint
 
+        var linkState = EBookCSS.LinkState()
+
         var page: EBookNativePage {
-            EBookNativePage(layout: layout, index: index, selection: selection,
+            var page = EBookNativePage(layout: layout, index: index, selection: selection,
                             highlights: highlights, rubyMatch: ruby, tableOffset: offset)
+            page.linkState = linkState
+            return page
         }
 
         static func == (lhs: Sheet, rhs: Sheet) -> Bool {
             lhs.layout === rhs.layout && lhs.index == rhs.index && lhs.origin == rhs.origin
                 && lhs.selection == rhs.selection && lhs.highlights == rhs.highlights
-                && lhs.ruby == rhs.ruby && lhs.offset == rhs.offset
+                && lhs.ruby == rhs.ruby && lhs.offset == rhs.offset && lhs.linkState == rhs.linkState
         }
     }
 
@@ -165,9 +177,17 @@ struct EBookReadingSurface: View {
         func sheet(_ chapter: EBookLayout, _ index: Int, origin: CGPoint) -> Sheet {
             let markup = pageMarkup(in: chapter, index: index)
             let offset = tableOffset(for: pageAddress(in: chapter, index: index), in: chapter) ?? 0
-            return Sheet(layout: chapter, index: index, selection: session.fixed ? markup.selection : nil,
+            var sheet = Sheet(layout: chapter, index: index, selection: session.fixed ? markup.selection : nil,
                 highlights: chapter.pageHighlights(markup.highlights, onPage: index),
                 ruby: chapter === layout ? session.rubySearchMatch : nil, offset: offset, origin: origin)
+            if mode == .paged {
+                sheet.linkState.visited = visitedLinks
+                if let pointer = linkPointer, pointer.address == pageAddress(in: chapter, index: index) {
+                    sheet.linkState.hoveredPath = pointer.path
+                    if pointer.active { sheet.linkState.activePath = pointer.path }
+                }
+            }
+            return sheet
         }
         var sheets = [Sheet]()
         if mode == .paged {
@@ -227,7 +247,7 @@ struct EBookReadingSurface: View {
             guard before.layout === after.layout, before.index == after.index,
                   before.origin == after.origin, before.offset == after.offset,
                   before.ruby == after.ruby, after.selection == nil else { return false }
-            if before.highlights != after.highlights { changed = true }
+            if before.highlights != after.highlights || before.linkState != after.linkState { changed = true }
         }
         return changed
     }
@@ -301,7 +321,7 @@ struct EBookReadingSurface: View {
         let scale = request.scale
         var dirty = CGRect.null
         for (old, sheet) in zip(output.request.sheets, request.sheets) {
-            guard old.selection == nil, old.highlights.count == sheet.highlights.count else { return false }
+            guard old.linkState == sheet.linkState, old.selection == nil, old.highlights.count == sheet.highlights.count else { return false }
             for (before, after) in zip(old.highlights, sheet.highlights) where before != after {
                 guard before.markID != nil, before.markID == after.markID,
                       before.range == after.range else { return false }
@@ -991,7 +1011,20 @@ struct EBookReadingSurface: View {
                 readingControls?.show()
             }
         }
+        #if os(macOS)
+        if !session.fixed && !continuous {
+            page.onLinkPointer = { path, active in
+                guard path != nil || linkPointer?.address == address else { return }
+                let next = path.map { LinkPointer(address: address, path: $0, active: active) }
+                if next != linkPointer { linkPointer = next }
+            }
+        }
+        #endif
         page.onTextHit = { hit, point in
+            if let link = layout.chapter.link(at: hit.logicalOffset, affinity: hit.affinity) {
+                visitedLinks.insert(link)
+                linkPointer = nil
+            }
             if continuous { session.interactWithContinuousPage(layout, index: index) }
             session.tap(hit, on: layout, point: point)
         }

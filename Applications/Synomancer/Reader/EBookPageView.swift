@@ -66,6 +66,7 @@ struct EBookPageView: View {
     var readingCaret: CGRect?
     var readingOffset: Int?
     var onReadingCursor: ((Int, ReaderPagePoint?) -> Void)?
+    var onLinkPointer: (([Int]?, Bool) -> Void)?
     var onTextHit: ((EBookLayout.Hit, ReaderPagePoint?) -> Void)?
     var onGraphicalLink: ((EBookChapter.Link, ReaderPagePoint?) -> Void)?
     var onImageHit: ((ReaderPagePoint) -> Void)?
@@ -546,7 +547,11 @@ private struct EBookPlatformPage: NSViewRepresentable {
         var page: EBookPageView? {
             didSet {
                 if oldValue?.layout !== page?.layout || oldValue?.index != page?.index
-                    || oldValue?.viewportCrop != page?.viewportCrop || page?.onDictionaryLookup == nil {
+                    || oldValue?.viewportCrop != page?.viewportCrop {
+                    currentLink = nil
+                    pressedLink = nil
+                    cancelLookup()
+                } else if page?.onDictionaryLookup == nil {
                     cancelLookup()
                 }
             }
@@ -577,6 +582,35 @@ private struct EBookPlatformPage: NSViewRepresentable {
             return selection.contains(offset)
         }
 
+        private var linkTracking: NSTrackingArea?
+        private var currentLink: [Int]?
+        private var pressedLink: [Int]?
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let linkTracking { removeTrackingArea(linkTracking) }
+            let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeInKeyWindow,
+                .mouseEnteredAndExited, .mouseMoved, .enabledDuringMouseDrag], owner: self, userInfo: nil)
+            addTrackingArea(area)
+            linkTracking = area
+        }
+
+        private func trackLink(_ event: NSEvent, pressing: Bool = false, leaving: Bool = false) {
+            guard let page, let update = page.onLinkPointer else { return }
+            let point = convert(event.locationInWindow, from: nil)
+            let path = !leaving && bounds.contains(point) ? page.sourceCharacter(at: point).flatMap {
+                page.layout.chapter.links(overlapping: $0).last?.path
+            } : nil
+            if pressing { pressedLink = path }
+            guard path != currentLink || pressing || pressedLink != nil else { return }
+            currentLink = path
+            update(path, path != nil && pressedLink == path)
+        }
+
+        override func mouseMoved(with event: NSEvent) { trackLink(event) }
+        override func mouseEntered(with event: NSEvent) { trackLink(event) }
+        override func mouseExited(with event: NSEvent) { trackLink(event, leaving: true) }
+
         override func mouseDown(with event: NSEvent) {
             if acceptsFirstResponder, let window, window.firstResponder !== self {
                 window.makeFirstResponder(self)
@@ -584,6 +618,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
             cancelLookup()
             lookupConsumedPress = false
             let point = convert(event.locationInWindow, from: nil)
+            trackLink(event, pressing: true)
             origin = point
             anchor = page?.textHit(point)?.logicalOffset
             selecting = event.clickCount > 1
@@ -601,6 +636,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
         }
 
         override func mouseDragged(with event: NSEvent) {
+            trackLink(event)
             let point = convert(event.locationInWindow, from: nil)
             guard !lookupConsumedPress, let origin, hypot(point.x - origin.x, point.y - origin.y) >= 3 else { return }
             cancelLookup()
@@ -610,6 +646,8 @@ private struct EBookPlatformPage: NSViewRepresentable {
         }
 
         override func mouseUp(with event: NSEvent) {
+            if pressedLink != nil { page?.onLinkPointer?(currentLink, false) }
+            pressedLink = nil
             cancelLookup()
             if !selecting && !lookupConsumedPress { page?.hit(convert(event.locationInWindow, from: nil)) }
             lookupConsumedPress = false

@@ -5,14 +5,18 @@ import XCTest
 private struct Tree: CSSElementTree {
     var inline: String?
     var cyclic = false
+    var linkState: CSSInteraction?
+    func interaction(_ id: Int) -> CSSInteraction { id == 3 ? linkState ?? [] : [] }
     func name(_ id: Int) -> (namespace: String?, local: String) {
-        (id == 4 ? "urn:svg" : nil, ["body", "section", "p", "p", "linearGradient"][id])
+        if id == 3, linkState != nil { return (nil, "a") }
+        return (id == 4 ? "urn:svg" : nil, ["body", "section", "p", "p", "linearGradient"][id])
     }
     func attribute(_ local: String, namespace: String?, of id: Int) -> String? {
         switch (id, local, namespace) {
         case (0, "lang", nil): "zh-Hant"
         case (2, "hidden", nil): ""
         case (3, "class", nil): "selected foo:bar"
+        case (3, "href", nil) where linkState != nil: "#top"
         case (3, "id", nil): "x"
         case (3, "title", nil): "a,b"
         case (3, "style", nil): inline
@@ -50,6 +54,23 @@ final class CascadeTests: XCTestCase {
     func testMalformedSelectorDoesNotConsumeFollowingRule() throws {
         let c = try cascade("p[title='x' { color: red !important } p { color: blue }")
         XCTAssertEqual(try c.style(for: 3, in: Tree())["color"]?.tokens, "blue")
+    }
+
+    func testInteractiveLinks() throws {
+        let sheet = try cascade("""
+            :any-link { color:orange }
+            a:link { color:black }
+            a:visited { color:purple }
+            a:hover { color:red }
+            a:active { color:green }
+            a { color:blue }
+            """)
+        let cases: [(CSSInteraction, String)] = [
+            ([], "black"), (.visited, "purple"), ([.visited, .hover], "red"), ([.hover, .active], "green")
+        ]
+        for (state, ink) in cases {
+            XCTAssertEqual(try sheet.style(for: 3, in: Tree(linkState: state))["color"]?.tokens, ink)
+        }
     }
 
     func testRelationsAndSpecificity() throws {

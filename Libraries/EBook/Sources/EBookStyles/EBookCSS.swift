@@ -54,8 +54,27 @@ public struct EBookCSS {
 
     /// @brief 底层 `CSSSyntax` 解析生成的选择器类型别名。
     private typealias Selector = CSSSyntax.Selector
+    /// Scoped to a reading session. No browser or system history is queried.
+    public struct LinkState: Equatable, Sendable {
+        public var visited: Set<EBookChapter.Link> = []
+        public var hoveredPath: [Int]?
+        public var activePath: [Int]?
+        public init() {}
+    }
+
+    private var links = LinkState()
+
+    public func interacting(_ state: LinkState) -> Self {
+        var copy = self
+        copy.links = state
+        // Structural selectors and custom properties can depend on link state.
+        copy.selectorCache = CSSSyntax.Cache<[Int]>()
+        copy.variableCache = VariableCache()
+        return copy
+    }
+
     /// @brief 按元素路径缓存选择器匹配结果的样式查询缓存。
-    private let selectorCache = CSSSyntax.Cache<[Int]>()
+    private var selectorCache = CSSSyntax.Cache<[Int]>()
 
     /**
      * @brief 绑定单一选择器、已解析声明表及源顺序编号的样式规则。
@@ -110,7 +129,7 @@ public struct EBookCSS {
     /// @brief 指示当前样式或章节内联样式是否声明了任何 `--*` 自定义属性。
     private let hasCustomProperties: Bool
     /// @brief 元素路径到已计算 CSS 自定义属性表的缓存。
-    private let variableCache: VariableCache
+    private var variableCache: VariableCache
     /// @brief 从样式表 `@font-face` 规则提取出的所有有效字体声明列表。
     public let fontFaces: [FontFace]
 
@@ -806,7 +825,15 @@ public struct EBookCSS {
         }, language: { node($0)?.language }, cacheKey: { path in
             let scope = instanceRoot?.map(String.init).joined(separator: "/") ?? "document"
             return path.map(String.init).joined(separator: "/") + "|" + scope
-        }, root: { $0.isEmpty })
+        }, root: { $0.isEmpty }, interaction: { path in
+            var state: CSSInteraction = []
+            if links.hoveredPath?.starts(with: path) == true { state.insert(.hover) }
+            if links.activePath?.starts(with: path) == true { state.insert(.active) }
+            if !links.visited.isEmpty, let link = node(path)?.link, links.visited.contains(link) {
+                state.insert(.visited)
+            }
+            return state
+        })
         guard let matching = try? context.matching(element.path, indexed: indexed, selector: \.selector, order: \.order)
         else { return [:] }
         var result = matching.first?.declarations ?? [:]

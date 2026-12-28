@@ -3498,7 +3498,44 @@ public final class EBookLayout {
         }
     }
 
-    package func textArtwork(onPage index: Int, selection: Range<Int>?, highlights: [Highlight],
+    // Resolve interactive ink without mutating the shared layout or repaginating.
+    private func linkPaints(on index: Int, state: EBookCSS.LinkState) throws -> [EBookHBText.LinkPaint] {
+        guard state != .init(), let visible = logicalRange(onPage: index) else { return [] }
+        let links = chapter.links(overlapping: visible).filter {
+            $0.path == state.hoveredPath || $0.path == state.activePath ||
+                $0.link.map(state.visited.contains) == true
+        }
+        guard !links.isEmpty else { return [] }
+        let css = EBookCSS(chapter: chapter, publication: package, viewport: configuration.viewport)
+        let interactive = css.interacting(state)
+        let roots = Set(links.map(\.path))
+        var result = [EBookHBText.LinkPaint]()
+        var parents = [[Int]: (String?, Bool)]()
+        for element in chapter.elements where element.range.overlaps(visible) {
+            let parent = parents[Array(element.path.dropLast())]
+            guard roots.contains(element.path) || parent != nil else { continue }
+            let values = interactive.declarations(for: element)
+            let color = values["color"].flatMap { EBookCSSColor.resolve($0) == nil ? nil : $0 } ?? parent?.0
+            var underline = parent?.1 ?? true
+            if let decoration = values["text-decoration-line"] ?? values["text-decoration"] {
+                underline = EBookCSS.words(in: decoration.lowercased()[...]).contains("underline")
+            } else if element.name == "u" || element.name == "ins" {
+                underline = true
+            }
+            parents[element.path] = (color, underline)
+            let theme = configuration.appearance.theme
+            let ink = (theme == .dark ? nil : EBookCSSColor.resolve(color)) ?? EBookTypography.linkColor(theme)
+            let range = element.range.clamped(to: visible)
+            let start = text.layoutOffset(forSource: range.lowerBound, affinity: .before)
+            let end = text.layoutOffset(forSource: range.upperBound, affinity: .before)
+            if start < end {
+                result.append(.init(range: start..<end, ink: try EBookPageArtwork.Builder.ink(ink), underline: underline))
+            }
+        }
+        return result
+    }
+
+    package func textArtwork(onPage index: Int, linkState: EBookCSS.LinkState = .init(), selection: Range<Int>?, highlights: [Highlight],
                              rubyMatch: EBookChapter.RubySearchMatch?, fillsPaper: Bool, pairedChapter: Bool,
                              tableContent region: GraphicsCore.Rect2D?, tableViewport: TableViewport?, screenTransform matrix: Affine2D) throws
         -> (artwork: EBookPageArtwork, selectedRects: [Rect2D], highlightBoxes: [[Rect2D]]) {
@@ -3589,7 +3626,9 @@ public final class EBookLayout {
         let hasInlineObjects = page.image != nil || page.followingIllustration != nil
             || !page.spanningImages.isEmpty || !page.floatingImages.isEmpty
         if let image = page.image { try appendArtworkImage(image, to: &builder) }
-        let ink = try appendColumns(columns, to: &builder, screenTransform: screenTransform, allowsVertical: allowsVertical)
+        let paints = try linkPaints(on: index, state: linkState)
+        let ink = try appendColumns(columns, to: &builder, screenTransform: screenTransform,
+                                    allowsVertical: allowsVertical, paints: paints)
         if dedicated != nil { builder.commands.append(.restore) }
         for image in page.spanningImages {
             try appendArtworkImage(.init(reference: image.reference, rect: image.rect), to: &builder)
@@ -3605,7 +3644,7 @@ public final class EBookLayout {
             }
         }
         guard ink.hasContent || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
-        let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: nil, body: body)
+        let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: nil, body: paints.isEmpty ? body : nil)
         return (artwork, selectedRects, highlightRects)
     }
 
@@ -3641,7 +3680,7 @@ public final class EBookLayout {
     }
 
     private func appendColumns(_ columns: [Column], to builder: inout EBookPageArtwork.Builder,
-                               screenTransform: Affine2D, allowsVertical: Bool) throws
+                               screenTransform: Affine2D, allowsVertical: Bool, paints: [EBookHBText.LinkPaint] = []) throws
         -> (hasContent: Bool, baselines: [Double], columnInk: [Range<Int>]) {
         typealias ArtworkError = EBookPageArtwork.ArtworkError
         let verticalProse = writingMode != .horizontal
@@ -3686,7 +3725,7 @@ public final class EBookLayout {
                     }
                 }
                 if let hb = line.hb {
-                    try EBookHBText.paint(hb, at: line.baseline, bitmap: { pixels, rect in
+                    try EBookHBText.paint(hb, at: line.baseline, paints: paints, bitmap: { pixels, rect in
                         try builder.strike(pixels, in: rect)
                     }, positioned: { blob, index, origin in
                         builder.position(blob, run: index, at: origin)

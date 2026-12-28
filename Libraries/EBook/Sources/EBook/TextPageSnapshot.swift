@@ -65,7 +65,7 @@ import EBookLayout
                               tx: -origin.x * pixelsPerPoint, ty: -origin.y * pixelsPerPoint)
         let capture: (artwork: EBookPageArtwork, selectedRects: [Rect2D], highlightBoxes: [[Rect2D]])
         do {
-            capture = try layout.textArtwork(onPage: page.index, selection: page.selection,
+            capture = try layout.textArtwork(onPage: page.index, linkState: page.linkState, selection: page.selection,
                                              highlights: page.highlights, rubyMatch: page.rubyMatch,
                                              fillsPaper: page.fillsPaper && !page.tableOnly,
                                              pairedChapter: pairedChapter, tableContent: page.tableOnly ? artworkBounds : nil,
@@ -80,7 +80,7 @@ import EBookLayout
             return nil
         }
         try Task.checkCancellation()
-        let unmarked = !page.tableOnly && page.selection == nil
+        let unmarked = capture.artwork.body != nil && !page.tableOnly && page.selection == nil
             && page.highlights.isEmpty && page.rubyMatch == nil
         staticContent = page.fillsPaper && unmarked
         staticCompanion = !page.fillsPaper && unmarked && page.tableViewport == nil

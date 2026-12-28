@@ -64,10 +64,11 @@ import EBookLayout
         guard !firstFrame.isEmpty, !secondFrame.isEmpty, bounds.contains(firstFrame), bounds.contains(secondFrame),
               firstFrame.intersection(secondFrame).isEmpty else { return nil }
         let viewport = try EBookArtworkSurface.Viewport(bounds: bounds, crop: crop, pixelsPerPoint: pixelsPerPoint)
-        let companion = EBookNativePage(layout: following.layout, index: following.index,
+        var companion = EBookNativePage(layout: following.layout, index: following.index,
                                          selection: following.selection, highlights: following.highlights,
                                          rubyMatch: following.rubyMatch, fillsPaper: false,
                                          tableOffset: following.tableViewport?.scrollOffset ?? 0)
+        companion.linkState = following.linkState
         guard let first = try EBookTextPageSnapshot(leading, crop: nil, pixelsPerPoint: pixelsPerPoint,
                                                    pairedChapter: true, spreadOrigin: viewport.crop.origin),
               let next = try EBookTextPageSnapshot(companion, crop: secondFrame, pixelsPerPoint: pixelsPerPoint,

@@ -76,6 +76,21 @@ public protocol CSSElementTree: Sendable {
      * @return 属性名到属性值的字典。
      */
     func presentation(_ id: ID) -> [String: String]
+
+    /// Current document state supplied by the host, including hovered ancestors.
+    func interaction(_ id: ID) -> CSSInteraction
+}
+
+public struct CSSInteraction: OptionSet, Sendable {
+    public let rawValue: UInt8
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+    public static let visited = Self(rawValue: 1)
+    public static let hover = Self(rawValue: 2)
+    public static let active = Self(rawValue: 4)
+}
+
+public extension CSSElementTree {
+    func interaction(_ id: ID) -> CSSInteraction { [] }
 }
 
 /**

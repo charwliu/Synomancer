@@ -487,3 +487,62 @@ All eight contents spreads rendered in order. Seven backward turns returned
 identical PNG captures for every revisited spread. A separate run opening
 spine 6 directly also matched the first capture after forward and back.
 All 143 MVGTests passed on the Mac GPU host.
+
+## PBRT fourth edition, CSS links and mixed-font underlines (macOS)
+
+Opened the original EPUB in Apple Books at 730 × 980 and 1728 × 1084 pt.
+Both windows showed the book's inline contents without underlines. The
+wide window placed About the Authors beside Contents. The isolated
+Synomancer reader used a 1440 × 900 pt content area at 2× and forced
+single and double columns independently. Pagination and margins differ.
+
+The book sets black link ink and no decoration for link, visited and
+active states. Hover uses red without decoration. Nested spans supply
+additional colors. Both readers showed gray numbering, an orange chapter
+number, an olive introduction title and black lower-level entries.
+Apple Books showed some blue subsection titles. Synomancer uses the
+declared black there. The font class on Literate Programming supplies
+a family without a color override. The comparison checks styling and
+navigation, not pixel parity with Apple Books.
+
+The baseline and candidate used the same original and viewport. Count
+the atlas sources referenced by one page at replay, including the direct
+Metal text pass. Exclude cover bitmaps, prefetches, repeated frames and
+extra captures for pointer states. These counts are neither memory
+measurements nor a count of unique glyphs.
+
+| Contents at spine 6 | Baseline atlas inputs | New atlas inputs | Pages in section |
+| --- | ---: | ---: | ---: |
+| Single, first screen | 37 | 1 | 15 |
+| Double, first screen | 73 | 2 | 8 |
+| Double, second screen | 84 | 2 | 8 |
+
+Removing unwanted decoration paths lets adjacent text share an atlas.
+The general Metal batch limit and the oversized-layer fix remain in place.
+The macOS reader tracks visited destinations within the reading surface.
+It uses no browser history. Pointer states change text ink and decoration
+without changing line breaks. Dark reflow pages retain reader contrast.
+
+For a separate control, changed only the CSS link decoration to underline
+in a temporary private copy. On the first double-column contents screen,
+the 1.6 number, gap and title all covered rows 521–523 of the 2880 × 1864
+window capture, including antialiased edges. The number remained gray
+and the title black. The original file was left intact. A synthetic
+mixed-size bold and monospace fixture also checks the same Y and height
+for the separate painted paths, active removal and visited color.
+
+The CSS package passed 34 tests. The 16 selected EBook tests passed,
+including link state specificity, screen baselines, chapter spreads,
+atlas text, annotation underlines and PBRT Metal highlight colors.
+
+Navigation check: generated AppKit mouse movement, press and release
+events inside the isolated Mac reader window, targeting the 1.1 link.
+Both column settings moved from contents (6, 0) to (9, 0). The settled
+captures show the uppercase heading 1.1 LITERATE PROGRAMMING. The double
+layout opens the target on the right with a blank left leaf. The probe's
+case-sensitive mixed-case substring check returned false, so the section,
+page and rendered heading were checked together. Early timed shots caught
+a blank or previous frame. One inactive-window replay stayed at the contents.
+Bringing the QA window forward and waiting for the destination confirmed
+the jump. Hover captures show red text and unchanged gray numbering.
+These are reader-window input checks, not physical mouse latency tests.

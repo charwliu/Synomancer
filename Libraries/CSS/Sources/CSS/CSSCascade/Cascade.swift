@@ -314,7 +314,7 @@ private final class TreeView<T: CSSElementTree> {
                 [nil, "*"].compactMap { tree.attribute(name, namespace: $0, of: id) }
             }, parent: tree.parent, previous: previous, children: children, position: position,
             language: language, cacheKey: { _ in nil }, root: { [tree] in tree.parent($0) == nil },
-            foldNames: foldNames)
+            foldNames: foldNames, interaction: tree.interaction)
     }
 }
 

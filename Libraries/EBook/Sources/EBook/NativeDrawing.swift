@@ -16,6 +16,7 @@ import EBookStyles
  */
 @_spi(Reader) public struct EBookNativePage {
     /// @brief 当前页面所属的排版布局结果。
+    public var linkState = EBookCSS.LinkState()
     public let layout: EBookLayout
     /// @brief 目标页面在 `layout.pages` 中的零基索引。
     public let index: Int

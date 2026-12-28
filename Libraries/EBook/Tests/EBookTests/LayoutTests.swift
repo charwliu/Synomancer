@@ -6134,6 +6134,55 @@ extension LayoutTests {
 
 extension LayoutTests {
     @MainActor
+    func testLinkPaintAndContinuousUnderline() throws {
+        let book = try LayoutBook(["""
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><style>
+            a:link { color:#000; text-decoration:none }
+            a:hover { color:red; text-decoration:underline }
+            a:active { color:green; text-decoration-line:none }
+            a:visited { color:purple; text-decoration:none }
+            </style></head><body><p><a id="dest" href="next.xhtml"><b>1.6 </b><span
+            style="font-size: 145%; font-family:monospace">History</span></a></p></body></html>
+            """], standalone: true)
+        let chapter = try book.chapter(at: 0)
+        let anchor = try XCTUnwrap(chapter.element(withFragment: "dest"))
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: .init(width: 600, height: 500), appearance: .init(columns: .single)))
+        var page = EBookNativePage(layout: layout, index: 0)
+        func inspect() throws -> (lines: [CGRect], red: Double) {
+            let frame = try XCTUnwrap(EBookTextPageSnapshot(page))
+            let commands = try XCTUnwrap(frame.surface.artwork.hbAtlas).commands
+            var lines = [CGRect]()
+            var reds = [Double]()
+            for command in commands {
+                switch command {
+                case .text(_, let color): reds.append(color.components.x)
+                case .fillPath(_, let path):
+                    if path.count == 5, case .move(let start) = path[0], case .line(let end) = path[2] {
+                        lines.append(CGRect(x: start.x, y: start.y, width: end.x - start.x, height: end.y - start.y))
+                    }
+                default: break
+                }
+            }
+            return (lines, try XCTUnwrap(reds.first))
+        }
+        let normal = try inspect()
+        XCTAssertTrue(normal.lines.isEmpty)
+        XCTAssertEqual(normal.red, 0)
+        page.linkState.hoveredPath = anchor.path
+        let hovered = try inspect()
+        XCTAssertEqual(hovered.red, 1)
+        XCTAssertGreaterThanOrEqual(hovered.lines.count, 2)
+        XCTAssertEqual(Set(hovered.lines.map(\.minY)).count, 1)
+        XCTAssertEqual(Set(hovered.lines.map(\.height)).count, 1)
+        page.linkState.activePath = anchor.path
+        XCTAssertTrue(try inspect().lines.isEmpty)
+        page.linkState = .init()
+        page.linkState.visited.insert(try XCTUnwrap(anchor.link))
+        XCTAssertGreaterThan(try inspect().red, 0)
+    }
+
+    @MainActor
     func testPBRT4MetalHighlightColors() async throws {
         guard let path = ProcessInfo.processInfo.environment["EBOOK_PBRT4_FIXTURE"] else {
             throw XCTSkip("Set EBOOK_PBRT4_FIXTURE to the fourth edition EPUB")

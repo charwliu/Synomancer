@@ -38,7 +38,7 @@ public struct EBookChapter: Sendable {
     /**
      * @brief 章节内超链接指向的目标类型。
      */
-    public enum Link: Equatable, Sendable {
+    public enum Link: Hashable, Sendable {
         /// @brief 指向同一电子书内部资源或锚点的引用。
         case book(EBookReference)
         /// @brief 指向外部 HTTP/HTTPS 网页地址的链接。

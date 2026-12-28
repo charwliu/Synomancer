@@ -348,17 +348,24 @@ extension EBookHBText {
         emit(blob, index, glyphRange, baseline, transform, context)
     }
 
+    struct LinkPaint {
+        let range: Range<Int>
+        let ink: SRGBA
+        let underline: Bool
+    }
+
     /// Use the same positioned outlines for direct drawing and portable page snapshots.
     static func paint(_ line: HBLine, at baseline: Point2D, bitmapContext: (any BookCanvas)? = nil,
                       cell: SVGCell? = nil, geometryOnly: Bool = false, traceBitmap: Bool = false,
+                      paints: [LinkPaint] = [],
                       bitmap: (GlyphImage, Rect2D) throws -> Void = { _, _ in throw EBookPageArtwork.ArtworkError.unsupported },
                       positioned: (TextBlob, Int, Point2D) -> Void = { _, _, _ in },
                       fill: ([PathElement2D], SRGBA) throws -> Void) throws {
         func draw(_ blob: TextBlob, index: Int, at baseline: Point2D, style: HBTextStyle,
-                  underline: Rect2D? = nil) throws {
+                  underline: Rect2D? = nil, override: SRGBA? = nil) throws {
             let fonts = blob.fonts
             let run = blob.runs[index]
-            let channels = style.foreground?.channels ?? SIMD4(0, 0, 0, 1)
+            let channels = override?.components ?? style.foreground?.channels ?? SIMD4(0, 0, 0, 1)
             guard geometryOnly || channels.w > 0 else { return }
             let ink = try SRGBA(channels.x, channels.y, channels.z, channels.w)
             var path = [PathElement2D]()
@@ -424,9 +431,43 @@ extension EBookHBText {
             try draw(line.blob, index: cell.runIndex, at: baseline, style: cell.style, underline: geometryOnly ? nil : cell.underline)
             return
         }
-        for fragment in line.fragments {
-            guard let index = fragment.runIndex else { continue }
-            try draw(line.blob, index: index, at: baseline, style: fragment.style, underline: fragment.underlineBounds)
+        let fragments = line.fragments
+        var start = 0
+        while start < fragments.count {
+            let first = fragments[start]
+            let paint = paints.last { $0.range.contains(first.range.bounds.lowerBound) }
+            let horizontal = first.style.font.orientation == .horizontal
+            func underline(_ fragment: HBFragment, _ paint: LinkPaint?) -> Rect2D? {
+                guard let paint else { return fragment.underlineBounds }
+                guard paint.underline else { return nil }
+                if let rect = fragment.underlineBounds { return rect }
+                guard horizontal else { return nil }
+                let em = fragment.style.font.size
+                return Rect2D(x: fragment.bounds.minX, y: em * 0.09, width: fragment.bounds.width, height: em * 0.05)
+            }
+            var end = start + 1
+            var band = underline(first, paint)
+            // Adjacent fonts share one underline position and weight. Preserve
+            // each fragment's own advance and color, and break at undecorated text.
+            if horizontal, var rect = band {
+                while end < fragments.count {
+                    let next = fragments[end]
+                    let nextPaint = paints.last { $0.range.contains(next.range.bounds.lowerBound) }
+                    guard next.style.font.orientation == .horizontal, let other = underline(next, nextPaint) else { break }
+                    rect = Rect2D(x: rect.minX, y: max(rect.minY, other.minY),
+                                  width: rect.width, height: max(rect.height, other.height))
+                    end += 1
+                }
+                band = rect
+            }
+            for fragment in fragments[start..<end] {
+                guard let index = fragment.runIndex else { continue }
+                let ink = paints.last { $0.range.contains(fragment.range.bounds.lowerBound) }?.ink
+                let rect = band.map { horizontal
+                    ? Rect2D(x: fragment.bounds.minX, y: $0.minY, width: fragment.bounds.width, height: $0.height) : $0 }
+                try draw(line.blob, index: index, at: baseline, style: fragment.style, underline: rect, override: ink)
+            }
+            start = end
         }
         // A discretionary hyphen has its own glyphs and no source character.
         for mark in line.supplements {
