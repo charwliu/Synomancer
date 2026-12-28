@@ -70,7 +70,8 @@ public struct PDFRedactedCopy: Sendable {
                     }
                     if !masks.isEmpty { applied[number] = masks.map { $0.applying(flip) } }
                     do {
-                        let program = try PageProgram(page: page, geometry: geometry, cache: cache, annotations: .omitted)
+                        let program = try PageProgram(page: page, geometry: geometry, cache: cache, annotations: .omitted,
+                                                      redactionCuts: masks)
                         let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                         output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
                         defer { output.endPDFPage() }

@@ -135,6 +135,8 @@ final class Interpreter {
     var textClips = [Int: [TextClipGlyph]]()
     var procedureRanges = [Int: Int]()
     var commands = [PageCommand]()
+    var redactionCuts = [CGRect]()
+    private var knockoutCutBudget = 20_000_000
     var reading = false
     var corrections: CorrectionIndex?
     var movement: MovementIndex?
@@ -224,7 +226,9 @@ final class Interpreter {
             let visible = (state.paintsText || font.type3 != nil && state.clipsText)
                 && state.size != 0 && state.horizontal != 0
             let batch: OutlineBatch?
-            if visible, !vector, scale != nil, !font.simple {
+            // A knockout group can need outlines at group close, before the
+            // page's deferred CID batch resolves. Keep screen hinting intact.
+            if visible, !vector, !state.knockout, scale != nil, !font.simple {
                 if batches[face] == nil { batches[face] = OutlineBatch(font, darken: darken) }
                 batch = batches[face]
             } else {
@@ -242,8 +246,12 @@ final class Interpreter {
                     runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
                 let stroke = state.strokesText
                 let pen = stroke ? try strokeStyle() : nil
-                let paint = try Paint(fill: state.textMode & 3 == 1 ? nil : state.fill,
-                                      stroke: stroke ? state.stroke : nil, style: pen?.style)
+                var fill = state.textMode & 3 == 1 ? nil : state.fill
+                if state.knockout, stroke, let brush = fill {
+                    try appendDrawing(.text(run, Paint(fill: brush)), space: nil)
+                    fill = nil
+                }
+                let paint = try Paint(fill: fill, stroke: stroke ? state.stroke : nil, style: pen?.style)
                 try appendDrawing(.text(run, paint), space: pen?.space)
             }
             for item in items {
@@ -353,6 +361,21 @@ final class Interpreter {
                             }
                         }
                         if visible && !freezeBitmap && outline?.isEmpty != true {
+                            // A later knockout can carve a readable silhouette into
+                            // earlier paint. Remove hit glyphs before that operation,
+                            // using the same bounds as the native redaction writer.
+                            if state.knockout, !redactionCuts.isEmpty, let outline {
+                                knockoutCutBudget -= redactionCuts.count
+                                guard knockoutCutBudget >= 0 else { throw PDFUnsupported("knockout cut budget") }
+                                var placement = t
+                                let path = try require(GraphicsCG.path(outline).copy(using: &placement))
+                                var bounds = path.boundingBoxOfPath
+                                if state.strokesText {
+                                    let pen = try strokeStyle()
+                                    bounds = try bounds.union(strokePath(path, pen.style, pen.space).boundingBoxOfPath)
+                                }
+                                if redactionCuts.contains(where: { $0.intersects(bounds) }) { continue }
+                            }
                             if let outline {
                                 outlines.paths[face, default: [:]][id] = outline
                             } else if batch == nil, let source = font.source {

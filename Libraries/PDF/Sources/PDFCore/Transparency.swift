@@ -251,6 +251,24 @@ extension Interpreter {
         return try GraphicsCG.path(require(GraphicsCG.path(outline).copy(using: &forward)))
     }
 
+    // Only lower text to paths in mixed-opacity groups. The reading and
+    // correction interpreters still use the original codes and advances.
+    private func knockoutText(_ run: GlyphRun, budget: inout Int) throws -> [PathElement2D] {
+        let path = CGMutablePath()
+        for glyph in run.glyphs {
+            try Task.checkCancellation()
+            guard let outline = outlines.paths[run.font]?[glyph.id], let t = glyph.transform else {
+                throw PDFUnsupported("knockout text outline")
+            }
+            budget -= outline.count
+            guard budget >= 0 else { throw PDFUnsupported("knockout text complexity") }
+            let transform = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d,
+                                              tx: glyph.position.x, ty: glyph.position.y)
+            path.addPath(try GraphicsCG.path(outline), transform: transform)
+        }
+        return try GraphicsCG.path(path)
+    }
+
     // A translucent fill removes earlier paint even at alpha zero. Collect
     // its clipped shape before walking backwards. Keep command indices stable
     // for editing, mask replay and native redaction.
@@ -270,7 +288,15 @@ extension Interpreter {
         }
         for i in start..<commands.count {
             try Task.checkCancellation()
-            let (operation, space) = commands[i].drawing
+            if !redactionCuts.isEmpty, procedureRanges[i] != nil {
+                throw PDFUnsupported("mixed knockout procedure redaction")
+            }
+            let (item, space) = commands[i].drawing
+            var operation = item
+            if case .text(let run, let paint) = operation {
+                operation = .path(try knockoutText(run, budget: &budget), paint)
+                commands[i] = operation
+            }
             if case .path(let path, let paint) = operation, let style = paint.style {
                 guard paint.fill == nil else { throw PDFUnsupported("combined knockout path") }
                 let outline = try knockoutStroke(path, style, space, budget: &budget)

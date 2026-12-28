@@ -7437,6 +7437,80 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testMixedKnockoutTextDoesNotLeaveRedactedSilhouettes() async throws {
+        func sample(_ mode: Int, omit: Bool = false, cid: Bool = false) throws -> Data {
+            let first = omit ? "" : (cid ? "<002B> Tj" : "(H) Tj")
+            let next = cid ? "<002B>" : "(H)"
+            let body = """
+                0 g 8 10 80 60 re f
+                /Half gs 1 0 0 rg 0 1 0 RG 1 w
+                BT /T 24 Tf \(mode) Tr 1 0 0 1 16 26 Tm \(first) 1 0 0 1 50 26 Tm \(next) Tj ET
+                """
+            let fields = """
+                /Group << /S /Transparency /K true /CS /DeviceRGB >>
+                /Resources << /ExtGState << /Half << /ca .5 /CA .25 >> >> /Font << /T 10 0 R >> >>
+                """
+            let map = "2 beginbfchar <002B> <0048> <0031> <004E> endbfchar"
+            let font = """
+                << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /Identity-H /ToUnicode 11 0 R
+                /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 722
+                /FontDescriptor << /FontFile2 7 0 R >> >>] >>
+                """
+            if cid {
+                let file = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+                return fixture(body, annotation: fields, font: file, extraObjects: [
+                    font, "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream"
+                ])
+            }
+            return fixture(body, annotation: fields, extraObjects: [
+                "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for cid in [false, true] {
+            for mode in [0, 1, 2] {
+                let original = try sample(mode, cid: cid)
+                let color = try await pixels(original)
+                // Translucent red/green reveals white paper, never the black rectangle.
+                let dots = stride(from: 0, to: color.count, by: 4)
+                if mode != 1 {
+                    XCTAssertTrue(dots.contains { color[$0] == 127 && color[$0 + 1] == 127 && color[$0 + 2] == 255 })
+                }
+                if mode != 0 {
+                    XCTAssertTrue(dots.contains { color[$0] == 191 && color[$0 + 1] == 255 && color[$0 + 2] == 191 })
+                }
+                let reader = try PDFReadingDocument(data: original)
+                let hits = try await reader.find("H")
+                XCTAssertEqual(hits.count, 2)
+                func cut(_ data: Data) throws -> Data {
+                    // A tiny intersection with the first H must remove the
+                    // full shape, including its negative space in the backdrop.
+                    try PDFRedactedCopy(source: data, pageCount: 1,
+                        regions: [1: [CGRect(x: 18, y: 32, width: 1, height: 1)]], style: .blackout).data
+                }
+                let saved = try cut(original)
+                let after = try await pixels(saved)
+                let expected = try await pixels(cut(sample(mode, omit: true, cid: cid)))
+                XCTAssertEqual(after, expected, "CID \(cid), Tr \(mode)")
+                XCTAssertTrue(try program(saved).glyphs.isEmpty)
+                if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("knockout-text-\(cid)-\(mode).pdf"))
+                }
+            }
+        }
+        let editor = try PDFEditingDocument(data: sample(0))
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "N")
+        let edited = await editor.data
+        let reopened = try PDFReadingDocument(data: edited)
+        let hits = try await reopened.find("N")
+        XCTAssertEqual(hits.count, 1)
+        _ = try await pixels(edited)
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
         for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)

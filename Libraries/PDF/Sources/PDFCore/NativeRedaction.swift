@@ -3,6 +3,24 @@ import Foundation
 import GraphicsCore
 import GraphicsCoreCG
 
+func strokePath(_ path: CGPath, _ pen: StrokeStyle, _ space: PDFStrokeSpace?) throws -> CGPath {
+    guard pen.startCap == pen.endCap else { throw PDFUnsupported("asymmetric stroke") }
+    var forward = try space.map { try GraphicsCG.transform($0.userToPage) } ?? .identity
+    var inverse = forward.inverted()
+    let local = try require(path.copy(using: &inverse))
+    let dashed = pen.dash.isEmpty ? local : local.copy(
+        dashingWithPhase: pen.phase, lengths: pen.dash.map { CGFloat($0) })
+    // For a hairline this outline is used only for conservative hit
+    // testing. The output PDF retains a device-dependent zero width.
+    let hairline = space?.hairline == true
+    let center = hairline ? try require(dashed.copy(using: &forward)) : dashed
+    let stroke = center.copy(strokingWithWidth: pen.width,
+        lineCap: pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt,
+        lineJoin: pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel,
+        miterLimit: pen.miterLimit)
+    return try hairline || space == nil ? stroke : require(stroke.copy(using: &forward))
+}
+
 extension PageProgram {
     /// Rebuild from resolved paint operations. Never copy source streams, fonts,
     /// text strings, form resources or an image's original compressed bytes.
@@ -107,23 +125,6 @@ extension PageProgram {
             var matrix = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d,
                                            tx: glyph.position.x, ty: glyph.position.y)
             return try require(GraphicsCG.path(outline).copy(using: &matrix))
-        }
-        func strokePath(_ path: CGPath, _ pen: StrokeStyle, _ space: PDFStrokeSpace?) throws -> CGPath {
-            guard pen.startCap == pen.endCap else { throw PDFUnsupported("asymmetric stroke") }
-            var forward = try space.map { try GraphicsCG.transform($0.userToPage) } ?? .identity
-            var inverse = forward.inverted()
-            let local = try require(path.copy(using: &inverse))
-            let dashed = pen.dash.isEmpty ? local : local.copy(
-                dashingWithPhase: pen.phase, lengths: pen.dash.map { CGFloat($0) })
-            // For a hairline this outline is used only for conservative hit
-            // testing. The output PDF retains a device-dependent zero width.
-            let hairline = space?.hairline == true
-            let center = hairline ? try require(dashed.copy(using: &forward)) : dashed
-            let stroke = center.copy(strokingWithWidth: pen.width,
-                lineCap: pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt,
-                lineJoin: pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel,
-                miterLimit: pen.miterLimit)
-            return try hairline || space == nil ? stroke : require(stroke.copy(using: &forward))
         }
         func hairline(_ path: CGPath, _ paint: Paint, _ space: PDFStrokeSpace, trimmed: Bool = false) throws {
             guard clips.last?.contour == nil else { throw PDFUnsupported("complex hairline clip") }

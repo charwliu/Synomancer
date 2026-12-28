@@ -100,8 +100,14 @@ public struct PageProgram: Sendable {
 
     @_spi(PDFRendering) public init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
                  annotations: AnnotationMode = .screen, displayZoom: CGFloat? = nil) throws {
+        try self.init(page: page, geometry: geometry, cache: cache, pixels: pixels, annotations: annotations,
+                      displayZoom: displayZoom, redactionCuts: [])
+    }
+
+    init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
+         annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect]) throws {
         self.geometry = geometry
-        let engine = try Self.interpret(page, geometry, cache, pixels)
+        let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts)
         let d = try require(page.dictionary)
         if annotations != .omitted, has(d, "Annots") {
             try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
@@ -148,7 +154,7 @@ public struct PageProgram: Sendable {
 
     static func interpret(_ page: CGPDFPage, _ geometry: PageGeometry, _ cache: PageFontCache,
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
-                          movement: MovementIndex? = nil) throws -> Interpreter {
+                          movement: MovementIndex? = nil, redactionCuts: [CGRect] = []) throws -> Interpreter {
         let d = try require(page.dictionary)
         var parent: Dict? = d
         for _ in 0..<64 {
@@ -160,6 +166,7 @@ public struct PageProgram: Sendable {
             scale: pixels.map {
                 CGSize(width: $0.width / geometry.size.width, height: $0.height / geometry.size.height)
             })
+        engine.redactionCuts = redactionCuts
         engine.reading = reading
         engine.corrections = corrections
         engine.movement = movement
