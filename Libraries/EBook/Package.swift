@@ -48,7 +48,7 @@ let package = Package(
             .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHBCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore"),
-            .product(name: "SVGHBRenderer", package: "SVG")
+            .product(name: "SVGCGRenderer", package: "SVG")
         ]),
         .target(name: "EBookMVGRenderer", dependencies: [
             "EBook", "EBookLayout", "EBookRenderer", "GraphicsCore",
@@ -57,7 +57,7 @@ let package = Package(
         .testTarget(name: "EBookTests",
                     dependencies: ["GraphicsCore", "EBook", "BookCompression", "EBookStyles", "EBookLayout",
                                    "EBookSystemRenderer", "EBookRenderer", "EBookMVGRenderer", .product(name: "MVG", package: "MVG"),
-                                   "SVG", .product(name: "SVGHBRenderer", package: "SVG")],
+                                   "SVG", .product(name: "SVGCGRenderer", package: "SVG")],
                     resources: [.copy("Fixtures")])
     ]
 )

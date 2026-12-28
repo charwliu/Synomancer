@@ -5,7 +5,7 @@
 
 import CoreGraphics
 import EBookLayout
-import SVGHBRenderer
+import SVGCGRenderer
 @_spi(Reader) import EBook
 import EBookStyles
 import Foundation
@@ -186,7 +186,7 @@ extension EBookLayout {
             PDFText.withRecording(in: context) {
                 EBookSVGReplay.$draw.withValue(EBookSVGReplay.draw ?? { scene, target in
                     guard let canvas = target as? SystemCanvas else { return }
-                    try SVGSystemRenderer.draw(scene, in: canvas.raw)
+                    try SVGCGRenderer.draw(scene, in: canvas.raw)
                 }) {
                     let screen = page.isScreen || context.width > 0
                     if page.tableOnly {

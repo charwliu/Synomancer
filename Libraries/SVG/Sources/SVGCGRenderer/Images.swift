@@ -1,5 +1,5 @@
 /**
- * @file SVGSystemRenderer/Images.swift
+ * @file SVGCGRenderer/Images.swift
  * @brief 提供基于 CoreGraphics 与 GraphicsCore 的位图上下文创建、图像解码及光栅绘制工具。
  */
 

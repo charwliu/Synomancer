@@ -13,7 +13,7 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 | [GraphicsCore](../GraphicsCore/DESIGN.md) | 双精度几何、颜色、画刷、描边、字体与资源作用域、文本映射 | 不可变值、字体租约和已定位字形 |
 | GraphicsCoreCG、GraphicsCoreHB | 平台几何转换及字体、塑形服务 | 在适配边界完成坐标转换。原生排版对象不跨设备重放 |
 | [MVG](Package.swift) | 录制、编译、空间查询、设备准备、提交与资源回收 | 自定义图形只需要核心产品。核心不解析文档或样式表 |
-| [SVGRenderer](Sources/SVGRenderer/SVGRecorder.swift) | 将 SVG 场景、定义和资源转换为子列表 | 单向依赖 SVG、SVGHBRenderer、GraphicsCore 和 MVG，系统渲染器只参与对照测试 |
+| [SVGRenderer](Sources/SVGRenderer/SVGRecorder.swift) | 将 SVG 场景、定义和资源转换为子列表 | 单向依赖 SVG、SVGHBText、GraphicsCore 和 MVG，系统渲染器只参与对照测试 |
 | [PDFRenderer](Sources/PDFRenderer/Renderer.swift) | 将 PDFCore 页面命令录入 MVG 并重放 | 依赖 PDFCore、GraphicsCore、GraphicsCoreCG 和 MVG，无需 SwiftUI 阅读器 |
 | [PDFViewer](Sources/PDFViewer/PDFViewer.swift) | 提供 SwiftUI 阅读、批注和编辑界面 | 使用 PDFCore 和 PDFRenderer |
 | 宿主 | 资源授权、样式求值、分页、交互、窗口调度和最终呈现 | 持有内容代次、可见范围和设备，决定何时替换旧帧 |
@@ -785,7 +785,7 @@ public struct CSSTextDecoration: Sendable {
 
 ```swift
 // Module: SVGRenderer
-import SVGHBRenderer
+import SVGHBText
 import GraphicsCore
 import SVG
 import MVG
@@ -1056,7 +1056,7 @@ macOS 和 iPad 模拟器严格集各 166 例，两后端全部通过。全量 1,
 
 ### 第二十七阶段 · CSS 投影与曲线离屏范围
 
-[场景编译](../SVG/Sources/SVG/SVGRendering/Filters.swift)把 drop-shadow() 展开为已有滤镜步骤。保留当前输入表面，按需执行高斯模糊和偏移。颜色矩阵忽略输入 RGB，使用指定的 sRGB 颜色，将输入 Alpha 与颜色 Alpha 相乘。最后把原输入叠在阴影上。SVG 内部按步骤标记前景索引，[系统绘制](../SVG/Sources/SVGSystemRenderer/Effects.swift)与 [Metal 计划](Sources/MVG/RasterPlan.swift)据此绑定两张输入表面，复用 normal 混合运算。普通 feBlend 的操作数顺序保持不变。
+[场景编译](../SVG/Sources/SVG/SVGRendering/Filters.swift)把 drop-shadow() 展开为已有滤镜步骤。保留当前输入表面，按需执行高斯模糊和偏移。颜色矩阵忽略输入 RGB，使用指定的 sRGB 颜色，将输入 Alpha 与颜色 Alpha 相乘。最后把原输入叠在阴影上。SVG 内部按步骤标记前景索引，[系统绘制](../SVG/Sources/SVGCGRenderer/Effects.swift)与 [Metal 计划](Sources/MVG/RasterPlan.swift)据此绑定两张输入表面，复用 normal 混合运算。普通 feBlend 的操作数顺序保持不变。
 
 [离屏范围](../SVG/Sources/SVG/SVGRendering/Effects.swift)对短填充路径纳入贝塞尔控制点。参考图 drop-shadow-function-filter-region 的圆直径为 120，标准差为 30，局部范围从 380×380 缩至 300×300。按 2.5 倍绘制时，每轴卷积的采样数从 950²×451 降至 750²×451，落在原有的 256,000,000 次上限内。描边与多命令组仍使用保守范围。
 
@@ -1142,7 +1142,7 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器各完成 1,679 例全量对照。�
 
 [共享解析器](../SVG/Sources/SVG/SVGRendering/Lighting.swift)编译远距光、点光和聚光参数，允许滤镜读取原图、SourceAlpha 或已有中间结果。按滤镜单位映射光源坐标和采样距离，光色随 CSS 层叠及滤镜插值空间求值。
 
-[系统绘制](../SVG/Sources/SVGSystemRenderer/Lighting.swift)和 [Metal 内核](Sources/MVG/Kernels/layer_effect.metal)从 Alpha 高度图计算法线，分别输出漫反射和 Blinn–Phong 镜面反射。在保存结果前应用子区域裁剪。Metal 使用一次计算提交和一张受预算约束的目标表面。分块重放沿用完整滤镜范围，避免分块边界截断光照输入。
+[系统绘制](../SVG/Sources/SVGCGRenderer/Lighting.swift)和 [Metal 内核](Sources/MVG/Kernels/layer_effect.metal)从 Alpha 高度图计算法线，分别输出漫反射和 Blinn–Phong 镜面反射。在保存结果前应用子区域裁剪。Metal 使用一次计算提交和一张受预算约束的目标表面。分块重放沿用完整滤镜范围，避免分块边界截断光照输入。
 
 在 macOS 和 iPad Pro 13 英寸（M5）模拟器上，50 个照明样例均通过场景构建，47 个在系统和 Metal 路径匹配，严格集扩至 373 例。全量 1,679 例中系统匹配 1,241 例、Metal 匹配 1,243 例。3 个镜面样例仍有预乘 RGBA 差异，详见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -1150,7 +1150,7 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器各完成 1,679 例全量对照。�
 
 [解析器](../SVG/Sources/SVG/SVGRendering/Convolution.swift)按 SVG 核顺序、目标点及默认除数生成归一化权重，明确区分无效核的输入传递和超限核的拒绝。重复、循环和透明三种边界延伸使用相同的输入图像范围，显式核间距通过双线性采样支持非整数设备像素距离。Metal 独立计算整数像素坐标和小数偏移，避免远距离循环采样丢失像素位置。
 
-[系统路径](../SVG/Sources/SVGSystemRenderer/Convolution.swift)逐像素转换输入并复用工作缓冲。[Metal 路径](Sources/MVG/Kernels/layer_effect.metal)需要变换插值空间时复用已有的颜色转换步骤，随后以计算着色器执行卷积。两条路径都在输出加入 bias、按 preserveAlpha 处理通道、转换回工作色彩空间并裁剪到原语子区域。分块渲染保留完整滤镜输入。核大小、实际采样总量及中间表面分别计入资源限制。
+[系统路径](../SVG/Sources/SVGCGRenderer/Convolution.swift)逐像素转换输入并复用工作缓冲。[Metal 路径](Sources/MVG/Kernels/layer_effect.metal)需要变换插值空间时复用已有的颜色转换步骤，随后以计算着色器执行卷积。两条路径都在输出加入 bias、按 preserveAlpha 处理通道、转换回工作色彩空间并裁剪到原语子区域。分块渲染保留完整滤镜输入。核大小、实际采样总量及中间表面分别计入资源限制。
 
 在 macOS 和 iPad Pro 13 英寸（M5）模拟器的全量 1,679 例对照中，25 个卷积用例均进入绘制。10 个双后端匹配并纳入严格集，严格集增至 383 例。滤镜场景失败由 113 降至 88，系统和 Metal 分别匹配 1,251 和 1,253 例。剩余卷积图像差异见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -1162,7 +1162,7 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器的全量 1,679 例调查中，19 �
 
 ### 第四十阶段 · SVG 滤镜平铺
 
-SVG 场景保留平铺输入声明的子区域，以此确定二维回绕的原点和周期。引用命名结果沿用已有的中间表面，feTile 输出裁剪在自己的子区域内。[系统绘制](../SVG/Sources/SVGSystemRenderer/Tile.swift)和 [Metal](Sources/MVG/Kernels/layer_effect.metal)逐目标像素采样，在一张受预算约束的输出表面中完成平铺。分数像素边界移除已记录的输入裁剪覆盖，再应用目标覆盖率。Metal 局部重放保持整张滤镜表面的平铺原点和周期。
+SVG 场景保留平铺输入声明的子区域，以此确定二维回绕的原点和周期。引用命名结果沿用已有的中间表面，feTile 输出裁剪在自己的子区域内。[系统绘制](../SVG/Sources/SVGCGRenderer/Tile.swift)和 [Metal](Sources/MVG/Kernels/layer_effect.metal)逐目标像素采样，在一张受预算约束的输出表面中完成平铺。分数像素边界移除已记录的输入裁剪覆盖，再应用目标覆盖率。Metal 局部重放保持整张滤镜表面的平铺原点和周期。
 
 macOS 和 iPad Pro 13 英寸（M5）模拟器各完成 1,679 例全量调查。7 个 feTile 用例恢复场景构建，滤镜场景失败由 69 降至 62。3 例双后端匹配进入严格集，严格集共 403 例。全量系统匹配 1,271 例，Metal 匹配 1,273 例。剩余四处参考差异见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -1266,7 +1266,7 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器各调查 1,679 例，严格双后�
 
 ### 第五十七阶段 · SVG 图案分数像素平铺
 
-[SVG 系统后端](../SVG/Sources/SVGSystemRenderer/Patterns.swift)根据实际目标 CTM 检测分数像素周期，按图案原点和可见行列放置同一张位图，避免重复步长取整引起累计漂移。设备整像素周期和超出逐单元放置配额的图案使用原生平铺。[SVG 验证记录](../SVG/DESIGN.md#mvg-第五十七阶段图案分数像素平铺)
+[SVG 系统后端](../SVG/Sources/SVGCGRenderer/Patterns.swift)根据实际目标 CTM 检测分数像素周期，按图案原点和可见行列放置同一张位图，避免重复步长取整引起累计漂移。设备整像素周期和超出逐单元放置配额的图案使用原生平铺。[SVG 验证记录](../SVG/DESIGN.md#mvg-第五十七阶段图案分数像素平铺)
 
 macOS 和 iPad Pro 13 英寸（M5）模拟器各调查 1,679 例。系统匹配由 1,446 增至 1,450，Metal 仍为 1,451 例。严格双后端回归由 585 扩至 589 例，场景和解析失败分别维持 48 例和 7 例。
 
@@ -4513,7 +4513,7 @@ ComparisonTests 191 项通过、2 项跳过（Paris、Tiger 未配置）。
 左上角的 Metal 局部重放。
 
 **系统后端**。半段偏移的独立对照发现 Quartz 原生虚线在闭合处
-仍切断了连续实段，少画左上角的 625 个像素。SVGSystemRenderer
+仍切断了连续实段，少画左上角的 625 个像素。SVGCGRenderer
 对含零间隔和闭合轮廓的直线路径，在描边坐标系中用共享算法分段，
 再交给 Quartz 生成描边。含曲线的路径、纯开放路径及已有的专用
 连接和点轮廓处理仍走原分支。

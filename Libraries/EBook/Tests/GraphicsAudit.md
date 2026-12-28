@@ -11,7 +11,7 @@ bash Tests/audit-graphics-dependencies.sh
 The strict audit checks 20 Release objects including CRasterCodec, EBookLayout,
 GraphicsCoreHB, MVG and SVGRenderer. All 20 report zero references. It also
 checks undefined symbols and direct framework links in both the layout dynamic
-library and the independent HBLayoutProbe executable. Both pass. The audit also checks SVGHBRenderer,
+library and the independent HBLayoutProbe executable. Both pass. The audit also checks SVGCGRenderer,
 EBookSystemRenderer, libEBookRendering and HBRenderProbe for ImageIO,
 CGImageSource, ColorSync and Core Text. These four drawing targets allow
 Core Graphics. Both layout and drawing products reject dynamic links to

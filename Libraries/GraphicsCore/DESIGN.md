@@ -19,7 +19,7 @@ GraphicsCoreHB 是独立的塑形与排版产品，使用包内 CHarfBuzz、CTex
 每行的 `consumed` 包含行末换行符和溢出的普通空格，`mapping.coverage` 仅覆盖实际排版的文字。
 绘制时先平移到 `origin`，命中测试时从段落坐标减去同一个原点。
 连字内部仅使用 GDEF 提供的完整光标数据，否则按整簇命中和选择。
-只需 HB 的 SVG 调用方可使用 `SVGHBRenderer`，原有 `SVGSystemRenderer` 入口仍提供两种后端。
+SVG 文字塑形由 `SVGHBText` 提供。Core Graphics 和 Metal 绘制分别使用 `SVGCGRenderer` 和 `SVGRenderer`。
 
 ### GraphicsCoreHB 富文本
 
@@ -96,7 +96,7 @@ HarfBuzz 的粗斜体请求优先选用可用的粗斜体字面或字重轴。�
 可用假名确定日文回退。地区候选同时识别 Noto CJK 字族名与独立发布的地区短字族名。
 [HarfBuzz 选面与轮廓实现](Sources/GraphicsCoreHB/HBFonts.swift)
 
-SVGHBRenderer 通过共享目录或指定的本地文件集提供字体。
+SVGHBText 通过共享目录或指定的本地文件集提供字体。
 共享作用域中的实例 ID 独立分配，字体资源仍由实际塑形后端持有。
 受限塑形入口只接受首选字族，并在覆盖不足或输出缺字时返回空结果，让调用方保留原有回退链。
 

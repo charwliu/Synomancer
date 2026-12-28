@@ -1,5 +1,5 @@
 /**
- * @file SVGSystemRenderer/Paint.swift
+ * @file SVGCGRenderer/Paint.swift
  * @brief 提供 CoreGraphics 色彩空间转换、路径填充与描边绘制以及线性/径向/扫描渐变渲染规划。
  */
 

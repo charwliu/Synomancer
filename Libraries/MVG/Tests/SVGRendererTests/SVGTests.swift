@@ -4,7 +4,7 @@ import Metal
 import ImageIO
 import XCTest
 import SVG
-import SVGSystemRenderer
+import SVGCGRenderer
 import SVGRenderer
 import GraphicsCore
 import GraphicsCoreHB
@@ -50,7 +50,7 @@ private func renderSystemSVG(_ scene: SVGScene, width: Int, height: Int) throws 
         bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
     context.translateBy(x: 0, y: CGFloat(height))
     context.scaleBy(x: 1, y: -1)
-    try SVGSystemRenderer.draw(scene, in: context)
+    try SVGCGRenderer.draw(scene, in: context)
     context.flush()
     return try withExtendedLifetime(context) {
         Array(UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: width * height * 4))
@@ -727,7 +727,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 32)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGSystemRenderer.draw(scene, in: ctx)
+        try SVGCGRenderer.draw(scene, in: ctx)
         ctx.flush()
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
         let samples: [(x: Int, rgba: [UInt8])] = [(8, [0, 0, 0, 0]), (20, [0, 0, 255, 255]), (40, [0, 0, 0, 0])]
@@ -775,7 +775,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 32)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGSystemRenderer.draw(scene, in: ctx)
+        try SVGCGRenderer.draw(scene, in: ctx)
         ctx.flush()
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
         let samples: [(x: Int, rgba: [Int])] = [
@@ -1080,7 +1080,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 8)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGSystemRenderer.draw(scene, in: ctx)
+        try SVGCGRenderer.draw(scene, in: ctx)
         ctx.flush()
         let renderable = try SVGMVGDocument(scene: scene)
         let metal = try await renderSVG(renderable)
@@ -1148,7 +1148,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 80)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGSystemRenderer.draw(drawing, in: ctx)
+        try SVGCGRenderer.draw(drawing, in: ctx)
         ctx.flush()
         let system = try withExtendedLifetime(ctx) {
             Array(UnsafeRawBufferPointer(start: try XCTUnwrap(ctx.data), count: metal.count))
@@ -1345,7 +1345,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 80)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGSystemRenderer.draw(drawing, in: ctx)
+        try SVGCGRenderer.draw(drawing, in: ctx)
         ctx.flush()
         let system = try withExtendedLifetime(ctx) {
             Array(UnsafeRawBufferPointer(start: try XCTUnwrap(ctx.data), count: metal.count))
@@ -1389,7 +1389,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 32)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGSystemRenderer.draw(drawing, in: ctx)
+        try SVGCGRenderer.draw(drawing, in: ctx)
         ctx.flush()
         try withExtendedLifetime(ctx) {
             let pixels = try XCTUnwrap(ctx.data)
@@ -1415,7 +1415,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         """.utf8), source: "fractional.svg", limits: SVGLimits()).scene()
         let filled = try await renderSVG(SVGMVGDocument(scene: fractional))
         ctx.clear(CGRect(x: 0, y: 0, width: 48, height: 32))
-        try SVGSystemRenderer.draw(fractional, in: ctx)
+        try SVGCGRenderer.draw(fractional, in: ctx)
         ctx.flush()
         try withExtendedLifetime(ctx) {
             let raw = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
@@ -1455,7 +1455,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 32)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGSystemRenderer.draw(first, in: ctx)
+        try SVGCGRenderer.draw(first, in: ctx)
         ctx.flush()
         let system = try withExtendedLifetime(ctx) {
             let data = try XCTUnwrap(ctx.data)
@@ -1485,7 +1485,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         """.utf8), source: "narrow.svg", limits: SVGLimits()).scene()
         let narrowMetal = try await renderSVG(SVGMVGDocument(scene: narrow))
         ctx.clear(CGRect(x: 0, y: 0, width: 48, height: 32))
-        try SVGSystemRenderer.draw(narrow, in: ctx)
+        try SVGCGRenderer.draw(narrow, in: ctx)
         ctx.flush()
         try withExtendedLifetime(ctx) {
             let data = try XCTUnwrap(ctx.data)

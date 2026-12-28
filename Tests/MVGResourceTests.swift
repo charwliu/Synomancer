@@ -1,6 +1,6 @@
 import GraphicsCore
 import GraphicsCoreHB
-import SVGHBRenderer
+import SVGHBText
 import MVG
 import Metal
 import SVG

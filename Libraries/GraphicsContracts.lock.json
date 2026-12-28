@@ -56,7 +56,7 @@
       "internal": [
         "GraphicsCoreCG",
         "GraphicsCoreHB",
-        "SVGHBRenderer"
+        "SVGCGRenderer"
       ],
       "package": "EBook",
       "sha256": "10f07ec2b7a36805fee75bc0eedccef5bbd7e6c15467faba24209e78a4fccbe5"
@@ -205,27 +205,29 @@
       "package": "SVG",
       "sha256": "36e2a276fcf2d8346ba27dcda8ddd2c5f6569d47a2ef3fa369b5e03c726e9cfb"
     },
-    "SVGRenderer": {
-      "imports": [
-        "GraphicsCore",
-        "MVG",
-        "SVG",
-        "SVGHBRenderer"
-      ],
-      "internal": [],
-      "package": "MVG",
-      "sha256": "ba1500d0bb6b9b49446dbf0a9b8668d3b825fd7a2b5ad43e6b320f0d76810421"
-    },
-    "SVGSystemRenderer": {
+    "SVGCGRenderer": {
       "imports": [
         "CoreGraphics",
         "SVG"
       ],
       "internal": [
-        "SVGHBRenderer"
+        "GraphicsCoreCG",
+        "GraphicsCoreHB",
+        "SVGHBText"
       ],
       "package": "SVG",
-      "sha256": "32c09458c1cc8a745d5cafaa1fe0d510c09cc4e74a124298566fbce3be651f4e"
+      "sha256": "fe7ed11a2a6ad97e8a59875c8aeeaea2232387f70e050a01c9832531ea192df5"
+    },
+    "SVGRenderer": {
+      "imports": [
+        "GraphicsCore",
+        "MVG",
+        "SVG",
+        "SVGHBText"
+      ],
+      "internal": [],
+      "package": "MVG",
+      "sha256": "8e41f0987bb90967dad202884119ba865ff789a31104b38ca54f9d2d77856089"
     },
     "SwiftMarkdown": {
       "imports": [
@@ -308,17 +310,30 @@
         "arm64-apple-macosx14.0": "28672a120878f99b81808bee1b4bf49ce1b3763f3c2d4075291eabe67520403b"
       }
     },
-    "SVGHBRenderer": {
+    "SVGCGRenderer": {
       "dependencies": [
         "GraphicsCore",
         "GraphicsCoreCG",
+        "GraphicsCoreHB",
+        "SVG",
+        "SVGHBText"
+      ],
+      "package": "SVG",
+      "symbols": {
+        "arm64-apple-ios17.0": "16a1fba411d341fa653233e51257bc456aa9a7e6bbe49ac35777dfc978c536c3",
+        "arm64-apple-macosx14.0": "16a1fba411d341fa653233e51257bc456aa9a7e6bbe49ac35777dfc978c536c3"
+      }
+    },
+    "SVGHBText": {
+      "dependencies": [
+        "GraphicsCore",
         "GraphicsCoreHB",
         "SVG"
       ],
       "package": "SVG",
       "symbols": {
-        "arm64-apple-ios17.0": "225994b317bb925bd08b872a5e59cecbbb2183eb485f9f4762f26a6e356a9091",
-        "arm64-apple-macosx14.0": "225994b317bb925bd08b872a5e59cecbbb2183eb485f9f4762f26a6e356a9091"
+        "arm64-apple-ios17.0": "48747188de4366e7f6f1456543d9f31ce7c065d0f63df2d89efda7d77809ea07",
+        "arm64-apple-macosx14.0": "48747188de4366e7f6f1456543d9f31ce7c065d0f63df2d89efda7d77809ea07"
       }
     }
   },

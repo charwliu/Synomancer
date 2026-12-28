@@ -2,7 +2,7 @@ import Foundation
 import GraphicsCoreHB
 import GraphicsCore
 @_spi(Testing) import SVG
-import SVGSystemRenderer
+import SVGCGRenderer
 import XCTest
 
 @MainActor

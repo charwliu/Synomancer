@@ -21,8 +21,8 @@
 | Target / 产品 | 直接依赖 | 负责 |
 | --- | --- | --- |
 | SVG | GraphicsCore、[CSS](../CSS/DESIGN.md)、Foundation、XML 解析服务 | 不可变文档、场景与绘制访问接口 |
-| SVGHBRenderer | SVG、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB、CoreGraphics、ImageIO、Accelerate | HarfBuzz 塑形、图片解码和显式系统绘制 |
-| SVGSystemRenderer | SVGHBRenderer | 导出同一套接口，供系统绘制对照使用 |
+| SVGHBText | SVG、GraphicsCore、GraphicsCoreHB | 两个绘制后端共用的 HarfBuzz 塑形服务 |
+| SVGCGRenderer | SVG、SVGHBText、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB、CoreGraphics、ImageIO、Accelerate | 图片解码与 Core Graphics 绘制 |
 
 SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、viewBox）、SVGStyles（样式、画刷）、SVGText（文字收集、定位和轮廓）、SVGRendering（场景与交互几何）划分目录。核心不接触 CGContext、CGPath、Metal、书包或页面调度。系统后端可单独链接。[MVG](../MVG/DESIGN.md) 内的适配器读取场景，不向本包注册全局设备。两端共享同一份场景，后端不得再次解析 XML、匹配选择器或调整字形位置。
 
@@ -120,7 +120,7 @@ SVG 内部按 SVGCore（XML、ID、引用）、SVGGeometry（路径、变换、v
 
 ## 文字与交互几何
 
-默认用 `SVGMVGDocument(document:)` 创建 Metal 文档。需要自行构建场景时，从 `SVGHBRenderer` 引入 [SVGHarfBuzzProvider](Sources/SVGSystemRenderer/SVGHarfBuzzProvider.swift)，调用 `try document.scene(text: provider)`。默认按文字、字体族和语言从共享 OpenType 目录选择字面。显式传入字体文件可将回退范围限定在指定集合内。
+默认用 `SVGMVGDocument(document:)` 创建 Metal 文档。需要自行构建场景时，从 `SVGHBText` 引入 [SVGHarfBuzzProvider](Sources/SVGHBText/SVGHarfBuzzProvider.swift)，调用 `try document.scene(text: provider)`。默认按文字、字体族和语言从共享 OpenType 目录选择字面。显式传入字体文件可将回退范围限定在指定集合内。
 
 - [文本收集](Sources/SVG/SVGText/TextContent.swift) 按 XML 子节点在直接文本中的字节位置还原 text、tspan、tref、a 和 textPath 的混合顺序。处理空白折叠、xml:space 与保留空格的 white-space。折叠空格保留原片段的样式和定位，避免占用下一段的首字坐标。每个 text 实例共用一个 TextIndexMap，布局请求以 Unicode 标量寻址。样式片段保留逻辑区间、节点及链接，显式 x/y 重新开始定位。切开字素或要求在同一字形簇内应用不等价位置时显式失败。
 - [文字引用](Sources/SVG/SVGText/TextReference.swift) 按文档顺序复制目标 SVG 元素子树的字符数据。引用位置的样式、定位属性、空白处理和可见性决定排版。目标端的样式及链接不参与布局，引用端的直接文字与子节点不参与绘制。展开只读取原始字符片段，目标子树中的 `tref` 不触发下一次引用。缺失、无效或无文字的目标不占用字符位置。跨文档引用只接受宿主已供给的相对 `.svg` 资源，预取清单列出文件部分，查找采用资源自身的 ID 索引。解析和展开计入场景资源字节及访问配额。[SVG 1.1 tref](https://www.w3.org/TR/SVG11/text.html#TRefElement)
@@ -159,18 +159,18 @@ SVGTextRequest.input 指向空白处理后的逻辑文本。跨 tspan 的片段�
 ```swift-example
 let provider = SVGHarfBuzzProvider()
 let scene = try document.scene(resources: bookResources, text: provider)
-try SVGSystemRenderer.draw(scene, in: context)
+try SVGCGRenderer.draw(scene, in: context)
 ```
 
 - [图片场景](Sources/SVG/SVGRendering/Images.swift) 支持 image 的 href、xlink:href、固有尺寸、百分比、meet、slice 和 none。内嵌 Base64 支持 PNG、JPEG（含 image/jpg）、单帧 GIF、SVG 和 SVGZ。缺少 MIME 的 data:;base64 仅按签名识别上述类型。内嵌资源不进入外部预取列表。书内资源沿用样式表的路径规范化。命中采用实际可见矩形，保留链接和无障碍名称。重复实例按节点和规范化引用复用解码结果。内嵌图片的缓存键忽略 MIME 大小写及 Base64 排版空白，保留声明的格式。
 - 静态图片不访问网络。image 的 HTTP 和 HTTPS 地址既不交给宿主预取，也不产生绘制或命中区域。其余节点继续绘制。文件 URL、目录越界、未知 MIME 和声明格式不符仍报错。
 - 内嵌及宿主按相对键提供的 SVG/SVGZ 作为独立子文档解析。gzip 仅接收一个完整成员，使用系统 zlib 按块解压，压缩字节和展开字节共同计费。子文档使用独立样式、ID、视口和资源命名空间，不允许再次引用 image、feImage 或外部资源。重放合并矢量命令、局部定义和字体租约，共享访问、路径、像素及离屏预算。交互只暴露外层图片。闭合边小于当前累计弧长的可表示增量时保留填充边，避免向采样表写入重复距离。
 - feImage 支持以图片替换滤镜输入，保留源对象的语义及命中。按 primitiveUnits 和 preserveAspectRatio 在完整子区域内定位图片，随后按滤镜区域裁剪。首步且无需保留原图时直接替换绘制输入。其他位置将图片记录为独立的滤镜输入，后续可以按结果名引用。同文档片段重用定义展开，保留节点的样式和变换，并按原语坐标系放置。空引用、缺失片段及指向当前展开祖先的引用产生透明输入。其他资源或配额错误仍按原有规则处理。位图的 `image-rendering: crisp-edges` 和旧式 `optimizeSpeed` 均使用最近邻采样，矢量图片保留路径。
-- [系统解码](Sources/SVGSystemRenderer/Images.swift) 通过 ImageIO 检查签名、格式、单帧和尺寸，最长边 16384 像素。每场景累计编码字节受 inputBytes 限制，图片与位图字形共用 decodedPixels。按 EXIF 定向，封存为正向 sRGB 预乘 RGBA8。ImageID 绑定作用域、引用、内容和宿主修订，散列只供进程内使用。核心无 ImageIO 依赖，未提供解码服务时显式失败。
-- [仿射位图采样](Sources/SVGSystemRenderer/Images.swift) 对预乘 RGBA8 图片，所有缩放比例均按实际设备网格处理。强缩小时也遵循 Metal 的中心采样规则，避免在超过两倍缩小时突然切换为面积平均。最近邻模式按反变换后的像素中心选取单个纹素。边缘像素中心落在图框外时取最近的边界纹素，仍按图框覆盖率调整预乘 RGBA。其他模式反变换像素中心读取四邻域，使用与 Metal 相同的单调三次放大权重。采样足迹达到或超过一个纹素的轴使用线性权重，避免三次项权重为负。非最近邻原尺寸图像在分数像素位置使用双线性插值，保持与放大时相同的边缘处理。边缘另算单位像素与图框的相交面积，乘入预乘颜色及 Alpha 后只舍入一次。直接图片与已化简的 feImage 共用此路径。输出按裁剪范围的设备外接矩形分配，每像素 4 字节，计入 surfaceBytes。轴对齐、镜像和轴互换时，按设备矩形与像素的水平、垂直相交长度之积求覆盖率。若设备矩形完整覆盖输出网格，覆盖率直接取 1。四边对齐整数像素的轴对齐图像在原尺寸、单纹素或无纹素边界二义性的最近邻模式下走原生绘制。若某轴的源尺寸与精确整数目标尺寸之比约分后分子为偶数，目标像素中心会落在纹素交界处。此时先减设备原点，再乘源轴尺寸并除以完整有向设备跨度，避免单个纹素宽度舍入造成交界偏移。等距时选较小源索引，再钳制到纹素范围。超尺寸或剩余预算不足时也保留原生绘制。
-- [系统图案平铺](Sources/SVGSystemRenderer/Patterns.swift) 复用一次光栅化的图案单元。平铺步长经目标画布的实际 CTM 映射后如果为设备整像素，使用 Quartz 原生平铺。分数像素步长按裁剪区域求可见行列，每个单元直接由原点和整数行列计算位置，保留旋转、缩放及负索引处的相位。每次绘制最多增加 100,000 次位图放置，计入同次调用的离屏合成。所需放置量超出剩余配额或行列超出可表示范围时，使用原生平铺。[Quartz 平铺接口](https://developer.apple.com/documentation/coregraphics/cgcontext/draw(_:in:bytiling:))
-- [系统重放](Sources/SVGSystemRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体资源中的预乘位图。[画刷](Sources/SVGSystemRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性、径向和 CSS 锥形渐变及有限重复。锥形渐变在设备分辨率按极角采样 Core Graphics 的 1024 项色带，色带与离屏图像均计入内存预算。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
-- [隔离组](Sources/SVGSystemRenderer/Effects.swift) 与图案按设备倍率生成 sRGB 预乘 RGBA8 表面，按 surfaceBytes 累计核算显式画布、蒙版、裁剪及滤镜中间结果，单边最多 32768 像素。此预算不含系统框架内部工作区。依次执行滤镜、裁剪、蒙版和组透明度。形态学与高斯模糊复用两个 Float 工作平面和一个 Alpha 平面，按每像素 12 字节计入临时预算。形态学另计按最长边分配的 Int 单调队列。高斯模糊在单轴标准差不超过 256 设备像素且满足采样预算时使用 Accelerate 直接卷积。宽核用一条可复用的 Float 前缀和缓冲区与最多 48 项盒核加权求和，缓冲区计入原预算。两种路径均保留每轴 2.56 亿的工作量上限。组与定义递归最多 128 层。超限或不支持时直接报错。
+- [系统解码](Sources/SVGCGRenderer/Images.swift) 通过 ImageIO 检查签名、格式、单帧和尺寸，最长边 16384 像素。每场景累计编码字节受 inputBytes 限制，图片与位图字形共用 decodedPixels。按 EXIF 定向，封存为正向 sRGB 预乘 RGBA8。ImageID 绑定作用域、引用、内容和宿主修订，散列只供进程内使用。核心无 ImageIO 依赖，未提供解码服务时显式失败。
+- [仿射位图采样](Sources/SVGCGRenderer/Images.swift) 对预乘 RGBA8 图片，所有缩放比例均按实际设备网格处理。强缩小时也遵循 Metal 的中心采样规则，避免在超过两倍缩小时突然切换为面积平均。最近邻模式按反变换后的像素中心选取单个纹素。边缘像素中心落在图框外时取最近的边界纹素，仍按图框覆盖率调整预乘 RGBA。其他模式反变换像素中心读取四邻域，使用与 Metal 相同的单调三次放大权重。采样足迹达到或超过一个纹素的轴使用线性权重，避免三次项权重为负。非最近邻原尺寸图像在分数像素位置使用双线性插值，保持与放大时相同的边缘处理。边缘另算单位像素与图框的相交面积，乘入预乘颜色及 Alpha 后只舍入一次。直接图片与已化简的 feImage 共用此路径。输出按裁剪范围的设备外接矩形分配，每像素 4 字节，计入 surfaceBytes。轴对齐、镜像和轴互换时，按设备矩形与像素的水平、垂直相交长度之积求覆盖率。若设备矩形完整覆盖输出网格，覆盖率直接取 1。四边对齐整数像素的轴对齐图像在原尺寸、单纹素或无纹素边界二义性的最近邻模式下走原生绘制。若某轴的源尺寸与精确整数目标尺寸之比约分后分子为偶数，目标像素中心会落在纹素交界处。此时先减设备原点，再乘源轴尺寸并除以完整有向设备跨度，避免单个纹素宽度舍入造成交界偏移。等距时选较小源索引，再钳制到纹素范围。超尺寸或剩余预算不足时也保留原生绘制。
+- [系统图案平铺](Sources/SVGCGRenderer/Patterns.swift) 复用一次光栅化的图案单元。平铺步长经目标画布的实际 CTM 映射后如果为设备整像素，使用 Quartz 原生平铺。分数像素步长按裁剪区域求可见行列，每个单元直接由原点和整数行列计算位置，保留旋转、缩放及负索引处的相位。每次绘制最多增加 100,000 次位图放置，计入同次调用的离屏合成。所需放置量超出剩余配额或行列超出可表示范围时，使用原生平铺。[Quartz 平铺接口](https://developer.apple.com/documentation/coregraphics/cgcontext/draw(_:in:bytiling:))
+- [系统重放](Sources/SVGCGRenderer/Renderer.swift) 先解析命令栈、资源和定义，准备绘制操作，再写入目标。使用 GraphicsCoreCG 转换几何，保留调用者的图形状态和当前路径。路径及文字轮廓直接绘制，彩色字形使用字体资源中的预乘位图。[画刷](Sources/SVGCGRenderer/Paint.swift) 支持填充规则、虚线、非缩放描边、线性、径向和 CSS 锥形渐变及有限重复。锥形渐变在设备分辨率按极角采样 Core Graphics 的 1024 项色带，色带与离屏图像均计入内存预算。径向重复须有正的最小扩张步长。单画刷展开最多 65536 色标，场景累计最多 50 万。
+- [隔离组](Sources/SVGCGRenderer/Effects.swift) 与图案按设备倍率生成 sRGB 预乘 RGBA8 表面，按 surfaceBytes 累计核算显式画布、蒙版、裁剪及滤镜中间结果，单边最多 32768 像素。此预算不含系统框架内部工作区。依次执行滤镜、裁剪、蒙版和组透明度。形态学与高斯模糊复用两个 Float 工作平面和一个 Alpha 平面，按每像素 12 字节计入临时预算。形态学另计按最长边分配的 Int 单调队列。高斯模糊在单轴标准差不超过 256 设备像素且满足采样预算时使用 Accelerate 直接卷积。宽核用一条可复用的 Float 前缀和缓冲区与最多 48 项盒核加权求和，缓冲区计入原预算。两种路径均保留每轴 2.56 亿的工作量上限。组与定义递归最多 128 层。超限或不支持时直接报错。
 
 ## Metal 录制
 
@@ -184,7 +184,7 @@ MVG 客户端使用[单页适配器](../MVG/Sources/SVGRenderer/SVGMVGDocument.s
 
 - EBookLayout 为独立 SVG 书页和固定 XHTML 的内联 SVG 保存[已求值图形](Sources/SVG/SVGRendering/ResolvedArtwork.swift)。标准路径使用同一套有界扫描器。书内样式、描边轮廓和变换已经求值，绘制时按图层顺序提交填充命令，保留原文档路径、节点和 use 链。这个仅供绘制的 SPI 不生成第二份文字、命中或无障碍树。
 - 普通书包 SVG 图片由 EBook 在已授权字节上建立 SVGDocument，按实际视口生成完整场景。需要书内字体、嵌套资源、条件选择或特殊视图的图片，以及不能无损转换的混合图层，沿用出版物绘制逻辑。适用条件及缓存边界见[书内 SVG](../EBook/DESIGN.md#书内-svg)。
-- EBookSystemRenderer 在单次同步绘制范围内调用 SVGSystemRenderer。EBook 和 SVG 系统路径均不链接 MVG。书内文本绘制对象和整页 MVG 录制仍是后续工作。公开声明保持冻结。
+- EBookSystemRenderer 在单次同步绘制范围内调用 SVGCGRenderer。EBook 和 SVG 系统路径均不链接 MVG。书内文本绘制对象和整页 MVG 录制仍是后续工作。公开声明保持冻结。
 
 ## 冻结接口
 
@@ -293,11 +293,11 @@ public struct SVGScene: Sendable {
 ### 系统后端
 
 ```swift
-// Module: SVGSystemRenderer
+// Module: SVGCGRenderer
 import CoreGraphics
 import SVG
 
-public enum SVGSystemRenderer {
+public enum SVGCGRenderer {
     public static func draw(_ scene: SVGScene, in context: CGContext) throws { fatalError() }
 }
 ```
@@ -1638,7 +1638,7 @@ HarfBuzz 涉及 27 例。按各例主要差异归类，复合 emoji 的额外字
 
 优先处理两个尚有差异的 Core Text emoji 用例。套件的 Noto Color Emoji 含
 `CBDT`/`CBLC` 表，当前两端的 Core Text 注册均失败，原先由系统 emoji 字体接替。
-调用方可经 SVGSystemRenderer 的 `AdditionalFonts` SPI 显式提供这类本地文件。
+调用方可经 SVGCGRenderer 的 `AdditionalFonts` SPI 显式提供这类本地文件。
 请求首选字族与文件内字族匹配、整个塑形片段可覆盖时才用 HarfBuzz；显式字面请求或字形
 覆盖不足的片段仍走 Core Text。补充字面在文档使用的注册表作用域中获得独立 FontID，
 由场景分别保留实际的字体资源。混排回归在同一场景绘制彩色旗帜与普通轮廓字形，
@@ -3955,7 +3955,7 @@ RGBA，并分别检查三个区域的 Alpha 和命中。
 
 ## 实施进展
 
-[本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGSystemRenderer 提供 SVGHarfBuzzProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
+[本地包](Package.swift) 发布 SVG 产品，直接依赖 GraphicsCore 和 CSS。下文公开接口是冻结目标。SVG 核心已按真实源码比对公开符号。SVGCGRenderer 提供 SVGHarfBuzzProvider 和同步 draw 入口。MVG 和 EBook 已接入共享场景。书内文字与交互仍由 EBook 排版层管理。
 
 ### 解析、样式、特效、文字和图片
 

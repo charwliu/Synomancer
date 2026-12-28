@@ -16,7 +16,7 @@
 
 ## 模块依赖
 
-以下按模块列出迁移目标。当前 [包清单](Package.swift) 中 EBookStyles 和 EBookLayout 直接依赖 SwiftMathCore 和 CSS。EBookLayout 通过 GraphicsCoreHB 排版，使用 GraphicsCore、GraphicsCoreCG 和 SVG 将书内图形转换为场景，EBookSystemRenderer 已接入 SVGHBRenderer，详见[书内 SVG](#书内-svg)。[CSS 第三阶段](../CSS/DESIGN.md) 统一解析颜色、数值、声明、媒体查询和选择器，负责规则匹配、排序、语言范围与自定义属性展开。EBookStyles 通过原文 CFI 提供可见和隐藏节点、实例根及作者 URL，保留书内导入、资源授权、属性校验、简写扩展及布局特有的继承处理。布局层复用 CSS 的背景、圆角、边框、字体和文字装饰简写、字体特性解析与渐变色标分配。逻辑位置按阅读方向校验，平台颜色、原生字体、度量和绘制策略留在适配层。MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../GraphicsCore/DESIGN.md)。
+以下按模块列出迁移目标。当前 [包清单](Package.swift) 中 EBookStyles 和 EBookLayout 直接依赖 SwiftMathCore 和 CSS。EBookLayout 通过 GraphicsCoreHB 排版，使用 GraphicsCore、GraphicsCoreCG 和 SVG 将书内图形转换为场景，EBookSystemRenderer 已接入 SVGCGRenderer，详见[书内 SVG](#书内-svg)。[CSS 第三阶段](../CSS/DESIGN.md) 统一解析颜色、数值、声明、媒体查询和选择器，负责规则匹配、排序、语言范围与自定义属性展开。EBookStyles 通过原文 CFI 提供可见和隐藏节点、实例根及作者 URL，保留书内导入、资源授权、属性校验、简写扩展及布局特有的继承处理。布局层复用 CSS 的背景、圆角、边框、字体和文字装饰简写、字体特性解析与渐变色标分配。逻辑位置按阅读方向校验，平台颜色、原生字体、度量和绘制策略留在适配层。MathML 仍由 EBookStyles 解析。待公式解析迁入 SwiftMath 后，由布局层提交原文范围。详见[共用颜色、几何和平台转换](../GraphicsCore/DESIGN.md)。
 
 | Target | 共享依赖 | 交接边界 |
 | --- | --- | --- |
@@ -25,7 +25,7 @@
 | EBookStyles | CSS、GraphicsCore | 以原始标记树提供元素视图，注入阅读偏好、样式来源和书内资源。通用解析与层叠交给 [CSS](../CSS/DESIGN.md) |
 | EBookLayout | GraphicsCore、GraphicsCoreCG、GraphicsCoreHB、CSS、SVG、SwiftMathCore | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SVG/DESIGN.md) 及节点到出版物的映射 |
 | EBookRenderer | EBook | 协调整组页面请求和取消，不导入具体后端 |
-| EBookSystemRenderer | EBook、EBookRenderer、MathSystemRenderer、SVGHBRenderer、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
+| EBookSystemRenderer | EBook、EBookRenderer、MathSystemRenderer、SVGCGRenderer、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
 | EBookMVGRenderer | EBook、EBookRenderer、MathMVGRenderer、SVG、GraphicsCore、MVG、SVGRenderer | 将相同场景交给 MVG 录制，禁止重新解析或重新塑形 |
 
 PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 协调整组绘制。排版通过 GraphicsCoreHB 读取字形和度量，平台几何转换通过 GraphicsCoreCG 完成。场景不得反向持有会话、书包或排版器。

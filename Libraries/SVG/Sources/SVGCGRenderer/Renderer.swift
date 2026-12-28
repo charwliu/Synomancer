@@ -11,7 +11,7 @@ import GraphicsCoreCG
 /**
  * @brief 基于 CoreGraphics 的系统级 SVG 场景渲染器命名空间。
  */
-public enum SVGSystemRenderer {
+public enum SVGCGRenderer {
     /**
      * @brief 将已构建的 `SVGScene` 渲染到宿主提供的 CoreGraphics 上下文中。
      *

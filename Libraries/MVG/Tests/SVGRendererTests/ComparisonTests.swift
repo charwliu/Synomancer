@@ -5,7 +5,7 @@ import GraphicsCore
 @_spi(Rendering) import enum GraphicsCore.GaussianKernel
 import GraphicsCoreHB
 import SVG
-import SVGSystemRenderer
+import SVGCGRenderer
 import SVGRenderer
 import XCTest
 @testable import MVG
@@ -135,7 +135,7 @@ final class ComparisonTests: XCTestCase {
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: 1, y: -1)
         ctx.concatenate(transform)
-        try SVGSystemRenderer.draw(scene, in: ctx)
+        try SVGCGRenderer.draw(scene, in: ctx)
         ctx.flush()
         return Array(UnsafeRawBufferPointer(start: ctx.data, count: w * h * 4))
     }

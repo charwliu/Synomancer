@@ -6,7 +6,7 @@ import Metal
 import MVG
 import SVG
 import SVGRenderer
-import SVGSystemRenderer
+import SVGCGRenderer
 import XCTest
 
 @MainActor
@@ -66,7 +66,7 @@ final class NotoSerifCJKTests: XCTestCase {
                 bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
             context.translateBy(x: 0, y: CGFloat(height))
             context.scaleBy(x: 1, y: -1)
-            try SVGSystemRenderer.draw(scene, in: context)
+            try SVGCGRenderer.draw(scene, in: context)
             let data = try XCTUnwrap(context.data)
             return Array(UnsafeRawBufferPointer(start: data, count: width * height * 4))
         }

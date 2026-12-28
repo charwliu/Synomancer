@@ -5,7 +5,7 @@ import ImageIO
 import Metal
 import MVG
 @_spi(Testing) import SVG
-import SVGSystemRenderer
+import SVGCGRenderer
 import SVGRenderer
 import XCTest
 
@@ -1274,7 +1274,7 @@ final class ResvgSuiteTests: XCTestCase {
         let ctx = try bitmap(width, height)
         ctx.translateBy(x: 0, y: CGFloat(height))
         ctx.scaleBy(x: sx, y: -sy)
-        try SVGSystemRenderer.draw(scene, in: ctx)
+        try SVGCGRenderer.draw(scene, in: ctx)
         ctx.flush()
         return Array(UnsafeRawBufferPointer(start: ctx.data!, count: width * height * 4))
     }

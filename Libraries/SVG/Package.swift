@@ -7,8 +7,7 @@ let package = Package(
     products: [
         .library(name: "SVG", targets: ["SVG"]),
         .library(name: "SVGHBText", targets: ["SVGHBText"]),
-        .library(name: "SVGHBRenderer", targets: ["SVGHBRenderer"]),
-        .library(name: "SVGSystemRenderer", targets: ["SVGSystemRenderer"])
+        .library(name: "SVGCGRenderer", targets: ["SVGCGRenderer"])
     ],
     dependencies: [.package(path: "../GraphicsCore"), .package(path: "../CSS")],
     targets: [
@@ -16,13 +15,11 @@ let package = Package(
         .target(name: "SVGHBText", dependencies: [
             "SVG", "GraphicsCore", .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ]),
-        .target(name: "SVGHBRenderer", dependencies: [
+        .target(name: "SVGCGRenderer", dependencies: [
             "SVGHBText",
             "SVG", "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
-        ], path: "Sources/SVGSystemRenderer"),
-        .target(name: "SVGSystemRenderer", dependencies: ["SVGHBRenderer"],
-                path: "Sources/SVGReference"),
-        .testTarget(name: "SVGTests", dependencies: ["SVG", "SVGSystemRenderer", "GraphicsCore", .product(name: "GraphicsCoreHB", package: "GraphicsCore"), "CSS"], resources: [.copy("Fixtures")])
+        ]),
+        .testTarget(name: "SVGTests", dependencies: ["SVG", "SVGCGRenderer", "GraphicsCore", .product(name: "GraphicsCoreHB", package: "GraphicsCore"), "CSS"], resources: [.copy("Fixtures")])
     ]
 )

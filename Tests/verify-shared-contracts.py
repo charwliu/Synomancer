@@ -22,7 +22,7 @@ MODULES = {
     "GraphicsCoreCT": ("GraphicsCore", "CoreText GraphicsCore"),
     "CSS": ("CSS", "GraphicsCore"),
     "SVG": ("SVG", "Foundation CSS GraphicsCore"),
-    "SVGSystemRenderer": ("SVG", "CoreGraphics SVG"),
+    "SVGCGRenderer": ("SVG", "CoreGraphics SVG"),
     "SwiftMath": ("SwiftMath", "GraphicsCore GraphicsCoreCT"),
     "MathSystemRenderer": ("SwiftMath", "GraphicsCore SwiftMath"),
     "SwiftMarkdown": ("SwiftMarkdown", "GraphicsCore SwiftMath"),
@@ -41,7 +41,7 @@ MODULES = {
     "SwiftTextMarkdown": ("SwiftText", "SwiftText SwiftTextProjection SwiftMarkdown"),
     "PDFMetalRenderer": ("PDF", "PDFFrameRendering Metal QuartzCore"),
     "MVG": ("MVG", "Foundation CoreGraphics GraphicsCoreHB Metal GraphicsCore"),
-    "SVGRenderer": ("MVG", "MVG SVG SVGHBRenderer GraphicsCore"),
+    "SVGRenderer": ("MVG", "MVG SVG SVGHBText GraphicsCore"),
     "MathMVGRenderer": ("SwiftMath", "SwiftMath MVG"),
     "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MVG MathMVGRenderer"),
     "EBookMVGRenderer": ("EBook", "EBookRenderer EBook GraphicsCore MVG SVGRenderer MathMVGRenderer"),
@@ -50,19 +50,20 @@ MODULES = {
 # public APIs include Clang-backed types which are not stubbed in the models.
 SHIPPED = {
     "GraphicsCoreHB": ("GraphicsCore", "GraphicsCore"),
-    "SVGHBRenderer": ("SVG", "SVG GraphicsCore GraphicsCoreCG GraphicsCoreHB"),
+    "SVGHBText": ("SVG", "SVG GraphicsCore GraphicsCoreHB"),
+    "SVGCGRenderer": ("SVG", "SVG SVGHBText GraphicsCore GraphicsCoreCG GraphicsCoreHB"),
 }
 # Additional local dependencies behind public products, including internal targets.
 INTERNAL = {
     "GraphicsCoreCT": {"GraphicsCoreCG"},
     "MVG": {"GraphicsCoreCG"},
-    "SVGSystemRenderer": {"SVGHBRenderer"},
+    "SVGCGRenderer": {"GraphicsCoreCG", "GraphicsCoreHB", "SVGHBText"},
     "MathSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "SwiftMarkdown": {"GraphicsCoreCT"},
     "MarkdownSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "PDF": {"GraphicsCoreCG"},
     "EBook": {"CSS", "GraphicsCoreHB", "GraphicsCoreCG"},
-    "EBookSystemRenderer": {"SVGHBRenderer", "GraphicsCoreCG", "GraphicsCoreHB"},
+    "EBookSystemRenderer": {"SVGCGRenderer", "GraphicsCoreCG", "GraphicsCoreHB"},
     "EBookMVGRenderer": {"SVG"},
 }
 TARGETS = [
@@ -170,7 +171,7 @@ def check_graph():
         if name == "GraphicsCoreCG":
             products["GraphicsCoreHB"] = SHIPPED["GraphicsCoreHB"]
         elif name == "SVG":
-            products["SVGHBRenderer"] = SHIPPED["SVGHBRenderer"]
+            products["SVGHBText"] = SHIPPED["SVGHBText"]
         elif name == "PDF":
             products["PDFCore"] = ("PDF", "GraphicsCore GraphicsCoreCG GraphicsCoreHB")
         elif name == "MVG":
@@ -292,11 +293,20 @@ def graph_fingerprint(graph):
 def clang_imports(work):
     clang = work / "hb-imports"
     clang.mkdir()
-    for name in ("CHarfBuzz", "CTextBoundary"):
+    for name in ("CHarfBuzz", "CTextBoundary", "CRasterCodec"):
         header = LIB / "GraphicsCore" / "Sources" / name / "include" / f"{name}.h"
+        if name == "CRasterCodec":
+            header = header.with_name("GCRaster.h")
         (clang / name).mkdir()
         (clang / name / "module.modulemap").write_text(f'module {name} {{ header "{header}" export * }}\n')
     return clang
+
+
+def build_svg_renderer(sdk_dir, target):
+    flags = ["--package-path", str(LIB / "SVG"), "--scratch-path", str(ROOT / ".build" / "svg-contracts"),
+             "--triple", target, "--sdk", sdk_dir, "-j", "4"]
+    subprocess.run(["swift", "build", *flags, "--target", "SVGCGRenderer"], check=True)
+    return Path(subprocess.check_output(["swift", "build", *flags, "--show-bin-path"], text=True).strip())
 
 
 def verify_mvg(work, sdk_dir, target, cmd):
@@ -346,9 +356,13 @@ def verify_mvg(work, sdk_dir, target, cmd):
                         + example + "\n_ = page\n}\n")
         subprocess.run([*cmd, *[arg for folder in paths for arg in ("-I", folder)],
                         "-typecheck", path], cwd=work, check=True)
+    # The Metal library only depends on SVGHBText. Build the Core Graphics
+    # product from its own package, independent of test-only dependencies.
+    svg = build_svg_renderer(sdk_dir, target)
     shipped = {}
     for name in SHIPPED:
-        graph = extract_graph(name, "product", paths)
+        imports = [svg, svg / "Modules", paths[-1]] if SHIPPED[name][0] == "SVG" else paths
+        graph = extract_graph(name, "product", imports)
         shipped[name] = graph_fingerprint(graph)
         print(f"{target}: {name} exported {len(graph[0])} symbols and {len(graph[1])} relationships", flush=True)
     return paths, shipped

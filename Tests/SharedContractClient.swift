@@ -4,7 +4,7 @@ import GraphicsCoreCG
 import GraphicsCoreCT
 import CSS
 import SVG
-import SVGSystemRenderer
+import SVGCGRenderer
 import EBook
 import EBookRenderer
 import EBookSystemRenderer

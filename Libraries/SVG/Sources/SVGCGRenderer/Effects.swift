@@ -1,5 +1,5 @@
 /**
- * @file SVGSystemRenderer/Effects.swift
+ * @file SVGCGRenderer/Effects.swift
  * @brief 提供 SVG 分组合成、离屏位图表面分配、滤镜管线与遮罩/裁剪应用实现。
  */
 
