@@ -543,6 +543,55 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture("", annotation: "/Annots [<< /Subtype /Widget >>]")))
     }
 
+    @MainActor func testStructuredMarkedContent() async throws {
+        let body = """
+        /Artifact << /Type /Pagination /Subtype /Header /BBox [12 52 58 56] /Attached [/Top /Left] >> BDC
+        12 52 46 4 re f EMC
+        /P << /Info [<< /Visible true >> null false] >> DP
+        /Span << /MCID 8 /ActualText <FEFF4E2D6587> /A << /O /Layout /BBox [12 20 40 35]
+            /Extras [1 [2 3] << /MCID 99 /ActualText (nested) >>] >> >> BDC
+        BT /G 12 Tf 12 30 Td (AB) Tj ET EMC
+        """
+        let data = fixture(body, baseFont: "Helvetica")
+        let parsed = try program(data)
+        XCTAssertEqual(parsed.spans.map(\.mcid), [nil, 8])
+        XCTAssertEqual(parsed.glyphs.count, 2)
+        XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, "中文")
+        let doc = try XCTUnwrap(PDFDocument(data: data))
+        let note = PDFAnnotation(bounds: CGRect(x: 50, y: 30, width: 12, height: 12),
+                                 forType: .text, withProperties: nil)
+        note.contents = "保留结构"
+        doc.page(at: 0)?.addAnnotation(note)
+        let saved = try doc.serialized()
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "中文")
+        XCTAssertEqual(PDFDocument(data: saved)?.page(at: 0)?.annotations.first?.contents, "保留结构")
+        let hits = try await PDFReadingDocument(data: saved).find("中文")
+        XCTAssertEqual(hits.count, 1)
+        let size = CGSize(width: 160, height: 120)
+        let before = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 160, size: size, annotations: .omitted)
+        let after = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 160, size: size, annotations: .omitted)
+        XCTAssertEqual(try XCTUnwrap(before.dataProvider?.data) as Data, try XCTUnwrap(after.dataProvider?.data) as Data)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("structured-content.pdf"))
+        }
+    }
+
+    func testStructuredCMapMetadataAndInvalidProperties() throws {
+        let metadata = "/Metadata << /Version [1 2] /Flags << /Vertical false >> >> def "
+        let map = try UnicodeMap(Data((metadata + "1 beginbfchar <01> <4E2D> endbfchar").utf8), width: 1)
+        XCTAssertEqual(map.values[1], "中")
+        let encoding = try CIDEncoding(Data((metadata + "1 begincodespacerange <00> <FF> endcodespacerange "
+            + "1 begincidchar <01> 42 endcidchar").utf8))
+        XCTAssertEqual(encoding.cids[CIDEncoding.key([1])], 42)
+        let deep = String(repeating: "[", count: 40) + String(repeating: "]", count: 40)
+        let wide = "[" + String(repeating: "0 ", count: 4097) + "]"
+        for value in ["[1 2", "[Q]", "<< /A 1 /A 2 >>", "<< /A >>", "true false", "1 0 R", deep, wide] {
+            XCTAssertThrowsError(try program(fixture("/Span << /A \(value) >> BDC EMC")), value)
+        }
+        XCTAssertThrowsError(try program(fixture("/Span << /ActualText [(A)] >> BDC EMC")))
+        XCTAssertThrowsError(try program(fixture("/Span << /MCID [1] >> BDC EMC")))
+    }
+
     func testCompatibilitySectionsAndMarkedPoints() throws {
         let parsed = try program(fixture("BX /P MP /P << /MCID 2 >> DP 1 i BX 2 Foo EX 12 20 8 7 re f EX"))
         XCTAssertEqual(parsed.commands.count, 1)

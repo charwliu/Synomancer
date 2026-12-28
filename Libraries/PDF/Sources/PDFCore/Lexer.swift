@@ -36,7 +36,15 @@ struct Lexer {
         default: throw PDFUnsupported("hex digit")
         }
     }
-    mutating func next(inArray: Bool = false, inDictionary: Bool = false, decodeParms: Bool = false) throws -> Operand? {
+    mutating func next(decodeParms: Bool = false) throws -> Operand? {
+        var remaining = 4096
+        return try next(inArray: false, inDictionary: false, decodeParms: decodeParms, depth: 0, remaining: &remaining)
+    }
+
+    // Only property lists allow nested direct objects. Keep TJ and inline
+    // filter arrays flat, and never interpret a property value as an operator.
+    private mutating func next(inArray: Bool, inDictionary: Bool, decodeParms: Bool,
+                               depth: Int, remaining: inout Int) throws -> Operand? {
         while let c = byte {
             if space(c) { i += 1 } else if c == 37 { while let b = byte, b != 10 && b != 13 { i += 1 } } else { break }
         }
@@ -48,29 +56,34 @@ struct Lexer {
             i += 2
             return nil
         }
-        if c == 60 && (!inArray || decodeParms) && !inDictionary && i + 1 < data.count && data[i + 1] == 60 {
-            i += 2
-            var pairs = [String: Operand]()
-            while let item = try next(inDictionary: true) {
-                let key = try item.key()
-                guard pairs.count < 64, pairs[key] == nil, let value = try next(inDictionary: true) else {
-                    throw PDFUnsupported("marked properties")
-                }
-                switch value {
-                case .value, .name, .bytes: pairs[key] = value
-                default: throw PDFUnsupported("marked value")
-                }
-            }
-            return .properties(pairs)
-        }
         if c == 93 && inArray {
             i += 1
             return nil
         }
-        if c == 91 && !inArray && !inDictionary {
+        if depth > 0 {
+            guard depth <= 16, remaining > 0 else { throw PDFUnsupported("property object budget") }
+            remaining -= 1
+        }
+        if c == 60 && (!inArray || decodeParms || depth > 0) && i + 1 < data.count && data[i + 1] == 60 {
+            i += 2
+            var pairs = [String: Operand]()
+            while let item = try next(inArray: false, inDictionary: true, decodeParms: false,
+                                      depth: depth + 1, remaining: &remaining) {
+                let key = try item.key()
+                guard pairs.count < 64, pairs[key] == nil,
+                      let value = try next(inArray: false, inDictionary: true, decodeParms: false,
+                                           depth: depth + 1, remaining: &remaining) else {
+                    throw PDFUnsupported("marked properties")
+                }
+                pairs[key] = value
+            }
+            return .properties(pairs)
+        }
+        if c == 91 && (!inArray || depth > 0) {
             i += 1
             var items = [Operand]()
-            while let t = try next(inArray: true, decodeParms: decodeParms) {
+            while let t = try next(inArray: true, inDictionary: false, decodeParms: decodeParms,
+                                   depth: depth == 0 ? 0 : depth + 1, remaining: &remaining) {
                 guard items.count < (decodeParms ? 8 : 65536) else { throw PDFUnsupported("array budget") }
                 items.append(t)
             }
@@ -164,6 +177,9 @@ struct Lexer {
            token.allSatisfy({ (48...57).contains($0) || [43, 45, 46].contains($0) }),
            let n = Double(s), abs(n) < 1e8 {
             return .value(n)
+        }
+        if depth > 0 && s != "true" && s != "false" && s != "null" {
+            throw PDFUnsupported("marked value")
         }
         return .op(s)
     }
