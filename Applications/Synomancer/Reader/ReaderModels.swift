@@ -204,12 +204,32 @@ struct ReaderPositionBasis: Equatable, Sendable {
     var resolving: ReaderPositionCandidate?
 }
 
+enum ReaderCoverTier: String, Sendable {
+    case preview, shelf, opening
+
+    var bounds: CGSize {
+        switch self {
+        case .preview: ReaderPublicationMetadata.maximumCoverSize
+        case .shelf: CGSize(width: 512, height: 768)
+        case .opening: CGSize(width: 1024, height: 1536)
+        }
+    }
+
+    var byteLimit: Int {
+        switch self {
+        case .preview: ReaderPublicationMetadata.maximumCoverBytes
+        case .shelf: 768 * 1024
+        case .opening: 3 * 1024 * 1024
+        }
+    }
+}
+
 struct ReaderPublicationMetadata: Sendable {
     static let maximumCoverBytes = 48 * 1024
     static let maximumCoverSize = CGSize(width: 144, height: 320)
 
-    static func fittedCoverSize(_ size: CGSize) -> CGSize {
-        let scale = min(maximumCoverSize.width / size.width, maximumCoverSize.height / size.height)
+    static func fittedCoverSize(_ size: CGSize, tier: ReaderCoverTier = .preview) -> CGSize {
+        let scale = min(tier.bounds.width / size.width, tier.bounds.height / size.height)
         return CGSize(width: max(1, (size.width * scale).rounded()), height: max(1, (size.height * scale).rounded()))
     }
 
@@ -223,6 +243,10 @@ struct ReaderPublicationMetadata: Sendable {
     }
 
     static func makeCoverPreview(_ data: Data) -> Data? {
+        makeCoverPreview(data, tier: .preview)
+    }
+
+    static func makeCoverPreview(_ data: Data, tier: ReaderCoverTier) -> Data? {
         let sourceOptions = [kCGImageSourceShouldCache: false] as CFDictionary
         guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -232,7 +256,9 @@ struct ReaderPublicationMetadata: Sendable {
               rawWidth * rawHeight <= 32_000_000 else { return nil }
         let orientation = properties[kCGImagePropertyOrientation] as? Int ?? 1
         let swapsAxes = (5...8).contains(orientation)
-        let size = fittedCoverSize(CGSize(width: swapsAxes ? rawHeight : rawWidth, height: swapsAxes ? rawWidth : rawHeight))
+        let original = CGSize(width: swapsAxes ? rawHeight : rawWidth, height: swapsAxes ? rawWidth : rawHeight)
+        let fitted = fittedCoverSize(original, tier: tier)
+        let size = tier != .preview && fitted.width > original.width ? original : fitted
         let targetWidth = Int(size.width)
         let targetHeight = Int(size.height)
         let options = [
@@ -249,18 +275,18 @@ struct ReaderPublicationMetadata: Sendable {
         canvas.fill(bounds)
         canvas.draw(image, in: bounds)
         guard let cover = canvas.makeImage() else { return nil }
-        return encodeCoverPreview(cover)
+        return encodeCoverPreview(cover, tier: tier)
     }
 
-    static func encodeCoverPreview(_ cover: CGImage) -> Data? {
-        guard (1...Int(maximumCoverSize.width)).contains(cover.width),
-              (1...Int(maximumCoverSize.height)).contains(cover.height) else { return nil }
+    static func encodeCoverPreview(_ cover: CGImage, tier: ReaderCoverTier = .preview) -> Data? {
+        guard (1...Int(tier.bounds.width)).contains(cover.width),
+              (1...Int(tier.bounds.height)).contains(cover.height) else { return nil }
         let buffer = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil) else {
             return nil
         }
-        CGImageDestinationAddImage(destination, cover, [kCGImageDestinationLossyCompressionQuality: 0.70] as CFDictionary)
-        guard CGImageDestinationFinalize(destination), buffer.length <= ReaderPublicationMetadata.maximumCoverBytes else {
+        CGImageDestinationAddImage(destination, cover, [kCGImageDestinationLossyCompressionQuality: tier == .preview ? 0.70 : 0.90] as CFDictionary)
+        guard CGImageDestinationFinalize(destination), buffer.length <= tier.byteLimit else {
             return nil
         }
         return buffer as Data

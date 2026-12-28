@@ -226,7 +226,7 @@ struct ReaderBookFolderView: View {
         let book = entry.fingerprint.flatMap { snapshot.book(id: $0) }
         return VStack(alignment: .leading, spacing: 7) {
             Button { openEntry(entry, in: listing) } label: {
-                FolderCover(library: library, listing: listing, entry: entry, book: book)
+                ReaderShelfCover(entry: entry, listing: listing, library: library, book: book)
                     .id(listingRevision)
                     .contentShape(.rect)
             }
@@ -250,22 +250,7 @@ struct ReaderBookFolderView: View {
         .help(entry.relativePath)
     }
 
-    private struct FolderCover: View {
-        let library: ReaderLibrary
-        let listing: ReaderBookFolder.Listing
-        let entry: ReaderBookFolder.Entry
-        let book: ReaderBook?
-        @State private var preview: Data?
 
-        var body: some View {
-            ReaderShelfCover(title: book?.title ?? entry.title, author: book?.author ?? "",
-                             format: entry.format, coverPreview: book?.coverPreview ?? preview)
-                .task(id: entry.needsInspection) {
-                    guard !entry.needsInspection, book?.coverPreview == nil, !entry.requiresDownload else { return }
-                    preview = try? await library.folderCoverPreview(for: entry, in: listing)
-                }
-        }
-    }
 
     private func folderRow(_ entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) -> some View {
         HStack {

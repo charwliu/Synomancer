@@ -32,6 +32,7 @@ final class ReaderImportSource: Sendable {
     }
 
     fileprivate func coordinatedRead<Value: Sendable>(
+        queue: OperationQueue = ReaderImportRead.queue,
         _ read: @escaping @Sendable (URL, () throws -> Void) throws -> Value
     ) async throws -> Value {
         let operation = ReaderImportRead()
@@ -39,7 +40,7 @@ final class ReaderImportSource: Sendable {
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { continuation in
-                operation.coordinator.coordinate(with: [intent], queue: ReaderImportRead.queue) { error in
+                operation.coordinator.coordinate(with: [intent], queue: queue) { error in
                     // Keep the original security scope through the end of file coordination.
                     defer { withExtendedLifetime(self) {} }
                     continuation.resume(with: Result {
@@ -7280,11 +7281,41 @@ actor ReaderLibrary {
         return listing
     }
 
-    func folderCoverPreview(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) async throws -> Data? {
-        guard !entry.needsInspection, !entry.requiresDownload, entry.format == .pdf || entry.format == .epub,
-              let root = listing.root else { return nil }
-        try Task.checkCancellation()
+    func shelfImage(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) async throws -> CGImage? {
         let revision = partitionRevision
+        guard let (source, grant) = try await coverSource(for: entry, in: listing) else { return nil }
+        let image = try await ReaderCoverCache.shared.image(source, format: entry.format, tier: .shelf)
+        guard revision == partitionRevision, grant == nil || bookFolders[entry.location]?.grant == grant else { return nil }
+        return image
+    }
+
+    func coverImage(for book: ReaderBook, tier: ReaderCoverTier, cachedOnly: Bool = false) async throws -> CGImage? {
+        guard book.generation.isValid, !book.requiresPassword, book.pdfEncrypted != true else { return nil }
+        let revision = partitionRevision
+        let source: ReaderImportSource
+        var binding: Data?
+        var location: String?
+        if let directSource {
+            guard directFingerprint == book.id else { return nil }
+            source = directSource
+        } else if let linked = try linkedOriginal(for: book) {
+            source = linked.source
+            binding = linked.bookmark
+            location = linked.location
+        } else if let url = try managedOriginal(for: book) {
+            source = ReaderImportSource(url)
+        } else { return nil }
+        let image = try await ReaderCoverCache.shared.image(source, format: book.format, tier: tier,
+                                                             bytes: book.bytes, cachedOnly: cachedOnly)
+        guard revision == partitionRevision else { return nil }
+        if let location, bookFolders[location]?.bookmark != binding { return nil }
+        return image
+    }
+
+    private func coverSource(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) async throws
+        -> (source: ReaderImportSource, grant: UUID?)? {
+        guard !entry.needsInspection, !entry.requiresDownload, let root = listing.root else { return nil }
+        try Task.checkCancellation()
         let grant: UUID?
         let access: ReaderImportSource
         if let bookmark = entry.bookmark {
@@ -7299,6 +7330,14 @@ actor ReaderLibrary {
         }
         guard access.url.resolvingSymlinksInPath() == root.resolvingSymlinksInPath(),
               let file = listing.url(for: entry), !ReaderBookFolder.placeholder(file) else { return nil }
+        return (ReaderImportSource(file, folderAccess: access), grant)
+    }
+
+    func folderCoverPreview(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) async throws -> Data? {
+        let revision = partitionRevision
+        guard entry.format == .pdf || entry.format == .epub,
+              let (source, grant) = try await coverSource(for: entry, in: listing) else { return nil }
+        let file = source.url
         let stamp = try FileStamp(file)
         if let cached = folderCovers.object(forKey: file as NSURL), cached.grant == grant, cached.stamp == stamp {
             return cached.data
@@ -7306,7 +7345,7 @@ actor ReaderLibrary {
         #if READER_LIBRARY_TESTS
         folderCoverReads += 1
         #endif
-        let preview: Data? = try await ReaderImportSource(file, folderAccess: access).coordinatedRead { url, checkCancellation in
+        let preview: Data? = try await source.coordinatedRead { url, checkCancellation in
             try checkCancellation()
             try ReaderBookFolder.validateFile(url)
             if entry.format == .epub {
@@ -7700,8 +7739,12 @@ actor ReaderLibrary {
     }
 
     private static func pdfCover(_ page: CGPDFPage) -> Data? {
-        let width = 144
-        let height = 200
+        pdfCover(page, tier: .preview)
+    }
+
+    fileprivate static func pdfCover(_ page: CGPDFPage, tier: ReaderCoverTier) -> Data? {
+        let width = tier == .preview ? 144 : Int(tier.bounds.width)
+        let height = tier == .preview ? 200 : width * 200 / 144
         let target = CGRect(x: 0, y: 0, width: width, height: height)
         guard let surface = CGContext(
             data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
@@ -7718,6 +7761,7 @@ actor ReaderLibrary {
             surface.drawPDFPage(page)
         }
         guard let image = surface.makeImage() else { return nil }
+        if tier != .preview { return ReaderPublicationMetadata.encodeCoverPreview(image, tier: tier) }
         let buffer = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(buffer, UTType.jpeg.identifier as CFString, 1, nil) else {
             return nil
@@ -9527,5 +9571,99 @@ extension ReaderLibrary {
             }
         }
         return changed
+    }
+}
+
+// Only the small preview travels with ReaderBook. The local tiers are disposable,
+// keyed by the source revision, and never participate in opening a publication.
+final class ReaderCoverCache: Sendable {
+    static let shared = ReaderCoverCache(directory: URL.cachesDirectory.appending(path: "ReaderCovers-v1"))
+    private let directory: URL
+    private let memory = Mutex(NSCache<NSString, CGImage>())
+    private let queue: OperationQueue = {
+        let queue = OperationQueue()
+        queue.qualityOfService = .utility
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
+    private let writes = Mutex(0)
+
+    init(directory: URL) {
+        self.directory = directory
+        memory.withLock { $0.totalCostLimit = 32 * 1024 * 1024 }
+    }
+
+    @concurrent
+    func image(_ source: ReaderImportSource, format: ReaderFormat, tier: ReaderCoverTier,
+               bytes: Int64? = nil, cachedOnly: Bool = false) async throws -> CGImage? {
+        try Task.checkCancellation()
+        let file = source.url
+        guard tier != .preview, !ReaderBookFolder.placeholder(file) else { return nil }
+        let stamp = try ReaderLibrary.FileStamp(file)
+        guard bytes == nil || stamp.identity.bytes == bytes else { return nil }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let identity = try encoder.encode(stamp.identity).base64EncodedString()
+        let key = "\(file.path)|\(format.rawValue)|\(stamp.changed).\(stamp.nanos)|\(identity)"
+        let digest = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let name = "\(digest)-\(tier.rawValue).jpg"
+        let url = directory.appending(path: name)
+        if let image = memory.withLock({ $0.object(forKey: name as NSString) }) { return image }
+        if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= tier.byteLimit,
+           let data = try? Data(contentsOf: url), let image = decode(data, tier: tier) {
+            remember(image, name)
+            return image
+        }
+        guard !cachedOnly else { return nil }
+        // Serialize expensive cold misses separately from book opening and import.
+        return try await source.coordinatedRead(queue: queue) { [self] local, check in
+            try check()
+            guard try ReaderLibrary.FileStamp(local) == stamp else { return nil }
+            if let image = memory.withLock({ $0.object(forKey: name as NSString) }) { return image }
+            let data: Data?
+            switch format {
+            case .epub:
+                data = EPUBImport.readCoverPreview(in: try EPUBPackage(file: local), tier: tier)
+            case .pdf:
+                data = PDFCatalogSource(url: local)?.cover.flatMap { ReaderLibrary.pdfCover($0, tier: tier) }
+            case .azw3, .mobi:
+                data = try KindleFile(file: local).source.coverPreview { ReaderPublicationMetadata.makeCoverPreview($0, tier: tier) }
+            }
+            try check()
+            guard let data, let image = decode(data, tier: tier), try ReaderLibrary.FileStamp(local) == stamp else { return nil }
+            remember(image, name)
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try? data.write(to: url, options: .atomic)
+            if writes.withLock({ $0 = ($0 + 1) % 32; return $0 == 1 }) { prune() }
+            return image
+        }
+    }
+
+    private func remember(_ image: CGImage, _ name: String) {
+        memory.withLock { $0.setObject(image, forKey: name as NSString, cost: image.bytesPerRow * image.height) }
+    }
+
+    private func decode(_ data: Data, tier: ReaderCoverTier) -> CGImage? {
+        guard data.count <= tier.byteLimit, let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = info[kCGImagePropertyPixelWidth] as? Int, let h = info[kCGImagePropertyPixelHeight] as? Int,
+              (1...Int(tier.bounds.width)).contains(w), (1...Int(tier.bounds.height)).contains(h) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+    }
+
+    private func prune() {
+        let keys: Set<URLResourceKey> = [.contentModificationDateKey, .fileSizeKey, .isRegularFileKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: Array(keys)) else { return }
+        var total = 0
+        let entries = files.compactMap { file -> (URL, Date, Int)? in
+            guard file.pathExtension == "jpg", let values = try? file.resourceValues(forKeys: keys),
+                  values.isRegularFile == true, let size = values.fileSize else { return nil }
+            return (file, values.contentModificationDate ?? .distantPast, size)
+        }
+        for (file, _, size) in entries.sorted(by: { $0.1 > $1.1 }) {
+            total += size
+            if total > 128 * 1024 * 1024 { try? FileManager.default.removeItem(at: file) }
+        }
     }
 }

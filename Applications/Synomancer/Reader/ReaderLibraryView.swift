@@ -1971,7 +1971,7 @@ struct ReaderLibraryView: View {
     private func shelfCard(_ book: ReaderBook) -> some View {
         VStack(alignment: .leading, spacing: 7) {
             Button { choose(book) } label: {
-                ReaderShelfCover(title: book.title, author: book.author, format: book.format, coverPreview: book.coverPreview)
+                ReaderShelfCover(book: book, library: snapshotLibrary)
                     .overlay(alignment: .topTrailing) {
                         if selectingBooks { selectionIcon(book).padding(8) }
                     }
@@ -2052,13 +2052,7 @@ struct ReaderLibraryView: View {
 
     @ViewBuilder
     private func cover(for book: ReaderBook) -> some View {
-        if let data = book.coverPreview, let image = ReaderShelfCover.coverImage(data) {
-            image.resizable().scaledToFit()
-        } else {
-            Image(systemName: book.format == .pdf ? "doc.richtext" : "book.closed")
-                .font(.system(size: 39))
-                .foregroundStyle(.secondary)
-        }
+        ReaderShelfCover(book: book, library: snapshotLibrary, compact: true)
     }
 
     @ViewBuilder
@@ -3135,13 +3129,66 @@ struct ReaderShelfCover: View {
     let format: ReaderFormat
     let coverPreview: Data?
 
+    private let request: Request?
+    private let compact: Bool
+    @State private var loaded: (Key, CGImage)?
+
+    private struct Key: Equatable {
+        let library: ObjectIdentifier
+        let generation: ReaderBookGeneration?
+        let entry: ReaderBookFolder.Entry?
+        let tier: ReaderCoverTier
+    }
+
+    private struct Request {
+        let key: Key
+        let load: @Sendable (Bool) async throws -> CGImage?
+    }
+
+    init(book: ReaderBook, library: ReaderLibrary?, tier: ReaderCoverTier = .shelf, compact: Bool = false) {
+        title = book.title
+        author = book.author
+        format = book.format
+        coverPreview = book.coverPreview
+        self.compact = compact
+        if let library, !book.requiresPassword, book.pdfEncrypted != true {
+            request = Request(key: Key(library: ObjectIdentifier(library), generation: book.generation, entry: nil, tier: tier)) { cached in
+                try await library.coverImage(for: book, tier: cached ? .shelf : tier, cachedOnly: cached)
+            }
+        } else { request = nil }
+    }
+
+    init(entry: ReaderBookFolder.Entry, listing: ReaderBookFolder.Listing, library: ReaderLibrary, book: ReaderBook?) {
+        title = book?.title ?? entry.title
+        author = book?.author ?? ""
+        format = entry.format
+        coverPreview = book?.coverPreview
+        compact = false
+        if !entry.needsInspection, !entry.requiresDownload, book?.pdfEncrypted != true, book?.requiresPassword != true {
+            request = Request(key: Key(library: ObjectIdentifier(library), generation: book?.generation, entry: entry, tier: .shelf)) { _ in
+                try await library.shelfImage(for: entry, in: listing)
+            }
+        } else { request = nil }
+    }
+
+    private var image: Image? {
+        if let loaded, loaded.0 == request?.key {
+            return Image(decorative: loaded.1, scale: 1)
+        }
+        return coverPreview.flatMap(Self.coverImage)
+    }
+
     var body: some View {
         Color.clear.aspectRatio(0.74, contentMode: .fit)
-            .overlay(alignment: .bottom) {
-                if let data = coverPreview, let image = Self.coverImage(data) {
-                    image.resizable().scaledToFit()
-                        .clipShape(.rect(cornerRadius: 5))
-                        .shadow(color: .black.opacity(0.17), radius: 5, y: 3)
+            .overlay(alignment: compact ? .center : .bottom) {
+                if let image {
+                    image.resizable().interpolation(.high).scaledToFit()
+                        .clipShape(.rect(cornerRadius: compact ? 0 : 5))
+                        .shadow(color: .black.opacity(compact ? 0 : 0.17), radius: 5, y: 3)
+                } else if compact {
+                    Image(systemName: format == .pdf ? "doc.richtext" : "book.closed")
+                        .font(.system(size: 39))
+                        .foregroundStyle(.secondary)
                 } else {
                     VStack(alignment: .leading, spacing: 8) {
                         Text(format.rawValue.uppercased()).font(.caption.monospaced())
@@ -3154,6 +3201,20 @@ struct ReaderShelfCover: View {
                     .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 6))
                 }
             }
+            .task(id: request?.key, priority: .utility) {
+                guard let request else { loaded = nil; return }
+                if loaded?.0 == request.key { return }
+                loaded = nil
+                if request.key.tier == .opening {
+                    if let shelf = try? await request.load(true), !Task.isCancelled { loaded = (request.key, shelf) }
+                } else {
+                    // Do not start file coordination for cards scrolled past in a fling.
+                    try? await Task.sleep(for: .milliseconds(90))
+                }
+                guard !Task.isCancelled, let image = try? await request.load(false), !Task.isCancelled else { return }
+                loaded = (request.key, image)
+            }
+
     }
 
     static func coverImage(_ data: Data) -> Image? {

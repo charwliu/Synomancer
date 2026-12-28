@@ -34,31 +34,31 @@ enum EPUBImport {
     }
 
     // Folder thumbnails must finish reading resources inside the coordinated file access.
-    static func readCoverPreview(in package: EPUBPackage) -> Data? {
+    static func readCoverPreview(in package: EPUBPackage, tier: ReaderCoverTier = .preview) -> Data? {
         for reference in package.coverReferences {
             guard !Task.isCancelled else { return nil }
-            if let cover = preview(reference, in: package) { return cover }
+            if let cover = preview(reference, in: package, tier: tier) { return cover }
         }
         return nil
     }
 
-    private static func preview(_ reference: EBookReference, in package: EPUBPackage) -> Data? {
+    private static func preview(_ reference: EBookReference, in package: EPUBPackage, tier: ReaderCoverTier) -> Data? {
         if package.isSVGImage(reference) {
             let pixels = EBookSVGImages(publication: package).preview(reference,
-                fitting: ReaderPublicationMetadata.maximumCoverSize.bookSize, background: .init(gray: 1, alpha: 1))
-            return pixels?.systemImage.flatMap(ReaderPublicationMetadata.encodeCoverPreview)
+                fitting: tier.bounds.bookSize, background: .init(gray: 1, alpha: 1))
+            return pixels?.systemImage.flatMap { ReaderPublicationMetadata.encodeCoverPreview($0, tier: tier) }
         }
         if let document = package.resources.values.first(where: {
             $0.reference?.path == reference.path && ["application/xhtml+xml", "text/html"].contains($0.mediaType)
         }) {
-            return try? documentPreview(reference, mediaType: document.mediaType, in: package)
+            return try? documentPreview(reference, mediaType: document.mediaType, in: package, tier: tier)
         }
         return (try? package.data(for: reference, limit: 8 * 1024 * 1024))
-            .flatMap(ReaderPublicationMetadata.makeCoverPreview)
+            .flatMap { ReaderPublicationMetadata.makeCoverPreview($0, tier: tier) }
     }
 
     private static func documentPreview(_ reference: EBookReference, mediaType: String,
-                                        in package: EPUBPackage) throws -> Data? {
+                                        in package: EPUBPackage, tier: ReaderCoverTier) throws -> Data? {
         guard let data = try package.data(for: reference, limit: 4 * 1024 * 1024) else { return nil }
         let root = try EBookMarkup.readChapter(data, mediaType: mediaType)
         guard root.name == "html" else { return nil }
@@ -83,7 +83,7 @@ enum EPUBImport {
               EBookLayout.supportsFixedMarkup(chapter, in: package) else { return nil }
         let settings = EBookLayout.Configuration(viewport: size, appearance: .init(fixedZoom: .actualSize))
         let layout = try EBookLayout(package: package, chapter: chapter, configuration: settings)
-        let thumbnail = ReaderPublicationMetadata.fittedCoverSize(size.platformSize)
+        let thumbnail = ReaderPublicationMetadata.fittedCoverSize(size.platformSize, tier: tier)
         guard let canvas = CGContext(data: nil, width: Int(thumbnail.width), height: Int(thumbnail.height),
                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
@@ -93,6 +93,6 @@ enum EPUBImport {
         canvas.scaleBy(x: thumbnail.width / size.width, y: -thumbnail.height / size.height)
         layout.draw(page: 0, in: canvas, fillsPaper: false)
         guard !Task.isCancelled, let image = canvas.makeImage() else { return nil }
-        return ReaderPublicationMetadata.encodeCoverPreview(image)
+        return ReaderPublicationMetadata.encodeCoverPreview(image, tier: tier)
     }
 }

@@ -505,6 +505,15 @@ struct ReaderLibraryTests {
             }
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--hd-covers" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            try await checkFolderCoverReuse(in: root.appending(path: "Folder"))
+            try await checkNativeEPUBSVGCover(in: root)
+            try await checkNativeEPUBGuideCover(in: root)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--epub-highlights" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -34755,6 +34764,18 @@ struct ReaderLibraryTests {
             preconditionFailure("SVG cover did not reach the catalog")
         }
         precondition(image.width == 144 && image.height == 288)
+        let shelf = try expect(await library.coverImage(for: book, tier: .shelf))
+        let opening = try expect(await library.coverImage(for: book, tier: .opening))
+        precondition(shelf.width == 384 && shelf.height == 768)
+        precondition(opening.width == 768 && opening.height == 1536)
+        let directory = root.appending(path: "Cover cache")
+        let source = ReaderImportSource(file)
+        let cold = try expect(await ReaderCoverCache(directory: directory).image(source, format: .epub, tier: .shelf))
+        let warm = try expect(await ReaderCoverCache(directory: directory).image(source, format: .epub, tier: .shelf, cachedOnly: true))
+        precondition(cold.width == warm.width && cold.height == warm.height)
+        let miss = try await ReaderCoverCache(directory: directory).image(source, format: .epub, tier: .opening, cachedOnly: true)
+        precondition(miss == nil)
+        print("PASS EPUB local tiers", shelf.width, shelf.height, opening.width, opening.height, "and disk reuse")
         func pixel(_ y: Int) -> [UInt8] {
             let sample = image.cropping(to: CGRect(x: 72, y: y, width: 1, height: 1))!
             let canvas = CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
@@ -43047,6 +43068,12 @@ struct ReaderLibraryTests {
         let entry = try await library.inspectBookFolderEntry(try expect(listing.entries.first))
         let start = ContinuousClock.now
         let dark = try expect(await library.folderCoverPreview(for: entry, in: listing))
+        let hd = try expect(await library.shelfImage(for: entry, in: listing))
+        precondition(hd.width == 512 && hd.height == 711)
+        var unavailable = entry
+        unavailable.requiresDownload = true
+        let skipped = try await library.shelfImage(for: unavailable, in: listing)
+        precondition(skipped == nil)
         let first = ContinuousClock.now
         for _ in 0..<20 {
             let cached = try await library.folderCoverPreview(for: entry, in: listing)
@@ -43064,7 +43091,12 @@ struct ReaderLibraryTests {
         let light = try expect(await library.folderCoverPreview(for: entry, in: listing))
         let refreshedReads = await library.folderCoverReads
         precondition(light != dark && refreshedReads == 2)
+        let refreshed = try expect(await library.shelfImage(for: entry, in: listing))
+        precondition(hd !== refreshed)
+
         try await library.unlinkBookFolder()
+        let revokedHD = try await library.shelfImage(for: entry, in: listing)
+        precondition(revokedHD == nil)
         let revoked = try await library.folderCoverPreview(for: entry, in: listing)
         precondition(revoked == nil)
         print("PASS PDF cover first", start.duration(to: first), "20 repeats", elapsed,

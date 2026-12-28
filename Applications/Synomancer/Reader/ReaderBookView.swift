@@ -291,8 +291,7 @@ struct ReaderBookView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlayPreferenceValue(ReaderOpeningCoverPreference.self) { requested in
             if requested, let cover = openingCover {
-                ReaderShelfCover(title: cover.title, author: cover.author, format: cover.format,
-                                 coverPreview: cover.coverPreview)
+                ReaderShelfCover(book: cover, library: direct?.library ?? library, tier: .opening)
                     .frame(maxWidth: 440, maxHeight: 600)
                     .padding(32)
                     .allowsHitTesting(false)
