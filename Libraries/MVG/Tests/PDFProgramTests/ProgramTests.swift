@@ -87,6 +87,11 @@ func program(_ data: Data) throws -> PageProgram {
 final class ProgramTests: XCTestCase {
     #if os(macOS)
         @MainActor func testEmbeddedBitmapAndVectorGlyphsOnMetal() async throws {
+            try await checkBitmapGlyphs(indexed: false)
+            try await checkBitmapGlyphs(indexed: true)
+        }
+
+        @MainActor private func checkBitmapGlyphs(indexed: Bool) async throws {
             // Replace the test font's signature table with a single red 16-pixel PNG strike for A.
             var font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
             func read(_ offset: Int, _ size: Int) -> Int {
@@ -99,7 +104,9 @@ final class ProgramTests: XCTestCase {
             let tables = stride(from: 12, to: end, by: 16)
             let maxp = try XCTUnwrap(tables.first { read($0, 4) == 0x6D617870 })
             let count = read(read(maxp + 8, 4) + 4, 2)
-            let png = try XCTUnwrap(Data(base64Encoded:
+            // Same red strike as an Adam7 one-bit indexed PNG and a non-interlaced RGBA PNG.
+            let png = try XCTUnwrap(Data(base64Encoded: indexed ?
+                "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQAQMAAAFSOl20AAAABlBMVEUAAP//AADF+ovTAAAAFElEQVR4nGM4wACBH5Dgf1wQOwIAXdAkhS6QfOUAAAAASUVORK5CYII=" :
                 "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR4nGP4z8DwnxLMMGrAqAGjBgwXAwAwxP4QHCfkAAAAAABJRU5ErkJggg=="))
             var sbix = Data([0,1,0,1, 0,0,0,1, 0,0,0,12, 0,16,0,72])
             for i in 0...count { sbix += word(4 + 4 * (count + 1) + (i <= 36 ? 0 : 8 + png.count)) }
@@ -145,7 +152,7 @@ final class ProgramTests: XCTestCase {
                 XCTAssertEqual(neighbor.red, 0)
                 XCTAssertGreaterThan(neighbor.black, 5)
                 if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
-                    let stem = cid ? "cid" : "simple"
+                    let stem = (cid ? "cid" : "simple") + (indexed ? "-indexed" : "")
                     try kept.write(to: URL(fileURLWithPath: dir).appendingPathComponent("strike-\(stem)-kept.pdf"))
                     try removed.write(to: URL(fileURLWithPath: dir).appendingPathComponent("strike-\(stem)-removed.pdf"))
                 }
@@ -199,7 +206,7 @@ final class ProgramTests: XCTestCase {
                         let center = mode == "Alpha" ? 0 : 179
                         XCTAssertEqual(value(29), label == "kept" ? center : 255, accuracy: 2)
                         XCTAssertEqual(value(44), mode == "Alpha" ? 255 : 0)
-                        if cid, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                        if cid, !indexed, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
                             try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-strike-\(mode)-\(label).pdf"))
                         }
                     }

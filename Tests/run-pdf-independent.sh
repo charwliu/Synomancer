@@ -394,7 +394,7 @@ for filename in mask_glyphs:
                                           b'"/SMask"', b'"/Prev"')), path
 print("Verified removal of clipped text, Type 3 and bitmap glyph resources from redacted soft masks")
 
-for kind in ("simple", "cid"):
+for kind in ("simple", "cid", "simple-indexed", "cid-indexed"):
     for state in ("kept", "removed"):
         path = Path(sys.argv[1]) / f"strike-{kind}-{state}.pdf"
         doc = subprocess.check_output(["qpdf", "--json", str(path)])
