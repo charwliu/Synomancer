@@ -195,6 +195,7 @@ final class Interpreter {
         var textClip: CGMutablePath?
         var clipGlyphs = [TextClipGlyph]()
         var marked = [Int]()
+        var mirror: (span: Int, start: Int, ordinal: Int, operand: Operand?)?
         func move(_ x: Double, _ y: Double) {
             line = line.translatedBy(x: x, y: y)
             text = line
@@ -405,6 +406,9 @@ final class Interpreter {
                                        size: state.size, spacing: state.spacing, word: state.word, horizontal: state.horizontal)
                 }
             }
+            if let pending = mirror, ordinal == pending.ordinal, args.count == 1, op == "Tj" || op == "TJ" {
+                mirror?.operand = args[0]
+            }
             let firstGlyph = glyphCount
             let beforeText = text
             let start = operandStart
@@ -596,6 +600,10 @@ final class Interpreter {
                             if let value = pairs["ActualText"] {
                                 guard case .bytes(let bytes) = value else { throw PDFUnsupported("ActualText") }
                                 actual = Data(bytes)
+                                if reading, tag == "Span", pairs.count == 2, case .value(1)? = pairs["SynomancerText"],
+                                   marked.allSatisfy({ spans[$0].actualText == nil }) {
+                                    mirror = (spans.count, start, ordinal, nil)
+                                }
                             }
                         case .name(let key):
                             let props = try require(dict(require(dict(require(resources), "Properties")), key))
@@ -617,7 +625,26 @@ final class Interpreter {
                 case "EMC":
                     try arity(0)
                     let index = try require(marked.popLast(), "EMC")
-                    spans[index].glyphRange = spans[index].glyphRange.lowerBound..<glyphCount
+                    let range = spans[index].glyphRange.lowerBound..<glyphCount
+                    spans[index].glyphRange = range
+                    // Only unwrap our own single-command mirrors when the original
+                    // glyphs prove every UTF-16 unit. Preserve authored replacements.
+                    if let pending = mirror, pending.span == index {
+                        mirror = nil
+                        if ordinal == pending.ordinal + 2, let operand = pending.operand,
+                           let font = state.font, font.cidEncoding != nil, (1...1024).contains(range.count),
+                           let actual = spans[index].actualText, actual.starts(with: [0xfe, 0xff]),
+                           records[range].allSatisfy({ $0.text?.unicodeScalars.count == 1 }),
+                           let decoded = records[range].compactMap(\.text).joined().data(using: .utf16BigEndian),
+                           actual.dropFirst(2).elementsEqual(decoded) {
+                            spans[index] = PageSpan(tag: "Span", mcid: nil, actualText: nil, glyphRange: range)
+                            if depth == 0, state.textMode != 3, state.size > 0, state.horizontal != 0 {
+                                corrections?.record(operand, resource: state.fontResource, font: font,
+                                    bytes: pending.start..<lexer.i, start: range.lowerBound, size: state.size,
+                                    spacing: state.spacing, word: state.word, horizontal: state.horizontal)
+                            }
+                        }
+                    }
                 case "Do":
                     try arity(1)
                     let table = try require(dict(require(resources), "XObject"))

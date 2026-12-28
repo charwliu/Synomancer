@@ -1266,6 +1266,28 @@ final class ProgramTests: XCTestCase {
         if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
             try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("wide-cmap.pdf"))
         }
+        let reopened = try PDFEditingDocument(data: saved)
+        let second = try await reopened.bodyRuns(page: 1)
+        XCTAssertEqual(second.map(\.text), ["😀ECBA"])
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).clusters.count, 5)
+        try await reopened.replaceBodyText([(try XCTUnwrap(second.first), "C😀")])
+        let shorter = await reopened.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: shorter).text(1).text, "C😀")
+        let third = try await reopened.bodyRuns(page: 1)
+        XCTAssertEqual(third.map(\.text), ["C😀"])
+        try await reopened.correct(XCTUnwrap(third.first), text: "AB")
+        let narrow = await reopened.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: narrow).text(1).text, "AB")
+        XCTAssertFalse(try program(narrow).spans.contains { $0.actualText != nil })
+        for content in [
+            "/Span << /ActualText <FEFF0043> >> BDC <000041> Tj EMC",
+            "/Span << /SynomancerText 1 /ActualText <FEFF0041> >> BDC <000041> Tj EMC",
+            "/Span << /SynomancerText 1 /ActualText <FEFF00430043> >> BDC <000041> Tj <000041> Tj EMC"
+        ] {
+            let protected = try PDFEditingDocument(data: sample(content))
+            let protectedRuns = try await protected.bodyRuns(page: 1)
+            XCTAssertTrue(protectedRuns.isEmpty)
+        }
         for codes in ["<0000> Tj", "<FFFFFF> Tj", "<000043> Tj", "[<0001> <FFFF>] TJ"] {
             XCTAssertThrowsError(try program(sample(codes)))
         }

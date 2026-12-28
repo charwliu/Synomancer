@@ -120,7 +120,7 @@ final class CorrectionIndex {
         } else {
             body = try emit(run.operand) + " Tj"
         }
-        return Data(("\n" + body + "\n").utf8)
+        return Data(run.display(body, text: text, codes: encoded).utf8)
     }
 }
 
@@ -187,6 +187,15 @@ extension PDFEditingDocument {
 }
 
 extension CorrectionIndex.Run {
+    /// Some extractors truncate source codes above two bytes in an embedded
+    /// ToUnicode map. Keep the original font, bytes and positioning intact.
+    func display(_ command: String, text: String, codes: [Int]) -> String {
+        guard let encoding = font.cidEncoding, encoding.collection == nil || encoding.inherited || font.inheritedUnicode,
+              codes.contains(where: { CIDEncoding.width($0) > 2 }) else { return "\n\(command)\n" }
+        let hex = text.utf16.map { String(format: "%04X", $0) }.joined()
+        return "\n/Span << /SynomancerText 1 /ActualText <FEFF\(hex)> >> BDC\n\(command)\nEMC\n"
+    }
+
     /// Distances are in thousandths of an em, before the horizontal scale.
     private func width(_ code: Int) -> CGFloat {
         let extra = spacing + (font.isWordSpace(code) ? word : 0)
@@ -217,6 +226,7 @@ extension CorrectionIndex.Run {
         }
         let (reverse, ambiguous) = alphabet
         var encoded = ""
+        var replacementCodes = [Int]()
         var advance: CGFloat = 0
         guard value.count <= 1024, value.unicodeScalars.count == value.count else {
             throw PDFUnsupported("complex or oversized replacement")
@@ -227,6 +237,7 @@ extension CorrectionIndex.Run {
                 throw PDFUnsupported("replacement glyph unavailable in this font")
             }
             advance += width(code)
+            replacementCodes.append(code)
             encoded += font.encodedHex(code)
         }
         let available = original - leading
@@ -236,14 +247,15 @@ extension CorrectionIndex.Run {
             guard advance * available > 0, abs(advance) <= abs(available) + 0.00001 else {
                 throw PDFUnsupported("replacement exceeds vertical run")
             }
-            return try Data("\n[\(number(-leading)) <\(encoded)> \(number(advance - available))] TJ\n".utf8)
+            let body = try "[\(number(-leading)) <\(encoded)> \(number(advance - available))] TJ"
+            return Data(display(body, text: value, codes: replacementCodes).utf8)
         }
         guard advance > 0, available > 0 else { throw PDFUnsupported("nonpositive text width") }
         let scale = min(1, available / advance)
         guard scale >= 0.5 else { throw PDFUnsupported("replacement exceeds twice the original width") }
         var command = try "\n[\(number(-leading))] TJ\n"
         if scale < 1 { command += try "\(number(horizontal * scale * 100)) Tz\n" }
-        command += "<\(encoded)> Tj\n"
+        command += display("<\(encoded)> Tj", text: value, codes: replacementCodes)
         if scale < 1 { command += try "\(number(horizontal * 100)) Tz\n" }
         command += try "[\(number(advance * scale - available))] TJ\n"
         return Data(command.utf8)
