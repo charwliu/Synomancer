@@ -169,6 +169,7 @@ extension Array where Element == LayerFilter {
         return allSatisfy {
             switch $0 {
             case .matrix, .componentTransfer: return true
+            case .offset(let dx, let dy, _): return dx != 0 || dy != 0
             default: return false
             }
         }

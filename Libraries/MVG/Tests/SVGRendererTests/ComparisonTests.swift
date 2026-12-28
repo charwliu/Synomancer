@@ -7132,12 +7132,19 @@ extension ComparisonTests {
         // nor an identity transfer changes the disk's geometry or alpha.
         let swap = #"<feColorMatrix values="0 0 1 0 0  0 1 0 0 0  1 0 0 0 0  0 0 0 1 0"/>"#
         let identity = #"<feComponentTransfer><feFuncA type="linear" slope="1"/></feComponentTransfer>"#
+        let shift = #"<feOffset dx="5" dy="-3"/>"#
         for alpha in [1.0, 0.8] {
             var direct = [UInt8]()
-            for (name, ink, steps) in [
-                ("direct", "#39d", ""), ("swap", "#d93", swap),
-                ("transfer", "#39d", identity), ("chain", "#d93", swap + identity)
+            for (name, ink, steps, shifted) in [
+                ("direct", "#39d", "", false), ("swap", "#d93", swap, false),
+                ("transfer", "#39d", identity, false), ("chain", "#d93", swap + identity, false),
+                ("shift-swap", "#d93", shift + swap, true), ("swap-shift", "#d93", swap + shift, true),
+                ("shift-transfer", "#39d", shift + identity, true),
+                ("transfer-shift", "#39d", identity + shift, true),
+                ("mixed", "#d93", swap + shift + identity, true)
             ] {
+                // Compensate for the integer translation to keep the same analytic disk.
+                let center = shifted ? #"cx="27" cy="35""# : #"cx="32" cy="32""#
                 let filter = steps.isEmpty ? "" : "filter='url(#color)'"
                 let drawing = try scene("""
                 <svg width="64" height="64">
@@ -7145,7 +7152,7 @@ extension ComparisonTests {
                           filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
                     \(steps)
                   </filter>
-                  <circle cx="32" cy="32" r="15" fill="\(ink)" fill-opacity="\(alpha)" \(filter)/>
+                  <circle \(center) r="15" fill="\(ink)" fill-opacity="\(alpha)" \(filter)/>
                 </svg>
                 """)
                 let label = "small-color-\(name)-\(alpha)"
