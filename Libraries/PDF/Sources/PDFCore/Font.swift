@@ -239,7 +239,9 @@ final class PageFont {
         }
         // OCR exports use Identity-H, a ToUnicode map and descriptor metrics.
         // Their invisible text needs no outline, and must not select a substitute.
-        if !simple, name(font, "Subtype") == "CIDFontType2", stream(root, "ToUnicode") != nil || cidCollection != nil,
+        if !simple, name(font, "Subtype") == "CIDFontType2",
+           stream(root, "ToUnicode") != nil || cidCollection != nil ||
+           name(root, "ToUnicode").flatMap(UnicodeMap.collection(for:)) != nil,
            !has(descriptor, "FontFile"), !has(descriptor, "FontFile2"), !has(descriptor, "FontFile3"),
            !has(font, "CIDToGIDMap") || name(font, "CIDToGIDMap") == "Identity" {
             source = nil

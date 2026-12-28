@@ -239,6 +239,8 @@ if shutil.which("pdftotext"):
     assert subprocess.check_output(["pdftotext", str(bmp), "-"]).strip() == b"CAB"
     named = Path(sys.argv[1]) / "named-unicode-base.pdf"
     assert subprocess.check_output(["pdftotext", str(named), "-"]).strip() == b"CAB"
+    direct = Path(sys.argv[1]) / "direct-unicode.pdf"
+    assert subprocess.check_output(["pdftotext", "-enc", "UTF-8", str(direct), "-"]).strip() == "文中".encode()
     print("Verified inherited and named ToUnicode CMap extraction with Poppler")
     for filename, expected in (("utf-inherited.pdf", "文𠂇"), ("wide-cmap.pdf", "😀ECBA")):
         # Some versions diagnose source codes longer than two bytes in ToUnicode.

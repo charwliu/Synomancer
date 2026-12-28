@@ -589,6 +589,55 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testDirectNamedToUnicode() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        var gids = [String](repeating: "0000", count: 4560)
+        gids[4559] = "0024"
+        gids[3795] = "0025"
+        let hex = gids.joined() + ">"
+        func sample(_ key: String, invisible: Bool = false) -> Data {
+            let file = invisible ? "" : "/FontFile2 7 0 R"
+            return fixture("BT /T 12 Tf \(invisible ? 3 : 0) Tr 16 35 Td <11CF0ED3> Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /Identity-H /ToUnicode /\(key)
+                    /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 600
+                    /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                    /FontDescriptor << /Type /FontDescriptor /FontName /ArialMT /Flags 4 /FontBBox [-665 -325 2000 1040]
+                    /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 \(file) >>
+                    \(invisible ? "" : "/CIDToGIDMap 11 0 R") >>] >>
+                    """,
+                    "<< /Filter /ASCIIHexDecode /Length \(hex.utf8.count) >>\nstream\n\(hex)\nendstream"
+                ])
+        }
+        let data = sample("Adobe-GB1-UCS2")
+        XCTAssertEqual(try program(data).glyphs.map { $0.id.value }, [36, 37])
+        let hits = try await PDFReadingDocument(data: data).find("中文")
+        XCTAssertEqual(hits.count, 1)
+        let ocr = sample("Adobe-GB1-UCS2", invisible: true)
+        XCTAssertEqual(try PDFReadingSnapshot(data: ocr).text(1).text, "中文")
+        for bad in ["Unknown-UCS2", "Identity-H", "UniGB-UCS2-H"] {
+            XCTAssertThrowsError(try PDFReadingSnapshot(data: sample(bad)).text(1))
+        }
+        let editor = try PDFEditingDocument(data: data)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "文中")
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "文中")
+        XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [37, 36])
+        _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 320)
+        let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: saved as CFData)!))
+        try withExtendedLifetime(doc) {
+            let resources = try XCTUnwrap(dict(XCTUnwrap(doc.page(at: 1)?.dictionary), "Resources"))
+            let fonts = try XCTUnwrap(dict(resources, "Font"))
+            let map = try XCTUnwrap(stream(XCTUnwrap(dict(fonts, "T")), "ToUnicode"))
+            XCTAssertFalse(try String(decoding: decoded(map), as: UTF8.self).contains("usecmap"))
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("direct-unicode.pdf"))
+        }
+    }
+
     @MainActor func testNamedToUnicodeBaseAndLocalOverrides() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         func sample(_ fields: String, _ prefix: String, _ codes: String, viaState: Bool = false) -> Data {

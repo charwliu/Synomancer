@@ -6,6 +6,10 @@ struct UnicodeMap {
     var values = [Int: String]()
     private(set) var inherited = false
 
+    static func collection(for name: String) -> String? {
+        PredefinedCMap.encodings.values.first { name == "Adobe-\($0)-UCS2" }
+    }
+
     init(_ data: Data, width: Int) throws {
         try self.init(layers: [CMapLayer(bytes: data, writingMode: nil, parentName: nil, hasParentStream: false)], width: width)
     }
@@ -109,9 +113,9 @@ struct UnicodeMap {
             // The bundled Adobe UCS2 tables map two-byte source codes.
             // A referenced stream takes precedence even if its name is known.
             if !layer.hasParentStream, let base {
-                guard width != 1, let collection = PredefinedCMap.encodings.values.first(where: {
-                    base == "Adobe-\($0)-UCS2"
-                }) else { throw PDFUnsupported("unavailable ToUnicode base") }
+                guard width != 1, let collection = Self.collection(for: base) else {
+                    throw PDFUnsupported("unavailable ToUnicode base")
+                }
                 var table = try PredefinedCMap.unicode(collection)
                 for (key, value) in values {
                     guard table.count < 262_144 || table[key] != nil else { throw PDFUnsupported("ToUnicode entry limit") }
@@ -128,8 +132,14 @@ extension PageFont {
     func loadUnicode(_ root: Dict) throws {
         guard unicode == nil else { return }
         if has(root, "ToUnicode") {
-            let s = try require(stream(root, "ToUnicode"))
-            let layers = try CMapLayer.resolve(s)
+            let layers: [CMapLayer]
+            if let key = name(root, "ToUnicode") {
+                // A directly named table has no local overrides. Reuse the
+                // inherited-map path so edits embed a self-contained stream.
+                layers = [CMapLayer(bytes: Data(), writingMode: nil, parentName: key, hasParentStream: false)]
+            } else {
+                layers = try CMapLayer.resolve(require(stream(root, "ToUnicode")))
+            }
             let map = try UnicodeMap(layers: layers, width: simple ? 1 : cidEncoding == nil ? 2 : 0)
             inheritedUnicode = map.inherited
             unicode = map.values
