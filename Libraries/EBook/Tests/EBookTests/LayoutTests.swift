@@ -6000,3 +6000,56 @@ extension LayoutTests {
         XCTAssertEqual(Array(small.bytes), [192, 128, 128, 192])
     }
 }
+
+extension LayoutTests {
+    func testHighlightPaletteAndUnderline() throws {
+        let swatches = LayoutDecoration.Color.allCases.map { $0.epubColor().channels }
+        let rgb = swatches.map { c in [c.x, c.y, c.z].map { Int(($0 * 255).rounded()) } }
+        XCTAssertEqual(rgb, [[239, 208, 57], [153, 220, 130], [149, 185, 255], [255, 155, 180], [197, 175, 251]])
+        let green = LayoutDecoration.Color.green
+        XCTAssertEqual(green.highlightBackground(theme: .light).channels.y, 223.0 / 255, accuracy: 0.001)
+        XCTAssertLessThan(green.highlightBackground(theme: .dark).channels.w, 0.5)
+        let book = try LayoutBook(["<p>Underline</p>"])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: .init(width: 500, height: 300), appearance: .init(columns: .single)))
+        let mark = EBookLayout.Highlight(markID: "line", range: 0..<9, color: green, style: .underline)
+        let snapshot = try XCTUnwrap(EBookTextPageSnapshot(.init(layout: layout, index: 0, highlights: [mark])))
+        let bar = try XCTUnwrap(snapshot.highlightBoxes.first?.first)
+        XCTAssertLessThanOrEqual(bar.height, 2.5)
+        XCTAssertGreaterThan(bar.width, bar.height)
+    }
+
+    func testHighlightBandsRespectLinesAndMixedFonts() throws {
+        let book = try LayoutBook(["""
+        <p style="line-height: 1.6">Start <span style="font-size: 125%; font-family: monospace">Code</span> end<br/>Next line</p>
+        """])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: .init(width: 500, height: 300), appearance: .init(columns: .single)))
+        let text = layout.chapter.text.string as NSString
+        let all = 0..<text.length
+        let cells = layout.selectionRects(for: all, onPage: 0)
+        let bands = layout.highlightBands(for: all, onPage: 0)
+        XCTAssertEqual(bands.count, 2)
+        let first = try XCTUnwrap(bands.first)
+        XCTAssertGreaterThan(first.radius, 0)
+        XCTAssertLessThan(first.rect.maxY, try XCTUnwrap(bands.last).rect.minY)
+        for word in ["Start", "Code", "end"] {
+            let match = text.range(of: word)
+            let range = match.location..<NSMaxRange(match)
+            let raw = try XCTUnwrap(layout.selectionRects(for: range, onPage: 0).first)
+            let band = try XCTUnwrap(layout.highlightBands(for: range, onPage: 0).first)
+            XCTAssertEqual(band.rect.minY, first.rect.minY)
+            XCTAssertEqual(band.rect.maxY, first.rect.maxY)
+            XCTAssertEqual(band.rect.minX, raw.minX, accuracy: 0.001)
+            XCTAssertEqual(band.rect.maxX, raw.maxX, accuracy: 0.001)
+            XCTAssertGreaterThan(band.rect.height, raw.height)
+        }
+        let mark = EBookLayout.Highlight(markID: "saved", range: all, color: .green)
+        let page = EBookNativePage(layout: layout, index: 0, highlights: [mark])
+        let snapshot = try XCTUnwrap(EBookTextPageSnapshot(page))
+        XCTAssertEqual(snapshot.highlightBoxes, [bands.map(\.rect)])
+        XCTAssertEqual(layout.selectionRects(for: all, onPage: 0), cells)
+        XCTAssertTrue(layout.highlightBands(for: 0..<0, onPage: 0).isEmpty)
+        XCTAssertTrue(layout.highlightBands(for: all, onPage: -1).isEmpty)
+    }
+}

@@ -161,6 +161,8 @@ if [[ -n ${EBOOK_PBRT4_FIXTURE:-} ]]; then
     xcrun devicectl device install app --device "$device" "$app"
     xcrun devicectl device process launch --terminate-existing --device "$device" --console "$id" metal | tee "$base/formula.log"
     grep -q 'FORMULA done' "$base/formula.log"
+    xcrun devicectl device process launch --terminate-existing --device "$device" --console "$id" highlight | tee "$base/highlight.log"
+    grep -q 'FORMULA done' "$base/highlight.log"
     xcrun devicectl device copy from --device "$device" --domain-type appDataContainer \
         --domain-identifier "$id" --source Library/Caches/Formula --destination "$base/screens"
     echo "Formula screenshots in $base/screens"

@@ -1329,6 +1329,7 @@ struct EBookReadingSurface: View {
                             }
                         }
                     }
+                    .onExitCommand { _ = cancelSelectionActions() }
                     .onDisappear {
                         guard let lookupAfterDismissal else { return }
                         self.lookupAfterDismissal = nil
@@ -1377,15 +1378,32 @@ struct EBookReadingSurface: View {
                         } else { highlightSelection(color) }
                     } label: {
                         Circle().fill(Color(cgColor: color.epubColor().systemColor))
-                            .frame(width: 19, height: 19)
-                            .overlay { Circle().strokeBorder(.primary.opacity(color == mark?.color ? 0.8 : 0.18)) }
+                            .frame(width: 15, height: 15)
+                            .overlay {
+                                if mark?.style != .underline, color == mark?.color {
+                                    Circle().strokeBorder(.primary.opacity(0.8))
+                                }
+                            }
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
                     }
                     .accessibilityLabel(Text(color.name))
                     .help(Text(color.name))
                 }
+                Button("Underline", systemImage: "underline") {
+                    if let mark {
+                        if mark.style != .underline {
+                            session.updateTextMark(mark.id, note: nil, color: nil, style: .underline)
+                        }
+                        hideSelectionActions()
+                    } else {
+                        highlightSelection(.yellow, style: .underline)
+                    }
+                }
+                .foregroundStyle(mark?.style == .underline ? Color.accentColor : Color.primary)
+                .help("Underline")
                 Divider().frame(height: 18)
             }
-            Divider().frame(height: 18)
             if let contextLookup {
                 Button("Look Up", systemImage: "book") {
                     guard let selection = session.selectedLocation else { return }
@@ -1432,8 +1450,6 @@ struct EBookReadingSurface: View {
                 }
                 .help("Delete Highlight")
             }
-            Button("Cancel", systemImage: "xmark") { _ = cancelSelectionActions() }
-                .keyboardShortcut(.escape, modifiers: [])
         }
         .buttonStyle(.borderless)
         .labelStyle(.iconOnly)
@@ -1482,9 +1498,9 @@ struct EBookReadingSurface: View {
         return true
     }
 
-    private func highlightSelection(_ color: ReaderTextMark.Color) {
+    private func highlightSelection(_ color: ReaderTextMark.Color, style: ReaderTextMark.Style? = nil) {
         guard session.hasCompletedSelection else { return }
-        session.addTextMark(color: color)
+        session.addTextMark(color: color, style: style)
         hideSelectionActions()
         session.dismissSelection()
     }
@@ -1780,7 +1796,7 @@ struct EBookReadingSurface: View {
                     applyPadMarkup(to: mark, color: color)
                 } label: {
                     Circle()
-                        .fill(Color(cgColor: color.epubColor(alpha: 0.78).systemColor))
+                        .fill(Color(cgColor: color.epubColor().systemColor))
                         .frame(width: 22, height: 22)
                         .overlay {
                             if selected { Image(systemName: "checkmark").font(.caption2.weight(.semibold)).foregroundStyle(.black) }
@@ -3298,23 +3314,23 @@ private struct EBookSelectionOverlay: View {
                     let bar = table?.pageRect(caret.bookRect).platformRect ?? caret
                     context.fill(Path(bar), with: .color(Color(red: 0.05, green: 0.46, blue: 0.98)))
                 }
-                if let range {
-                    let rects = table.map { layout.tableSelectionRects(for: range, onPage: index).map($0.pageRect) }
-                        ?? layout.selectionRects(for: range, onPage: index)
+                let background: (Range<Int>) -> Path = { range in
                     var path = Path()
-                    for rect in rects where !rect.isEmpty { path.addRect(rect.platformRect) }
-                    context.fill(path, with: .color(ink))
+                    for band in layout.highlightBands(for: range, onPage: index, tableOffset: tableOffset) {
+                        path.addRoundedRect(in: band.rect.platformRect,
+                                            cornerSize: CGSize(width: band.radius, height: band.radius))
+                    }
+                    return path
                 }
+                if let range { context.fill(background(range), with: .color(ink)) }
                 // The old raster remains visible while a new mark is saved.
                 if let previous {
                     for mark in highlights {
                         guard let id = mark.markID, !previous.contains(id) else { continue }
                         let rgba = mark.color.epubColor(alpha: 0.40).channels
-                        let color = mark.style == .underline ? ink :
-                            Color(red: rgba.x, green: rgba.y, blue: rgba.z, opacity: rgba.w)
-                        for rect in layout.selectionRects(for: mark.range, onPage: index) {
-                            context.fill(Path(rect.platformRect), with: .color(color))
-                        }
+                        guard mark.style != .underline else { continue }
+                        let color = Color(red: rgba.x, green: rgba.y, blue: rgba.z, opacity: rgba.w)
+                        context.fill(background(mark.range), with: .color(color))
                     }
                 }
             }

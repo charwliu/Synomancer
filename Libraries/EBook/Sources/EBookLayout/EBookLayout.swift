@@ -2984,13 +2984,19 @@ public final class EBookLayout {
      * @param drawing 固定版式绘制上下文。
      * @return 包含每段选区几何及绘制/裁切参数的元组数组。
      */
-    private func fixedSelection(_ selection: Range<Int>, columns: [Column], drawing: FixedDrawing)
-        -> [(rect: Rect2D, transform: Affine2D, clip: Rect2D, pathClip: BookPath?, warp: EBookFixedPage.TextWarp?)] {
+    private func fixedSelection(_ selection: Range<Int>, columns: [Column], drawing: FixedDrawing, rounded: Bool = false)
+        -> [(rect: Rect2D, radius: Double, transform: Affine2D, clip: Rect2D, pathClip: BookPath?, warp: EBookFixedPage.TextWarp?)] {
         columns.flatMap { column in
             let transform = column.transform.concatenating(drawing.transform)
             let clip = column.clipInPage.map { $0.applying(drawing.transform).intersection(drawing.rect) } ?? drawing.rect
             let pathClip = column.clipPathInPage.map { EBookSVGClips.map($0, through: drawing.transform) }
-            return selectionRects(for: selection, in: [column]).map { ($0, transform, clip, pathClip, column.warp) }
+            // Keep warped text on its original contour, including per-glyph clipping.
+            if rounded, column.warp == nil {
+                return highlightBands(for: selection, columns: [column]).map {
+                    ($0.rect, $0.radius, transform, clip, pathClip, column.warp)
+                }
+            }
+            return selectionRects(for: selection, in: [column]).map { ($0, 0.0, transform, clip, pathClip, column.warp) }
         }
     }
 
@@ -3161,6 +3167,75 @@ public final class EBookLayout {
         return selectionRects(for: selection, in: columns, underline: underline)
     }
 
+    public struct HighlightBand {
+        public let rect: Rect2D
+        public let radius: Double
+    }
+
+    /// Paint geometry only. Keep the original cells for caret placement, links and hit testing.
+    public func highlightBands(for range: Range<Int>, onPage index: Int, tableOffset: Double = 0) -> [HighlightBand] {
+        guard pages.indices.contains(index), !range.isEmpty, range.lowerBound >= 0,
+              range.upperBound <= chapter.text.length else { return [] }
+        let page = pages[index]
+        return highlightBands(for: range, columns: page.columns, table: page.table,
+                              viewport: page.table?.viewport(at: tableOffset))
+    }
+
+    private func highlightBands(for range: Range<Int>, columns source: [Column], table: TablePage? = nil,
+                                viewport: TableViewport? = nil) -> [HighlightBand] {
+        let columns = table?.fragment.cells.filter { range.overlaps($0.source.range) }
+            .map { Column(bounds: $0.rect, lines: $0.lines) } ?? source
+        var bands = [HighlightBand]()
+        _ = selectionRects(for: range, in: columns) { rect, radius in
+            let box = viewport?.pageRect(rect) ?? rect
+            if !box.isEmpty {
+                bands.append(HighlightBand(rect: box, radius: min(radius, box.width / 2, box.height / 2)))
+            }
+        }
+        return bands
+    }
+
+    private func paintBands(_ cells: ArraySlice<Rect2D>, in column: Column, row: Int,
+                            emit: (Rect2D, Double) -> Void) {
+        guard !cells.isEmpty else { return }
+        let line = column.lines[row]
+        let horizontal = line.mode == .horizontal
+        func start(_ r: Rect2D) -> Double { horizontal ? r.minX : r.minY }
+        func low(_ r: Rect2D) -> Double { horizontal ? r.minY : r.minX }
+        func high(_ r: Rect2D) -> Double { horizontal ? r.maxY : r.maxX }
+        let em = line.hb?.fragments.lazy.map { $0.style.font.size }.max() ?? (high(line.bounds) - low(line.bounds))
+        var lower = low(line.bounds) - 0.1 * em
+        var upper = high(line.bounds) + 0.1 * em
+        // Divide available leading between neighbors, leaving a visible gap even
+        // when a taller inline font consumes most of the line spacing.
+        for neighbor in [row - 1, row + 1] where column.lines.indices.contains(neighbor) {
+            let other = column.lines[neighbor]
+            guard other.mode == line.mode else { continue }
+            let separation = (low(other.bounds) + high(other.bounds) - low(line.bounds) - high(line.bounds)) / 2
+            if separation > 0 {
+                upper = min(upper, (high(line.bounds) + low(other.bounds)) / 2 - 0.05 * em)
+            } else if separation < 0 {
+                lower = max(lower, (low(line.bounds) + high(other.bounds)) / 2 + 0.05 * em)
+            }
+        }
+        guard upper > lower else { return }
+        var pending: Rect2D?
+        for cell in cells.sorted(by: { start($0) < start($1) }) {
+            let band = horizontal
+                ? Rect2D(x: cell.minX, y: lower, width: cell.width, height: upper - lower)
+                : Rect2D(x: lower, y: cell.minY, width: upper - lower, height: cell.height)
+            let box = band.intersection(column.bounds)
+            guard !box.isEmpty else { continue }
+            if let last = pending, last.insetBy(dx: -0.01, dy: -0.01).intersects(box) {
+                pending = last.union(box)
+            } else {
+                if let last = pending { emit(last, em * 0.2) }
+                pending = box
+            }
+        }
+        if let pending { emit(pending, em * 0.2) }
+    }
+
     /**
      * @brief 在给定文本栏列表内计算逻辑文本范围（自动向完整公式边界扩展）对应的选区或下划线矩形。
      *
@@ -3169,13 +3244,14 @@ public final class EBookLayout {
      * @param underline 是否将结果转为下划线细条矩形，默认为 `false`。
      * @return 栏坐标系下的非空矩形数组。
      */
-    private func selectionRects(for selection: Range<Int>, in columns: [Column], underline: Bool = false) -> [Rect2D] {
+    private func selectionRects(for selection: Range<Int>, in columns: [Column], underline: Bool = false,
+                                background: ((Rect2D, Double) -> Void)? = nil) -> [Rect2D] {
         let selection = chapter.expandingFormulas(in: selection)
         let start = text.layoutOffset(forSource: selection.lowerBound, affinity: .after)
         let end = text.layoutOffset(forSource: selection.upperBound, affinity: .before)
         var rectangles: [Rect2D] = []
         for column in columns {
-            for line in column.lines where start < line.layoutRange.upperBound && end > line.layoutRange.lowerBound {
+            for (row, line) in column.lines.enumerated() where start < line.layoutRange.upperBound && end > line.layoutRange.lowerBound {
                 let firstRect = rectangles.count
                 let formulas = formulaPlacements(on: line).filter { selection.overlaps($0.item.formula.range) }
                 rectangles += formulas.map { $0.rect.intersection(column.bounds) }.filter { !$0.isEmpty }
@@ -3228,7 +3304,9 @@ public final class EBookLayout {
                         }
                     }
                 }
-                if underline {
+                if let background {
+                    paintBands(rectangles[firstRect...], in: column, row: row, emit: background)
+                } else if underline {
                     for index in firstRect..<rectangles.count {
                         rectangles[index] = underlineRect(rectangles[index], mode: line.mode)
                     }
@@ -3338,9 +3416,9 @@ public final class EBookLayout {
                                        svgImageElement: svgElement, decodeSize: decodeSize)
             }
             builder.commands.append(.restore)
-            func overlay(_ range: Range<Int>, color: RGBColor, underline: Bool) throws {
+            func overlay(_ range: Range<Int>, color: RGBColor, underline: Bool, rounded: Bool) throws {
                 guard range.lowerBound >= 0, range.upperBound <= chapter.text.length, !range.isEmpty else { return }
-                for item in fixedSelection(range, columns: page.columns, drawing: fixed) {
+                for item in fixedSelection(range, columns: page.columns, drawing: fixed, rounded: rounded && !underline) {
                     guard !item.clip.isEmpty else { continue }
                     builder.commands.append(.save)
                     try builder.clip(BookPath(rect: item.clip, transform: nil))
@@ -3350,12 +3428,16 @@ public final class EBookLayout {
                     if let warp = item.warp {
                         let path = warp.outline(BookPath(rect: rect, transform: nil))
                         builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), path.elements))
+                    } else if item.radius > 0 {
+                        try builder.fill(color, in: HighlightBand(rect: rect, radius: item.radius))
                     } else { try builder.fill(color, in: rect) }
                     builder.commands.append(.restore)
                 }
             }
-            for mark in highlights { try overlay(mark.range, color: mark.ink, underline: mark.style == .underline) }
-            if let selection { try overlay(selection, color: LayoutDecoration.selectionInk, underline: false) }
+            for mark in highlights {
+                try overlay(mark.range, color: mark.ink, underline: mark.style == .underline, rounded: mark.markID != nil)
+            }
+            if let selection { try overlay(selection, color: LayoutDecoration.selectionInk, underline: false, rounded: true) }
             if let rubyMatch {
                 for rect in rubySearchRects(for: rubyMatch, onPage: index) {
                     try builder.fill(LayoutDecoration.selectionInk, in: rect)
@@ -3465,6 +3547,14 @@ public final class EBookLayout {
         }
         var highlightRects = [[Rect2D]]()
         for highlight in highlights {
+            if highlight.markID != nil, highlight.style != .underline {
+                let bands = highlightBands(for: highlight.range, columns: page.columns, table: dedicated,
+                                           viewport: tableViewport ?? dedicated?.viewport(at: 0))
+                let background = highlight.color.highlightBackground(theme: configuration.appearance.theme)
+                for band in bands { try builder.fill(background, in: band) }
+                highlightRects.append(bands.map(\.rect))
+                continue
+            }
             let rects = markupRects(highlight.range, underline: highlight.style == .underline)
             for rect in rects { try builder.fill(highlight.ink, in: rect) }
             highlightRects.append(rects)
@@ -6594,14 +6684,23 @@ public extension LayoutDecoration.Color {
      * @return 用于高亮或下划线绘制的 `RGBColor`。
      */
     func epubColor(alpha: Double = 1) -> RGBColor {
-        let components: (Double, Double, Double) = switch self {
-        case .yellow: (0.95, 0.75, 0.13)
-        case .green: (0.20, 0.73, 0.38)
-        case .blue: (0.21, 0.61, 0.96)
-        case .pink: (0.94, 0.37, 0.62)
-        case .purple: (0.62, 0.43, 0.92)
+        // Menu swatches converted from the reference display profile to sRGB.
+        let rgb: (Double, Double, Double) = switch self {
+        case .yellow: (239, 208, 57)
+        case .green: (153, 220, 130)
+        case .blue: (149, 185, 255)
+        case .pink: (255, 155, 180)
+        case .purple: (197, 175, 251)
         }
-        return RGBColor(red: components.0, green: components.1, blue: components.2, alpha: alpha)
+        return RGBColor(red: rgb.0 / 255, green: rgb.1 / 255, blue: rgb.2 / 255, alpha: alpha)
+    }
+
+    /// Reflowable text is painted on top of these bands. Keep pale text legible on dark paper.
+    func highlightBackground(theme: LayoutAppearance.Theme) -> RGBColor {
+        if theme == .dark { return epubColor(alpha: 0.35) }
+        // The green page sample has a Display P3 profile distinct from the menu.
+        if self == .green { return RGBColor(red: 131.0 / 255, green: 223.0 / 255, blue: 118.0 / 255, alpha: 1) }
+        return epubColor()
     }
 }
 
@@ -6795,5 +6894,13 @@ extension EBookLayout.Line {
 extension EBookLayout.Line {
     func drawEmbeddedText(in context: any BookCanvas) {
         if let hb { EBookHBText.draw(hb, at: baseline, in: context) }
+    }
+}
+
+private extension EBookPageArtwork.Builder {
+    mutating func fill(_ color: RGBColor, in band: EBookLayout.HighlightBand) throws {
+        let path = BookPath(roundedRect: band.rect, cornerWidth: band.radius,
+                            cornerHeight: band.radius, transform: nil)
+        commands.append(.fillPath(try Self.ink(color), path.elements))
     }
 }
