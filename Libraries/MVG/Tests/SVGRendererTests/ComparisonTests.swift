@@ -7588,8 +7588,31 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallClippedImageTileDiskCoverage() async throws {
+        // Clip the output across a repeated disk, leaving the tile source intact.
+        for replacement in [false, true] {
+            let image = replacement ? "ink" : "opaque"
+            let (ink, matte) = replacement ? ("image", "SourceGraphic") : ("SourceGraphic", "image")
+            try await checkTiledDisks("clipped-\(image)-tile", [
+                (-8, 8, "feOffset in='disk' dx='-8' dy='8'"),
+                (8, -8, "feOffset in='disk' dx='8' dy='-8'")
+            ], setup: """
+                <feImage href="#\(image)" result="image"/>
+                <feImage href="#corner" result="corner"/>
+                <feComposite in="\(ink)" in2="\(matte)" operator="in" result="masked"/>
+                <feBlend in="masked" in2="corner" mode="multiply" result="disk"/>
+                """, definitions: """
+                <rect id="opaque" width="128" height="96" fill="lime"/>
+                <rect id="corner" width="12" height="12" fill="red"/>
+                """, diskAsImage: replacement, clipWidth: 103)
+        }
+    }
+
     private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)],
-                                 setup: String = "", definitions: String = "", diskAsImage: Bool = false) async throws {
+                                 setup: String = "", definitions: String = "", diskAsImage: Bool = false,
+                                 clipWidth: Int? = nil) async throws {
+        let clip = clipWidth.map { "<clipPath id='crop'><rect width='\($0)' height='96'/></clipPath>" } ?? ""
+        let attribute = clipWidth == nil ? "" : "clip-path='url(#crop)'"
         let ink: SIMD4<Double> = [51, 153, 221, 255]
         for alpha in [1.0, 0.8] {
             let disk = #"<circle cx="64" cy="48" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
@@ -7602,13 +7625,13 @@ extension ComparisonTests {
                 let label = "small-\(name)-\(dx)-\(dy)-\(alpha)"
                 let drawing = try scene("""
                 <svg width="128" height="96">
-                  <defs>\(definitions)\(images)</defs>
+                  <defs>\(definitions)\(images)\(clip)</defs>
                   <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="96">
                     \(setup)
                     <\(primitive) x="43" y="27" width="40" height="40" result="cell"/>
                     <feTile in="cell"/>
                   </filter>
-                  <g filter="url(#f)">\(sourceGraphic)</g>
+                  <g filter="url(#f)" \(attribute)>\(sourceGraphic)</g>
                 </svg>
                 """)
                 let metal = try await compare(drawing, label: label, replayRegions: [
@@ -7622,11 +7645,12 @@ extension ComparisonTests {
                             // Wrap into the declared cell before undoing the translation.
                             let i = 43 + (x - 43 + 2 * 40) % 40 - dx
                             let j = 27 + (y - 27 + 40) % 40 - dy
-                            let area = diskCoverage(radius: 15, left: abs(Double(i) - 63.5) - 0.5,
-                                                    bottom: abs(Double(j) - 47.5) - 0.5)
+                            let visible = x < (clipWidth ?? 128)
+                            let area = visible ? diskCoverage(radius: 15, left: abs(Double(i) - 63.5) - 0.5,
+                                                              bottom: abs(Double(j) - 47.5) - 0.5) : 0
                             for c in ink.indices {
                                 let value = pixels[(y * 128 + x) * 4 + c]
-                                if value != source[(j * 128 + i) * 4 + c] { changes += 1 }
+                                if value != (visible ? source[(j * 128 + i) * 4 + c] : 0) { changes += 1 }
                                 let expected = Int((ink[c] * alpha * area).rounded())
                                 peak[c] = max(peak[c], abs(Int(value) - expected))
                             }
