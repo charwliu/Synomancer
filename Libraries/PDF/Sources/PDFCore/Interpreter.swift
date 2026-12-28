@@ -41,6 +41,11 @@ func matrix(_ v: [Double]) throws -> CGAffineTransform {
 
 final class Interpreter {
     var state = State()
+    var maskSamples = [Stream: Data]()
+    var stencilImages = [StencilImage: ImageID]()
+    var procedures = [Stream: Type3Font.Body]()
+    var type3Stencil: Bool?
+    var procedureRanges = [Int: Int]()
     var commands = [PageCommand]()
     var reading = false
     var corrections: CorrectionIndex?
@@ -144,6 +149,13 @@ final class Interpreter {
                                 ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible, vertical: metric))
                             continue
                         }
+                        if let type3 = font.type3 {
+                            if visible {
+                                try drawProcedure(font, type3, code: code, transform: t, resources: resources, depth: depth)
+                            }
+                            glyphs.append(PageGlyph(code: code, id: GlyphID(UInt32(code)), transform: t, visible: visible))
+                            continue
+                        }
                         if font.source == nil || (!state.visible && font.hasNamedOutlines) {
                             guard !state.visible else { throw PDFUnsupported("visible text requires glyph outlines") }
                             glyphs.append(PageGlyph(code: code & 65535, id: GlyphID(UInt32(font.cidEncoding?.cids[code] ?? code)), transform: t, visible: false))
@@ -224,6 +236,15 @@ final class Interpreter {
             if ordinal % 256 == 0 { try Task.checkCancellation() }
             guard ordinal <= 200000 else { throw PDFUnsupported("operation budget") }
             do {
+                if let stencil = type3Stencil {
+                    switch op {
+                    case "BT", "Tf", "Tj", "TJ", "BMC", "BDC":
+                        throw PDFUnsupported("nested Type 3 text or marked content")
+                    case "cs", "CS", "sc", "SC", "scn", "SCN", "g", "G", "rg", "RG", "k", "K":
+                        if stencil { throw PDFUnsupported("color in Type 3 stencil") }
+                    default: break
+                    }
+                }
                 switch op {
                 case "BX":
                     try arity(0)
@@ -437,7 +458,11 @@ final class Interpreter {
                         movement.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
                                      matrix: state.ctm, bounds: bounds, kind: form == nil ? .image : .form)
                     }
-                case "BI", "ID", "EI", "sh", "d0", "d1":
+                case "BI":
+                    try arity(0)
+                    try inlineStencil(&lexer)
+                    operandStart = lexer.i
+                case "ID", "EI", "sh", "d0", "d1":
                     // Known operators cannot be discarded inside a compatibility section.
                     throw PDFUnsupported("unsupported operator")
                 default:

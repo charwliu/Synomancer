@@ -1144,6 +1144,150 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture(visible, ocr: true)))
     }
 
+    private func type3Sample(_ text: String, rotation: Int = 0,
+                             first: String = "6 0 0 0 5 7 d1 0 0 1 7 re f 4 0 1 7 re f",
+                             second: String = "6 0 d0 0 0 1 rg 0 0 5 7 re f",
+                             matrix: String = ".1 0 0 .1 0 0") -> Data {
+        func body(_ content: String, fields: String = "") -> String {
+            "<< \(fields) /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"
+        }
+        return fixture("1 0 0 rg BT /T 20 Tf 16 30 Td \(text) ET 66 30 4 14 re f",
+            rotation: rotation, annotation: "/Resources << /Font << /T 10 0 R >> >>", extraObjects: [
+                """
+                << /Type /Font /Subtype /Type3 /Name /T /FontBBox [0 -2 6 7] /FontMatrix [\(matrix)]
+                /Encoding << /Type /Encoding /Differences [65 /A /B /C /D] >>
+                /CharProcs << /A 11 0 R /B 12 0 R /C 13 0 R /D 14 0 R >>
+                /FirstChar 65 /LastChar 68 /Widths [6 6 6 6] /ToUnicode 15 0 R
+                /Resources << /XObject << /Dot 16 0 R >> >> >>
+                """,
+                body(first), body(second),
+                body("6 0 0 0 5 7 d1 5 0 0 7 0 0 cm /Dot Do"),
+                body("6 0 0 0 5 7 d1 5 0 0 7 0 0 cm BI /W 3 /H 2 /IM true /D [1 0] ID EI EI"),
+                body("4 beginbfchar <41> <0041> <42> <0042> <43> <0043> <44> <0044> endbfchar"),
+                body("45 49>", fields: "/Type /XObject /Subtype /Image /Width 3 /Height 2 /ImageMask true /Decode [1 0] /Filter /ASCIIHexDecode")
+            ])
+    }
+
+    @MainActor func testType3TextGeometryMetalAndEditing() async throws {
+        for angle in [0, 90, 180, 270] {
+            let source = type3Sample("[(A) 50 (B)] TJ", rotation: angle)
+            let control = fixture("1 0 0 rg 16 30 2 14 re f 24 30 2 14 re f q 0 0 1 rg 27 30 10 14 re f Q 66 30 4 14 re f",
+                                  rotation: angle)
+            let scene = try program(source)
+            XCTAssertEqual(scene.glyphs.map(\.code), [65, 66])
+            XCTAssertEqual(scene.procedureRanges.count, 2)
+            let t = scene.glyphs.map(\.transform)
+            XCTAssertEqual(hypot(t[0].tx - t[1].tx, t[0].ty - t[1].ty), 11, accuracy: 0.0001)
+            let reader = try PDFReadingDocument(data: source)
+            let hits = try await reader.find("AB")
+            XCTAssertEqual(hits.count, 1)
+            let actual = try await PDFMetalDocument(data: source).pageImage(page: 1, width: 320)
+            let expected = try await PDFMetalDocument(data: control).pageImage(page: 1, width: 320)
+            XCTAssertEqual(try XCTUnwrap(actual.dataProvider?.data) as Data,
+                           try XCTUnwrap(expected.dataProvider?.data) as Data)
+        }
+        let repeated = try program(type3Sample("(CCDD) Tj 0 1 0 rg (CD) Tj"))
+        XCTAssertEqual(repeated.resources.images.count, 2)
+        XCTAssertEqual(repeated.procedureRanges.count, 6)
+        let editor = try PDFEditingDocument(data: type3Sample("(ABCD) Tj"))
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "DCBA")
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "DCBA")
+        let scene = try program(saved)
+        XCTAssertEqual(scene.glyphs.map(\.code), [68, 67, 66, 65])
+        XCTAssertEqual(scene.resources.images.count, 1)
+        let mask = try XCTUnwrap(scene.resources.images.values.first)
+        XCTAssertEqual(mask.bytes, [0,0,0,0, 255,0,0,255, 0,0,0,0, 0,0,0,0, 255,0,0,255, 0,0,0,0])
+        _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 320)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("type3-edited.pdf"))
+        }
+        let updated = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(try XCTUnwrap(updated.first), "CAB")])
+        let shorter = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: shorter).text(1).text, "CAB")
+    }
+
+    func testType3FontRetainsProceduresAfterCacheRelease() throws {
+        let font = try autoreleasepool { () throws -> PageFont in
+            let data = type3Sample("(AB) Tj")
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let page = try XCTUnwrap(doc.page(at: 1))
+            let resources = try XCTUnwrap(dict(XCTUnwrap(page.dictionary), "Resources"))
+            let fonts = try XCTUnwrap(dict(resources, "Font"))
+            return try PageFontCache().load(XCTUnwrap(dict(fonts, "T")), page: page)
+        }
+        XCTAssertTrue(font.canReplace(66))
+        let glyph = try Type3Font.Body(font.procedure(66))
+        XCTAssertEqual(glyph.width, 6)
+        XCTAssertFalse(glyph.stencil)
+    }
+
+    func testInlineStencilFiltersAndRowPadding() throws {
+        let header = "0 1 0 rg BI /W 3 /H 2 /IM true /BPC 1 "
+        let raw = fixture(header + "ID EI EI")
+        let hex = fixture(header + "/Filter /ASCIIHexDecode ID 45 49> EI")
+        var compressed = fixture(header + "/F /Fl ID 0123456789 EI")
+        let payload = try XCTUnwrap(compressed.range(of: Data("0123456789".utf8)))
+        compressed.replaceSubrange(payload, with: [120, 156, 115, 245, 4, 0, 0, 213, 0, 143])
+        for sample in [raw, hex, compressed] {
+            let scene = try program(sample)
+            let image = try XCTUnwrap(scene.resources.images.values.first)
+            let row: [UInt8] = [0,255,0,255, 0,0,0,0, 0,255,0,255]
+            XCTAssertEqual(image.bytes, row + row)
+        }
+        compressed[payload.lowerBound + 2] ^= 1
+        XCTAssertThrowsError(try program(compressed))
+        for value in ["/F /AHx ID 45> EI", "/F /AHx ID 454900> EI", "/F /Fl ID xxx EI",
+                      "/W 5 ID EI EI", "/D [0 .5] ID EI EI"] {
+            XCTAssertThrowsError(try program(fixture(header + value)), value)
+        }
+    }
+
+    func testType3RedactionRemovesWholeGlyphAndMask() throws {
+        for angle in [0, 90, 180, 270] {
+            func redact(_ text: String) throws -> PageProgram {
+                let result = try PDFRedactedCopy(source: type3Sample(text, rotation: angle), pageCount: 1,
+                    regions: [1: [CGRect(x: 16, y: 30, width: 1, height: 2)]], style: .blackout, resolution: .native)
+                return try program(result.data)
+            }
+            let reference = try redact("[-600 (B)] TJ")
+            for text in ["(AB) Tj", "(CB) Tj", "(DB) Tj"] {
+                let page = try redact(text)
+                XCTAssertTrue(page.resources.images.isEmpty)
+                XCTAssertTrue(page.glyphs.isEmpty)
+                let paths = [reference, page].map { scene in
+                    scene.commands.map { command in
+                        if case .path(let elements, _) = command { return elements }
+                        return []
+                    }.filter { !$0.isEmpty }
+                }
+                XCTAssertEqual(paths[0], paths[1])
+            }
+        }
+    }
+
+    @MainActor func testType3RejectsInvalidProceduresAndPreservesRevision() async throws {
+        for procedure in ["", "0 0 m 6 0 d0", "6 0 d0 q", "7 0 d0", "6 1 d0",
+                          "6 0 0 0 5 7 d1 0 g", "6 0 d0 BT /T 12 Tf (A) Tj ET",
+                          "6 0 d0 BI /W 10 /H 3 /IM true ID X EI", "6 0 d0 BI /IM true /W 1 /H 1 ID X XY"] {
+            XCTAssertThrowsError(try program(type3Sample("(A) Tj", first: procedure)), procedure)
+        }
+        let data = type3Sample("(A) Tj", second: "6 0 d0 /Missing Do")
+        let editor = try PDFEditingDocument(data: data)
+        let runs = try await editor.bodyRuns(page: 1)
+        do {
+            try await editor.correct(XCTUnwrap(runs.first), text: "B")
+            XCTFail("A broken procedure cannot be published")
+        } catch is PDFUnsupported {}
+        let unchanged = await editor.data
+        XCTAssertEqual(unchanged, data)
+        let hidden = try program(type3Sample("3 Tr (AB) Tj"))
+        XCTAssertTrue(hidden.procedureRanges.isEmpty)
+        XCTAssertTrue(hidden.glyphs.allSatisfy { !$0.visible })
+    }
+
     func testCFFMissingOutlinesPreserveInvisibleTextOnly() throws {
         let map = "1 beginbfchar <41> <4E2D> endbfchar"
         func sample(_ mode: Int) -> Data {

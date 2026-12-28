@@ -38,6 +38,8 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - 字体编码和 `ToUnicode` 可通过 `/UseCMap` 继承文档内嵌的映射流。先读取父映射，子映射可覆盖同一字符码。字体编码还可用 `Identity-H`、`Identity-V` 作为命名基表。未内嵌的其他命名资源无法解析。继承链最多 8 层，解码后的映射流总计最多 4 MiB。循环引用、同层重复映射或基表名称冲突均会报错。单次或批量替换正文时，仅为目标页中参与编辑的字体展开继承映射，其他引用仍保留原字体。
 - 竖排识别 `WMode 1`，按 `DW2`、`W2` 计算每个字形的原点和纵向位移。搜索和选区沿列定位。替换较短的竖排正文会保留后续文字位置，超出原列长度的替换会被拒绝。移动竖排文字对象时，若同一行混排造成游标同时偏离两轴，无法安全恢复行矩阵时会拒绝写入。
 - 支持 `FontFile3` 中带 TrueType 或 CFF1 轮廓的 OpenType 字体，也支持裸 `Type1C` 和 `CIDFontType0C`。CID 字体按内嵌字符集查找字形。简单 CFF 字体可按 Standard、WinAnsi、MacRoman、字体内置的自定义编码和 PDF `Differences` 查找字形。提取文字时优先使用 `ToUnicode`，缺失时按已知字形名解码。CFF2、裸 CFF 的自定义 FontMatrix 和 ExpertEncoding 尚未支持。
+- Type 3 字体可通过 `CharProcs` 绘制彩色字形（`d0`）和继承文字颜色的模板字形（`d1`）。支持横向正字宽轴的 `FontMatrix`、路径、局部资源和一位图像模板。可搜索、选择和替换有字符映射的文字。保存正文编辑前会重建目标页绘图指令，拒绝无法绘制的替换字形。字形内部嵌套文字和标记内容暂不支持。
+- 一位图像模板支持外部 XObject 和内联 `BI … ID … EI`。内联模板支持原始字节、Flate 和 ASCIIHex，按行补齐字节并遵循 `Decode` 反向设置。原生涂黑根据实际绘制范围整字移除 Type 3 的路径和图像。
 - MVG 可在同一行绘制矢量轮廓和 HarfBuzz 能读取的 PNG 位图字形。原生涂黑仍要求可用的字形轮廓。
 - 页面解释器支持标记点 `MP` 和 `DP`、平坦度提示 `i` 和嵌套的 `BX`、`EX` 兼容区段。兼容区段允许跳过未知扩展指令。已知但未实现的绘制操作、错误参数和未闭合区段仍会报错。
 - `findString` 逐页搜索。`findString(_:fromSelection:withOptions:)` 从已选范围之后查找首个匹配，指定 `.backwards` 时从范围之前向前查找。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。

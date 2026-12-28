@@ -1,0 +1,98 @@
+import CoreGraphics
+import Foundation
+import GraphicsCore
+import GraphicsCoreCG
+
+/// Editing runs can outlive the page cache. Keep the owner of the resource pointers alive.
+struct Type3Font {
+    private let owner: CGPDFPage
+    let transform: CGAffineTransform
+    let bounds: CGRect
+    let procedures: Dict
+    let resources: Dict?
+
+    init(_ root: Dict, page: CGPDFPage) throws {
+        owner = page
+        transform = try matrix(numbers(list(root, "FontMatrix"), 6))
+        guard transform.b == 0, transform.a > 0 else { throw PDFUnsupported("Type 3 advance axis") }
+        let box = try numbers(list(root, "FontBBox"), 4)
+        bounds = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).applying(transform)
+        procedures = try require(dict(root, "CharProcs"), "Type 3 CharProcs")
+        resources = dict(root, "Resources")
+        guard !has(root, "Resources") || resources != nil else { throw PDFUnsupported("Type 3 resources") }
+    }
+
+    struct Body {
+        let content: Data
+        let stencil: Bool
+        let width: Double
+
+        init(_ stream: Stream) throws {
+            let bytes = try decoded(stream)
+            guard bytes.count <= 4 << 20 else { throw PDFUnsupported("Type 3 procedure size") }
+            let (start, values) = try bytes.withUnsafeBytes { raw -> (Int, [Double]) in
+                var lexer = Lexer(data: raw)
+                var values = [Double]()
+                while let token = try lexer.next() {
+                    if case .op(let op) = token {
+                        guard (op == "d0" && values.count == 2) || (op == "d1" && values.count == 6),
+                              values[1] == 0 else { throw PDFUnsupported("Type 3 metrics") }
+                        return (lexer.i, values)
+                    }
+                    guard values.count < 6 else { throw PDFUnsupported("Type 3 operands") }
+                    values.append(try token.scalar())
+                }
+                throw PDFUnsupported("missing Type 3 metrics")
+            }
+            width = values[0]
+            stencil = values.count == 6
+            content = bytes.subdata(in: start..<bytes.count)
+        }
+    }
+}
+
+extension PageFont {
+    func procedure(_ code: Int) throws -> Stream {
+        let font = try require(type3)
+        let label = simpleNames?.differences[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph)
+        return try require(stream(font.procedures, require(label, "Type 3 code")), "missing Type 3 procedure")
+    }
+
+    func canReplace(_ code: Int) -> Bool {
+        if type3 != nil { return widths[code] != nil && (try? procedure(code)) != nil }
+        guard let (id, _) = try? glyph(code, darken: false, batch: nil) else { return false }
+        return id.value != 0
+    }
+}
+
+extension Interpreter {
+    func drawProcedure(_ font: PageFont, _ type3: Type3Font, code: Int, transform: CGAffineTransform,
+                       resources: Dict?, depth: Int) throws {
+        let stream = try font.procedure(code)
+        let body: Type3Font.Body
+        if let cached = procedures[stream] {
+            body = cached
+        } else {
+            body = try Type3Font.Body(stream)
+            procedures[stream] = body
+        }
+        guard let width = font.widths[code],
+              abs(body.width * type3.transform.a * 1000 - width) < 0.01 else {
+            throw PDFUnsupported("Type 3 width mismatch")
+        }
+        let saved = state
+        defer {
+            state = saved
+            type3Stencil = nil
+        }
+        type3Stencil = body.stencil
+        state.font = nil
+        // Text geometry has a downward y axis. CharProcs use PDF glyph space.
+        state.ctm = type3.transform.concatenating(CGAffineTransform(scaleX: 1, y: -1)).concatenating(transform)
+        let first = commands.count
+        commands.append(.save)
+        try run(body.content, type3.resources ?? resources, depth: depth + 1)
+        commands.append(.restore)
+        if scale == nil { procedureRanges[first] = commands.count }
+    }
+}

@@ -120,8 +120,13 @@ if shutil.which("pdftotext"):
         if text != b"ABC":
             raise SystemExit(f"Poppler extraction failed for {filename}: {text!r}")
     print("Verified edited Type1C and OpenType CFF text with Poppler")
+    type3 = Path(sys.argv[1]) / "type3-edited.pdf"
+    text = subprocess.check_output(["pdftotext", str(type3), "-"]).strip()
+    if text != b"DCBA":
+        raise SystemExit(f"Type 3 extraction failed: {text!r}")
+    print("Verified edited Type 3 text with Poppler")
 else:
-    print("Skipped Poppler CMap and CFF extraction (pdftotext unavailable)")
+    print("Skipped Poppler text extraction (pdftotext unavailable)")
 
 def page_order(path):
     data = subprocess.check_output(["qpdf", "--json", "--json-key=pages", str(path)])

@@ -93,7 +93,7 @@ final class CorrectionIndex {
             if c == run.characters[i] { encoded.append(old); continue }
             guard let new = reverse[c], !ambiguous.contains(c), font.isWordSpace(new) == font.isWordSpace(old),
                 font.displacement(for: old) == font.displacement(for: new),
-                let (glyph, _) = try? font.glyph(new, darken: false, batch: nil), glyph.value != 0
+                font.canReplace(new)
             else { throw PDFUnsupported("unavailable or different-width glyph") }
             encoded.append(new)
         }
@@ -145,6 +145,11 @@ extension PDFEditingDocument {
         }
     }
 
+    private func verifyProcedures(_ doc: CGPDFDocument, _ number: Int) throws {
+        let page = try require(doc.page(at: number))
+        _ = try PageProgram(page: page, geometry: PageGeometry(page), cache: PageFontCache(), annotations: .omitted)
+    }
+
     public func correct(_ target: PDFBodyRun, text: String) throws {
         guard calculation == nil else { throw PDFUnsupported("calculated form") }
         guard target.revision == revision, text != target.text, text.utf8.count <= 4096 else {
@@ -162,6 +167,7 @@ extension PDFEditingDocument {
         let patch = try store.flattenedCMaps(target.page, runs: [run])
         let candidate = try store.replacingPageStream(target.page, content: content, patch: patch)
         let reopened = try Self.open(candidate)
+        if run.font.type3 != nil { try verifyProcedures(reopened, target.page) }
         let (_, after) = try indexed(reopened, target.page)
         let expected = Array(text).map(String.init)
         guard try PDFObjectStore(candidate).pages == store.pages, reopened.numberOfPages == doc.numberOfPages,
@@ -214,7 +220,7 @@ extension CorrectionIndex.Run {
         }
         for character in value {
             guard !character.isNewline, let code = reverse[character], !ambiguous.contains(character),
-                  let (glyph, _) = try? font.glyph(code, darken: false, batch: nil), glyph.value != 0 else {
+                  font.canReplace(code) else {
                 throw PDFUnsupported("replacement glyph unavailable in this font")
             }
             advance += width(code)
@@ -288,6 +294,9 @@ extension PDFEditingDocument {
         let patch = try store.flattenedCMaps(page, runs: edits.map { index.runs[$0.run.id] })
         let candidate = try store.replacingPageStream(page, content: content, patch: patch)
         let reopened = try Self.open(candidate)
+        if edits.contains(where: { index.runs[$0.run.id].font.type3 != nil }) {
+            try verifyProcedures(reopened, page)
+        }
         let (_, after) = try indexed(reopened, page)
         guard try PDFObjectStore(candidate).pages == store.pages, reopened.numberOfPages == doc.numberOfPages,
               expected.count == after.count else { throw PDFUnsupported("text edit verification") }

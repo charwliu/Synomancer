@@ -30,8 +30,33 @@ extension Interpreter {
             if reading { return nil }
             let w = try integer(d, "Width")
             let h = try integer(d, "Height")
+            var mask: CGPDFBoolean = 0
+            if has(d, "ImageMask") {
+                guard CGPDFDictionaryGetBoolean(d, "ImageMask", &mask) else { throw PDFUnsupported("ImageMask flag") }
+            }
+            if mask != 0 {
+                guard !["ColorSpace", "Mask", "SMask", "OC"].contains(where: { has(d, $0) }),
+                      try !has(d, "BitsPerComponent") || integer(d, "BitsPerComponent") == 1 else {
+                    throw PDFUnsupported("invalid image stencil")
+                }
+                let decode = try has(d, "Decode") ? numbers(list(d, "Decode"), 2) : [0, 1]
+                var interpolate: CGPDFBoolean = 0
+                CGPDFDictionaryGetBoolean(d, "Interpolate", &interpolate)
+                let length = try reserveStencil(w, h)
+                let samples: Data
+                if let cached = maskSamples[s] {
+                    samples = cached
+                } else {
+                    samples = try decoded(s)
+                    guard samples.count == length else { throw PDFUnsupported("image stencil size") }
+                    maskSamples[s] = samples
+                }
+                try stencil(width: w, height: h, samples: samples, decode: decode, smooth: interpolate != 0)
+                return nil
+            }
+            guard type3Stencil != true else { throw PDFUnsupported("color image in Type 3 stencil") }
             guard w > 0, h > 0, w <= (16 << 20) / h, w <= ((256 << 20) - sourcePixels) / h, try integer(d, "BitsPerComponent") == 8,
-                !["Mask", "OC", "ImageMask"].contains(where: { has(d, $0) })
+                !["Mask", "OC"].contains(where: { has(d, $0) })
             else { throw PDFUnsupported("image mask, bits or budget") }
             guard case .solid(let color) = state.fill, color.components.w == 1 else {
                 throw PDFUnsupported("image opacity")

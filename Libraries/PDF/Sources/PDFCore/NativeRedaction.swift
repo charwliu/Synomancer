@@ -161,7 +161,33 @@ extension PageProgram {
                 output.restoreGState()
             }
         }
-        for command in commands {
+        var skipUntil = 0
+        for (index, command) in commands.enumerated() {
+            if index < skipUntil { continue }
+            if !masks.isEmpty, let end = procedureRanges[index] {
+                // Use the actual painted geometry, not a possibly inaccurate FontBBox.
+                var bounds = CGRect.null
+                for item in commands[index..<end] {
+                    switch item {
+                    case .path(let elements, let paint):
+                        var box = try GraphicsCG.path(elements).boundingBoxOfPath
+                        if let pen = paint.style {
+                            let pad = pen.width * max(1, pen.miterLimit)
+                            box = box.insetBy(dx: -pad, dy: -pad)
+                        }
+                        bounds = bounds.union(box)
+                    case .image(_, let transform, _):
+                        bounds = try bounds.union(CGRect(x: 0, y: 0, width: 1, height: 1)
+                            .applying(GraphicsCG.transform(transform)))
+                    case .text: throw PDFUnsupported("nested Type 3 text")
+                    case .save, .restore, .clip: break
+                    }
+                }
+                if !bounds.isNull, try !hits(bounds).isEmpty {
+                    skipUntil = end
+                    continue
+                }
+            }
             try Task.checkCancellation()
             guard let current = clips.last else { throw PDFUnsupported("redaction clip") }
             switch command {

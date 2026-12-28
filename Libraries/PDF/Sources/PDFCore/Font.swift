@@ -27,7 +27,8 @@ final class PageFont {
     private var standardEncoding = false
     private var builtInGlyphs = [Int: UInt32]()
     private var builtInText = [Int: String]()
-    private var simpleNames: SimpleGlyphNames?
+    private(set) var type3: Type3Font?
+    private(set) var simpleNames: SimpleGlyphNames?
     private var mappedOnly = false
     var instance: SIMD2<UInt64> {
         guard let source else { return .zero }
@@ -59,9 +60,9 @@ final class PageFont {
 
     var hasNamedOutlines: Bool { simpleNames != nil }
 
-    init(_ root: Dict, metricsOnly: Bool = false) throws {
+    init(_ root: Dict, page: CGPDFPage, metricsOnly: Bool = false) throws {
         let subtype = name(root, "Subtype")
-        simple = subtype == "TrueType" || subtype == "Type1"
+        simple = subtype == "TrueType" || subtype == "Type1" || subtype == "Type3"
         // Embedded Type 1 fonts can provide all the text metrics and
         // mappings without a drawable outline. Never guess a custom encoding.
         let mappedType1 = subtype == "Type1" && has(root, "Widths") && stream(root, "ToUnicode") != nil
@@ -110,10 +111,15 @@ final class PageFont {
         let font: Dict
         if simple {
             font = root
-            if compact { simpleNames = try SimpleGlyphNames(root) }
+            if subtype == "Type3" {
+                guard has(root, "Encoding") else { throw PDFUnsupported("Type 3 encoding") }
+                type3 = try Type3Font(root, page: page)
+            }
+            if compact || type3 != nil { simpleNames = try SimpleGlyphNames(root) }
             switch simpleNames?.base ?? name(root, "Encoding") {
-            case "StandardEncoding" where compact: standardEncoding = true
+            case "StandardEncoding" where simpleNames != nil: standardEncoding = true
             case nil where compact: standardEncoding = true
+            case nil where type3 != nil: mappedOnly = true
             case "MacRomanEncoding": encoding = .macOSRoman
             case "WinAnsiEncoding": break
             default:
@@ -123,7 +129,21 @@ final class PageFont {
             let first = try integer(root, "FirstChar")
             let a = try require(list(root, "Widths"))
             guard (0...255).contains(first), (1...(256 - first)).contains(CGPDFArrayGetCount(a)) else { throw PDFUnsupported("Widths") }
-            for i in 0..<CGPDFArrayGetCount(a) { widths[first + i] = try number(a, i) }
+            let factor = type3.map { $0.transform.a * 1000 } ?? 1
+            for i in 0..<CGPDFArrayGetCount(a) { widths[first + i] = try number(a, i) * factor }
+            if let type3 {
+                guard try integer(root, "LastChar") == first + CGPDFArrayGetCount(a) - 1 else {
+                    throw PDFUnsupported("Type 3 widths")
+                }
+                source = nil
+                darkened = nil
+                darkFace = nil
+                byteCount = widths.count * 40
+                readingFace = ReadingFace(name(root, "Name"), descriptor: dict(root, "FontDescriptor"))
+                metrics = try FontMetrics(unitsPerEm: 1000, ascent: max(0, type3.bounds.maxY),
+                    descent: max(0, -type3.bounds.minY), leading: 0, capHeight: nil, xHeight: nil)
+                return
+            }
         } else {
             var descendant: Dict?
             guard name(root, "Subtype") == "Type0",
@@ -391,7 +411,7 @@ final class OutlineBatch {
         }
         let entry: PageFont
         do {
-            entry = try PageFont(d)
+            entry = try PageFont(d, page: page)
         } catch {
             // An unsupported embedded outline must not hide a valid OCR layer.
             // A metrics-only face still rejects every visible drawing operation.
@@ -399,7 +419,7 @@ final class OutlineBatch {
             guard name(d, "Subtype") == "Type1", stream(d, "ToUnicode") != nil,
                   has(d, "Widths"), let descriptor = dict(d, "FontDescriptor"),
                   stream(descriptor, "FontFile3") != nil else { throw error }
-            entry = try PageFont(d, metricsOnly: true)
+            entry = try PageFont(d, page: page, metricsOnly: true)
         }
         // Small embedded subsets should not flush the book's body fonts.
         // Evict only the oldest faces needed to admit this one.

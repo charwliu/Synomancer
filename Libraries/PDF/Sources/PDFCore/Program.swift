@@ -57,6 +57,7 @@ public struct PageProgram: Sendable {
     public let spans: [PageSpan]
     public let geometry: PageGeometry
     public let commands: [PageCommand]
+    let procedureRanges: [Int: Int]
     public let glyphs: [PageGlyph]
     public let resources: ResourceTable
 
@@ -81,6 +82,9 @@ public struct PageProgram: Sendable {
                 engine.outlines.strikes[face] = .init(source: source, glyphs: bitmaps)
             }
         }
+        // Semantic programs do not batch outlines or remove deferred spaces.
+        // Their command indices remain stable for whole-glyph redaction.
+        procedureRanges = engine.procedureRanges
         spans = engine.spans
         // A deferred empty outline (usually a space) advances the text
         // matrix but must not introduce a draw or break an atlas group.
