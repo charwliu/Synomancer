@@ -12,18 +12,25 @@ extension Interpreter {
         let d = try require(CGPDFStreamGetDictionary(s))
         switch name(d, "Subtype") {
         case "Form":
-            guard !has(d, "Group"), !has(d, "OC"), !has(d, "Ref") else {
-                throw PDFUnsupported("Form group or reference")
+            guard !has(d, "OC"), !has(d, "Ref") else {
+                throw PDFUnsupported("optional or referenced Form")
             }
             let saved = state
-            defer { state = saved }
+            let backdrop = needsBackdrop
+            defer {
+                state = saved
+                needsBackdrop = backdrop
+            }
             if has(d, "Matrix") { state.ctm = try matrix(numbers(list(d, "Matrix"), 6)).concatenating(state.ctm) }
             let b = try numbers(list(d, "BBox"), 4)
             let rect = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
             var t = state.ctm
             commands.append(.save)
+            let local = dict(d, "Resources") ?? resources
+            let grouped = try beginTransparency(d, resources: local, pageGroup: false)
             commands.append(.clip(try GraphicsCG.path(CGPath(rect: rect, transform: &t)), .nonZero))
-            try run(decoded(s), dict(d, "Resources") ?? resources, depth: depth + 1, formStream: s)
+            try run(decoded(s), local, depth: depth + 1, formStream: s)
+            if grouped { commands.append(.endTransparency) }
             commands.append(.restore)
             return rect.applying(t)
         case "Image":
@@ -58,7 +65,7 @@ extension Interpreter {
             guard w > 0, h > 0, w <= (16 << 20) / h, w <= ((256 << 20) - sourcePixels) / h, try integer(d, "BitsPerComponent") == 8,
                 !["Mask", "OC"].contains(where: { has(d, $0) })
             else { throw PDFUnsupported("image mask, bits or budget") }
-            guard case .solid(let color) = state.fill, color.components.w == 1 else {
+            guard case .solid(let color) = state.fill else {
                 throw PDFUnsupported("image opacity")
             }
             var profile: CGColorSpace?
@@ -209,7 +216,7 @@ extension Interpreter {
                     id: id, width: width, height: height, rowBytes: width * 4, format: .premultipliedRGBA8, space: .sRGB, orientation: .up,
                     bytes: rgba))
             let t = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
-            commands.append(.image(id, try GraphicsCG.transform(t), interpolate == 0))
+            try appendPaint(.image(id, try GraphicsCG.transform(t), interpolate == 0), opacity: color.components.w)
         default: throw PDFUnsupported("XObject subtype")
         }
         return nil

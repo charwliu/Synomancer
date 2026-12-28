@@ -34,6 +34,7 @@ public struct PageGeometry: Sendable {
 
 public enum PageCommand: Sendable {
     case save, restore
+    case beginTransparency(Double, PDFPaintBlend), endTransparency
     case clip([PathElement2D], FillRule)
     case path([PathElement2D], Paint)
     case text(GlyphRun, Paint)
@@ -109,7 +110,6 @@ public struct PageProgram: Sendable {
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
                           movement: MovementIndex? = nil) throws -> Interpreter {
         let d = try require(page.dictionary)
-        guard !has(d, "Group") else { throw PDFUnsupported("page group") }
         var parent: Dict? = d
         for _ in 0..<64 {
             guard let current = parent, !has(current, "Resources") else { break }
@@ -145,7 +145,10 @@ public struct PageProgram: Sendable {
         }
         corrections?.source = content
         movement?.source = content
-        try engine.run(content, parent.flatMap { dict($0, "Resources") }, depth: 0)
+        let resources = parent.flatMap { dict($0, "Resources") }
+        let grouped = try engine.beginTransparency(d, resources: resources, pageGroup: true)
+        try engine.run(content, resources, depth: 0)
+        if grouped { engine.commands.append(.endTransparency) }
         return engine
     }
 }

@@ -5,22 +5,34 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class ViewerCompatibilityTests: XCTestCase {
-    private func document() async throws -> ViewerRevision {
-        let bytes = fixture("0 g 20 20 20 20 re f", annotation: "/Group << /S /Transparency /CS /DeviceRGB >>",
+    private func document(knockout: Bool = false) async throws -> ViewerRevision {
+        let flags = knockout ? "/K true" : ""
+        let bytes = fixture("0 g 20 20 20 20 re f", annotation: "/Group << /S /Transparency /CS /DeviceRGB \(flags) >>",
                             second: "1 0 0 rg 20 20 20 20 re f")
         return try await ViewerRevision.open(URL(fileURLWithPath: "/unused"),
             snapshot: .init(data: bytes, prefix: bytes.count, diskLength: bytes.count, readOnly: true, write: nil),
             password: nil)
     }
 
-    func testCompatibilityIsLimitedToOnePage() async throws {
+    func testRGBTransparencyStaysOnMetal() async throws {
         let viewer = try await document()
+        let strict = try await viewer.image(1, width: 240, backend: .mvg)
+        let display = try await viewer.displayImage(1, width: 240)
+        XCTAssertEqual(display.backend, .mvg)
+        let pixels = try XCTUnwrap(display.image.dataProvider?.data) as Data
+        XCTAssertEqual(pixels, try XCTUnwrap(strict.dataProvider?.data) as Data)
+        XCTAssertTrue(pixels.contains(0))
+        XCTAssertTrue(pixels.contains(255))
+    }
+
+    func testCompatibilityIsLimitedToOnePage() async throws {
+        let viewer = try await document(knockout: true)
         let expected = try await viewer.displayImage(1, width: 240, backend: .quartz)
         let started = await viewer.renderer.startedMetal
         XCTAssertFalse(started)
         do {
             _ = try await viewer.image(1, width: 240, backend: .mvg)
-            XCTFail("The strict renderer must report an unsupported transparency group")
+            XCTFail("The strict renderer must report an unsupported knockout group")
         } catch is PDFUnsupported {}
         let first = try await viewer.displayImage(1, width: 240)
         XCTAssertEqual(first.backend, .quartz)

@@ -9,10 +9,12 @@ struct State {
     var fillSpace = PaintSpace.gray, strokeSpace = PaintSpace.gray
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
+    var blend = PDFPaintBlend.normal
     mutating func alpha(_ d: Dict) throws {
         // Quartz includes the optional type name when encoding translucent fills.
         // Only this exact name is metadata. Unknown state entries still fail.
         var keys = name(d, "Type") == "ExtGState" ? 1 : 0
+        keys += try transparency(d)
         for key in ["CA", "ca"] where has(d, key) {
             var alpha: CGFloat = 0
             guard CGPDFDictionaryGetNumber(d, key, &alpha), case .solid(let color) = key == "CA" ? stroke : fill else {
@@ -41,6 +43,7 @@ func matrix(_ v: [Double]) throws -> CGAffineTransform {
 
 final class Interpreter {
     var state = State()
+    var needsBackdrop = false
     var maskSamples = [Stream: Data]()
     var stencilImages = [StencilImage: ImageID]()
     var procedures = [Stream: Type3Font.Body]()
@@ -204,7 +207,7 @@ final class Interpreter {
                 let run = try GlyphRun(
                     font: face, fontSize: 1, glyphs: ink, orientation: vertical ? .verticalRightToLeft : .horizontal,
                     runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
-                commands.append(.text(run, try Paint(fill: state.fill)))
+                try appendPaint(.text(run, try Paint(fill: state.fill)))
             }
         }
         func arity(_ n: Int) throws {
@@ -344,7 +347,7 @@ final class Interpreter {
                         let stroke = !op.lowercased().hasPrefix("f")
                         let fill = op.lowercased() != "s"
                         let style = stroke ? try strokeStyle() : nil
-                        commands.append(
+                        try appendPaint(
                             .path(
                                 elements,
                                 try Paint(

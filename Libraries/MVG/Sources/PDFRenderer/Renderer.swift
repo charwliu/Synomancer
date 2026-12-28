@@ -212,15 +212,81 @@ public actor PDFMetalDocument {
         return left == 0 && abs(top - size.height) < epsilon ? scale : nil
     }
 
+    // An MVG clip has its own transparent intermediate surface. Keep the
+    // backdrop outside that surface when a PDF blend needs to see it.
+    private func orderedClips(_ input: [PageCommand]) throws -> [PageCommand] {
+        guard input.contains(where: {
+            if case .beginTransparency(_, let mode) = $0 { return mode != .normal }
+            return false
+        }) else { return input }
+        var result = [PageCommand]()
+        var clips = [PageCommand]()
+        var stack = [Int]()
+        var applied = false
+        var budget = 1_500_000
+        func closeClips() {
+            if applied { result.append(.restore); applied = false }
+        }
+        for item in input {
+            switch item {
+            case .save: stack.append(clips.count)
+            case .beginTransparency:
+                closeClips()
+                stack.append(clips.count)
+                result.append(item)
+            case .restore, .endTransparency:
+                guard let count = stack.popLast(), count <= clips.count else { throw PDFUnsupported("clip stack") }
+                if count != clips.count {
+                    closeClips()
+                    clips.removeSubrange(count...)
+                }
+                if case .endTransparency = item {
+                    closeClips()
+                    result.append(item)
+                }
+            case .clip:
+                closeClips()
+                clips.append(item)
+            case .path, .text, .image:
+                if !applied, !clips.isEmpty {
+                    result.append(.save)
+                    for clip in clips {
+                        if case .clip(let path, _) = clip { budget -= 1 + path.count }
+                        guard budget >= 0 else { throw PDFUnsupported("blend clip budget") }
+                        result.append(clip)
+                    }
+                    applied = true
+                }
+                result.append(item)
+            }
+        }
+        closeClips()
+        guard stack.isEmpty else { throw PDFUnsupported("unbalanced blend clips") }
+        return result
+    }
+
     private func record(_ program: PageProgram, pixels: CGSize) throws -> DisplayList {
         let rect = CGRect(origin: .zero, size: program.geometry.size)
         let recorder = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
         let paper = try GraphicsCG.path(CGPath(rect: rect, transform: nil))
-        try recorder.draw(path: paper, paint: Paint(fill: .solid(SRGBA(1, 1, 1))))
         try recorder.clip(paper, rule: .nonZero)
+        try recorder.draw(path: paper, paint: Paint(fill: .solid(SRGBA(1, 1, 1))))
         let grid = try mosaicGrid(program, pixels: pixels)
-        for command in program.commands {
+        for command in try orderedClips(program.commands) {
             switch command {
+            case .beginTransparency(let opacity, let blend):
+                let mode: MVGBlend = switch blend {
+                case .normal: .normal
+                case .multiply: .multiply
+                case .screen: .screen
+                case .overlay: .overlay
+                case .darken: .darken
+                case .lighten: .lighten
+                }
+                // Match the 8-bit alpha used by MVG for solid PDF paints.
+                let alpha = (opacity * 255).rounded() / 255
+                try recorder.beginLayer(MVGLayer(bounds: GraphicsCG.rect(rect), opacity: alpha, blend: mode))
+            case .endTransparency: try recorder.endLayer()
             case .save: try recorder.save()
             case .restore: try recorder.restore()
             case .clip(let path, let rule): try recorder.clip(path, rule: rule)

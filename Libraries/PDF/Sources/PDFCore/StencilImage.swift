@@ -57,7 +57,7 @@ extension Interpreter {
             stencilImages[key] = id
         }
         let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
-        commands.append(.image(id, try GraphicsCG.transform(transform), !smooth))
+        try appendPaint(.image(id, try GraphicsCG.transform(transform), !smooth))
     }
 
     /// Use row stride or a self-terminating filter to consume the precise

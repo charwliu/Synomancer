@@ -84,7 +84,7 @@ extension PageProgram {
         }
         func paintCommand(_ command: PageCommand, in clip: CGRect) throws {
             switch command {
-            case .save, .restore, .clip: throw PDFUnsupported("unexpected clipping state")
+            case .save, .restore, .clip, .beginTransparency, .endTransparency: throw PDFUnsupported("unexpected clipping state")
             case .path(let elements, let paint):
                 let path = try GraphicsCG.path(elements)
                 if let brush = paint.fill { try emit(path, brush: brush, rule: paint.rule, clip: clip) }
@@ -162,6 +162,15 @@ extension PageProgram {
                 output.restoreGState()
             }
         }
+        var openLayers = 0
+        defer {
+            // Balance the PDF context even when cancellation or a rejected
+            // intersection aborts an export partway through a group.
+            for _ in 0..<openLayers {
+                output.endTransparencyLayer()
+                output.restoreGState()
+            }
+        }
         var skipUntil = 0
         for (index, command) in commands.enumerated() {
             if index < skipUntil { continue }
@@ -185,7 +194,7 @@ extension PageProgram {
                         for glyph in run.glyphs {
                             bounds = try bounds.union(outlinePath(glyph, in: run).boundingBoxOfPath)
                         }
-                    case .save, .restore, .clip: break
+                    case .save, .restore, .clip, .beginTransparency, .endTransparency: break
                     }
                 }
                 if !bounds.isNull, try !hits(bounds).isEmpty {
@@ -196,6 +205,19 @@ extension PageProgram {
             try Task.checkCancellation()
             guard let current = clips.last else { throw PDFUnsupported("redaction clip") }
             switch command {
+            case .beginTransparency(let opacity, let blend):
+                clips.append(current)
+                output.saveGState()
+                output.setAlpha(opacity)
+                output.setBlendMode(blend.cgMode)
+                output.beginTransparencyLayer(auxiliaryInfo: nil)
+                openLayers += 1
+            case .endTransparency:
+                guard clips.count > 1, openLayers > 0 else { throw PDFUnsupported("redaction transparency stack") }
+                openLayers -= 1
+                clips.removeLast()
+                output.endTransparencyLayer()
+                output.restoreGState()
             case .save: clips.append(current)
             case .restore:
                 guard clips.count > 1 else { throw PDFUnsupported("redaction stack") }
@@ -235,7 +257,7 @@ extension PageProgram {
                 for clip in current { try paintCommand(command, in: clip) }
             }
         }
-        guard clips.count == 1 else { throw PDFUnsupported("unbalanced redaction stack") }
+        guard clips.count == 1, openLayers == 0 else { throw PDFUnsupported("unbalanced redaction stack") }
         output.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
         if !masks.isEmpty { output.fill(masks) }
     }

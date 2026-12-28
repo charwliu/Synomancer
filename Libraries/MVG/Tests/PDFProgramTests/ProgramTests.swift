@@ -3661,6 +3661,130 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    private func transparencyPage(_ content: String, rotation: Int = 0, pageGroup: String = "/CS /DeviceRGB",
+                                  group: String = "/I true /CS /DeviceRGB",
+                                  state: String = "/ca .5 /CA .25 /BM /Normal /SMask /None",
+                                  form: String = "1 0 0 rg 0 0 20 20 re f 10 0 20 20 re f") -> Data {
+        let fields = """
+            /Group << /Type /Group /S /Transparency \(pageGroup) >>
+            /Resources << /ExtGState << /Half << /Type /ExtGState \(state) >> >>
+            /XObject << /Layer 10 0 R /Image 8 0 R >> /Font << /F 6 0 R >> >>
+            """
+        let object = """
+            << /Type /XObject /Subtype /Form /BBox [0 0 30 20] /Length \(form.utf8.count)
+            /Group << /S /Transparency \(group) >> >>
+            stream
+            \(form)
+            endstream
+            """
+        return fixture(content, rotation: rotation, annotation: fields, baseFont: "Helvetica", extraObjects: [object])
+    }
+
+    @MainActor func testTransparencyGroupAppliesOpacityOnlyOnce() async throws {
+        let content = "q /Half gs 1 0 0 1 18 25 cm /Layer Do Q 0 0 1 rg 58 25 10 20 re f"
+        for angle in [0, 90, 180, 270] {
+            let control = fixture("q /A gs 1 0 0 rg 18 25 30 20 re f Q 0 0 1 rg 58 25 10 20 re f", rotation: angle)
+            let expected = try await PDFMetalDocument(data: control).pageImage(page: 1, width: 240)
+            for group in ["/I true /CS /DeviceRGB", "/I false /K false"] {
+                let data = transparencyPage(content, rotation: angle, group: group)
+                let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+                XCTAssertEqual(try XCTUnwrap(image.dataProvider?.data) as Data,
+                               try XCTUnwrap(expected.dataProvider?.data) as Data, "\(group) \(angle)")
+            }
+        }
+        let source = transparencyPage(content + " BT /F 10 Tf 18 54 Td (AB) Tj ET")
+        let reader = try PDFReadingDocument(data: source)
+        let hits = try await reader.find("AB")
+        XCTAssertEqual(hits.count, 1)
+        let editor = try PDFEditingDocument(data: source)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "BA")
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 240)
+        let redacted = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 20, y: 27, width: 4, height: 6)]], style: .blackout, resolution: .native)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("group-edited.pdf"))
+            try redacted.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("group-redacted.pdf"))
+        }
+        let reopened = try program(redacted.data)
+        XCTAssertTrue(reopened.glyphs.isEmpty)
+        _ = try await PDFMetalDocument(data: redacted.data).pageImage(page: 1, width: 240)
+    }
+
+    @MainActor func testTransparencyBlendModesAndImageAlpha() async throws {
+        func pixel(_ data: Data, x: Int = 22) async throws -> [UInt8] {
+            let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 80, height: 60))
+            var bytes = [UInt8](repeating: 0, count: 4)
+            tile.texture.getBytes(&bytes, bytesPerRow: 4, from: MTLRegionMake2D(x, 35, 1, 1), mipmapLevel: 0)
+            return bytes
+        }
+        let prefix = "0 0 1 rg 8 10 80 60 re f /Half gs "
+        for (mode, color): (String, [UInt8]) in [
+            ("Normal", [0,0,255,255]), ("Multiply", [0,0,0,255]), ("Screen", [255,0,255,255]),
+            ("Darken", [0,0,0,255]), ("Lighten", [255,0,255,255]), ("Overlay", [255,0,0,255])
+        ] {
+            for operation in ["1 0 0 rg 18 25 30 20 re f", "1 0 0 1 18 25 cm /Layer Do",
+                              "q 25 20 20 25 re W n 1 0 0 rg 18 25 30 20 re f Q",
+                              "q 25 20 20 25 re W n 1 0 0 1 18 25 cm /Layer Do Q"] {
+                let data = transparencyPage(prefix + operation, state: "/BM [/\(mode) /Normal] /AIS false /TK true")
+                let result = try await pixel(data)
+                XCTAssertEqual(result, color, mode + " " + operation)
+                if operation.hasPrefix("q ") {
+                    let untouched = try await pixel(data, x: 13)
+                    XCTAssertEqual(untouched, [255, 0, 0, 255], mode)
+                }
+            }
+        }
+        let image = transparencyPage("/Half gs 40 0 0 20 18 25 cm /Image Do")
+        let gray = try await pixel(image)
+        for c in gray.prefix(3) { XCTAssertEqual(Int(c), 128, accuracy: 1) }
+        XCTAssertEqual(gray.last, 255)
+    }
+
+    @MainActor func testNestedTransparencyResetsAlphaAndRestoresBackdrop() async throws {
+        func form(_ content: String) -> String {
+            """
+            << /Type /XObject /Subtype /Form /BBox [0 0 30 20] /Length \(content.utf8.count)
+            /Group << /S /Transparency /I true /CS /DeviceRGB >> >>
+            stream
+            \(content)
+            endstream
+            """
+        }
+        let resources = """
+            /Resources << /ExtGState << /Half << /ca .5 >> >>
+            /XObject << /Outer 10 0 R /Inner 11 0 R >> >>
+            """
+        let data = fixture("q /Half gs 1 0 0 1 18 25 cm /Outer Do Q 0 0 0 rg 58 25 10 20 re f",
+            annotation: resources, extraObjects: [
+                form("q /Half gs /Inner Do Q 0 0 1 rg 20 0 10 20 re f"),
+                form("1 0 0 rg 0 0 15 20 re f 5 0 15 20 re f")
+            ])
+        let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 80, height: 60))
+        func pixel(_ x: Int) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            tile.texture.getBytes(&bytes, bytesPerRow: 4, from: MTLRegionMake2D(x, 35, 1, 1), mipmapLevel: 0)
+            return bytes
+        }
+        XCTAssertEqual(pixel(12), [191,191,255,255])
+        XCTAssertEqual(pixel(22), pixel(12))
+        XCTAssertEqual(pixel(35), [255,127,127,255])
+        XCTAssertEqual(pixel(55), [0,0,0,255])
+    }
+
+    func testUnsupportedGroupFeaturesAreExplicit() throws {
+        for group in ["/K true", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
+            XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
+        }
+        for state in ["/BM /Unknown", "/SMask << /S /Alpha >>", "/AIS true", "/TK false", "/OP true"] {
+            XCTAssertThrowsError(try program(transparencyPage("/Half gs", state: state)), state)
+        }
+        XCTAssertThrowsError(try program(transparencyPage("/Half gs /Layer Do", group: "/I false",
+            state: "/ca .5 /BM /Multiply", form: "/Half gs 0 0 10 10 re f")))
+    }
+
     func testPaintSpacesAndGraphicsState() throws {
         let page = try program(fixture("""
             /A gs /DeviceRGB cs /DeviceGray CS 1 0 0 scn 0.25 SCN

@@ -126,6 +126,12 @@ if shutil.which("pdftotext"):
         if text != expected:
             raise SystemExit(f"Type 3 extraction failed for {filename}: {text!r}")
     print("Verified edited and nested Type 3 text with Poppler")
+    for filename, expected in (("group-edited.pdf", b"BA"), ("group-redacted.pdf", b"")):
+        source = Path(sys.argv[1]) / filename
+        text = subprocess.check_output(["pdftotext", str(source), "-"]).strip()
+        if text != expected:
+            raise SystemExit(f"Transparency group extraction failed for {filename}: {text!r}")
+    print("Verified edited and redacted transparency groups with Poppler")
 else:
     print("Skipped Poppler text extraction (pdftotext unavailable)")
 
