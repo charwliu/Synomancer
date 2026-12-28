@@ -6,23 +6,23 @@
 | --- | --- |
 | [GraphicsCore](GraphicsCore/DESIGN.md) | GraphicsCore 公开值不依赖平台框架。GraphicsCoreCG 提供平台转换，GraphicsCoreHB 和 GraphicsCoreCT 分别提供 HarfBuzz 和原生文字服务 |
 | [CSS](CSS/DESIGN.md) | CSS 只消费共享值 |
-| [SVG](SVG/DESIGN.md) | SVG 使用 CSS 与共享值，SVGHBText 提供文字塑形，SVGCGRenderer 解码图片并使用 Core Graphics 绘制 |
+| [SVG](SVG/DESIGN.md) | SVG 使用 CSS 与共享值，SVGHBText 提供文字塑形，SVGRenderer 录制场景交由 Metal 绘制 |
 | [MVG](MVG/DESIGN.md#冻结接口) | MVG 核心不导入格式模块，SVGRenderer 单向引入 SVG，PDFRenderer 单向引入 PDFCore，PDFViewer 提供阅读器界面 |
 | [SwiftMath](SwiftMath/DESIGN.md) | SwiftMath 负责公式树与基线，MathSystemRenderer 和 MathMVGRenderer 复用 MathBox |
 | [SwiftMarkdown](SwiftMarkdown/DESIGN.md) | SwiftMarkdown、MarkdownRenderer 与两种后端，和电子书独立消费公式 |
 | [PDF](PDF/DESIGN.md) | PDF、PDFFrameRendering、PDFKitInteraction 与 PDFMetalRenderer。直接使用 Metal，不经过 MVG |
-| [EBook](EBook/DESIGN.md#冻结接口) | EBook、EBookRenderer、EBookSystemRenderer 不链接 MVG。EBookMVGRenderer 组合 MVG、SVGRenderer 和 MathMVGRenderer |
+| [EBook](EBook/DESIGN.md#冻结接口) | EBook 和 EBookRenderer 独立于 MVG。EBookSystemRenderer 通过 MVGCG 绘制 SVG 位图。EBookMVGRenderer 组合 MVG、SVGRenderer 和 MathMVGRenderer |
 | [SwiftText](SwiftText/DESIGN.md) | 核心和四个适配模块。按需输出纯文本、AttributedString、引用与朗读片段 |
 
 ## 当前 SwiftPM 产品与依赖
 
-下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 EBook 和它依赖的 SwiftMath、CSS、GraphicsCore、SVG、PDF 和 MVG。GraphicsCore 已提供共享核心、GraphicsCoreCG、GraphicsCoreCT 和 GraphicsCoreHB，CSS 已提供样式表、层叠和复杂值求值，SVG 已提供静态文档、几何、渐变、图案、裁剪、蒙版、滤镜、标记和文字场景命令。SVGHBText 提供 HarfBuzz 塑形，SVGCGRenderer 提供 PNG/JPEG 解码及 Core Graphics 绘制。MVG 包中的 SVGRenderer 已接入同一场景的录制与 Metal 重放。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
+下表记录仓库中的实际产品及**直接本地包依赖**。读者使用 SwiftText 的现有适配器时，需同时检出 EBook 和它依赖的 SwiftMath、CSS、GraphicsCore、SVG、PDF 和 MVG。GraphicsCore 已提供共享核心、GraphicsCoreCG、GraphicsCoreCT 和 GraphicsCoreHB，CSS 已提供样式表、层叠和复杂值求值，SVG 已提供静态文档、几何、渐变、图案、裁剪、蒙版、滤镜、标记和文字场景命令。SVGHBText 提供 HarfBuzz 塑形，MVGCG 为导出提供位图桥接。MVG 包中的 SVGRenderer 已接入同一场景的录制与 Metal 重放。上表描述迁移完成后的产品，不能据此在现有工程中导入模块。
 
 | 当前包 | 已发布到本地工程的产品 | 直接本地包依赖 |
 | --- | --- | --- |
 | GraphicsCore | GraphicsCore、GraphicsCoreCG、GraphicsCoreCT、GraphicsCoreHB、GraphicsCoreHBCG | 无 |
 | CSS | CSS | GraphicsCore |
-| SVG | SVG、SVGHBText、SVGCGRenderer | CSS、GraphicsCore |
+| SVG | SVG、SVGHBText | CSS、GraphicsCore |
 | SwiftMath | SwiftMath、SwiftMathCore | 无 |
 | PDF | PDF、PDFCore、PDFCatalogCore、PDFLabelCore | GraphicsCore |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
@@ -43,7 +43,7 @@ PDF、EBook、SwiftMarkdown 之间没有依赖。三者使用各自的页面身�
 在安装双平台 SDK 的 Mac 仓库根目录运行 `python3 Tests/verify-shared-contracts.py`。每个包只维护一份 DESIGN.md。冻结接口与实施进展分别成节，进展置于文末。脚本核对设计文档链接与章节锚点，从九份 DESIGN.md 中按 Module 标记提取 Swift 声明。SwiftText 核心直接按路径排序编译实际源码，另记录包清单及已实现适配器的源码指纹。示例使用 swift-example 围栏。各模块内部按出现顺序保留块末换行、块间加一个 LF。每模块 UTF-8 的 SHA-256 见冻结清单 `GraphicsContracts.lock.json`。签名、默认参数与示意函数体都在指纹内，语义文字须同时人工评审。fatalError 仅为声明模型占位。测试从空目录构建，不依赖已安装的业务包。
 
 1. 核查链接、模块归属、允许的公开导入、依赖顺序与冻结指纹。内部实现依赖仍按各包设计核验。
-2. 在 arm64 macOS 14 与 iOS 17 的 SDK 目标上使用 Swift 6，把警告当错误。先在没有 MVG 模块的目录编译系统客户端，再编译 PDF Metal 客户端和完整调用链。检查共享层与 MVG 的同名 Paint、Gradient 能分别构造，检查显式坐标单位、不可伪造结果与快照绑定。独立客户端见[示例](../Tests/SharedContractClient.swift)。
+2. 在 arm64 macOS 14 与 iOS 17 的 SDK 目标上使用 Swift 6，把警告当错误。分别检查位图接口客户端、PDF Metal 客户端和完整调用链。检查共享层与 MVG 的同名 Paint、Gradient 能分别构造，检查显式坐标单位、不可伪造结果与快照绑定。独立客户端见[示例](../Tests/SharedContractClient.swift)。
 3. 变更须评审模块、调用方及错误语义。仅在批准重新冻结时运行 `python3 Tests/verify-shared-contracts.py --freeze`。冻结时同时运行下述各包的 macOS 行为测试和 iOS 构建，双端全部通过才写清单，随后以默认模式复核。CI 和普通验证不能自动更新基准。
 
 ## 实现验收单独执行
@@ -57,6 +57,6 @@ MVG 与 SVGRenderer 在每个 SDK 上由 SwiftPM 构建，包含包资源访问�
 
 ### HarfBuzz 接口和双端验收
 
-版本 4 清单在 `modules` 中保留 28 个声明模型及其依赖，在 `shipped` 中按 SDK 分别记录 GraphicsCoreHB、SVGHBText 和 SVGCGRenderer。三者直接从 SwiftPM 产物提取公开符号，按符号标识和协议关系排序后取指纹。主图和跨模块扩展图都参与检查。显式声明的成员必须匹配，GraphicsCore 和 CSS 内部导入 Foundation 带来的编译器合成 `localizedDescription` 不参与比对。HarfBuzz 接口通过[实际调用方](../Tests/MVGResourceTests.swift)和 GraphicsCore 的富文本示例检查。
+版本 4 清单在 `modules` 中保留 27 个声明模型及其依赖，在 `shipped` 中按 SDK 分别记录 GraphicsCoreHB 和 SVGHBText。两者直接从 SwiftPM 产物提取公开符号，按符号标识和协议关系排序后取指纹。主图和跨模块扩展图都参与检查。显式声明的成员必须匹配，GraphicsCore 和 CSS 内部导入 Foundation 带来的编译器合成 `localizedDescription` 不参与比对。HarfBuzz 接口通过[实际调用方](../Tests/MVGResourceTests.swift)和 GraphicsCore 的富文本示例检查。
 
 `python3 Tests/verify-shared-contracts.py --freeze` 在 macOS 与 iOS SDK 的接口校验、九包测试和构建通过后原子更新清单。无参数运行可复核冻结结果。iOS SDK 构建与模拟器运行分别验收。在每个包目录使用 `xcodebuild -scheme <scheme> -configuration Release ENABLE_TESTABILITY=YES -destination 'platform=iOS Simulator,id=<UDID>' -parallel-testing-enabled NO test`。CSS、SwiftMarkdown 和 PDF 使用包名，其他包使用包名加 `-Package`。记录各包的通过、失败及跳过数量。

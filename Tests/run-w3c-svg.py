@@ -148,9 +148,7 @@ def report(folder, cases, rows):
     for row in rows:
         row["triage"] = classify(row)
     (folder / "results.json").write_text(json.dumps(rows, indent=2))
-    for backend in ("system", "metal"):
-        selected = [r for r in rows if r["backend"] == backend]
-        print(backend, Counter(r["status"] for r in selected), Counter(r["triage"] for r in selected))
+    print("metal", Counter(r["status"] for r in rows), Counter(r["triage"] for r in rows))
     baseline = json.loads(Path(__file__).with_name("w3c-svg11-baseline.json").read_text())
     failures = check_baseline(cases, rows, baseline)
     if failures:
@@ -186,7 +184,7 @@ def main():
     rows = [json.loads(line.split("W3C_RESULT ", 1)[1]) for line in log.read_text(errors="replace").splitlines()
             if "W3C_RESULT " in line]
     if run.returncode or Counter((r["name"], r["backend"]) for r in rows) != Counter(
-            (name, api) for name in cases for api in ("system", "metal")):
+            (name, "metal") for name in cases):
         raise SystemExit(f"Incomplete results, see {log}")
     report(folder, cases, rows)
 

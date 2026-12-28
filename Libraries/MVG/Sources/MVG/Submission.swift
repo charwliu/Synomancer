@@ -126,7 +126,7 @@ final class Submission: @unchecked Sendable {
                       discard: { try self.abandon() }, wait: { try await self.wait(cancellable: true) })
     }
 
-    func wait(cancellable: Bool) async throws {
+    func wait(cancellable: Bool, isolation: isolated (any Actor)? = #isolation) async throws {
         let id = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

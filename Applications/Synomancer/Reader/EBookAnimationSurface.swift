@@ -1,4 +1,5 @@
 import SwiftUI
+import MetalKit
 @_spi(Reader) import EBookRenderer
 @_spi(Reader) import EBookLayout
 @_spi(Reader) import EBookMVGRenderer
@@ -156,7 +157,6 @@ private struct EBookImageLayers: UIViewRepresentable {
 #endif
 
 #if os(iOS)
-import Metal
 
 // Avoid a separate drawable queue on each side of the animated region.
 struct StaticBand: UIViewRepresentable {
@@ -185,6 +185,8 @@ struct StaticBand: UIViewRepresentable {
     }
 }
 
+#endif
+
 /// Draw only the part of the viewport belonging to this leaf. Patches already
 /// include paper, clipping and foreground artwork, so copies replace pixels.
 struct EBookTextureSlice: View {
@@ -192,7 +194,6 @@ struct EBookTextureSlice: View {
     let patches: [EBookMetalPatch]
     let animated: CGRect?
     let poster: CGImage?
-    let margin: Int
     let scale: CGFloat
     let viewport: CGRect
     @State private var unavailable = false
@@ -219,24 +220,29 @@ struct EBookTextureSlice: View {
                 Band(slot: 2, rect: after)].filter { !$0.rect.isEmpty }
     }
 
+    private func drawable(_ band: Band) -> some View {
+        EBookDrawable(frame: frame, patches: band.slot == 0 ? patches : [],
+                      scale: scale, visible: band.rect) { unavailable = true }
+    }
+
     var body: some View {
         let bounds = CGRect(x: 0, y: 0, width: CGFloat(frame.width), height: CGFloat(frame.height))
         let pixels = viewport.applying(CGAffineTransform(scaleX: scale, y: scale)).integral
         let visible = pixels.intersection(bounds)
-        let leaf = pixels.intersection(bounds.insetBy(dx: -CGFloat(margin), dy: 0))
         if !visible.isEmpty {
             if !unavailable, frame.texture != nil, patches.allSatisfy({ $0.frame.texture != nil }) {
                 ZStack(alignment: .topLeading) {
                     ForEach(Self.bands(visible, animated: animated), id: \.slot) { band in
                         Group {
+                            #if os(iOS)
                             if band.slot != 0, let poster {
                                 StaticBand(image: poster, rect: band.rect, scale: scale)
                             } else {
-                                EBookDrawable(frame: frame, patches: band.slot == 0 ? patches : [],
-                                              scale: scale, visible: band.rect, leaf: leaf) {
-                                    unavailable = true
-                                }
+                                drawable(band)
                             }
+                            #else
+                            drawable(band)
+                            #endif
                         }
                         .frame(width: band.rect.width / scale, height: band.rect.height / scale)
                         .offset(x: (band.rect.minX - visible.minX) / scale,
@@ -253,73 +259,78 @@ struct EBookTextureSlice: View {
     }
 }
 
-private struct EBookDrawable: UIViewRepresentable {
+@MainActor private struct EBookDrawable {
     let frame: EBookMetalFrame
     let patches: [EBookMetalPatch]
     let scale: CGFloat
     let visible: CGRect
-    let leaf: CGRect
     let failed: @MainActor @Sendable () -> Void
 
-    final class Surface: UIView {
-        override class var layerClass: AnyClass { CAMetalLayer.self }
+    final class Surface: MTKView {
         static let queue = MTLCreateSystemDefaultDevice()?.makeCommandQueue()
         weak var base: EBookMetalFrame?
         var rect = CGRect.null
         var last = [UUID]()
         var pending: EBookDrawable?
         var submission: UInt64 = 0
+        var retry = false
 
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            if window != nil, pending != nil { setNeedsLayout() }
+        #if os(iOS)
+        override func didMoveToWindow() { super.didMoveToWindow(); invalidatePage() }
+        override func layoutSubviews() { super.layoutSubviews(); displayPage() }
+        override func draw(_ rect: CGRect) { pending?.present(on: self) }
+        #else
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); invalidatePage() }
+        override func layout() { super.layout(); displayPage() }
+        override func draw(_ dirtyRect: NSRect) { pending?.present(on: self) }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        #endif
+
+        func invalidatePage() {
+            rect = .null
+            displayPage()
         }
 
-        override func layoutSubviews() {
-            super.layoutSubviews()
+        func displayPage() {
             guard window != nil, !bounds.isEmpty, let pending else { return }
-            self.pending = nil
-            pending.present(on: self)
+            if drawableSize != pending.visible.size { drawableSize = pending.visible.size }
+            draw()
         }
     }
 
-    func makeUIView(context: Context) -> Surface {
-        let view = Surface()
+    func makeSurface() -> Surface {
+        let view = Surface(frame: .zero, device: Surface.queue?.device)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = false
+        view.autoResizeDrawable = false
+        view.colorPixelFormat = .bgra8Unorm
+        view.framebufferOnly = false
+        #if os(iOS)
         view.isUserInteractionEnabled = false
-        let layer = view.layer as! CAMetalLayer
-        layer.device = Surface.queue?.device
-        layer.pixelFormat = .bgra8Unorm
-        layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
-        layer.framebufferOnly = false
-        layer.maximumDrawableCount = 2
-        layer.isOpaque = false
+        view.isOpaque = false
+        #endif
+        if let layer = view.layer as? CAMetalLayer {
+            layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+            layer.maximumDrawableCount = 2
+            layer.isOpaque = false
+        }
         return view
     }
 
-    func updateUIView(_ view: Surface, context: Context) {
-        // SwiftUI can update a new leaf before assigning its bounds. Metal
-        // may discard that presentation and static pages have no next tick.
-        guard view.window != nil, !view.bounds.isEmpty else {
-            view.pending = self
-            view.setNeedsLayout()
-            return
-        }
-        view.pending = nil
-        present(on: view)
+    func update(_ view: Surface) {
+        view.pending = self
+        view.displayPage()
     }
 
-    private func present(on view: Surface, retry: Bool = false) {
+    private func present(on view: Surface) {
         let changes = patches.filter {
             visible.intersects(CGRect(x: ($0.origin.x * scale).rounded(), y: ($0.origin.y * scale).rounded(),
                                       width: CGFloat($0.frame.width), height: CGFloat($0.frame.height)))
         }
         guard view.base !== frame || view.rect != visible ||
                 !view.last.elementsEqual(changes.lazy.map(\.publication)) else { return }
-        let layer = view.layer as! CAMetalLayer
-        layer.contentsScale = scale
-        if layer.drawableSize != visible.size { layer.drawableSize = visible.size }
         guard let base = frame.texture, let queue = Surface.queue, base.device === queue.device,
-              let command = queue.makeCommandBuffer(), let drawable = layer.nextDrawable(),
+              let command = queue.makeCommandBuffer(), let drawable = view.currentDrawable,
               drawable.texture.width == Int(visible.width), drawable.texture.height == Int(visible.height),
               let blit = command.makeBlitCommandEncoder() else {
             Task { @MainActor in failed() }
@@ -346,25 +357,39 @@ private struct EBookDrawable: UIViewRepresentable {
             if result.status == .error { Task { @MainActor in failed() } }
         }
         view.submission &+= 1
-        if view.rect.isNull && !retry {
+        #if !targetEnvironment(simulator)
+        if view.rect.isNull && !view.retry {
             // A newly attached layer may miss the first compositor transaction.
             // Retry only while this is still the newest submission.
             let token = view.submission
             drawable.addPresentedHandler { [weak view] drawable in
                 guard drawable.presentedTime == 0 else { return }
                 Task { @MainActor in
-                    guard let view, view.submission == token, view.pending == nil,
+                    guard let view, view.submission == token, view.pending?.frame === frame,
                           view.window != nil, !view.bounds.isEmpty else { return }
-                    view.rect = .null
-                    present(on: view, retry: true)
+                    view.retry = true
+                    view.invalidatePage()
+                    view.retry = false
                 }
             }
         }
+        #endif
         command.present(drawable)
         command.commit()
         view.base = frame
         view.rect = visible
         view.last = changes.map(\.publication)
     }
+}
+
+#if os(iOS)
+extension EBookDrawable: UIViewRepresentable {
+    func makeUIView(context: Context) -> Surface { makeSurface() }
+    func updateUIView(_ view: Surface, context: Context) { update(view) }
+}
+#else
+extension EBookDrawable: NSViewRepresentable {
+    func makeNSView(context: Context) -> Surface { makeSurface() }
+    func updateNSView(_ view: Surface, context: Context) { update(view) }
 }
 #endif

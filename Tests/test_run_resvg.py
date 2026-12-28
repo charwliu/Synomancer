@@ -44,7 +44,7 @@ class ResvgFontArgumentTests(unittest.TestCase):
 class ResvgAcceptanceTests(unittest.TestCase):
     rules = runpy.run_path(str(Path(__file__).with_name("run-resvg.py")))
 
-    def test_known_limits_cover_both_backends_and_require_controls(self):
+    def test_known_limits_cover_metal_and_require_controls(self):
         limits = self.rules["KNOWN_LIMITS"]
         controls = self.rules["EXPLICIT_CONTROLS"]
         self.assertEqual(len(controls), 44)
@@ -53,7 +53,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
         self.assertTrue(controls <= self.rules["REDRAW_CASES"].keys())
         self.assertTrue(limits.keys() <= self.rules["equivalent_cases"]("harfbuzz", "suite-default"))
         for name, values in limits.items():
-            self.assertEqual(set(values), {"metal", "system"})
+            self.assertEqual(set(values), {"metal"})
             for backend, (mean, fraction) in values.items():
                 self.assertEqual(self.rules["expected_pixel_status"](
                     name, backend, "harfbuzz", "suite-default"), "difference")
@@ -94,7 +94,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
     def test_expected_status_by_backend_and_fonts(self):
         expected = self.rules["expected_pixel_status"]
         text_backend = "harfbuzz"
-        for backend in ("system", "metal"):
+        for backend in ("metal",):
             with self.subTest(text_backend=text_backend, backend=backend):
                 self.assertEqual(expected(self.rules["COLOR_DODGE"], backend, text_backend, "suite-default"),
                                  "match")
@@ -111,7 +111,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
         case = self.rules["ICC_FALLBACK"]
         for status, verdict in (("difference", "knownDifference"), ("match", "unexpected"), ("draw", "unexpected")):
             with self.subTest(status=status):
-                rows = [{"name": case, "backend": "system", "status": status, "equivalentPixels": True}]
+                rows = [{"name": case, "backend": "metal", "status": status, "equivalentPixels": True}]
                 totals = annotate(rows, {case}, "harfbuzz", "suite-default", False)
                 self.assertEqual(totals, {verdict: 1})
                 self.assertEqual(rows[0]["status"], status)
@@ -121,7 +121,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
     def test_miscellaneous_svg_cases_require_independent_controls(self):
         annotate = self.rules["annotate_acceptance"]
         for equivalent in (True, False):
-            for backend in ("metal", "system"):
+            for backend in ("metal",):
                 rows = [
                     {"name": self.rules[key], "backend": backend, "equivalentPixels": equivalent,
                      "status": status, "meanOnWhite": 0, "outliersOnWhite": 0}
@@ -162,7 +162,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
         case = "text/textPath/link-to-rect.svg"
         self.assertIn(case, self.rules["REDRAW_CASES"])
         for alpha, verdict in (([0, 255], "match"), ([0, 128], "unexpected")):
-            rows = [{"name": case, "backend": "system", "status": "match", "equivalentPixels": True,
+            rows = [{"name": case, "backend": "metal", "status": "match", "equivalentPixels": True,
                      "filterAlphaSamples": alpha, "referenceAlphaSamples": [0, 255]}]
             self.assertEqual(annotate(rows, {case}, "harfbuzz", "suite-default", False), {verdict: 1})
             self.assertEqual(rows[0]["referenceKind"], "resvg-redraw")
@@ -207,7 +207,7 @@ class ResvgAcceptanceTests(unittest.TestCase):
         font_cases = self.rules["FONT_METRIC_GEOMETRY_CASES"]
         self.assertFalse(font_cases & self.rules["equivalent_cases"]("harfbuzz", "custom"))
         for equivalent in (True, False):
-            rows = [{"name": case, "backend": "system", "status": "difference", "equivalentPixels": equivalent}
+            rows = [{"name": case, "backend": "metal", "status": "difference", "equivalentPixels": equivalent}
                     for case in sorted(cases)]
             self.assertEqual(annotate(rows, cases, "harfbuzz", "suite-default", False),
                              {"knownDifference" if equivalent else "unexpected": len(cases)})

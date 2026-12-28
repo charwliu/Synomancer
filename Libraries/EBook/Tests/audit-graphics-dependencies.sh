@@ -50,7 +50,7 @@ for binary in "$bin/libEBookLayoutDynamic.dylib" "$bin/HBLayoutProbe"; do
     fi
 done
 # Drawing allows Quartz, but even the system and SVG paths must decode independently.
-for binary in "$bin/SVGCGRenderer.o" "$bin/EBookSystemRenderer.o" "$bin/libEBookRendering.dylib" "$bin/HBRenderProbe"; do
+for binary in "$bin/EBookSystemRenderer.o" "$bin/libEBookRendering.dylib" "$bin/HBRenderProbe"; do
     links=$(otool -L "$binary")
     symbols=$(nm -u "$binary")
     if [[ $binary != *.o ]]; then

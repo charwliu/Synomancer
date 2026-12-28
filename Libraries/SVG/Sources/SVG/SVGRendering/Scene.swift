@@ -77,7 +77,7 @@ public struct SVGScene: Sendable {
     /// @brief 场景的顶层绘制命令序列。
     public var commands: [SVGCommand] { stream }
     /// @brief 渲染本场景允许使用的离屏表面总字节上限。
-    package let surfaceLimit: Int
+    @_spi(MVG) public let surfaceLimit: Int
     /// @brief 按实例键索引的裁剪路径、遮罩与图案等定义命令表。
     let table: [SVGInstance: [SVGCommand]]
     /// @brief 供渲染器查询的辅助效果与图案定义命令映射表。

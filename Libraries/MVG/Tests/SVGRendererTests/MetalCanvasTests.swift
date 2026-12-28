@@ -3,11 +3,12 @@ import CoreGraphics
 import ImageIO
 import GraphicsCore
 import SVG
-import SVGCGRenderer
+import SVGHBText
+import MVGCG
 import XCTest
 
 @MainActor
-final class SystemTests: XCTestCase {
+final class MetalCanvasTests: XCTestCase {
     private let provider = SVGHarfBuzzProvider()
 
     private func document(_ body: String, pixels: Int = 4096, surface: Int = 1 << 20) throws -> SVGDocument {
@@ -51,7 +52,7 @@ final class SystemTests: XCTestCase {
     func testEmptySubpathsBeforePaint() throws {
         let scene = try document("<path d='M0 0 M10 10 L30 10 L30 20 L10 20 Z Z' fill='red'/>").scene()
         let ctx = try canvas()
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         XCTAssertEqual(pixel(ctx, 15, 15), [255, 0, 0, 255])
         XCTAssertEqual(pixel(ctx, 5, 5), [0, 0, 0, 0])
     }
@@ -71,15 +72,16 @@ final class SystemTests: XCTestCase {
         ctx.addLine(to: CGPoint(x: 6, y: 9))
         let path = ctx.path
         let transform = ctx.ctm
-        let limited = try document(xml, surface: 20_000).scene()
-        XCTAssertThrowsError(try SVGCGRenderer.draw(limited, in: ctx)) {
+        let limited = try document(xml, surface: 68 * 64 * 4 - 1).scene()
+        XCTAssertThrowsError(try SVGMetalCanvas.draw(limited, in: ctx)) {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("Unexpected error: \($0)") }
         }
         XCTAssertEqual(pixel(ctx, 47, 27), [255, 0, 255, 255])
         XCTAssertEqual(ctx.path, path)
-        try SVGCGRenderer.draw(document(xml).scene(), in: ctx)
+        try SVGMetalCanvas.draw(document(xml).scene(), in: ctx)
         XCTAssertEqual(pixel(ctx, 19, 18), [0, 128, 0, 255])
-        XCTAssertEqual(pixel(ctx, 47, 27), [0, 192, 0, 255])
+        // Metal composites 128/255 and 1 at 50% in half precision.
+        XCTAssertEqual(pixel(ctx, 47, 27), [0, 191, 0, 255])
         let outsideBackdrop = pixel(ctx, 74, 27)
         XCTAssertEqual(outsideBackdrop[0], 255)
         XCTAssertEqual(Int(outsideBackdrop[1]), 128, accuracy: 1)
@@ -125,7 +127,7 @@ final class SystemTests: XCTestCase {
         XCTAssertNil(scene.hitTest(.init(x: 3, y: 2)))
         XCTAssertNotNil(scene.hitTest(.init(x: 3, y: 10)))
         let ctx = try canvas()
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         XCTAssertEqual(pixel(ctx, 8, 2)[3], 0)
         XCTAssertEqual(pixel(ctx, 8, 8), [255,0,0,255])
         XCTAssertEqual(pixel(ctx, 8, 15), [0,0,255,255])
@@ -148,7 +150,7 @@ final class SystemTests: XCTestCase {
         XCTAssertEqual(id.scope, scene.resources.scope)
         XCTAssertTrue(faces.allSatisfy { $0.scope == id.scope })
         let ctx = try canvas()
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         XCTAssertEqual(pixel(ctx, 8, 2), [255, 0, 0, 255])
     }
 
@@ -165,7 +167,7 @@ final class SystemTests: XCTestCase {
         let resource = try scene.resources.image(id)
         XCTAssertEqual([resource.width, resource.height], [8,16])
         let c = try canvas()
-        try SVGCGRenderer.draw(scene, in: c)
+        try SVGMetalCanvas.draw(scene, in: c)
         XCTAssertGreaterThan(pixel(c, 1, 8)[2], 180)
         XCTAssertGreaterThan(pixel(c, 6, 8)[0], 180)
     }
@@ -191,17 +193,17 @@ final class SystemTests: XCTestCase {
     func testPreflightAndState() throws {
         let body = "<rect width='5' height='5'/><g opacity='.5'><rect width='10' height='10'/></g>"
         let scene = try document(body, surface: 8192).scene()
-        let c = try canvas()
+        let c = try canvas(128, 64)
         c.move(to: .init(x: 3, y: 4))
         c.addLine(to: .init(x: 5, y: 6))
         let before = c.boundingBoxOfPath
         c.saveGState()
         c.scaleBy(x: 2, y: 2)
-        XCTAssertThrowsError(try SVGCGRenderer.draw(scene, in: c))
+        XCTAssertThrowsError(try SVGMetalCanvas.draw(scene, in: c))
         XCTAssertEqual(pixel(c, 1, 1)[3], 0)
         c.restoreGState()
         let t = c.ctm
-        try SVGCGRenderer.draw(scene, in: c)
+        try SVGMetalCanvas.draw(scene, in: c)
         XCTAssertEqual(c.ctm, t)
         XCTAssertEqual(c.boundingBoxOfPath, before)
         XCTAssertEqual(pixel(c, 1, 1)[3], 255)
@@ -222,7 +224,7 @@ final class SystemTests: XCTestCase {
             <rect x="36" width="12" height="16" fill="blue" filter="url(#f)"/>
             """).scene()
         let c = try canvas()
-        try SVGCGRenderer.draw(scene, in: c)
+        try SVGMetalCanvas.draw(scene, in: c)
         XCTAssertGreaterThan(pixel(c, 1, 3)[0], 200)
         XCTAssertGreaterThan(pixel(c, 10, 3)[2], 140)
         XCTAssertEqual(pixel(c, 14, 3)[3], 0)
@@ -244,7 +246,7 @@ final class SystemTests: XCTestCase {
         for scale in [1.0, 1.5] {
             let c = try canvas(Int(64 * scale), Int(32 * scale))
             c.scaleBy(x: scale, y: scale)
-            try SVGCGRenderer.draw(scene, in: c)
+            try SVGMetalCanvas.draw(scene, in: c)
             for row in -3...2 {
                 let y = Int((17.2 + 4.4 * Double(row) + 2.4) * scale)
                 for column in -5...3 {
@@ -266,7 +268,7 @@ final class SystemTests: XCTestCase {
             <g transform="translate(30 0)"><text x="2" y="22" fill="red" font-size="20">Hi</text></g>
             """).scene(text: provider)
         let c = try canvas()
-        try SVGCGRenderer.draw(scene, in: c)
+        try SVGMetalCanvas.draw(scene, in: c)
         XCTAssertGreaterThan(pixel(c, 6, 10)[3], 5)
         XCTAssertEqual(pixel(c, 12, 7)[3], 0)
         var ink = 0
@@ -292,7 +294,7 @@ final class SystemTests: XCTestCase {
             </g>
             """).scene()
         let c = try canvas()
-        try SVGCGRenderer.draw(scene, in: c)
+        try SVGMetalCanvas.draw(scene, in: c)
         // Mirrored samples may round to adjacent 8-bit channel values.
         for (a, b) in zip(pixel(c, 2, 3), pixel(c, 29, 3)) {
             XCTAssertEqual(Double(a), Double(b), accuracy: 1)
@@ -418,20 +420,20 @@ final class SystemTests: XCTestCase {
         for scale in [1,2] {
             let c = try canvas(64 * scale, 32 * scale)
             c.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
-            try SVGCGRenderer.draw(scene, in: c)
+            try SVGMetalCanvas.draw(scene, in: c)
             XCTAssertEqual(pixel(c, 6 * scale, 3 * scale), [255,0,0,255])
             XCTAssertEqual(pixel(c, 34 * scale, 12 * scale), [0,0,255,255])
         }
     }
 
-    func testTigerSystemPixels() throws {
+    func testTigerBitmapPixels() throws {
         let url = ProcessInfo.processInfo.environment["MVG_TIGER"].map { URL(fileURLWithPath: $0) }
-            ?? Bundle.module.url(forResource: "tiger", withExtension: "svg", subdirectory: "Fixtures")
-        guard let url else { throw XCTSkip("Supply tiger.svg via MVG_TIGER or Fixtures") }
+            ?? URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+                .appendingPathComponent("../../../SVG/Tests/SVGTests/Fixtures/tiger.svg").standardizedFileURL
         let doc = try SVGDocument(data: Data(contentsOf: url), source: "tiger.svg", limits: SVGLimits())
         let scene = try doc.scene()
         let c = try canvas(495, 510)
-        try SVGCGRenderer.draw(scene, in: c)
+        try SVGMetalCanvas.draw(scene, in: c)
         // Interior reference pixels from librsvg at the intrinsic viewport.
         XCTAssertEqual(pixel(c, 80, 50), [0,0,0,0])
         XCTAssertEqual(pixel(c, 240, 50), [0,0,0,255])
@@ -442,7 +444,7 @@ final class SystemTests: XCTestCase {
     }
 }
 
-extension SystemTests {
+extension MetalCanvasTests {
     func testFloodSubregionOffsetAndHitGeometry() throws {
         let source = try document("""
         <style>feFlood { flood-color: currentColor; flood-opacity: 50% }</style>
@@ -454,7 +456,7 @@ extension SystemTests {
         """)
         let scene = try source.scene()
         let ctx = try canvas()
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         // [8,40) -> [16,40) -> [12,36). Lost pixels cannot reappear.
         for x in [11, 36, 48] { XCTAssertEqual(pixel(ctx, x, 10)[3], 0) }
         for x in [12, 35] {
@@ -468,7 +470,7 @@ extension SystemTests {
     }
 }
 
-extension SystemTests {
+extension MetalCanvasTests {
     func testBlendSubregionAndOperandOrder() throws {
         for inputs in ["in='flood' in2='SourceGraphic'", "in='SourceGraphic' in2='flood'"] {
             let source = try document("""
@@ -479,7 +481,7 @@ extension SystemTests {
             <rect x="8" y="4" width="48" height="24" fill="red" filter="url(#f)"/>
             """)
             let ctx = try canvas()
-            try SVGCGRenderer.draw(source.scene(), in: ctx)
+            try SVGMetalCanvas.draw(source.scene(), in: ctx)
             XCTAssertEqual(pixel(ctx, 2, 16), [0, 0, 0, 0])
             XCTAssertEqual(pixel(ctx, 23, 16), [255, 0, 0, 255])
             XCTAssertEqual(pixel(ctx, 24, 16), [0, 0, 0, 255])
@@ -488,7 +490,7 @@ extension SystemTests {
     }
 }
 
-extension SystemTests {
+extension MetalCanvasTests {
     func testMatrixAlphaAndInterpolationOverride() throws {
         let source = try document("""
         <filter id="f" color-interpolation-filters="sRGB">
@@ -497,7 +499,7 @@ extension SystemTests {
         <rect width="64" height="32" fill="#808080" fill-opacity=".5" filter="url(#f)"/>
         """)
         let ctx = try canvas()
-        try SVGCGRenderer.draw(source.scene(), in: ctx)
+        try SVGMetalCanvas.draw(source.scene(), in: ctx)
         let value = pixel(ctx, 32, 16)
         XCTAssertEqual(Array(value.prefix(3)), [0, 0, 0])
         // The alpha row reads straight linear RGB, independently of input alpha.
@@ -505,7 +507,7 @@ extension SystemTests {
     }
 }
 
-extension SystemTests {
+extension MetalCanvasTests {
     func testGaussianPremultipliedEdgeAndScratchBudget() throws {
         func draw(_ deviation: String, budget: Int = 1 << 20) throws -> CGContext {
             let scene = try document("""
@@ -515,7 +517,7 @@ extension SystemTests {
             <rect x="16" y="8" width="32" height="16" fill="red" fill-opacity="0.5" filter="url(#b)"/>
             """, surface: budget).scene()
             let ctx = try canvas()
-            try SVGCGRenderer.draw(scene, in: ctx)
+            try SVGMetalCanvas.draw(scene, in: ctx)
             return ctx
         }
         let ctx = try draw("0 2")
@@ -523,7 +525,7 @@ extension SystemTests {
         XCTAssertEqual(Int(edge[3]), 51, accuracy: 1)
         XCTAssertEqual(edge[0], edge[3])
         XCTAssertEqual(pixel(ctx, 15, 16)[3], 0)
-        // Two RGBA8 surfaces fit, three extra Float planes do not.
+        // Room for the output and one RGBA8 scratch surface, insufficient for the two-axis blur.
         let budget = 64 * 32 * 8
         XCTAssertThrowsError(try draw("2", budget: budget)) {
             guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
@@ -532,7 +534,7 @@ extension SystemTests {
     }
 }
 
-extension SystemTests {
+extension MetalCanvasTests {
     func testIsolatedVectorImageAndOfflineReferences() throws {
         let inner = "<svg viewBox='0 0 10 10'><rect id='box' width='10' height='10' fill='red'/></svg>"
         let data = Data(inner.utf8).base64EncodedString()
@@ -548,7 +550,7 @@ extension SystemTests {
         XCTAssertNil(scene.hitTest(.init(x: 4, y: 4)))
         XCTAssertEqual(scene.hitTest(.init(x: 14, y: 4))?.instance.node, "icon")
         let ctx = try canvas()
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         XCTAssertEqual(pixel(ctx, 4, 4)[3], 0)
         XCTAssertEqual(pixel(ctx, 16, 4), [255, 0, 0, 255])
         XCTAssertEqual(pixel(ctx, 33, 4), [255, 0, 0, 255])
@@ -581,7 +583,7 @@ extension SystemTests {
         <image href="\(uri)" x="32" width="32" height="32" preserveAspectRatio="none"/>
         """)
         let ctx = try canvas()
-        try SVGCGRenderer.draw(doc.scene(text: provider), in: ctx)
+        try SVGMetalCanvas.draw(doc.scene(text: provider), in: ctx)
         XCTAssertEqual(pixel(ctx, 16, 15), [255, 0, 0, 255])
         XCTAssertEqual(pixel(ctx, 16, 16), [0, 0, 255, 255])
         let interpolated = pixel(ctx, 48, 15)
@@ -599,7 +601,7 @@ extension SystemTests {
         """
         let scene = try document(body, pixels: 128).scene(text: provider)
         let ctx = try canvas()
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         XCTAssertEqual(pixel(ctx, 8, 8)[3], 0)
         XCTAssertEqual(pixel(ctx, 32, 8), [255, 0, 0, 255])
         XCTAssertEqual(pixel(ctx, 32, 24), [0, 0, 255, 255])
@@ -618,7 +620,7 @@ extension SystemTests {
         <rect width="24" height="32" fill="red" fill-opacity=".5" filter="url(#f)"/>
         """).scene()
         let ctx = try canvas()
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         XCTAssertEqual(pixel(ctx, 2, 6), [0, 0, 0, 0])
         XCTAssertEqual(pixel(ctx, 10, 6), [0, 0, 0, 128])
         XCTAssertEqual(pixel(ctx, 22, 6), [0, 0, 0, 0])
@@ -626,7 +628,7 @@ extension SystemTests {
     }
 }
 
-extension SystemTests {
+extension MetalCanvasTests {
     func testStaticSVG11Resources() throws {
         let doc = try document("""
         <g xml:base="../images/">
@@ -645,7 +647,7 @@ extension SystemTests {
         }
         let scene = try doc.scene(resources: ["images/box.svg": box("red"), "images/nested/box.svg": box("blue")])
         let context = try canvas()
-        try SVGCGRenderer.draw(scene, in: context)
+        try SVGMetalCanvas.draw(scene, in: context)
         XCTAssertEqual(pixel(context, 8, 8), [255, 0, 0, 255])
         XCTAssertEqual(pixel(context, 24, 8), [0, 0, 255, 255])
         XCTAssertEqual(pixel(context, 40, 8), [255, 0, 0, 255])
@@ -667,7 +669,7 @@ extension SystemTests {
     }
 }
 
-extension SystemTests {
+extension MetalCanvasTests {
     func testLatin1PublicDoctypeAndLocalStylesheet() throws {
         let xml = """
         <?xml version="1.0" encoding="iso-8859-1"?>
@@ -681,7 +683,7 @@ extension SystemTests {
         let scene = try doc.scene(resources: ["dir/colors.css": css])
         XCTAssertEqual(scene.hitTest(.init(x: 8, y: 8))?.instance.node, "café")
         let context = try canvas()
-        try SVGCGRenderer.draw(scene, in: context)
+        try SVGMetalCanvas.draw(scene, in: context)
         XCTAssertEqual(pixel(context, 8, 8), [0, 255, 0, 255])
     }
 

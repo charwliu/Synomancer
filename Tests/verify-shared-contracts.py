@@ -22,7 +22,6 @@ MODULES = {
     "GraphicsCoreCT": ("GraphicsCore", "CoreText GraphicsCore"),
     "CSS": ("CSS", "GraphicsCore"),
     "SVG": ("SVG", "Foundation CSS GraphicsCore"),
-    "SVGCGRenderer": ("SVG", "CoreGraphics SVG"),
     "SwiftMath": ("SwiftMath", "GraphicsCore GraphicsCoreCT"),
     "MathSystemRenderer": ("SwiftMath", "GraphicsCore SwiftMath"),
     "SwiftMarkdown": ("SwiftMarkdown", "GraphicsCore SwiftMath"),
@@ -33,7 +32,6 @@ MODULES = {
     "PDFKitInteraction": ("PDF", "PDFKit PDF"),
     "EBook": ("EBook", "GraphicsCore SVG SwiftMath"),
     "EBookRenderer": ("EBook", "EBook"),
-    "EBookSystemRenderer": ("EBook", "CoreGraphics EBookRenderer EBook GraphicsCore MathSystemRenderer"),
     "SwiftText": ("SwiftText", "Foundation CryptoKit"),
     "SwiftTextProjection": ("SwiftText", "SwiftText GraphicsCore"),
     "SwiftTextPDF": ("SwiftText", "SwiftText SwiftTextProjection PDF GraphicsCore"),
@@ -42,6 +40,7 @@ MODULES = {
     "PDFMetalRenderer": ("PDF", "PDFFrameRendering Metal QuartzCore"),
     "MVG": ("MVG", "Foundation CoreGraphics GraphicsCoreHB Metal GraphicsCore"),
     "SVGRenderer": ("MVG", "MVG SVG SVGHBText GraphicsCore"),
+    "EBookSystemRenderer": ("EBook", "CoreGraphics EBookRenderer EBook GraphicsCore MathSystemRenderer"),
     "MathMVGRenderer": ("SwiftMath", "SwiftMath MVG"),
     "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MVG MathMVGRenderer"),
     "EBookMVGRenderer": ("EBook", "EBookRenderer EBook GraphicsCore MVG SVGRenderer MathMVGRenderer"),
@@ -51,19 +50,17 @@ MODULES = {
 SHIPPED = {
     "GraphicsCoreHB": ("GraphicsCore", "GraphicsCore"),
     "SVGHBText": ("SVG", "SVG GraphicsCore GraphicsCoreHB"),
-    "SVGCGRenderer": ("SVG", "SVG SVGHBText GraphicsCore GraphicsCoreCG GraphicsCoreHB"),
 }
 # Additional local dependencies behind public products, including internal targets.
 INTERNAL = {
     "GraphicsCoreCT": {"GraphicsCoreCG"},
     "MVG": {"GraphicsCoreCG"},
-    "SVGCGRenderer": {"GraphicsCoreCG", "GraphicsCoreHB", "SVGHBText"},
     "MathSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "SwiftMarkdown": {"GraphicsCoreCT"},
     "MarkdownSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "PDF": {"GraphicsCoreCG"},
     "EBook": {"CSS", "GraphicsCoreHB", "GraphicsCoreCG"},
-    "EBookSystemRenderer": {"SVGCGRenderer", "GraphicsCoreCG", "GraphicsCoreHB"},
+    "EBookSystemRenderer": {"MVGCG", "GraphicsCoreCG", "GraphicsCoreHB"},
     "EBookMVGRenderer": {"SVG"},
 }
 TARGETS = [
@@ -172,6 +169,8 @@ def check_graph():
             products["GraphicsCoreHB"] = SHIPPED["GraphicsCoreHB"]
         elif name == "SVG":
             products["SVGHBText"] = SHIPPED["SVGHBText"]
+        elif name == "SVGRenderer":
+            products["MVGCG"] = ("MVG", "MVG SVGRenderer SVG")
         elif name == "PDF":
             products["PDFCore"] = ("PDF", "GraphicsCore GraphicsCoreCG GraphicsCoreHB")
         elif name == "MVG":
@@ -305,7 +304,7 @@ def clang_imports(work):
 def build_svg_renderer(sdk_dir, target):
     flags = ["--package-path", str(LIB / "SVG"), "--scratch-path", str(ROOT / ".build" / "svg-contracts"),
              "--triple", target, "--sdk", sdk_dir, "-j", "4"]
-    subprocess.run(["swift", "build", *flags, "--target", "SVGCGRenderer"], check=True)
+    subprocess.run(["swift", "build", *flags, "--target", "SVGHBText"], check=True)
     return Path(subprocess.check_output(["swift", "build", *flags, "--show-bin-path"], text=True).strip())
 
 
@@ -317,7 +316,7 @@ def verify_mvg(work, sdk_dir, target, cmd):
     product = Path(subprocess.check_output(["swift", "build", *flags, "--show-bin-path"], text=True).strip())
     paths = [product, product / "Modules"]
     # Both interface models use the shipped HarfBuzz types and their Clang imports.
-    paths.append(clang_imports(work))
+    paths.append(work / "hb-imports")
     model = work / "mvg-model"
     model.mkdir()
 
@@ -356,8 +355,7 @@ def verify_mvg(work, sdk_dir, target, cmd):
                         + example + "\n_ = page\n}\n")
         subprocess.run([*cmd, *[arg for folder in paths for arg in ("-I", folder)],
                         "-typecheck", path], cwd=work, check=True)
-    # The Metal library only depends on SVGHBText. Build the Core Graphics
-    # product from its own package, independent of test-only dependencies.
+    # Extract the font bridge from its own SwiftPM package.
     svg = build_svg_renderer(sdk_dir, target)
     shipped = {}
     for name in SHIPPED:
@@ -379,7 +377,7 @@ def verify(sdk, target, modules, root):
     sdk_dir = subprocess.check_output(["xcrun", "--sdk", sdk, "--show-sdk-path"], text=True).strip()
     base_cmd = ["xcrun", "swiftc", "-sdk", sdk_dir, "-target", target, "-swift-version", "6",
                 "-warnings-as-errors", "-module-cache-path", str(work / "cache")]
-    cmd = [*base_cmd, "-I", str(work)]
+    cmd = [*base_cmd, "-I", str(work), "-I", str(clang_imports(work))]
 
     def swift(*args):
         subprocess.run([*cmd, *args], cwd=work, check=True)
@@ -423,9 +421,8 @@ def verify(sdk, target, modules, root):
         if name == "SwiftTextMarkdown":
             swift("-typecheck", CLIENT.with_name("TextContractClient.swift"))
         if name == "EBookSystemRenderer":
-            # No MVG module exists yet in this SDK's temporary search directory.
+            # Check the bitmap API client without direct renderer imports.
             swift("-typecheck", "-D", "SYSTEM_ONLY", CLIENT)
-        if name == "PDFMetalRenderer":
             swift("-typecheck", "-D", "PDF_ONLY", CLIENT)
     swift("-typecheck", CLIENT)
     probe = work / "Probe.swift"

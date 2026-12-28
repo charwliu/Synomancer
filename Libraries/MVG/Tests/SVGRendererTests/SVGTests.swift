@@ -4,7 +4,8 @@ import Metal
 import ImageIO
 import XCTest
 import SVG
-import SVGCGRenderer
+import SVGHBText
+
 import SVGRenderer
 import GraphicsCore
 import GraphicsCoreHB
@@ -44,13 +45,13 @@ private func renderSVG(_ doc: SVGMVGDocument, tile: PixelRect? = nil) async thro
     return imageBytes(result.texture)
 }
 
-private func renderSystemSVG(_ scene: SVGScene, width: Int, height: Int) throws -> [UInt8] {
+private func renderExportSVG(_ scene: SVGScene, width: Int, height: Int) throws -> [UInt8] {
     let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
         bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
         bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
     context.translateBy(x: 0, y: CGFloat(height))
     context.scaleBy(x: 1, y: -1)
-    try SVGCGRenderer.draw(scene, in: context)
+    try SVGMetalCanvas.draw(scene, in: context)
     context.flush()
     return try withExtendedLifetime(context) {
         Array(UnsafeRawBufferPointer(start: try XCTUnwrap(context.data), count: width * height * 4))
@@ -77,9 +78,9 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             """
             let scene = try SVGDocument(data: Data(xml.utf8), source: "gradient-boundaries.svg",
                                         limits: SVGLimits()).scene()
-            let system = try renderSystemSVG(scene, width: 100, height: 100)
+            let bitmapExport = try renderExportSVG(scene, width: 100, height: 100)
             let metal = try await renderSVG(SVGMVGDocument(scene: scene))
-            for (backend, bytes) in [("system", system), ("metal", metal)] {
+            for (backend, bytes) in [("bitmapExport", bitmapExport), ("metal", metal)] {
                 for (x, y, gray, alpha) in samples {
                     let i = (y * 100 + x) * 4
                     XCTAssertEqual(Int(bytes[i + 3]), alpha, "\(backend), (\(x),\(y))")
@@ -108,9 +109,9 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         """
         let scene = try SVGDocument(data: Data(xml.utf8), source: "empty-filter.svg", limits: SVGLimits()).scene()
         XCTAssertEqual(scene.hitTest(.init(x: 12, y: 12))?.instance.node, "filtered")
-        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let bitmapExport = try renderExportSVG(scene, width: 100, height: 80)
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
-        for (backend, bytes) in [("system", system), ("metal", metal)] {
+        for (backend, bytes) in [("bitmapExport", bitmapExport), ("metal", metal)] {
             for (x, y) in [(12, 12), (34, 12), (12, 44)] {
                 XCTAssertEqual(bytes[(y * 100 + x) * 4 + 3], 0, "\(backend), (\(x),\(y))")
             }
@@ -141,8 +142,8 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(actual.bounds.size, .init(width: 200, height: 120))
         XCTAssertEqual(actual.hitTest(.init(x: 14, y: 22))?.instance.node, "box")
         XCTAssertNil(actual.hitTest(.init(x: 38, y: 22)))
-        let system = try renderSystemSVG(actual, width: 200, height: 120)
-        XCTAssertTrue(try system == renderSystemSVG(explicit, width: 200, height: 120))
+        let bitmapExport = try renderExportSVG(actual, width: 200, height: 120)
+        XCTAssertTrue(try bitmapExport == renderExportSVG(explicit, width: 200, height: 120))
         let metal = try await renderSVG(SVGMVGDocument(scene: actual))
         let expectedMetal = try await renderSVG(SVGMVGDocument(scene: explicit))
         XCTAssertTrue(metal == expectedMetal)
@@ -181,12 +182,12 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
         let actual = try scene(#"refX="10%" refY="10%""#, #"refX="25%" refY="50%""#)
         let explicit = try scene(#"refX="10" refY="6""#, #"refX="2" refY="3""#)
-        let system = try renderSystemSVG(actual, width: 160, height: 100)
-        XCTAssertTrue(try system == renderSystemSVG(explicit, width: 160, height: 100))
+        let bitmapExport = try renderExportSVG(actual, width: 160, height: 100)
+        XCTAssertTrue(try bitmapExport == renderExportSVG(explicit, width: 160, height: 100))
         let metal = try await renderSVG(SVGMVGDocument(scene: actual))
         let expectedMetal = try await renderSVG(SVGMVGDocument(scene: explicit))
         XCTAssertTrue(metal == expectedMetal)
-        for pixels in [system, metal] {
+        for pixels in [bitmapExport, metal] {
             let blue = (22 * 160 + 37) * 4
             let green = (36 * 160 + 70) * 4
             XCTAssertEqual(Array(pixels[blue..<(blue + 4)]), [0, 0, 255, 255])
@@ -249,12 +250,12 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
         let actual = try scene(explicit: false)
         let expected = try scene(explicit: true)
-        let system = try renderSystemSVG(actual, width: 100, height: 185)
-        XCTAssertTrue(try system == renderSystemSVG(expected, width: 100, height: 185))
+        let bitmapExport = try renderExportSVG(actual, width: 100, height: 185)
+        XCTAssertTrue(try bitmapExport == renderExportSVG(expected, width: 100, height: 185))
         let metal = try await renderSVG(SVGMVGDocument(scene: actual))
         let metalControl = try await renderSVG(SVGMVGDocument(scene: expected))
         XCTAssertTrue(metal == metalControl)
-        XCTAssertTrue(stride(from: 3, to: system.count, by: 4).contains { system[$0] == 255 })
+        XCTAssertTrue(stride(from: 3, to: bitmapExport.count, by: 4).contains { bitmapExport[$0] == 255 })
         XCTAssertTrue(stride(from: 3, to: metal.count, by: 4).contains { metal[$0] == 255 })
     }
 
@@ -288,14 +289,14 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
                 let actual = try scene(body)
                 let expected = try scene(control)
                 let white = try scene(body, white: true)
-                let system = try renderSystemSVG(actual, width: width, height: height)
+                let bitmapExport = try renderExportSVG(actual, width: width, height: height)
                 let metal = try await renderSVG(SVGMVGDocument(scene: actual))
-                XCTAssertTrue(try system == renderSystemSVG(expected, width: width, height: height), body)
+                XCTAssertTrue(try bitmapExport == renderExportSVG(expected, width: width, height: height), body)
                 let expectedMetal = try await renderSVG(SVGMVGDocument(scene: expected))
                 XCTAssertTrue(metal == expectedMetal, body)
-                let systemWhite = try renderSystemSVG(white, width: width, height: height)
+                let systemWhite = try renderExportSVG(white, width: width, height: height)
                 let metalWhite = try await renderSVG(SVGMVGDocument(scene: white))
-                for (rgba, matte) in [(system, systemWhite), (metal, metalWhite)] {
+                for (rgba, matte) in [(bitmapExport, systemWhite), (metal, metalWhite)] {
                     let mark = try XCTUnwrap((0..<height).flatMap { y in
                         (0..<100).map { x in (y * width + x) * 4 }
                     }.max(by: { rgba[$0 + 3] < rgba[$1 + 3] }))
@@ -331,13 +332,13 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             for (mode, label, baseline, x, y) in cases {
                 let actual = try scene(mode, label, baseline, 120, 60)
                 let reference = try scene(mode, label, label == "水" ? "central" : "alphabetic", x, y)
-                let system = try renderSystemSVG(actual, width: 200, height: 180)
-                let systemReference = try renderSystemSVG(reference, width: 200, height: 180)
+                let bitmapExport = try renderExportSVG(actual, width: 200, height: 180)
+                let systemReference = try renderExportSVG(reference, width: 200, height: 180)
                 let metal = try await renderSVG(SVGMVGDocument(scene: actual))
                 let metalReference = try await renderSVG(SVGMVGDocument(scene: reference))
-                XCTAssertTrue(system == systemReference, "\(mode) \(label) \(baseline)")
+                XCTAssertTrue(bitmapExport == systemReference, "\(mode) \(label) \(baseline)")
                 XCTAssertTrue(metal == metalReference, "\(mode) \(label) \(baseline)")
-                XCTAssertTrue(stride(from: 3, to: system.count, by: 4).contains { system[$0] == 255 })
+                XCTAssertTrue(stride(from: 3, to: bitmapExport.count, by: 4).contains { bitmapExport[$0] == 255 })
                 XCTAssertTrue(stride(from: 3, to: metal.count, by: 4).contains { metal[$0] == 255 })
             }
         }
@@ -375,12 +376,12 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             for (body, explicit) in cases {
                 let actual = try scene(body)
                 let control = try scene(explicit)
-                let system = try renderSystemSVG(actual, width: 200, height: 180)
+                let bitmapExport = try renderExportSVG(actual, width: 200, height: 180)
                 let metal = try await renderSVG(SVGMVGDocument(scene: actual))
-                XCTAssertTrue(try renderSystemSVG(control, width: 200, height: 180) == system, body)
+                XCTAssertTrue(try renderExportSVG(control, width: 200, height: 180) == bitmapExport, body)
                 let expectedMetal = try await renderSVG(SVGMVGDocument(scene: control))
                 XCTAssertTrue(expectedMetal == metal, body)
-                XCTAssertTrue(stride(from: 3, to: system.count, by: 4).contains { system[$0] == 255 })
+                XCTAssertTrue(stride(from: 3, to: bitmapExport.count, by: 4).contains { bitmapExport[$0] == 255 })
                 XCTAssertTrue(stride(from: 3, to: metal.count, by: 4).contains { metal[$0] == 255 })
             }
         }
@@ -402,15 +403,15 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             // The synthetic A advances 600/1000 em, so 48 user units at
             // size 40 exactly double the page y axis after glyph rotation.
             let reference = try scene(#"transform="translate(120 60) scale(1 2) rotate(45)""#)
-            let systemReference = try renderSystemSVG(reference, width: 200, height: 180)
+            let systemReference = try renderExportSVG(reference, width: 200, height: 180)
             let metalReference = try await renderSVG(SVGMVGDocument(scene: reference))
             for mode in ["tb", "tb-rl"] {
                 let actual = try scene("""
                 x="120" y="60" alignment-baseline="alphabetic" writing-mode="\(mode)"
                 rotate="-45" textLength="48" lengthAdjust="spacingAndGlyphs"
                 """)
-                let system = try renderSystemSVG(actual, width: 200, height: 180)
-                XCTAssertTrue(system == systemReference, mode)
+                let bitmapExport = try renderExportSVG(actual, width: 200, height: 180)
+                XCTAssertTrue(bitmapExport == systemReference, mode)
                 let metal = try await renderSVG(SVGMVGDocument(scene: actual))
                 XCTAssertTrue(metal == metalReference, mode)
             }
@@ -435,13 +436,13 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         for method in ["align", "stretch"] {
             let closed = try scene(guide: "M60 80H180V180H40V80Z", offset: -14, method: method)
             let open = try scene(guide: "M40 80H180", offset: 6, method: method)
-            let system = try renderSystemSVG(closed, width: 220, height: 200)
-            let systemReference = try renderSystemSVG(open, width: 220, height: 200)
+            let bitmapExport = try renderExportSVG(closed, width: 220, height: 200)
+            let systemReference = try renderExportSVG(open, width: 220, height: 200)
             let metal = try await renderSVG(SVGMVGDocument(scene: closed))
             let metalReference = try await renderSVG(SVGMVGDocument(scene: open))
-            XCTAssertTrue(system == systemReference, method)
+            XCTAssertTrue(bitmapExport == systemReference, method)
             XCTAssertTrue(metal == metalReference, method)
-            for pixels in [system, metal] {
+            for pixels in [bitmapExport, metal] {
                 XCTAssertEqual(pixels[3], 0)
                 XCTAssertTrue(stride(from: 3, to: pixels.count, by: 4).contains { pixels[$0] == 255 })
             }
@@ -466,12 +467,12 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         """
         let document = try SVGDocument(data: Data(xml.utf8), source: "use-context.svg", limits: SVGLimits())
         let scene = try document.scene()
-        let system = try renderSystemSVG(scene, width: 64, height: 48)
+        let bitmapExport = try renderExportSVG(scene, width: 64, height: 48)
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
         let left = (10 * 64 + 23) * 4
         let right = (10 * 64 + 24) * 4
         let solid = (32 * 64 + 16) * 4
-        for pixels in [system, metal] {
+        for pixels in [bitmapExport, metal] {
             XCTAssertEqual(Int(pixels[left + 3]), 128, accuracy: 1)
             XCTAssertEqual(Int(pixels[right + 3]), 128, accuracy: 1)
             XCTAssertEqual(Int(pixels[left]), 66, accuracy: 2)
@@ -566,7 +567,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         </svg>
         """
         let scene = try SVGDocument(data: Data(xml.utf8), source: "line-masks.svg", limits: SVGLimits()).scene()
-        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let bitmapExport = try renderExportSVG(scene, width: 100, height: 80)
         let document = try SVGMVGDocument(scene: scene)
         let metal = try await renderSVG(document)
         let empty: [UInt8] = [0, 0, 0, 0]
@@ -576,7 +577,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
                                  (29, 55, empty), (35, 55, green), (78, 55, green), (81, 55, empty),
                                  (60, 44, empty), (60, 65, green), (60, 72, empty)] {
             let pixel = (y * 100 + x) * 4
-            XCTAssertEqual(Array(system[pixel..<pixel + 4]), expected, "system (\(x), \(y))")
+            XCTAssertEqual(Array(bitmapExport[pixel..<pixel + 4]), expected, "bitmapExport (\(x), \(y))")
             XCTAssertEqual(Array(metal[pixel..<pixel + 4]), expected, "Metal (\(x), \(y))")
         }
         let tile = PixelRect(x: 28, y: 45, width: 55, height: 28)
@@ -629,7 +630,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         </svg>
         """
         let scene = try SVGDocument(data: Data(xml.utf8), source: "mask-recovery.svg", limits: SVGLimits()).scene()
-        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let bitmapExport = try renderExportSVG(scene, width: 100, height: 80)
         let doc = try SVGMVGDocument(scene: scene)
         let metal = try await renderSVG(doc)
         for (x, y, alpha) in [(10, 14, 64), (34, 14, 64), (54, 14, 0), (72, 14, 0),
@@ -637,7 +638,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
                               (10, 53, 128), (34, 53, 64), (54, 53, 64), (94, 70, 255)] {
             let offset = (y * 100 + x) * 4
             for (channel, expected) in [0, alpha, 0, alpha].enumerated() {
-                XCTAssertEqual(Int(system[offset + channel]), expected, accuracy: 1, "system (\(x), \(y))")
+                XCTAssertEqual(Int(bitmapExport[offset + channel]), expected, accuracy: 1, "bitmapExport (\(x), \(y))")
                 XCTAssertEqual(Int(metal[offset + channel]), expected, accuracy: 1, "Metal (\(x), \(y))")
             }
         }
@@ -727,15 +728,15 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 32)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         ctx.flush()
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
         let samples: [(x: Int, rgba: [UInt8])] = [(8, [0, 0, 0, 0]), (20, [0, 0, 255, 255]), (40, [0, 0, 0, 0])]
         try withExtendedLifetime(ctx) {
-            let system = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            let bitmapExport = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
             for (x, expected) in samples {
                 let offset = (8 * 64 + x) * 4
-                XCTAssertEqual(Array(UnsafeBufferPointer(start: system + offset, count: 4)), expected)
+                XCTAssertEqual(Array(UnsafeBufferPointer(start: bitmapExport + offset, count: 4)), expected)
                 XCTAssertEqual(Array(metal[offset..<(offset + 4)]), expected)
             }
         }
@@ -775,18 +776,18 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 32)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         ctx.flush()
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
         let samples: [(x: Int, rgba: [Int])] = [
             (2, [0, 0, 0, 0]), (16, [128, 0, 0, 255]), (48, [0, 0, 128, 128]), (80, [139, 0, 0, 255])
         ]
         try withExtendedLifetime(ctx) {
-            let system = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            let bitmapExport = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
             for (x, expected) in samples {
                 let offset = (16 * 96 + x) * 4
                 for i in 0..<4 {
-                    XCTAssertEqual(Int(system[offset + i]), expected[i], accuracy: 1)
+                    XCTAssertEqual(Int(bitmapExport[offset + i]), expected[i], accuracy: 1)
                     XCTAssertEqual(Int(metal[offset + i]), expected[i], accuracy: 1)
                 }
             }
@@ -813,12 +814,12 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
 
         let implicitScene = try scene(primitive: implicit)
         let explicitScene = try scene(primitive: explicit)
-        let implicitSystem = try renderSystemSVG(implicitScene, width: width, height: height)
-        let explicitSystem = try renderSystemSVG(explicitScene, width: width, height: height)
+        let implicitSystem = try renderExportSVG(implicitScene, width: width, height: height)
+        let explicitSystem = try renderExportSVG(explicitScene, width: width, height: height)
         let implicitMetal = try await renderSVG(SVGMVGDocument(scene: implicitScene))
         let explicitMetal = try await renderSVG(SVGMVGDocument(scene: explicitScene))
 
-        XCTAssertTrue(implicitSystem == explicitSystem, "system \(width)×\(height) \(implicit)")
+        XCTAssertTrue(implicitSystem == explicitSystem, "bitmapExport \(width)×\(height) \(implicit)")
         XCTAssertTrue(implicitMetal == explicitMetal, "Metal \(width)×\(height) \(implicit)")
         let peak = ((height / 2) * width + width / 2) * 4 + 3
         XCTAssertGreaterThan(implicitSystem[peak], 0)
@@ -924,7 +925,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
                 """
                 let scene = try SVGDocument(data: Data(xml.utf8), source: "light-plane.svg",
                                             limits: SVGLimits()).scene()
-                let system = try renderSystemSVG(scene, width: extent, height: extent)
+                let bitmapExport = try renderExportSVG(scene, width: extent, height: extent)
                 let metal = try await renderSVG(SVGMVGDocument(scene: scene))
                 // The Sobel operator gives twice the plane gradient, even at edges.
                 let heightPerAlpha = heightScale * side / 255
@@ -954,7 +955,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
                             strength *= max(0, dot(normal, lightVector))
                         }
                         let gray = Int((strength * 255).rounded())
-                        for (backend, pixels) in [("system", system), ("Metal", metal)] {
+                        for (backend, pixels) in [("bitmapExport", bitmapExport), ("Metal", metal)] {
                             let label = "\(backend) \(primitive) \(light) \(scaleX)×\(scaleY) (\(x), \(y))"
                             XCTAssertEqual(Int(pixels[offset]), gray, accuracy: 1, label)
                             XCTAssertEqual(Int(pixels[offset + 3]), specular ? gray : 255, accuracy: 1, label)
@@ -994,16 +995,16 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         for (primitive, boxLight, userLight) in lights {
             let box = try scene(primitive, "objectBoundingBox", relative, boxLight)
             let user = try scene(primitive, "userSpaceOnUse", absolute, userLight)
-            let system = try renderSystemSVG(box, width: 88, height: 32)
-            let systemControl = try renderSystemSVG(user, width: 88, height: 32)
+            let bitmapExport = try renderExportSVG(box, width: 88, height: 32)
+            let systemControl = try renderExportSVG(user, width: 88, height: 32)
             let metal = try await renderSVG(SVGMVGDocument(scene: box))
             let metalControl = try await renderSVG(SVGMVGDocument(scene: user))
             let inside = (16 * 88 + 40) * 4
-            XCTAssertGreaterThan(system[inside], 0, primitive)
+            XCTAssertGreaterThan(bitmapExport[inside], 0, primitive)
             XCTAssertGreaterThan(metal[inside], 0, primitive)
-            XCTAssertEqual(system[(12 * 88 + 40) * 4 + 3], 0, primitive)
+            XCTAssertEqual(bitmapExport[(12 * 88 + 40) * 4 + 3], 0, primitive)
             XCTAssertEqual(metal[(12 * 88 + 40) * 4 + 3], 0, primitive)
-            XCTAssertTrue(system == systemControl, "System \(primitive)")
+            XCTAssertTrue(bitmapExport == systemControl, "System \(primitive)")
             XCTAssertTrue(metal == metalControl, "Metal \(primitive)")
         }
     }
@@ -1031,19 +1032,19 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
         let box = try scene(horizontal: "url(#inherited)", vertical: "opacity(50%) url(#spot)")
         let user = try scene(horizontal: "none", vertical: "opacity(50%)")
-        let system = try renderSystemSVG(box, width: 64, height: 48)
-        let systemControl = try renderSystemSVG(user, width: 64, height: 48)
+        let bitmapExport = try renderExportSVG(box, width: 64, height: 48)
+        let systemControl = try renderExportSVG(user, width: 64, height: 48)
         let metal = try await renderSVG(SVGMVGDocument(scene: box))
         let metalControl = try await renderSVG(SVGMVGDocument(scene: user))
         let horizontal = (12 * 64 + 20) * 4 + 3
         let vertical = (22 * 64 + 48) * 4 + 3
         let empty = (30 * 64 + 20) * 4 + 3
-        for pixels in [system, metal] {
+        for pixels in [bitmapExport, metal] {
             XCTAssertEqual(pixels[horizontal], 255)
             XCTAssertEqual(Int(pixels[vertical]), 128, accuracy: 1)
             XCTAssertEqual(pixels[empty], 0)
         }
-        XCTAssertTrue(system == systemControl, "System")
+        XCTAssertTrue(bitmapExport == systemControl, "Bitmap")
         XCTAssertTrue(metal == metalControl, "Metal")
     }
 
@@ -1080,7 +1081,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 8)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         ctx.flush()
         let renderable = try SVGMVGDocument(scene: scene)
         let metal = try await renderSVG(renderable)
@@ -1092,11 +1093,11 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             (1, 7, [0, 128, 128, 255])
         ]
         try withExtendedLifetime(ctx) {
-            let system = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
+            let bitmapExport = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
             for (x, y, expected) in samples {
                 let offset = (y * 8 + x) * 4
                 for i in 0..<4 {
-                    XCTAssertEqual(Int(system[offset + i]), expected[i], accuracy: 1, "System at \(x), \(y)")
+                    XCTAssertEqual(Int(bitmapExport[offset + i]), expected[i], accuracy: 1, "System at \(x), \(y)")
                     XCTAssertEqual(Int(metal[offset + i]), expected[i], accuracy: 1, "Metal at \(x), \(y)")
                 }
             }
@@ -1148,9 +1149,9 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 80)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGCGRenderer.draw(drawing, in: ctx)
+        try SVGMetalCanvas.draw(drawing, in: ctx)
         ctx.flush()
-        let system = try withExtendedLifetime(ctx) {
+        let bitmapExport = try withExtendedLifetime(ctx) {
             Array(UnsafeRawBufferPointer(start: try XCTUnwrap(ctx.data), count: metal.count))
         }
         let clear: [UInt8] = [0, 0, 0, 0], green: [UInt8] = [0, 255, 0, 255], blue: [UInt8] = [0, 0, 255, 255]
@@ -1159,14 +1160,14 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
                               (27, 24, clear), (48, 24, clear), (54, 24, green), (64, 24, clear),
                               (8, 44, clear), (26, 44, blue), (26, 64, red)] {
             let i = (y * 100 + x) * 4
-            XCTAssertEqual(Array(system[i..<i + 4]), color, "system (\(x), \(y))")
+            XCTAssertEqual(Array(bitmapExport[i..<i + 4]), color, "bitmapExport (\(x), \(y))")
             XCTAssertEqual(Array(metal[i..<i + 4]), color, "Metal (\(x), \(y))")
         }
         // The sRGB luminance of (128, 64, 32) is 75.328. Scaling each channel's
         // distance from that gray by -0.5 yields (49, 81, 97) after rounding.
         let negativePixel = (64 * 100 + 8) * 4
         for (channel, expected) in [49, 81, 97, 255].enumerated() {
-            XCTAssertEqual(Int(system[negativePixel + channel]), expected, accuracy: 1, "system channel \(channel)")
+            XCTAssertEqual(Int(bitmapExport[negativePixel + channel]), expected, accuracy: 1, "bitmapExport channel \(channel)")
             XCTAssertEqual(Int(metal[negativePixel + channel]), expected, accuracy: 1, "Metal channel \(channel)")
         }
     }
@@ -1184,7 +1185,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         let source = #"x="12" y="4" width="50" height="52""#
         let crop = #"x="24" y="18" width="24" height="24""#
         let reference = try scene("<feGaussianBlur stdDeviation=\"2\" \(crop)/>", source: crop)
-        let systemReference = try renderSystemSVG(reference, width: 96, height: 64)
+        let systemReference = try renderExportSVG(reference, width: 96, height: 64)
         let metalReference = try await renderSVG(SVGMVGDocument(scene: reference))
         for chain in [
             "<feGaussianBlur stdDeviation=\"0\" \(crop)/><feGaussianBlur stdDeviation=\"2\"/>",
@@ -1195,11 +1196,11 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             """,
         ] {
             let output = try scene(chain, source: source)
-            let system = try renderSystemSVG(output, width: 96, height: 64)
+            let bitmapExport = try renderExportSVG(output, width: 96, height: 64)
             let metal = try await renderSVG(SVGMVGDocument(scene: output))
-            XCTAssertTrue(system == systemReference)
+            XCTAssertTrue(bitmapExport == systemReference)
             XCTAssertTrue(metal == metalReference)
-            for pixels in [system, metal] {
+            for pixels in [bitmapExport, metal] {
                 XCTAssertEqual(pixels[(30 * 96 + 23) * 4 + 3], 0)
                 XCTAssertTrue((151...155).contains(pixels[(30 * 96 + 24) * 4 + 3]))
                 XCTAssertEqual(pixels[(30 * 96 + 36) * 4 + 3], 255)
@@ -1209,9 +1210,9 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         let fractionalCrop = #"<feGaussianBlur stdDeviation="0" x="24.5" y="18" width="24" height="24" result="crop"/>"#
         let cropped = try scene(fractionalCrop, source: source)
         let identity = try scene(fractionalCrop + #"<feGaussianBlur in="crop" stdDeviation="0"/>"#, source: source)
-        let systemCropped = try renderSystemSVG(cropped, width: 96, height: 64)
+        let systemCropped = try renderExportSVG(cropped, width: 96, height: 64)
         let metalCropped = try await renderSVG(SVGMVGDocument(scene: cropped))
-        let systemIdentity = try renderSystemSVG(identity, width: 96, height: 64)
+        let systemIdentity = try renderExportSVG(identity, width: 96, height: 64)
         let metalIdentity = try await renderSVG(SVGMVGDocument(scene: identity))
         XCTAssertTrue(systemIdentity == systemCropped)
         XCTAssertTrue(metalIdentity == metalCropped)
@@ -1236,13 +1237,13 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
         let oversized = try scene(origin: -10000, extent: 100000)
         let finite = try scene(origin: 0, extent: 100)
-        let system = try renderSystemSVG(oversized, width: 100, height: 80)
-        XCTAssertEqual(system, try renderSystemSVG(finite, width: 100, height: 80))
+        let bitmapExport = try renderExportSVG(oversized, width: 100, height: 80)
+        XCTAssertEqual(bitmapExport, try renderExportSVG(finite, width: 100, height: 80))
         let document = try SVGMVGDocument(scene: oversized)
         let metal = try await renderSVG(document)
         let finiteMetal = try await renderSVG(SVGMVGDocument(scene: finite))
         XCTAssertEqual(metal, finiteMetal)
-        for pixels in [system, metal] {
+        for pixels in [bitmapExport, metal] {
             XCTAssertEqual(pixels[(26 * 100 + 19) * 4 + 3], 0)
             XCTAssertGreaterThan(pixels[(26 * 100 + 20) * 4 + 3], 200)
             XCTAssertGreaterThan(pixels[(30 * 100 + 54) * 4 + 3], 0)
@@ -1275,7 +1276,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             </svg>
             """
             let scene = try SVGDocument(data: Data(xml.utf8), source: "wide-blur.svg", limits: SVGLimits()).scene()
-            let system = try renderSystemSVG(scene, width: width, height: height)
+            let bitmapExport = try renderExportSVG(scene, width: width, height: height)
             let document = try SVGMVGDocument(scene: scene)
             let metal = try await renderSVG(document)
             for (x, y) in [(12, 64), (160, 38), (160, 64), (308, 84), (9, 64)] {
@@ -1284,7 +1285,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
                 let offset = (y * width + x) * 4
                 for (channel, component) in [32.0, 128, 192, 255].enumerated() {
                     let expected = Int((component * alpha).rounded())
-                    XCTAssertEqual(Int(system[offset + channel]), expected, accuracy: 1, "system (\(x), \(y))")
+                    XCTAssertEqual(Int(bitmapExport[offset + channel]), expected, accuracy: 1, "bitmapExport (\(x), \(y))")
                     XCTAssertEqual(Int(metal[offset + channel]), expected, accuracy: 1, "Metal (\(x), \(y))")
                 }
             }
@@ -1345,9 +1346,9 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 80)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGCGRenderer.draw(drawing, in: ctx)
+        try SVGMetalCanvas.draw(drawing, in: ctx)
         ctx.flush()
-        let system = try withExtendedLifetime(ctx) {
+        let bitmapExport = try withExtendedLifetime(ctx) {
             Array(UnsafeRawBufferPointer(start: try XCTUnwrap(ctx.data), count: metal.count))
         }
         let blue: [UInt8] = [0, 0, 255, 255], green: [UInt8] = [0, 255, 0, 255]
@@ -1358,7 +1359,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
                               (72, 25, clear), (2, 42, red), (26, 46, green), (30, 46, clear),
                               (34, 46, green), (42, 46, clear), (62, 43, red), (69, 48, white), (74, 48, red)] {
             let index = (y * 100 + x) * 4
-            XCTAssertEqual(Array(system[index..<index + 4]), color, "system (\(x), \(y))")
+            XCTAssertEqual(Array(bitmapExport[index..<index + 4]), color, "bitmapExport (\(x), \(y))")
             XCTAssertEqual(Array(metal[index..<index + 4]), color, "Metal (\(x), \(y))")
         }
     }
@@ -1389,7 +1390,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 32)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGCGRenderer.draw(drawing, in: ctx)
+        try SVGMetalCanvas.draw(drawing, in: ctx)
         ctx.flush()
         try withExtendedLifetime(ctx) {
             let pixels = try XCTUnwrap(ctx.data)
@@ -1415,7 +1416,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         """.utf8), source: "fractional.svg", limits: SVGLimits()).scene()
         let filled = try await renderSVG(SVGMVGDocument(scene: fractional))
         ctx.clear(CGRect(x: 0, y: 0, width: 48, height: 32))
-        try SVGCGRenderer.draw(fractional, in: ctx)
+        try SVGMetalCanvas.draw(fractional, in: ctx)
         ctx.flush()
         try withExtendedLifetime(ctx) {
             let raw = try XCTUnwrap(ctx.data).assumingMemoryBound(to: UInt8.self)
@@ -1455,15 +1456,15 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
             bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
         ctx.translateBy(x: 0, y: 32)
         ctx.scaleBy(x: 1, y: -1)
-        try SVGCGRenderer.draw(first, in: ctx)
+        try SVGMetalCanvas.draw(first, in: ctx)
         ctx.flush()
-        let system = try withExtendedLifetime(ctx) {
+        let bitmapExport = try withExtendedLifetime(ctx) {
             let data = try XCTUnwrap(ctx.data)
             return Array(UnsafeRawBufferPointer(start: data, count: 48 * 32 * 4))
         }
         XCTAssertEqual(metal, same)
         XCTAssertNotEqual(metal, changed)
-        XCTAssertLessThanOrEqual(zip(system, metal).map { abs(Int($0) - Int($1)) }.max() ?? 0, 1)
+        XCTAssertLessThanOrEqual(zip(bitmapExport, metal).map { abs(Int($0) - Int($1)) }.max() ?? 0, 1)
         let middle = (16 * 48 + 20) * 4
         for i in 0..<4 {
             XCTAssertEqual(Int(flat[middle + i]), i < 3 ? 64 : 128, accuracy: 1)
@@ -1485,7 +1486,7 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         """.utf8), source: "narrow.svg", limits: SVGLimits()).scene()
         let narrowMetal = try await renderSVG(SVGMVGDocument(scene: narrow))
         ctx.clear(CGRect(x: 0, y: 0, width: 48, height: 32))
-        try SVGCGRenderer.draw(narrow, in: ctx)
+        try SVGMetalCanvas.draw(narrow, in: ctx)
         ctx.flush()
         try withExtendedLifetime(ctx) {
             let data = try XCTUnwrap(ctx.data)
@@ -1549,15 +1550,15 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         }
         let hidden = try scene(visibility: #"visibility="hidden""#)
         let reference = try scene(visibility: #"opacity="0""#)
-        let system = try renderSystemSVG(hidden, width: 96, height: 48)
-        let systemReference = try renderSystemSVG(reference, width: 96, height: 48)
+        let bitmapExport = try renderExportSVG(hidden, width: 96, height: 48)
+        let systemReference = try renderExportSVG(reference, width: 96, height: 48)
         let metal = try await renderSVG(SVGMVGDocument(scene: hidden))
         let metalReference = try await renderSVG(SVGMVGDocument(scene: reference))
-        XCTAssertTrue(system == systemReference)
+        XCTAssertTrue(bitmapExport == systemReference)
         XCTAssertTrue(metal == metalReference)
         XCTAssertTrue(hidden.accessibility.isEmpty)
         XCTAssertNil(hidden.hitTest(.init(x: 64, y: 10)))
-        for pixels in [system, metal] {
+        for pixels in [bitmapExport, metal] {
             XCTAssertEqual(pixels[(10 * 96 + 28) * 4 + 3], 255)
             XCTAssertEqual(pixels[(34 * 96 + 30) * 4 + 3], 255)
             XCTAssertEqual(pixels[(10 * 96 + 64) * 4 + 3], 0)
@@ -1595,12 +1596,12 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         XCTAssertNil(anchored.hitTest(.init(x: 120, y: 16)))
         XCTAssertEqual(anchored.hitTest(.init(x: 50, y: 50))?.instance.node, "nested")
         XCTAssertNil(anchored.hitTest(.init(x: 75, y: 50)))
-        let system = try renderSystemSVG(anchored, width: 144, height: 80)
+        let bitmapExport = try renderExportSVG(anchored, width: 144, height: 80)
         let metal = try await renderSVG(SVGMVGDocument(scene: anchored))
-        XCTAssertTrue(system == (try renderSystemSVG(explicit, width: 144, height: 80)))
+        XCTAssertTrue(bitmapExport == (try renderExportSVG(explicit, width: 144, height: 80)))
         let metalReference = try await renderSVG(SVGMVGDocument(scene: explicit))
         XCTAssertTrue(metal == metalReference)
-        for pixels in [system, metal] {
+        for pixels in [bitmapExport, metal] {
             XCTAssertEqual(pixels[(16 * 144 + 12) * 4 + 3], 255)
             XCTAssertEqual(pixels[(16 * 144 + 120) * 4 + 3], 0)
             XCTAssertEqual(pixels[(50 * 144 + 50) * 4 + 3], 255)
@@ -1638,12 +1639,12 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         let explicit = try scene(object: #"gradientTransform="matrix(2 0 0 1 -.25 0)" style="transform-origin: 0 0""#,
                                  first: #"gradientTransform="matrix(2 0 0 1 -50 0)""#,
                                  second: #"gradientTransform="matrix(2 0 0 1 -60 0)""#, shared: false)
-        let system = try renderSystemSVG(anchored, width: 144, height: 80)
+        let bitmapExport = try renderExportSVG(anchored, width: 144, height: 80)
         let metal = try await renderSVG(SVGMVGDocument(scene: anchored))
-        XCTAssertTrue(system == (try renderSystemSVG(explicit, width: 144, height: 80)))
+        XCTAssertTrue(bitmapExport == (try renderExportSVG(explicit, width: 144, height: 80)))
         let metalReference = try await renderSVG(SVGMVGDocument(scene: explicit))
         XCTAssertTrue(metal == metalReference)
-        for pixels in [system, metal] {
+        for pixels in [bitmapExport, metal] {
             XCTAssertEqual(pixels[(54 * 144 + 36) * 4 + 3], 255)
             XCTAssertNotEqual(pixels[(54 * 144 + 36) * 4], pixels[(54 * 144 + 108) * 4])
         }
@@ -1672,13 +1673,13 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         </svg>
         """
         let scene = try SVGDocument(data: Data(xml.utf8), source: "clip-children.svg", limits: SVGLimits()).scene()
-        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let bitmapExport = try renderExportSVG(scene, width: 100, height: 80)
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
         XCTAssertEqual(scene.hitTest(.init(x: 10, y: 8))?.instance.node, "clipped")
         for x in [30, 50, 70, 90] {
             XCTAssertNil(scene.hitTest(.init(x: Double(x), y: 8)))
         }
-        for pixels in [system, metal] {
+        for pixels in [bitmapExport, metal] {
             XCTAssertEqual(pixels[(8 * 100 + 10) * 4 + 3], 255)
             for x in [30, 50, 70, 90] {
                 XCTAssertEqual(pixels[(8 * 100 + x) * 4 + 3], 0)
@@ -1705,9 +1706,9 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         </svg>
         """
         let scene = try SVGDocument(data: Data(xml.utf8), source: "mask-definition-style.svg", limits: SVGLimits()).scene()
-        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let bitmapExport = try renderExportSVG(scene, width: 100, height: 80)
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
-        for pixels in [system, metal] {
+        for pixels in [bitmapExport, metal] {
             for (x, alpha) in [(16, 128), (40, 255), (64, 0), (84, 0)] {
                 XCTAssertEqual(Int(pixels[(16 * 100 + x) * 4 + 3]), alpha, accuracy: 1, "x = \(x)")
             }
@@ -1726,11 +1727,11 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         </svg>
         """
         let scene = try SVGDocument(data: Data(xml.utf8), source: "nested-overflow.svg", limits: SVGLimits()).scene()
-        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let bitmapExport = try renderExportSVG(scene, width: 100, height: 80)
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
         for (x, y, id) in [(7, 12, "overflow"), (56, 19, "clipped"), (47, 12, nil), (69, 23, nil)] {
             XCTAssertEqual(scene.hitTest(.init(x: Double(x), y: Double(y)))?.instance.node, id)
-            for pixels in [system, metal] {
+            for pixels in [bitmapExport, metal] {
                 XCTAssertEqual(pixels[(y * 100 + x) * 4 + 3], id == nil ? 0 : 255)
             }
         }
@@ -1773,15 +1774,15 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
           <rect x="10" width="10" height="10" fill="red"/>
         </svg>
         """)
-        let system = try renderSystemSVG(anchored, width: 160, height: 100)
+        let bitmapExport = try renderExportSVG(anchored, width: 160, height: 100)
         let metal = try await renderSVG(SVGMVGDocument(scene: anchored))
-        XCTAssertTrue(system == (try renderSystemSVG(explicit, width: 160, height: 100)))
+        XCTAssertTrue(bitmapExport == (try renderExportSVG(explicit, width: 160, height: 100)))
         let metalReference = try await renderSVG(SVGMVGDocument(scene: explicit))
         XCTAssertTrue(metal == metalReference)
         for (x, y, id) in [(90, 30, "large"), (62, 64, "small"), (126, 68, "explicit-zero"),
                            (135, 30, nil), (90, 43, nil), (105, 68, nil)] {
             XCTAssertEqual(anchored.hitTest(.init(x: Double(x), y: Double(y)))?.instance.node, id)
-            for pixels in [system, metal] {
+            for pixels in [bitmapExport, metal] {
                 XCTAssertEqual(pixels[(y * 160 + x) * 4 + 3], id == nil ? 0 : 255)
             }
         }
@@ -1799,9 +1800,9 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         let document = try SVGDocument(data: Data(xml.utf8), source: "style-type.svg", limits: SVGLimits())
         XCTAssertTrue(document.references.isEmpty)
         let scene = try document.scene()
-        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let bitmapExport = try renderExportSVG(scene, width: 100, height: 80)
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
-        for pixels in [system, metal] {
+        for pixels in [bitmapExport, metal] {
             let first = (8 * 100 + 8) * 4, second = (8 * 100 + 32) * 4
             XCTAssertEqual(Array(pixels[first..<(first + 4)]), [0, 255, 0, 255])
             XCTAssertEqual(Array(pixels[second..<(second + 4)]), [0, 0, 255, 255])
@@ -1829,9 +1830,9 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         <rect x="20" y="16" width="12" height="8" fill="blue"/>
         <line x1="6" x2="19" y1="1.2" y2="1.2" stroke="red"/>
         """)
-        let system = try renderSystemSVG(relative, width: 160, height: 120)
+        let bitmapExport = try renderExportSVG(relative, width: 160, height: 120)
         let metal = try await renderSVG(SVGMVGDocument(scene: relative))
-        XCTAssertTrue(system == (try renderSystemSVG(explicit, width: 160, height: 120)))
+        XCTAssertTrue(bitmapExport == (try renderExportSVG(explicit, width: 160, height: 120)))
         let metalReference = try await renderSVG(SVGMVGDocument(scene: explicit))
         XCTAssertTrue(metal == metalReference)
         XCTAssertEqual(relative.hitTest(.init(x: 55, y: 37))?.instance.node, "physical")
@@ -1863,9 +1864,9 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         <rect x="17" y="12" width="34" height="22" fill="green"/>
         <rect x="34" y="23" width="3" height="4" fill="blue"/>
         """)
-        let system = try renderSystemSVG(relative, width: 200, height: 120)
+        let bitmapExport = try renderExportSVG(relative, width: 200, height: 120)
         let metal = try await renderSVG(SVGMVGDocument(scene: relative))
-        XCTAssertTrue(system == (try renderSystemSVG(explicit, width: 200, height: 120)))
+        XCTAssertTrue(bitmapExport == (try renderExportSVG(explicit, width: 200, height: 120)))
         let metalReference = try await renderSVG(SVGMVGDocument(scene: explicit))
         XCTAssertTrue(metal == metalReference)
         XCTAssertEqual(relative.hitTest(.init(x: 36, y: 26))?.instance.node, "clipped")
@@ -1885,11 +1886,11 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         </svg>
         """
         let scene = try SVGDocument(data: Data(xml.utf8), source: "svg-geometry-inheritance.svg", limits: SVGLimits()).scene()
-        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let bitmapExport = try renderExportSVG(scene, width: 100, height: 80)
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
         for (x, y, id) in [(10, 10, "initial"), (35, 10, nil), (10, 30, nil), (35, 30, "explicit")] {
             XCTAssertEqual(scene.hitTest(.init(x: Double(x), y: Double(y)))?.instance.node, id)
-            for pixels in [system, metal] {
+            for pixels in [bitmapExport, metal] {
                 XCTAssertEqual(pixels[(y * 100 + x) * 4 + 3], id == nil ? 0 : 255)
             }
         }
@@ -1925,14 +1926,14 @@ final class SVGTests: XCTestCase, @unchecked Sendable {
         </svg>
         """##
         let scene = try SVGDocument(data: Data(svg.utf8), source: "invalid-use.svg", limits: SVGLimits()).scene()
-        let system = try renderSystemSVG(scene, width: 100, height: 80)
+        let bitmapExport = try renderExportSVG(scene, width: 100, height: 80)
         let metal = try await renderSVG(SVGMVGDocument(scene: scene))
         let expected: [UInt8] = (0..<80).flatMap { y in
             (0..<100).flatMap { x in
                 (40..<52).contains(x) && (8..<18).contains(y) ? [0, 255, 0, 255] : [0, 0, 0, 0]
             }
         }
-        XCTAssertEqual(system, expected)
+        XCTAssertEqual(bitmapExport, expected)
         XCTAssertEqual(metal, expected)
     }
 

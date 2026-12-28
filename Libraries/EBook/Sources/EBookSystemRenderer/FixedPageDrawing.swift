@@ -5,7 +5,7 @@ import GraphicsCoreCG
 import EBookLayout
 import GraphicsCoreHB
 @_spi(QuartzText) import GraphicsCoreHBCG
-import SVGCGRenderer
+import MVGCG
 @_spi(Reader) import EBook
 
 /// Per-call diagnostic counters. Durations use monotonic milliseconds.
@@ -207,7 +207,7 @@ import SVGCGRenderer
                 canvas.beginPath()
                 canvas.addPath(path)
                 canvas.fillPath()
-            case .svg(let scene): try SVGCGRenderer.draw(scene, in: canvas)
+            case .svg(let scene): try SVGMetalCanvas.draw(scene, in: canvas)
             case .image(let id, let rect):
                 let image: CGImage
                 if let cached = images[id] {

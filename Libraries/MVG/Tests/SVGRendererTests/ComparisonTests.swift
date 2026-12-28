@@ -5,7 +5,8 @@ import GraphicsCore
 @_spi(Rendering) import enum GraphicsCore.GaussianKernel
 import GraphicsCoreHB
 import SVG
-import SVGCGRenderer
+import SVGHBText
+import MVGCG
 import SVGRenderer
 import XCTest
 @testable import MVG
@@ -103,7 +104,7 @@ final class ComparisonTests: XCTestCase {
         XCTAssertEqual(normal.runs.last?.glyphs.first?.advance, varied.runs.last?.glyphs.first?.advance)
     }
 
-    func testHarfBuzzVariationSVGSystemAndMetal() async throws {
+    func testHarfBuzzVariationSVGBitmapAndMetal() async throws {
         let data = Data("""
             <svg width="144" height="60" font-size="40">
               <g font-family="GC Test Triangle">
@@ -127,7 +128,7 @@ final class ComparisonTests: XCTestCase {
         XCTAssertEqual(alpha(120, 41), 0)
     }
 
-    private func system(_ scene: SVGScene, _ w: Int, _ h: Int,
+    private func bitmapPixels(_ scene: SVGScene, _ w: Int, _ h: Int,
                         transform: CGAffineTransform = .identity) throws -> [UInt8] {
         let ctx = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
             bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -135,7 +136,7 @@ final class ComparisonTests: XCTestCase {
         ctx.translateBy(x: 0, y: CGFloat(h))
         ctx.scaleBy(x: 1, y: -1)
         ctx.concatenate(transform)
-        try SVGCGRenderer.draw(scene, in: ctx)
+        try SVGMetalCanvas.draw(scene, in: ctx)
         ctx.flush()
         return Array(UnsafeRawBufferPointer(start: ctx.data, count: w * h * 4))
     }
@@ -180,9 +181,9 @@ final class ComparisonTests: XCTestCase {
         let renderer = try MVGRenderer()
         let canvas = try PixelRegion(x: 0, y: 0, width: w, height: h)
         let sys = nowMS()
-        let expected = try system(scene, w, h)
+        let expected = try bitmapPixels(scene, w, h)
         let compileStart = nowMS()
-        if benchmark { print("Paris systemMS=\(compileStart-sys)") }
+        if benchmark { print("Paris bitmapMS=\(compileStart-sys)") }
         var full: [UInt8] = []
         let compiled = try await renderer.compile(list)
         if benchmark { print("Paris compileMS=\(nowMS()-compileStart)") }
@@ -356,11 +357,11 @@ final class ComparisonTests: XCTestCase {
           <path fill="green" d="M10 10 L10 20 L20 10 Z M10 10 L100 100 L120 100"/>
         </svg>
         """)
-        let systemActual = try system(actual, 200, 200)
-        let systemExpected = try system(expected, 200, 200)
-        XCTAssertEqual(systemActual[(10 * 200 + 12) * 4 + 3], 255)
-        XCTAssertEqual(systemActual[(11 * 200 + 19) * 4 + 3], 0)
-        XCTAssertTrue(systemActual == systemExpected)
+        let exportActual = try bitmapPixels(actual, 200, 200)
+        let exportExpected = try bitmapPixels(expected, 200, 200)
+        XCTAssertEqual(exportActual[(10 * 200 + 12) * 4 + 3], 255)
+        XCTAssertEqual(exportActual[(11 * 200 + 19) * 4 + 3], 0)
+        XCTAssertTrue(exportActual == exportExpected)
         let metalActual = try await compare(actual, label: "fill-after-close")
         let metalExpected = try await compare(expected, label: "fill-explicit-subpaths")
         XCTAssertTrue(metalActual == metalExpected)
@@ -470,8 +471,8 @@ final class ComparisonTests: XCTestCase {
                 let label = "\(hint)-\(name)-\(extent)" + (mirrored ? "-mirrored" : "")
                 let body = mirrored ? #"<g transform="translate(40 0) scale(-1 1)">\#(content)</g>"# : content
                 let imageScene = try scene("<svg width=\"40\" height=\"40\">\(body)</svg>")
-                let systemActual = try system(imageScene, 40, 40)
-                XCTAssertTrue(systemActual == expected, label)
+                let exportActual = try bitmapPixels(imageScene, 40, 40)
+                XCTAssertTrue(exportActual == expected, label)
                 let region = try PixelRegion(x: 13, y: 11, width: 15, height: 17)
                 let metalActual = try await compare(imageScene, label: label, replayRegions: [region])
                 if extent == 23 {
@@ -519,15 +520,15 @@ final class ComparisonTests: XCTestCase {
           <g transform="translate(80 40)">\(nearest)</g>
         </svg>
         """)
-        let systemActual = try system(actual, 120, 80)
-        let systemExpected = try system(expected, 120, 80)
-        XCTAssertTrue(systemActual == systemExpected)
+        let exportActual = try bitmapPixels(actual, 120, 80)
+        let exportExpected = try bitmapPixels(expected, 120, 80)
+        XCTAssertTrue(exportActual == exportExpected)
         let metalActual = try await compare(actual, label: "image-rendering-css")
         let metalExpected = try await compare(expected, label: "image-rendering-attributes")
         XCTAssertTrue(metalActual == metalExpected)
         let nearestX = [23, 63, 103]
         for x in nearestX {
-            XCTAssertEqual(systemActual[(12 * 120 + x) * 4 + 3], 255)
+            XCTAssertEqual(exportActual[(12 * 120 + x) * 4 + 3], 255)
             XCTAssertEqual(metalActual[(12 * 120 + x) * 4 + 3], 255)
         }
         XCTAssertEqual(metalActual[(52 * 120 + 23) * 4 + 3], 255)
@@ -559,14 +560,14 @@ final class ComparisonTests: XCTestCase {
           <rect x="72" y="4" width="20" height="40" fill="blue"/>
         </svg>
         """)
-        let systemActual = try system(actual, 96, 48)
-        let systemExpected = try system(expected, 96, 48)
-        XCTAssertTrue(systemActual == systemExpected)
+        let exportActual = try bitmapPixels(actual, 96, 48)
+        let exportExpected = try bitmapPixels(expected, 96, 48)
+        XCTAssertTrue(exportActual == exportExpected)
         let metalActual = try await compare(actual, label: "embedded-svg-aspect-ratio")
         let metalExpected = try await compare(expected, label: "embedded-svg-explicit-rectangles")
         XCTAssertTrue(metalActual == metalExpected)
 
-        let standalone = try system(scene(source), 40, 20)
+        let standalone = try bitmapPixels(scene(source), 40, 20)
         XCTAssertEqual(standalone[4 * (10 * 40 + 5) + 3], 0)
         XCTAssertEqual(standalone[4 * (10 * 40 + 15)], 255)
     }
@@ -646,9 +647,9 @@ final class ComparisonTests: XCTestCase {
         }
         let reference = try drawing("24", "80")
         let positioned = try drawing("24 100", "80 24")
-        let baseline = try system(reference, 128, 96)
+        let baseline = try bitmapPixels(reference, 128, 96)
         XCTAssertTrue(baseline.contains { $0 != 0 })
-        XCTAssertTrue(try baseline == system(positioned, 128, 96))
+        XCTAssertTrue(try baseline == bitmapPixels(positioned, 128, 96))
         let expected = try await compare(reference, label: "grapheme-reference")
         let actual = try await compare(positioned, label: "grapheme-coordinates")
         XCTAssertTrue(expected == actual)
@@ -705,10 +706,10 @@ final class ComparisonTests: XCTestCase {
         </svg>
         """)
         let metal = try await compare(drawing, label: "fractional-offset-after-tile", tolerance: 1)
-        let system = try system(drawing, 32, 24)
+        let bitmapExport = try bitmapPixels(drawing, 32, 24)
         let control = try scene(#"<svg width="32" height="24"><rect x="4.5" y="3.5" width="16" height="8" fill="lime"/></svg>"#)
-        let expected = try self.system(control, 32, 24)
-        for (backend, bytes) in [("system", system), ("Metal", metal)] {
+        let expected = try self.bitmapPixels(control, 32, 24)
+        for (backend, bytes) in [("bitmapExport", bitmapExport), ("Metal", metal)] {
             let maxError = zip(bytes, expected).map { abs(Int($0) - Int($1)) }.max()
             XCTAssertLessThanOrEqual(try XCTUnwrap(maxError), 1, backend)
             XCTAssertEqual(Int(bytes[(6 * 32 + 4) * 4 + 3]), 128, accuracy: 1, backend)
@@ -739,8 +740,8 @@ final class ComparisonTests: XCTestCase {
         </svg>
         """)
         let metal = try await compare(drawing, label: "transform-origin-relative-units", tolerance: 1)
-        let expected = try system(control, 120, 80)
-        XCTAssertTrue(try system(drawing, 120, 80) == expected, "system")
+        let expected = try bitmapPixels(control, 120, 80)
+        XCTAssertTrue(try bitmapPixels(drawing, 120, 80) == expected, "bitmapExport")
         XCTAssertTrue(metal == expected, "Metal")
         XCTAssertNotNil(drawing.hitTest(.init(x: 28, y: 25)))
         XCTAssertNotNil(drawing.hitTest(.init(x: 24, y: 34)))
@@ -771,7 +772,7 @@ final class ComparisonTests: XCTestCase {
                     expected[i + 3] = 255
                 }
             }
-            for pixels in [try system(drawing, 500, 500), metal] {
+            for pixels in [try bitmapPixels(drawing, 500, 500), metal] {
                 XCTAssertTrue(pixels == expected, "unexpected dash coverage at phase \(phase)")
             }
         }
@@ -934,7 +935,7 @@ final class ComparisonTests: XCTestCase {
         }
         for shift in [8.0, -8.0, 36.0] {
             let smooth = try drawing(shift: shift, stops: #"<stop stop-color="black"/><stop offset="1" stop-color="white"/>"#)
-            let quartz = try system(smooth, width, height)
+            let exported = try bitmapPixels(smooth, width, height)
             let metal = try await compare(smooth, label: "shrinking-radial-\(shift)")
             for x in [5, 18, 24, 34, 42, 50, 53, 58, 62, 66, 76, 86, 95] {
                 let position = Double(x) + 0.5 - initialX
@@ -951,7 +952,7 @@ final class ComparisonTests: XCTestCase {
                 }
                 XCTAssertEqual(metal[offset + 3], alpha, "shift \(shift), x \(x)")
                 if t.map({ $0 < 0 || $0 > 1 }) ?? true {
-                    XCTAssertEqual(Array(quartz[offset..<(offset + 4)]), [gray, gray, gray, alpha], "shift \(shift), x \(x)")
+                    XCTAssertEqual(Array(exported[offset..<(offset + 4)]), [gray, gray, gray, alpha], "shift \(shift), x \(x)")
                 }
             }
         }
@@ -961,7 +962,7 @@ final class ComparisonTests: XCTestCase {
         <stop stop-color="black"/><stop offset="0.5" stop-color="black"/>
         <stop offset="0.5" stop-color="white"/><stop offset="1" stop-color="white"/>
         """)
-        let quartz = try system(stepped, width, height)
+        let exported = try bitmapPixels(stepped, width, height)
         let metal = try await compare(stepped, label: "shrinking-radial-midpoint")
         let midpointX = initialX + 4
         let midpointRadius = (startRadius + endRadius) / 2
@@ -969,7 +970,7 @@ final class ComparisonTests: XCTestCase {
             let distance = hypot(Double(x) + 0.5 - midpointX, Double(y - row))
             let gray: UInt8 = distance < midpointRadius ? 255 : 0
             let offset = 4 * (y * width + x)
-            for pixels in [quartz, metal] {
+            for pixels in [exported, metal] {
                 XCTAssertEqual(Array(pixels[offset..<(offset + 4)]), [gray, gray, gray, 255], "\(x), \(y)")
             }
         }
@@ -991,14 +992,14 @@ final class ComparisonTests: XCTestCase {
             <clipPath id="disk"><rect x="\(60 - radius)" y="\(60 - radius)"
               width="\(2 * radius)" height="\(2 * radius)" rx="\(radius)"/></clipPath>
             """)
-            let systemPixels = try system(actual, 120, 120)
-            XCTAssertTrue(systemPixels == (try system(expected, 120, 120)), clip)
+            let exportPixels = try bitmapPixels(actual, 120, 120)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, 120, 120)), clip)
             let metalPixels = try await compare(actual, label: clip)
             let expectedMetal = try await compare(expected, label: "circle-reference-\(radius)")
             XCTAssertTrue(metalPixels == expectedMetal, clip)
             let probe = 4 * (23 * 120 + 60)
             let blue: UInt8 = radius == 40 ? 255 : 0
-            for pixels in [systemPixels, metalPixels] {
+            for pixels in [exportPixels, metalPixels] {
                 XCTAssertEqual(Array(pixels[probe..<(probe + 4)]), [0, 0, blue, blue], clip)
             }
         }
@@ -1024,13 +1025,13 @@ final class ComparisonTests: XCTestCase {
             let expected = try drawing(clip: "url(#clip)", definitions: """
             <clipPath id="clip"><circle cx="60" cy="\(centerY)" r="\(radius)"/></clipPath>
             """)
-            let systemPixels = try system(actual, 120, 120)
-            XCTAssertTrue(systemPixels == (try system(expected, 120, 120)), cap)
+            let exportPixels = try bitmapPixels(actual, 120, 120)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, 120, 120)), cap)
             let metalPixels = try await compare(actual, label: cap)
             let expectedMetal = try await compare(expected, label: "segment-reference-\(cap)")
             XCTAssertTrue(metalPixels == expectedMetal, cap)
             if cap == "butt" {
-                for pixels in [systemPixels, metalPixels] {
+                for pixels in [exportPixels, metalPixels] {
                     XCTAssertEqual(pixels[4 * (60 * 120 + 37) + 3], 0)
                     XCTAssertEqual(pixels[4 * (60 * 120 + 60) + 3], 255)
                 }
@@ -1063,13 +1064,13 @@ final class ComparisonTests: XCTestCase {
             let expected = try drawing(clip: "url(#clip)", definitions: """
             <clipPath id="clip"><circle cx="\(centerX)" cy="\(centerY)" r="\(radius)"/></clipPath>
             """)
-            let systemPixels = try system(actual, width, height)
+            let exportPixels = try bitmapPixels(actual, width, height)
             let metalPixels = try await compare(actual, label: "non-scaling-segment-\(name)")
-            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "non-scaling-segment-reference-\(name)")
             XCTAssertTrue(metalPixels == expectedMetal, name)
             if name == "scaled" {
-                for pixels in [systemPixels, metalPixels] {
+                for pixels in [exportPixels, metalPixels] {
                     XCTAssertEqual(pixels[4 * (60 * width + 95) + 3], 0)
                     XCTAssertEqual(pixels[4 * (60 * width + 120) + 3], 255)
                 }
@@ -1100,13 +1101,13 @@ final class ComparisonTests: XCTestCase {
             let expected = try drawing(clip: "url(#clip)", definitions: """
             <clipPath id="clip"><circle cx="\(x)" cy="\(y)" r="\(radius)"/></clipPath>
             """)
-            let systemPixels = try system(actual, width, height)
+            let exportPixels = try bitmapPixels(actual, width, height)
             let metalPixels = try await compare(actual, label: "non-scaling-ellipse-\(name)")
-            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "non-scaling-ellipse-reference-\(name)")
             XCTAssertTrue(metalPixels == expectedMetal, name)
             if name == "scaled-circle" {
-                for pixels in [systemPixels, metalPixels] {
+                for pixels in [exportPixels, metalPixels] {
                     XCTAssertEqual(pixels[4 * (100 * width + 92) + 3], 0)
                     XCTAssertEqual(pixels[4 * (100 * width + 85) + 3], 255)
                 }
@@ -1138,13 +1139,13 @@ final class ComparisonTests: XCTestCase {
             let expected = try drawing(clip: "url(#clip)", definitions: """
             <clipPath id="clip"><circle cx="50" cy="24" r="\(radius)"/></clipPath>
             """)
-            let systemPixels = try system(actual, width, height)
+            let exportPixels = try bitmapPixels(actual, width, height)
             let metalPixels = try await compare(actual, label: "non-scaling-rectangle-\(name)")
-            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "non-scaling-rectangle-reference-\(name)")
             XCTAssertTrue(metalPixels == expectedMetal, name)
             if name == "scaled-miter" {
-                for pixels in [systemPixels, metalPixels] {
+                for pixels in [exportPixels, metalPixels] {
                     XCTAssertEqual(pixels[4 * (96 * width + 133) + 3], 0)
                     XCTAssertEqual(pixels[4 * (96 * width + 126) + 3], 255)
                 }
@@ -1172,13 +1173,13 @@ final class ComparisonTests: XCTestCase {
             let expected = try drawing(clip: "url(#clip)", definitions: """
             <clipPath id="clip"><circle cx="\(x)" cy="\(y)" r="\(radius)"/></clipPath>
             """)
-            let systemPixels = try system(actual, width, height)
+            let exportPixels = try bitmapPixels(actual, width, height)
             let metalPixels = try await compare(actual, label: "disconnected-segments-\(name)")
-            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "disconnected-segments-reference-\(name)")
             XCTAssertTrue(metalPixels == expectedMetal, name)
             if name == "horizontal" {
-                for pixels in [systemPixels, metalPixels] {
+                for pixels in [exportPixels, metalPixels] {
                     XCTAssertEqual(pixels[4 * (39 * width + 32) + 3], 0)
                     XCTAssertEqual(pixels[4 * (42 * width + 60) + 3], 255)
                 }
@@ -1207,12 +1208,12 @@ final class ComparisonTests: XCTestCase {
         <clipPath id="group"><circle cx="60" cy="50" r="10"/></clipPath>
         <clipPath id="instance"><circle cx="45" cy="45" r="20"/></clipPath>
         """)
-        let systemPixels = try system(actual, width, height)
+        let exportPixels = try bitmapPixels(actual, width, height)
         let metalPixels = try await compare(actual, label: "container-circle-clip")
-        XCTAssertTrue(systemPixels == (try system(expected, width, height)))
+        XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)))
         let expectedMetal = try await compare(expected, label: "container-circle-clip-reference")
         XCTAssertTrue(metalPixels == expectedMetal)
-        for pixels in [systemPixels, metalPixels] {
+        for pixels in [exportPixels, metalPixels] {
             XCTAssertEqual(pixels[4 * (50 * width + 60) + 3], 255)
             XCTAssertEqual(pixels[4 * (50 * width + 40) + 3], 0)
             XCTAssertEqual(pixels[4 * (42 * width + 145) + 3], 255)
@@ -1241,12 +1242,12 @@ final class ComparisonTests: XCTestCase {
             }
             let actual = try drawing(clip: "circle()")
             let expected = try drawing(clip: "url(#circle)")
-            let systemPixels = try system(actual, width, height)
+            let exportPixels = try bitmapPixels(actual, width, height)
             let metalPixels = try await compare(actual, label: "affine-descendant-\(name)")
-            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "affine-descendant-reference-\(name)")
             XCTAssertTrue(metalPixels == expectedMetal, name)
-            for pixels in [systemPixels, metalPixels] {
+            for pixels in [exportPixels, metalPixels] {
                 XCTAssertEqual(pixels[4 * (50 * width + centerX) + 3], 255, name)
                 XCTAssertEqual(pixels[4 * (outsideY * width + outsideX) + 3], 0, name)
             }
@@ -1278,12 +1279,12 @@ final class ComparisonTests: XCTestCase {
             }
             let actual = try drawing(clip: "circle()")
             let expected = try drawing(clip: "url(#circle)")
-            let systemPixels = try system(actual, width, height)
+            let exportPixels = try bitmapPixels(actual, width, height)
             let metalPixels = try await compare(actual, label: "affine-ellipse-\(name)")
-            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "affine-ellipse-reference-\(name)")
             XCTAssertTrue(metalPixels == expectedMetal, name)
-            for pixels in [systemPixels, metalPixels] {
+            for pixels in [exportPixels, metalPixels] {
                 XCTAssertEqual(pixels[4 * (insideY * width + insideX) + 3], 255, name)
                 XCTAssertEqual(pixels[4 * (outsideY * width + outsideX) + 3], 0, name)
             }
@@ -1318,12 +1319,12 @@ final class ComparisonTests: XCTestCase {
             }
             let actual = try drawing(clip: "circle()")
             let expected = try drawing(clip: "url(#circle)")
-            let systemPixels = try system(actual, width, height)
+            let exportPixels = try bitmapPixels(actual, width, height)
             let metalPixels = try await compare(actual, label: "affine-rounded-rect-\(name)")
-            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "affine-rounded-rect-reference-\(name)")
             XCTAssertTrue(metalPixels == expectedMetal, name)
-            for pixels in [systemPixels, metalPixels] {
+            for pixels in [exportPixels, metalPixels] {
                 XCTAssertEqual(pixels[4 * (insideY * width + insideX) + 3], 255, name)
                 XCTAssertEqual(pixels[4 * (outsideY * width + outsideX) + 3], 0, name)
             }
@@ -1362,13 +1363,13 @@ final class ComparisonTests: XCTestCase {
             }
             let actual = try drawing(clip: "circle()")
             let expected = try drawing(clip: "url(#circle)")
-            let systemPixels = try system(actual, width, height)
+            let exportPixels = try bitmapPixels(actual, width, height)
             let metalPixels = try await compare(actual, label: "affine-sharp-rect-\(name)")
-            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "affine-sharp-rect-reference-\(name)")
             XCTAssertTrue(metalPixels == expectedMetal, name)
             let insideX = fixed ? 45 : 78, insideY = fixed ? 65 : 69
-            for pixels in [systemPixels, metalPixels] {
+            for pixels in [exportPixels, metalPixels] {
                 XCTAssertEqual(pixels[4 * (insideY * width + insideX) + 3], 255, name)
                 XCTAssertEqual(pixels[4 * (sampleY * width + sampleX) + 3], UInt8(alpha), name)
                 if name == "round" || name == "miter" {
@@ -1455,7 +1456,7 @@ final class ComparisonTests: XCTestCase {
           <g clip-path="url(#c)"><rect x="20" y="10" width="40" height="60" fill="red"/></g>
         </svg>
         """)
-        let quartzReference = try system(reference, 80, 80)
+        let exportedReference = try bitmapPixels(reference, 80, 80)
         let metalReference = try await compare(reference, label: "affine-text-reference")
         for (name, matrix, x, y) in [("shear", "1 0 -1 1", 40, 40), ("rotation", ".8 .6 -.6 .8", 24, 32)] {
             let text = singleRun ? """
@@ -1476,11 +1477,11 @@ final class ComparisonTests: XCTestCase {
                 </svg>
                 """, provider: provider)
                 let label = "affine-text-\(singleRun ? "single" : "spans")-\(name)-\(box)"
-                let quartz = try system(drawing, 80, 80)
+                let exported = try bitmapPixels(drawing, 80, 80)
                 let metal = try await compare(drawing, label: label)
-                XCTAssertTrue(quartz == quartzReference, "Quartz \(label)")
+                XCTAssertTrue(exported == exportedReference, "Bitmap \(label)")
                 XCTAssertTrue(metal == metalReference, "Metal \(label)")
-                for pixels in [quartz, metal] {
+                for pixels in [exported, metal] {
                     XCTAssertEqual(pixels[4 * (18 * 80 + 40) + 3], 0, label)
                     XCTAssertEqual(pixels[4 * (22 * 80 + 40) + 3], 255, label)
                 }
@@ -1641,8 +1642,8 @@ final class ComparisonTests: XCTestCase {
             PixelRegion(x: 12, y: 12, width: 24, height: 24),
             PixelRegion(x: 7, y: 7, width: 6, height: 6)
         ])
-        let quartz = try system(drawing, 48, 48)
-        for (name, bytes) in [("Metal", metal), ("Quartz", quartz)] {
+        let exported = try bitmapPixels(drawing, 48, 48)
+        for (name, bytes) in [("Metal", metal), ("Bitmap", exported)] {
             let differences = bytes.indices.filter { bytes[$0] != expected[$0] }
             if let k = differences.first {
                 XCTFail("\(name) \(label): \(differences.count) differences, first at \(k/4%48),\(k/192) channel \(k%4): \(bytes[k]) vs \(expected[k])")
@@ -1683,8 +1684,8 @@ final class ComparisonTests: XCTestCase {
             </svg>
             """)
             let metal = try await compare(drawing, label: "integral-image-\(filtered)")
-            let quartz = try system(drawing, 48, 48)
-            for (name, bytes) in [("Metal", metal), ("Quartz", quartz)] {
+            let exported = try bitmapPixels(drawing, 48, 48)
+            for (name, bytes) in [("Metal", metal), ("Bitmap", exported)] {
                 let differences = bytes.indices.filter { bytes[$0] != reference[$0] }
                 if let k = differences.first {
                     XCTFail("\(name) filtered=\(filtered): \(differences.count) differences, first at \(k/4%48),\(k/192) channel \(k%4): \(bytes[k]) vs \(reference[k])")
@@ -1703,7 +1704,7 @@ final class ComparisonTests: XCTestCase {
             ("matrix(0 1 -1 0 48 0)", { x, y in x * 48 + 47 - y })
         ]
         for (transform, pixel) in variants {
-            var direct: (metal: [UInt8], quartz: [UInt8])?
+            var direct: (metal: [UInt8], exported: [UInt8])?
             for offset in [nil, 2.0, 2.25] {
                 let origin = offset ?? 2
                 let shape = offset != nil
@@ -1718,7 +1719,7 @@ final class ComparisonTests: XCTestCase {
                 </svg>
                 """)
                 let metal = try await compare(drawing, label: "axis-image-\(transform)-\(origin)-\(offset != nil)")
-                let quartz = try system(drawing, 48, 48)
+                let exported = try bitmapPixels(drawing, 48, 48)
                 let probes: [(Int, Int, [UInt8])] = [
                     // At (20.5,15.5) the weights before magnification are
                     // 17/64 and 1/4. Interpolate premultiplied color and alpha.
@@ -1730,14 +1731,14 @@ final class ComparisonTests: XCTestCase {
                 ]
                 for (x, y, color) in probes {
                     let start = pixel(x, y) * 4
-                    for (name, pixels) in [("Metal", metal), ("Quartz", quartz)] {
+                    for (name, pixels) in [("Metal", metal), ("Bitmap", exported)] {
                         XCTAssertEqual(Array(pixels[start..<(start + 4)]), color, "\(name) \(transform) \(origin)-\(offset != nil) \(x),\(y)")
                     }
                 }
                 if let direct {
                     XCTAssertTrue(direct.metal == metal, "Metal \(transform)")
-                    XCTAssertTrue(direct.quartz == quartz, "Quartz \(transform)")
-                } else { direct = (metal, quartz) }
+                    XCTAssertTrue(direct.exported == exported, "Bitmap \(transform)")
+                } else { direct = (metal, exported) }
             }
         }
     }
@@ -1790,8 +1791,8 @@ final class ComparisonTests: XCTestCase {
             </svg>
             """)
             let rgba = try await compare(drawing, label: "rotated-tile-\(filtered)")
-            let quartz = try system(drawing, 500, 500)
-            for (name, bytes) in [("Metal", rgba), ("Quartz", quartz)] {
+            let exported = try bitmapPixels(drawing, 500, 500)
+            for (name, bytes) in [("Metal", rgba), ("Bitmap", exported)] {
                 if let k = bytes.indices.first(where: { bytes[$0] != expected[$0] }) {
                     XCTFail("\(name) filtered=\(filtered) at \(k / 4 % 500),\(k / 2000) channel \(k % 4): \(bytes[k]) != \(expected[k])")
                 }
@@ -1810,19 +1811,22 @@ final class ComparisonTests: XCTestCase {
             """
             let drawing = try scene(xml)
             let metal = try await compare(drawing, label: "rotated-corners-\(mirrored)")
-            let quartz = try system(drawing, 64, 64)
+            let exported = try bitmapPixels(drawing, 64, 64)
             let probes: [(Int, Int, [UInt8])] = [
                 (31, 0, [64, 0, 0, 64]), (31, 10, [128, 0, 0, 128]),
                 (53, 32, [0, 255, 0, 255]), (10, 32, [0, 0, 255, 255]), (31, 53, [255, 255, 255, 255])
             ]
             for (x, y, expected) in probes {
                 let i = (64 * y + (mirrored ? 63 - x : x)) * 4
-                XCTAssertEqual(Array(quartz[i..<(i + 4)]), expected)
+                XCTAssertEqual(Array(exported[i..<(i + 4)]), expected)
                 XCTAssertEqual(Array(metal[i..<(i + 4)]), expected)
             }
             let limited = try scene(xml, limits: SVGLimits(surfaceBytes: 0))
-            let native = try system(limited, 64, 64)
-            XCTAssertEqual(native[(64 * 53 + 31) * 4 + 3], 255)
+            XCTAssertEqual(exported[(64 * 53 + 31) * 4 + 3], 255)
+            // An export always needs an output bitmap, even for one image.
+            XCTAssertThrowsError(try bitmapPixels(limited, 64, 64)) {
+                guard case SVGError.limitExceeded = $0 else { return XCTFail("\($0)") }
+            }
         }
     }
 
@@ -1922,7 +1926,7 @@ final class ComparisonTests: XCTestCase {
 
         // The 80-wide subregion is centered vertically in the 120-high
         // filter. Rotation must sample the bitmap just as a placed image.
-        var quartz: [UInt8] = []
+        var exported: [UInt8] = []
         for filtered in [false, true] {
             let shape = filtered
                 ? "<rect x='40' y='40' width='120' height='120' filter='url(#f)'/>"
@@ -1936,13 +1940,13 @@ final class ComparisonTests: XCTestCase {
             </svg>
             """)
             let rgba = try await compare(drawing, label: "rotated-image-\(filtered)")
-            let systemPixels = try system(drawing, 500, 500)
+            let exportPixels = try bitmapPixels(drawing, 500, 500)
             if filtered {
                 XCTAssertTrue(rgba == control)
-                XCTAssertTrue(systemPixels == quartz)
+                XCTAssertTrue(exportPixels == exported)
             } else {
                 control = rgba
-                quartz = systemPixels
+                exported = exportPixels
             }
         }
     }
@@ -2166,11 +2170,11 @@ final class ComparisonTests: XCTestCase {
                 x="56" y="36" fill="\(color)">H</tspan></text>
             </svg>
             """)
-            let quartz = try system(drawing, 96, 48)
-            let control = try system(reference, 96, 48)
+            let exported = try bitmapPixels(drawing, 96, 48)
+            let control = try bitmapPixels(reference, 96, 48)
             let metal = try await compare(drawing, label: "inline-backdrop-\(input)")
             let explicit = try await compare(reference, label: "inline-copy-\(input)")
-            for (actual, expected) in [(quartz, control), (metal, explicit)] {
+            for (actual, expected) in [(exported, control), (metal, explicit)] {
                 XCTAssertEqual(zip(actual, expected).filter { $0 != $1 }.count, 0, input)
                 XCTAssertEqual(actual[(6 * 96 + 54) * 4 + 3], 0)
             }
@@ -2218,8 +2222,8 @@ final class ComparisonTests: XCTestCase {
         """)
         let filtered = try await compare(explicitFilter, label: "inline-explicit-offset")
         XCTAssertTrue(output == filtered)
-        XCTAssertTrue(try system(source, 96, 48) == system(explicitFilter, 96, 48))
-        XCTAssertTrue(try system(source, 96, 48) == system(copy, 96, 48))
+        XCTAssertTrue(try bitmapPixels(source, 96, 48) == bitmapPixels(explicitFilter, 96, 48))
+        XCTAssertTrue(try bitmapPixels(source, 96, 48) == bitmapPixels(copy, 96, 48))
     }
 
     func testInlineTextBlend() async throws {
@@ -2242,11 +2246,11 @@ final class ComparisonTests: XCTestCase {
             let reference = try document("""
             <tspan x="8 52" y="30" fill="\(color)">HH</tspan>
             """)
-            let quartz = try system(drawing, 80, 80)
-            let expected = try system(reference, 80, 80)
+            let exported = try bitmapPixels(drawing, 80, 80)
+            let expected = try bitmapPixels(reference, 80, 80)
             let metal = try await compare(drawing, label: "inline-blend-\(color)")
             let explicit = try await compare(reference, label: "inline-explicit-\(color)")
-            for (actual, control) in [(quartz, expected), (metal, explicit)] {
+            for (actual, control) in [(exported, expected), (metal, explicit)] {
                 XCTAssertEqual(zip(actual, control).filter { $0 != $1 }.count, 0, style)
             }
         }
@@ -2258,7 +2262,7 @@ final class ComparisonTests: XCTestCase {
         <svg width="80" height="80"><text font-size="20" fill="red"><tspan x="8" y="30">H</tspan><tspan
           x="52" y="65">H</tspan></text></svg>
         """)
-        let quartzReference = try system(reference, 80, 80)
+        let exportedReference = try bitmapPixels(reference, 80, 80)
         let metalReference = try await compare(reference, label: "inline-mask-reference")
         for (mode, content) in [("alpha", "HH"), ("luminance", "<tspan>H</tspan><tspan>H</tspan>")] {
             let drawing = try scene("""
@@ -2271,11 +2275,11 @@ final class ComparisonTests: XCTestCase {
                 x="52" y="65">H</tspan></text>
             </svg>
             """)
-            let quartz = try system(drawing, 80, 80)
+            let exported = try bitmapPixels(drawing, 80, 80)
             let metal = try await compare(drawing, label: "inline-mask-\(mode)")
-            XCTAssertTrue(quartz == quartzReference, mode)
+            XCTAssertTrue(exported == exportedReference, mode)
             XCTAssertTrue(metal == metalReference, mode)
-            for pixels in [quartz, metal] {
+            for pixels in [exported, metal] {
                 func alpha(_ x: Int, _ y: Int) -> Int {
                     var sum = 0
                     for row in y..<(y + 20) {
@@ -2295,9 +2299,9 @@ final class ComparisonTests: XCTestCase {
           mask="url(#missing)"><tspan x="52" y="30">H</tspan></tspan><tspan x="52" y="65">H</tspan></text></svg>
         """)
         XCTAssertNotNil(missing.hitTest(.init(x: 58, y: 24)))
-        let quartz = try system(missing, 80, 80)
+        let exported = try bitmapPixels(missing, 80, 80)
         let metal = try await compare(missing, label: "inline-mask-missing")
-        XCTAssertTrue(quartz == quartzReference)
+        XCTAssertTrue(exported == exportedReference)
         XCTAssertTrue(metal == metalReference)
     }
 
@@ -2308,7 +2312,7 @@ final class ComparisonTests: XCTestCase {
         <svg width="80" height="80"><text font-size="20" fill="red"><tspan x="8" y="30">H</tspan><tspan
           x="52" y="65">H</tspan></text></svg>
         """)
-        let quartzReference = try system(reference, 80, 80)
+        let exportedReference = try bitmapPixels(reference, 80, 80)
         let metalReference = try await compare(reference, label: "inline-clip-reference")
         let drawing = try scene("""
         <svg width="80" height="80">
@@ -2320,11 +2324,11 @@ final class ComparisonTests: XCTestCase {
         XCTAssertNotNil(drawing.hitTest(.init(x: 14, y: 24)))
         XCTAssertNil(drawing.hitTest(.init(x: 58, y: 24)))
         XCTAssertNotNil(drawing.hitTest(.init(x: 58, y: 59)))
-        let quartz = try system(drawing, 80, 80)
+        let exported = try bitmapPixels(drawing, 80, 80)
         let metal = try await compare(drawing, label: "inline-clip-descendants")
-        XCTAssertTrue(quartz == quartzReference)
+        XCTAssertTrue(exported == exportedReference)
         XCTAssertTrue(metal == metalReference)
-        for pixels in [quartz, metal] {
+        for pixels in [exported, metal] {
             func alpha(_ x: Int, _ y: Int) -> Int {
                 (y..<(y + 20)).reduce(0) { sum, row in
                     sum + (x..<(x + 20)).reduce(0) { $0 + Int(pixels[4 * (row * 80 + $1) + 3]) }
@@ -2357,16 +2361,16 @@ final class ComparisonTests: XCTestCase {
                     stroke-width="16">H</text>
             </svg>
             """)
-            let visibleQuartz = try system(visible, 80, 80)
+            let visibleBitmap = try bitmapPixels(visible, 80, 80)
             let visibleMetal = try await compare(visible, label: "fixed-ink-\(transform)")
-            for pixels in [visibleQuartz, visibleMetal] {
+            for pixels in [visibleBitmap, visibleMetal] {
                 XCTAssertEqual(pixels[4 * (40 * 80 + 45) + 3], 255, transform)
                 XCTAssertEqual(pixels[4 * (40 * 80 + 56) + 3], 0, transform)
             }
             XCTAssertEqual(drawing.hitTest(.init(x: 21, y: 21))?.instance.node, "ink")
-            let quartz = try system(drawing, 80, 80)
+            let exported = try bitmapPixels(drawing, 80, 80)
             let metal = try await compare(drawing, label: "fixed-text-\(transform)")
-            for pixels in [quartz, metal] {
+            for pixels in [exported, metal] {
                 XCTAssertTrue(pixels == redSquarePixels(), transform)
                 XCTAssertEqual(pixels[4 * (21 * 80 + 21) + 3], 255)
             }
@@ -2389,9 +2393,9 @@ final class ComparisonTests: XCTestCase {
             """)
             XCTAssertEqual(drawing.hitTest(.init(x: 21, y: 21))?.instance.node, "ink")
             XCTAssertTrue(drawing.accessibility.isEmpty)
-            let quartz = try system(drawing, 80, 80)
+            let exported = try bitmapPixels(drawing, 80, 80)
             let metal = try await compare(drawing, label: "text-stroke-box-\(visibility)")
-            XCTAssertTrue(quartz == expected, "Quartz \(visibility)")
+            XCTAssertTrue(exported == expected, "Bitmap \(visibility)")
             XCTAssertTrue(metal == expected, "Metal \(visibility)")
         }
     }
@@ -2412,9 +2416,9 @@ final class ComparisonTests: XCTestCase {
               </g>
             </svg>
             """)
-            let quartz = try system(drawing, 80, 80)
+            let exported = try bitmapPixels(drawing, 80, 80)
             let metal = try await compare(drawing, label: "stroke-box-\(visibility)")
-            XCTAssertTrue(quartz == expected, "Quartz \(visibility)")
+            XCTAssertTrue(exported == expected, "Bitmap \(visibility)")
             XCTAssertTrue(metal == expected, "Metal \(visibility)")
         }
     }
@@ -2451,9 +2455,9 @@ final class ComparisonTests: XCTestCase {
                     }
                 }
                 let label = "line-\(paint)-host-\(onHost)"
-                let quartz = try system(drawing, 128, 96)
+                let exported = try bitmapPixels(drawing, 128, 96)
                 let metal = try await compare(drawing, label: label)
-                XCTAssertTrue(quartz == expected, "Quartz \(label)")
+                XCTAssertTrue(exported == expected, "Bitmap \(label)")
                 XCTAssertTrue(metal == expected, "Metal \(label)")
             }
         }
@@ -2492,9 +2496,9 @@ final class ComparisonTests: XCTestCase {
                     expected[i + 3] = 255
                 }
             }
-            let quartz = try system(drawing, 128, 96)
+            let exported = try bitmapPixels(drawing, 128, 96)
             let metal = try await compare(drawing, label: "context-origin-\(name)")
-            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(exported == expected, "Bitmap \(name)")
             XCTAssertTrue(metal == expected, "Metal \(name)")
         }
     }
@@ -2533,9 +2537,9 @@ final class ComparisonTests: XCTestCase {
                     expected[i + 3] = 255
                 }
             }
-            let quartz = try system(drawing, 128, 96)
+            let exported = try bitmapPixels(drawing, 128, 96)
             let metal = try await compare(drawing, label: "stroke-server-\(name)")
-            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(exported == expected, "Bitmap \(name)")
             XCTAssertTrue(metal == expected, "Metal \(name)")
         }
     }
@@ -2556,9 +2560,9 @@ final class ComparisonTests: XCTestCase {
         ] {
             let actual = try lettering(parent, span, source)
             let control = try lettering("transform='matrix(2 0 0 1 -\(pivot) 0)'", "", expected)
-            let quartz = try system(actual, 128, 96)
-            XCTAssertTrue(quartz.contains { $0 != 0 })
-            XCTAssertTrue(try quartz == system(control, 128, 96), "Quartz \(name)")
+            let exported = try bitmapPixels(actual, 128, 96)
+            XCTAssertTrue(exported.contains { $0 != 0 })
+            XCTAssertTrue(try exported == bitmapPixels(control, 128, 96), "Bitmap \(name)")
             let a = try await compare(actual, label: "tspan-origin-\(name)")
             let b = try await compare(control, label: "tspan-explicit-\(name)")
             XCTAssertTrue(a == b, "Metal \(name)")
@@ -2593,9 +2597,9 @@ final class ComparisonTests: XCTestCase {
                     }
                 }
             }
-            let quartz = try system(drawing, 128, 96)
+            let exported = try bitmapPixels(drawing, 128, 96)
             let metal = try await compare(drawing, label: "container-origin-\(name)", replayRegions: windows)
-            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(exported == expected, "Bitmap \(name)")
             XCTAssertTrue(metal == expected, "Metal \(name)")
         }
 
@@ -2609,9 +2613,9 @@ final class ComparisonTests: XCTestCase {
         }
         let actual = try lettering("transform-box='content-box' transform-origin='center' transform='scale(2 1)'")
         let control = try lettering("transform='matrix(2 0 0 1 -48 0)'")
-        let quartz = try system(actual, 128, 96)
-        XCTAssertTrue(quartz.contains { $0 != 0 })
-        XCTAssertTrue(try quartz == system(control, 128, 96))
+        let exported = try bitmapPixels(actual, 128, 96)
+        XCTAssertTrue(exported.contains { $0 != 0 })
+        XCTAssertTrue(try exported == bitmapPixels(control, 128, 96))
         let a = try await compare(actual, label: "text-origin", replayRegions: windows)
         let b = try await compare(control, label: "text-explicit", replayRegions: windows)
         XCTAssertTrue(a == b)
@@ -2640,9 +2644,9 @@ final class ComparisonTests: XCTestCase {
                     expected[i + 3] = 255
                 }
             }
-            let quartz = try system(drawing, 128, 96)
+            let exported = try bitmapPixels(drawing, 128, 96)
             let metal = try await compare(drawing, label: "stroke-origin-\(name)", replayRegions: windows)
-            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(exported == expected, "Bitmap \(name)")
             XCTAssertTrue(metal == expected, "Metal \(name)")
         }
     }
@@ -2674,9 +2678,9 @@ final class ComparisonTests: XCTestCase {
                     expected[i + 3] = 255
                 }
             }
-            let quartz = try system(drawing, 128, 96)
+            let exported = try bitmapPixels(drawing, 128, 96)
             let metal = try await compare(drawing, label: "image-origin-\(name)", replayRegions: windows)
-            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(exported == expected, "Bitmap \(name)")
             XCTAssertTrue(metal == expected, "Metal \(name)")
         }
     }
@@ -2703,9 +2707,9 @@ final class ComparisonTests: XCTestCase {
               <rect x="40" y="24" width="32" height="24" fill="blue" transform="scale(2)" \(attributes)/>
             </svg>
             """)
-            let quartz = try system(drawing, 128, 96)
+            let exported = try bitmapPixels(drawing, 128, 96)
             let metal = try await compare(drawing, label: "box-origin-\(name)", replayRegions: windows)
-            XCTAssertTrue(quartz == expected, "Quartz \(name)")
+            XCTAssertTrue(exported == expected, "Bitmap \(name)")
             XCTAssertTrue(metal == expected, "Metal \(name)")
         }
     }
@@ -2734,7 +2738,7 @@ final class ComparisonTests: XCTestCase {
               <use href="#motif" fill="url(#p)"/>
             </svg>
             """)
-            let quartz = try system(drawing, 128, 128)
+            let exported = try bitmapPixels(drawing, 128, 128)
             let metal = try await compare(drawing, label: "use-\(name)-pattern", replayRegions: windows)
             let period = radius / 2
             let origin = 64 - radius
@@ -2746,7 +2750,7 @@ final class ComparisonTests: XCTestCase {
                     expected[i + 3] = 255
                 }
             }
-            XCTAssertTrue(quartz == expected, "Quartz stripe coverage: \(name)")
+            XCTAssertTrue(exported == expected, "Bitmap stripe coverage: \(name)")
             XCTAssertTrue(metal == expected, "Metal stripe coverage: \(name)")
         }
     }
@@ -2768,17 +2772,17 @@ final class ComparisonTests: XCTestCase {
             let canvas = "filterUnits='userSpaceOnUse' x='0' y='0' width='128' height='100'"
             // No filter or transformed geometry in the control.
             let reference = try scene("<svg width='128' height='100'><rect fill='blue' \(explicitRect)/></svg>")
-            let quartz = try system(reference, 128, 100)
+            let exported = try bitmapPixels(reference, 128, 100)
             let metal = try await compare(reference, label: "filter-explicit-\(name)", replayRegions: windows)
             let region = try drawing("x='0' y='0' " + unitRect, "")
             let content = try drawing(canvas + " primitiveUnits='objectBoundingBox'", "x='0' y='0' " + unitRect)
             for (kind, actual) in [("region", region), ("primitive", content)] {
                 let label = "filter-\(kind)-\(name)"
-                let systemPixels = try system(actual, 128, 100)
+                let exportPixels = try bitmapPixels(actual, 128, 100)
                 let metalPixels = try await compare(actual, label: label, replayRegions: windows)
-                XCTAssertTrue(systemPixels == quartz, label)
+                XCTAssertTrue(exportPixels == exported, label)
                 XCTAssertTrue(metalPixels == metal, label)
-                for pixels in [systemPixels, metalPixels] {
+                for pixels in [exportPixels, metalPixels] {
                     for (point, alpha) in [(inside, UInt8(255)), (outside, 0)] {
                         let i = 4 * (point.1 * 128 + point.0)
                         XCTAssertEqual(Array(pixels[i..<i+4]), [0, 0, alpha, alpha], label)
@@ -2806,18 +2810,18 @@ final class ComparisonTests: XCTestCase {
             }
             let canvas = "maskUnits='userSpaceOnUse' x='0' y='0' width='128' height='100'"
             let reference = try drawing(canvas, explicitRect)
-            let quartz = try system(reference, 128, 100)
+            let exported = try bitmapPixels(reference, 128, 100)
             let metal = try await compare(reference, label: "mask-explicit-\(name)", replayRegions: windows)
             // Exercise the default region units independently of the content mapping.
             let region = try drawing("x='0' y='0' " + unitRect, "width='128' height='100'")
             let content = try drawing(canvas + " maskContentUnits='objectBoundingBox'", unitRect)
             for (kind, actual) in [("region", region), ("content", content)] {
                 let label = "mask-\(kind)-\(name)"
-                let systemPixels = try system(actual, 128, 100)
+                let exportPixels = try bitmapPixels(actual, 128, 100)
                 let metalPixels = try await compare(actual, label: label, replayRegions: windows)
-                XCTAssertTrue(systemPixels == quartz, label)
+                XCTAssertTrue(exportPixels == exported, label)
                 XCTAssertTrue(metalPixels == metal, label)
-                for pixels in [systemPixels, metalPixels] {
+                for pixels in [exportPixels, metalPixels] {
                     for (point, alpha) in [(inside, UInt8(255)), (outside, 0)] {
                         let i = 4 * (point.1 * 128 + point.0)
                         XCTAssertEqual(Array(pixels[i..<i+4]), [0, 0, alpha, alpha], label)
@@ -2843,12 +2847,12 @@ final class ComparisonTests: XCTestCase {
                 """)
             }
             let actual = try drawing(true), reference = try drawing(false)
-            let quartz = try system(actual, 128, 100)
+            let exported = try bitmapPixels(actual, 128, 100)
             let metal = try await compare(actual, label: "object-box-\(name)", replayRegions: windows)
             let explicit = try await compare(reference, label: "object-box-explicit-\(name)", replayRegions: windows)
-            XCTAssertTrue(quartz == (try system(reference, 128, 100)), name)
+            XCTAssertTrue(exported == (try bitmapPixels(reference, 128, 100)), name)
             XCTAssertTrue(metal == explicit, name)
-            for pixels in [quartz, metal] {
+            for pixels in [exported, metal] {
                 for (point, alpha) in [(inside, UInt8(255)), (outside, 0)] {
                     let i = 4 * (point.1 * 128 + point.0)
                     XCTAssertEqual(Array(pixels[i..<i+4]), [0, 0, alpha, alpha], name)
@@ -2886,7 +2890,7 @@ final class ComparisonTests: XCTestCase {
                 """)
             }
             let actual = try drawing(clip), reference = try drawing("url(#ref)")
-            let quartz = try system(actual, 128, 100)
+            let exported = try bitmapPixels(actual, 128, 100)
             let windows = try [
                 PixelRegion(x: 32, y: 25, width: 64, height: 50),
                 PixelRegion(x: 32, y: 0, width: 64, height: 100),
@@ -2895,7 +2899,7 @@ final class ComparisonTests: XCTestCase {
             ]
             let metal = try await compare(actual, label: "\(label)-\(name)", replayRegions: windows)
             let explicit = try await compare(reference, label: "\(label)-reference-\(name)", replayRegions: windows)
-            XCTAssertTrue(quartz == (try system(reference, 128, 100)), name)
+            XCTAssertTrue(exported == (try bitmapPixels(reference, 128, 100)), name)
             XCTAssertTrue(metal == explicit, name)
             if !withStroke && name == "triangle" {
                 // Relative to (64,20), the two edges are 3x+4y=0 and 4x-3y=0.
@@ -2914,7 +2918,7 @@ final class ComparisonTests: XCTestCase {
                     }
                 }
             }
-            for pixels in [quartz, metal] {
+            for pixels in [exported, metal] {
                 for ((px, py), covered) in [(inside, true), (outside, false)] {
                     let i = 4 * (py * 128 + px)
                     let alpha: UInt8 = covered ? 255 : 0
@@ -2937,12 +2941,12 @@ final class ComparisonTests: XCTestCase {
         }
         let local = try localPath("circle() stroke-box")
         let reference = try localPath("url(#local)")
-        let quartz = try system(local, width, height)
+        let exported = try bitmapPixels(local, width, height)
         let metal = try await compare(local, label: "local-straight-path")
         let explicitMetal = try await compare(reference, label: "local-straight-path-reference")
-        XCTAssertTrue(quartz == (try system(reference, width, height)))
+        XCTAssertTrue(exported == (try bitmapPixels(reference, width, height)))
         XCTAssertTrue(metal == explicitMetal)
-        for pixels in [quartz, metal] {
+        for pixels in [exported, metal] {
             XCTAssertEqual(pixels[4 * (50 * width + 64) + 3], 255)
             XCTAssertEqual(pixels[4 * (50 * width + 42) + 3], 0)
         }
@@ -2983,15 +2987,15 @@ final class ComparisonTests: XCTestCase {
             ]
             let actual = try drawing(clip: "circle()")
             let expected = try drawing(clip: "url(#circle)")
-            let systemPixels = try system(actual, width, height)
+            let exportPixels = try bitmapPixels(actual, width, height)
             let metalPixels = try await compare(actual, label: "affine-straight-contour-\(name)", replayRegions: windows)
-            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "affine-straight-contour-reference-\(name)", replayRegions: windows)
             XCTAssertTrue(metalPixels == expectedMetal, name)
             let path = try drawing(clip: "circle() stroke-box", asPath: true)
-            let pathSystem = try system(path, width, height)
+            let pathExport = try bitmapPixels(path, width, height)
             let pathMetal = try await compare(path, label: "affine-straight-path-\(name)", replayRegions: windows)
-            XCTAssertTrue(pathSystem == systemPixels, name)
+            XCTAssertTrue(pathExport == exportPixels, name)
             XCTAssertTrue(pathMetal == expectedMetal, name)
             if !closed {
                 // The strip |4(x-64) - 3(y-50)| <= 25 cuts these cells
@@ -3006,7 +3010,7 @@ final class ComparisonTests: XCTestCase {
             }
             let inside = closed ? (70, 42) : (68, 55)
             let outside = closed ? (55, 40) : (54, 36)
-            for pixels in [systemPixels, metalPixels, pathSystem, pathMetal] {
+            for pixels in [exportPixels, metalPixels, pathExport, pathMetal] {
                 XCTAssertEqual(pixels[4 * (inside.1 * width + inside.0) + 3], 255, name)
                 XCTAssertEqual(pixels[4 * (outside.1 * width + outside.0) + 3], 0, name)
             }
@@ -3039,14 +3043,14 @@ final class ComparisonTests: XCTestCase {
             }
             let actual = try drawing(clip: "circle()")
             let expected = try drawing(clip: "url(#circle)")
-            let systemPixels = try system(actual, width, height)
+            let exportPixels = try bitmapPixels(actual, width, height)
             let metalPixels = try await compare(actual, label: "affine-bezier-\(name)")
-            XCTAssertTrue(systemPixels == (try system(expected, width, height)), name)
+            XCTAssertTrue(exportPixels == (try bitmapPixels(expected, width, height)), name)
             let expectedMetal = try await compare(expected, label: "affine-bezier-reference-\(name)")
             XCTAssertTrue(metalPixels == expectedMetal, name)
             let inside = clippedJoin ? (69, 66) : (64, 38)
             let outside = clippedJoin ? (51, 33) : (48, 43)
-            for pixels in [systemPixels, metalPixels] {
+            for pixels in [exportPixels, metalPixels] {
                 XCTAssertEqual(pixels[4 * (inside.1 * width + inside.0) + 3], 255, name)
                 XCTAssertEqual(pixels[4 * (outside.1 * width + outside.0) + 3], 0, name)
             }
@@ -3070,12 +3074,12 @@ final class ComparisonTests: XCTestCase {
         }
         let actual = try drawing("circle()")
         let expected = try drawing("url(#expected)")
-        let quartz = try system(actual, 128, 100)
+        let exported = try bitmapPixels(actual, 128, 100)
         let metal = try await compare(actual, label: "affine-arcs")
         let explicitMetal = try await compare(expected, label: "affine-arcs-reference")
-        XCTAssertTrue(quartz == (try system(expected, 128, 100)))
+        XCTAssertTrue(exported == (try bitmapPixels(expected, 128, 100)))
         XCTAssertTrue(metal == explicitMetal)
-        for pixels in [quartz, metal] {
+        for pixels in [exported, metal] {
             XCTAssertEqual(pixels[4 * (35 * 128 + 64) + 3], 255)
             XCTAssertEqual(pixels[4 * (55 * 128 + 40) + 3], 0)
         }
@@ -3106,7 +3110,7 @@ final class ComparisonTests: XCTestCase {
             let actual = try drawing("circle()")
             let expected = try drawing("url(#expected)")
             let label = "bezier-point-\(cap)-\(effect)"
-            let quartz = try system(actual, 128, 100)
+            let exported = try bitmapPixels(actual, 128, 100)
             let regions = try [
                 PixelRegion(x: 32, y: 25, width: 64, height: 50),
                 PixelRegion(x: 32, y: 0, width: 64, height: 100),
@@ -3132,13 +3136,13 @@ final class ComparisonTests: XCTestCase {
                 """)
                 let clipped = try await compare(clippedPolygon, label: label + "-clipped-polygon",
                                                 replayRegions: regions)
-                let quartzBare = try system(drawing("none"), 128, 100)
-                let quartzPolygon = try system(polygon, 128, 100)
-                let quartzClipped = try system(clippedPolygon, 128, 100)
+                let exportedBare = try bitmapPixels(drawing("none"), 128, 100)
+                let exportedPolygon = try bitmapPixels(polygon, 128, 100)
+                let exportedClipped = try bitmapPixels(clippedPolygon, 128, 100)
                 for y in 53...67 {
                     let row = 4 * (y * 128 + 55)..<4 * (y * 128 + 73)
-                    XCTAssertEqual(quartzBare[row], quartzPolygon[row], "Quartz unclipped row \(y)")
-                    XCTAssertEqual(quartz[row], quartzClipped[row], "Quartz clipped row \(y)")
+                    XCTAssertEqual(exportedBare[row], exportedPolygon[row], "Bitmap unclipped row \(y)")
+                    XCTAssertEqual(exported[row], exportedClipped[row], "Bitmap clipped row \(y)")
                     XCTAssertEqual(bare[row], reference[row], "unclipped row \(y)")
                     XCTAssertEqual(metal[row], clipped[row], "clipped row \(y)")
                 }
@@ -3147,7 +3151,7 @@ final class ComparisonTests: XCTestCase {
                 let coverage = UInt8((255.0 * 3 / 8).rounded())
                 for (x, y) in [(65, 53), (68, 57)] {
                     let start = 4 * (128 * y + x)
-                    for pixels in [quartz, quartzBare, quartzPolygon, quartzClipped, metal, bare] {
+                    for pixels in [exported, exportedBare, exportedPolygon, exportedClipped, metal, bare] {
                         XCTAssertEqual(Array(pixels[start..<start+4]), [0, 0, coverage, coverage])
                     }
                 }
@@ -3159,7 +3163,7 @@ final class ComparisonTests: XCTestCase {
                 </svg>
                 """)
                 let center = 4 * (128 * 60 + 64)
-                for pixels in [try system(overlap, 128, 100), try await compare(overlap, label: label + "-overlap")] {
+                for pixels in [try bitmapPixels(overlap, 128, 100), try await compare(overlap, label: label + "-overlap")] {
                     XCTAssertEqual(Array(pixels[center..<center+4]), [0, 0, 128, 128])
                 }
                 // A quarter-pixel gap still puts both contours in column 63.
@@ -3171,7 +3175,7 @@ final class ComparisonTests: XCTestCase {
                 </svg>
                 """)
                 let shared = 4 * (128 * 60 + 63)
-                for pixels in [try system(adjacent, 128, 100), try await compare(adjacent, label: label + "-adjacent")] {
+                for pixels in [try bitmapPixels(adjacent, 128, 100), try await compare(adjacent, label: label + "-adjacent")] {
                     XCTAssertEqual(Array(pixels[shared..<shared+4]), [0, 0, 96, 96])
                 }
                 // The upper edge rises 4/3 per column. Its first two partial
@@ -3183,9 +3187,9 @@ final class ComparisonTests: XCTestCase {
                 }
             }
             let explicitMetal = try await compare(expected, label: label + "-reference")
-            XCTAssertTrue(quartz == (try system(expected, 128, 100)), label)
+            XCTAssertTrue(exported == (try bitmapPixels(expected, 128, 100)), label)
             XCTAssertTrue(metal == explicitMetal, label)
-            for pixels in [quartz, metal] {
+            for pixels in [exported, metal] {
                 XCTAssertEqual(pixels[4 * (38 * 128 + 64) + 3], 255, label)
                 XCTAssertEqual(pixels[4 * (47 * 128 + 43) + 3], 0, label)
                 XCTAssertEqual(pixels[4 * (60 * 128 + 64) + 3], cap == "butt" ? 0 : 255, label)
@@ -3338,8 +3342,8 @@ extension ComparisonTests {
         let w = Int(drawing.bounds.size.width), h = Int(drawing.bounds.size.height)
         let reference = (0..<h).flatMap { y in (0..<w).flatMap { x in expected(x, y) } }
         let metal = try await compare(drawing, label: label, tolerance: 0.5, replayRegions: regions)
-        let native = try system(drawing, w, h)
-        for (backend, actual) in [("System", native), ("Metal", metal)] {
+        let native = try bitmapPixels(drawing, w, h)
+        for (backend, actual) in [("Bitmap", native), ("Metal", metal)] {
             let errors = zip(actual, reference).map { abs(Int($0) - Int($1)) }
             let index = try XCTUnwrap(errors.indices.max { errors[$0] < errors[$1] })
             let start = index / 4 * 4
@@ -3413,11 +3417,11 @@ extension ComparisonTests {
           <polygon fill="green" points="-2.329856296,40 57.670143704,40 200.680574816,160 140.680574816,160"/>
         </svg>
         """)
-        let native = try system(actual, 500, 500)
-        let nativeReference = try system(expected, 500, 500)
+        let native = try bitmapPixels(actual, 500, 500)
+        let nativeReference = try bitmapPixels(expected, 500, 500)
         let metal = try await compare(actual, label: "feImage-skew")
         let metalReference = try await compare(expected, label: "feImage-explicit-parallelogram")
-        for (backend, pixels, reference) in [("System", native, nativeReference), ("Metal", metal, metalReference)] {
+        for (backend, pixels, reference) in [("Bitmap", native, nativeReference), ("Metal", metal, metalReference)] {
             let error = zip(pixels, reference).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
             XCTAssertLessThan(Double(error) / Double(reference.count), 0.1, backend)
         }
@@ -3595,7 +3599,7 @@ extension ComparisonTests {
         let metal = try await compare(drawing, label: "biased-pattern", replayRegions: [
             PixelRegion(x: 93, y: 91, width: 94, height: 99)
         ])
-        for pixels in [try system(drawing, 500, 500), metal] {
+        for pixels in [try bitmapPixels(drawing, 500, 500), metal] {
             guard let i = pixels.indices.first(where: { pixels[$0] != expected[$0] }) else { continue }
             XCTFail("pixel (\(i / 4 % 500),\(i / 2000)) channel \(i % 4): \(pixels[i]) != \(expected[i])")
         }
@@ -5520,13 +5524,7 @@ extension ComparisonTests {
                 }
                 return [0, channel(green), channel(covered - green), channel(covered)]
             }
-            let expectedSystem = try systemAffineStripeReference(transform: transform, viewport: viewport,
-                sourceBox: sourceBox, sourceHeight: sourceHeight, texel: texel)
-            let native = try system(drawing, viewport.width, viewport.height, transform: transform)
-            let systemError = zip(native, expectedSystem).map { abs(Int($0) - Int($1)) }.max() ?? 0
-            print("Affine mask \(label) systemError=\(systemError)")
-            XCTAssertLessThanOrEqual(systemError, 1, label)
-
+            let bitmap = try bitmapPixels(drawing, viewport.width, viewport.height, transform: transform)
             let renderer = try MVGRenderer()
             let page = try await renderer.compile(SVGRecorder.record(drawing))
             let mapping = Affine2D(a: transform.a, b: transform.b, c: transform.c, d: transform.d,
@@ -5587,7 +5585,10 @@ extension ComparisonTests {
                 print("Affine mask \(label) \(region) metalError=\(metalError) cropError=\(cropError)")
                 XCTAssertLessThanOrEqual(metalError, 1, label)
                 XCTAssertEqual(cropError, 0, label)
-                if full.isEmpty { full = bytes }
+                if full.isEmpty {
+                    XCTAssertTrue(bitmap == bytes, "Bitmap export diverged from Metal: \(label)")
+                    full = bytes
+                }
             }
 
             let plan = try XCTUnwrap(page.storage as? PagePlan)
@@ -5792,32 +5793,6 @@ extension ComparisonTests {
         return tile
     }
 
-    private func systemAffineStripeReference(transform: CGAffineTransform, viewport: PixelRegion,
-                                             sourceBox: CGRect, sourceHeight: Int,
-                                             texel: (Int) -> [UInt8]) throws -> [UInt8] {
-        let width = Int(sourceBox.width)
-        var pixels = Data(capacity: width * sourceHeight * 4)
-        for row in 0..<sourceHeight {
-            let color = texel(row)
-            for _ in 0..<width { pixels.append(contentsOf: color) }
-        }
-        let space = CGColorSpace(name: CGColorSpace.sRGB)!
-        let format = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-        let provider = try XCTUnwrap(CGDataProvider(data: pixels as CFData))
-        let image = try XCTUnwrap(CGImage(width: width, height: sourceHeight, bitsPerComponent: 8,
-            bitsPerPixel: 32, bytesPerRow: width * 4, space: space, bitmapInfo: CGBitmapInfo(rawValue: format),
-            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent))
-        let ctx = try XCTUnwrap(CGContext(data: nil, width: viewport.width, height: viewport.height, bitsPerComponent: 8,
-            bytesPerRow: viewport.width * 4, space: space, bitmapInfo: format))
-        ctx.translateBy(x: 0, y: CGFloat(viewport.height))
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.concatenate(transform)
-        ctx.translateBy(x: sourceBox.minX, y: sourceBox.maxY)
-        ctx.scaleBy(x: 1, y: -1)
-        ctx.draw(image, in: CGRect(origin: .zero, size: sourceBox.size))
-        return Array(UnsafeRawBufferPointer(start: ctx.data, count: viewport.width * viewport.height * 4))
-    }
-
     func testMaskedOversizedPatternFilterSamplesOutsideReplayRegion() async throws {
         let drawing = try scene("""
         <svg width="64" height="48">
@@ -5917,9 +5892,9 @@ extension ComparisonTests {
           <rect x="40" y="8" width="20" height="16" fill="blue"/>
         </svg>
         """)
-        let expected = try system(control, 80, 40)
+        let expected = try bitmapPixels(control, 80, 40)
         let metal = try await compare(drawing, label: "continuous-filter-paint")
-        for (backend, actual) in [("System", try system(drawing, 80, 40)), ("Metal", metal)] {
+        for (backend, actual) in [("Bitmap", try bitmapPixels(drawing, 80, 40)), ("Metal", metal)] {
             let edge = (4 * 80 + 4) * 4
             XCTAssertEqual(actual[edge..<edge+4], [0, 255, 0, 255], backend)
             XCTAssertTrue(actual == expected, backend)
@@ -5956,9 +5931,9 @@ extension ComparisonTests {
           <g transform="translate(12 0)" clip-path="url(#source-crop)">\(source)</g>
         </svg>
         """)
-        let expected = try system(control, 88, 52)
+        let expected = try bitmapPixels(control, 88, 52)
         let metal = try await compare(drawing, label: "named-paint-blur", tolerance: 0.5)
-        for (backend, actual) in [("System", try system(drawing, 88, 52)), ("Metal", metal)] {
+        for (backend, actual) in [("Bitmap", try bitmapPixels(drawing, 88, 52)), ("Metal", metal)] {
             func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> {
                 let i = 4 * (y * 88 + x)
                 return actual[i..<i+4]
@@ -6012,7 +5987,7 @@ extension ComparisonTests {
         """)
         let metal = try await compare(drawing, label: "paint-blur-coordinates", tolerance: 1)
         let expectedMetal = try await compare(control, label: "paint-blur-coordinate-control", tolerance: 1)
-        for (backend, actual, expected) in [("System", try system(drawing, 112, 64), try system(control, 112, 64)),
+        for (backend, actual, expected) in [("Bitmap", try bitmapPixels(drawing, 112, 64), try bitmapPixels(control, 112, 64)),
                                             ("Metal", metal, expectedMetal)] {
             let errors = zip(actual, expected).map { abs(Int($0) - Int($1)) }
             XCTAssertLessThanOrEqual(errors.max() ?? 0, 1, backend)
@@ -6045,7 +6020,7 @@ extension ComparisonTests {
         let metal = try await compare(drawing, label: "inline-text-filters")
         let expectedMetal = try await compare(control, label: "grouped-text-filters")
         XCTAssertTrue(metal == expectedMetal, "Metal")
-        XCTAssertTrue(try system(drawing, 192, 112) == system(control, 192, 112), "System")
+        XCTAssertTrue(try bitmapPixels(drawing, 192, 112) == bitmapPixels(control, 192, 112), "Bitmap")
     }
 
     func testBackgroundInputUsesValidContainerScopes() async throws {
@@ -6077,8 +6052,8 @@ extension ComparisonTests {
         </svg>
         """)
         let metal = try await compare(drawing, label: "background-container-scopes", tolerance: 1)
-        let expected = try system(control, 96, 48)
-        for (backend, actual) in [("system", try system(drawing, 96, 48)), ("Metal", metal)] {
+        let expected = try bitmapPixels(control, 96, 48)
+        for (backend, actual) in [("bitmapExport", try bitmapPixels(drawing, 96, 48)), ("Metal", metal)] {
             func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> {
                 let offset = (y * 96 + x) * 4
                 return actual[offset..<offset + 4]
@@ -6116,7 +6091,7 @@ extension ComparisonTests {
         """)
         let metal = try await compare(filtered, label: "masked-background-input")
         let expectedMetal = try await compare(explicit, label: "masked-background-explicit")
-        for (actual, expected) in [(metal, expectedMetal), (try system(filtered, 80, 36), try system(explicit, 80, 36))] {
+        for (actual, expected) in [(metal, expectedMetal), (try bitmapPixels(filtered, 80, 36), try bitmapPixels(explicit, 80, 36))] {
             XCTAssertTrue(actual == expected)
             func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> {
                 let i = (80 * y + x) * 4
@@ -6154,7 +6129,7 @@ extension ComparisonTests {
         let metal = try await compare(patterned, label: "singular-pattern-fallback")
         let expectedMetal = try await compare(explicit, label: "singular-pattern-explicit")
         XCTAssertTrue(metal == expectedMetal)
-        XCTAssertTrue(try system(patterned, 72, 24) == system(explicit, 72, 24))
+        XCTAssertTrue(try bitmapPixels(patterned, 72, 24) == bitmapPixels(explicit, 72, 24))
     }
 
     func testPatternCellClipsSpillBeforeRepeatingAtNonzeroOrigin() async throws {
@@ -6169,7 +6144,7 @@ extension ComparisonTests {
             M10 12h2v2h-2z M18 12h2v2h-2z M10 20h2v2h-2z M18 20h2v2h-2z"/>
         </svg>
         """)
-        let expectedSystem = try system(explicit, 32, 28)
+        let expectedSystem = try bitmapPixels(explicit, 32, 28)
         let expectedMetal = try await compare(explicit, label: "pattern-spill-explicit")
         for overflow in ["", #"overflow="hidden""#, #"overflow="visible""#] {
             let patterned = try scene("""
@@ -6183,7 +6158,7 @@ extension ComparisonTests {
             """)
             let metal = try await compare(patterned, label: "pattern-spill-\(overflow)")
             XCTAssertTrue(metal == expectedMetal, overflow)
-            XCTAssertTrue(try system(patterned, 32, 28) == expectedSystem, overflow)
+            XCTAssertTrue(try bitmapPixels(patterned, 32, 28) == expectedSystem, overflow)
         }
     }
 
@@ -6223,7 +6198,7 @@ extension ComparisonTests {
         """)
         let metal = try await compare(painted, label: "transformed-use-paints", tolerance: 0.15)
         let expectedMetal = try await compare(explicit, label: "explicit-use-paints", tolerance: 0.05)
-        for (actual, expected) in [(metal, expectedMetal), (try system(painted, 160, 92), try system(explicit, 160, 92))] {
+        for (actual, expected) in [(metal, expectedMetal), (try bitmapPixels(painted, 160, 92), try bitmapPixels(explicit, 160, 92))] {
             let error = zip(actual, expected).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
             XCTAssertLessThan(Double(error) / Double(actual.count), 0.08)
             for (x, y) in [(35, 35), (51, 46), (62, 35), (95, 50), (108, 50), (130, 50)] {
@@ -6275,7 +6250,7 @@ extension ComparisonTests {
         """)
         let actualMetal = try await compare(actual, label: "marker-vertices-and-viewboxes", tolerance: 0.05)
         let expectedMetal = try await compare(explicit, label: "marker-placement-polygons", tolerance: 0.05)
-        for (rendered, expected) in [(actualMetal, expectedMetal), (try system(actual, 160, 112), try system(explicit, 160, 112))] {
+        for (rendered, expected) in [(actualMetal, expectedMetal), (try bitmapPixels(actual, 160, 112), try bitmapPixels(explicit, 160, 112))] {
             let sum = zip(rendered, expected).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
             XCTAssertLessThan(Double(sum) / Double(rendered.count), 0.01)
             func pixel(_ x: Int, _ y: Int) -> ArraySlice<UInt8> {
@@ -6310,7 +6285,7 @@ extension ComparisonTests {
         """)
         let actualMetal = try await compare(drawing, label: "square-points-and-fallback", tolerance: 0.05)
         let expectedMetal = try await compare(explicit, label: "square-points-and-fallback-shapes", tolerance: 0.05)
-        for (actual, expected) in [(actualMetal, expectedMetal), (try system(drawing, 128, 96), try system(explicit, 128, 96))] {
+        for (actual, expected) in [(actualMetal, expectedMetal), (try bitmapPixels(drawing, 128, 96), try bitmapPixels(explicit, 128, 96))] {
             let delta = zip(actual, expected).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
             XCTAssertLessThan(Double(delta) / Double(actual.count), 0.01)
             func alpha(_ x: Int, _ y: Int) -> Int { Int(actual[4 * (128 * y + x) + 3]) }
@@ -6361,7 +6336,7 @@ extension ComparisonTests {
             let reference = try svg("<path fill='green' fill-rule='evenodd' d='\(polygon)'/>")
             let metal = try await compare(actual, label: label, tolerance: 0.15)
             let expectedMetal = try await compare(reference, label: label + "-polygon", tolerance: 0.15)
-            for (rendered, expected) in [(metal, expectedMetal), (try system(actual, 256, 256), try system(reference, 256, 256))] {
+            for (rendered, expected) in [(metal, expectedMetal), (try bitmapPixels(actual, 256, 256), try bitmapPixels(reference, 256, 256))] {
                 let differences = zip(rendered, expected).map { abs(Int($0.0) - Int($0.1)) }
                 XCTAssertLessThan(Double(differences.reduce(0, +)) / Double(rendered.count), 0.02, label)
                 if label == "clipped" || label == "unclipped" || label == "short-limit" {
@@ -6392,7 +6367,7 @@ extension ComparisonTests {
         </svg>
         """)
         let metal = try await compare(drawing, label: "opacity-aligned-stroke")
-        for bytes in [try system(drawing, 500, 500), metal] {
+        for bytes in [try bitmapPixels(drawing, 500, 500), metal] {
             var expected = [UInt8](repeating: 0, count: bytes.count)
             for y in 50..<450 {
                 for x in 50..<450 {
@@ -6756,7 +6731,7 @@ extension ComparisonTests {
         </svg>
         """)
         let metal = try await compare(drawing, label: "invalid-clip-group")
-        for pixels in [try system(drawing, 96, 48), metal] {
+        for pixels in [try bitmapPixels(drawing, 96, 48), metal] {
             for y in 0..<48 {
                 for x in 0..<64 {
                     let i = 4 * (96*y + x)
@@ -6839,7 +6814,7 @@ extension ComparisonTests {
             </svg>
             """)
             let metal = try await compare(drawing, label: "star-disk-child-\(onChild)")
-            let systemPixels = try system(drawing, 500, 500)
+            let exportPixels = try bitmapPixels(drawing, 500, 500)
             var count = 0
             for y in 99..<401 {
                 for x in 99..<401 {
@@ -6856,14 +6831,14 @@ extension ComparisonTests {
                     count += 1
                     let area = diskCoverage(radius: 150, left: abs(u-250)-0.5, bottom: abs(v-250)-0.5)
                     let i = 4 * (500*y + x)
-                    for pixels in [systemPixels, metal] {
+                    for pixels in [exportPixels, metal] {
                         for (c, value) in [51.0, 153, 221, 255].enumerated() {
                             let error = abs(Int(pixels[i+c]) - Int((area * value).rounded()))
                             XCTAssertLessThanOrEqual(error, Int(ceil(value * sqrt(2.0) / 16)), "\(x),\(y) channel \(c)")
                         }
                     }
                     if x == 340 && y == 369 {
-                        print("star disk alpha", onChild, systemPixels[i+3], metal[i+3], (area*255).rounded())
+                        print("star disk alpha", onChild, exportPixels[i+3], metal[i+3], (area*255).rounded())
                     }
                 }
             }
@@ -6894,7 +6869,7 @@ extension ComparisonTests {
                 PixelRegion(x: 77, y: 98, width: 139, height: 191),
                 PixelRegion(x: 303, y: 251, width: 132, height: 157)
             ])
-            for pixels in [try system(drawing, 500, 500), metal] {
+            for pixels in [try bitmapPixels(drawing, 500, 500), metal] {
                 var peak = [Int](repeating: 0, count: 4)
                 for y in 0..<500 {
                     for x in 0..<500 {
@@ -6933,7 +6908,7 @@ extension ComparisonTests {
             PixelRegion(x: 93, y: 69, width: 318, height: 145),
             PixelRegion(x: 77, y: 211, width: 342, height: 176)
         ])
-        for pixels in [try system(drawing, 500, 500), metal] {
+        for pixels in [try bitmapPixels(drawing, 500, 500), metal] {
             var peak = [Int](repeating: 0, count: 4)
             for y in 0..<500 {
                 for x in 0..<500 {
@@ -6972,7 +6947,7 @@ extension ComparisonTests {
             PixelRegion(x: 37, y: 17, width: 191, height: 154),
             PixelRegion(x: 287, y: 267, width: 191, height: 154)
         ])
-        for pixels in [try system(drawing, 500, 500), metal] {
+        for pixels in [try bitmapPixels(drawing, 500, 500), metal] {
             var peak = [Int](repeating: 0, count: 4)
             for y in 0..<500 {
                 for x in 0..<500 {
@@ -7043,7 +7018,7 @@ extension ComparisonTests {
                 }
             }
         }
-        for pixels in [try system(drawing, 500, 500), metal] {
+        for pixels in [try bitmapPixels(drawing, 500, 500), metal] {
             var peak = [Int](repeating: 0, count: 4)
             for i in expected.indices {
                 peak[i % 4] = max(peak[i % 4], abs(Int(pixels[i]) - Int(expected[i])))
@@ -7200,7 +7175,7 @@ extension ComparisonTests {
                     let metal = try await compare(drawing, label: label, replayRegions: [
                         PixelRegion(x: 77, y: 21, width: 26, height: 29)
                     ])
-                    for pixels in [try system(drawing, 128, 64), metal] {
+                    for pixels in [try bitmapPixels(drawing, 128, 64), metal] {
                         var peak = [Int](repeating: 0, count: 4)
                         var changes = 0
                         let integral = dx == 64 && dy == 0
@@ -7311,7 +7286,7 @@ extension ComparisonTests {
                 let metal = try await compare(drawing, label: label, replayRegions: [
                     PixelRegion(x: 77, y: 21, width: 92, height: 29)
                 ])
-                for pixels in [try system(drawing, 192, 64), metal] {
+                for pixels in [try bitmapPixels(drawing, 192, 64), metal] {
                     for column in [1, 2] {
                         if !visible.contains(column) {
                             for y in 0..<64 {
@@ -7649,7 +7624,7 @@ extension ComparisonTests {
             let images = diskAsImage ? "<g id='ink'>\(disk)</g>" : ""
             let sourceGraphic = diskAsImage ? "<rect width='128' height='96' fill='lime'/>" : disk
             let original = try scene("<svg width='128' height='96'>\(disk)</svg>")
-            let direct = [try system(original, 128, 96),
+            let direct = [try bitmapPixels(original, 128, 96),
                           try await compare(original, label: "tile-source-\(alpha)")]
             for (dx, dy, primitive) in cases {
                 let label = "small-\(name)-\(dx)-\(dy)-\(alpha)"
@@ -7667,7 +7642,7 @@ extension ComparisonTests {
                 let metal = try await compare(drawing, label: label, replayRegions: [
                     PixelRegion(x: 71, y: 14, width: 41, height: 39)
                 ])
-                for (pixels, source) in zip([try system(drawing, 128, 96), metal], direct) {
+                for (pixels, source) in zip([try bitmapPixels(drawing, 128, 96), metal], direct) {
                     var peak = [Int](repeating: 0, count: 4)
                     var changes = 0
                     for y in 0..<96 {
@@ -7702,7 +7677,7 @@ extension ComparisonTests {
         for alpha in [1.0, 0.8] {
             let disk = #"<circle cx="32" cy="32" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
             let original = try scene("<svg width='64' height='64'>\(disk)</svg>")
-            let direct = [try system(original, 64, 64),
+            let direct = [try bitmapPixels(original, 64, 64),
                           try await checkSmallDisk(original, label: "lighting-source-\(alpha)", alpha: alpha)]
             for specular in [false, true] {
                 let tag = specular ? "feSpecularLighting" : "feDiffuseLighting"
@@ -7725,7 +7700,7 @@ extension ComparisonTests {
                 let metal = try await compare(drawing, label: label, replayRegions: [
                     PixelRegion(x: 13, y: 21, width: 26, height: 29)
                 ])
-                for (pixels, source) in zip([try system(drawing, 64, 64), metal], direct) {
+                for (pixels, source) in zip([try bitmapPixels(drawing, 64, 64), metal], direct) {
                     var peak = [Int](repeating: 0, count: 4)
                     for y in 0..<64 {
                         for x in 0..<64 {
@@ -7804,7 +7779,7 @@ extension ComparisonTests {
                     let metal = try await compare(drawing, label: label, replayRegions: [
                         PixelRegion(x: 73, y: 11, width: 35, height: 36)
                     ])
-                    for pixels in [try system(drawing, 128, 64), metal] {
+                    for pixels in [try bitmapPixels(drawing, 128, 64), metal] {
                         let source = (0..<4096).map { i -> SIMD4<Double> in
                             let start = (i / 64 * 128 + i % 64) * 4
                             var rgba = SIMD4<Double>.zero
@@ -7837,7 +7812,7 @@ extension ComparisonTests {
         for alpha in [1.0, 0.8] {
             let disk = #"<circle cx="32" cy="32" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
             let original = try scene("<svg width='64' height='64'>\(disk)</svg>")
-            let direct = [try system(original, 64, 64),
+            let direct = [try bitmapPixels(original, 64, 64),
                           try await checkSmallDisk(original, label: "morphology-source-\(alpha)", alpha: alpha)]
             for (rx, ry) in [(10, 0), (0, 10), (3, 5)] {
                 for op in ["erode", "dilate"] {
@@ -7853,7 +7828,7 @@ extension ComparisonTests {
                     let metal = try await compare(drawing, label: label, replayRegions: [
                         PixelRegion(x: 5, y: 11, width: 37, height: 34)
                     ])
-                    for (pixels, source) in zip([try system(drawing, 64, 64), metal], direct) {
+                    for (pixels, source) in zip([try bitmapPixels(drawing, 64, 64), metal], direct) {
                         var peak = [Int](repeating: 0, count: 4)
                         var changes = 0
                         for y in 0..<64 {
@@ -7896,7 +7871,7 @@ extension ComparisonTests {
         let metal = try await compare(drawing, label: label, replayRegions: [
             PixelRegion(x: 13, y: 21, width: 26, height: 29)
         ])
-        for pixels in [try system(drawing, 64, 64), metal] {
+        for pixels in [try bitmapPixels(drawing, 64, 64), metal] {
             var peak = [Int](repeating: 0, count: 4)
             for y in 0..<64 {
                 for x in 0..<64 {
@@ -7941,7 +7916,7 @@ extension ComparisonTests {
             let metal = try await compare(drawing, label: "disk-clip-\(index)", replayRegions: [
                 PixelRegion(x: 319, y: 57, width: 113, height: 92)
             ])
-            for pixels in [try system(drawing, 500, 500), metal] {
+            for pixels in [try bitmapPixels(drawing, 500, 500), metal] {
                 var peak = [Int](repeating: 0, count: 4)
                 for y in inset..<(500 - inset) {
                     for x in inset..<(500 - inset) {
@@ -8062,7 +8037,7 @@ extension ComparisonTests {
             let u = x / 200
             return 100 * radius * (u * sqrt(max(0, 1 - u * u)) + asin(u))
         }
-        for (backend, pixels) in [try system(drawing, 500, 500), metal].enumerated() {
+        for (backend, pixels) in [try bitmapPixels(drawing, 500, 500), metal].enumerated() {
             var peak = [Int](repeating: 0, count: 4)
             for y in (cy - ry)..<(cy + ry) {
                 let bottom = abs(Double(y) - (Double(cy) - 0.5)) - 0.5
@@ -8097,7 +8072,7 @@ extension ComparisonTests {
             let metal = try await compare(drawing, label: "large-circle-\(index)", replayRegions: [
                 PixelRegion(x: 319, y: 57, width: 113, height: 92)
             ])
-            for (backend, pixels) in [try system(drawing, 500, 500), metal].enumerated() {
+            for (backend, pixels) in [try bitmapPixels(drawing, 500, 500), metal].enumerated() {
                 var deficit = [Int](repeating: 0, count: 4)
                 var excess = deficit
                 for y in 50..<450 {
@@ -8137,7 +8112,7 @@ extension ComparisonTests {
         let metal = try await compare(drawing, label: "upscaled-circle-tile", replayRegions: [
             PixelRegion(x: 33, y: 18, width: 81, height: 67)
         ])
-        for pixels in [try system(drawing, 150, 100), metal] {
+        for pixels in [try bitmapPixels(drawing, 150, 100), metal] {
             var peak = [Int](repeating: 0, count: 4)
             for y in 0..<100 {
                 for x in 0..<150 {
@@ -8283,7 +8258,7 @@ extension ComparisonTests {
         let metal = try await compare(drawing, label: "arc-and-square")
         // The quadratic ends with radius 20 at (64,64). Its outer offset
         // continues on the radius-28 circle about (64,84) until x = 72.
-        for pixels in [try system(drawing, 256, 256), metal] {
+        for pixels in [try bitmapPixels(drawing, 256, 256), metal] {
             func check(_ x: Int, _ y: Int, _ inside: Bool) {
                 let i = 4 * (256 * y + x)
                 XCTAssertEqual(Array(pixels[i..<(i + 4)]), inside ? [128, 0, 0, 128] : [0, 0, 0, 0],
@@ -8338,7 +8313,7 @@ extension ComparisonTests {
             let reference = try svg("bevel", "<path fill='green' d='\(patch)' clip-path='\(clip.isEmpty ? "none" : clip)'/>")
             let metal = try await compare(actual, label: label, tolerance: 0.15)
             let expectedMetal = try await compare(reference, label: label + "-control", tolerance: 0.15)
-            for (rendered, expected) in [(metal, expectedMetal), (try system(actual, 256, 256), try system(reference, 256, 256))] {
+            for (rendered, expected) in [(metal, expectedMetal), (try bitmapPixels(actual, 256, 256), try bitmapPixels(reference, 256, 256))] {
                 let differences = zip(rendered, expected).map { abs(Int($0.0) - Int($0.1)) }
                 XCTAssertLessThan(Double(differences.reduce(0, +)) / Double(rendered.count), 0.02, label)
                 XCTAssertLessThan(differences.filter { $0 > 32 }.count, 120, label)
@@ -8413,11 +8388,11 @@ extension ComparisonTests {
             output.texture.getBytes($0.baseAddress!, bytesPerRow: $0.count,
                                     from: MTLRegionMake2D(0, 0, 32, 1), mipmapLevel: 0)
         }
-        let systemPixels = try system(s, 64, 32)
+        let exportPixels = try bitmapPixels(s, 64, 32)
         for (x, green) in [(0, 128), (31, 192)] {
             for (c, value) in [0, green, 0, 255].enumerated() {
                 XCTAssertEqual(Int(row[x * 4 + c]), value, accuracy: 1)
-                XCTAssertEqual(Int(systemPixels[(15 * 64 + 16 + x) * 4 + c]), value, accuracy: 1)
+                XCTAssertEqual(Int(exportPixels[(15 * 64 + 16 + x) * 4 + c]), value, accuracy: 1)
             }
         }
     }
@@ -8490,7 +8465,7 @@ extension ComparisonTests {
             """)
         }
         let bent = try await compare(letter("stretch"), label: "stretch", tolerance: 0.8)
-        let rigid = try system(letter("align"), 360, 240)
+        let rigid = try bitmapPixels(letter("align"), 360, 240)
         func outerInk(_ pixels: [UInt8], _ columns: Range<Int>) -> Int {
             var count = 0
             for y in 25..<80 {
@@ -8500,7 +8475,7 @@ extension ComparisonTests {
         }
         // Both stems fan out beyond the rigid advance box. Check each
         // independently so a translation cannot satisfy the regression.
-        let reference = try system(letter("stretch"), 360, 240)
+        let reference = try bitmapPixels(letter("stretch"), 360, 240)
         for columns in [115..<142, 218..<245] {
             XCTAssertEqual(outerInk(rigid, columns), 0)
             let expected = outerInk(reference, columns)
@@ -8550,7 +8525,7 @@ extension ComparisonTests {
           <text x="100" y="\(150 - advances[1].x)" fill="blue">C</text>
         </svg>
         """)
-        XCTAssertEqual(try system(actual, width, height), try system(expected, width, height))
+        XCTAssertEqual(try bitmapPixels(actual, width, height), try bitmapPixels(expected, width, height))
         let actualMetal = try await compare(actual, label: "vertical-rtl-chunk")
         let expectedMetal = try await compare(expected, label: "vertical-rtl-explicit")
         XCTAssertEqual(actualMetal, expectedMetal)
@@ -8577,7 +8552,7 @@ extension ComparisonTests {
         <text writing-mode="vertical-rl" x="32" y="27" textLength="39" lengthAdjust="spacingAndGlyphs">AB</text>
         <text fill="blue"><textPath path="M10 50H90" startOffset="60">C</textPath></text>
         """)
-        XCTAssertEqual(try system(actual, 400, 240), try system(expected, 400, 240))
+        XCTAssertEqual(try bitmapPixels(actual, 400, 240), try bitmapPixels(expected, 400, 240))
         let actualMetal = try await compare(actual, label: "text-viewport-units")
         let expectedMetal = try await compare(expected, label: "text-viewport-explicit")
         XCTAssertEqual(actualMetal, expectedMetal)
@@ -9257,7 +9232,7 @@ extension ComparisonTests {
                 PixelRegion(x: 277, y: 312, width: 155, height: 163)
             ])
             let shadow = sigma == 0 ? disk : blurred
-            for pixels in [try system(drawing, side, side), metal] {
+            for pixels in [try bitmapPixels(drawing, side, side), metal] {
                 var peak = SIMD4<Int>.zero
                 for i in disk.indices {
                     let front = disk[i]
@@ -9580,11 +9555,11 @@ extension ComparisonTests {
             let bytes = try await compare(drawing, label: "boundary-grid-\(label)", replayRegions: windows)
             checkGridInterior(bytes, name: label, phaseX: x * 2.5, phaseY: y * 2.5)
             if y.truncatingRemainder(dividingBy: 25) == 0 {
-                let quartz = try system(drawing, 500, 500)
+                let exported = try bitmapPixels(drawing, 500, 500)
                 let edge = (55 * 500 + 198) * 4
                 let gap = (60 * 500 + 105) * 4
-                XCTAssertEqual(Array(quartz[edge..<(edge + 4)]), [0, 32, 0, 64])
-                XCTAssertEqual(Array(quartz[gap..<(gap + 4)]), [0, 0, 0, 0])
+                XCTAssertEqual(Array(exported[edge..<(edge + 4)]), [0, 32, 0, 64])
+                XCTAssertEqual(Array(exported[gap..<(gap + 4)]), [0, 0, 0, 0])
             }
         }
     }
@@ -9647,11 +9622,11 @@ extension ComparisonTests {
             """)
             let bytes = try await compare(drawing, label: "scaled-grid-\(label)", replayRegions: windows)
             checkGridInterior(bytes, name: label, halfWidth: rx, halfHeight: ry)
-            let quartz = try system(drawing, 500, 500)
+            let exported = try bitmapPixels(drawing, 500, 500)
             for (x, y) in [(105, 60), (105, 61), (198, 55), (198, 61), (198, 123)] {
                 let i = 4 * (y * 500 + x)
                 for channel in 0..<4 {
-                    XCTAssertEqual(Double(quartz[i + channel]), Double(bytes[i + channel]), accuracy: 1,
+                    XCTAssertEqual(Double(exported[i + channel]), Double(bytes[i + channel]), accuracy: 1,
                                    "\(label) (\(x),\(y)) channel \(channel)")
                 }
             }
@@ -9683,11 +9658,11 @@ extension ComparisonTests {
             """)
             let pixels = try await compare(drawing, label: "transposed-grid-\(label)", replayRegions: windows)
             checkGridInterior(pixels, name: label, halfWidth: 2.5, halfHeight: 1.25)
-            let quartz = try system(drawing, 500, 500)
+            let exported = try bitmapPixels(drawing, 500, 500)
             for (x, y) in [(105, 60), (105, 61), (197, 55), (197, 61), (197, 123)] {
                 let i = 4 * (y * 500 + x)
                 for c in 0..<4 {
-                    XCTAssertEqual(Double(quartz[i + c]), Double(pixels[i + c]), accuracy: 1,
+                    XCTAssertEqual(Double(exported[i + c]), Double(pixels[i + c]), accuracy: 1,
                                    "\(label) (\(x),\(y)) channel \(c)")
                 }
             }
@@ -9754,7 +9729,7 @@ extension ComparisonTests {
             </svg>
             """)
             let metal = try await compare(drawing, label: "affine-tile-\(label)", replayRegions: windows)
-            for (name, bytes) in [("Quartz", try system(drawing, 500, 500)), ("Metal", metal)] {
+            for (name, bytes) in [("Bitmap", try bitmapPixels(drawing, 500, 500)), ("Metal", metal)] {
                 var error = 0, alpha = 0, outliers = 0
                 for i in stride(from: 0, to: bytes.count, by: 4) {
                     var peak = 0

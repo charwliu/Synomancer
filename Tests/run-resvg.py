@@ -37,7 +37,7 @@ SPOT_BOUNDING_BOX = "filters/feSpotLight/primitiveUnits=objectBoundingBox.svg"
 NEGATIVE_SPOT_FOCUS = "filters/feSpotLight/specularExponent=-10.svg"
 ZERO_REFLECTION_EXPONENT = "filters/feSpecularLighting/specularExponent=0.svg"
 HIGH_REFLECTION_EXPONENT = "filters/feSpecularLighting/specularExponent=256.svg"
-BACKENDS = ("system", "metal")
+BACKENDS = ("metal",)
 TEXT_ALPHA_POINTS = {
     "text/textPath/link-to-rect.svg": (197, 95),
     "text/textPath/with-invalid-path-and-xlink-href.svg": (108, 282),
@@ -1125,7 +1125,7 @@ def summarize(rows):
         by_case.setdefault(row["name"], {})[row["backend"]] = row["status"]
     groups = {}
     for name, results in by_case.items():
-        pair = results.get("system", "missing") + "/" + results.get("metal", "missing")
+        pair = results.get("metal", "missing")
         groups.setdefault(name.split("/")[0], Counter())[pair] += 1
     return groups
 
@@ -1416,7 +1416,7 @@ def main():
                   fontProfile=profile, survey=args.survey, counts=counts, acceptanceCounts=acceptance,
                   redrawVersion=RESVG_VERSION if references else None,
                   redrawCount=len(references), redrawDiagnostics=diagnostics,
-                  byCategorySystemMetal=summarize(rows), unavailableFonts=unavailable_fonts,
+                  byCategoryMetal=summarize(rows), unavailableFonts=unavailable_fonts,
                   extraFonts=[font.name for font in fonts], complete=complete,
                   strictPassed=None if args.survey else passed, exitCode=run.returncode, results=rows)
     (folder / "report.json").write_text(json.dumps(report, indent=2) + "\n")

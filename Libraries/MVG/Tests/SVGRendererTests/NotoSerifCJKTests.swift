@@ -6,7 +6,8 @@ import Metal
 import MVG
 import SVG
 import SVGRenderer
-import SVGCGRenderer
+import SVGHBText
+import MVGCG
 import XCTest
 
 @MainActor
@@ -59,14 +60,14 @@ final class NotoSerifCJKTests: XCTestCase {
 
         let automatic = try scene(explicitFamily: false)
         let explicit = try scene(explicitFamily: true)
-        func systemPixels(_ scene: SVGScene) throws -> [UInt8] {
+        func exportPixels(_ scene: SVGScene) throws -> [UInt8] {
             let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
             let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height,
                 bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
                 bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue))
             context.translateBy(x: 0, y: CGFloat(height))
             context.scaleBy(x: 1, y: -1)
-            try SVGCGRenderer.draw(scene, in: context)
+            try SVGMetalCanvas.draw(scene, in: context)
             let data = try XCTUnwrap(context.data)
             return Array(UnsafeRawBufferPointer(start: data, count: width * height * 4))
         }
@@ -85,9 +86,9 @@ final class NotoSerifCJKTests: XCTestCase {
             return pixels
         }
 
-        let system = try systemPixels(automatic)
+        let bitmapExport = try exportPixels(automatic)
         let metal = try await metalPixels(automatic)
-        XCTAssertTrue(system == (try systemPixels(explicit)), "Core Graphics automatic fallback differs from explicit families")
+        XCTAssertTrue(bitmapExport == (try exportPixels(explicit)), "Bitmap automatic fallback differs from explicit families")
         let explicitMetal = try await metalPixels(explicit)
         XCTAssertTrue(metal == explicitMetal, "Metal automatic fallback differs from explicit families")
 
@@ -103,14 +104,14 @@ final class NotoSerifCJKTests: XCTestCase {
             }
         }
         for (row, sample) in cases.enumerated() {
-            let systemAlpha = coverage(system, row: row)
+            let systemAlpha = coverage(bitmapExport, row: row)
             let metalAlpha = coverage(metal, row: row)
             for sums in [systemAlpha, metalAlpha] {
                 XCTAssertGreaterThan(sums[0], 0, sample.language)
                 XCTAssertLessThan(sums[0], sums[1], sample.language)
                 XCTAssertLessThan(sums[1], sums[2], sample.language)
             }
-            print("NOTO_SERIF_CJK \(sample.language) face=\(sample.index) weights=\(weights) system=\(systemAlpha) metal=\(metalAlpha)")
+            print("NOTO_SERIF_CJK \(sample.language) face=\(sample.index) weights=\(weights) bitmapExport=\(systemAlpha) metal=\(metalAlpha)")
         }
     }
 }

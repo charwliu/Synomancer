@@ -5,7 +5,7 @@ import ImageIO
 import Metal
 import MVG
 @_spi(Testing) import SVG
-import SVGCGRenderer
+import SVGHBText
 import SVGRenderer
 import XCTest
 
@@ -1270,16 +1270,6 @@ final class ResvgSuiteTests: XCTestCase {
         return Data(source.utf8)
     }
 
-    private func systemPixels(_ scene: SVGScene, width: Int, height: Int) throws -> [UInt8] {
-        let sx = Double(width) / scene.bounds.size.width, sy = Double(height) / scene.bounds.size.height
-        let ctx = try bitmap(width, height)
-        ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: sx, y: -sy)
-        try SVGCGRenderer.draw(scene, in: ctx)
-        ctx.flush()
-        return Array(UnsafeRawBufferPointer(start: ctx.data!, count: width * height * 4))
-    }
-
     private func metalPixels(_ scene: SVGScene, width: Int, height: Int, renderer: MVGRenderer,
                              stage: inout String) async throws -> [UInt8] {
         let sx = Double(width) / scene.bounds.size.width, sy = Double(height) / scene.bounds.size.height
@@ -1504,7 +1494,7 @@ final class ResvgSuiteTests: XCTestCase {
 
     // The pinned on-feImage PNG has an opaque white matte. Check the actual
     // premultiplied colors against the embedded bitmap before any matte.
-    private func checkNearestFilterImage(_ data: Data, filtered: [UInt8], renderer: MVGRenderer?,
+    private func checkNearestFilterImage(_ data: Data, filtered: [UInt8], renderer: MVGRenderer,
                                          text: any SVGTextProvider) async throws {
         let xml = String(decoding: data, as: UTF8.self)
         let start = try XCTUnwrap(xml.range(of: "data:image/png;base64,")).upperBound
@@ -1533,12 +1523,7 @@ final class ResvgSuiteTests: XCTestCase {
         let direct = try SVGDocument(data: Data(directXML.utf8), source: "direct.svg", limits: SVGLimits())
             .scene(text: text)
         var stage = "direct image"
-        let actual: [UInt8]
-        if let renderer {
-            actual = try await metalPixels(direct, width: 500, height: 500, renderer: renderer, stage: &stage)
-        } else {
-            actual = try systemPixels(direct, width: 500, height: 500)
-        }
+        let actual = try await metalPixels(direct, width: 500, height: 500, renderer: renderer, stage: &stage)
         XCTAssertTrue(actual == filtered, "on-feImage direct and filtered bytes differ")
 
         // Integer pixel-center mapping with ties assigned to the lower texel.
@@ -1581,7 +1566,7 @@ final class ResvgSuiteTests: XCTestCase {
             scene = try doc.scene(resources: resources, text: text, preferredLanguages: ["en"])
         } catch {
             try Task.checkCancellation()
-            return ["system", "metal"].map { Result(name: name, backend: $0, status: stage, detail: String(describing: error)) }
+            return [Result(name: name, backend: "metal", status: stage, detail: String(describing: error))]
         }
 
         // Keep the original comparison independent of the explicit resvg control.
@@ -1643,22 +1628,6 @@ final class ResvgSuiteTests: XCTestCase {
         }
 
         var results = [Result]()
-        do {
-            let bytes = try systemPixels(scene, width: w, height: h)
-            if name == "painting/image-rendering/on-feImage.svg" {
-                try await checkNearestFilterImage(data, filtered: bytes, renderer: nil, text: text)
-            }
-            var result = try compare(bytes, reference: reference, name: name, backend: "system",
-                                     filterAlphaProbes: filterAlphaProbes)
-            try checkControl(bytes, result: &result)
-            if let equivalent {
-                checkEquivalent(bytes, try systemPixels(equivalent, width: w, height: h), result: &result)
-            }
-            results.append(result)
-        } catch {
-            try Task.checkCancellation()
-            results.append(Result(name: name, backend: "system", status: "draw", detail: String(describing: error)))
-        }
         do {
             let bytes = try await metalPixels(scene, width: w, height: h, renderer: renderer, stage: &stage)
             if name == "painting/image-rendering/on-feImage.svg" {
@@ -1861,16 +1830,13 @@ final class ResvgSuiteTests: XCTestCase {
             XCTAssertFalse(try XCTUnwrap(latin.fonts.outline(glyph, in: latinRun.font)).isEmpty)
         }
         var stage = "record"
-        let system = try systemPixels(scene, width: width, height: height)
-        let metal = try await metalPixels(scene, width: width, height: height, renderer: renderer, stage: &stage)
-        for pixels in [system, metal] {
-            func hasInk(startingAt start: Int) -> Bool {
-                (0..<height).contains { y in
-                    (start..<(start + 36)).contains { x in pixels[(y * width + x) * 4 + 3] > 128 }
-                }
+        let pixels = try await metalPixels(scene, width: width, height: height, renderer: renderer, stage: &stage)
+        func hasInk(startingAt start: Int) -> Bool {
+            (0..<height).contains { y in
+                (start..<(start + 36)).contains { x in pixels[(y * width + x) * 4 + 3] > 128 }
             }
-            XCTAssertTrue([4, 44, 84, 124].allSatisfy(hasInk(startingAt:)))
         }
+        XCTAssertTrue([4, 44, 84, 124].allSatisfy(hasInk(startingAt:)))
     }
 
     private func checkFontRelativeTextLengths(_ text: any SVGTextProvider, renderer: MVGRenderer) async throws {
@@ -1889,9 +1855,6 @@ final class ResvgSuiteTests: XCTestCase {
             .replacingOccurrences(of: #"textLength="calc(25% + 5ex)""#, with: #"textLength="80""#)
         let actual = try SVGDocument(data: Data(source.utf8), source: "font-lengths.svg", limits: SVGLimits()).scene(text: text)
         let expected = try SVGDocument(data: Data(control.utf8), source: "font-lengths-control.svg", limits: SVGLimits()).scene(text: text)
-        let actualSystem = try systemPixels(actual, width: width, height: height)
-        let expectedSystem = try systemPixels(expected, width: width, height: height)
-        XCTAssertTrue(actualSystem == expectedSystem, "Font-relative text lengths differ from explicit coordinates")
         var stage = "record"
         let actualMetal = try await metalPixels(actual, width: width, height: height, renderer: renderer, stage: &stage)
         let expectedMetal = try await metalPixels(expected, width: width, height: height, renderer: renderer, stage: &stage)
@@ -2030,69 +1993,56 @@ extension ResvgSuiteTests {
                     resources: resources, text: text, preferredLanguages: ["en"])
             } catch {
                 try Task.checkCancellation()
-                for backend in ["system", "metal"] {
-                    try w3cResult(Result(name: name, backend: backend, status: stage, detail: String(describing: error)))
-                }
+                try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
             }
             // Localize differences near text without masking any acceptance pixels.
-            // Both backends use the same Quartz diagnostic footprint.
             var nearText = [Bool](repeating: false, count: w * h)
-            var quartz: [UInt8]?
-            for backend in ["system", "metal"] {
-                stage = "render"
-                let bytes: [UInt8]
-                do {
-                    if backend == "system" {
-                        bytes = try systemPixels(scene, width: w, height: h)
-                    } else {
-                        bytes = try await metalPixels(scene, width: w, height: h, renderer: renderer, stage: &stage)
-                    }
-                } catch {
-                    try Task.checkCancellation()
-                    try w3cResult(Result(name: name, backend: backend, status: stage, detail: String(describing: error)))
-                    continue
-                }
-                if backend == "system" {
-                    quartz = bytes
-                    let hidden = try document.scene(
-                        viewport: .init(width: Double(w), height: Double(h)),
-                        sheets: [.init("text { display: none !important }", source: "diagnostic.css")],
-                        resources: resources, text: text, preferredLanguages: ["en"])
-                    let control = try systemPixels(hidden, width: w, height: h)
-                    for p in nearText.indices {
-                        let i = p * 4
-                        guard bytes[i..<(i + 4)] != control[i..<(i + 4)] else { continue }
-                        let x = p % w, y = p / w
-                        for row in max(0, y - 4)...min(h - 1, y + 4) {
-                            for col in max(0, x - 4)...min(w - 1, x + 4) {
-                                nearText[row * w + col] = true
-                            }
+            stage = "render"
+            let bytes: [UInt8]
+            do {
+                bytes = try await metalPixels(scene, width: w, height: h, renderer: renderer, stage: &stage)
+            } catch {
+                try Task.checkCancellation()
+                try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
+                continue
+            }
+            do {
+                let hidden = try document.scene(
+                    viewport: .init(width: Double(w), height: Double(h)),
+                    sheets: [.init("text { display: none !important }", source: "diagnostic.css")],
+                    resources: resources, text: text, preferredLanguages: ["en"])
+                let control = try await metalPixels(hidden, width: w, height: h, renderer: renderer, stage: &stage)
+                for p in nearText.indices {
+                    let i = p * 4
+                    guard bytes[i..<(i + 4)] != control[i..<(i + 4)] else { continue }
+                    let x = p % w, y = p / w
+                    for row in max(0, y - 4)...min(h - 1, y + 4) {
+                        for col in max(0, x - 4)...min(w - 1, x + 4) {
+                            nearText[row * w + col] = true
                         }
                     }
                 }
-                let result = try compare(bytes, reference: reference, name: name, backend: backend, filterAlphaProbes: [])
-                let pixels = reference.data!.assumingMemoryBound(to: UInt8.self)
-                var alpha = 0, body = 0, cross = 0, near = 0, total = 0
-                for p in nearText.indices {
-                    let i = p * 4
-                    if (i..<(i + 4)).contains(where: { abs(Int(bytes[$0]) - Int(pixels[$0])) > 32 }) {
-                        total += 1
-                        if nearText[p] { near += 1 }
-                    }
-                }
-                let end = w * (h * 300 / 360) * 4
-                for i in bytes.indices {
-                    let delta = abs(Int(bytes[i]) - Int(pixels[i]))
-                    if i % 4 == 3 { alpha += delta }
-                    if i < end { body += delta }
-                    if backend == "metal", let quartz { cross += abs(Int(bytes[i]) - Int(quartz[i])) }
-                }
-                var diagnostics = ["alphaMean": Double(alpha) / Double(w * h), "upperMean": Double(body) / Double(end)]
-                if total > 0 { diagnostics["outlierShareNearText"] = Double(near) / Double(total) }
-                if backend == "metal", quartz != nil { diagnostics["backendMean"] = Double(cross) / Double(bytes.count) }
-                try w3cResult(result, diagnostics: diagnostics)
             }
+            let result = try compare(bytes, reference: reference, name: name, backend: "metal", filterAlphaProbes: [])
+            let pixels = reference.data!.assumingMemoryBound(to: UInt8.self)
+            var alpha = 0, body = 0, near = 0, total = 0
+            for p in nearText.indices {
+                let i = p * 4
+                if (i..<(i + 4)).contains(where: { abs(Int(bytes[$0]) - Int(pixels[$0])) > 32 }) {
+                    total += 1
+                    if nearText[p] { near += 1 }
+                }
+            }
+            let end = w * (h * 300 / 360) * 4
+            for i in bytes.indices {
+                let delta = abs(Int(bytes[i]) - Int(pixels[i]))
+                if i % 4 == 3 { alpha += delta }
+                if i < end { body += delta }
+            }
+            var diagnostics = ["alphaMean": Double(alpha) / Double(w * h), "upperMean": Double(body) / Double(end)]
+            if total > 0 { diagnostics["outlierShareNearText"] = Double(near) / Double(total) }
+            try w3cResult(result, diagnostics: diagnostics)
             await renderer.trim()
         }
     }

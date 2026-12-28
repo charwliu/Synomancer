@@ -6,7 +6,7 @@ import Metal
 import QuartzCore
 @_spi(EBook) import MVG
 import SVG
-import SVGCGRenderer
+import MVGCG
 import EBookStyles
 import PDFKit
 #if os(macOS)
@@ -5273,7 +5273,7 @@ private final class SceneProbe: @unchecked Sendable {
 
     func render(_ scene: SVGScene, in canvas: any BookCanvas) throws {
         guard let context = (canvas as? SystemCanvas)?.raw else { throw SVGError.unsupported("canvas") }
-        try SVGCGRenderer.draw(scene, in: context)
+        try SVGMetalCanvas.draw(scene, in: context)
         lock.withLock { recorded.append(scene) }
     }
 }

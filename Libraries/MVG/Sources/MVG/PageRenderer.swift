@@ -1,3 +1,4 @@
+import os
 import Dispatch
 import ObjectiveC
 import Metal
@@ -218,10 +219,20 @@ public actor MVGRenderer {
         }
     }
 
-    func renderOutput(_ list: DisplayList, options: RenderOptions, indexed: Bool? = nil) async throws -> PageOutput {
+    func renderOutput(_ list: DisplayList, options: RenderOptions, indexed: Bool? = nil, scratchBytes: Int? = nil) async throws -> PageOutput {
         do {
             try options.validatePage()
             let work = try build(compiler.compile(list), options: options, indexed: indexed)
+            if var remaining = scratchBytes {
+                for surface in work.plan.surfaces {
+                    let stride = surface.coverageOnly ? 1 : surface.floating
+                        ? (surface.renderTarget || surface.halfPrecision ? 8 : 16) : 4
+                    guard surface.height > 0, surface.width <= remaining / stride / surface.height else {
+                        throw MVGError.capacityExceeded
+                    }
+                    remaining -= surface.width * surface.height * stride
+                }
+            }
             var retries = 0
             while true {
                 try Task.checkCancellation()
@@ -271,5 +282,31 @@ extension RenderOptions {
         }
         guard area.width <= 16384, area.height <= 16384
         else { throw MVGError.capacityExceeded }
+    }
+}
+
+// The synchronous export boundary must not depend on the caller's actor or
+// block the cooperative pool waiting for another job on that same pool.
+@globalActor private actor BitmapQueue {
+    static let shared = BitmapQueue()
+    nonisolated let queue = DispatchSerialQueue(label: "MVG.bitmap")
+    nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
+}
+
+extension MVGRenderer {
+    package nonisolated func bitmapTile(_ list: DisplayList, request: RenderRequest, scratchBytes: Int) throws -> RenderedTile {
+        let done = DispatchSemaphore(value: 0)
+        let result = OSAllocatedUnfairLock<Result<RenderedTile, Error>?>(initialState: nil)
+        Task { @BitmapQueue in
+            defer { done.signal() }
+            do {
+                let output = try await self.renderOutput(list, options: request.options(), scratchBytes: scratchBytes)
+                result.withLock { $0 = .success(RenderedTile(region: request.region, output: output)) }
+            } catch {
+                result.withLock { $0 = .failure(error) }
+            }
+        }
+        done.wait()
+        return try result.withLock { $0! }.get()
     }
 }

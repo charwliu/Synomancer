@@ -13,7 +13,7 @@ let package = Package(
     ],
     dependencies: [.package(path: "../PDF"), .package(path: "../SVG"), .package(path: "../GraphicsCore")],
     targets: [
-        .target(name: "MVGCG", dependencies: ["MVG"]),
+        .target(name: "MVGCG", dependencies: ["MVG", "SVGRenderer", "SVG"]),
         .target(name: "MVG", dependencies: [
             "GraphicsCore",
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
@@ -35,7 +35,7 @@ let package = Package(
         .testTarget(name: "SVGRendererTests", dependencies: [
             "SVGRenderer", "MVGCG", "MVG", "SVG", "GraphicsCore",
             .product(name: "GraphicsCoreHB", package: "GraphicsCore"),
-            .product(name: "SVGCGRenderer", package: "SVG")
+            .product(name: "SVGHBText", package: "SVG")
         ], resources: [.copy("Fixtures")]),
         .testTarget(name: "MVGTests", dependencies: ["MVGCG", "MVG", "GraphicsCore", .product(name: "GraphicsCoreHB", package: "GraphicsCore")]),
     ]

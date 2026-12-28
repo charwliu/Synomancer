@@ -50,7 +50,7 @@ build_ebook_modules() {
     build_reader_hb_dependencies "$out" "$@"
     ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" "$out/libCRasterCodec.a" -lz -lc++ -licucore -framework CoreText -framework CoreGraphics)
     local package
-    for module in GraphicsCore GraphicsCoreCG GraphicsCoreHB GraphicsCoreHBCG CSS SwiftMathCore SwiftMath SVG SVGHBText SVGCGRenderer; do
+    for module in GraphicsCore GraphicsCoreCG GraphicsCoreHB GraphicsCoreHBCG CSS SwiftMathCore SwiftMath SVG SVGHBText; do
         case "$module" in
             GraphicsCore*) package=GraphicsCore ;;
             SwiftMath*) package=SwiftMath ;;
@@ -58,6 +58,16 @@ build_ebook_modules() {
             *) package="$module" ;;
         esac
         build_reader_module "$out" "$package" "$module" "$@"
+        ebook_flags+=("$out/lib$module.a")
+    done
+    cat > "$out/MVGResources.swift" <<'SWIFT'
+import Foundation
+extension Bundle { static var module: Bundle { .main } }
+SWIFT
+    build_reader_module "$out" MVG MVG "$@" "$out/MVGResources.swift"
+    ebook_flags+=("$out/libMVG.a")
+    for module in SVGRenderer MVGCG; do
+        build_reader_module "$out" MVG "$module" "$@"
         ebook_flags+=("$out/lib$module.a")
     done
     for module in BookCompression PublicationCore EBookStyles EPUBCore KindleCore KindleKF8 KindleMOBI EBookLayout EBook EBookRenderer EBookSystemRenderer; do

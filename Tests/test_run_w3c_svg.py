@@ -28,9 +28,9 @@ class W3CStaticTests(unittest.TestCase):
         check = RUNNER["check_baseline"]
         baseline = {"match": ["a"], "difference": ["b"]}
         rows = [dict(name="a", backend="metal", status="difference"),
-                dict(name="b", backend="system", status="render")]
+                dict(name="b", backend="metal", status="render")]
         self.assertEqual(len(check(["a", "b"], rows, baseline)), 2)
-        self.assertFalse(check(["a", "b"], [dict(name="b", backend="system", status="match")], baseline))
+        self.assertFalse(check(["a", "b"], [dict(name="b", backend="metal", status="match")], baseline))
         with self.assertRaises(ValueError):
             check(["a"], rows, baseline)
 

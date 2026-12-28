@@ -39,7 +39,8 @@ nonblank output and an actual MVG result on the Metal path.
 - BookCanvas describes artwork operations. EBookSystemRenderer owns the
   platform canvas, offscreen buffers, gradient callbacks, preview drawing and
   PDF text recording. EBookMVGRenderer consumes GraphicsCore page snapshots.
-  The optional MVGCG product supplies platform path import and snapshots.
+  MVGCG supplies the Metal bitmap bridge for exported and preview SVGs.
+  Live reading pages present textures through MTKView on both platforms.
 
 ## Incremental decoding
 

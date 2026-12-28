@@ -25,7 +25,7 @@ Hannotate TC 和 HanziPen TC 缺字时，在显式候选之后、通用回退之
 每行的 `consumed` 包含行末换行符和溢出的普通空格，`mapping.coverage` 仅覆盖实际排版的文字。
 绘制时先平移到 `origin`，命中测试时从段落坐标减去同一个原点。
 连字内部仅使用 GDEF 提供的完整光标数据，否则按整簇命中和选择。
-SVG 文字塑形由 `SVGHBText` 提供。Core Graphics 和 Metal 绘制分别使用 `SVGCGRenderer` 和 `SVGRenderer`。
+SVG 文字塑形由 `SVGHBText` 提供。SVGRenderer 统一录制，MVG 执行 Metal 绘制。
 
 ### GraphicsCoreHB 富文本
 

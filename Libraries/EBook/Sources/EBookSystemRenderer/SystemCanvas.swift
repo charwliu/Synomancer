@@ -1,3 +1,4 @@
+import MVGCG
 import CoreGraphics
 import Foundation
 import EBookLayout
@@ -52,7 +53,12 @@ package final class SystemCanvas: BookCanvas {
     }
 
     static func withSurfaces<T>(_ body: () throws -> T) rethrows -> T {
-        try BookSurfaces.$factory.withValue({ bitmap($0, $1, $2) }, operation: body)
+        try EBookSVGReplay.$draw.withValue(EBookSVGReplay.draw ?? { scene, target in
+            guard let canvas = target as? SystemCanvas else { return }
+            try SVGMetalCanvas.draw(scene, in: canvas.raw)
+        }) {
+            try BookSurfaces.$factory.withValue({ bitmap($0, $1, $2) }, operation: body)
+        }
     }
 
     package var width: Int { raw.width }
