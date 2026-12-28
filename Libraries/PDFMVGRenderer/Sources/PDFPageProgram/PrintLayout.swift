@@ -7,9 +7,30 @@ import PDFObjectStore
 package func vectorPrintSource(_ bytes: Data) throws -> Data {
     let document = try PDFEditingDocument.open(bytes)
     guard document.allowsPrinting else { throw PDFUnsupported("printing denied") }
+    return try drawingSource(bytes, document: document, pages: 1...document.numberOfPages, printing: true) ?? bytes
+}
+
+/// Draw only the requested page. Visibility flags differ between print and screen.
+/// This temporary revision must never become an editing or export baseline.
+package func drawQuartzPage(_ number: Int, bytes: Data, document: CGPDFDocument,
+                            in context: CGContext, annotations: AnnotationMode) throws {
+    guard (1...document.numberOfPages).contains(number) else { throw PDFUnsupported("page index") }
+    if annotations == .print, !document.allowsPrinting { throw PDFUnsupported("printing denied") }
+    var source = document
+    if annotations != .omitted {
+        if let flattened = try drawingSource(bytes, document: document, pages: number...number, printing: annotations == .print) {
+            source = try PDFEditingDocument.open(flattened)
+        }
+    }
+    try Task.checkCancellation()
+    guard let page = source.page(at: number) else { throw PDFUnsupported("drawing page") }
+    context.drawPDFPage(page)
+}
+
+private func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<Int>, printing: Bool) throws -> Data? {
     let defaults = document.catalog.flatMap { dict($0, "AcroForm") }
     var store: PDFObjectStore?
-    for n in 1...document.numberOfPages {
+    for n in pages {
         try Task.checkCancellation()
         let d = try require(document.page(at: n)?.dictionary)
         guard has(d, "Annots") else { continue }
@@ -17,6 +38,14 @@ package func vectorPrintSource(_ bytes: Data) throws -> Data {
         let count = CGPDFArrayGetCount(annotations)
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
         if count == 0 { continue }
+        var visible = [(Int, AnnotationAppearance)]()
+        for i in 0..<count {
+            var item: Dict?
+            guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
+            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults) else { continue }
+            visible.append((i, appearance))
+        }
+        if visible.isEmpty && !printing { continue }
         if store == nil { store = try PDFObjectStore(bytes) }
         guard let store, store.pages.count == document.numberOfPages else { throw PDFUnsupported("print pages") }
         let ref = store.pages[n - 1]
@@ -24,10 +53,7 @@ package func vectorPrintSource(_ bytes: Data) throws -> Data {
         let items = try require(store.resolve(require(page["Annots"])).array)
         guard items.count == count else { throw PDFUnsupported("print annotations") }
         var forms = [(PDFObjectReference, CGAffineTransform)]()
-        for i in 0..<count {
-            var item: Dict?
-            guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            guard let appearance = try annotationAppearance(item, printing: true, defaults: defaults) else { continue }
+        for (i, appearance) in visible {
             switch appearance {
             case .generated(let drawing):
                 forms.append((try drawing.write(to: store), .identity))
@@ -47,7 +73,7 @@ package func vectorPrintSource(_ bytes: Data) throws -> Data {
         }
         try store.replace(ref, with: PDFObjectStore.encode(page, replacing: patch))
     }
-    return try store?.export() ?? bytes
+    return try store?.export()
 }
 
 private func flatten(_ forms: [(PDFObjectReference, CGAffineTransform)], page: PDFDictionary,

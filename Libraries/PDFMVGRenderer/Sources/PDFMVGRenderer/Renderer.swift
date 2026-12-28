@@ -52,8 +52,16 @@ public actor PDFMetalDocument {
         if let task { try await task.value.waitForPDFPipelines() }
     }
 
-    private let document: CGPDFDocument
-    private let startup: Task<MVGRenderer, Error>
+    let document: CGPDFDocument
+    private var startup: Task<MVGRenderer, Error>?
+    var startedMetal: Bool { startup != nil }
+
+    private var driverTask: Task<MVGRenderer, Error> {
+        if let startup { return startup }
+        let task = Self.acquireDriver()
+        startup = task
+        return task
+    }
     private let fonts = PageFontCache()
     private struct Key: Equatable {
         let page: Int
@@ -70,16 +78,24 @@ public actor PDFMetalDocument {
     /// page recording and reports device or queue errors through render.
     public init(data: Data, password: String? = nil) throws {
         document = try openReadingSource(data, password: password)
-        startup = Self.standby.withLock { slot in
+        startup = Self.acquireDriver()
+    }
+
+    init(viewerData: Data, password: String?) throws {
+        document = try openReadingSource(viewerData, password: password)
+    }
+
+    private static func acquireDriver() -> Task<MVGRenderer, Error> {
+        standby.withLock { slot in
             defer { slot = nil }
             return slot ?? Self.makeDriver()
         }
     }
 
-    deinit { startup.cancel() }
+    deinit { startup?.cancel() }
 
     public func usage() async -> MVGUsage {
-        guard let driver = try? await startup.value else { return .unavailable }
+        guard let startup, let driver = try? await startup.value else { return .unavailable }
         return await driver.usage()
     }
 
@@ -129,17 +145,17 @@ public actor PDFMetalDocument {
             scene = last.1
         } else {
             last = nil
-            if current != 1 { try await startup.value.releasePageResources() }
+            if current != 1 { try await driverTask.value.releasePageResources() }
             try Task.checkCancellation()
             let list = try autoreleasepool {
                 try record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
                                        annotations: annotations), pixels: pixels)
             }
             try Task.checkCancellation()
-            scene = try await startup.value.compilePDF(list)
+            scene = try await driverTask.value.compilePDF(list)
             try Task.checkCancellation()
         }
-        let work = try await startup.value.prepare(scene, request: request)
+        let work = try await driverTask.value.prepare(scene, request: request)
         try Task.checkCancellation()
         if generation == current {
             last = (key, scene)
@@ -150,7 +166,7 @@ public actor PDFMetalDocument {
 
     private func submit(_ work: PreparedScene) async throws -> PDFReplayTile {
         // Reuse the encoded work, never the previous caller's rendered texture.
-        let ticket = try await startup.value.submit(work)
+        let ticket = try await driverTask.value.submit(work)
         let output = try await withTaskCancellationHandler {
             try await ticket.result()
         } onCancel: {

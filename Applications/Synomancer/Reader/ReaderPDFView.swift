@@ -730,7 +730,7 @@ struct ReaderPDFView: View {
     #if canImport(PDFMVGRenderer)
     @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
 
-    @AppStorage("reader.pdf.openIndependentCopy") private var openIndependentCopy = false
+    @AppStorage("reader.pdf.openIndependentCopy") private var openIndependentCopy = true
     @State private var independentCopy: IndependentCopy?
 
     private struct IndependentCopy: Identifiable {

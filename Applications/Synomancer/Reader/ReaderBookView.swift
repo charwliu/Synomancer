@@ -83,6 +83,9 @@ struct ReaderBookView: View {
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
     #if canImport(PDFMVGRenderer)
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
+    @AppStorage("reader.pdf.openIndependentCopy") private var opensIndependently = true
     @State private var independentBook: ReaderBook?
     @State private var independentPages: ReaderPDFPageOrder?
     @State private var showPDFBookmarks = false
@@ -174,7 +177,12 @@ struct ReaderBookView: View {
                 ReaderPDFAnchor.nearbyIndex(in: $0.ids, location: location)
             } ?? 0
             let store = library
+            let preview = translationSource != nil
             let access = PDFViewerFileAccess(snapshot: {
+                if preview {
+                    let (bytes, prefix) = try await store.independentPDFEdition(book: book, original: file)
+                    return .init(data: bytes, prefix: prefix, diskLength: bytes.count, readOnly: true, write: nil)
+                }
                 let snapshot = try await store.independentPDFSnapshot(book: book, original: file)
                 guard let state = snapshot.state else {
                     return .init(data: snapshot.data, prefix: snapshot.prefix, diskLength: snapshot.diskLength,
@@ -201,14 +209,26 @@ struct ReaderBookView: View {
             })
             let viewer = PDFViewer(file: file, initialPage: index + 1, access: access, navigation: independentNavigation,
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
-                independentBook = nil
-            }
+                if preview { dismiss() } else { independentBook = nil }
+            }.drawingBackend($drawingBackend)
+            let configured = preview ? viewer : viewer.switchingReaderOnClose()
             #if os(macOS)
-            let narrated = ReaderNarratedPDF(viewer: viewer.printCommand(\.readerPrint, active: isActive))
+            let narrated = ReaderNarratedPDF(viewer: configured.printCommand(\.readerPrint, active: isActive))
             #else
-            let narrated = ReaderNarratedPDF(viewer: viewer)
+            let narrated = ReaderNarratedPDF(viewer: configured)
             #endif
-            narrated.id(book.generation)
+            VStack(spacing: 0) {
+                if !preview, let tabBar, controls?.hidden != true {
+                    #if os(iOS)
+                    if !tabBar.showsLibraryTab {
+                        ReaderPublicationExitButton(tabBar: tabBar)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12)
+                    }
+                    #endif
+                    tabBar
+                }
+                narrated.id(book.generation)
+            }
             .sheet(isPresented: $showPDFBookmarks) {
                 VStack {
                     HStack {
@@ -518,8 +538,8 @@ struct ReaderBookView: View {
 
     private func load(keepingEdition: Bool = false) async {
         #if canImport(PDFMVGRenderer)
-        let preferCopy = UserDefaults.standard.bool(forKey: "reader.pdf.openIndependentCopy")
-        let prepareMetal = preferCopy || UserDefaults.standard.string(forKey: "reader.pdf.drawingBackend") == PDFDrawingBackend.mvg.rawValue
+        let preferCopy = opensIndependently
+        let prepareMetal = drawingBackend == .mvg
         if prepareMetal && openingTab?.format == .pdf { PDFMetalDocument.prewarm() }
         #endif
         let expected = cloud.libraryRevision
@@ -582,7 +602,7 @@ struct ReaderBookView: View {
                 guard isCurrentLoad() else { return }
             }
             #if canImport(PDFMVGRenderer)
-            let independent = preferCopy && prepared.book.format == .pdf && translationSource == nil
+            let independent = preferCopy && prepared.book.format == .pdf
             var revisionPages: [String]?
             if independent, let id = prepared.book.pdfRevisionID {
                 guard let revision = try await resolvedLibrary.pdfRevision(id, for: prepared.book.id) else {

@@ -2,6 +2,10 @@ import PDFPageProgram
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension EnvironmentValues {
+    @Entry var viewerDrawingBackend = PDFDrawingBackend.mvg
+}
+
 public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> [PDFOCRLine]
 
 /// Commands are bound to one revision. The host must recheck live state
@@ -169,6 +173,23 @@ private struct ViewerScroll: Equatable {
     let recognize: PDFViewerRecognition?
     let onPage: (Int, Int) -> Void
     let onClose: (Int) -> Void
+    private var switchesReader = false
+
+    public func switchingReaderOnClose() -> Self {
+        var viewer = self
+        viewer.switchesReader = true
+        return viewer
+    }
+
+    private var drawing: Binding<PDFDrawingBackend>?
+    @State private var standaloneBackend = PDFDrawingBackend.mvg
+    private var backend: PDFDrawingBackend { drawing?.wrappedValue ?? standaloneBackend }
+
+    public func drawingBackend(_ selection: Binding<PDFDrawingBackend>) -> Self {
+        var viewer = self
+        viewer.drawing = selection
+        return viewer
+    }
     @State private var printAnchor = PrintAnchor()
     @State private var model = ViewerModel()
     @State private var query = ""
@@ -280,7 +301,11 @@ private struct ViewerScroll: Equatable {
                 Button {
                     if model.dirty { confirming = true } else { onClose(model.displayPage) }
                 } label: {
-                    Label("Close", systemImage: "xmark")
+                    if switchesReader {
+                        Label("Switch to Previous Reader", systemImage: "arrow.left.arrow.right")
+                    } else {
+                        Label("Close", systemImage: "xmark")
+                    }
                 }.disabled(model.operation)
                 if let revision = model.current {
                     controls(revision).disabled(model.operation)
@@ -328,6 +353,7 @@ private struct ViewerScroll: Equatable {
                 ContentUnavailableView("Cannot open PDF", systemImage: "doc")
             }
         }
+        .environment(\.viewerDrawingBackend, backend)
         .preference(key: PDFViewerCommandsPreference.self, value: commands)
         .background {
             PrintAnchorView(anchor: printAnchor).frame(width: 1, height: 1).allowsHitTesting(false)
@@ -427,6 +453,7 @@ private struct ViewerScroll: Equatable {
         .sheet(isPresented: $showPages) {
             if let revision = model.current {
                 ViewerPages(revision: revision, current: model.displayPage) { model.jump = $0 }
+                    .environment(\.viewerDrawingBackend, backend)
             }
         }
         .sheet(isPresented: $showOutline) {
@@ -485,6 +512,14 @@ private struct ViewerScroll: Equatable {
     private func toolbar(_ revision: ViewerRevision) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack {
+                Menu {
+                    Picker("PDF Rendering", selection: drawing ?? $standaloneBackend) {
+                        Text("Quartz").tag(PDFDrawingBackend.quartz)
+                        Text("MVG").tag(PDFDrawingBackend.mvg)
+                    }
+                } label: {
+                    Label(backend == .mvg ? "MVG" : "Quartz", systemImage: "display")
+                }
                 if let navigation {
                     Button(action: navigation.bookmarks) { Label("Bookmarks", systemImage: "bookmark") }
                 }
@@ -614,7 +649,7 @@ private struct ViewerScroll: Equatable {
                         Menu {
                             if let recognize, revision.reader.allowsCopying {
                                 Button("Recognize page text", systemImage: "text.viewfinder") {
-                                    model.recognizePage(using: recognize)
+                                    model.recognizePage(backend: backend, using: recognize)
                                 }
                             }
                             Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)

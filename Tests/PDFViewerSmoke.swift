@@ -41,32 +41,42 @@ private struct CommandKey: PreferenceKey {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 800),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: viewer)
+        let display = NSHostingView(rootView: viewer.drawingBackend(.constant(.quartz)))
+        window.contentView = display
         window.orderBack(nil)
         defer { window.close() }
-        for _ in 0..<80 {
-            try await Task.sleep(for: .milliseconds(100))
-            guard let view = window.contentView else { continue }
-            let area = view.bounds.insetBy(dx: 70, dy: 100)
-            guard let image = view.bitmapImageRepForCachingDisplay(in: area) else { continue }
-            view.cacheDisplay(in: area, to: image)
-            var ink = 0, paper = 0
-            for y in stride(from: 0, to: image.pixelsHigh, by: 6) {
-                for x in stride(from: 0, to: image.pixelsWide, by: 6) {
-                    guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                    if c.redComponent < 0.65 { ink += 1 }
-                    if c.redComponent > 0.90 { paper += 1 }
+        var previous: [UInt8]?
+        for backend in [PDFDrawingBackend.quartz, .mvg, .quartz] {
+            display.rootView = viewer.drawingBackend(.constant(backend))
+            var displayed = false
+            for _ in 0..<80 {
+                try await Task.sleep(for: .milliseconds(100))
+                guard let view = window.contentView else { continue }
+                let area = view.bounds.insetBy(dx: 70, dy: 100)
+                guard let image = view.bitmapImageRepForCachingDisplay(in: area) else { continue }
+                view.cacheDisplay(in: area, to: image)
+                var ink = 0, paper = 0
+                var samples = [UInt8]()
+                for y in stride(from: 0, to: image.pixelsHigh, by: 6) {
+                    for x in stride(from: 0, to: image.pixelsWide, by: 6) {
+                        guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                        samples.append(UInt8(clamping: Int(c.redComponent * 255)))
+                        if c.redComponent < 0.65 { ink += 1 }
+                        if c.redComponent > 0.90 { paper += 1 }
+                    }
+                }
+                if ink > 150 && paper > 500 && previous != samples {
+                    print(backend.rawValue, "window displayed", ink, paper)
+                    previous = samples
+                    displayed = true
+                    break
                 }
             }
-            if ink > 150 && paper > 500 {
-                print("MVG window displayed", ink, paper)
-                try await verifyNarration(file, window: window)
-                try await verifyBookmark(file, window: window)
-                try await verifyCitation(file, window: window)
-                return
-            }
+            guard displayed else { throw PDFUnsupported("no new page pixels after switching to " + backend.rawValue) }
         }
-        throw PDFUnsupported("no page pixels displayed")
+        try await verifyNarration(file, window: window)
+        try await verifyBookmark(file, window: window)
+        try await verifyCitation(file, window: window)
     }
 
     @MainActor static func verifyNarration(_ file: URL, window: NSWindow) async throws {

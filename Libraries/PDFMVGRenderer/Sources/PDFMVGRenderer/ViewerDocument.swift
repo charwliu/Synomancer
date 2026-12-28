@@ -16,18 +16,20 @@ public struct PDFViewerFileAccess: Sendable {
         let data: Data
         let prefix: Int?
         let diskLength: Int
+        let readOnly: Bool
         let warning: String?
         let write: Writer?
         let synchronize: (@Sendable (Data) async throws -> Int)?
 
-        public init(data: Data, prefix: Int?, diskLength: Int, warning: String? = nil,
+        public init(data: Data, prefix: Int?, diskLength: Int, warning: String? = nil, readOnly: Bool = false,
                     synchronize: (@Sendable (Data) async throws -> Int)? = nil, write: Writer?) {
-            self.synchronize = synchronize
+            self.readOnly = readOnly
+            self.synchronize = readOnly ? nil : synchronize
             self.data = data
             self.prefix = prefix
             self.diskLength = diskLength
             self.warning = warning
-            self.write = write
+            self.write = readOnly ? nil : write
         }
     }
 
@@ -101,7 +103,7 @@ struct ViewerRevision: Sendable {
         }
         let reader = try PDFReadingDocument(data: data, password: password)
         let editor: PDFEditingDocument?
-        do { editor = reader.isEncrypted ? nil : try PDFEditingDocument(data: data) }
+        do { editor = reader.isEncrypted || snapshot?.readOnly == true ? nil : try PDFEditingDocument(data: data) }
         catch is PDFReadOnly { editor = nil }
         return try await load(editor, id: await editor?.revision ?? UUID(), bytes: data, reader: reader, password: password,
                               origins: origins, exactEdition: length == data.count)
@@ -115,7 +117,7 @@ struct ViewerRevision: Sendable {
 
     private static func load(_ editor: PDFEditingDocument?, id: UUID, bytes: Data, reader: PDFReadingDocument,
                              password: String?, origins: PDFPageOrigins?, exactEdition: Bool = false) async throws -> Self {
-        let renderer = try PDFMetalDocument(data: bytes, password: password)
+        let renderer = try PDFMetalDocument(viewerData: bytes, password: password)
         guard reader.count <= 100_000 else { throw PDFUnsupported("viewer page count") }
         var geometries = [PageGeometry]()
         for n in 1...reader.count {
@@ -138,31 +140,51 @@ struct ViewerRevision: Sendable {
             copy: PDFCopy(bytes), canUndo: canUndo, canRedo: canRedo)
     }
 
-    func ocrInput(page: Int) async throws -> PDFOCRInput {
+    func ocrInput(page: Int, backend: PDFDrawingBackend = .mvg) async throws -> PDFOCRInput {
         guard editor != nil, reader.allowsCopying else { throw PDFUnsupported("OCR permissions") }
         let geometry = try await reader.geometry(page)
         let size = geometry.size
         let width = size.width * min(4, 2600 / max(size.width, size.height))
         let words = try await reader.words(page)
-        let bitmap = try await image(page, width: width, annotations: .omitted)
+        let bitmap = try await image(page, width: width, annotations: .omitted, backend: backend)
         return PDFOCRInput(page: page, image: bitmap, geometry: geometry, words: words)
     }
 
-    // A presentation copy of the completed MVG texture. The page never goes
-    // through a system PDF drawing context, including on unsupported content.
-    func image(_ number: Int, width: CGFloat, annotations: AnnotationMode = .screen) async throws -> CGImage {
-        try await renderer.pageImage(page: number, width: width, size: sizes[number - 1], annotations: annotations)
+    func image(_ number: Int, width: CGFloat, annotations: AnnotationMode = .screen,
+               backend: PDFDrawingBackend = .mvg) async throws -> CGImage {
+        guard (1...sizes.count).contains(number) else { throw PDFUnsupported("page index") }
+        return try await renderer.pageImage(page: number, width: width, size: sizes[number - 1],
+                                            annotations: annotations, quartzSource: backend == .quartz ? copy.data : nil)
     }
 }
 
 extension PDFMetalDocument {
-    func pageImage(page number: Int, width: CGFloat, size: CGSize, annotations: AnnotationMode) async throws -> CGImage {
+    func pageImage(page number: Int, width: CGFloat, size: CGSize, annotations: AnnotationMode,
+                   quartzSource: Data? = nil) async throws -> CGImage {
+        try Task.checkCancellation()
         guard width.isFinite, width > 0 else { throw PDFUnsupported("image width") }
         let scale = min(
             width / size.width, sqrt(12_000_000 / (size.width * size.height)), 8192 / max(size.width, size.height))
         let rounding: FloatingPointRoundingRule = annotations == .print ? .down : .up
         let w = max(1, Int((size.width * scale).rounded(rounding)))
         let h = max(1, Int((size.height * scale).rounded(rounding)))
+        if let quartzSource {
+            guard let page = document.page(at: number), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                          space: rgb, bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue |
+                                              CGImageAlphaInfo.premultipliedFirst.rawValue) else {
+                throw PDFUnsupported("Quartz bitmap")
+            }
+            context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            context.translateBy(x: 0, y: CGFloat(h))
+            context.scaleBy(x: CGFloat(w) / size.width, y: -CGFloat(h) / size.height)
+            context.concatenate(try PageGeometry(page).userToPage)
+            try drawQuartzPage(number, bytes: quartzSource, document: document, in: context, annotations: annotations)
+            try Task.checkCancellation()
+            guard let image = context.makeImage() else { throw PDFUnsupported("Quartz pixels") }
+            return image
+        }
         let tile = try await render(page: number, pixels: CGSize(width: w, height: h),
                                              annotations: annotations)
         try Task.checkCancellation()
@@ -349,11 +371,11 @@ extension PDFMetalDocument {
         }
     }
 
-    func recognizePage(using recognize: @escaping PDFViewerRecognition) {
+    func recognizePage(backend: PDFDrawingBackend = .mvg, using recognize: @escaping PDFViewerRecognition) {
         guard let revision = current else { return }
         let page = displayPage
         change { editor, id in
-            let lines = try await recognize(revision.ocrInput(page: page))
+            let lines = try await recognize(revision.ocrInput(page: page, backend: backend))
             guard !lines.isEmpty else { throw PDFUnsupported("No new text detected") }
             try await editor.addOCR(lines, page: page, expected: id)
         }

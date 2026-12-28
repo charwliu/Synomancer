@@ -2105,6 +2105,32 @@ extension ProgramTests {
         return result as Data
     }
 
+    @MainActor func testReadOnlyPreviewUsesQuartzWithoutMetalOrEditing() async throws {
+        let bytes = fixture("0 g 20 20 20 20 re f",
+                            annotation: "/Annots [<< /Subtype /Square /Rect [20 20 40 40] /F 2 >>]",
+                            second: "0 g 20 20 20 20 re f")
+        let snapshot = PDFViewerFileAccess.Snapshot(data: bytes, prefix: bytes.count, diskLength: bytes.count,
+            readOnly: true, synchronize: { _ in 1 }, write: { _, _, _ in })
+        XCTAssertNil(snapshot.synchronize)
+        XCTAssertNil(snapshot.write)
+        let viewer = try await ViewerRevision.open(URL(fileURLWithPath: "/unused"), snapshot: snapshot, password: nil)
+        XCTAssertNil(viewer.editor)
+        XCTAssertFalse(viewer.canEditPages)
+        XCTAssertEqual(viewer.sourcePage(2), 2)
+        let page = try await viewer.image(1, width: 240, backend: .quartz)
+        let next = try await viewer.image(2, width: 240, backend: .quartz)
+        XCTAssertEqual(page.width, 240)
+        XCTAssertEqual(next.width, 240)
+        let started = await viewer.renderer.startedMetal
+        XCTAssertFalse(started)
+        for number in [0, 3] {
+            do {
+                _ = try await viewer.image(number, width: 240, backend: .quartz)
+                XCTFail("accepted invalid page")
+            } catch is PDFUnsupported {}
+        }
+    }
+
     @MainActor func testPrintFlagsAndUnsavedRevision() async throws {
         let data = fixture("BT /F 10 Tf 10 48 Td (AB) Tj ET", rotation: 90,
             form: "1 0 0 rg 0 0 10 10 re f", annotation: """
@@ -2118,7 +2144,27 @@ extension ProgramTests {
         try await editor.apply([.init(page: 1, action: .square(CGRect(x: 30, y: 48, width: 15, height: 20),
                                                               width: 2, color: .red))], expected: editor.revision)
         let revision = try await ViewerRevision.load(editor)
+        let quartz = try await revision.image(1, width: 120, backend: .quartz)
+        let plain = try await revision.image(1, width: 120, annotations: .omitted, backend: .quartz)
+        let metalStarted = await revision.renderer.startedMetal
+        XCTAssertFalse(metalStarted)
+        XCTAssertEqual(quartz.width, 120)
+        XCTAssertEqual(quartz.height, plain.height)
+        func isRed(_ image: CGImage, _ x: Int, _ y: Int) throws -> Bool {
+            let bytes = try pixels(image)
+            let pos = y * image.bytesPerRow + 4 * x
+            return bytes[pos + 2] > 160 && bytes[pos + 1] < 100
+        }
+        XCTAssertTrue(try isRed(quartz, 14, 18))
+        XCTAssertFalse(try isRed(plain, 14, 18))
+        XCTAssertFalse(try isRed(quartz, 38, 42))
+        XCTAssertFalse(try isRed(quartz, 62, 66))
+        XCTAssertTrue(try isRed(quartz, 60, 112))
         let before = try await revision.image(1, width: 120)
+        let again = try await revision.image(1, width: 120, backend: .quartz)
+        XCTAssertEqual(try pixels(again), try pixels(quartz))
+        let nowStarted = await revision.renderer.startedMetal
+        XCTAssertTrue(nowStarted)
         let printBitmap = try await revision.image(1, width: 120, annotations: .print)
         let displayed = try await revision.image(1, width: 120)
         func pixels(_ image: CGImage) throws -> Data { try XCTUnwrap(image.dataProvider?.data) as Data }
@@ -2179,6 +2225,35 @@ extension ProgramTests {
                 catch is PDFUnsupported {}
             }
             XCTAssertEqual(try Data(contentsOf: url), original)
+        }
+    }
+
+    @MainActor func testBothViewerBackendsOnSamplePages() async throws {
+        guard let source = ProcessInfo.processInfo.environment["PDF_PRINT_SAMPLES"] else { return }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
+            includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let revision = try await ViewerRevision.open(file)
+            var ink = [PDFDrawingBackend: Int]()
+            for page in 1...revision.reader.count {
+                let quartz = try await revision.image(page, width: 320, backend: .quartz)
+                let metal = try await revision.image(page, width: 320, backend: .mvg)
+                XCTAssertEqual(quartz.width, metal.width)
+                XCTAssertEqual(quartz.height, metal.height)
+                for (backend, image) in [(PDFDrawingBackend.quartz, quartz), (.mvg, metal)] {
+                    let data = try XCTUnwrap(image.dataProvider?.data)
+                    let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
+                    var dark = 0
+                    for i in stride(from: 0, to: CFDataGetLength(data), by: 4) where bytes[i + 1] < 200 {
+                        dark += 1
+                    }
+                    ink[backend, default: 0] += dark
+                }
+            }
+            XCTAssertGreaterThan(ink[.quartz, default: 0], 0)
+            XCTAssertGreaterThan(ink[.mvg, default: 0], 0)
+            print("Verified both viewer backends", revision.reader.count, file.lastPathComponent, ink)
         }
     }
 

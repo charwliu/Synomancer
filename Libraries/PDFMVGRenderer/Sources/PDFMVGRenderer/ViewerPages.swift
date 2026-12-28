@@ -78,6 +78,13 @@ struct ViewerPages: View {
 }
 
 private struct ViewerThumbnail: View {
+    @Environment(\.viewerDrawingBackend) private var backend
+    private struct Key: Equatable {
+        let revision: UUID
+        let backend: PDFDrawingBackend
+        let page: Int
+        let scale: CGFloat
+    }
     let revision: ViewerRevision
     let page: Int
     @Environment(\.displayScale) private var scale
@@ -94,12 +101,16 @@ private struct ViewerThumbnail: View {
                 ProgressView()
             }
         }
-        .task(id: revision.id) {
+        .task(id: Key(revision: revision.id, backend: backend, page: page, scale: scale)) {
+            image = nil
+            failed = false
             do {
                 let size = revision.sizes[page - 1]
                 let width = min(106, 140 * size.width / size.height) * scale
                 try Task.checkCancellation()
-                image = try await revision.image(page, width: width)
+                let rendered = try await revision.image(page, width: width, backend: backend)
+                try Task.checkCancellation()
+                image = rendered
             } catch {
                 if !Task.isCancelled { failed = true }
             }
