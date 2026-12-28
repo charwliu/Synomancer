@@ -9813,3 +9813,58 @@ extension ComparisonTests {
         """, [(10, 24, 6, 10), (40, 24, 6, 10)])
     }
 }
+
+extension ComparisonTests {
+    func testReferencedContentAndViewportPixels() throws {
+        let xml = ##"""
+        <svg width="80" height="20">
+          <style>.source > rect:first-child { fill: red }
+            .source > rect + rect { fill: lime }
+            #host rect { fill: black }</style>
+          <defs>
+            <g class="source" display="none">
+              <rect id="a" width="8" height="8"/>
+              <rect id="b" width="8" height="8"/>
+            </g>
+            <marker id="mark" display="none" markerUnits="userSpaceOnUse" markerWidth="8" markerHeight="8">
+              <rect width="8" height="8" fill="blue"/>
+              <rect width="8" height="8" fill="red" display="none"/>
+            </marker>
+          </defs>
+          <use id="host" href="#a" x="2" y="2"/>
+          <use href="#b" x="14" y="2"/>
+          <path d="M20 2H26" fill="none" marker-end="url(#mark)"/>
+          <switch>
+            <rect requiredFeatures="http://www.w3.org/TR/SVG11/feature#BasicText" x="38" y="2"
+                  width="8" height="8" fill="red"/>
+            <rect width="80" height="20"/>
+          </switch>
+          <image href="outer.svg" x="50" y="2" width="12" height="16"/>
+          <image href="fixed.svg" x="66" y="2" width="12" height="16"/>
+        </svg>
+        """##
+        func resource(_ xml: String) -> SVGResource { SVGResource(bytes: Data(xml.utf8), revision: "1") }
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: SVGLimits())
+        let drawing = try doc.scene(resources: [
+            "outer.svg": resource("<svg><image href='inner.svg' width='100%' height='100%'/></svg>"),
+            "inner.svg": resource("<svg><rect width='100%' height='100%' fill='lime'/></svg>"),
+            "fixed.svg": resource("<svg viewBox='0 0 2 1'><rect width='2' height='1' fill='blue'/></svg>")
+        ], text: SVGHarfBuzzProvider())
+        let actual = try bitmapPixels(drawing, 80, 20)
+        var expected = [UInt8](repeating: 0, count: 80 * 20 * 4)
+        // The dimensionless image fills its viewport. The 2:1 viewBox meets
+        // the same viewport with five transparent rows above and below.
+        for (x, y, w, h, channel) in [(2, 2, 8, 8, 0), (14, 2, 8, 8, 1), (26, 2, 8, 8, 2),
+                                      (38, 2, 8, 8, 0), (50, 2, 12, 16, 1), (66, 7, 12, 6, 2)] {
+            for row in y..<(y + h) {
+                for col in x..<(x + w) {
+                    let offset = (row * 80 + col) * 4
+                    expected[offset + channel] = 255
+                    expected[offset + 3] = 255
+                }
+            }
+        }
+        XCTAssertEqual(actual.count, expected.count)
+        XCTAssertNil(zip(actual, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+}

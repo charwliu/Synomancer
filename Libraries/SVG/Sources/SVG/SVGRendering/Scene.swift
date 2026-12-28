@@ -746,7 +746,7 @@ final class SceneBuilder {
         if definition == nil || renderable {
             guard conditions.matches(node) else { return }
         }
-        let tree = Tree(nodes: document.nodes, root: root)
+        let tree = Tree(nodes: document.nodes)
         let style: CSSComputedStyle
         var shared: PathStyle?
         if id == 0 {
@@ -771,8 +771,10 @@ final class SceneBuilder {
             style = try cascade.style(for: id, in: tree, inheriting: parent)
         }
         let maskDefinition = node.name == "mask"
-        // A referenced clip or mask remains available even with display:none.
-        if style["display"]?.tokens == "none", !maskDefinition, node.name != "clipPath" { return }
+        // display on a definition does not hide its referenced content.
+        // A child of that definition still observes its own display property.
+        let markerDefinition = definition != nil && node.name == "marker"
+        if style["display"]?.tokens == "none", !maskDefinition, node.name != "clipPath", !markerDefinition { return }
         let useTarget: Int?
         var externalHref: String?
         if node.name == "use" {
@@ -987,7 +989,7 @@ final class SceneBuilder {
                                commandStart: commandStart, contentsStart: contentsStart, groupIndex: group,
                                viewportClip: viewportClip, regionStart: start, bounds: nil, clipBox: clipBox, children: []))
             let needsStroke = geometry?.stroke == true || clipBox == .stroke || clipAncestor?.needsStroke == true
-            let boxes = try drawText(id, root: root, style: style, viewport: referenceViewport, world: world,
+            let boxes = try drawText(id, style: style, viewport: referenceViewport, world: world,
                                     instance: instance, link: link, inheritedLanguage: inheritedLanguage,
                                     needsStroke: needsStroke) { fill, stroke, projection, textPen in
                 guard geometry != nil || clipAncestor != nil else { return }

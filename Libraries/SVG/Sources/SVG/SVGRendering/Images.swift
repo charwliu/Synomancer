@@ -258,7 +258,14 @@ extension SceneBuilder {
 
     private func imageCommands(_ content: ImageContent, target: Rect2D, node: Element,
                                world: Affine2D) throws -> ([SVGCommand], Rect2D) {
-        let size = content.size
+        // A standalone default viewport is not an intrinsic aspect ratio.
+        // Resolve percentage geometry against the actual embedding viewport.
+        let size: Size2D
+        if case .vector(let doc) = content, doc.intrinsicSize == nil {
+            size = target.size
+        } else {
+            size = content.size
+        }
         let map = try svgMapping(.init(origin: .zero, size: size), target.size, node.attributes["preserveAspectRatio"])
         let frame = Rect2D(origin: target.origin + map.map(.zero),
                            size: Size2D(width: size.width * map.a, height: size.height * map.d))

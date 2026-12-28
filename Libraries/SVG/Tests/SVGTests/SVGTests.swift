@@ -798,3 +798,42 @@ extension SVGTests {
         XCTAssertThrowsError(try document("<svg><g xmlns='urn:other'><script/></g></svg>"))
     }
 }
+
+extension SVGTests {
+    func testUseMatchesDefinitionTreeButInheritsInstancePaint() throws {
+        let drawing = try document(##"""
+        <svg width="80" height="20">
+          <style>
+            .source > rect:first-child { fill: blue }
+            .source > rect + rect { fill: lime }
+            #host rect, rect:root { fill: black }
+          </style>
+          <defs><g class="source" display="none" fill="black">
+            <rect id="first" width="10" height="10"/>
+            <rect id="second" width="10" height="10"/>
+            <path id="plain" d="M0 0H10V10H0Z"/>
+          </g></defs>
+          <use id="host" href="#first"/>
+          <use href="#second" x="20"/>
+          <use href="#plain" x="40" fill="red"/>
+          <use href="#plain" x="60" fill="lime"/>
+        </svg>
+        """##).scene()
+        let colors = paths(drawing).compactMap { path -> SIMD4<Double>? in
+            guard case .color(let color) = path.paint.fill else { return nil }
+            return color.channels
+        }
+        XCTAssertEqual(colors, [SIMD4(0, 0, 1, 1), SIMD4(0, 1, 0, 1), SIMD4(1, 0, 0, 1), SIMD4(0, 1, 0, 1)])
+        XCTAssertEqual(drawing.hitTest(.init(x: 25, y: 5))?.instance.node, "second")
+    }
+
+    func testBasicTextRequiresATextProvider() throws {
+        let drawing = try document("""
+        <svg width="20" height="10"><switch>
+          <text requiredFeatures="http://www.w3.org/TR/SVG11/feature#BasicText">A</text>
+          <rect id="fallback" width="20" height="10"/>
+        </switch></svg>
+        """).scene()
+        XCTAssertEqual(drawing.hitTest(.init(x: 5, y: 5))?.instance.node, "fallback")
+    }
+}

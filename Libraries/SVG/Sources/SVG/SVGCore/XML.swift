@@ -50,8 +50,6 @@ struct Element: Sendable {
 struct Tree: CSSElementTree {
     /// @brief 所属 SVG 文档的全部元素节点数组。
     let nodes: [Element]
-    /// @brief 当前视图逻辑根节点在 `nodes` 中的索引。
-    let root: Int
 
     /**
      * @brief 返回指定节点的命名空间 URI 与本地标签名。
@@ -62,12 +60,12 @@ struct Tree: CSSElementTree {
     func name(_ id: Int) -> (namespace: String?, local: String) { (nodes[id].namespace, nodes[id].name) }
 
     /**
-     * @brief 返回指定节点的父节点索引；若节点即为逻辑根节点 `root` 则返回 `nil`。
+     * @brief 选择器匹配使用原始文档的父节点。use 实例的样式继承由调用方单独传入。
      *
      * @param id 元素节点索引。
      * @return 父节点索引或 `nil`。
      */
-    func parent(_ id: Int) -> Int? { id == root ? nil : nodes[id].parent }
+    func parent(_ id: Int) -> Int? { nodes[id].parent }
 
     /**
      * @brief 返回指定节点的直接子节点索引列表。

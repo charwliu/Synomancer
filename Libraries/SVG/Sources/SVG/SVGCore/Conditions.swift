@@ -12,7 +12,10 @@ struct SVGConditions {
 
     private let languages: [[Substring]]
 
-    init(languages: [String]) {
+    private let basicText: Bool
+
+    init(languages: [String], basicText: Bool) {
+        self.basicText = basicText
         self.languages = languages.compactMap {
             let identifier = $0.trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacingOccurrences(of: "_", with: "-")
@@ -26,7 +29,10 @@ struct SVGConditions {
         guard attributes["requiredExtensions"] == nil else { return false }
         if let value = attributes["requiredFeatures"] {
             let features = value.split(whereSeparator: \.isWhitespace)
-            guard !features.isEmpty, features.allSatisfy(Self.legacyFeatures.contains) else { return false }
+            guard !features.isEmpty, features.allSatisfy({ feature in
+                Self.legacyFeatures.contains(feature) ||
+                    (basicText && feature == "http://www.w3.org/TR/SVG11/feature#BasicText")
+            }) else { return false }
         }
         guard let value = attributes["systemLanguage"] else { return true }
         return value.split(separator: ",").contains { token in

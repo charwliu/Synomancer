@@ -156,7 +156,7 @@ final class GradientResolver {
             cursor = document.nodes[index].parent
         }
         var parent = cursor.flatMap { styles[$0] } ?? inherited
-        let tree = Tree(nodes: document.nodes, root: 0)
+        let tree = Tree(nodes: document.nodes)
         for index in chain.reversed() {
             parent = try cascade.style(for: index, in: tree, inheriting: parent)
             styles[index] = parent

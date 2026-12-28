@@ -211,7 +211,7 @@ public struct SVGDocument: Sendable {
         do {
             return try builder(size, useRootSize: viewport == nil, sheets: sheets, inherited: inherited,
                                resources: resources, text: text,
-                               conditions: SVGConditions(languages: preferredLanguages)).build()
+                               conditions: SVGConditions(languages: preferredLanguages, basicText: text != nil)).build()
         } catch CSSError.limitExceeded { throw SVGError.limitExceeded }
         catch ResourceError.limitExceeded { throw SVGError.limitExceeded }
         catch is GraphicsValueError { throw SVGError.invalidGeometry }
@@ -225,7 +225,7 @@ public struct SVGDocument: Sendable {
         let active = styles.filter { media.matches($0.media) }.map(\.sheet)
         let resolved = try resolvedSheets(sheets + active, resources: resources)
         let cascade = try CSSCascade(sheets: resolved, profile: .svg, viewport: size)
-        let rootStyle = try cascade.style(for: 0, in: Tree(nodes: nodes, root: 0), inheriting: inherited)
+        let rootStyle = try cascade.style(for: 0, in: Tree(nodes: nodes), inheriting: inherited)
         var fontLengths: ShapeFontLengths?
         func rootLength(_ key: String, basis: Double) throws -> (used: Double?, intrinsic: Double?) {
             func resolve(_ token: String?) throws -> (Double?, Double?) {

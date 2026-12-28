@@ -151,15 +151,14 @@ final class TextContent {
     private var collapsibleSpace = false
 
     /**
-     * @brief 初始化面向指定子树根节点的文本内容收集器。
+     * @brief 初始化文本内容收集器。
      *
      * @param builder 当前场景构建器。
-     * @param root DOM 样式查找所用的子树根节点索引。
      * @param user 当前视口的用户坐标尺寸。
      */
-    init(_ builder: SceneBuilder, root: Int, user: Size2D) {
+    init(_ builder: SceneBuilder, user: Size2D) {
         self.builder = builder
-        self.tree = Tree(nodes: builder.document.nodes, root: root)
+        self.tree = Tree(nodes: builder.document.nodes)
         self.user = user
     }
 

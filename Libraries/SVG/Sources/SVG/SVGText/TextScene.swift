@@ -105,7 +105,6 @@ extension SceneBuilder {
      * @brief 收集、塑形并绘制指定 `<text>` 节点子树，向场景输出字形、装饰线、命中区域及无障碍文本标签。
      *
      * @param id `<text>` 元素在 `document.nodes` 中的索引。
-     * @param root 当前渲染实例对应的 DOM 子树根节点索引。
      * @param style `<text>` 元素的 CSS 计算样式。
      * @param viewport 当前用户坐标系的视口。
      * @param world 当前 `<text>` 元素到世界空间的仿射变换。
@@ -117,11 +116,11 @@ extension SceneBuilder {
      * @return 字形单元的填充框和按需收集的描边框，均为文字局部坐标。
      * @throws SVGError 当缺少文本提供器、片段边界切分字素簇、样式/路径/锚点不受支持或资源超限时抛出。
      */
-    func drawText(_ id: Int, root: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
+    func drawText(_ id: Int, style: CSSComputedStyle, viewport: Rect2D, world: Affine2D,
                   instance: SVGInstance, link: String?, inheritedLanguage: String?,
                   needsStroke: Bool, project: (Rect2D, Rect2D?, TextProjection, TextPen?) throws -> Void) throws -> (fill: Rect2D?, stroke: Rect2D?) {
         let user = viewport.size
-        let content = TextContent(self, root: root, user: user)
+        let content = TextContent(self, user: user)
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
         let base = try FontRequest(descriptor: .init(families: ["serif"]), size: 16, style: .normal,
                                    language: language, script: nil, features: FontFeatures([:]), orientation: .horizontal)
