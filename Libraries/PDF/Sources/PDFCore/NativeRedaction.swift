@@ -100,11 +100,11 @@ extension PageProgram {
                 miterLimit: pen.miterLimit)
             return try hairline || space == nil ? stroke : require(stroke.copy(using: &forward))
         }
-        func hairline(_ path: CGPath, _ paint: Paint, _ space: PDFStrokeSpace) throws {
+        func hairline(_ path: CGPath, _ paint: Paint, _ space: PDFStrokeSpace, trimmed: Bool = false) throws {
             guard case .solid(let color) = paint.stroke, let pen = paint.style else {
                 throw PDFUnsupported("hairline paint")
             }
-            let forward = try GraphicsCG.transform(space.userToPage)
+            let forward = try trimmed ? CGAffineTransform.identity : GraphicsCG.transform(space.userToPage)
             var inverse = forward.inverted()
             output.saveGState()
             defer { output.restoreGState() }
@@ -118,7 +118,7 @@ extension PageProgram {
             output.setLineCap(pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt)
             output.setLineJoin(pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel)
             output.setMiterLimit(pen.miterLimit)
-            output.setLineDash(phase: pen.phase, lengths: pen.dash.map { CGFloat($0) })
+            if !trimmed { output.setLineDash(phase: pen.phase, lengths: pen.dash.map { CGFloat($0) }) }
             output.addPath(try require(path.copy(using: &inverse)))
             output.strokePath()
         }
@@ -138,16 +138,24 @@ extension PageProgram {
                 let path = try GraphicsCG.path(elements)
                 if let brush = paint.fill { try emit(path, brush: brush, rule: paint.rule, clip: clip) }
                 if let brush = paint.stroke, let pen = paint.style {
-                    let stroke = try strokePath(path, pen, space)
                     if let space, space.hairline {
-                        let bounds = stroke.boundingBoxOfPath.union(path.boundingBoxOfPath)
+                        let bounds = path.boundingBox.insetBy(dx: -0.5, dy: -0.5)
                         guard clip.intersects(bounds) else { return }
                         let cuts = try hits(bounds)
                         if cuts.contains(where: { $0.contains(bounds) }) { return }
-                        guard cuts.isEmpty, clip.contains(bounds) else { throw PDFUnsupported("partially cut hairline") }
-                        try hairline(path, paint, space)
+                        if cuts.isEmpty && clip.contains(bounds) {
+                            try hairline(path, paint, space)
+                        } else {
+                            let cutter = HairlineRedaction(clip: clip, masks: cuts)
+                            let retained = try cutter.retained(path, pen: pen, space: space, budget: &budget)
+                            guard !retained.isEmpty else { return }
+                            output.saveGState()
+                            defer { output.restoreGState() }
+                            if !clip.contains(bounds) { output.clip(to: clip) }
+                            try hairline(retained, paint, space, trimmed: true)
+                        }
                     } else {
-                        try emit(stroke, brush: brush, rule: .nonZero, clip: clip)
+                        try emit(strokePath(path, pen, space), brush: brush, rule: .nonZero, clip: clip)
                     }
                 }
             case .text(let run, let paint):

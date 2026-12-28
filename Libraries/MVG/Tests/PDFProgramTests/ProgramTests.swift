@@ -4108,6 +4108,93 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testCutHairlinesKeepDashPhaseAndRemoveSourceSegments() async throws {
+        let source = fixture("""
+            q 18 20 44 35 re W n 2 0 0 1 0 0 cm 0 w
+            8 30 m 32 30 l S [4 3] 0 d 8 45 m 32 45 l S Q
+            """)
+        let marks = [CGRect(x: 30, y: 25, width: 5, height: 25),
+                     CGRect(x: 46, y: 25, width: 3, height: 25),
+                     CGRect(x: 48, y: 25, width: 2, height: 25)]
+        for style in [PDFRedactedCopy.Style.erase, .blackout] {
+            let copy = try PDFRedactedCopy(source: source, pageCount: 1, regions: [1: marks], style: style)
+            let rebuilt = try program(copy.data)
+            XCTAssertTrue(rebuilt.resources.images.isEmpty)
+            var strokes = 0
+            for item in rebuilt.commands {
+                let (command, space) = item.drawing
+                guard let space, space.hairline, case .path(let elements, let paint) = command else { continue }
+                strokes += 1
+                // Three solid spans and five visible dashes. No subdivision
+                // vertices should remain along any of these straight lines.
+                XCTAssertEqual(elements.count, strokes == 1 ? 6 : 10)
+                XCTAssertTrue(try XCTUnwrap(paint.style).dash.isEmpty)
+                var previous: Double?
+                for element in elements {
+                    let x: Double
+                    switch element {
+                    case .move(let point): previous = nil; x = point.x + 8
+                    case .line(let point): x = point.x + 8
+                    default: return XCTFail("Unexpected retained hairline geometry")
+                    }
+                    XCTAssertTrue((17.999...62.001).contains(x))
+                    for cut in marks {
+                        XCTAssertTrue(max(previous ?? x, x) <= cut.minX || min(previous ?? x, x) >= cut.maxX)
+                    }
+                    previous = x
+                }
+            }
+            XCTAssertEqual(strokes, 2)
+            let document = try PDFMetalDocument(data: copy.data)
+            for scale in [1, 2, 4] {
+                let tile = try await document.render(page: 1, pixels: CGSize(width: 80 * scale, height: 60 * scale))
+                func coverage(_ x: Int, _ y: Int) -> Double {
+                    var pixels = [UInt8](repeating: 0, count: 16)
+                    tile.texture.getBytes(&pixels, bytesPerRow: 4,
+                        from: MTLRegionMake2D((x - 8) * scale, (70 - y) * scale - 2, 1, 4), mipmapLevel: 0)
+                    return stride(from: 0, to: pixels.count, by: 4).reduce(0.0) { $0 + Double(255 - pixels[$1]) / 255 }
+                }
+                for x in [20, 36, 44, 51, 60] {
+                    XCTAssertEqual(coverage(x, 30), 1, accuracy: 0.01)
+                    XCTAssertEqual(coverage(x, 45), 1, accuracy: 0.01)
+                }
+                for x in [26, 40, 55] { XCTAssertEqual(coverage(x, 45), 0) }
+                for x in [16, 63] { XCTAssertEqual(coverage(x, 30), 0) }
+                for x in [32, 47] { XCTAssertEqual(coverage(x, 30), style == .erase ? 0 : 4) }
+            }
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let file = style == .erase ? "hairline-cut-erase.pdf" : "hairline-cut-black.pdf"
+                try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(file))
+            }
+        }
+    }
+
+    func testCutHairlineCurvesAndClosedPaths() throws {
+        let source = fixture("0 w 12 34 m 28 59 55 19 80 40 c S 14 20 64 38 re S")
+        let copy = try PDFRedactedCopy(source: source, pageCount: 1,
+            regions: [1: [CGRect(x: 34, y: 11, width: 12, height: 58)]], style: .erase)
+        let page = try program(copy.data)
+        var curves = 0, lines = 0
+        for item in page.commands {
+            let (command, space) = item.drawing
+            guard space?.hairline == true, case .path(let elements, _) = command else { continue }
+            var left = false
+            for element in elements {
+                let xs: [Double]
+                switch element {
+                case .move(let p): left = p.x <= 26; xs = [p.x]
+                case .line(let p): lines += 1; xs = [p.x]
+                case .cubic(let a, let b, let p): curves += 1; xs = [a.x, b.x, p.x]
+                case .quad(let a, let p): curves += 1; xs = [a.x, p.x]
+                case .close: continue
+                }
+                XCTAssertTrue(xs.allSatisfy { left ? $0 <= 26 : $0 >= 38 })
+            }
+        }
+        XCTAssertGreaterThan(curves, 1)
+        XCTAssertGreaterThan(lines, 3)
+    }
+
     @MainActor func testPDFPenHairlinesAndDashes() async throws {
         let data = fixture("q 2 0 0 1 0 0 cm 0 w 8 30 m 32 30 l S [4 3] 0 d 8 45 m 32 45 l S Q")
         let copy = try PDFRedactedCopy(source: data, pageCount: 1,
@@ -4128,8 +4215,6 @@ final class ProgramTests: XCTestCase {
                 XCTAssertEqual(coverage(32, 45), 1, accuracy: 0.01)
             }
         }
-        XCTAssertThrowsError(try PDFRedactedCopy(source: data, pageCount: 1,
-            regions: [1: [CGRect(x: 30, y: 29, width: 5, height: 2)]], style: .blackout, resolution: .native))
         if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
             try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("hairline-redacted.pdf"))
         }
