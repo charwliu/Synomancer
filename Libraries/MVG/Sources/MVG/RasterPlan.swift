@@ -283,7 +283,12 @@ struct RasterPlan: Sendable {
             if images.count > 64 || unit.count > 65536 {
                 // Reapplying a fractional clip per batch compounds its edge alpha.
                 // Keep the clip in the parent and composite its contents once.
-                guard case .clip(.clip, 1) = first.operation else { throw MVGError.capacityExceeded }
+                // A normal layer also starts transparent. Keep its opacity on
+                // the outer draw so overlapping batches fade as one group.
+                switch first.operation {
+                case .clip(.clip, 1), .clip(.normal, _): break
+                default: throw MVGError.capacityExceeded
+                }
                 var inner = Scene()
                 inner.gridOffset = scene.gridOffset
                 inner.draws = Array(unit.dropFirst().dropLast())

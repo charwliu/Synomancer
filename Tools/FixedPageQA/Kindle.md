@@ -466,3 +466,24 @@ result directories separately for each device and build.
 | iPad 120 | Practical SQL | 18.01 / 19.65 | 116.3 / 119.4 | 7 / 1 | 491.5 / 492.0 |
 | iPad 120 | Financially Forward | 18.07 / 23.74 | 110.7 / 118.4 | 19 / 3 | 512.7 / 421.2 |
 | iPad 120 | The Master Money Blueprint | 21.02 / 31.24 | 112.4 / 118.9 | 15 / 2 | 456.5 / 409.6 |
+
+## PBRT fourth edition, Mac two-column contents
+
+At 1440 × 900 pt, turning from the front matter to page 7 (spine 6,
+page index 0) reproduced a Metal budget error. The first normal blend
+group had 73 distinct input textures for 162 draws. MVG rejected the
+group before submission because a batch accepts at most 64 inputs.
+Seven consecutive contents spreads failed in the baseline run.
+
+MVG now splits oversized normal groups into ordered batches on a transparent
+intermediate surface, applying the outer clip and opacity once. The Metal
+input limit remains 64. The regression compares independent texture inputs
+against two reused textures with equivalent pixels, including 73 opaque
+inputs and 65 and 129 inputs at half opacity. The tolerance is one level
+per 8-bit channel.
+
+The isolated Mac reader opened the original EPUB using HarfBuzz and Metal.
+All eight contents spreads rendered in order. Seven backward turns returned
+identical PNG captures for every revisited spread. A separate run opening
+spine 6 directly also matched the first capture after forward and back.
+All 143 MVGTests passed on the Mac GPU host.

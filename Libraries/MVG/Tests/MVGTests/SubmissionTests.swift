@@ -296,7 +296,7 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
     }
 }
 
-private func layered(_ count: Int, unique: Bool, isolated: Bool = false) throws -> DisplayList {
+private func layered(_ count: Int, unique: Bool, opacity: Double? = nil) throws -> DisplayList {
     let ids = try (0..<(unique ? count : 2)).map { try ImageID(scope: .zero, key: String($0), revision: 0) }
     let pixels = try ids.enumerated().map { try testImage($1, red: $0.isMultiple(of: 2) ? 0 : 255) }
     let images = try ResourceTable(scope: .zero, images: pixels, fonts: nil, maxImageBytes: ids.count * 16)
@@ -304,12 +304,12 @@ private func layered(_ count: Int, unique: Bool, isolated: Bool = false) throws 
     let r = try MVGRecorder(bounds: bounds, resources: images)
     try r.save()
     try r.clip(Rect2D(x: 2.5, y: 3.25, width: 28, height: 24).mvgPath, rule: .nonZero)
-    if isolated { try r.beginLayer(.init(bounds: bounds, opacity: 0.5)) }
+    if let opacity { try r.beginLayer(.init(bounds: bounds, opacity: opacity)) }
     try r.setFillOpacity(0.08)
     for i in 0..<count {
         try r.draw(image: ids[i % ids.count], in: Rect2D(x: Double(i % 24), y: Double(i % 15), width: 9, height: 16))
     }
-    if isolated { try r.endLayer() }
+    if opacity != nil { try r.endLayer() }
     try r.restore()
     return try r.finish()
 }
@@ -317,14 +317,18 @@ private func layered(_ count: Int, unique: Bool, isolated: Bool = false) throws 
 extension SubmissionTests {
     func testOrderedBatchBoundaries() async throws {
         let renderer = try MVGRenderer()
-        for count in [63, 64, 65, 129] {
-            let list = try layered(count, unique: true)
+        let cases: [(Int, Double?)] = [
+            (63, nil), (64, nil), (65, nil), (129, nil),
+            (73, 1), (65, 0.5), (129, 0.5)
+        ]
+        for (count, opacity) in cases {
+            let list = try layered(count, unique: true, opacity: opacity)
             let scene = try await renderer.prepare(renderer.compile(list), options: options())
             let plan = try XCTUnwrap(scene.storage as? PreparedWork).plan
             XCTAssertEqual(plan.batches.filter { $0.previous != nil }.count, (count - 1) / 64)
             XCTAssertTrue(plan.batches.allSatisfy { $0.inputs.count <= 64 })
             let output = try await renderer.renderOutput(list, options: options())
-            let reference = try await renderer.renderOutput(layered(count, unique: false), options: options())
+            let reference = try await renderer.renderOutput(layered(count, unique: false, opacity: opacity), options: options())
             let a = pixels(output.texture), b = pixels(reference.texture)
             XCTAssertGreaterThan(a[16 * 32 + 16], 0)
             XCTAssertEqual(a[0], 0)
@@ -337,9 +341,6 @@ extension SubmissionTests {
                 return difference
             }
             XCTAssertLessThanOrEqual(peak, 1, "Image count \(count)")
-        }
-        await expect(.capacityExceeded) {
-            _ = try await renderer.render(layered(65, unique: true, isolated: true), options: options())
         }
         XCTAssertEqual(renderer.backend.pool.usage.inFlight, 0)
     }
