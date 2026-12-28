@@ -21,6 +21,13 @@ package struct LayerComposite: Sendable {
     let coefficients: SIMD4<Float>
     let inputCrop: Rect2D?
 
+    // SVG materializes SourceAlpha by copying only the alpha of a saved input.
+    var isAlphaExtraction: Bool {
+        operation == .arithmetic && coefficients == SIMD4<Float>(0, 1, 0, 0)
+            && source == backdrop && sourceAlpha && !backdropAlpha
+            && area == nil && inputCrop == nil
+    }
+
     package init(source: Int, backdrop: Int, sourceAlpha: Bool, backdropAlpha: Bool,
                  area: Rect2D?, operation: Operation, coefficients: SIMD4<Float>, inputCrop: Rect2D? = nil) {
         self.source = source
@@ -169,6 +176,7 @@ extension Array where Element == LayerFilter {
         return allSatisfy {
             switch $0 {
             case .matrix, .componentTransfer, .reference: return true
+            case .composite(let pass, _): return pass.isAlphaExtraction
             case .offset(let dx, let dy, _, let passthrough): return passthrough || dx != 0 || dy != 0
             default: return false
             }

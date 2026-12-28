@@ -7180,14 +7180,45 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallSourceAlphaDiskCoverage() async throws {
+        // SourceAlpha must erase every color channel without changing coverage.
+        let extract = #"<feOffset in="SourceAlpha"/>"#
+        let shift = #"<feOffset in="SourceAlpha" dx="5" dy="-3"/>"#
+        let transfer = #"<feComponentTransfer in="SourceAlpha"><feFuncA type="identity"/></feComponentTransfer>"#
+        let clear = #"<feComponentTransfer><feFuncA type="linear" slope="0"/></feComponentTransfer>"#
+        for alpha in [1.0, 0.8] {
+            var direct = [UInt8]()
+            for (name, steps, shifted) in [
+                ("direct", "", false), ("extract", extract, false), ("shift", shift, true),
+                ("transfer", transfer, false), ("restore", clear + extract, false),
+                ("reuse", extract + clear + shift, true)
+            ] {
+                let center = shifted ? #"cx="27" cy="35""# : #"cx="32" cy="32""#
+                let paint = steps.isEmpty ? "fill='black'" : "fill='#39d' filter='url(#alpha)'"
+                let drawing = try scene("""
+                <svg width="64" height="64">
+                  <filter id="alpha" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                    \(steps)
+                  </filter>
+                  <circle \(center) r="15" \(paint) fill-opacity="\(alpha)"/>
+                </svg>
+                """)
+                let label = "small-source-alpha-\(name)-\(alpha)"
+                let pixels = try await checkSmallDisk(drawing, label: label, alpha: alpha, rgba: [0, 0, 0, 255])
+                if steps.isEmpty { direct = pixels }
+                else { XCTAssertTrue(pixels == direct, label) }
+            }
+        }
+    }
+
     @discardableResult
-    private func checkSmallDisk(_ drawing: SVGScene, label: String, alpha: Double) async throws -> [UInt8] {
+    private func checkSmallDisk(_ drawing: SVGScene, label: String, alpha: Double,
+                                rgba: SIMD4<Double> = [51, 153, 221, 255]) async throws -> [UInt8] {
         let metal = try await compare(drawing, label: label, replayRegions: [
             PixelRegion(x: 13, y: 21, width: 26, height: 29)
         ])
         for pixels in [try system(drawing, 64, 64), metal] {
             var peak = [Int](repeating: 0, count: 4)
-            let rgba = [51.0, 153, 221, 255]
             for y in 0..<64 {
                 for x in 0..<64 {
                     let coverage = diskCoverage(radius: 15, left: abs(Double(x) - 31.5) - 0.5,
