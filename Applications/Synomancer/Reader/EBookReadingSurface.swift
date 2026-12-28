@@ -1329,6 +1329,8 @@ struct EBookReadingSurface: View {
                             }
                         }
                     }
+                    // Keep the action symbols legible over artwork and saturated highlights.
+                    .presentationBackground(Color(nsColor: .windowBackgroundColor))
                     .onExitCommand { _ = cancelSelectionActions() }
                     .onDisappear {
                         guard let lookupAfterDismissal else { return }

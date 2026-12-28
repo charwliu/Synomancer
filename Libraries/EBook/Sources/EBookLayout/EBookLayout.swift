@@ -3307,9 +3307,13 @@ public final class EBookLayout {
                 if let background {
                     paintBands(rectangles[firstRect...], in: column, row: row, emit: background)
                 } else if underline {
-                    for index in firstRect..<rectangles.count {
-                        rectangles[index] = underlineRect(rectangles[index], mode: line.mode)
+                    // A change of font must not move the underline or change its weight.
+                    // Keep disjoint visual runs separate, just like filled highlights.
+                    var strokes = [Rect2D]()
+                    paintBands(rectangles[firstRect...], in: column, row: row) { band, _ in
+                        strokes.append(underlineRect(band, mode: line.mode))
                     }
+                    rectangles.replaceSubrange(firstRect..., with: strokes)
                 }
             }
         }

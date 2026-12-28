@@ -6048,6 +6048,17 @@ extension LayoutTests {
         let page = EBookNativePage(layout: layout, index: 0, highlights: [mark])
         let snapshot = try XCTUnwrap(EBookTextPageSnapshot(page))
         XCTAssertEqual(snapshot.highlightBoxes, [bands.map(\.rect)])
+        let underline = EBookLayout.Highlight(markID: "saved", range: all, color: .green, style: .underline)
+        let underlined = try XCTUnwrap(EBookTextPageSnapshot(.init(layout: layout, index: 0, highlights: [underline])))
+        let strokes = try XCTUnwrap(underlined.highlightBoxes.first)
+        XCTAssertEqual(strokes.count, bands.count)
+        for (stroke, band) in zip(strokes, bands) {
+            XCTAssertEqual(stroke.minX, band.rect.minX, accuracy: 0.001)
+            XCTAssertEqual(stroke.maxX, band.rect.maxX, accuracy: 0.001)
+            XCTAssertEqual(stroke.maxY, band.rect.maxY, accuracy: 0.001)
+            XCTAssertGreaterThan(stroke.height, 0)
+            XCTAssertLessThanOrEqual(stroke.height, 2.5)
+        }
         XCTAssertEqual(layout.selectionRects(for: all, onPage: 0), cells)
         XCTAssertTrue(layout.highlightBands(for: 0..<0, onPage: 0).isEmpty)
         XCTAssertTrue(layout.highlightBands(for: all, onPage: -1).isEmpty)
