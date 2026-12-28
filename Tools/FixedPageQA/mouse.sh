@@ -10,7 +10,25 @@ ln -s "$PWD/../kernstride" "$base/kernstride"
 target="$work/Applications/Synomancer"
 cp "$fixture" "$target/PBRT4.epub"
 cp "$work/Tools/FixedPageQA/MouseReader.swift" "$target/SynomancerApp.swift"
+if [[ ${EBOOK_MARK_LATENCY:-0} == 1 && -n ${EBOOK_MARK_BASE:-} ]]; then
+    revision=$(git rev-parse --verify --end-of-options "$EBOOK_MARK_BASE^{commit}")
+    for source in EBookSession EBookReadingSurface; do
+        git show "${revision}:Applications/Synomancer/Reader/$source.swift" > "$target/Reader/$source.swift"
+    done
+fi
 cat "$work/Tools/FixedPageQA/PBRTNavigation.swift" >> "$target/Reader/EBookSession.swift"
+if [[ ${EBOOK_MARK_LATENCY:-0} == 1 ]]; then
+    cat "$work/Tools/FixedPageQA/MarkLatency.swift" >> "$target/Reader/EBookSession.swift"
+    sed -i '' '/NSApp.activate/a\
+        Task { try await MarkLatency.run(reader) }
+' "$target/SynomancerApp.swift"
+    sed -i '' '/^ *published = output$/a\
+            MarkLatency.publish(request.sheets.first?.highlights.first, patch: output.edits.last)
+' "$target/Reader/EBookReadingSurface.swift"
+    if [[ -n ${EBOOK_MARK_BASE:-} ]]; then
+        sed -i '' 's/patch: output.edits.last/patch: nil/' "$target/Reader/EBookReadingSurface.swift"
+    fi
+fi
 sed -i '' 's/com.synomancer.notebook$/com.synomancer.ebook.mouse.qa/' "$work/Configurations/App.xcconfig"
 derived="$PWD/.build/DerivedData/${base##*/}"
 xcodebuild -project "$work/Synomancer.xcodeproj" -scheme Synomancer-Release \

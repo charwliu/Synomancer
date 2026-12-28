@@ -241,6 +241,8 @@ final class EBookSession: ReaderReflowSession {
     private var navigationID = UUID()
     private var sessionID = UUID()
     private var markReloadID = UUID()
+    @ObservationIgnored private var styleWrites: Task<Void, Never>?
+    @ObservationIgnored private var styleRevision = UUID()
     private var selectionDrag: SelectionDrag?
     private var selectionTurning = false
     private var selectedSpine: EBookSpineSelection.Resolved?
@@ -770,6 +772,8 @@ final class EBookSession: ReaderReflowSession {
         hasLoadedMarks = false
         verifiedSpineMarks.removeAll()
         pendingHighlights.removeAll()
+        styleWrites = nil
+        styleRevision = UUID()
         clearSelection()
     }
 
@@ -3524,10 +3528,15 @@ final class EBookSession: ReaderReflowSession {
         let id = sessionID
         let ticket = UUID()
         markReloadID = ticket
+        // A concurrent library notification must not overwrite a more recent palette tap.
+        let revisionAtStart = styleRevision
+        await styleWrites?.value
+        guard id == sessionID, ticket == markReloadID, !Task.isCancelled else { return }
         let written = pendingHighlights.compactMap { $0.value.written ? $0.key : nil }
         do {
             let updated = try await library.textMarks(for: book.generation).sorted { $0.id < $1.id }
             guard id == sessionID, ticket == markReloadID, !Task.isCancelled else { return }
+            guard revisionAtStart == styleRevision else { return await reloadMarks() }
             // A newer reload can supersede this one while awaiting verification.
             // Retire previews only when installing the winning snapshot.
             guard marks != updated else {
@@ -3544,6 +3553,7 @@ final class EBookSession: ReaderReflowSession {
                 }
                 guard id == sessionID, ticket == markReloadID, !Task.isCancelled else { return }
             }
+            guard revisionAtStart == styleRevision else { return await reloadMarks() }
             for key in written { pendingHighlights.removeValue(forKey: key) }
             for mark in updated where !pendingHighlights.isEmpty {
                 pendingHighlights.removeValue(forKey: mark.id)
@@ -3620,7 +3630,42 @@ final class EBookSession: ReaderReflowSession {
         #if os(iOS)
         if let color { lastHighlightColor = color }
         #endif
-        updateMarks { try await self.library.updateTextMark(id, in: scope, note: note, color: color, style: style) }
+        guard !readOnly else { return }
+        guard note == nil, color != nil || style != nil,
+              let index = marks.firstIndex(where: { $0.id == id }) else {
+            updateMarks { try await self.library.updateTextMark(id, in: scope, note: note, color: color, style: style) }
+            return
+        }
+
+        // Reuse the resolved UTF-16 ranges. Persist in input order even when the
+        // render for an earlier tap is cancelled by SwiftUI.
+        var mark = marks[index]
+        if let color { mark.color = color }
+        if let style { mark.style = style }
+        guard mark != marks[index] else { return }
+        marks[index] = mark
+        for i in highlights.indices where highlights[i].markID == id {
+            highlights[i] = .init(markID: id, range: highlights[i].range, color: mark.color, style: mark.style)
+        }
+        let previous = styleWrites
+        let session = sessionID
+        let revision = UUID()
+        styleRevision = revision
+        styleWrites = Task {
+            await previous?.value
+            defer {
+                if revision == styleRevision { styleWrites = nil }
+            }
+            do {
+                try await library.updateTextMark(id, in: scope, color: color, style: style)
+                if !library.opensExternalFile { ReaderCloudController.shared.requestSync() }
+            } catch {
+                guard session == sessionID else { return }
+                markError = error.localizedDescription
+                // Reload after this writer exits, including any later successful edits.
+                Task { await reloadMarks() }
+            }
+        }
     }
 
     private func highlightSelection(_ mark: ReaderTextMark) async throws -> (EBookChapter, EBookSpineSelection.Resolved)? {

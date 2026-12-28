@@ -89,7 +89,8 @@ struct EBookReadingSurface: View {
     @State private var metalWindow = EBookMetalWindow()
     @State private var turnWindow = EBookMetalWindow(pageBudget: 0)
     private struct PublishedPage {
-        let request: DisplayRequest
+        var request: DisplayRequest
+        var edits: [EBookMetalPatch] = []
         let raster: EBookMetalFrame
         let updates: EBookLayerUpdates?
         let image: CGImage?
@@ -146,15 +147,15 @@ struct EBookReadingSurface: View {
         let bounds: CGRect
         let sheets: [Sheet]
 
-        func capture() throws -> EBookMetalWindow.Frame {
+        func capture(region: CGRect? = nil) throws -> EBookMetalWindow.Frame {
             guard let first = sheets.first else { throw EBookFallbackReason.unsupported }
             switch mode {
             case .paged:
-                if sheets.count == 1, let page = try EBookTextPageSnapshot(first.page, pixelsPerPoint: scale) {
+                if sheets.count == 1, let page = try EBookTextPageSnapshot(first.page, region: region?.bookRect, pixelsPerPoint: scale) {
                     return .page(page)
                 }
                 if sheets.count == 2, let pair = try EBookTextSpreadSnapshot(
-                    leading: first.page, following: sheets[1].page, pixelsPerPoint: scale) {
+                    leading: first.page, following: sheets[1].page, region: region?.bookRect, pixelsPerPoint: scale) {
                     return .spread(pair)
                 }
             case .continuous:
@@ -163,7 +164,7 @@ struct EBookReadingSurface: View {
                     else { throw EBookFallbackReason.unsupported }
                     return .init(page: page, origin: sheet.origin)
                 }
-                return .viewport(try .init(placements: pages, viewport: bounds, pixelsPerPoint: scale))
+                return .viewport(try .init(placements: pages, viewport: region ?? bounds, pixelsPerPoint: scale))
             case .fixed:
                 let pages = try sheets.map { sheet -> EBookFixedViewportSnapshot.Placement in
                     guard let page = try EBookFixedPageSnapshot(sheet.page, pixelsPerPoint: scale)
@@ -341,6 +342,54 @@ struct EBookReadingSurface: View {
         updates.patches = patches
     }
 
+    // The base texture is immutable. Replay the marked region with paper and ink
+    // so switching to an underline also erases the old fill, including overlaps.
+    private func repaintMarks(_ request: DisplayRequest) async throws -> Bool {
+        guard request.mode != .fixed, bridgesHighlight(to: request), var output = published,
+              output.raster.posterInset == 0 else { return false }
+        let scale = request.scale
+        var dirty = CGRect.null
+        for (old, sheet) in zip(output.request.sheets, request.sheets) {
+            guard old.selection == nil, old.highlights.count == sheet.highlights.count else { return false }
+            for (before, after) in zip(old.highlights, sheet.highlights) where before != after {
+                guard before.markID != nil, before.markID == after.markID,
+                      before.range == after.range else { return false }
+                let bands = sheet.layout.highlightBands(for: after.range, onPage: sheet.index, tableOffset: sheet.offset)
+                for band in bands {
+                    dirty = dirty.union(band.rect.platformRect.offsetBy(dx: sheet.origin.x, dy: sheet.origin.y))
+                }
+            }
+        }
+        guard !dirty.isEmpty else { return false }
+        let bounds = CGRect(x: 0, y: 0, width: CGFloat(output.raster.width), height: CGFloat(output.raster.height))
+        let pixels = dirty.applying(CGAffineTransform(scaleX: scale, y: scale))
+            .integral.insetBy(dx: -1, dy: -1).intersection(bounds)
+        guard !pixels.isEmpty else { return false }
+        let region = pixels.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+        // Retire fully covered edits. Newer patches win partial overlaps.
+        output.edits.removeAll { edit in
+            pixels.contains(CGRect(x: (edit.origin.x * scale).rounded(), y: (edit.origin.y * scale).rounded(),
+                                   width: CGFloat(edit.frame.width), height: CGFloat(edit.frame.height)))
+        }
+        let retained = output.edits.reduce(0) { $0 + $1.frame.width * $1.frame.height }
+        guard output.edits.count < 8, retained + Int(pixels.width * pixels.height) < output.raster.width * output.raster.height else { return false }
+        let player = EBookImagePlayback()
+        let frame = try player.capture { try request.capture(region: region) }
+        guard !player.hasAnimations else { return false }
+        let patch = try await metalWindow.displayFrame(frame)
+        try Task.checkCancellation()
+        guard patch.width == Int(pixels.width), patch.height == Int(pixels.height) else { return false }
+        #if os(macOS)
+        let image = try patch.systemImage()
+        #else
+        let image: CGImage? = nil
+        #endif
+        output.edits.append(EBookMetalPatch(preparedImage: image, origin: region.origin, frame: patch))
+        output.request = request
+        published = output
+        return true
+    }
+
     private func renderVisiblePages(_ request: DisplayRequest?) async {
         guard !Task.isCancelled else { return }
         if request?.mode != .paged || request?.animates != true { pageClock.next = nil }
@@ -359,6 +408,8 @@ struct EBookReadingSurface: View {
             return
         }
         do {
+            if (try? await repaintMarks(request)) == true { return }
+            try Task.checkCancellation()
             try await session.prepareFirstFrame(in: metalWindow)
             let player: EBookImagePlayback
             let frame: EBookMetalWindow.Frame
@@ -643,7 +694,7 @@ struct EBookReadingSurface: View {
                 guard let request, output.request == request || bridgesTurn(to: request) || bridgesHighlight(to: request)
                         || keepsScrollingLeaves(request) else { return nil }
                 let origins = keepsScrollingLeaves(request) ? output.request.sheets : request.sheets
-                return EBookMetalOutput(raster: output.raster, image: output.image, updates: output.updates, scale: output.request.scale,
+                return EBookMetalOutput(raster: output.raster, image: output.image, edits: output.edits, updates: output.updates, scale: output.request.scale,
                     bridgingMarks: !bridgesHighlight(to: request) ? [:] : Dictionary(uniqueKeysWithValues: output.request.sheets.map {
                         (pageAddress(in: $0.layout, index: $0.index), $0.highlights.compactMap(\.markID))
                     }),
@@ -3279,6 +3330,7 @@ private struct EBookSelectionHandle: View {
 struct EBookMetalOutput: Sendable {
     let raster: EBookMetalFrame
     let image: CGImage?
+    let edits: [EBookMetalPatch]
     fileprivate let updates: EBookLayerUpdates?
     @MainActor var pixelWidth: Int { raster.width + 2 * (updates?.margin ?? 0) }
     let scale: CGFloat
@@ -3351,7 +3403,7 @@ private struct EBookMetalSlice: View {
         if let output, let origin = output.origins[address] {
             GeometryReader { geometry in
                 let offset = CGPoint(x: origin.x + (crop?.minX ?? 0), y: origin.y + (crop?.minY ?? 0))
-                let patches = output.updates?.patches ?? []
+                let patches = output.updates?.patches ?? output.edits
                 #if os(iOS)
                 let inset = CGFloat(output.updates?.margin ?? 0) / output.scale
                 if inset > 0, let poster = output.updates?.poster {

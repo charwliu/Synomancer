@@ -6021,7 +6021,9 @@ extension LayoutTests {
         let bands = layout.highlightBands(for: range, onPage: page)
         XCTAssertGreaterThan(bands.count, 1)
         XCTAssertEqual(layout.pageIndex(forLogicalOffset: range.upperBound - 1), page)
-        let crop = bands.reduce(CGRect.null) { $0.union($1.rect.platformRect) }.integral
+        let bounds = bands.reduce(CGRect.null) { $0.union($1.rect.platformRect) }
+        let crop = bounds.applying(CGAffineTransform(scaleX: 2, y: 2)).integral
+            .insetBy(dx: -1, dy: -1).applying(CGAffineTransform(scaleX: 0.5, y: 0.5))
         let metal = FixedPageMetalRenderer(renderer: try MVGRenderer(device: XCTUnwrap(MTLCreateSystemDefaultDevice())))
         let renderer = EBookTextPageRenderer(system: { _ in throw CocoaError(.featureUnsupported) }, mvg: metal.render)
         let fills = LayoutDecoration.Color.allCases.map { ($0, LayoutDecoration.Style.highlight) }
@@ -6032,6 +6034,21 @@ extension LayoutTests {
             let result = try await renderer.render(snapshot)
             guard case .mvg = result.path else { return XCTFail("Expected Metal") }
             let bytes = try rgba(result.output)
+            let full = try XCTUnwrap(EBookTextPageSnapshot(native, pixelsPerPoint: 2))
+            let rendered = try await renderer.render(full)
+            guard case .mvg = rendered.path else { return XCTFail("Expected Metal") }
+            let pixels = crop.applying(CGAffineTransform(scaleX: 2, y: 2))
+            let reference = try rgba(XCTUnwrap(rendered.output.cropping(to: pixels)))
+            // Translating the clip can round a few antialiased edge channels differently.
+            XCTAssertEqual(bytes.count, reference.count)
+            var changed = 0
+            var maximum = 0
+            for (a, b) in zip(bytes, reference) where a != b {
+                changed += 1
+                maximum = max(maximum, abs(Int(a) - Int(b)))
+            }
+            XCTAssertLessThanOrEqual(maximum, 1)
+            XCTAssertLessThan(changed, bytes.count / 10_000)
             let expected = (style == .underline ? LayoutDecoration.underlineInk : color.highlightBackground(theme: .light)).channels
             let rgb = [expected.x, expected.y, expected.z].map { Int(($0 * 255).rounded()) }
             for band in bands {
