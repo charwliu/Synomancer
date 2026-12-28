@@ -86,6 +86,8 @@ struct ReaderBookView: View {
     #if canImport(PDFViewer)
     @Environment(\.dismiss) private var dismiss
     @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
+    @AppStorage("reader.pdf.independentDisplayMode") private var pdfMode = PDFDisplayMode.singlePageContinuous
+    @AppStorage("reader.pdf.showsFirstPageAlone") private var pdfCover = false
     @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
     @AppStorage("reader.pdf.openIndependentCopy") private var opensIndependently = true
     @State private var independentBook: ReaderBook?
@@ -228,6 +230,7 @@ struct ReaderBookView: View {
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
                 if preview { dismiss() } else { independentBook = nil }
             }.drawingBackend($drawingBackend)
+                .displayMode($pdfMode).displaysAsBook($pdfCover)
                 .savingExcerpts(excerptHandler(book: book, file: file))
             let configured = preview ? viewer : viewer.switchingReaderOnClose()
             #if os(macOS)

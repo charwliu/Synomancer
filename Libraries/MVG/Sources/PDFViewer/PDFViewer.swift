@@ -126,15 +126,16 @@ struct ViewerPageViewport {
 
     static let margin: CGFloat = 6
 
-    func anchor(for point: CGPoint?, margin: CGFloat = 0) -> UnitPoint {
-        guard let p = local(point) else { return .top }
+    func anchor(for point: CGPoint?, margin: CGFloat = 0, rowSize: CGSize? = nil, leading: CGFloat = 0) -> UnitPoint {
+        let p = local(point) ?? CGPoint(x: size.width / 2, y: 0)
+        let row = rowSize ?? size
         // scrollTo aligns the same fraction of page and viewport.
         func fraction(_ value: CGFloat, _ extent: CGFloat, _ visible: CGFloat) -> CGFloat {
             guard extent > visible else { return 0.5 }
             return min(1, max(0, (value - visible / 2) / (extent - visible)))
         }
-        return UnitPoint(x: fraction(p.x, size.width, viewport.width),
-                         y: fraction(p.y + margin, size.height + margin * 2, viewport.height))
+        return UnitPoint(x: fraction(p.x + leading, row.width, viewport.width),
+                         y: fraction(p.y + margin, row.height + margin * 2, viewport.height))
     }
 }
 
@@ -142,6 +143,24 @@ private struct ViewerLayout: Equatable {
     let revision: UUID
     let viewport: CGSize
     let width: CGFloat
+    let mode: PDFDisplayMode
+    let cover: Bool
+    static let gutter: CGFloat = 8
+
+    func pages(for page: Int, count: Int) -> ClosedRange<Int> {
+        let stops = mode.pageStops(pageCount: count, displaysAsBook: cover)
+        guard let row = stops.pages(containing: page - 1) else { return page...page }
+        return (row.lowerBound + 1)...(row.upperBound + 1)
+    }
+}
+
+private struct ViewerRowID: Hashable {
+    let index: Int
+}
+
+private struct ViewerGrouping: Hashable {
+    let mode: PDFDisplayMode
+    let cover: Bool
 }
 
 private struct ViewerScroll: Equatable {
@@ -218,6 +237,25 @@ private struct ViewerScroll: Equatable {
         viewer.drawing = selection
         return viewer
     }
+    private var modeBinding: Binding<PDFDisplayMode>?
+    private var coverBinding: Binding<Bool>?
+    @State private var standaloneMode = PDFDisplayMode.singlePageContinuous
+    @State private var standaloneCover = false
+    private var mode: PDFDisplayMode { modeBinding?.wrappedValue ?? standaloneMode }
+    private var cover: Bool { coverBinding?.wrappedValue ?? standaloneCover }
+
+    public func displayMode(_ selection: Binding<PDFDisplayMode>) -> Self {
+        var viewer = self
+        viewer.modeBinding = selection
+        return viewer
+    }
+
+    public func displaysAsBook(_ selection: Binding<Bool>) -> Self {
+        var viewer = self
+        viewer.coverBinding = selection
+        return viewer
+    }
+
     @State private var printAnchor = PrintAnchor()
     @State private var model = ViewerModel()
     @State private var query = ""
@@ -581,7 +619,10 @@ private struct ViewerScroll: Equatable {
     }
 
     private func toolbar(_ revision: ViewerRevision) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+        let stops = mode.pageStops(pageCount: revision.reader.count, displaysAsBook: cover)
+        let previous = stops.nextPage(from: model.displayPage - 1, forward: false)
+        let next = stops.nextPage(from: model.displayPage - 1, forward: true)
+        return ScrollView(.horizontal, showsIndicators: false) {
             HStack {
                 Menu {
                     Picker("PDF Rendering", selection: drawing ?? $standaloneBackend) {
@@ -591,15 +632,28 @@ private struct ViewerScroll: Equatable {
                 } label: {
                     Label(backend == .mvg ? "MVG" : "Quartz", systemImage: "display")
                 }
+                Menu {
+                    Picker("Page Layout", selection: modeBinding ?? $standaloneMode) {
+                        Text("Single Page").tag(PDFDisplayMode.singlePage)
+                        Text("Single Page Continuous").tag(PDFDisplayMode.singlePageContinuous)
+                        Text("Two Pages").tag(PDFDisplayMode.twoUp)
+                        Text("Two Pages Continuous").tag(PDFDisplayMode.twoUpContinuous)
+                    }
+                    if mode.showsSpread {
+                        Toggle("Show first page alone", isOn: coverBinding ?? $standaloneCover)
+                    }
+                } label: {
+                    Label("Page Layout", systemImage: mode.showsSpread ? "book" : "doc")
+                }
                 if let navigation {
                     Button(action: navigation.bookmarks) { Label("Bookmarks", systemImage: "bookmark") }
                 }
                 Button {
-                    model.jump = model.displayPage - 1
+                    if let previous { model.jump = previous + 1 }
                 } label: {
                     Label("Previous page", systemImage: "chevron.left")
                 }
-                .disabled(model.displayPage <= 1)
+                .disabled(previous == nil)
                 Button {
                     showPages = true
                 } label: {
@@ -610,11 +664,11 @@ private struct ViewerScroll: Equatable {
                     }
                 }.help("Browse pages or go to a page")
                 Button {
-                    model.jump = model.displayPage + 1
+                    if let next { model.jump = next + 1 }
                 } label: {
                     Label("Next page", systemImage: "chevron.right")
                 }
-                .disabled(model.displayPage == revision.reader.count)
+                .disabled(next == nil)
                 Button {
                     zoom = max(0.5, zoom - 0.25)
                 } label: {
@@ -843,14 +897,23 @@ private struct ViewerScroll: Equatable {
         let geometry = revision.geometries[page - 1]
         let size = CGSize(width: layout.width, height: layout.width * geometry.size.height / geometry.size.width)
         let paper = ViewerPageViewport(geometry: geometry, size: size, viewport: layout.viewport)
-        let anchor = paper.anchor(for: point, margin: ViewerPageViewport.margin)
+        let row = layout.pages(for: page, count: revision.reader.count)
+        let rowIndex = layout.mode.pageStops(pageCount: revision.reader.count, displaysAsBook: layout.cover).stop(for: page - 1)
         let local = paper.local(point)
+        let rowWidth = row.count == 2 ? 2 * layout.width + ViewerLayout.gutter : layout.width
+        let rowHeight = row.map { i in
+            let pageSize = revision.sizes[i - 1]
+            return layout.width * pageSize.height / pageSize.width
+        }.max() ?? size.height
+        let anchor = paper.anchor(for: point, margin: ViewerPageViewport.margin,
+                                  rowSize: CGSize(width: rowWidth, height: rowHeight),
+                                  leading: page == row.lowerBound ? 0 : layout.width + ViewerLayout.gutter)
         let viewport = CGRect(origin: .zero, size: layout.viewport)
         let user = request != nil || (command.page != nil && settled?.revision == revision.id)
         var previousFrame: CGRect?
         for attempt in 0..<24 {
             guard !Task.isCancelled, revision.id == model.current?.id else { return }
-            if attempt.isMultiple(of: 6), previousFrame == nil { scroll.scrollTo(page, anchor: anchor) }
+            if attempt.isMultiple(of: 6), previousFrame == nil { scroll.scrollTo(ViewerRowID(index: rowIndex), anchor: anchor) }
             do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
             guard !Task.isCancelled, revision.id == model.current?.id, model.jump == command.page else { return }
             guard let frame = frames[page], abs(frame.width - size.width) < 2,
@@ -886,8 +949,14 @@ private struct ViewerScroll: Equatable {
 
     private func pages(_ revision: ViewerRevision) -> some View {
         GeometryReader { proxy in
-            let width = max(80, proxy.size.width - 32) * zoom
-            let layout = ViewerLayout(revision: revision.id, viewport: proxy.size, width: width)
+            let available = proxy.size.width - 32
+            let width = max(80, mode.showsSpread ? (available - ViewerLayout.gutter) / 2 : available) * zoom
+            let layout = ViewerLayout(revision: revision.id, viewport: proxy.size, width: width, mode: mode, cover: cover)
+            let stops = mode.pageStops(pageCount: revision.reader.count, displaysAsBook: cover)
+            let requested = navigation?.request != handledRequest ? navigation?.page.flatMap(revision.physicalPage) : nil
+            let target = requested ?? model.jump ?? model.displayPage
+            let row = stops.stop(for: min(max(1, target), revision.reader.count) - 1)
+            let rows = mode.isContinuous ? 0..<stops.count : row..<(row + 1)
             let command = ViewerScroll(layout: layout, point: model.jumpPoint,
                                        page: model.jump, request: navigation?.request)
             ScrollViewReader { scroll in
@@ -895,13 +964,20 @@ private struct ViewerScroll: Equatable {
                     // Keep the gap inside each row. LazyVStack otherwise shifts
                     // the viewport by half a gap as neighboring pages appear.
                     LazyVStack(spacing: 0) {
-                        ForEach(1...revision.reader.count, id: \.self) { page in
-                            ViewerPage(
-                                model: model, revision: revision, page: page, width: width, tool: tool, scope: scope,
-                                spoken: speech?.highlight?.page == page ? speech?.highlight?.regions ?? [] : []
-                            )
-                            .padding(.vertical, ViewerPageViewport.margin)
-                            .id(page)
+                        ForEach(rows, id: \.self) { index in
+                            if let group = stops.pages(inRow: index) {
+                                HStack(alignment: .top, spacing: ViewerLayout.gutter) {
+                                    ForEach(group, id: \.self) { offset in
+                                        let page = offset + 1
+                                        ViewerPage(
+                                            model: model, revision: revision, page: page, width: width, tool: tool, scope: scope,
+                                            spoken: speech?.highlight?.page == page ? speech?.highlight?.regions ?? [] : []
+                                        )
+                                    }
+                                }
+                                .padding(.vertical, ViewerPageViewport.margin)
+                                .id(ViewerRowID(index: index))
+                            }
                         }
                     }.padding(.horizontal, 12).padding(.vertical, ViewerPageViewport.margin)
                         .frame(minWidth: proxy.size.width)
@@ -917,7 +993,12 @@ private struct ViewerScroll: Equatable {
                     }
                     guard revision.id == model.current?.id, settled == layout, model.jump == nil,
                           navigation?.request == nil || navigation?.request == handledRequest,
-                          let best = positions.max(by: { area($0.value) < area($1.value) }), area(best.value) > 0
+                          let best = positions.max(by: { lhs, rhs in
+                              let a = area(lhs.value), b = area(rhs.value)
+                              if a != b { return a < b }
+                              if lhs.key == model.displayPage || rhs.key == model.displayPage { return rhs.key == model.displayPage }
+                              return lhs.key > rhs.key
+                          }), area(best.value) > 0
                     else { return }
                     let paper = ViewerPageViewport(geometry: revision.geometries[best.key - 1],
                                                    size: best.value.size, viewport: proxy.size)
@@ -936,6 +1017,9 @@ private struct ViewerScroll: Equatable {
                 .task(id: command) { await restore(command, revision: revision, scroll: scroll) }
                 .highPriorityGesture(selectionGesture(revision), including: tool == .select ? .gesture : .subviews)
             }
+            // The same row index denotes different pages after regrouping.
+            // Discard the old lazy stack's measured positions before restoring the bookmark.
+            .id(ViewerGrouping(mode: mode, cover: cover))
         }
     }
 

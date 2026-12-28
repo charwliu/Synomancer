@@ -107,6 +107,8 @@ import PDFCore
     }
 
     static func main() {
+        let modes: [PDFDisplayMode] = [.singlePage, .singlePageContinuous, .twoUp, .twoUpContinuous]
+        precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
         let navigation = args.contains("--navigation")

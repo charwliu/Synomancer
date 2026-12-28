@@ -17,6 +17,7 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFKit
+import enum PDFKit.PDFDisplayMode
 @_spi(PDFRendering) import PDFCore
 import class PDFKit.PDFDocument
 import class PDFKit.PDFPage

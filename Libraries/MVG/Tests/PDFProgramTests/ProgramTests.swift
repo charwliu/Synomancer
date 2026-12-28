@@ -2591,6 +2591,29 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(doc.dataRepresentation(), source)
     }
 
+    func testDisplayModePageGroups() throws {
+        for mode in PDFDisplayMode.allCases {
+            for count in 1...10 {
+                for cover in [false, true] {
+                    let stops = mode.pageStops(pageCount: count, displaysAsBook: cover)
+                    let rows = try (0..<stops.count).map { try XCTUnwrap(stops.pages(inRow: $0)) }
+                    XCTAssertEqual(rows.flatMap { $0 }, Array(0..<count))
+                    XCTAssertNil(stops.pages(inRow: -1))
+                    XCTAssertNil(stops.pages(inRow: rows.count))
+                    for (i, row) in rows.enumerated() {
+                        let pair = mode.showsSpread && !(cover && i == 0)
+                        XCTAssertEqual(row.count, pair ? min(2, count - row.lowerBound) : 1)
+                        for page in row {
+                            XCTAssertEqual(stops.stop(for: page), i)
+                            XCTAssertEqual(stops.nextPage(from: page, forward: true), rows.indices.contains(i + 1) ? rows[i + 1].lowerBound : nil)
+                            XCTAssertEqual(stops.nextPage(from: page, forward: false), i > 0 ? rows[i - 1].lowerBound : nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testTaggedFormAndPageHaveIndependentIdentifiers() throws {
         let source = fixture("""
             /P << /MCID 0 >> BDC BT /F 8 Tf 12 50 Td (Page) Tj ET EMC

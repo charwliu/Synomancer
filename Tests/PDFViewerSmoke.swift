@@ -76,6 +76,7 @@ private struct CommandKey: PreferenceKey {
             guard displayed else { throw PDFUnsupported("no new page pixels after switching to " + backend.rawValue) }
         }
         try await verifyNarration(file, window: window)
+        try await verifyLayouts(file, window: window)
         try await verifyBookmark(file, window: window)
         try await verifyCitation(file, window: window)
     }
@@ -145,6 +146,60 @@ private struct CommandKey: PreferenceKey {
         let cleared = coloredPixels()
         guard active > cleared + 15, visible == page else { throw PDFUnsupported("speech highlight") }
         print("Narration followed page", page, "and cleared", active - cleared, "highlight samples")
+    }
+
+    @MainActor static func verifyLayouts(_ file: URL, window: NSWindow) async throws {
+        let original = try Data(contentsOf: file)
+        let source = try PDFReadingDocument(data: original)
+        guard source.count > 5 else { throw PDFUnsupported("layout sample") }
+        let geometry = try await source.geometry(4)
+        let size = geometry.size
+        let box = CGRect(x: size.width * 0.2, y: size.height * 0.45, width: size.width * 0.6, height: size.height * 0.1)
+        let point = CGPoint(x: box.midX, y: box.midY).applying(geometry.userToPage.inverted())
+        let editor = try PDFEditingDocument(data: original)
+        try await editor.apply([.init(page: 4, action: .square(box, width: 12, color: .yellow))], expected: editor.revision)
+        let data = await editor.data
+        let access = PDFViewerFileAccess(readEdition: { (data, original.count) },
+                                        write: { _, _, _ in throw PDFUnsupported("unexpected layout save") })
+        var reported: Int?
+        func viewer(_ mode: PDFDisplayMode, cover: Bool, request: String? = nil) -> PDFViewer {
+            let navigation = PDFViewerNavigation(request: request, page: 4, initialPoint: nil,
+                targetPoint: point, bookmarks: {}) { current, _, _, _, _ in reported = current }
+            return PDFViewer(file: file, access: access, navigation: navigation, onClose: { _ in })
+                .displayMode(.constant(mode)).displaysAsBook(.constant(cover))
+        }
+        let host = NSHostingView(rootView: viewer(.singlePage, cover: false))
+        window.contentView = host
+        for _ in 0..<100 where reported == nil { try await Task.sleep(for: .milliseconds(50)) }
+        guard reported == 1 else { throw PDFUnsupported("missing single page") }
+        for (mode, cover) in [(PDFDisplayMode.twoUp, false), (.twoUp, true), (.twoUpContinuous, false),
+                              (.twoUpContinuous, true), (.singlePageContinuous, false), (.singlePage, false)] {
+            reported = nil
+            host.rootView = viewer(mode, cover: cover, request: "layout-bookmark")
+            var found = false
+            for _ in 0..<70 {
+                try await Task.sleep(for: .milliseconds(60))
+                guard reported == 4 else { continue }
+                let area = host.bounds.insetBy(dx: 40, dy: 80)
+                guard let bitmap = host.bitmapImageRepForCachingDisplay(in: area) else { continue }
+                host.cacheDisplay(in: area, to: bitmap)
+                var left = 0, right = 0
+                for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+                    for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+                        guard let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                              c.redComponent > 0.85, c.greenComponent > 0.65, c.greenComponent - c.blueComponent > 0.40
+                        else { continue }
+                        if x < bitmap.pixelsWide / 2 { left += 1 } else { right += 1 }
+                    }
+                }
+                if mode.showsSpread ? (cover ? left > right + 30 : right > left + 30) : min(left, right) > 30 {
+                    found = true
+                    break
+                }
+            }
+            guard found else { throw PDFUnsupported("layout \(mode) cover \(cover) page \(String(describing: reported))") }
+        }
+        print("Verified four display modes, first-page cover and left/right bookmark positions")
     }
 
     @MainActor static func verifyBookmark(_ file: URL, window: NSWindow) async throws {

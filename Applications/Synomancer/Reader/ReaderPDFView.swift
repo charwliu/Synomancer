@@ -1,6 +1,7 @@
 import EBookLayout
 import CoreTransferable
 import PDFKit
+import enum PDFKit.PDFDisplayMode
 import struct PDFCore.PDFRedactedCopy
 @_spi(PDFRendering) import struct PDFCore.PDFPagePreview
 import class PDFKit.PDFOutline

@@ -176,5 +176,7 @@ for source in map(Path, sys.argv[2:]):
     print("Verified page identity and labels", len(original))
 CHECK
 "$bin/PDFViewerSmoke" --signatures "$out" "${files[@]}"
-"$bin/PDFViewerSmoke" "${files[0]}"
+for file in "${files[@]}"; do
+    "$bin/PDFViewerSmoke" "$file"
+done
 echo "Verified copies in $out"
