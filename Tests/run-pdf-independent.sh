@@ -266,6 +266,13 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
+indexed_files = [Path(sys.argv[1]) / f"indexed-cff-{kind}.pdf" for kind in ("simple", "direct", "mapped")]
+original = Path("Applications/Synomancer/Reader/ReaderMathFonts.bundle/cmunrm.otf").read_bytes()
+for path in indexed_files:
+    embedded = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(path)])
+    assert embedded == original, path
+print("Verified unchanged indexed OpenType CFF programs after body edits")
+
 cff2_files = [Path(sys.argv[1]) / f"cff2-{kind}.pdf" for kind in ("Type1", "CIDFontType0", "CIDFontType2")]
 original = Path("Tests/Fixtures/PDFVariableCFF2.otf").read_bytes()
 for path in cff2_files:
@@ -334,6 +341,14 @@ if shutil.which("pdftotext"):
     matrix = Path(sys.argv[1]) / "matrix-type1c.pdf"
     assert subprocess.check_output(["pdftotext", str(matrix), "-"]).strip() == b"CAB"
     print("Verified edited Type1C, custom FontMatrix and OpenType CFF text with Poppler")
+    for path in indexed_files:
+        result = subprocess.run(["pdftotext", str(path), "-"], check=True, capture_output=True)
+        assert result.stdout.strip() == b"AB", (path, result.stdout, result.stderr)
+        # The input deliberately declares TrueType with OpenType CFF outlines.
+        if result.stderr:
+            assert result.stderr.splitlines() == [b"Syntax Warning: Mismatch between font type and embedded font file"], (path, result.stderr)
+            print(path.name, "Poppler diagnostics:", result.stderr.splitlines()[0])
+    print("Verified indexed OpenType CFF extraction with Poppler")
     for path in cff2_files:
         text = subprocess.check_output(["pdftotext", str(path), "-"]).strip()
         if text != b"AB":

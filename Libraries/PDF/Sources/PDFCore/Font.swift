@@ -316,7 +316,7 @@ final class PageFont {
             }
             let data = try decoded(file)
             let container = type == "OpenType" ? data : nil
-            var cff = try CIDFont(data: container.map(CIDFont.openTypeTable) ?? data)
+            var cff = try CIDFont(data: container.map { try CIDFont.openTypeTable($0) } ?? data)
             if let container, cff.data.first == 2 {
                 cff2 = true
                 if simple { simpleCFF2 = container }
@@ -336,8 +336,8 @@ final class PageFont {
             if let openType = stream(descriptor, "FontFile3"), let fields = CGPDFStreamGetDictionary(openType),
                name(fields, "Subtype") == "OpenType" {
                 bytes = try decoded(openType)
-                if bytes.starts(with: "OTTO".utf8), try CIDFont.openTypeTable(bytes).first == 2 {
-                    cff2 = true
+                if bytes.starts(with: "OTTO".utf8) {
+                    cff2 = try CIDFont.openTypeTable(bytes, indexed: true).first == 2
                 } else if !bytes.starts(with: [0, 1, 0, 0]) && !bytes.starts(with: "true".utf8) {
                     throw PDFUnsupported("OpenType without TrueType outlines")
                 }

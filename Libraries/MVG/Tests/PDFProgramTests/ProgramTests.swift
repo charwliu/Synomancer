@@ -2266,6 +2266,69 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testIndexedOpenTypeCFFRoundTrip() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let bytes = try Data(contentsOf: root.appendingPathComponent(
+            "Applications/Synomancer/Reader/ReaderMathFonts.bundle/cmunrm.otf"))
+        let descriptor = """
+            /FontDescriptor << /Type /FontDescriptor /FontName /CMUSerif-Roman /Flags 32
+            /FontBBox [-1000 -500 2000 1200] /ItalicAngle 0 /Ascent 900 /Descent -200
+            /CapHeight 690 /StemV 80 /FontFile3 7 0 R >>
+            """
+        func sample(_ kind: String, _ otf: Data) -> Data {
+            let simple = kind == "simple" || kind == "reference"
+            let direct = kind == "direct"
+            let font = simple ? """
+                << /Type /Font /Subtype /\(kind == "reference" ? "Type1" : "TrueType")
+                /BaseFont /CMUSerif-Roman /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /B /A] >>
+                /FirstChar 65 /LastChar 66 /Widths [750 750] \(descriptor) >>
+                """ : """
+                << /Type /Font /Subtype /Type0 /BaseFont /CMUSerif-Roman /Encoding /Identity-H /ToUnicode 11 0 R
+                /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /CMUSerif-Roman /DW 750
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                /CIDToGIDMap \(direct ? "/Identity" : "12 0 R") \(descriptor) >>] >>
+                """
+            let map = direct ? "1 beginbfrange <0022> <0023> <0041> endbfrange"
+                             : "2 beginbfchar <0001> <0042> <0002> <0041> endbfchar"
+            let codes = simple ? "(AB)" : direct ? "<00230022>" : "<00010002>"
+            return fixture("BT /T 20 Tf 12 42 Td \(codes) Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: otf, openType: true, extraObjects: [
+                    font, "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream",
+                    "<< /Filter /ASCIIHexDecode /Length 13 >>\nstream\n000000230022>\nendstream"
+                ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let reference = try await pixels(sample("reference", bytes))
+        XCTAssertGreaterThan(reference.filter { $0 < 128 }.count, 200)
+        for kind in ["simple", "direct", "mapped"] {
+            let source = sample(kind, bytes)
+            XCTAssertEqual(try program(source).glyphs.map { $0.id.value }, [35, 34])
+            let rendered = try await pixels(source)
+            XCTAssertEqual(rendered, reference, kind)
+            let reader = try PDFReadingDocument(data: source)
+            let hits = try await reader.find("BA")
+            XCTAssertEqual(hits.count, 1)
+            let editor = try PDFEditingDocument(data: source)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "AB")
+            let saved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "AB")
+            XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [34, 35])
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("indexed-cff-\(kind).pdf"))
+            }
+        }
+        var broken = bytes
+        let maxp = try XCTUnwrap(bytes.prefix(1024).range(of: Data("maxp".utf8)))
+        let offset = bytes[(maxp.lowerBound + 8)..<(maxp.lowerBound + 12)].reduce(0) { $0 * 256 + Int($1) }
+        broken[offset + 5] ^= 1
+        XCTAssertThrowsError(try program(sample("mapped", broken)))
+    }
+
     @MainActor func testEmbeddedCFFNamesAndOpenTypeRoundTrip() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
