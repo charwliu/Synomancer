@@ -1,4 +1,4 @@
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import SwiftUI
 
 enum ViewerTool: String, CaseIterable {

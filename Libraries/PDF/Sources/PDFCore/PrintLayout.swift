@@ -4,7 +4,7 @@ import PDFObjectStore
 
 /// Internal drawing source only. Incremental bytes retain previous revisions,
 /// so never give this data to a printer, file exporter or sharing service.
-package func vectorPrintSource(_ bytes: Data) throws -> Data {
+@_spi(PDFRendering) public func vectorPrintSource(_ bytes: Data) throws -> Data {
     let document = try PDFEditingDocument.open(bytes)
     guard document.allowsPrinting else { throw PDFUnsupported("printing denied") }
     return try drawingSource(bytes, document: document, pages: 1...document.numberOfPages, printing: true) ?? bytes
@@ -12,7 +12,7 @@ package func vectorPrintSource(_ bytes: Data) throws -> Data {
 
 /// Draw only the requested page. Visibility flags differ between print and screen.
 /// This temporary revision must never become an editing or export baseline.
-package func drawQuartzPage(_ number: Int, bytes: Data, document: CGPDFDocument,
+@_spi(PDFRendering) public func drawQuartzPage(_ number: Int, bytes: Data, document: CGPDFDocument,
                             in context: CGContext, annotations: AnnotationMode) throws {
     guard (1...document.numberOfPages).contains(number) else { throw PDFUnsupported("page index") }
     if annotations == .print, !document.allowsPrinting { throw PDFUnsupported("printing denied") }

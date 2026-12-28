@@ -56,7 +56,7 @@ ebook_flags+=("$module_dir/libPDFCatalogCore.a")
 build_reader_module "$module_dir" PDF PDFLabelCore "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFLabelCore.a")
 for module in PDFObjectStore PDFCore; do
-    build_reader_module "$module_dir" PDFMVGRenderer "$module" "${module_flags[@]}"
+    build_reader_module "$module_dir" PDF "$module" "${module_flags[@]}"
     ebook_flags+=("$module_dir/lib$module.a")
 done
 # Standalone swiftc does not synthesize SwiftPM's resource bundle accessor.

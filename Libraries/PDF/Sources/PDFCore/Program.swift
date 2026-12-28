@@ -30,7 +30,7 @@ public struct PageGeometry: Sendable {
     }
 }
 
-package enum AnnotationMode: Sendable { case screen, omitted, print }
+@_spi(PDFRendering) public enum AnnotationMode: Sendable { case screen, omitted, print }
 
 public enum PageCommand: Sendable {
     case save, restore
@@ -64,7 +64,7 @@ public struct PageProgram: Sendable {
         try self.init(page: page, geometry: geometry, cache: PageFontCache())
     }
 
-    package init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
+    @_spi(PDFRendering) public init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
                  annotations: AnnotationMode = .screen) throws {
         self.geometry = geometry
         let engine = try Self.interpret(page, geometry, cache, pixels)

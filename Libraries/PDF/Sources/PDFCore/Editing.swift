@@ -3,7 +3,7 @@ import Foundation
 import PDFObjectStore
 import PDFCatalogCore
 
-package struct PDFReadOnly: Error {}
+public struct PDFReadOnly: Error {}
 
 public struct PDFInkColor: Sendable {
     let r, g, b: Double
@@ -77,7 +77,7 @@ func stringToken(_ text: String) throws -> String {
     return "<FEFF" + text.utf16.map { String(format: "%04X", $0) }.joined() + ">"
 }
 
-package func arrowWings(from start: CGPoint, to end: CGPoint, width: CGFloat) -> [CGPoint] {
+@_spi(PDFRendering) public func arrowWings(from start: CGPoint, to end: CGPoint, width: CGFloat) -> [CGPoint] {
     let dx = end.x - start.x, dy = end.y - start.y
     let length = hypot(dx, dy)
     guard length > 0, length.isFinite else { return [] }
@@ -380,11 +380,11 @@ struct AnnotationWriter {
 
 /// Index pages by indirect reference, including generation. Valid only for
 /// incremental descendants of a byte-verified source in the same session.
-package struct PDFPageOrigins: Sendable {
+@_spi(PDFRendering) public struct PDFPageOrigins: Sendable {
     private let numbers: [PDFObjectReference: Int]
-    package var count: Int { numbers.count }
+    public var count: Int { numbers.count }
 
-    package init(_ data: Data) throws {
+    public init(_ data: Data) throws {
         let pages = try PDFObjectStore(data).pages
         var result = [PDFObjectReference: Int]()
         for (i, page) in pages.enumerated() {
@@ -393,7 +393,7 @@ package struct PDFPageOrigins: Sendable {
         numbers = result
     }
 
-    package func order(in data: Data) throws -> [Int?] {
+    public func order(in data: Data) throws -> [Int?] {
         try PDFObjectStore(data).pages.map { numbers[$0] }
     }
 }

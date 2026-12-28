@@ -1,7 +1,7 @@
 import Foundation
 import ImageIO
 import Metal
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import SwiftUI
 import UniformTypeIdentifiers
 

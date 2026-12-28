@@ -5,7 +5,7 @@ import PDFCatalogCore
 @testable import PDFMVGRenderer
 import XCTest
 
-@testable import PDFCore
+@testable @_spi(PDFRendering) import PDFCore
 
 func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),

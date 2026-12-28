@@ -1,6 +1,6 @@
 # PDF Swift 源码兼容接口
 
-在 SwiftPM 中添加本地包 `Libraries/PDFMVGRenderer`，在调用方目标的 `dependencies` 中声明 `.product(name: "PDFCore", package: "PDFMVGRenderer")`。阅读、批注和保存只需该产品。使用 SwiftUI 的 `PDFViewer` 时再引入 `PDFMVGRenderer` 产品。
+在 SwiftPM 中添加本地包 `Libraries/PDF`，在调用方目标的 `dependencies` 中声明 `.product(name: "PDFCore", package: "PDF")`。阅读、批注和保存只需该产品。使用 SwiftUI 的 `PDFViewer` 时再引入 `Libraries/PDFMVGRenderer` 包的 `PDFMVGRenderer` 产品。
 
 在仅使用下列接口的 Swift 文件中，把 `import PDFKit` 改为 `import PDFCore`。同时链接两个模块时，用 `PDFKit.PDFDocument` 或 `PDFCore.PDFDocument` 指定类型。自研模块没有系统 PDFKit 的二进制或 Objective-C 类身份。
 
@@ -38,4 +38,4 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 
 ## 验证
 
-在 macOS 项目根目录执行 `bash Tests/run-pdf-independent.sh`。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。目录与链接使用独立模块写入，再由两个客户端分别检查层级、跳转坐标及网址。本机系统 PDFKit 在测试文件中未保存新建目录，未将系统写入目录列为通过项。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。
+在 macOS 项目根目录执行 `bash Tests/run-pdf-core.sh`，用仅包含 PDF 和 GraphicsCore 两个包的客户端验证选区、搜索、批注和目录保存重开。执行 `bash Tests/run-pdf-independent.sh` 可继续验证渲染器和样书。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。目录与链接使用独立模块写入，再由两个客户端分别检查层级、跳转坐标及网址。本机系统 PDFKit 在测试文件中未保存新建目录，未将系统写入目录列为通过项。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。

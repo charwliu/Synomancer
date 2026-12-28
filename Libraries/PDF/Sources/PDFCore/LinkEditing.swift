@@ -4,7 +4,7 @@ import PDFObjectStore
 import PDFCatalogCore
 
 extension PDFReadingLink {
-    package static func allowed(_ url: URL) -> Bool {
+    @_spi(PDFRendering) public static func allowed(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased() ?? "")
             && url.host?.isEmpty == false && url.user == nil && url.password == nil
             && url.baseURL == nil && url.absoluteString.utf8.count <= 8192

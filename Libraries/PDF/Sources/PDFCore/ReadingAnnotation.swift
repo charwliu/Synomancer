@@ -17,11 +17,11 @@ public struct PDFReadingField: Sendable {
 }
 
 public struct PDFReadingAnnotation: Sendable, Identifiable {
-    package static let editableKinds: Set<String> = [
+    static let editableKinds: Set<String> = [
         "Text", "Highlight", "Underline", "StrikeOut", "Squiggly", "Ink", "Square", "FreeText",
         "Circle", "Line", "PolyLine", "Polygon", "Stamp"
     ]
-    package var supportsEditing: Bool { !isLocked && Self.editableKinds.contains(kind) }
+    @_spi(PDFRendering) public var supportsEditing: Bool { !isLocked && Self.editableKinds.contains(kind) }
 
     /// Stable only in this document revision and page.
     public let id: Int

@@ -307,11 +307,11 @@ final class OutlineBatch {
 
 /// Owned by a single document actor. CGPDF dictionary identities must never
 /// escape to a different document or outlive their backing page resources.
-package final class PageFontCache {
+@_spi(PDFRendering) public final class PageFontCache {
     private var entries = [Dict: (PageFont, CGPDFPage)]()
     private var recency = [Dict]()
     private var bytes = 0
-    package init() {}
+    public init() {}
 
     func load(_ d: Dict, page: CGPDFPage) throws -> PageFont {
         if let entry = entries[d] {

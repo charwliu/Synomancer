@@ -24,7 +24,7 @@
 | CSS | CSS | GraphicsCore |
 | SVG | SVG、SVGHBText、SVGHBRenderer、SVGSystemRenderer | CSS、GraphicsCore |
 | SwiftMath | SwiftMath、SwiftMathCore | 无 |
-| PDF | PDF | 无 |
+| PDF | PDF、PDFCore、PDFCatalogCore、PDFLabelCore | GraphicsCore |
 | SwiftMarkdown | SwiftMarkdown | SwiftMath |
 | EBook | EBook、EBookLayout、EBookLayoutDynamic、EBookRendering、EBookRenderer、EBookSystemRenderer、EBookMVGRenderer、BookCompression | CSS、GraphicsCore、MVG、SVG、SwiftMath |
 | MVG | MVG、MVGCG、SVGMVGRenderer | GraphicsCore、SVG |

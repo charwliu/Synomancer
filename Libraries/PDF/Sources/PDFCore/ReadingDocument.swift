@@ -6,7 +6,7 @@ public enum PDFOpenError: Error, Equatable {
     case passwordRequired, incorrectPassword
 }
 
-package func openReadingSource(_ data: Data, password: String?) throws -> CGPDFDocument {
+@_spi(PDFRendering) public func openReadingSource(_ data: Data, password: String?) throws -> CGPDFDocument {
     guard let provider = CGDataProvider(data: data as CFData), let source = CGPDFDocument(provider) else {
         throw PDFUnsupported("invalid document")
     }
