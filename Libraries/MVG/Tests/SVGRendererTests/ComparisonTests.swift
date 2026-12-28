@@ -7527,6 +7527,18 @@ extension ComparisonTests {
             """, definitions: "<rect id='lime' width='128' height='96' fill='lime'/>")
     }
 
+    func testSmallImageCompositeTileDiskCoverage() async throws {
+        // An opaque image keeps the full source coverage under "in".
+        // Its unrelated color must never appear in the translated tile.
+        try await checkTiledDisks("image-composite-tile", [
+            (-8, 8, "feOffset in='disk' dx='-8' dy='8'"),
+            (8, -8, "feOffset in='disk' dx='8' dy='-8'")
+        ], setup: """
+            <feImage href="#lime" result="image"/>
+            <feComposite in="SourceGraphic" in2="image" operator="in" result="disk"/>
+            """, definitions: "<rect id='lime' width='128' height='96' fill='lime'/>")
+    }
+
     private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)],
                                  setup: String = "", definitions: String = "") async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]

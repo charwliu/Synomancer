@@ -429,16 +429,20 @@ extension PageReplay {
             }
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
-        // A replacement slot is not a transform. A displacement can read
-        // retained content even when the other operand is a filtered result
-        // rather than the replacement slot itself.
+        // Displacement and compositing can read retained content before
+        // a later offset or tile consumes the combined result.
         let preciseContent: Bool
         if unclipped, layer.inputs.count == 1, let slot = layer.inputs.keys.first,
            layer.filters.indices.contains(slot) {
             let remaining = layer.filters.dropFirst(slot + 1)
             let readsContent = remaining.last?.combinesInputsPointwise == true || remaining.contains {
-                guard case .displace(let pass, _) = $0 else { return false }
-                return pass.source < slot || pass.map < slot
+                switch $0 {
+                case .displace(let pass, _):
+                    return pass.source < slot || pass.map < slot
+                case .composite(let pass, _) where $0.combinesInputsPointwise:
+                    return pass.source < slot || pass.backdrop < slot
+                default: return false
+                }
             }
             preciseContent = readsContent && layer.filters.prefix(slot).usesPageInputPrecision
                 && remaining.usesPageInputPrecision
