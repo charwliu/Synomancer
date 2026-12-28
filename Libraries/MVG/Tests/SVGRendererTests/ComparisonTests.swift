@@ -7589,11 +7589,24 @@ extension ComparisonTests {
     }
 
     func testSmallClippedImageTileDiskCoverage() async throws {
-        // Clip the output across a repeated disk, leaving the tile source intact.
+        try await checkBoundedImageTile(.clipped)
+    }
+
+    func testSmallMaskedImageTileDiskCoverage() async throws {
+        try await checkBoundedImageTile(.alpha)
+        try await checkBoundedImageTile(.luminance)
+    }
+
+    private enum TileBoundary: String {
+        case clipped, alpha, luminance
+    }
+
+    private func checkBoundedImageTile(_ boundary: TileBoundary) async throws {
+        // Cut across a repeated disk, leaving the tile source intact.
         for replacement in [false, true] {
             let image = replacement ? "ink" : "opaque"
             let (ink, matte) = replacement ? ("image", "SourceGraphic") : ("SourceGraphic", "image")
-            try await checkTiledDisks("clipped-\(image)-tile", [
+            try await checkTiledDisks("\(boundary.rawValue)-\(image)-tile", [
                 (-8, 8, "feOffset in='disk' dx='-8' dy='8'"),
                 (8, -8, "feOffset in='disk' dx='8' dy='-8'")
             ], setup: """
@@ -7604,15 +7617,33 @@ extension ComparisonTests {
                 """, definitions: """
                 <rect id="opaque" width="128" height="96" fill="lime"/>
                 <rect id="corner" width="12" height="12" fill="red"/>
-                """, diskAsImage: replacement, clipWidth: 103)
+                """, diskAsImage: replacement, boundary: boundary)
         }
     }
 
     private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)],
                                  setup: String = "", definitions: String = "", diskAsImage: Bool = false,
-                                 clipWidth: Int? = nil) async throws {
-        let clip = clipWidth.map { "<clipPath id='crop'><rect width='\($0)' height='96'/></clipPath>" } ?? ""
-        let attribute = clipWidth == nil ? "" : "clip-path='url(#crop)'"
+                                 boundary: TileBoundary? = nil) async throws {
+        let clip: String
+        let attribute: String
+        switch boundary {
+        case nil:
+            clip = ""
+            attribute = ""
+        case .clipped:
+            clip = "<clipPath id='crop'><rect width='103' height='96'/></clipPath>"
+            attribute = "clip-path='url(#crop)'"
+        case .some(let mode):
+            // Opaque black passes an alpha mask but blocks a luminance mask.
+            let shapes = mode == .alpha
+                ? "<rect width='103' height='96' fill='black'/>"
+                : "<rect width='128' height='96' fill='black'/><rect width='103' height='96' fill='white'/>"
+            clip = """
+                <mask id="crop" mask-type="\(mode.rawValue)" maskUnits="userSpaceOnUse"
+                      x="0" y="0" width="128" height="96">\(shapes)</mask>
+                """
+            attribute = "mask='url(#crop)'"
+        }
         let ink: SIMD4<Double> = [51, 153, 221, 255]
         for alpha in [1.0, 0.8] {
             let disk = #"<circle cx="64" cy="48" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
@@ -7645,7 +7676,7 @@ extension ComparisonTests {
                             // Wrap into the declared cell before undoing the translation.
                             let i = 43 + (x - 43 + 2 * 40) % 40 - dx
                             let j = 27 + (y - 27 + 40) % 40 - dy
-                            let visible = x < (clipWidth ?? 128)
+                            let visible = boundary == nil || x < 103
                             let area = visible ? diskCoverage(radius: 15, left: abs(Double(i) - 63.5) - 0.5,
                                                               bottom: abs(Double(j) - 47.5) - 0.5) : 0
                             for c in ink.indices {

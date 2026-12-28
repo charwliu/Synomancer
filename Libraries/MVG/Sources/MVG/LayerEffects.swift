@@ -408,12 +408,6 @@ extension PageReplay {
         let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                   textAntialiasing: options.textAntialiasing)
-        // Select the source raster precision independently of the sampling border.
-        // A leading feImage can leave a zero-offset placeholder, so keep the
-        // distinction between replacement inputs and source aliases.
-        // Output clipping happens after filtering. It must not reduce the
-        // precision of the source or the named inputs sampled by the filter.
-        let unmasked = layer.mask == nil
         func raster(_ list: DisplayList, crop: Rect2D?, isCoverage: Bool = false,
                     pagePrecision: Bool = false) throws -> LayerRaster {
             guard let child = plan.children[list.id] else { throw MVGError.invalidResource }
@@ -431,6 +425,8 @@ extension PageReplay {
             }
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
+        // Output clips and masks run after filtering, so neither should
+        // change the curve precision of the source or named filter inputs.
         // A replacement installs a surface, not a zero-offset filter.
         // Skip later placeholders without renumbering saved operands.
         let operationsAfter = { (slot: Int) in
@@ -441,7 +437,7 @@ extension PageReplay {
         // Displacement, blending and compositing can read retained content before
         // a later offset or tile consumes the combined result.
         let preciseContent: Bool
-        if unmasked, let slot = layer.inputs.keys.min(), layer.filters.indices.contains(slot) {
+        if let slot = layer.inputs.keys.min(), layer.filters.indices.contains(slot) {
             let remaining = operationsAfter(slot)
             let finalPair = layer.inputs.count == 1 && remaining.last?.combinesInputsPointwise == true
             let readsContent = finalPair || remaining.contains {
@@ -460,7 +456,7 @@ extension PageReplay {
             preciseContent = readsContent && layer.filters.prefix(slot).usesPageInputPrecision
                 && remaining.usesPageInputPrecision
         } else {
-            preciseContent = unmasked && layer.inputs.isEmpty && layer.filters.usesPageInputPrecision
+            preciseContent = layer.inputs.isEmpty && layer.filters.usesPageInputPrecision
         }
         let content = try raster(layer.content, crop: layer.inputClips == nil ? region : layer.inputClips?.source,
                                  pagePrecision: preciseContent)
@@ -470,7 +466,7 @@ extension PageReplay {
         for (slot, list) in layer.inputs {
             guard layer.filters.indices.contains(slot) else { throw MVGError.invalidResource }
             // The input slot replaces its placeholder. Only subsequent steps act on this surface.
-            let precise = unmasked && operationsAfter(slot).usesPageInputPrecision
+            let precise = operationsAfter(slot).usesPageInputPrecision
             inputs[slot] = try raster(list, crop: layer.inputClips == nil ? region : layer.inputClips?.inputs[slot],
                                       pagePrecision: precise)
         }
