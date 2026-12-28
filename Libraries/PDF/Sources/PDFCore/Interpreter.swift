@@ -658,7 +658,14 @@ final class Interpreter {
                     }
                 case "BI":
                     try arity(0)
-                    try inlineStencil(&lexer)
+                    guard !inside else { throw PDFUnsupported("inline image in text") }
+                    try inlineImage(&lexer, resources: resources)
+                    if depth == 0 {
+                        corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm))
+                        movement?.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
+                                      matrix: state.ctm, bounds: CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm),
+                                      kind: .image)
+                    }
                     operandStart = lexer.i
                 case "sh":
                     try arity(1)

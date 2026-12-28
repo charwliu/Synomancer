@@ -2116,6 +2116,75 @@ final class ProgramTests: XCTestCase {
         XCTAssertFalse(glyph.stencil)
     }
 
+    func testInlineRasterSamplesAndBoundaries() throws {
+        func pixels(_ body: String) throws -> [UInt8] {
+            let scene = try program(fixture("q 20 0 0 20 20 30 cm BI \(body) EI Q"))
+            return try XCTUnwrap(scene.resources.images.values.first).bytes
+        }
+        let gray = "/W 3 /H 2 /CS /G /BPC 2 /D [1 0] /F /AHx ID 1BE4>"
+        XCTAssertEqual(try pixels(gray), [255,170,85,0,85,170].flatMap { (v: UInt8) in [v,v,v,255] })
+        XCTAssertEqual(try pixels("/W 2 /H 1 /CS /RGB /BPC 16 /F [/AHx] ID FFFF8000000000000000FFFF>"),
+                       [255,128,0,255, 0,0,255,255])
+        XCTAssertEqual(try pixels("/W 3 /H 1 /CS [/I /RGB 1 <FF00000000FF>] /BPC 1 /F /AHx ID 40>"),
+                       [255,0,0,255, 0,0,255,255, 255,0,0,255])
+        let header = "/W 2 /H 1 /CS /RGB /BPC 8 "
+        XCTAssertEqual(try pixels(header + "ID A EI B"), [65,32,69,255, 73,32,66,255])
+        var runs = fixture("BI " + header + "/F /RL ID 1234567 EI")
+        let range = try XCTUnwrap(runs.range(of: Data("1234567".utf8)))
+        runs.replaceSubrange(range, with: [2,255,0,0,254,127,128])
+        let scene = try program(runs)
+        XCTAssertEqual(scene.resources.images.values.first?.bytes, [255,0,0,255, 127,127,127,255])
+        runs[range.lowerBound + 4] = 253
+        XCTAssertThrowsError(try program(runs))
+        for suffix in ["ID ABC", "/D [1 0] ID ABCDEF", "/IM true ID A", "/F /AHx ID FFFF>",
+                       "/F /AHx ID FF00000000FF00>", "/ColorSpace /G ID AB"] {
+            XCTAssertThrowsError(try pixels(header + suffix), suffix)
+        }
+    }
+
+    @MainActor func testInlineImageEditingAndRedaction() async throws {
+        let draw = "q 20 0 0 12 16 22 cm BI /W 2 /H 1 /CS /RGB /BPC 8 ID A EI B EI Q"
+        let source = fixture(draw + " BT /G 12 Tf 20 52 Td (ABC) Tj ET", rotation: 90, baseFont: "Helvetica")
+        let editor = try PDFEditingDocument(data: source)
+        let images = try await editor.pageImages(page: 1)
+        let image = try XCTUnwrap(images.first)
+        XCTAssertEqual(image.bounds, CGRect(x: 12, y: 8, width: 12, height: 20))
+        try await editor.updatePageImage(image, offset: CGSize(width: 4, height: 3))
+        let moved = await editor.data
+        let reopened = try PDFEditingDocument(data: moved)
+        let items = try await reopened.pageImages(page: 1)
+        let item = try XCTUnwrap(items.first)
+        XCTAssertEqual(item.bounds, image.bounds.offsetBy(dx: 4, dy: 3))
+        XCTAssertEqual(try program(moved).resources.images.values.first?.bytes, [65,32,69,255, 73,32,66,255])
+        let context = try XCTUnwrap(CGContext(data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.setFillColor(CGColor(srgbRed: 0, green: 1, blue: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: 4, height: 4))
+        try await reopened.updatePageImage(item, replacement: PDFStampImage(XCTUnwrap(context.makeImage())))
+        let replaced = await reopened.data
+        XCTAssertEqual(try program(replaced).resources.images.values.first?.width, 4)
+        let replacements = try await reopened.pageImages(page: 1)
+        try await reopened.deletePageImage(XCTUnwrap(replacements.first))
+        let deleted = await reopened.data
+        XCTAssertTrue(try program(deleted).resources.images.isEmpty)
+        for data in [source, moved, replaced, deleted] {
+            XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, "ABC")
+        }
+        let clean = try PDFRedactedCopy(source: source, pageCount: 1,
+            regions: [1: [CGRect(x: 15, y: 21, width: 22, height: 14)]], style: .erase).data
+        XCTAssertTrue(try program(clean).resources.images.isEmpty)
+        XCTAssertNil(clean.range(of: Data("A EI B".utf8)))
+        let tile = try await PDFMetalDocument(data: source).render(page: 1, pixels: CGSize(width: 120, height: 160))
+        var pixel = [UInt8](repeating: 0, count: 4)
+        tile.texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(36, 26, 1, 1), mipmapLevel: 0)
+        XCTAssertEqual(pixel[1], 32, accuracy: 1)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            for (label, data) in [("moved", moved), ("replaced", replaced), ("deleted", deleted), ("erased", clean)] {
+                try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("inline-\(label).pdf"))
+            }
+        }
+    }
+
     func testInlineStencilFiltersAndRowPadding() throws {
         let header = "0 1 0 rg BI /W 3 /H 2 /IM true /BPC 1 "
         let raw = fixture(header + "ID EI EI")

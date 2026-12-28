@@ -92,7 +92,12 @@ extension PDFEditingDocument {
             else { throw PDFUnsupported("image outside page or singular transform") }
             desired = target
             let t = target.concatenating(base.inverted())
-            let values = try [t.a, t.b, t.c, t.d, t.tx, t.ty].map(numberString).joined(separator: " ")
+            // An offset in page points may be a repeating fraction in image space.
+            // Preserve it through the inverse transform without PDF exponent syntax.
+            let values = try [t.a, t.b, t.c, t.d, t.tx, t.ty].map { value in
+                guard value.isFinite, abs(value) < 1e7 else { throw PDFUnsupported("image coordinates") }
+                return String(format: "%.17f", Double(value))
+            }.joined(separator: " ")
             let command = Data("\nq \(values) cm\n".utf8) + draw + Data("\nQ\n".utf8)
             if id == nil {
                 content = Data("q\n".utf8) + content + Data("\nQ\n".utf8) + command

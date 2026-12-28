@@ -234,6 +234,8 @@ extension PageProgram {
                 let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
                 let bounds = unit.applying(t)
                 guard clip.intersects(bounds) else { return }
+                let cuts = try hits(bounds)
+                if cuts.contains(where: { $0.contains(bounds) }) { return }
                 guard (t.a == 0 && t.d == 0) || (t.b == 0 && t.c == 0),
                       abs(t.a * t.d - t.b * t.c) > 1e-12 else { throw PDFUnsupported("skewed image") }
                 let image = try resources.image(id)
@@ -253,7 +255,6 @@ extension PageProgram {
                         }
                     }
                 }
-                let cuts = try hits(bounds)
                 for cut in cuts {
                     let area = cut.applying(grid).integral.intersection(pixels)
                     guard !area.isEmpty else { throw PDFUnsupported("redaction image mapping") }
