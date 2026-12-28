@@ -57,6 +57,7 @@ final class Interpreter {
     var type3Stencil: Bool?
     // Count every decoded glyph even when a CharProc hides its local text.
     private var expandedGlyphs = 0
+    var textClips = [Int: [TextClipGlyph]]()
     var procedureRanges = [Int: Int]()
     var commands = [PageCommand]()
     var reading = false
@@ -105,6 +106,7 @@ final class Interpreter {
         // All clipping glyphs in one text object form a single nonzero
         // path. Intersect with the graphics clip only at ET.
         var textClip: CGMutablePath?
+        var clipGlyphs = [TextClipGlyph]()
         var marked = [Int]()
         func move(_ x: Double, _ y: Double) {
             line = line.translatedBy(x: x, y: y)
@@ -188,7 +190,17 @@ final class Interpreter {
                         if clips, let outline {
                             if textClip == nil { textClip = CGMutablePath() }
                             if !outline.isEmpty {
-                                textClip?.addPath(try GraphicsCG.path(outline), transform: t)
+                                let path = try GraphicsCG.path(outline)
+                                textClip?.addPath(path, transform: t)
+                                // A clip is a union of glyphs, not a single character.
+                                // Only semantic replay needs the individual outlines.
+                                if scale == nil, maskDepth == 0 {
+                                    var transform = t
+                                    let glyph = try require(path.copy(using: &transform))
+                                    let pen = state.strokesText ? try strokeStyle() : nil
+                                    clipGlyphs.append(TextClipGlyph(path: try GraphicsCG.path(glyph),
+                                                                    pen: pen?.style, space: pen?.space))
+                                }
                             }
                         }
                         if visible && outline?.isEmpty != true {
@@ -396,6 +408,10 @@ final class Interpreter {
                     guard inside else { throw PDFUnsupported("ET") }
                     inside = false
                     if let accumulated = textClip {
+                        if !clipGlyphs.isEmpty {
+                            textClips[commands.count] = clipGlyphs
+                            clipGlyphs = []
+                        }
                         commands.append(.clip(try GraphicsCG.path(accumulated), .nonZero))
                         textClip = nil
                     }

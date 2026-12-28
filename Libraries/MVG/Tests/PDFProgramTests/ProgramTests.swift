@@ -4033,8 +4033,8 @@ final class ProgramTests: XCTestCase {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
         let font = try Data(contentsOf: root.appendingPathComponent("Tests/Fixtures/PDFVariableCFF2.otf"))
-        return fixture(body, rotation: angle, annotation: "/Resources << /Font << /T 10 0 R >> >>",
-            font: font, openType: true, extraObjects: ["""
+        return fixture(body, rotation: angle, annotation: "/Resources << /Font << /T 10 0 R >> /XObject << /Im 8 0 R >> >>",
+            font: font, openType: true, rgb: true, extraObjects: ["""
             << /Type /Font /Subtype /Type1 /BaseFont /PDFTest-Regular /Encoding /WinAnsiEncoding
             /FirstChar 65 /LastChar 66 /Widths [600 600]
             /FontDescriptor << /Type /FontDescriptor /FontName /PDFTest-Regular /Flags 32
@@ -4487,7 +4487,87 @@ extension ProgramTests {
         XCTAssertEqual(rectangles.count, 3)
     }
 
-    func testNativeRedactionCutsPathsAndRejectsComplexClips() throws {
+    @MainActor func testNativeRedactionRemovesTextClipGlyphs() async throws {
+        func render(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for mode in 4...7 {
+            for rotation in [0, 90, 180, 270] {
+                func document(_ body: String) throws -> Data {
+                    try textModeFixture("""
+                        q 2 w BT /T 20 Tf \(mode) Tr \(body) ET
+                        0 0 1 rg 8 10 80 60 re f Q 0 g 65 22 5 5 re f
+                        """, angle: rotation)
+                }
+                let mark = CGRect(x: mode == 5 || mode == 6 ? 12.2 : 14, y: 46, width: 0.3, height: 2)
+                let source = try document("12 42 Td (B) Tj [(A)] TJ")
+                let copy = try PDFRedactedCopy(source: source, pageCount: 1, regions: [1: [mark]], style: .erase)
+                let expected = try PDFRedactedCopy(source: document("24 42 Td (A) Tj"), pageCount: 1,
+                                                   regions: [1: [mark]], style: .erase)
+                let scene = try program(copy.data)
+                XCTAssertTrue(scene.glyphs.isEmpty)
+                XCTAssertTrue(scene.resources.images.isEmpty)
+                XCTAssertEqual(try PDFReadingSnapshot(data: copy.data).text(1).text, "")
+                let actual = try await render(copy.data)
+                let reference = try await render(expected.data)
+                XCTAssertEqual(actual, reference, "mode \(mode), rotation \(rotation)")
+                XCTAssertGreaterThan(actual.filter { $0 == 0 }.count, 900)
+                if rotation == 0, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("text-clip-\(mode).pdf"))
+                }
+            }
+        }
+    }
+
+    @MainActor func testNativeRedactionEmptyAndNestedClips() async throws {
+        func rendered(_ body: String, mark: CGRect) async throws -> Data {
+            let source = try textModeFixture("q \(body) Q 65 22 5 5 re f")
+            let copy = try PDFRedactedCopy(source: source, pageCount: 1, regions: [1: [mark]], style: .erase)
+            let image = try await PDFMetalDocument(data: copy.data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let hit = CGRect(x: 14, y: 46, width: 1, height: 1)
+        let empty = try await rendered("BT /T 20 Tf 7 Tr 12 42 Td (B) Tj ET 8 10 80 60 re f", mark: hit)
+        let blank = try await rendered("", mark: hit)
+        XCTAssertEqual(empty, blank)
+
+        let outside = CGRect(x: 75, y: 20, width: 2, height: 2)
+        let clipped = try await rendered("12 15 55 40 re 28 28 15 12 re W* n 16 20 40 30 re W n 10 10 60 60 re f", mark: outside)
+        let expected = try await rendered("16 20 40 30 re 28 28 15 12 re f*", mark: outside)
+        XCTAssertEqual(clipped, expected)
+        XCTAssertNotEqual(clipped, blank)
+    }
+
+    @MainActor func testNativeRedactionSanitizesTextClippedImages() async throws {
+        let source = try textModeFixture("""
+            q BT /T 20 Tf 7 Tr 12 42 Td (BA) Tj ET
+            24 0 0 12 12 42 cm /Im Do Q
+            """)
+        // The mark hits B above the image. The first sample must still
+        // disappear because the surviving A only exposes the second one.
+        let copy = try PDFRedactedCopy(source: source, pageCount: 1,
+            regions: [1: [CGRect(x: 16, y: 55, width: 1, height: 0.5)]], style: .blackout)
+        let scene = try program(copy.data)
+        let image = try XCTUnwrap(scene.resources.images.values.first)
+        XCTAssertEqual(image.width, 2)
+        XCTAssertEqual(image.height, 1)
+        XCTAssertEqual(Array(image.bytes.prefix(4)), [0, 0, 0, 0])
+        XCTAssertEqual(Array(image.bytes.suffix(4)), [171, 205, 239, 255])
+        let tile = try await PDFMetalDocument(data: copy.data).render(page: 1, pixels: CGSize(width: 320, height: 240))
+        func pixel(_ x: Int) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            tile.texture.getBytes(&bytes, bytesPerRow: 4, from: MTLRegionMake2D((x - 8) * 4, 96, 1, 1), mipmapLevel: 0)
+            return bytes
+        }
+        XCTAssertEqual(pixel(17), [255, 255, 255, 255])
+        XCTAssertEqual(pixel(30), [239, 205, 171, 255])
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("text-clip-image.pdf"))
+        }
+    }
+
+    func testNativeRedactionCutsPathsAndComplexClips() throws {
         let mark = CGRect(x: 20, y: 20, width: 6, height: 6)
         let result = try PDFRedactedCopy(source: fixture("q /A gs 10 10 m 70 20 l 30 50 l h f Q"), pageCount: 1,
                                          regions: [1: [mark]], style: .erase)
@@ -4497,10 +4577,13 @@ extension ProgramTests {
             return elements.count > 8
         })
         let data = fixture("10 10 m 70 20 l 30 50 l h W n 8 10 80 60 re f")
-        XCTAssertThrowsError(try PDFRedactedCopy(source: data, pageCount: 1,
-            regions: [1: [mark]], style: .erase)) { error in
-            XCTAssertTrue(String(describing: error).contains("page 1"))
-        }
+        let clipped = try PDFRedactedCopy(source: data, pageCount: 1, regions: [1: [mark]], style: .erase)
+        let vector = try program(clipped.data)
+        XCTAssertTrue(vector.resources.images.isEmpty)
+        XCTAssertTrue(vector.commands.contains {
+            if case .path(let elements, _) = $0 { return elements.count > 8 }
+            return false
+        })
         let raster = try PDFRedactedCopy(source: data, pageCount: 1, regions: [1: [mark]],
                                          style: .erase, resolution: .dpi300)
         XCTAssertFalse(raster.data.isEmpty)

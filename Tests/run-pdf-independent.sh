@@ -174,6 +174,24 @@ def page_order(path):
 def decoded(path, ref):
     return subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(path)])
 
+for suffix in ("4", "5", "6", "7", "image"):
+    path = Path(sys.argv[1]) / f"text-clip-{suffix}.pdf"
+    doc = subprocess.check_output(["qpdf", "--json", str(path)])
+    assert all(token not in doc for token in (b'"/Prev"', b'"/Font"', b'"/ToUnicode"', b'PDFTest-Regular')), path
+    assert path.read_bytes().count(b"%%EOF") == 1
+    page, = json.loads(doc)["pages"]
+    tokens = b" ".join(decoded(path, ref) for ref in page["contents"]).split()
+    assert b"BT" not in tokens and b"l" in tokens
+    if suffix == "image":
+        image, = page["images"]
+        assert (image["width"], image["height"]) == (2, 1)
+        assert decoded(path, image["object"]) == bytes.fromhex("000000abcdef")
+    else:
+        assert not page["images"]
+    if shutil.which("pdftotext"):
+        assert not subprocess.check_output(["pdftotext", str(path), "-"]).strip(), path
+print("Verified sanitized text clips, resources and raw RGB")
+
 # The protected fixture is 2 x 1 inches. Check the ink below the midline
 # and the corresponding blank area above it in the raw, top-down RGB rows.
 for dpi in (150, 300):

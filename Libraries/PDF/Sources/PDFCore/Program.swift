@@ -69,12 +69,19 @@ public struct PageSpan: Sendable {
     public internal(set) var glyphRange: Range<Int>
 }
 
+struct TextClipGlyph: Sendable {
+    let path: [PathElement2D]
+    let pen: StrokeStyle?
+    let space: PDFStrokeSpace?
+}
+
 public struct PageProgram: Sendable {
     public let spans: [PageSpan]
     public let geometry: PageGeometry
     public let masks: [PDFSoftMask]
     public let commands: [PageCommand]
     let procedureRanges: [Int: Int]
+    let textClips: [Int: [TextClipGlyph]]
     public let glyphs: [PageGlyph]
     public let resources: ResourceTable
 
@@ -102,6 +109,7 @@ public struct PageProgram: Sendable {
         // Semantic programs do not batch outlines or remove deferred spaces.
         // Their command indices remain stable for whole-glyph redaction.
         procedureRanges = engine.procedureRanges
+        textClips = engine.textClips
         spans = engine.spans
         // A deferred empty outline (usually a space) advances the text
         // matrix but must not introduce a draw or break an atlas group.
