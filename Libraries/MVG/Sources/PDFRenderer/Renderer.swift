@@ -70,6 +70,7 @@ public actor PDFMetalDocument {
         let angle: Int32
         let pixels: CGSize
         let annotations: AnnotationMode
+        let displayZoom: CGFloat?
     }
     private var last: (Key, CompiledScene)?
     private var prepared: PreparedScene?
@@ -117,15 +118,19 @@ public actor PDFMetalDocument {
     }
 
     func render(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
-                pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode) async throws -> RenderedTile {
+                pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
+                displayZoom: CGFloat? = nil) async throws -> RenderedTile {
         try Task.checkCancellation()
         guard annotations != .print || document.allowsPrinting else { throw PDFUnsupported("printing denied") }
         guard number > 0, number <= document.numberOfPages, let page = document.page(at: number) else {
             throw PDFUnsupported("page index")
         }
         let geometry = try PageGeometry(page, box: box, rotation: rotation)
+        // Identical output pixels can represent different viewport scales.
+        // A fixed-size appearance changes even when the page grid is unchanged.
+        let zoom = annotations == .screen ? displayZoom : nil
         let key = Key(page: number, box: box.rawValue, angle: rotation ?? page.rotationAngle,
-                      pixels: pixels, annotations: annotations)
+                      pixels: pixels, annotations: annotations, displayZoom: zoom)
         let bounds = CGRect(origin: .zero, size: pixels)
         let rect = region ?? bounds
         guard pixels.width > 0, pixels.height > 0, max(pixels.width, pixels.height) < 1e7,
@@ -150,7 +155,7 @@ public actor PDFMetalDocument {
             try Task.checkCancellation()
             let list = try autoreleasepool {
                 try record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
-                                       annotations: annotations), pixels: pixels)
+                                       annotations: annotations, displayZoom: zoom), pixels: pixels)
             }
             try Task.checkCancellation()
             scene = try await driverTask.value.compilePDF(list)
@@ -557,7 +562,8 @@ extension PDFMetalDocument {
             guard let image = context.makeImage() else { throw PDFUnsupported("Quartz pixels") }
             return image
         }
-        let tile = try await render(page: number, pixels: full, region: region, annotations: annotations)
+        let tile = try await render(page: number, pixels: full, region: region, annotations: annotations,
+                                    displayZoom: displayZoom)
         try Task.checkCancellation()
         var pixels = Data(count: w * h * 4)
         pixels.withUnsafeMutableBytes { raw in

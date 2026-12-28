@@ -75,8 +75,12 @@ final class ViewerCompatibilityTests: XCTestCase {
                 password: nil)
             for zoom in [CGFloat(1), 2] {
                 let display = try await viewer.displayImage(1, width: viewer.sizes[0].width * zoom * 2, displayScale: 2)
-                XCTAssertEqual(display.backend, .quartz)
+                XCTAssertEqual(display.backend, .mvg)
                 let image = display.image
+                let reference = try await viewer.displayImage(1, width: viewer.sizes[0].width * zoom * 2,
+                                                              displayScale: 2, backend: .quartz)
+                XCTAssertEqual(try XCTUnwrap(image.dataProvider?.data) as Data,
+                               try XCTUnwrap(reference.image.dataProvider?.data) as Data)
                 let pixels = try XCTUnwrap(image.dataProvider?.data)
                 let data = try XCTUnwrap(CFDataGetBytePtr(pixels))
                 var ink = CGRect.null
@@ -87,6 +91,39 @@ final class ViewerCompatibilityTests: XCTestCase {
                 }
                 let origin = angle == 0 ? CGPoint(x: 16, y: 30) : CGPoint(x: 30, y: 16)
                 XCTAssertEqual(ink, CGRect(x: origin.x * zoom * 2, y: origin.y * zoom * 2, width: 40, height: 20))
+            }
+        }
+    }
+
+    func testFixedAppearancesRespectDisplayScaleInSceneCache() async throws {
+        for flags in [8, 16, 24] {
+            for appearance in ["/AP << /N 5 0 R >>", "/IC [0 0 0] /C [0 0 0] /Border [0 0 0]"] {
+                let bytes = fixture("", rotation: 90, form: "0 g 0 0 10 10 re f",
+                    annotation: "/Annots [<< /Type /Annot /Subtype /Square /F \(flags) /Rect [24 30 44 40] \(appearance) >>]")
+                let viewer = try await ViewerRevision.open(URL(fileURLWithPath: "/unused"),
+                    snapshot: .init(data: bytes, prefix: bytes.count, diskLength: bytes.count, readOnly: true, write: nil),
+                    password: nil)
+                // Same 120x160 grid at 2x magnification on a 1x screen,
+                // then 1x on a 2x screen. Repeat to catch stale prepared scenes.
+                for scale in [CGFloat(1), 2, 1] {
+                    let display = try await viewer.displayImage(1, width: 120, displayScale: scale)
+                    XCTAssertEqual(display.backend, .mvg)
+                    let image = display.image
+                    let data = try XCTUnwrap(image.dataProvider?.data) as Data
+                    let factor = flags & 8 == 0 ? 2 : Int(scale)
+                    let expected = flags & 16 == 0
+                        ? CGRect(x: 60 - 10 * factor, y: 32, width: 10 * factor, height: 20 * factor)
+                        : CGRect(x: 60, y: 32, width: 20 * factor, height: 10 * factor)
+                    var ink = CGRect.null
+                    for y in 0..<image.height {
+                        for x in 0..<image.width where data[y * image.bytesPerRow + x * 4] < 128 {
+                            ink = ink.union(CGRect(x: x, y: y, width: 1, height: 1))
+                        }
+                    }
+                    XCTAssertEqual(ink, expected, "flags \(flags), scale \(scale), \(appearance)")
+                    let quartz = try await viewer.displayImage(1, width: 120, displayScale: scale, backend: .quartz)
+                    XCTAssertEqual(data, try XCTUnwrap(quartz.image.dataProvider?.data) as Data)
+                }
             }
         }
     }

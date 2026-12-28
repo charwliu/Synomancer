@@ -81,8 +81,8 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
         var forms = [(PDFObjectReference, CGAffineTransform)]()
         for (i, appearance) in visible {
             switch appearance {
-            case .generated(let drawing):
-                forms.append((try drawing.write(to: store), .identity))
+            case .generated(let drawing, let transform):
+                forms.append((try drawing.write(to: store), transform))
             case .form(_, let state, let transform):
                 let fields = try store.dictionary(items[i])
                 let ap = try store.dictionary(require(fields["AP"]))

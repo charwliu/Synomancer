@@ -288,21 +288,24 @@ extension Interpreter {
 extension Interpreter {
     /// Map a static normal appearance's transformed BBox into the annotation Rect.
     /// A page-level clip or color must not leak into the annotation layer.
-    func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool, defaults: Dict?) throws {
+    func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool, defaults: Dict?,
+                     displayZoom: CGFloat?) throws {
+        let viewport = displayZoom.map { (geometry, $0) }
         guard CGPDFArrayGetCount(annotations) <= 4096 else { throw PDFUnsupported("annotation count") }
         commands.insert(.save, at: 0)
         commands.append(.restore)
         for i in 0..<CGPDFArrayGetCount(annotations) {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults) else { continue }
+            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
+                                                       viewport: viewport) else { continue }
             state = State()
             switch appearance {
             case .form(let stream, _, let transform):
                 state.ctm = transform.concatenating(geometry.userToPage)
                 try object(stream, nil, 0)
-            case .generated(let drawing):
-                var t = geometry.userToPage
+            case .generated(let drawing, let transform):
+                var t = transform.concatenating(geometry.userToPage)
                 state.ctm = t
                 state.fill = .solid(try SRGBA(0, 0, 0, drawing.alpha))
                 state.stroke = state.fill
@@ -317,7 +320,7 @@ extension Interpreter {
 
 enum AnnotationAppearance {
     case form(Stream, String?, CGAffineTransform)
-    case generated(GeneratedAppearance)
+    case generated(GeneratedAppearance, CGAffineTransform)
 }
 
 func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
@@ -337,12 +340,29 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     if viewport != nil, name(item, "Subtype") == "Link",
        let ap = dict(item, "AP"), CGPDFDictionaryGetCount(ap) == 0,
        let color = list(item, "C"), CGPDFArrayGetCount(color) == 0 { return nil }
-    let fixedNote = viewport != nil && flags & 0x118 == 0x18
-        && name(item, "Subtype") == "Text" && has(item, "AP")
-    guard (flags & 0x118 == 0 || fixedNote), !has(item, "OC"), !has(item, "BM") else {
+    guard flags & 0x100 == 0, flags & 0x18 == 0 || viewport != nil, !has(item, "OC"), !has(item, "BM") else {
         throw PDFUnsupported("annotation visibility or blending")
     }
-    if !has(item, "AP") { return .generated(try GeneratedAppearance(item, defaults: defaults)) }
+    // Anchor the upper-left corner in PDF user space. NoZoom cancels
+    // viewer magnification only. NoRotate also cancels page rotation.
+    func adjustment(_ rect: CGRect) throws -> CGAffineTransform {
+        guard flags & 0x18 != 0, let (geometry, zoom) = viewport else { return .identity }
+        guard zoom.isFinite, zoom > 0, (1 / zoom).isFinite else { throw PDFUnsupported("annotation zoom") }
+        let scale = flags & 8 == 0 ? 1 : 1 / zoom
+        let origin = CGPoint(x: rect.minX, y: rect.maxY)
+        if flags & 16 == 0 {
+            return CGAffineTransform(translationX: origin.x, y: origin.y)
+                .scaledBy(x: scale, y: scale).translatedBy(x: -origin.x, y: -origin.y)
+        }
+        let anchor = origin.applying(geometry.userToPage)
+        return CGAffineTransform(translationX: anchor.x, y: anchor.y)
+            .scaledBy(x: scale, y: -scale).translatedBy(x: -origin.x, y: -origin.y)
+            .concatenating(geometry.userToPage.inverted())
+    }
+    if !has(item, "AP") {
+        let drawing = try GeneratedAppearance(item, defaults: defaults)
+        return .generated(drawing, try adjustment(drawing.rect))
+    }
     // An explicit appearance carries its own opacity. CA is used only
     // when constructing the missing normal appearance.
     // Buttons often store one normal appearance per export state.
@@ -367,17 +387,7 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     let transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
         .scaledBy(x: rect.width / mapped.width, y: rect.height / mapped.height)
         .translatedBy(x: -mapped.minX, y: -mapped.minY)
-    if fixedNote, let (geometry, zoom) = viewport {
-        // NoZoom + NoRotate. Keep the upper-left anchor in page space and
-        // draw the normal appearance upright at its original point size.
-        guard zoom.isFinite, zoom > 0, (1 / zoom).isFinite else { throw PDFUnsupported("note zoom") }
-        let anchor = CGPoint(x: rect.minX, y: rect.maxY).applying(geometry.userToPage)
-        let upright = CGAffineTransform(translationX: anchor.x, y: anchor.y)
-            .scaledBy(x: 1 / zoom, y: -1 / zoom)
-            .translatedBy(x: -rect.minX, y: -rect.maxY)
-        return .form(normal, stateName, transform.concatenating(upright).concatenating(geometry.userToPage.inverted()))
-    }
-    return .form(normal, stateName, transform)
+    return .form(normal, stateName, transform.concatenating(try adjustment(rect)))
 }
 
 private func indexedImageSpace(_ space: List) throws -> Operand {

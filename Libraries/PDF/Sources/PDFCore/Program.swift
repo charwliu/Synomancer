@@ -99,13 +99,14 @@ public struct PageProgram: Sendable {
     }
 
     @_spi(PDFRendering) public init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
-                 annotations: AnnotationMode = .screen) throws {
+                 annotations: AnnotationMode = .screen, displayZoom: CGFloat? = nil) throws {
         self.geometry = geometry
         let engine = try Self.interpret(page, geometry, cache, pixels)
         let d = try require(page.dictionary)
         if annotations != .omitted, has(d, "Annots") {
             try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
-                                   defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") })
+                                   defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
+                                   displayZoom: annotations == .screen ? displayZoom : nil)
         }
         for (face, batch) in engine.batches {
             var bitmaps = Set<GlyphID>()
