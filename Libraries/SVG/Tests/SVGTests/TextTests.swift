@@ -1765,3 +1765,22 @@ extension TextTests {
         }
     }
 }
+
+extension TextTests {
+    func testAlternateGlyphAndLigatureKeepSourceAndAdvance() throws {
+        let parts = try layouts(scene("""
+        <defs><font horiz-adv-x="5"><font-face font-family="Boxes" units-per-em="10"/>
+          <glyph unicode="A" d="M0 0H3V5H0Z"/>
+          <glyph unicode="AA" horiz-adv-x="8" d="M0 0H7V3H0Z"/>
+          <glyph id="tall" horiz-adv-x="6" d="M0 0H4V8H0Z"/>
+        </font><altGlyphDef id="alt"><glyphRef href="#tall"/></altGlyphDef></defs>
+        <text font-family="Boxes" font-size="20" x="60" y="24" text-anchor="end"><altGlyph href="#alt">X</altGlyph>
+        <altGlyph href="#missing">A</altGlyph>AA</text>
+        """))
+        let runs = parts.flatMap { $0.text.runs }
+        XCTAssertEqual(parts.first?.geometry.mapping.coverage.source.text, "XAAA")
+        XCTAssertEqual(parts.flatMap { $0.geometry.mapping.clusters.map(\.source.bounds) }, [0..<1, 1..<2, 2..<4])
+        XCTAssertEqual(runs.map { $0.runToUser.tx + $0.glyphs[0].position.x }, [22, 34, 44])
+        XCTAssertEqual(runs.flatMap(\.glyphs).map(\.advance.x), [12, 10, 16])
+    }
+}

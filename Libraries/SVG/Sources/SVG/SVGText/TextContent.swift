@@ -325,6 +325,9 @@ final class TextContent {
         func collectRun(_ text: String) throws {
             let lower = positions.count
             for scalar in text.unicodeScalars {
+                // SVG 1.1 default processing deletes line breaks before
+                // collapsing tabs and spaces, including between inline glyphs.
+                if !pre && style["white-space"] == nil && (scalar == "\n" || scalar == "\r") { continue }
                 let whitespace = scalar == " " || scalar == "\n" || scalar == "\r" || scalar == "\t"
                 // Keep a collapsed space in its original style and position
                 // list. Deferring it to the next span would consume that span's x/y.

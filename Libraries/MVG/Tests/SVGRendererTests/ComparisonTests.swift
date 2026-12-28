@@ -9768,3 +9768,48 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testOutlineSubstitutionAndSpacingPixels() throws {
+        let defs = """
+        <defs><font horiz-adv-x="5"><font-face font-family="Boxes" units-per-em="10"/>
+          <glyph unicode="A" d="M0 0H3V5H0Z"/>
+          <glyph unicode=" " horiz-adv-x="2"/>
+          <glyph id="tall" horiz-adv-x="6" d="M0 0H4V8H0Z"/>
+          <glyph unicode="AA" horiz-adv-x="8" d="M0 0H7V3H0Z"/>
+        </font><altGlyphDef id="replacement"><glyphRef href="#tall"/></altGlyphDef></defs>
+        """
+        func check(_ content: String, _ boxes: [(Int, Int, Int, Int)]) throws {
+            let drawing = try scene("""
+            <svg width="100" height="40" font-family="Boxes" font-size="20" fill="red">
+            \(defs)\(content)</svg>
+            """)
+            let pixels = try bitmapPixels(drawing, 100, 40)
+            var expected = [UInt8](repeating: 0, count: 100 * 40 * 4)
+            for (x, baseline, width, height) in boxes {
+                for row in (baseline - height)..<baseline {
+                    for column in x..<(x + width) {
+                        let offset = (row * 100 + column) * 4
+                        expected[offset] = 255
+                        expected[offset + 3] = 255
+                    }
+                }
+            }
+            let mismatch = zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 }
+            XCTAssertNil(mismatch, content)
+        }
+        try check("""
+        <text x="60" y="24" text-anchor="end"><altGlyph href="#replacement">A</altGlyph>
+        <altGlyph href="#tall">A</altGlyph>AA</text>
+        """, [(20, 24, 8, 16), (32, 24, 8, 16), (44, 24, 14, 6)])
+        try check("""
+        <text x="40" y="24" text-anchor="middle">A<tspan baseline-shift="4">A</tspan></text>
+        """, [(30, 24, 6, 10), (40, 20, 6, 10)])
+        try check("""
+        <text x="10" y="24" word-spacing="6" letter-spacing="2">A A</text>
+        """, [(10, 24, 6, 10), (34, 24, 6, 10)])
+        try check("""
+        <text x="10" y="24" textLength="40" lengthAdjust="spacing">A A</text>
+        """, [(10, 24, 6, 10), (40, 24, 6, 10)])
+    }
+}

@@ -6,6 +6,8 @@ import GraphicsCore
 struct SVGOutlineFont: FontResources {
     private let faceInfo: FontFace
     private let glyphs: [UInt32: (advance: Double, path: [PathElement2D])]
+    private let ligatures: [SIMD2<UInt32>: UInt32]
+    private let alternates: [Int: UInt32]
     private let pairs: [SIMD2<UInt32>: Double]
     var fonts: Set<FontID> { [faceInfo.id] }
 
@@ -26,13 +28,28 @@ struct SVGOutlineFont: FontResources {
         let scale = Affine2D(scaleX: 1 / em, y: -1 / em)
         var names = [String: UInt32]()
         var shapes = [UInt32: (Double, [PathElement2D])]()
+        var combinations = [SIMD2<UInt32>: UInt32]()
+        var ids = [Int: UInt32]()
         var remaining = source.limits.pathElements
         try budget.gradients.charge(node.children.count)
         for child in node.children {
             let entry = source.nodes[child], a = entry.attributes
-            guard entry.name == "glyph", let string = a["unicode"], string.unicodeScalars.count == 1,
-                  let code = string.unicodeScalars.first?.value, range.contains(code), code < 128, shapes[code] == nil,
-                  entry.children.isEmpty else { continue }
+            guard entry.name == "glyph", entry.children.isEmpty else { continue }
+            let scalars = (a["unicode"] ?? "").unicodeScalars
+            // Synthetic glyph IDs cannot collide with Unicode scalar values.
+            let synthetic = UInt32(0x110000) + UInt32(child)
+            let code: UInt32
+            var pair: SIMD2<UInt32>?
+            if scalars.count == 1, let first = scalars.first?.value, first < 128,
+               range.contains(first), shapes[first] == nil {
+                code = first
+            } else if scalars.count == 2, scalars.allSatisfy({ $0.value < 128 && range.contains($0.value) }),
+                      let first = scalars.first, let last = scalars.last {
+                pair = SIMD2(first.value, last.value)
+                code = synthetic
+            } else if a["id"] != nil {
+                code = synthetic
+            } else { continue }
             let width = Double(a["horiz-adv-x"] ?? "") ?? advance
             guard width.isFinite else { continue }
             var parser = SVGPathParser(bytes: Array((a["d"] ?? "").utf8))
@@ -44,10 +61,14 @@ struct SVGOutlineFont: FontResources {
             remaining -= path.count
             try budget.gradients.charge(path.count)
             shapes[code] = (width / em, path.map { $0.mapped(scale) })
+            if let pair, combinations[pair] == nil { combinations[pair] = code }
+            if a["id"] != nil { ids[child] = code }
             if let name = a["glyph-name"] { names[name] = code }
         }
         guard !shapes.isEmpty else { return nil }
         glyphs = shapes
+        alternates = ids
+        ligatures = combinations
         var kern = [SIMD2<UInt32>: Double]()
         for child in node.children {
             let entry = source.nodes[child], a = entry.attributes
@@ -72,17 +93,36 @@ struct SVGOutlineFont: FontResources {
         throw FontError.invalidResource
     }
 
-    func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob? {
+    func shape(_ input: GraphicsCore.TextRange, font: FontRequest, alternate: Int? = nil) throws -> TextBlob? {
         guard font.orientation == .horizontal, input.unit == .unicodeScalar else { return nil }
         let codes = input.source.text.unicodeScalars.dropFirst(input.bounds.lowerBound).prefix(input.bounds.count).map(\.value)
         guard !codes.isEmpty else { return nil }
         var positioned = [PositionedGlyph](), clusters = [GlyphCluster](), carets = [TextCaret]()
-        var pen = 0.0
-        for (i, code) in codes.enumerated() {
-            guard let glyph = glyphs[code] else { return nil }
+        var items = [(id: UInt32, range: Range<Int>)]()
+        var i = 0
+        while i < codes.count {
             let start = input.bounds.lowerBound + i
-            let span = try input.source.range(start..<(start + 1), in: .unicodeScalar)
-            let kern = i + 1 < codes.count && font.features.values["kern"] != 0 ? pairs[SIMD2(code, codes[i + 1])] ?? 0 : 0
+            if let alternate {
+                guard codes.count == 1, let id = alternates[alternate] else { return nil }
+                items.append((id, start..<(start + 1)))
+                i += 1
+            } else if i + 1 < codes.count, font.features.values["liga"] != 0,
+                      let id = ligatures[SIMD2(codes[i], codes[i + 1])] {
+                items.append((id, start..<(start + 2)))
+                i += 2
+            } else {
+                items.append((codes[i], start..<(start + 1)))
+                i += 1
+            }
+        }
+        var pen = 0.0
+        for (i, item) in items.enumerated() {
+            let code = item.id
+            guard let glyph = glyphs[code] else { return nil }
+            let start = item.range.lowerBound, end = item.range.upperBound
+            let span = try input.source.range(item.range, in: .unicodeScalar)
+            let kern = i + 1 < items.count && font.features.values["kern"] != 0
+                ? pairs[SIMD2(code, items[i + 1].id)] ?? 0 : 0
             let dx = (glyph.advance - kern) * font.size
             let origin = Point2D(x: pen, y: 0)
             positioned.append(PositionedGlyph(id: GlyphID(code), position: origin, advance: Point2D(x: dx, y: 0)))
@@ -90,7 +130,7 @@ struct SVGOutlineFont: FontResources {
             carets.append(TextCaret(point: try input.source.range(start..<start, in: .unicodeScalar),
                                     affinity: .downstream, position: origin))
             pen += dx
-            carets.append(TextCaret(point: try input.source.range((start + 1)..<(start + 1), in: .unicodeScalar),
+            carets.append(TextCaret(point: try input.source.range(end..<end, in: .unicodeScalar),
                                     affinity: .upstream, position: Point2D(x: pen, y: 0)))
         }
         let run = try GlyphRun(font: faceInfo.id, fontSize: font.size, glyphs: positioned,
@@ -142,9 +182,12 @@ struct OutlineDeclaration {
 
 private struct DocumentText: SVGTextProvider, SVGTextShaper {
     let faces: [OutlineRequest: SVGOutlineFont]
+    let substitutions: [Range<Int>: (SVGOutlineFont, Int)]
     let fallback: any SVGTextShaper & Sendable
 
     func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob {
+        if let (face, glyph) = substitutions[input.bounds],
+           let blob = try face.shape(input, font: font, alternate: glyph) { return blob }
         if let face = faces[OutlineRequest(font)],
            let blob = try face.shape(input, font: font) { return blob }
         return try fallback.shape(input, font: font)
@@ -197,7 +240,7 @@ extension SceneBuilder {
             }
             outlineDeclarations = declarations
         }
-        guard let declarations = outlineDeclarations, !declarations.isEmpty else { return text }
+        let declarations = outlineDeclarations ?? [:]
         var faces = [OutlineRequest: SVGOutlineFont]()
         for part in parts {
             let request = OutlineRequest(part.font)
@@ -219,8 +262,38 @@ extension SceneBuilder {
                 break
             }
         }
-        guard !faces.isEmpty else { return text }
-        return DocumentText(faces: faces, fallback: fallback)
+        // Resolve one local glyph only. Unsupported alternatives keep their
+        // original text and go through the normal family fallback.
+        func target(_ id: Int) -> Int? {
+            guard let href = document.nodes[id].href, let ref = SVGTextReference(href),
+                  ref.file == nil else { return nil }
+            return document.ids[ref.fragment]
+        }
+        var substitutions = [Range<Int>: (SVGOutlineFont, Int)]()
+        for part in parts where part.range.count == 1 && document.nodes[part.node].name == "altGlyph" {
+            guard var id = target(part.node) else { continue }
+            let node = document.nodes[id]
+            if node.name == "altGlyphDef" {
+                guard node.children.count == 1, let ref = node.children.first,
+                      document.nodes[ref].name == "glyphRef", let glyph = target(ref) else { continue }
+                id = glyph
+            }
+            guard document.nodes[id].name == "glyph", let parent = document.nodes[id].parent,
+                  document.nodes[parent].name == "font", !unavailableFonts.contains(parent) else { continue }
+            if documentFonts[parent] == nil {
+                let attrs = document.nodes[parent].children.first { document.nodes[$0].name == "font-face" }
+                guard let attrs, let range = Self.scalarRange(document.nodes[attrs].attributes["unicode-range"]),
+                      let font = try SVGOutlineFont(document, index: parent, range: range,
+                                                    scope: fallback.imageScope, budget: self) else {
+                    unavailableFonts.insert(parent)
+                    continue
+                }
+                documentFonts[parent] = font
+            }
+            if let face = documentFonts[parent] { substitutions[part.range] = (face, id) }
+        }
+        guard !faces.isEmpty || !substitutions.isEmpty else { return text }
+        return DocumentText(faces: faces, substitutions: substitutions, fallback: fallback)
     }
 
     private func outlineFont(_ declaration: OutlineDeclaration, scope: SIMD2<UInt64>) throws -> SVGOutlineFont? {
