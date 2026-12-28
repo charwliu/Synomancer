@@ -4,6 +4,7 @@ import Foundation
 import PDFKit
 import struct PDFPageProgram.PageGeometry
 import class PDFPageProgram.PDFReadingSnapshot
+import struct PDFPageProgram.PDFReadingPage
 import struct PDFPageProgram.PDFOCRLine
 import enum PDFPageProgram.PDFOCRTextLayer
 
@@ -3014,9 +3015,8 @@ extension ReaderPDFPageContent {
         let clip: CGRect
     }
 
-    private static func children(on page: PDFPage) throws -> [ChildDraw] {
+    private static func children(on ref: CGPDFPage) throws -> [ChildDraw] {
         let failure = ReaderFailure.unsupportedPDFEdit
-        guard let ref = page.pageRef else { throw failure }
         var remaining = 32 * 1024 * 1024
         var forms = 512
         var result = [ChildDraw]()
@@ -3063,34 +3063,46 @@ extension ReaderPDFPageContent {
             }
         }
         try visit(ReaderPDFBodyText.pageContent(ref), objects: imageResources(on: ref), transform: .identity,
-                  clip: page.bounds(for: .cropBox), chain: [], path: "/child")
+                  clip: PageGeometry(ref).userBounds, chain: [], path: "/child")
         return result
     }
 
     static func objects(on page: PDFPage) -> [Object] {
-        let box = page.bounds(for: .cropBox)
-        let lines = page.selection(for: box)?.selectionsByLine() ?? []
-        let images: [ImageDraw]
-        if let ref = page.pageRef, let data = try? ReaderPDFBodyText.pageContent(ref) {
-            images = (try? imageDraws(in: data, resources: imageResources(on: ref), grouped: true)) ?? []
-        } else { images = [] }
-        return lines.compactMap { line -> Object? in
-            guard let text = line.string, !ReaderPDFBodyText.comparable(text).isEmpty else { return nil }
-            return Object(bounds: line.bounds(for: page), text: text, image: nil)
-        } + images.map { Object(bounds: $0.image.bounds, text: nil, image: $0.image.id) }
-            + (images.contains { $0.image.id.name.hasPrefix("/form/") } ? ((try? children(on: page).map(\.object)) ?? []) : [])
+        guard let ref = page.pageRef else { return [] }
+        return (try? objects(on: ref)) ?? []
+    }
+
+    private static func objects(on page: CGPDFPage) throws -> [Object] {
+        let geometry = try PageGeometry(page)
+        // Inline image streams may not have an interpretable text layer.
+        // In that case expose only drawings with independently located operators.
+        let lines = try? PDFReadingPage.nativeText(on: page).lines(geometry: geometry)
+        let images = try imageDraws(in: ReaderPDFBodyText.pageContent(page),
+                                    resources: imageResources(on: page), grouped: true)
+        var result = (lines ?? []).compactMap { line -> Object? in
+            guard !ReaderPDFBodyText.comparable(line.text).isEmpty else { return nil }
+            return Object(bounds: line.bounds, text: line.text, image: nil)
+        }
+        result += images.map { Object(bounds: $0.image.bounds, text: nil, image: $0.image.id) }
+        if images.contains(where: { $0.image.id.name.hasPrefix("/form/") }) {
+            result += (try? children(on: page).map(\.object)) ?? []
+        }
+        return result
     }
 
     static func translate(_ edit: Translation, on index: Int, into file: URL) throws {
         let failure = ReaderFailure.unsupportedPDFEdit
         let source = try Data(contentsOf: file)
-        guard ((2...256).contains(edit.items.count) || (edit.items.count == 1 && edit.items[0].isChild)), edit.dx.isFinite, edit.dy.isFinite,
-              edit.dx != 0 || edit.dy != 0, let doc = PDFDocument(data: source),
-              !ReaderPDFEditing.isProtected(doc), doc.allowsDocumentChanges,
-              let page = doc.page(at: index), let raw = page.pageRef else { throw failure }
-        let crop = page.bounds(for: .cropBox)
+        guard ((2...256).contains(edit.items.count) || (edit.items.count == 1 && edit.items[0].isChild)),
+              edit.dx.isFinite, edit.dy.isFinite, edit.dx != 0 || edit.dy != 0,
+              let provider = CGDataProvider(data: source as CFData), let doc = CGPDFDocument(provider),
+              (0..<doc.numberOfPages).contains(index), let raw = doc.page(at: index + 1),
+              let catalog = PDFCatalogSource(url: file, data: source), try catalog.inspection().allowsEditing
+        else { throw failure }
+        defer { withExtendedLifetime(doc) {} }
+        let crop = try PageGeometry(raw).userBounds
         var content = try ReaderPDFBodyText.pageContent(raw)
-        let original = objects(on: page)
+        let original = try objects(on: raw)
         let operators = try PDFBodyTextShows(content, isolateLines: true)
         var changes = [Range<Int>: Data]()
         var selected = Set<Int>()
@@ -3106,7 +3118,7 @@ extension ReaderPDFPageContent {
             values.map { String(format: "%.9f", locale: Locale(identifier: "en_US_POSIX"), Double($0)) }.joined(separator: " ")
         }
         if let item = edit.items.first(where: \.isChild) {
-            guard edit.items.count == 1, let child = try children(on: page).first(where: { $0.object == item }),
+            guard edit.items.count == 1, let child = try children(on: raw).first(where: { $0.object == item }),
                   var body = child.chain.last?.content else { throw failure }
             let target = item.bounds.offsetBy(dx: edit.dx, dy: edit.dy)
             guard child.clip.contains(target) else { throw failure }
@@ -3117,10 +3129,19 @@ extension ReaderPDFPageContent {
             var writer = try IncrementalPDF(source: source)
             try writer.moveChild(on: index, pageContent: content, chain: child.chain, leaf: body)
             let result = try writer.finish()
-            guard let check = PDFDocument(data: result), let updated = check.page(at: index),
-                  updated.string == page.string, check.pageCount == doc.pageCount else { throw failure }
+            guard let provider = CGDataProvider(data: result as CFData), let check = CGPDFDocument(provider),
+                  check.numberOfPages == doc.numberOfPages, let updated = check.page(at: index + 1) else { throw failure }
+            defer { withExtendedLifetime(check) {} }
             let before = original.filter(\.isChild)
-            let after = try children(on: updated).map(\.object)
+            let proof = try objects(on: updated)
+            // Copy-on-write renames the edited Form and renumbers later uses of
+            // the original resource. Compare invocation order and geometry.
+            let unchanged = original.filter { !$0.isChild }
+            let checked = proof.filter { !$0.isChild }
+            guard unchanged.count == checked.count, zip(unchanged, checked).allSatisfy({ old, new in
+                old.isForm ? new.isForm && old.bounds == new.bounds : old == new
+            }) else { throw failure }
+            let after = proof.filter(\.isChild)
             guard before.count == after.count else { throw failure }
             for (old, new) in zip(before, after) {
                 let expected = old == item ? target : old.bounds
@@ -3176,12 +3197,14 @@ extension ReaderPDFPageContent {
         var writer = try IncrementalPDF(source: source)
         try writer.replaceBodyContent(content, generated: nil, on: index)
         let result = try writer.finish()
-        guard let reopened = PDFDocument(data: result), let revised = reopened.page(at: index) else { throw failure }
-        var remaining = objects(on: revised)
+        guard let proof = CGDataProvider(data: result as CFData), let reopened = CGPDFDocument(proof),
+              reopened.numberOfPages == doc.numberOfPages, let revised = reopened.page(at: index + 1) else { throw failure }
+        defer { withExtendedLifetime(reopened) {} }
+        var remaining = try objects(on: revised)
         guard remaining.count == original.count else { throw failure }
         let forms = edit.items.filter(\.isForm)
         for (id, item) in original.enumerated() {
-            // Move the outer invocation once. PDFKit also enumerates its text
+            // Move the outer invocation once. Its text is also enumerated
             // as page lines, so account for these when checking the result.
             let insideForm = (item.text != nil || item.isChild) && forms.contains { $0.bounds.contains(item.bounds) }
             let target = selected.contains(id) || insideForm ? item.bounds.offsetBy(dx: edit.dx, dy: edit.dy) : item.bounds

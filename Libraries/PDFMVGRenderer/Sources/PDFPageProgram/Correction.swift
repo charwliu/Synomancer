@@ -140,15 +140,7 @@ extension PDFEditingDocument {
         }
         let run = index.runs[target.id]
         let content = try index.replacing(run, with: text)
-        let id = try store.allocate()
-        var stream = Data("<< /Length \(content.count) >>\nstream\n".utf8)
-        stream.append(content)
-        stream.append(Data("\nendstream".utf8))
-        try store.replace(id, with: stream)
-        let page = store.pages[target.page - 1]
-        let fields = try require(store.object(page).dictionary)
-        try store.replace(page, with: PDFObjectStore.encode(fields, replacing: ["Contents": Data(id.token.utf8)]))
-        let candidate = try store.export()
+        let candidate = try store.replacingPageStream(target.page, content: content)
         let reopened = try Self.open(candidate)
         let (_, after) = try indexed(reopened, target.page)
         let expected = Array(text).map(String.init)

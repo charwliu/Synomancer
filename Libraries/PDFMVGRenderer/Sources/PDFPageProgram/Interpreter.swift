@@ -41,6 +41,7 @@ final class Interpreter {
     var commands = [PageCommand]()
     var reading = false
     var corrections: CorrectionIndex?
+    var movement: MovementIndex?
     var records = [ReadingGlyph]()
     var glyphCount: Int { reading ? records.count : glyphs.count }
     var glyphs = [PageGlyph]()
@@ -203,6 +204,7 @@ final class Interpreter {
                     corrections.record(args[0], font: font, bytes: operandStart..<lexer.i, start: glyphCount)
                 }
             }
+            let firstGlyph = glyphCount
             let start = operandStart
             operandStart = lexer.i
             ordinal += 1
@@ -393,7 +395,12 @@ final class Interpreter {
                         name(info, "Subtype") == "Image" {
                         corrections.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm))
                     }
-                    try object(resource, resources, depth)
+                    let form = try object(resource, resources, depth)
+                    if depth == 0, let movement {
+                        let bounds = form ?? CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm)
+                        movement.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
+                                     matrix: state.ctm, bounds: bounds, kind: form == nil ? .image : .form)
+                    }
                 default:
                     guard op.count <= 4, op.utf8.allSatisfy({ $0 < 128 && $0 > 32 }) else {
                         throw PDFUnsupported("unknown content")
@@ -403,6 +410,19 @@ final class Interpreter {
             } catch is CancellationError { throw CancellationError() } catch {
                 let label = op.count <= 4 ? op : "?"
                 throw PDFUnsupported("#\(ordinal) \(label): \(error)")
+            }
+            if depth == 0, let movement, op == "Tj" || op == "TJ", state.visible, firstGlyph < glyphCount,
+               state.size > 0, state.horizontal != 0 {
+                // Showing text changes only the translation of the text matrix.
+                let range = firstGlyph..<glyphCount
+                var bounds = CGRect.null
+                var label = ""
+                for glyph in records[range] {
+                    label += glyph.text ?? "�"
+                    for point in glyph.quad.points { bounds = bounds.union(CGRect(origin: point, size: .zero)) }
+                }
+                movement.add(bytes: start..<lexer.i, glyphs: range, matrix: text.concatenating(state.ctm),
+                             bounds: bounds, kind: .text(label), advance: state.size * state.horizontal, rise: state.rise)
             }
             args.removeAll(keepingCapacity: true)
         }

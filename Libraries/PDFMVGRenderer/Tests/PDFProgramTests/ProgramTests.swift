@@ -1813,6 +1813,94 @@ final class ProgramTests: XCTestCase {
         _ = try await PDFMetalDocument(data:data).render(page:1,pixels:CGSize(width:160,height:120))
     }
 
+    @MainActor func testMoveMixedObjectsAcrossRotations() async throws {
+        for angle in [0, 90, 180, 270] {
+            let stream = """
+                BT /G 8 Tf 85 Tz 1.5 Ts 12 TL 1 0.1 0 1 16 51 Tm [(A) 70 (B)] TJ (C) Tj T* (D) Tj ET
+                q 10 0 0 8 28 21 cm /Im Do Q
+                q 1 0 0 1 40 14 cm /Fm Do Q
+                q 1 0 0 1 55 14 cm /Fm Do Q
+                """
+            let source = fixture(stream, rotation: angle, form: "BT /G 6 Tf 1 2 Td (F) Tj ET",
+                                 second: stream, baseFont: "Helvetica")
+            let editor = try PDFEditingDocument(data: source)
+            let original = try await editor.pageObjects(page: 1)
+            let second = try await editor.pageObjects(page: 2)
+            XCTAssertEqual(original.map(\.kind), [.text("AB"), .text("C"), .text("D"), .image, .form, .form])
+            guard original.count == 6, let other = second.first else { return XCTFail("missing object") }
+            let delta = CGSize(width: 3, height: -2)
+            for invalid in [[original[0], original[0]], [original[1], other], []] {
+                do { try await editor.moveObjects(invalid, by: delta); XCTFail("invalid selection") } catch {}
+            }
+            do {
+                try await editor.moveObjects(original, by: CGSize(width: 300, height: 0))
+                XCTFail("off page")
+            } catch {}
+            let unchanged = await editor.data
+            XCTAssertEqual(unchanged, source)
+            let targets = [original[4], original[0], original[3]]
+            try await editor.moveObjects(targets, by: delta)
+            do { try await editor.moveObjects(targets, by: delta); XCTFail("stale selection") } catch {}
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try await editor.save(to: url, expected: editor.revision)
+            let reopened = try await ViewerRevision.open(url)
+            let copy = try XCTUnwrap(reopened.editor)
+            let after = try await copy.pageObjects(page: 1)
+            let untouched = try await copy.pageObjects(page: 2)
+            XCTAssertEqual(second.map(\.bounds), untouched.map(\.bounds))
+            XCTAssertEqual(original.map(\.kind), after.map(\.kind))
+            for (a, b) in zip(original, after) {
+                let selected = targets.contains { $0.id == a.id }
+                XCTAssertEqual(b.bounds.minX - a.bounds.minX, selected ? delta.width : 0, accuracy: 0.001)
+                XCTAssertEqual(b.bounds.minY - a.bounds.minY, selected ? delta.height : 0, accuracy: 0.001)
+            }
+            for backend in [PDFDrawingBackend.mvg, .quartz] {
+                _ = try await reopened.image(1, width: 320, backend: backend)
+            }
+            await editor.undo()
+            let restored = await editor.data
+            XCTAssertEqual(restored, source)
+            await editor.redo()
+            let redone = await editor.data
+            XCTAssertEqual(redone, try Data(contentsOf: url))
+        }
+    }
+
+    @MainActor func testMoveTextPixelsPreserveFollowingLine() async throws {
+        let source = fixture("BT /G 9 Tf 12 49 Td 28 TL (AB) Tj T* (CD) Tj ET", baseFont: "Helvetica")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try source.write(to: file)
+        let original = try await ViewerRevision.open(file)
+        let editor = try XCTUnwrap(original.editor)
+        let items = try await editor.pageObjects(page: 1)
+        try await editor.moveObjects([XCTUnwrap(items.first)], by: CGSize(width: 12, height: 4))
+        let output = file.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: output) }
+        try await editor.save(to: output, expected: editor.revision)
+        let changed = try await ViewerRevision.open(output)
+        func ink(_ image: CGImage) throws -> [CGRect] {
+            let data = try XCTUnwrap(image.dataProvider?.data)
+            let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
+            var boxes = [CGRect.null, CGRect.null]
+            for y in 0..<image.height {
+                for x in 0..<image.width where bytes[y * image.bytesPerRow + 4 * x + 1] < 180 {
+                    let i = y < image.height / 2 ? 0 : 1
+                    boxes[i] = boxes[i].union(CGRect(x: x, y: y, width: 1, height: 1))
+                }
+            }
+            return boxes
+        }
+        for backend in [PDFDrawingBackend.mvg, .quartz] {
+            let a = try await ink(original.image(1, width: 320, backend: backend))
+            let b = try await ink(changed.image(1, width: 320, backend: backend))
+            XCTAssertTrue(a.allSatisfy { !$0.isEmpty })
+            XCTAssertEqual(a[0].offsetBy(dx: 48, dy: 16), b[0])
+            XCTAssertEqual(a[1], b[1])
+        }
+    }
+
     @MainActor func testPageImageEditsPreserveSharedResources() async throws {
         let draw = "q 10 0 0 20 14 18 cm /Im Do Q"
         let source = fixture(draw + " q 20 0 0 12 48 26 cm /Im Do Q BT /G 12 Tf 20 52 Td (ABC) Tj ET",
@@ -2402,6 +2490,50 @@ extension ProgramTests {
                 catch is PDFUnsupported {}
             }
             XCTAssertEqual(try Data(contentsOf: url), original)
+        }
+    }
+
+    @MainActor func testMoveSampleTextAndReopen() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let source = env["PDF_PRINT_SAMPLES"], let output = env["PDF_PRINT_OUTPUT"] else { return }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
+            includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let original = try Data(contentsOf: file)
+            let editor = try PDFEditingDocument(data: original)
+            let reader = try PDFReadingSnapshot(data: original)
+            var edited = false
+            for page in 1...reader.count {
+                let objects = try await editor.pageObjects(page: page)
+                let frame = CGRect(origin: .zero, size: try reader.geometry(page).size)
+                let runs = objects.filter { item in
+                    guard case .text(let text) = item.kind, !text.isEmpty else { return false }
+                    return frame.contains(item.bounds.offsetBy(dx: 4, dy: 2))
+                }
+                guard runs.count >= 2 else { continue }
+                let chosen = Array(runs.prefix(2))
+                try await editor.moveObjects(chosen, by: CGSize(width: 4, height: 2))
+                let url = URL(fileURLWithPath: output).appendingPathComponent("move-" + file.lastPathComponent)
+                try await editor.save(to: url, expected: editor.revision)
+                let revision = try await ViewerRevision.open(url)
+                let copy = try XCTUnwrap(revision.editor)
+                let actual = try await copy.pageObjects(page: page)
+                XCTAssertEqual(objects.map(\.kind), actual.map(\.kind))
+                for (old, new) in zip(objects, actual) {
+                    let moved = chosen.contains { $0.id == old.id }
+                    XCTAssertEqual(new.bounds.minX - old.bounds.minX, moved ? 4 : 0, accuracy: 0.001)
+                    XCTAssertEqual(new.bounds.minY - old.bounds.minY, moved ? 2 : 0, accuracy: 0.001)
+                }
+                for backend in [PDFDrawingBackend.quartz, .mvg] {
+                    _ = try await revision.image(page, width: 640, backend: backend)
+                }
+                XCTAssertEqual(try Data(contentsOf: file), original)
+                print("Verified grouped text move and reopening", file.lastPathComponent, page, objects.count)
+                edited = true
+                break
+            }
+            XCTAssertTrue(edited, file.lastPathComponent)
         }
     }
 

@@ -97,7 +97,8 @@ public struct PageProgram: Sendable {
     }
 
     static func interpret(_ page: CGPDFPage, _ geometry: PageGeometry, _ cache: PageFontCache,
-                          _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil) throws -> Interpreter {
+                          _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
+                          movement: MovementIndex? = nil) throws -> Interpreter {
         let d = try require(page.dictionary)
         guard !has(d, "Group") else { throw PDFUnsupported("page group") }
         var parent: Dict? = d
@@ -112,6 +113,7 @@ public struct PageProgram: Sendable {
             })
         engine.reading = reading
         engine.corrections = corrections
+        engine.movement = movement
         engine.state.ctm = geometry.userToPage
         var content = Data()
         if let array = list(d, "Contents") {
@@ -133,6 +135,7 @@ public struct PageProgram: Sendable {
             content = try decoded(require(stream(d, "Contents")))
         }
         corrections?.source = content
+        movement?.source = content
         try engine.run(content, parent.flatMap { dict($0, "Resources") }, depth: 0)
         return engine
     }

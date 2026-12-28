@@ -102,12 +102,7 @@ extension PDFEditingDocument {
         } else {
             content.replaceSubrange(range, with: [10])
         }
-        let stream = try store.allocate()
-        let body = Data("<< /Length \(content.count) >>\nstream\n".utf8) + content + Data("\nendstream".utf8)
-        try store.replace(stream, with: body)
-        patch["Contents"] = Data(stream.token.utf8)
-        try store.replace(ref, with: PDFObjectStore.encode(fields, replacing: patch))
-        let candidate = try store.export()
+        let candidate = try store.replacingPageStream(page, content: content, patch: patch)
         let reopened = try Self.open(candidate)
         let (proof, after) = try indexed(reopened, page)
         var matrices = index.images.map(\.matrix)

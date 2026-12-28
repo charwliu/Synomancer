@@ -6,7 +6,9 @@ import GraphicsCoreCG
 import ImageIO
 
 extension Interpreter {
-    func object(_ s: Stream, _ resources: Dict?, _ depth: Int) throws {
+    /// Return the displayed clip bounds for a Form invocation.
+    @discardableResult
+    func object(_ s: Stream, _ resources: Dict?, _ depth: Int) throws -> CGRect? {
         let d = try require(CGPDFStreamGetDictionary(s))
         switch name(d, "Subtype") {
         case "Form":
@@ -23,8 +25,9 @@ extension Interpreter {
             commands.append(.clip(try GraphicsCG.path(CGPath(rect: rect, transform: &t)), .nonZero))
             try run(decoded(s), dict(d, "Resources") ?? resources, depth: depth + 1)
             commands.append(.restore)
+            return rect.applying(t)
         case "Image":
-            if reading { return }
+            if reading { return nil }
             let w = try integer(d, "Width")
             let h = try integer(d, "Height")
             guard w > 0, h > 0, w <= ((64 << 20) - imageBytes) / 4 / h, try integer(d, "BitsPerComponent") == 8,
@@ -156,6 +159,7 @@ extension Interpreter {
             commands.append(.image(id, try GraphicsCG.transform(t), interpolate == 0))
         default: throw PDFUnsupported("XObject subtype")
         }
+        return nil
     }
 }
 

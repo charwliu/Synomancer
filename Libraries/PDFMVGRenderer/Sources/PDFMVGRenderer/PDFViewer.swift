@@ -235,6 +235,7 @@ private struct ViewerScroll: Equatable {
     @State private var confirming = false
     @State private var confirmingWrite = false
     @State private var confirmingLibrary = false
+    @State private var showObjects = false
     @State private var showImages = false
     @State private var showCorrections = false
     @State private var showPages = false
@@ -286,7 +287,7 @@ private struct ViewerScroll: Equatable {
         guard let current = model.current else { return nil }
         let id = current.id
         let blocked = model.operation || exporting || importingImage || stampTarget != nil
-            || resizeRequest != nil || showImages || showCorrections || showOutline || showPages || showAnnotations || confirming || confirmingWrite
+            || resizeRequest != nil || showObjects || showImages || showCorrections || showOutline || showPages || showAnnotations || confirming || confirmingWrite
             || confirmingLibrary || !model.canClose(revision: id, discarding: true)
         let live: @MainActor (Bool) -> Bool = { [weak model] discard in
             !blocked && model?.canClose(revision: id, discarding: discard) == true
@@ -473,6 +474,11 @@ private struct ViewerScroll: Equatable {
                 get: { model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil || stampTarget != nil },
                 set: { if !$0 { closeNote() } })
         ) { notePanel }
+        .sheet(isPresented: $showObjects) {
+            if let editor = model.current?.editor {
+                ViewerObjectMove(model: model, editor: editor, page: model.displayPage)
+            }
+        }
         .sheet(isPresented: $showImages) {
             if let revision = model.current, let editor = revision.editor,
                revision.sizes.indices.contains(model.displayPage - 1) {
@@ -656,6 +662,11 @@ private struct ViewerScroll: Equatable {
                         }
                     } label: {
                         Label("Stamps and signatures", systemImage: "signature")
+                    }
+                    Button {
+                        showObjects = true
+                    } label: {
+                        Label("Move page objects", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
                     }
                     Button {
                         showImages = true
@@ -1185,6 +1196,77 @@ private struct ViewerOutline: View {
                 do { entries = try await reader.outline() }
                 catch is CancellationError {} catch { self.error = String(describing: error) }
             }
+    }
+}
+
+private struct ViewerObjectMove: View {
+    let model: ViewerModel
+    let editor: PDFEditingDocument
+    let page: Int
+    @Environment(\.dismiss) var dismiss
+    @State private var items: [PDFPageObject]?
+    @State private var selected = Set<Int>()
+    @State private var filter = ""
+    @State private var x = 0.0
+    @State private var y = 0.0
+    @State private var error: String?
+
+    private func label(_ item: PDFPageObject) -> String {
+        switch item.kind {
+        case .image: return String(localized: "Image")
+        case .form: return String(localized: "Group")
+        case .text(let text): return text
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text("Move objects on page \(page)").font(.headline)
+            Text("Select text, images or whole groups. Offsets are in points from the current position.")
+                .font(.callout).foregroundStyle(.secondary)
+            if let items, !items.isEmpty {
+                TextField("Filter objects", text: $filter)
+                List(items.filter { filter.isEmpty || label($0).localizedCaseInsensitiveContains(filter) }) { item in
+                    Button {
+                        if !selected.insert(item.id).inserted { selected.remove(item.id) }
+                    } label: {
+                        HStack {
+                            Image(systemName: selected.contains(item.id) ? "checkmark.square.fill" : "square")
+                            Text(verbatim: label(item)).lineLimit(2)
+                            Spacer()
+                            Text(verbatim: String(format: "(%.1f, %.1f)", item.bounds.minX, item.bounds.minY))
+                                .foregroundStyle(.secondary).monospacedDigit()
+                        }
+                    }
+                }
+                HStack {
+                    Text("Right")
+                    TextField("Horizontal offset", value: $x, format: .number)
+                    Text("Down")
+                    TextField("Vertical offset", value: $y, format: .number)
+                }.textFieldStyle(.roundedBorder)
+                HStack {
+                    Button("Clear selection") { selected.removeAll() }.disabled(selected.isEmpty)
+                    Spacer()
+                    Button("Move (\(selected.count))") {
+                        let targets = items.filter { selected.contains($0.id) }
+                        let delta = CGSize(width: x, height: y)
+                        dismiss()
+                        model.change(target: page) { editor, _ in try await editor.moveObjects(targets, by: delta) }
+                    }.disabled(selected.isEmpty || (x == 0 && y == 0) || selected.count > 4096)
+                }
+            } else if let error {
+                Text(error)
+            } else if items != nil {
+                Text("No movable objects on this page.")
+            } else { ProgressView() }
+            Button("Close") { dismiss() }
+        }
+        .padding().frame(minWidth: 300, idealWidth: 480, minHeight: 350, idealHeight: 540)
+        .task {
+            do { items = try await editor.pageObjects(page: page) }
+            catch is CancellationError {} catch { self.error = String(describing: error) }
+        }
     }
 }
 
