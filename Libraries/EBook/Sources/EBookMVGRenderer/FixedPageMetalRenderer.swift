@@ -65,7 +65,8 @@ import EBookLayout
 @_spi(Reader) public struct EBookMetalPageRenderer: EBookPageFrames {
     private let renderer: MVGRenderer
     private let quantizeHB: Bool
-    fileprivate var patch: (rect: Rect2D, player: EBookImagePlayback)?
+    fileprivate var patch: (rect: Rect2D, player: EBookImagePlayback,
+                            scene: OSAllocatedUnfairLock<CompiledScene?>)?
 
     private let cache: BodyCache
     public var statistics: Statistics { cache.state.withLock { $0.stats } }
@@ -357,9 +358,15 @@ import EBookLayout
             let trace = MVGFrameTrace.current
             trace?.mark(.dispatch)
             if mode == .outlines, update == nil { renderer.startOutlineQueue() }
-            let list = try record()
-            trace?.mark(.record)
-            let compiled = try await renderer.compile(list)
+            let compiled: CompiledScene
+            if let cached = patch?.scene.withLock({ $0 }) {
+                compiled = cached
+            } else {
+                let list = try record()
+                trace?.mark(.record)
+                compiled = try await renderer.compile(list)
+                patch?.scene.withLock { $0 = compiled }
+            }
             trace?.mark(.compile)
             let tile = try await renderer.render(compiled, request: request)
             trace?.mark(.wait)
@@ -684,10 +691,13 @@ private func rectanglePath(_ rect: Rect2D) throws -> [PathElement2D] {
         @concurrent public func draw() async throws -> [Patch] {
             var result = [Patch]()
             var local = renderer
+            // Only the pixel region changes within this tick. Share the exact
+            // captured resources across tiles, never across player advances.
+            let scene = OSAllocatedUnfairLock<CompiledScene?>(initialState: nil)
             for (index, region) in regions.enumerated() where player.changed(region.keys) {
                 let rect = region.rect
                 try Task.checkCancellation()
-                local.patch = (rect, player)
+                local.patch = (rect, player, scene)
                 let image = try await frame.draw(local, update: nil).image
                 result.append(Patch(index: index, x: Int(rect.minX), y: Int(rect.minY), image: image))
             }

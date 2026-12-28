@@ -1264,6 +1264,60 @@ extension LayoutTests {
     }
 
     @MainActor
+    func testAnimatedSimultaneousPlayback() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var body = ""
+        for i in 0..<6 {
+            let (format, encoded) = timedImages[i % 3]
+            let path = "signal-\(i).\(format)"
+            let data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
+            try data.write(to: directory.appendingPathComponent(path))
+            body += "<p><img src=\"\(path)\" width=\"160\" height=\"96\" alt=\"Signal \(i)\"/></p>"
+        }
+        let markup = "<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>\(body)</body></html>"
+        try Data(markup.utf8).write(to: directory.appendingPathComponent("chapter.xhtml"))
+        let book = FileLayoutBook(source: .directory(directory), paths: ["chapter.xhtml"])
+        let chapter = try book.chapter(at: 0)
+        let images = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+        let config = EBookLayout.Configuration(viewport: CGSize(width: 1032, height: 1376).bookSize,
+                                                appearance: LayoutAppearance())
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: config, imageDimensions: images)
+        let input = EBookNativePage(layout: layout, index: 0)
+        let player = EBookImagePlayback()
+        func capture() throws -> EBookTextPageSnapshot {
+            try player.capture { try XCTUnwrap(EBookTextPageSnapshot(input)) }
+        }
+        let metal = try EBookMetalPageRenderer.makeDefault()
+        let window = EBookMetalWindow(renderer: metal)
+        defer { window.releaseResources() }
+        let first = try capture()
+        let poster = try await window.display(.page(first))
+        let plan = try window.animation(.page(first), player: player)
+        for index in 1...2 {
+            let advanced = try await player.advance()
+            XCTAssertTrue(advanced)
+            let tiles = try await plan.draw()
+            XCTAssertEqual(tiles.count, 6)
+            let merged = try rgba(poster.width, poster.height) { context in
+                context.draw(poster, in: CGRect(x: 0, y: 0, width: poster.width, height: poster.height))
+                for tile in tiles {
+                    let image = try tile.image.systemImage()
+                    context.draw(image, in: CGRect(x: tile.x, y: poster.height - tile.y - image.height,
+                                                   width: image.width, height: image.height))
+                }
+            }
+            let snapshot = try capture()
+            let full = try await metal.render(snapshot)
+            XCTAssertTrue(merged == (try rgba(full)))
+            XCTAssertTrue((merged == (try rgba(poster))) == (index == 2))
+            assertFixedPixels(try rgba(SystemPageRenderer().render(snapshot)), merged,
+                              label: "simultaneous animation \(index)")
+        }
+    }
+
+    @MainActor
     func testAnimatedLargePlayback() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

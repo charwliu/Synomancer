@@ -50,6 +50,7 @@ public final class EBookImagePlayback: Sendable {
         var tracks: [Key: Track] = [:]
         var changed = Set<Key>()
         var bytes = 0
+        var firstPaint: ContinuousClock.Instant?
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
@@ -78,7 +79,13 @@ public final class EBookImagePlayback: Sendable {
             let cost = asset.cost + asset.poster.bytes.count + asset.cursorCost
             guard state.bytes + cost <= 192 << 20 else { return asset.poster }
             state.bytes += cost
-            state.tracks[request] = Track(asset: asset, pixels: asset.poster, deadline: .now + asset.delay)
+            // Posters captured together must not acquire different phases
+            // just because their source images took different times to load.
+            let now = ContinuousClock.now
+            if state.firstPaint == nil { state.firstPaint = now }
+            let initial = (state.firstPaint ?? now) + asset.delay
+            state.tracks[request] = Track(asset: asset, pixels: asset.poster,
+                                          deadline: initial > now ? initial : now + asset.delay)
             return asset.poster
         }
         start.continuation.yield(())

@@ -27,7 +27,8 @@ case "$mode" in
     --profile)
         copy_fixture Bench.otf
         testsToRun=(testRealBookSinglePageProfile testRealBookWindowProfile testMatchedProseProfile
-                    testAnimatedInlinePlayback testAnimatedFinitePlaybackAndCancellation testAnimationDecodeProfile testAnimatedLargeSequence testAnimatedLargePlayback testAnimatedScreen)
+                    testAnimatedInlinePlayback testAnimatedFinitePlaybackAndCancellation testAnimationDecodeProfile testAnimatedLargeSequence
+                    testAnimatedLargePlayback testAnimatedScreen testAnimatedSimultaneousPlayback)
         ;;
     *) echo "Unknown mode: $mode" >&2; exit 2 ;;
 esac

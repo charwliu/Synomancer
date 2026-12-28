@@ -79,3 +79,24 @@ bash Tools/FixedPageQA/review.sh "<iPad UDID>" --prose
 | iPad Pro M5 中文 | 92.69 | 0.79 | 90.65 | 8.39 | 7.31 | 0.021 | 6.23 | 1.62 |
 
 两端批量绘制与轮廓整页对照的英文、中文平均通道绝对误差分别为 0.2195 和 0.1930（满量程 255），最大通道差超过 32 的像素分别占 0.0671% 和 0.0332%。两端均通过与 Metal 两种相位的对照。该结果不代表含图片、遮罩、可变字体或跨章内容的实际翻页帧率。
+
+## 完整阅读器多图动画
+
+在 Mac 上准备好本地签名配置、同级 kernstride 和已有的 iPad 依赖缓存
+`.build/SourcePackages/iPad`。iPad 保持解锁、全屏横向，关闭“减弱动态效果”。
+在仓库根目录运行以下命令。
+
+```sh
+bash Tools/FixedPageQA/motion.sh "<iPad UDID>"
+```
+
+脚本从 Git HEAD 导出隔离副本，在副本中替换启动入口、移除云服务和扩展签名，
+以独立的 com.synomancer.ebook.motion.qa 安装。它会从本地测试数据生成两章 EPUB，
+通过 ReaderLibrary 导入，打开 EBookSession 和实际阅读视图。每章放置两组
+GIF、动态 WebP 和 APNG，每张 120 帧，帧间隔 70 ms。分别以 Metal 和
+Core Graphics 启动滚动及分页模式。日志保留在 `.build/motion.*/` 下。
+
+检查脚本验证各阶段的绘制路径、六张图的颜色变化、滚动距离、章节切换和内存采样。
+翻页遮挡会影响色带识别，需结合 missing、回调间隔和翻页结束后的变化次数判断。
+peak 是进程 phys_footprint 采样峰值，单位为字节。样书像素比较和独立解码耗时
+使用上面的 `review.sh` 加 `--profile` 另测。

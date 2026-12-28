@@ -1,0 +1,200 @@
+// Built only into an isolated QA copy of the iPad app.
+import SwiftUI
+import UIKit
+import Darwin
+
+@MainActor enum MotionCounters {
+    static var metal = 0
+    static var native = 0
+    static var starts = 0
+}
+
+struct MotionReader: App {
+    var body: some Scene { WindowGroup { MotionRoot() } }
+}
+
+private func footprint() -> Int {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+        }
+    }
+    return result == KERN_SUCCESS ? Int(info.phys_footprint) : 0
+}
+
+@MainActor private struct MotionRoot: View {
+    @State private var session: EBookSession?
+    let scroll = CommandLine.arguments.contains("scroll")
+    let metal = CommandLine.arguments.contains("metal")
+    var body: some View {
+        GeometryReader { geometry in
+            ZStack {
+                if let session {
+                    session.readingSurface(acceptsArrows: true, pageMode: !scroll)
+                } else { Color.white }
+            }
+            .task {
+                do { try await run(size: geometry.size); exit(0) }
+                catch { print("MOTION failure \(error)"); exit(1) }
+            }
+        }
+        .ignoresSafeArea()
+    }
+
+    func run(size: CGSize) async throws {
+        UIApplication.shared.isIdleTimerDisabled = true
+        let baseline = footprint()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root.appendingPathComponent("Library"))
+        let file = Bundle.main.url(forResource: "signals", withExtension: "epub")!
+        let book = try await library.importBook(from: file)
+        let reader = EBookSession(library: library, readingLease: nil)
+        var settings = ReaderWebAppearance(flow: scroll ? .scrolled : .paginated, columns: .single)
+        settings.epubDrawingBackend = metal ? .metal : .coreGraphics
+        reader.setViewport(size)
+        await reader.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
+                          location: { _, _, _ in }, restored: nil, external: { _ in })
+        guard reader.ready else { throw CocoaError(.fileReadCorruptFile) }
+        session = reader
+        try await Task.sleep(for: .seconds(1))
+        guard let window = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+            .flatMap(\.windows).first(where: \.isKeyWindow) else { throw CocoaError(.fileNoSuchFile) }
+        print("MOTION start metal=\(metal) scroll=\(scroll) size=\(size) pages=\(reader.layout?.pages.count ?? 0) baseline=\(baseline)")
+        let probe = MotionProbe(window)
+        let link = CADisplayLink(target: probe, selector: #selector(MotionProbe.tick))
+        link.add(to: .main, forMode: .common)
+        try await Task.sleep(for: .milliseconds(200))
+        probe.begin()
+        try await Task.sleep(for: .milliseconds(8400))
+        probe.report("steady")
+        probe.begin()
+        if scroll {
+            guard let view = probe.scroller(window) else { throw CocoaError(.fileReadUnknown) }
+            print("MOTION scroll size=\(view.contentSize) bounds=\(view.bounds)")
+            let start = view.contentOffset
+            for _ in 0..<4 {
+                view.setContentOffset(CGPoint(x: start.x, y: start.y + 64), animated: true)
+                try await Task.sleep(for: .milliseconds(400))
+                view.setContentOffset(start, animated: true)
+                try await Task.sleep(for: .milliseconds(400))
+            }
+        } else {
+            for i in 0..<4 {
+                reader.turnWithArrow(i.isMultiple(of: 2))
+                try await Task.sleep(for: .milliseconds(800))
+                print("MOTION turn section=\(reader.layout?.chapter.spineIndex ?? -1) page=\(reader.pageIndex)")
+            }
+        }
+        probe.report("motion")
+        probe.begin()
+        try await Task.sleep(for: .milliseconds(1400))
+        probe.report("settled")
+        link.invalidate()
+        reader.stop()
+        session = nil
+        try await Task.sleep(for: .milliseconds(400))
+        print("MOTION done footprint=\(footprint())")
+    }
+}
+
+@MainActor private final class MotionProbe: NSObject {
+    let window: UIWindow
+    let strip: CGContext
+    var x: CGFloat
+    var last = [Bool]()
+    var changes = Array(repeating: 0, count: 6)
+    var ticks = [Double]()
+    var missing = 0
+    var peak = 0
+    var locations = [Int]()
+    var previous = [Double]()
+    var worst = 0.0
+
+    init(_ window: UIWindow) {
+        self.window = window
+        x = window.bounds.midX
+        strip = CGContext(data: nil, width: 1, height: Int(window.bounds.height), bitsPerComponent: 8,
+                          bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
+        super.init()
+    }
+
+    func scroller(_ view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView, scroll.contentSize.height > window.bounds.height + 64 { return scroll }
+        for child in view.subviews { if let scroll = scroller(child) { return scroll } }
+        return nil
+    }
+
+    func begin() {
+        MotionCounters.metal = 0
+        MotionCounters.native = 0
+        MotionCounters.starts = 0
+        ticks.removeAll()
+        changes = Array(repeating: 0, count: 6)
+        previous = Array(repeating: CACurrentMediaTime(), count: 6)
+        locations.removeAll()
+        missing = 0
+        worst = 0
+        peak = footprint()
+    }
+
+    func report(_ stage: String) {
+        let gaps = zip(ticks, ticks.dropFirst()).map { ($1 - $0) * 1000 }.sorted()
+        guard let maximum = gaps.last else { return }
+        let span = ticks.last! - ticks.first!
+        let travel = (locations.max() ?? 0) - (locations.min() ?? 0)
+        print("MOTION \(stage) span=\(span) ticks=\(ticks.count) p95=\(gaps[gaps.count * 95 / 100]) max=\(maximum) over25=\(gaps.filter { $0 > 25 }.count) missing=\(missing) travel=\(travel) changes=\(changes) worst=\(worst) peak=\(peak) current=\(footprint()) starts=\(MotionCounters.starts) metal=\(MotionCounters.metal) native=\(MotionCounters.native)")
+    }
+
+    func flags(_ layer: CALayer, at x: CGFloat) -> [(Int, Bool)] {
+        strip.clear(CGRect(x: 0, y: 0, width: 1, height: strip.height))
+        strip.saveGState()
+        strip.translateBy(x: -x, y: 0)
+        layer.render(in: strip)
+        strip.restoreGState()
+        let bytes = strip.data!.assumingMemoryBound(to: UInt8.self)
+        var result = [(Int, Bool)]()
+        var start = 0
+        for y in 0...strip.height {
+            let i = y * 4
+            if y < strip.height, bytes[i+1] < 70, max(bytes[i], bytes[i+2]) > 185, min(bytes[i], bytes[i+2]) < 70 {
+                continue
+            }
+            if y - start > 45 {
+                let mid = (start + y) / 2
+                result.append((mid, bytes[mid*4+2] > bytes[mid*4]))
+            }
+            start = y + 1
+        }
+        // The layer renders bottom-up. A continuous viewport can expose
+        // the next chapter too. Track only the first chapter's six flags.
+        return Array(result.suffix(6).reversed())
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let layer = window.layer.presentation() else { return }
+        if previous.isEmpty { begin() }
+        if ticks.count % 10 == 0 { peak = max(peak, footprint()) }
+        ticks.append(link.timestamp)
+        var sample = flags(layer, at: x)
+        if last.isEmpty && sample.count != 6 && ticks.count == 1 {
+            for test in stride(from: 64.0, to: Double(window.bounds.width), by: 80.0) {
+                let candidate = flags(layer, at: test)
+                if candidate.count > sample.count { x = test; sample = candidate }
+            }
+            print("MOTION sample x=\(x) bands=\(sample)")
+        }
+        guard sample.count == 6 else { missing += 1; return }
+        locations.append(sample[0].0)
+        for i in last.indices where last[i] != sample[i].1 {
+            changes[i] += 1
+            worst = max(worst, (link.timestamp - previous[i]) * 1000)
+            previous[i] = link.timestamp
+        }
+        last = sample.map { $0.1 }
+    }
+}

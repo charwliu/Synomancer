@@ -37,6 +37,7 @@ struct EBookReadingSurface: View {
         session.epubDrawingBackend.map { $0 == .metal } ?? legacyMetalEnabled
     }
     @State private var nativePlayback: (request: DisplayRequest, player: EBookImagePlayback)?
+    @State private var animatedScrollPages = Set<EBookPageFrames.Address>()
     @State private var animationRevision: UInt64 = 0
     @State private var metalWindow = EBookMetalWindow()
     @State private var published: (request: DisplayRequest, image: CGImage, patches: [EBookMetalPatch])?
@@ -50,7 +51,7 @@ struct EBookReadingSurface: View {
         let highlights: [EBookLayout.Highlight]
         let ruby: EBookChapter.RubySearchMatch?
         let offset: CGFloat
-        let origin: CGPoint
+        var origin: CGPoint
 
         var page: EBookNativePage {
             EBookNativePage(layout: layout, index: index, selection: selection,
@@ -112,7 +113,7 @@ struct EBookReadingSurface: View {
               fixedScrollPhase == .idle,
               magnification == nil, size.width > 0, size.height > 0 else { return nil }
         let mode: DisplayRequest.Mode = session.fixed ? .fixed : pageMode ? .paged : .continuous
-        let bounds = CGRect(origin: .zero, size: size)
+        var bounds = CGRect(origin: .zero, size: size)
         func sheet(_ chapter: EBookLayout, _ index: Int, origin: CGPoint) -> Sheet {
             let markup = pageMarkup(in: chapter)
             let offset = tableOffset(for: pageAddress(in: chapter, index: index), in: chapter) ?? 0
@@ -143,6 +144,29 @@ struct EBookReadingSurface: View {
             }
         }
         guard !sheets.isEmpty else { return nil }
+        if mode == .continuous && !usesMetal {
+            // Native page views already move with the scroll stack. Screen
+            // coordinates must not cancel their animation task on every tick.
+            for i in sheets.indices { sheets[i].origin = .zero }
+        } else if mode == .continuous, !reduceMotion,
+                  sheets.contains(where: { animatedScrollPages.contains(pageAddress(in: $0.layout, index: $0.index)) }) {
+            // Anchor animated artwork to the complete visible sheets. The
+            // SwiftUI stack supplies the translation, including fractional pans.
+            // Static pages retain the existing viewport strip renderer.
+            var canvas = CGRect.null
+            for item in sheets {
+                let crop = item.layout.continuousFrame(onPage: item.index, mode: item.layout.writingMode).platformRect
+                canvas = canvas.union(crop.offsetBy(dx: item.origin.x, dy: item.origin.y))
+            }
+            let width = ceil(canvas.width * displayScale), height = ceil(canvas.height * displayScale)
+            if width > 0, height > 0, width <= 16384, height <= 16384, width * height <= 16 * 1024 * 1024 {
+                for i in sheets.indices {
+                    sheets[i].origin.x -= canvas.minX
+                    sheets[i].origin.y -= canvas.minY
+                }
+                bounds = CGRect(origin: .zero, size: canvas.size)
+            }
+        }
         return DisplayRequest(usesMetal: usesMetal, animates: !reduceMotion, mode: mode, presentation: session.presentation, scale: displayScale,
                             bounds: bounds, sheets: sheets)
     }
@@ -182,6 +206,17 @@ struct EBookReadingSurface: View {
         do {
             let player = EBookImagePlayback()
             let frame = try player.capture { try request.capture() }
+            if request.mode == .continuous && request.animates && player.hasAnimations {
+                let pages = Set(request.sheets.map { pageAddress(in: $0.layout, index: $0.index) })
+                if pages != animatedScrollPages {
+                    animatedScrollPages = pages
+                    // A different canvas starts its own task. Don't allocate
+                    // the old viewport's poster just to discard it immediately.
+                    if request.bounds.size == surfaceSize, displayRequest(size: surfaceSize) != request {
+                        return
+                    }
+                }
+            }
             let image = try await metalWindow.display(frame)
             try Task.checkCancellation()
             published = (request, image, [])

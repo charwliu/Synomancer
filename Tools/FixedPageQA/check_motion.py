@@ -1,0 +1,39 @@
+"""Check the full reader actually presented the requested animation path."""
+import re
+import sys
+from pathlib import Path
+
+log, mode, backend = sys.argv[1:]
+text = Path(log).read_text(errors="replace")
+if "MOTION done" not in text or "MOTION failure" in text:
+    sys.exit("Reader playback did not complete")
+if f"MOTION start metal={str(backend == 'metal').lower()} scroll={str(mode == 'scroll').lower()}" not in text:
+    sys.exit("Wrong reader configuration")
+active, inactive = ("metal", "native") if backend == "metal" else ("native", "metal")
+for stage in ("steady", "motion", "settled"):
+    lines = [line for line in text.splitlines() if line.startswith(f"MOTION {stage} ")]
+    if len(lines) != 1:
+        sys.exit(f"Expected one {stage} measurement")
+    line = lines[0]
+    fields = dict(re.findall(r"(\w+)=([0-9.]+)", line))
+    counts = [int(x) for x in re.search(r"changes=\[([^]]+)\]", line)[1].split(",")]
+    if int(fields[inactive]) or not int(fields[active]) or not int(fields["peak"]):
+        sys.exit(f"Unexpected renderer or missing memory sample in {stage}")
+    if len(counts) != 6 or min(counts) == 0:
+        sys.exit(f"Missing animation in {stage}")
+    if stage == "motion" and mode == "page":
+        if int(fields["starts"]) != 4:
+            sys.exit("Expected one playback restart per chapter change")
+        if re.findall(r"MOTION turn section=(\d+)", text) != ["1", "0", "1", "0"]:
+            sys.exit("Did not reach each page-turn destination")
+        continue
+    if stage == "motion" and int(fields["travel"]) < 50:
+        sys.exit("The scroll stack did not move far enough to exercise playback")
+    if int(fields["starts"]) or int(fields["missing"]):
+        sys.exit(f"Playback restarted or flags disappeared in {stage}")
+    # Allow an interval at either edge of the observation window.
+    expected = float(fields["span"]) / 0.070
+    if abs(int(fields[active]) - expected) > 2:
+        sys.exit(f"Unexpected number of frame publications in {stage}")
+    if min(counts) < expected - 2:
+        sys.exit(f"Too few color transitions in {stage}")
