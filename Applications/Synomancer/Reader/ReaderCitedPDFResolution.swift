@@ -152,7 +152,10 @@ struct ReaderCitedPDFSource {
     }
 
     init(file: URL, fingerprint: String, pages: [String]?, expectedBytes: Int64? = nil) throws {
-        let data = try Data(contentsOf: file)
+        try self.init(data: Data(contentsOf: file), fingerprint: fingerprint, pages: pages, expectedBytes: expectedBytes)
+    }
+
+    init(data: Data, fingerprint: String, pages: [String]?, expectedBytes: Int64? = nil) throws {
         try Task.checkCancellation()
         guard expectedBytes == nil || expectedBytes == Int64(data.count),
               SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == fingerprint else {
@@ -372,5 +375,55 @@ struct ReaderCitedPDFSource {
         }
         guard let first else { throw unavailable }
         return Passage(page: first, focus: focus, highlights: highlights, text: text)
+    }
+}
+
+extension ReaderLibrary {
+    /// Quotes belong to the immutable edition. Never use a physical page index
+    /// after a move, or attach newly edited text to the original book.
+    func independentPDFExcerpt(book: ReaderBook, original: URL, live: PDFReadingDocument,
+                               selection: [PDFTextFragment], sourcePages: [Int]) async throws -> ReaderNoteExcerptDraft {
+        let invalid = ReaderNoteError.invalidExcerpt
+        guard !live.isEncrypted, live.allowsCopying,
+              (1...ReaderAICitationTarget.maximumPDFPages).contains(selection.count),
+              selection.count == sourcePages.count,
+              Set(sourcePages).count == sourcePages.count,
+              selection.reduce(0, { $0 + $1.text.utf8.count }) + selection.count - 1 <= 32_768 else { throw invalid }
+        var liveText = [String]()
+        for fragment in selection {
+            try Task.checkCancellation()
+            liveText.append(try await live.text(fragment.page).text)
+        }
+        let (data, prefix) = try independentPDFEdition(book: book, original: original)
+        guard let prefix else { throw invalid }
+        let revision = try book.pdfRevisionID.map { id in
+            guard let value = try pdfRevision(id, for: book.id) else { throw ReaderFailure.pdfRevisionChanged }
+            return value
+        }
+        let source = try ReaderCitedPDFSource(data: data.prefix(prefix), fingerprint: revision?.file.fingerprint ?? book.id,
+                                              pages: revision?.pages)
+        guard !source.reader.isEncrypted, source.reader.allowsCopying else { throw invalid }
+        var entries = [ReaderAIPDFPageRanges]()
+        for (i, fragment) in selection.enumerated() {
+            try Task.checkCancellation()
+            let number = sourcePages[i]
+            guard (1...source.reader.count).contains(number), !fragment.text.contains("\u{fffd}") else { throw invalid }
+            let page = try source.reader.text(number)
+            let bytes = page.text.utf8
+            guard bytes.elementsEqual(liveText[i].utf8), fragment.utf8.lowerBound >= 0,
+                  fragment.utf8.upperBound <= bytes.count else { throw invalid }
+            let lower = bytes.index(bytes.startIndex, offsetBy: fragment.utf8.lowerBound)
+            let upper = bytes.index(bytes.startIndex, offsetBy: fragment.utf8.upperBound)
+            guard let start = String.Index(lower, within: page.text), let end = String.Index(upper, within: page.text),
+                  bytes[lower..<upper].elementsEqual(fragment.text.utf8) else { throw invalid }
+            let range = start.utf16Offset(in: page.text)..<end.utf16Offset(in: page.text)
+            entries.append(.init(pageID: source.ids[number - 1], ranges: [range]))
+        }
+        let text = selection.map(\.text).joined(separator: "\n")
+        let label = String(appLocalized: "Page \(sourcePages[0])")
+        let target = ReaderAICitationTarget(label: label, anchor: .pdf(fingerprint: source.fingerprint, pages: entries), text: text)
+        let draft = ReaderNoteExcerptDraft(book: book, revision: book.pdfRevisionID, target: target, quote: text)
+        guard draft.isValid, try source.resolve(target).text?.utf8.elementsEqual(text.utf8) == true else { throw invalid }
+        return draft
     }
 }

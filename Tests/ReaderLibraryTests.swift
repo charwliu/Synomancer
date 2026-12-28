@@ -9227,6 +9227,25 @@ struct ReaderLibraryTests {
         precondition(!revised.contains { $0.identifier == removed.id })
         let protected = try Data(contentsOf: target)
         precondition(protected == savedCopy)
+        let live = try PDFReadingDocument(data: savedCopy)
+        let livePage = try await live.text(currentPage)
+        if livePage.text.isEmpty {
+            precondition(count == 1, "Expected selectable text on the moved sample page")
+            do {
+                _ = try await library.independentPDFExcerpt(book: selected, original: target, live: live,
+                                                           selection: [], sourcePages: [])
+                preconditionFailure("Accepted an empty excerpt")
+            } catch ReaderNoteError.invalidExcerpt {}
+        } else {
+            let chosen = try livePage.passage(utf16: [0..<livePage.text.utf16.count])
+            let excerpt = try await library.independentPDFExcerpt(book: selected, original: target, live: live,
+                                                                 selection: chosen, sourcePages: [1])
+            let checkedEdition = try await library.citedBookEdition(for: excerpt.citation)
+            let checkedSource = try ReaderCitedPDFSource(file: await library.file(for: revision), edition: checkedEdition)
+            let resolved = try checkedSource.resolve(excerpt.target)
+            precondition(resolved.page == 1 && resolved.text == excerpt.quote && resolved.highlights[1] != nil)
+            print("Verified excerpt after moving page and reopening", source.lastPathComponent)
+        }
         print("Verified projected library marks, file edits, deletion and concurrent updates", source.lastPathComponent)
         print("Independent revision save, reopen, branch protection and immutable input verified", count, source.lastPathComponent)
     }
@@ -12312,6 +12331,24 @@ struct ReaderLibraryTests {
         let library = ReaderLibrary(root: root.appending(path: "Split excerpt library"))
         let book = try await library.importBook(from: file)
         let ids = ReaderPDFAnchor.originalPages(count: 3)
+        let live = try PDFReadingDocument(data: Data(contentsOf: file))
+        let a = try await live.text(1).passage(utf16: [7..<12])
+        let b = try await live.text(2).passage(utf16: [0..<4])
+        let selection = try await library.independentPDFExcerpt(book: book, original: file, live: live,
+                                                               selection: a + b, sourcePages: [1, 2])
+        precondition(selection.quote == "Alpha\nBeta")
+        let crossPageNote = try await library.saveExcerpt(selection, comment: "Cross-page", to: nil, title: "Verified", operation: UUID())
+        let stored = try expect(crossPageNote.excerpts?.first?.draft)
+        let sourceEdition = try await library.citedBookEdition(for: stored.citation)
+        let anchored = try ReaderCitedPDFSource(file: file, edition: sourceEdition).resolve(stored.target)
+        precondition(anchored.text == selection.quote && Set(anchored.highlights.keys) == [1, 2])
+        for mapping in [[1], [1, 1], [2, 1], [0, 2], [1, 4]] {
+            do {
+                _ = try await library.independentPDFExcerpt(book: book, original: file, live: live,
+                                                            selection: a + b, sourcePages: mapping)
+                preconditionFailure("Invalid selection page mapping")
+            } catch ReaderNoteError.invalidExcerpt {}
+        }
         let quote = "Alpha Beta"
         let target = ReaderAICitationTarget(label: "Page 3", anchor: .pdf(fingerprint: book.id,
             pages: [.init(pageID: ids[2], ranges: [0..<10])]), text: quote)
@@ -12331,6 +12368,13 @@ struct ReaderLibraryTests {
 
         let chinese = try makeSourcePDF(in: root, "Chinese excerpt.pdf", text: "跨页", more: ["正文"])
         let chineseBook = try await library.importBook(from: chinese)
+        let chineseLive = try PDFReadingDocument(data: Data(contentsOf: chinese))
+        let chosen = try await chineseLive.text(1).passage(utf16: [1..<2])
+        let chineseSelection = try await library.independentPDFExcerpt(book: chineseBook, original: chinese, live: chineseLive,
+                                                                      selection: chosen, sourcePages: [1])
+        precondition(chineseSelection.quote == "页")
+        guard case .pdf(_, let offsets) = chineseSelection.target.anchor else { preconditionFailure() }
+        precondition(offsets.first?.ranges == [1..<2])
         let chineseTarget = ReaderAICitationTarget(label: "Page 1", anchor: .pdf(fingerprint: chineseBook.id,
             pages: [.init(pageID: ids[0], ranges: [0..<4])]), text: "跨页正文")
         let chineseDraft = ReaderNoteExcerptDraft(book: chineseBook, revision: nil, target: chineseTarget, quote: "跨页正文")

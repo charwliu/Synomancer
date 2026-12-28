@@ -173,6 +173,34 @@ private struct ViewerScroll: Equatable {
     let recognize: PDFViewerRecognition?
     let onPage: (Int, Int) -> Void
     let onClose: (Int) -> Void
+    public typealias Excerpt = @MainActor (PDFReadingDocument, [PDFTextFragment], [Int], Bool) async throws -> Void
+    private var excerpt: Excerpt?
+    @State private var excerptTask: Task<Void, Never>?
+
+    public func savingExcerpts(_ save: Excerpt?) -> Self {
+        var viewer = self
+        viewer.excerpt = save
+        return viewer
+    }
+
+    private func saveExcerpt(_ revision: ViewerRevision, inbox: Bool) {
+        guard let excerpt, !model.operation, model.current?.id == revision.id, !model.selection.isEmpty,
+              revision.reader.allowsCopying, !revision.reader.isEncrypted else { return }
+        let fragments = model.selection
+        let pages = fragments.compactMap { revision.sourcePage($0.page) }
+        guard pages.count == fragments.count else {
+            model.error = String(localized: "The selection includes a page missing from the original edition.")
+            return
+        }
+        model.operation = true
+        excerptTask = Task {
+            defer { model.operation = false }
+            do { try await excerpt(revision.reader, fragments, pages, inbox) }
+            catch is CancellationError { return }
+            catch { if model.current?.id == revision.id { model.error = error.localizedDescription } }
+        }
+    }
+
     private var switchesReader = false
 
     public func switchingReaderOnClose() -> Self {
@@ -395,6 +423,7 @@ private struct ViewerScroll: Equatable {
             speech?.stop()
             password = ""
             unlockTask?.cancel()
+            excerptTask?.cancel()
             model.cancel()
         }
         .confirmationDialog("Replace the PDF file with this version?", isPresented: $confirmingWrite, titleVisibility: .visible) {
@@ -576,6 +605,10 @@ private struct ViewerScroll: Equatable {
                         Button("Underline") { model.mark(.underline) }
                         Button("Squiggly underline") { model.mark(.squiggly) }
                         Button("Strike through") { model.mark(.strikeOut) }
+                    }
+                    if excerpt != nil, revision.reader.allowsCopying, !revision.reader.isEncrypted {
+                        Button("Save Excerpt…") { saveExcerpt(revision, inbox: false) }
+                        Button("Send to Inbox") { saveExcerpt(revision, inbox: true) }
                     }
                     Button("Copy") {
                         let value = model.selection.map(\.text).joined(separator: "\n")

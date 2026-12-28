@@ -84,6 +84,7 @@ struct ReaderBookView: View {
     @State private var loadID = UUID()
     #if canImport(PDFMVGRenderer)
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
     @AppStorage("reader.pdf.openIndependentCopy") private var opensIndependently = true
     @State private var independentBook: ReaderBook?
@@ -122,6 +123,21 @@ struct ReaderBookView: View {
         guard let location else { return nil }
         if let independentPages { return independentPages.index(for: location) }
         return ReaderPDFAnchor.pageID(for: location).flatMap(ReaderPDFAnchor.originalIndex(of:))
+    }
+
+    private func excerptHandler(book: ReaderBook, file: URL) -> PDFViewer.Excerpt? {
+        guard isActive, translationSource == nil, direct == nil, let saveReaderNoteExcerpt else { return nil }
+        let session = loadID
+        let store = library
+        let account = cloud.libraryRevision
+        return { document, selection, pages, inbox in
+            let draft = try await store.independentPDFExcerpt(book: book, original: file, live: document,
+                                                             selection: selection, sourcePages: pages)
+            try Task.checkCancellation()
+            guard session == loadID, account == cloud.libraryRevision, independentBook?.generation == book.generation,
+                  independentBook?.pdfRevisionID == book.pdfRevisionID else { throw ReaderFailure.pdfRevisionChanged }
+            saveReaderNoteExcerpt((draft, nil, inbox))
+        }
     }
 
     private var independentNavigation: PDFViewerNavigation {
@@ -211,6 +227,7 @@ struct ReaderBookView: View {
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
                 if preview { dismiss() } else { independentBook = nil }
             }.drawingBackend($drawingBackend)
+                .savingExcerpts(excerptHandler(book: book, file: file))
             let configured = preview ? viewer : viewer.switchingReaderOnClose()
             #if os(macOS)
             let narrated = ReaderNarratedPDF(viewer: configured.printCommand(\.readerPrint, active: isActive))

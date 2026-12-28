@@ -1,5 +1,5 @@
 import Foundation
-import PDFKit
+import CoreGraphics
 
 struct ReaderAIPDFOCRPassage: Sendable {
     let text: String
@@ -7,93 +7,6 @@ struct ReaderAIPDFOCRPassage: Sendable {
 }
 
 enum ReaderAIPDFCitation {
-    struct ViewportTarget {
-        enum Highlight {
-            case text(PDFSelection)
-            case ocr([ResolvedOCRPage])
-        }
-
-        let page: PDFPage
-        let region: CGRect?
-        let highlight: Highlight?
-
-        @MainActor
-        func showHighlight(in view: ReaderPDFNavigationView) {
-            guard let document = view.document, page.document === document else { return }
-            switch highlight {
-            case .text(let selection):
-                view.showCitationText(selection)
-            case .ocr(let pages):
-                view.setCurrentSelection(nil, animate: false)
-                view.showOCRHighlights(pages)
-            case nil:
-                break
-            }
-        }
-    }
-
-    static func resolveViewport(_ target: ReaderAICitationTarget, in document: PDFDocument, fingerprint: String,
-                                pageIDs: [String], displayBox: PDFDisplayBox) -> ViewportTarget? {
-        if let position = resolvePosition(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs) {
-            return .init(page: position.page, region: position.rect, highlight: nil)
-        }
-        if let selection = resolve(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
-           let page = selection.pages.min(by: { document.index(for: $0) < document.index(for: $1) }),
-           let firstLine = selection.selectionsByLine().first(where: { $0.pages.contains(where: { $0 === page }) }) {
-            let region = firstLine.bounds(for: page).intersection(page.bounds(for: displayBox))
-            guard !region.isEmpty else { return nil }
-            return .init(page: page, region: region, highlight: .text(selection))
-        }
-        if let pages = resolveOCR(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
-           let first = pages.first, let region = first.regions.first {
-            return .init(page: first.page, region: region, highlight: .ocr(pages))
-        }
-        return nil
-    }
-
-    static func resolvePosition(_ target: ReaderAICitationTarget, in document: PDFDocument, fingerprint: String,
-                                pageIDs: [String]) -> (page: PDFPage, rect: CGRect?)? {
-        guard !document.isLocked, target.isValid, case .pdfPosition(let version, let pageID, let rect) = target.anchor,
-              version == fingerprint, let index = pageIDs.firstIndex(of: pageID), index < document.pageCount,
-              let page = document.page(at: index),
-              rect.map({ page.bounds(for: .cropBox).contains($0) }) ?? true else { return nil }
-        return (page, rect)
-    }
-
-    static func summaryContents(in document: PDFDocument, index: Int, fingerprint: String, pageIDs: [String],
-                                recognized: [ReaderPDFRecognizedLine], completedOCR: Bool) throws -> ReaderAIBookSummary.Contents {
-        try Task.checkCancellation()
-        guard !document.isLocked, document.allowsCopying, pageIDs.indices.contains(index),
-              (0..<document.pageCount).contains(index), let page = document.page(at: index) else { return .missing }
-        let raw = (page.string ?? "") as NSString
-        let ranges = ReaderAIBookSummary.partitions(in: raw).filter {
-            !raw.substring(with: NSRange($0)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        var passages: [ReaderAITextPassage] = []
-        for range in ranges {
-            try Task.checkCancellation()
-            if range.upperBound <= page.numberOfCharacters, let selection = page.selection(for: NSRange(range)),
-               let passage = capture(selection, in: document, fingerprint: fingerprint, pageIDs: pageIDs) {
-                passages.append(passage)
-            }
-        }
-        let nativeComplete = passages.count == ranges.count
-        let ocr = recognizedPassages(recognized, on: page, pageID: pageIDs[index])
-        let ocrPassages = ocr.compactMap {
-            recognizedText([$0], in: document, index: index, fingerprint: fingerprint, pageIDs: pageIDs)
-        }
-        passages += ocrPassages
-        if nativeComplete && ((completedOCR && ocrPassages.count == ocr.count) || (!ranges.isEmpty && ocr.isEmpty)) {
-            return .init(coverage: .complete, passages: passages)
-        }
-        return passages.isEmpty ? .missing : .init(coverage: .partial, passages: passages)
-    }
-
-    static func recognizedPassages(_ lines: [ReaderPDFRecognizedLine], on page: PDFPage,
-                                   pageID: String) -> [ReaderAIPDFOCRPassage] {
-        recognizedPassages(lines, crop: page.bounds(for: .cropBox), rotation: page.rotation, pageID: pageID)
-    }
-
     /// Validate cached regions in the same unrotated user space used by OCR.
     static func cachedPassages(_ cache: [String: [ReaderPDFRecognizedLine]], file: URL,
                                pageIDs: [String]) throws -> [Int: [ReaderAIPDFOCRPassage]] {
@@ -145,15 +58,6 @@ enum ReaderAIPDFCitation {
         return passages
     }
 
-    static func recognizedText(_ recognized: [ReaderAIPDFOCRPassage], in document: PDFDocument, index: Int,
-                               fingerprint: String, pageIDs: [String]) -> ReaderAITextPassage? {
-        guard !document.isLocked, document.allowsCopying, pageIDs.indices.contains(index),
-              (0..<document.pageCount).contains(index), let page = document.page(at: index),
-              !recognized.isEmpty else { return nil }
-        return recognizedText(recognized, crop: page.bounds(for: .cropBox), index: index,
-                              fingerprint: fingerprint, pageIDs: pageIDs)
-    }
-
     static func recognizedText(_ recognized: [ReaderAIPDFOCRPassage], crop: CGRect, index: Int,
                                fingerprint: String, pageIDs: [String]) -> ReaderAITextPassage? {
         guard pageIDs.indices.contains(index), !recognized.isEmpty else { return nil }
@@ -177,93 +81,4 @@ enum ReaderAIPDFCitation {
         return target.isValid ? ReaderAITextPassage(text: text, citation: target) : nil
     }
 
-    static func captureOCR(_ selection: ReaderPDFOCRSelection, in document: PDFDocument, fingerprint: String,
-                           pageIDs: [String]) -> ReaderAITextPassage? {
-        guard let target = selection.citation(fingerprint: fingerprint, pageIDs: pageIDs),
-              resolveOCR(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs) != nil else { return nil }
-        return ReaderAITextPassage(text: selection.extractedText, citation: target)
-    }
-
-    struct ResolvedOCRPage {
-        let page: PDFPage
-        let regions: [CGRect]
-    }
-
-    static func resolveOCR(_ target: ReaderAICitationTarget, in document: PDFDocument, fingerprint: String,
-                           pageIDs: [String]) -> [ResolvedOCRPage]? {
-        guard !document.isLocked, document.allowsCopying, target.isValid,
-              case .pdfOCR(let version, _, _) = target.anchor, version == fingerprint,
-              let pages = target.ocrPages else { return nil }
-        var result: [ResolvedOCRPage] = []
-        var previousIndex = -1
-        for entry in pages {
-            guard let index = pageIDs.firstIndex(of: entry.pageID), index > previousIndex, index < document.pageCount,
-                  let page = document.page(at: index),
-                  entry.regions.allSatisfy(page.bounds(for: .cropBox).contains) else { return nil }
-            result.append(.init(page: page, regions: entry.regions))
-            previousIndex = index
-        }
-        // The file fingerprint identifies the original scan, independent of any local OCR cache.
-        return result
-    }
-
-    static func currentPage(in document: PDFDocument, index: Int, fingerprint: String, pageIDs: [String]) -> ReaderAICurrentText? {
-        guard !document.isLocked, document.allowsCopying, (0..<document.pageCount).contains(index),
-              let page = document.page(at: index),
-              let source = page.string, !source.isEmpty else { return nil }
-        let maximum = ReaderAICurrentText.maximumCharacters
-        let prefix = source.prefix(maximum)
-        let isPartial = prefix.endIndex != source.endIndex
-        let length = isPartial ? min(page.numberOfCharacters, prefix.utf16.count) : page.numberOfCharacters
-        guard length > 0, let selection = page.selection(for: NSRange(location: 0, length: length)),
-              let passage = capture(selection, in: document, fingerprint: fingerprint, pageIDs: pageIDs),
-              passage.text.count <= maximum else { return nil }
-        return ReaderAICurrentText(label: String(appLocalized: "Page \(index + 1)"),
-                                   isPartial: isPartial, passage: passage)
-    }
-
-    static func capture(_ selection: PDFSelection, in document: PDFDocument, fingerprint: String,
-                        pageIDs: [String]) -> ReaderAITextPassage? {
-        guard !document.isLocked, document.allowsCopying else { return nil }
-        let text = ReaderPDFTranslation.text(for: selection)
-        guard !text.isEmpty else { return nil }
-        let unanchored = ReaderAITextPassage(text: text)
-        guard (1...ReaderAICitationTarget.maximumPDFPages).contains(selection.pages.count) else { return unanchored }
-        let ordered = selection.pages.map { (document.index(for: $0), $0) }.sorted { $0.0 < $1.0 }
-        var pages: [ReaderAIPDFPageRanges] = []
-        for (index, page) in ordered {
-            let count = selection.numberOfTextRanges(on: page)
-            guard pageIDs.indices.contains(index), (1...128).contains(count) else { return unanchored }
-            var ranges: [Range<Int>] = []
-            for offset in 0..<count {
-                let range = selection.range(at: offset, on: page)
-                guard range.location != NSNotFound, range.location <= page.numberOfCharacters,
-                      range.length > 0, range.length <= page.numberOfCharacters - range.location else { return unanchored }
-                ranges.append(range.location..<NSMaxRange(range))
-            }
-            pages.append(ReaderAIPDFPageRanges(pageID: pageIDs[index], ranges: ranges))
-        }
-        guard let first = ordered.first?.0, let last = ordered.last?.0 else { return unanchored }
-        let label = first == last ? String(appLocalized: "Page \(first + 1)") : String(appLocalized: "Pages \(first + 1)–\(last + 1)")
-        let target = ReaderAICitationTarget(label: label, anchor: .pdf(fingerprint: fingerprint, pages: pages), text: text)
-        guard resolve(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs) != nil else { return unanchored }
-        return ReaderAITextPassage(text: text, citation: target)
-    }
-
-    static func resolve(_ target: ReaderAICitationTarget, in document: PDFDocument, fingerprint: String,
-                        pageIDs: [String]) -> PDFSelection? {
-        guard !document.isLocked, document.allowsCopying, target.isValid,
-              case .pdf(let version, let pages) = target.anchor, fingerprint == version else { return nil }
-        let result = PDFSelection(document: document)
-        var pieces: [PDFSelection] = []
-        for entry in pages {
-            guard let index = pageIDs.firstIndex(of: entry.pageID), let page = document.page(at: index) else { return nil }
-            for range in entry.ranges {
-                guard range.upperBound <= page.numberOfCharacters, let selected = page.selection(for: NSRange(range)) else { return nil }
-                pieces.append(selected)
-            }
-        }
-        result.add(pieces)
-        return target.matches(ReaderPDFTranslation.text(for: result)) ? result : nil
-    }
 }
