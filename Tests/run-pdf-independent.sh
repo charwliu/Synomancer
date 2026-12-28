@@ -103,9 +103,19 @@ for edited in "$out"/*.pdf; do
 done
 python3 - "$out" "${files[@]}" <<'CHECK'
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+if shutil.which("pdftotext"):
+    sample = Path(sys.argv[1]) / "inherited-map.pdf"
+    extracted = subprocess.check_output(["pdftotext", str(sample), "-"]).strip()
+    if extracted != b"CBA":
+        raise SystemExit(f"Poppler inherited CMap extraction failed: {extracted!r}")
+    print("Verified inherited CMap extraction with Poppler")
+else:
+    print("Skipped Poppler CMap extraction (pdftotext unavailable)")
 
 def page_order(path):
     data = subprocess.check_output(["qpdf", "--json", "--json-key=pages", str(path)])

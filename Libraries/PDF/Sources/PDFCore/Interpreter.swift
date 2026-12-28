@@ -28,6 +28,7 @@ struct State {
     var width = 1.0, miter = 10.0, dash = [Double](), phase = 0.0
     var cap = LineCap.butt, join = LineJoin.miter
     var font: PageFont?
+    var fontResource = ""
     var size = 0.0, spacing = 0.0, word = 0.0, horizontal = 1.0, rise = 0.0, leading = 0.0
     var visible = true
 }
@@ -211,7 +212,7 @@ final class Interpreter {
                 state.visible, state.size > 0, state.horizontal != 0, args.count == 1,
                 marked.allSatisfy({ spans[$0].actualText == nil }) {
                 if op == "Tj" || op == "TJ" {
-                    corrections.record(args[0], font: font, bytes: operandStart..<lexer.i, start: glyphCount,
+                    corrections.record(args[0], resource: state.fontResource, font: font, bytes: operandStart..<lexer.i, start: glyphCount,
                                        size: state.size, spacing: state.spacing, word: state.word, horizontal: state.horizontal)
                 }
             }
@@ -342,7 +343,8 @@ final class Interpreter {
                     inside = false
                 case "Tf":
                     try arity(2)
-                    let d = try require(dict(require(dict(require(resources), "Font")), args[0].key()), "font resource")
+                    let resource = try args[0].key()
+                    let d = try require(dict(require(dict(require(resources), "Font")), resource), "font resource")
                     if fonts[d] == nil {
                         guard fonts.count < 64 else { throw PDFUnsupported("font budget") }
                         let loaded = try cache.load(d, page: page)
@@ -352,6 +354,7 @@ final class Interpreter {
                         fonts[d] = loaded
                     }
                     state.font = fonts[d]
+                    state.fontResource = resource
                     state.size = try args[1].scalar()
                 case "Tc": state.spacing = try one()
                 case "Tw": state.word = try one()

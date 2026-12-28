@@ -15,6 +15,8 @@ final class PageFont {
     private var cidMap: Data?
     var cidEncoding: CIDEncoding?
     var verticalMetrics: VerticalMetrics?
+    var inheritedUnicode = false
+    var systemInfo = "<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>"
     var unicode: [Int: String]?
     var encoding = String.Encoding.windowsCP1252
     var outlines = [Int: (GlyphID, [PathElement2D])]()
@@ -119,12 +121,16 @@ final class PageFont {
             case "Identity-H": break
             case "Identity-V": verticalMetrics = try VerticalMetrics(font)
             default:
-                guard let encoding = stream(root, "Encoding"), let fields = CGPDFStreamGetDictionary(encoding),
-                      !has(fields, "UseCMap") else { throw PDFUnsupported("font encoding CMap") }
-                let mode = try has(fields, "WMode") ? integer(fields, "WMode") : nil
-                guard mode == nil || mode == 0 || mode == 1 else { throw PDFUnsupported("CMap writing mode") }
-                let mapping = try CIDEncoding(decoded(encoding), writingMode: mode)
+                let encoding = try require(stream(root, "Encoding"), "font encoding CMap")
+                let mapping = try CIDEncoding(layers: CMapLayer.resolve(encoding))
                 cidEncoding = mapping
+                if mapping.inherited, let info = dict(font, "CIDSystemInfo") {
+                    func field(_ key: String) throws -> String {
+                        let value = try require(string(info, key, limit: 256))
+                        return value.utf8.map { String(format: "%02X", $0) }.joined()
+                    }
+                    systemInfo = try "<< /Registry <\(field("Registry"))> /Ordering <\(field("Ordering"))> /Supplement \(integer(info, "Supplement")) >>"
+                }
                 if mapping.vertical { verticalMetrics = try VerticalMetrics(font) }
             }
             var dw: CGFloat = 1000
@@ -228,7 +234,7 @@ final class PageFont {
     }
 
     func glyph(_ code: Int, darken: Bool, batch: OutlineBatch?) throws -> (GlyphID, [PathElement2D]?) {
-        let code = try cidEncoding.map { try require($0.cids[code], "unmapped CMap code") } ?? code
+        let code = try cidEncoding.map { try require($0.cid(code), "unmapped CMap code") } ?? code
         // Cache outlines by resolved CID, independently of source code length.
         let key = darken ? code | (1 << 16) : code
         if let result = outlines[key] { return result }

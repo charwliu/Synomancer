@@ -8,13 +8,43 @@ struct CIDEncoding {
     private var lengths = [UInt8](repeating: 0, count: 256)
 
     private(set) var vertical = false
+    private(set) var identity = false
+    private(set) var inherited = false
+    private(set) var spaces = [ClosedRange<Int>]()
 
     init(_ bytes: Data, writingMode: Int? = nil) throws {
-        var mode = writingMode
+        try self.init(layers: [CMapLayer(bytes: bytes, writingMode: writingMode, parentName: nil, hasParentStream: false)])
+    }
+
+    init(layers: [CMapLayer]) throws {
+        var ranges = Set<Int>()
+        for layer in layers { try apply(layer, ranges: &ranges) }
+        inherited = identity || layers.count > 1
+        if identity {
+            spaces = [0...65535]
+        } else if layers.count > 1 {
+            spaces.removeAll(keepingCapacity: true)
+            for code in ranges.sorted() {
+                if let last = spaces.last, last.upperBound + 1 == code, code != Self.single {
+                    spaces[spaces.count - 1] = last.lowerBound...code
+                } else {
+                    spaces.append(code...code)
+                }
+            }
+        }
+        guard identity || !cids.isEmpty else { throw PDFUnsupported("empty encoding CMap") }
+    }
+
+    private mutating func apply(_ layer: CMapLayer, ranges: inout Set<Int>) throws {
+        var mode = layer.writingMode
+        var baseName = layer.parentName
+        let bytes = layer.bytes
         guard bytes.count <= 4 << 20 else { throw PDFUnsupported("encoding CMap size") }
         try bytes.withUnsafeBytes { raw in
             var lexer = Lexer(data: raw)
-            var ranges = Set<Int>()
+            var localRanges = Set<Int>()
+            var localCodes = Set<Int>()
+            var usedBase = false
             var previous: Operand?
             func code() throws -> Int {
                 guard case .bytes(let value) = try lexer.next(), (1...2).contains(value.count)
@@ -34,7 +64,15 @@ struct CIDEncoding {
                 }
                 guard case .op(let op) = token else { continue }
                 switch op {
-                case "usecmap", "beginbfchar", "beginbfrange": throw PDFUnsupported("unsupported encoding CMap")
+                case "usecmap":
+                    guard !usedBase, case .name(let requested) = previous,
+                          requested == baseName || (baseName == nil && !layer.hasParentStream) else {
+                        throw PDFUnsupported("conflicting encoding CMap base")
+                    }
+                    baseName = requested
+                    usedBase = true
+                    continue
+                case "beginbfchar", "beginbfrange": throw PDFUnsupported("unsupported encoding CMap")
                 case "begincodespacerange", "begincidchar", "begincidrange": break
                 default: continue
                 }
@@ -45,10 +83,11 @@ struct CIDEncoding {
                     let high = op == "begincidchar" ? low : try code()
                     guard low <= high, low >> 16 == high >> 16 else { throw PDFUnsupported("encoding CMap range") }
                     if op == "begincodespacerange" {
+                        spaces.append(low...high)
                         let length: UInt8 = low >= Self.single ? 1 : 2
                         for key in low...high {
                             let prefix = length == 1 ? key & 255 : key >> 8
-                            guard lengths[prefix] == 0 || lengths[prefix] == length, ranges.insert(key).inserted
+                            guard lengths[prefix] == 0 || lengths[prefix] == length, localRanges.insert(key).inserted
                             else { throw PDFUnsupported("ambiguous CMap codespace") }
                             lengths[prefix] = length
                         }
@@ -57,19 +96,31 @@ struct CIDEncoding {
                               (0...65535).contains(start), start + high - low <= 65535
                         else { throw PDFUnsupported("encoding CMap CID") }
                         for key in low...high {
-                            guard cids.updateValue(start + key - low, forKey: key) == nil
-                            else { throw PDFUnsupported("duplicate CMap code") }
+                            guard localCodes.insert(key).inserted else { throw PDFUnsupported("duplicate CMap code") }
+                            cids[key] = start + key - low
                         }
                     }
                 }
                 guard case .op(let end) = try lexer.next(), end == "end" + op.dropFirst(5)
                 else { throw PDFUnsupported("encoding CMap terminator") }
             }
-            guard !cids.isEmpty, cids.keys.allSatisfy(ranges.contains) else {
+            if let baseName, !layer.hasParentStream {
+                guard baseName == "Identity-H" || baseName == "Identity-V", !lengths.contains(1)
+                else { throw PDFUnsupported("unavailable encoding CMap base") }
+                identity = true
+                lengths = Array(repeating: 2, count: 256)
+                vertical = baseName == "Identity-V"
+            }
+            ranges.formUnion(localRanges)
+            guard localCodes.allSatisfy({ identity ? $0 < Self.single : ranges.contains($0) }) else {
                 throw PDFUnsupported("encoding outside CMap codespace")
             }
         }
-        vertical = mode == 1
+        if let mode { vertical = mode == 1 }
+    }
+
+    func cid(_ code: Int) -> Int? {
+        cids[code] ?? (identity && (0...65535).contains(code) ? code : nil)
     }
 
     func length(_ first: UInt8) -> Int { Int(lengths[Int(first)]) }
@@ -82,7 +133,7 @@ extension PageFont {
         let value = length == 1 ? Int(bytes[i]) + (simple ? 0 : CIDEncoding.single)
                                 : Int(bytes[i]) * 256 + Int(bytes[i + 1])
         i += length
-        if let cidEncoding, cidEncoding.cids[value] == nil { throw PDFUnsupported("unmapped CMap code") }
+        if let cidEncoding, cidEncoding.cid(value) == nil { throw PDFUnsupported("unmapped CMap code") }
         return value
     }
 

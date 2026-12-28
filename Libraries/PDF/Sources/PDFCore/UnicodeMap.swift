@@ -6,6 +6,19 @@ struct UnicodeMap {
     var values = [Int: String]()
 
     init(_ data: Data, width: Int) throws {
+        try self.init(layers: [CMapLayer(bytes: data, writingMode: nil, parentName: nil, hasParentStream: false)], width: width)
+    }
+
+    init(layers: [CMapLayer], width: Int) throws {
+        var budget = 4 << 20
+        for layer in layers {
+            guard layer.hasParentStream || layer.parentName == nil else { throw PDFUnsupported("unavailable ToUnicode base") }
+            try apply(layer, width: width, budget: &budget)
+        }
+    }
+
+    private mutating func apply(_ layer: CMapLayer, width: Int, budget: inout Int) throws {
+        let data = layer.bytes
         guard data.count <= 4 << 20, (0...2).contains(width) else { throw PDFUnsupported("CMap size") }
         try data.withUnsafeBytes { raw in
             var lexer = Lexer(data: raw)
@@ -16,26 +29,29 @@ struct UnicodeMap {
                 let value = bytes.reduce(0) { $0 * 256 + Int($1) }
                 return width == 0 && bytes.count == 1 ? CIDEncoding.single + value : value
             }
-            var budget = 4 << 20
+            var localCodes = Set<Int>()
             func insert(_ key: Int, _ bytes: [UInt8]) throws {
                 budget -= bytes.count
                 guard budget >= 0, !bytes.isEmpty, bytes.count <= 512, bytes.count.isMultiple(of: 2),
                     let value = String(bytes: bytes, encoding: .utf16BigEndian),
-                    values.updateValue(value, forKey: key) == nil
+                    localCodes.insert(key).inserted
                 else { throw PDFUnsupported("CMap mapping") }
+                values[key] = value
             }
-            var count: Int?
+            var previous: Operand?
+            var usedBase = false
             while let token = try lexer.next() {
                 try Task.checkCancellation()
-                if case .value(let n) = token {
-                    count = Int(exactly: n)
+                defer { previous = token }
+                guard case .op(let op) = token else { continue }
+                if op == "usecmap" {
+                    guard !usedBase, layer.hasParentStream, case .name(let requested) = previous,
+                          requested == layer.parentName else { throw PDFUnsupported("unavailable ToUnicode base") }
+                    usedBase = true
                     continue
                 }
-                defer { count = nil }
-                guard case .op(let op) = token else { continue }
-                if op == "usecmap" { throw PDFUnsupported("inherited CMap") }
                 guard op == "beginbfchar" || op == "beginbfrange" else { continue }
-                guard let count, (0...65536).contains(count) else { throw PDFUnsupported("CMap count") }
+                guard case .value(let n) = previous, let count = Int(exactly: n), (0...65536).contains(count) else { throw PDFUnsupported("CMap count") }
                 for _ in 0..<count {
                     let low = try code()
                     let high = op == "beginbfchar" ? low : try code()
@@ -70,8 +86,9 @@ extension PageFont {
         guard unicode == nil else { return }
         if has(root, "ToUnicode") {
             let s = try require(stream(root, "ToUnicode"))
-            guard let d = CGPDFStreamGetDictionary(s), !has(d, "UseCMap") else { throw PDFUnsupported("UseCMap") }
-            unicode = try UnicodeMap(decoded(s), width: simple ? 1 : cidEncoding == nil ? 2 : 0).values
+            let layers = try CMapLayer.resolve(s)
+            inheritedUnicode = layers.count > 1
+            unicode = try UnicodeMap(layers: layers, width: simple ? 1 : cidEncoding == nil ? 2 : 0).values
         } else {
             unicode = [:]
         }

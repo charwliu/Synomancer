@@ -320,12 +320,110 @@ final class ProgramTests: XCTestCase {
     }
 
     #if os(macOS)
+    @MainActor func testInheritedEncodingAndUnicodeMaps() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func map(_ fields: String, _ body: String) -> String {
+            "<< /Length \(body.utf8.count) \(fields) >>\nstream\n\(body)\nendstream"
+        }
+        func sample(base: String = "13 0 R", parent: String = "14 0 R",
+                    child: String = "/BaseCID usecmap 1 begincidchar <42> 37 endcidchar") -> Data {
+            fixture("BT /T 10 Tf 44 62 Td (ABC) Tj ET", annotation: "/Resources << /Font << /T 10 0 R /Shared 10 0 R >> >>",
+                    font: font, extraObjects: [
+                """
+                << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding 11 0 R /ToUnicode 12 0 R
+                /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 600
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                /FontDescriptor << /FontFile2 7 0 R >> >>] >>
+                """,
+                map("/UseCMap \(base)", child),
+                map("/UseCMap \(parent)", "/BaseUnicode usecmap 1 beginbfchar <42> <0042> endbfchar"),
+                map("/CMapName /BaseCID /WMode 1", """
+                    1 begincodespacerange <00> <FF> endcodespacerange
+                    3 begincidchar <41> 36 <42> 55 <43> 38 endcidchar
+                    """),
+                map("/CMapName /BaseUnicode /UseCMap 15 0 R", "1 beginbfchar <43> <0043> endbfchar"),
+                map("", "3 beginbfchar <41> <0041> <42> <0058> <43> <0059> endbfchar")
+            ])
+        }
+        let data = sample()
+        let parsed = try program(data)
+        XCTAssertEqual(parsed.glyphs.map { $0.id.value }, [36, 37, 38])
+        XCTAssertEqual(parsed.glyphs[1].transform.ty - parsed.glyphs[0].transform.ty, 10, accuracy: 1e-6)
+        let reader = try PDFReadingDocument(data: data)
+        let matches = try await reader.find("ABC")
+        XCTAssertEqual(matches.count, 1)
+        let edit = try PDFEditingDocument(data: data)
+        let runs = try await edit.bodyRuns(page: 1)
+        try await edit.correct(XCTUnwrap(runs.first), text: "CBA")
+        let saved = await edit.data
+        func verifyLocalMaps(_ bytes: Data) throws {
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: bytes as CFData)!))
+            let page = try XCTUnwrap(doc.page(at: 1)?.dictionary)
+            let resources = try XCTUnwrap(dict(page, "Resources"))
+            let fonts = try XCTUnwrap(dict(resources, "Font"))
+            for key in ["Encoding", "ToUnicode"] {
+                let changed = try XCTUnwrap(stream(XCTUnwrap(dict(fonts, "T")), key))
+                let shared = try XCTUnwrap(stream(XCTUnwrap(dict(fonts, "Shared")), key))
+                XCTAssertFalse(has(try XCTUnwrap(CGPDFStreamGetDictionary(changed)), "UseCMap"))
+                XCTAssertTrue(has(try XCTUnwrap(CGPDFStreamGetDictionary(shared)), "UseCMap"))
+                XCTAssertFalse(try String(decoding: decoded(changed), as: UTF8.self).contains("usecmap"))
+            }
+        }
+        try verifyLocalMaps(saved)
+        let batch = try PDFEditingDocument(data: data)
+        let targets = try await batch.bodyRuns(page: 1)
+        try await batch.replaceBodyText([(try XCTUnwrap(targets.first), "BAC")])
+        let copy = await batch.data
+        try verifyLocalMaps(copy)
+        XCTAssertEqual(try program(copy).glyphs.map { $0.id.value }, [37, 36, 38])
+        let after = try program(saved)
+        XCTAssertEqual(after.glyphs.map { $0.id.value }, [38, 37, 36])
+        XCTAssertEqual(after.glyphs.map(\.transform), parsed.glyphs.map(\.transform))
+        let reopened = try PDFReadingDocument(data: saved)
+        let words = try await reopened.text(1)
+        XCTAssertEqual(words.text, "CBA")
+        _ = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 160, height: 120))
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("inherited-map.pdf"))
+        }
+        XCTAssertThrowsError(try program(sample(base: "11 0 R")))
+        XCTAssertThrowsError(try program(sample(child: "/Other usecmap")))
+        let cyclic = try PDFReadingDocument(data: sample(parent: "12 0 R"))
+        do {
+            _ = try await cyclic.text(1)
+            XCTFail("Cyclic ToUnicode should fail")
+        } catch is PDFUnsupported {}
+    }
+    #endif
+
+    func testNamedIdentityBaseAndLocalCMapConflicts() throws {
+        let identity = try CIDEncoding(Data("/Identity-V usecmap 1 begincidchar <0001> 17 endcidchar".utf8))
+        XCTAssertTrue(identity.vertical)
+        XCTAssertEqual(identity.cid(1), 17)
+        XCTAssertEqual(identity.cid(2), 2)
+        XCTAssertEqual(identity.length(0), 2)
+        XCTAssertNil(identity.cid(CIDEncoding.single + 1))
+        let horizontal = try CIDEncoding(layers: [.init(bytes: Data(), writingMode: 0,
+            parentName: "Identity-V", hasParentStream: false)])
+        XCTAssertFalse(horizontal.vertical)
+        for source in ["/Missing usecmap", "/Identity-H usecmap /Identity-V usecmap",
+                       "/Identity-H usecmap 1 begincodespacerange <01> <02> endcodespacerange",
+                       "/Identity-H usecmap 1 begincidchar <41> 3 endcidchar"] {
+            XCTAssertThrowsError(try CIDEncoding(Data(source.utf8)), source)
+        }
+        XCTAssertThrowsError(try UnicodeMap(Data("/Identity-H usecmap".utf8), width: 2))
+        XCTAssertThrowsError(try UnicodeMap(Data("2 beginbfchar <01> <0041> <01> <0042> endbfchar".utf8), width: 1))
+    }
+
+    #if os(macOS)
     @MainActor func testVerticalCIDOriginsSelectionAndEditing() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         let metrics = "/DW2 [900 -1200] /W2 [36 [-1000 250 800] 37 37 -1100 500 700]"
-        func sample(_ mode: String, _ content: String, geometry: String, rotation: Int = 0) -> Data {
-            let embedded = mode == "11 0 R"
-            let encoding = "begincmap /WMode 1 def 1 begincodespacerange <20> <7F> endcodespacerange 1 begincidrange <41> <43> 36 endcidrange endcmap"
+        func sample(_ mode: String, _ content: String, geometry: String, rotation: Int = 0,
+                    identityBase: Bool = false) -> Data {
+            let embedded = mode == "11 0 R" && !identityBase
+            let encoding = identityBase ? "/Identity-V usecmap 1 begincidchar <0025> 38 endcidchar"
+                : "begincmap /WMode 1 def 1 begincodespacerange <20> <7F> endcodespacerange 1 begincidrange <41> <43> 36 endcidrange endcmap"
             let unicode = embedded ? "1 beginbfrange <41> <43> <0041> endbfrange"
                                    : "1 beginbfrange <0024> <0026> <0041> endbfrange"
             return fixture("BT /T 10 Tf 80 Tz 1 Tc 1 Ts \(content) ET", rotation: rotation,
@@ -342,6 +440,13 @@ final class ProgramTests: XCTestCase {
                 ])
         }
         let control = sample("/Identity-H", "42 54 Td <0024> Tj -2 -9 Td <0025> Tj 1.6 -12 Td <0026> Tj 0.4 -10 Td <0024> Tj", geometry: "")
+        let inherited = sample("11 0 R", "44 62 Td <00240025> Tj", geometry: "", identityBase: true)
+        let editor = try PDFEditingDocument(data: inherited)
+        let targets = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(targets.first), text: "BA")
+        let flattened = await editor.data
+        XCTAssertEqual(try program(flattened).glyphs.map { $0.id.value }, [38, 36])
+        XCTAssertLessThan(flattened.count - inherited.count, 8192)
         let defaults = try program(sample("/Identity-V", "44 62 Td <00240025> Tj", geometry: ""))
         XCTAssertEqual(defaults.glyphs[0].transform.tx, 33.6, accuracy: 0.00001)
         XCTAssertEqual(defaults.glyphs[0].transform.ty, 15.8, accuracy: 0.00001)

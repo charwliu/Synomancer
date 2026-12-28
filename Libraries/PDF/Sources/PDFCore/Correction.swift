@@ -23,6 +23,7 @@ final class CorrectionIndex {
     struct Run {
         let bytes: Range<Int>
         let start: Int
+        let resource: String
         let font: PageFont
         let operand: Operand
         let codes: [Int]
@@ -32,7 +33,7 @@ final class CorrectionIndex {
     var runs = [Run]()
     var source = Data()
 
-    func record(_ operand: Operand, font: PageFont, bytes: Range<Int>, start: Int,
+    func record(_ operand: Operand, resource: String, font: PageFont, bytes: Range<Int>, start: Int,
                 size: CGFloat, spacing: CGFloat, word: CGFloat, horizontal: CGFloat) {
         let items: [Operand]
         if case .array(let parts) = operand { items = parts } else { items = [operand] }
@@ -51,7 +52,7 @@ final class CorrectionIndex {
             }
         }
         guard !codes.isEmpty, String(characters).count == codes.count else { return }
-        runs.append(.init(bytes: bytes, start: start, font: font, operand: operand, codes: codes, characters: characters,
+        runs.append(.init(bytes: bytes, start: start, resource: resource, font: font, operand: operand, codes: codes, characters: characters,
                           size: size, spacing: spacing, word: word, horizontal: horizontal))
     }
 
@@ -158,7 +159,8 @@ extension PDFEditingDocument {
         let run = index.runs[target.id]
         var content = index.source
         content.replaceSubrange(run.bytes, with: try index.fixedCommand(run, with: text, alphabet: index.alphabet(run)))
-        let candidate = try store.replacingPageStream(target.page, content: content)
+        let patch = try store.flattenedCMaps(target.page, runs: [run])
+        let candidate = try store.replacingPageStream(target.page, content: content, patch: patch)
         let reopened = try Self.open(candidate)
         let (_, after) = try indexed(reopened, target.page)
         let expected = Array(text).map(String.init)
@@ -283,7 +285,8 @@ extension PDFEditingDocument {
         }
         content.append(index.source[cursor...])
         preserve(to: before.count)
-        let candidate = try store.replacingPageStream(page, content: content)
+        let patch = try store.flattenedCMaps(page, runs: edits.map { index.runs[$0.run.id] })
+        let candidate = try store.replacingPageStream(page, content: content, patch: patch)
         let reopened = try Self.open(candidate)
         let (_, after) = try indexed(reopened, page)
         guard try PDFObjectStore(candidate).pages == store.pages, reopened.numberOfPages == doc.numberOfPages,
