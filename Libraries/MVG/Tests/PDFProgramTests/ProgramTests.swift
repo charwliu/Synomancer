@@ -4885,6 +4885,71 @@ final class ProgramTests: XCTestCase {
                        extraObjects: [group(mask), overlap])
     }
 
+    @MainActor func testPackedSampledShading() async throws {
+        func sample(_ radial: Bool, _ bits: Int, _ colors: String, _ parameters: String = "",
+                    domain: String = "0 1", input: String = "0 1", truncate: Bool = false) -> Data {
+            let spec = radial ? "/ShadingType 3 /Coords [45 40 0 48 40 28]" : "/ShadingType 2 /Coords [16 40 80 40]"
+            var packed = [UInt8](repeating: 0, count: (colors.count * bits + 7) / 8)
+            for (i, value) in colors.enumerated() where value == "1" {
+                for bit in (i * bits)..<((i + 1) * bits) {
+                    packed[bit / 8] |= 128 >> (bit % 8)
+                }
+            }
+            if truncate { packed.removeLast() }
+            let bytes = packed.map { String(format: "%02X", $0) }.joined() + ">"
+            return fixture("/S sh", annotation: "/Resources << /Shading << /S 10 0 R >> >>", extraObjects: [
+                "<< \(spec) /Domain [\(domain)] /ColorSpace /DeviceRGB /Function 11 0 R /Extend [true true] >>",
+                """
+                << /FunctionType 0 /Size [\(colors.count / 3)] /Domain [\(input)] /Range [0 1 0 1 0 1]
+                /BitsPerSample \(bits) \(parameters) /Filter /ASCIIHexDecode /Length \(bytes.utf8.count) >>
+                stream
+                \(bytes)
+                endstream
+                """
+            ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func erased(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                                regions: [1: [CGRect(x: 41, y: 35, width: 8, height: 10)]], style: .erase).data
+        }
+        for radial in [false, true] {
+            let reference = sample(radial, 8, "100010001")
+            let expected = try await pixels(reference)
+            for bits in [1, 2, 4, 8, 12, 16, 24, 32] {
+                let data = sample(radial, bits, "001010100", "/Encode [2 0]", domain: "2 6", input: "2 6")
+                let actual = try await pixels(data)
+                XCTAssertEqual(actual, expected, "bits \(bits), radial \(radial)")
+            }
+            // A decoded ramp from -0.5 to 1.5 saturates at 1/4 and 3/4.
+            let clipped = sample(radial, 12, "000111", "/Decode [-.5 1.5 -.5 1.5 -.5 1.5]")
+            let limited = sample(radial, 4, "000111", domain: "0 4", input: "1 3")
+            let scaled = sample(radial, 16, "000111", "/Encode [-.5 1.5]")
+            let ramp = try await pixels(clipped)
+            XCTAssertNotEqual(ramp, expected)
+            for data in [limited, scaled] {
+                let rendered = try await pixels(data)
+                XCTAssertEqual(rendered, ramp)
+            }
+            let saved = try erased(clipped)
+            let reopened = try await pixels(saved)
+            let comparison = try await pixels(erased(limited))
+            XCTAssertEqual(reopened, comparison)
+            XCTAssertNotEqual(reopened, ramp)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let name = radial ? "sampled-radial.pdf" : "sampled-axial.pdf"
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
+        }
+        XCTAssertThrowsError(try program(sample(false, 12, "001010100", truncate: true)))
+        XCTAssertThrowsError(try program(sample(false, 3, "100001")))
+        XCTAssertThrowsError(try program(sample(false, 2, "100001", "/Encode [1]")))
+        XCTAssertThrowsError(try program(sample(false, 4, "100001", input: "1 1")))
+    }
+
     @MainActor func testShadingDropsInvisibleSamples() async throws {
         func source(radial: Bool, hidden: String, angle: Int) -> Data {
             let spec = radial ? "/ShadingType 3 /Coords [45 40 0 48 40 28]"

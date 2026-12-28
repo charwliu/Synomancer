@@ -102,19 +102,10 @@ import Foundation
         case .exponential(let start, let end, let n):
             output = start + (end - start) * pow(x, n)
         case .sampled(let bytes, let count, let bits, let encode, let decode):
-            // PDF samples are packed MSB first without per-sample padding.
-            func sample(_ index: Int) -> Double {
-                let bit = index * bits
-                let end = (bit + bits + 7) / 8
-                var word: UInt64 = 0
-                for i in (bit / 8)..<end { word = (word << 8) | UInt64(bytes[i]) }
-                let mask = (UInt64(1) << bits) - 1
-                return Double((word >> (end * 8 - bit - bits)) & mask) / Double(mask)
-            }
             let fraction = (x - domain[0]) / (domain[1] - domain[0])
             let position = min(Double(count - 1), max(0, encode[0] + (encode[1] - encode[0]) * fraction))
             let i = Int(position)
-            let a = sample(i), b = sample(min(i + 1, count - 1))
+            let a = bytes.pdfSample(i, bits: bits), b = bytes.pdfSample(min(i + 1, count - 1), bits: bits)
             let y = a + (b - a) * (position - Double(i))
             output = decode[0] + (decode[1] - decode[0]) * y
         case .stitched(let children, let bounds, let encode):
@@ -129,5 +120,18 @@ import Foundation
         }
         guard let range else { return output }
         return min(range[1], max(range[0], output))
+    }
+}
+
+extension Data {
+    /// Type 0 functions pack components MSB first without padding between
+    /// samples. Callers validate the complete table length before lookup.
+    func pdfSample(_ index: Int, bits: Int) -> Double {
+        let bit = index * bits
+        let end = (bit + bits + 7) / 8
+        var word: UInt64 = 0
+        for i in (bit / 8)..<end { word = (word << 8) | UInt64(self[startIndex + i]) }
+        let mask = (UInt64(1) << bits) - 1
+        return Double((word >> (end * 8 - bit - bits)) & mask) / Double(mask)
     }
 }

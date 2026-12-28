@@ -25,7 +25,7 @@ extension Interpreter {
         }
         let coords = try numbers(list(fields, "Coords"), type == 2 ? 4 : 6)
         let domain = try has(fields, "Domain") ? numbers(list(fields, "Domain"), 2) : [0, 1]
-        guard domain == [0, 1] else { throw PDFUnsupported("shading domain") }
+        guard domain[0] < domain[1] else { throw PDFUnsupported("shading domain") }
         var before: CGPDFBoolean = 0, after: CGPDFBoolean = 0
         if has(fields, "Extend") {
             let flags = try require(list(fields, "Extend"))
@@ -44,7 +44,7 @@ extension Interpreter {
         guard [bounds.minX, bounds.maxX, bounds.minY, bounds.maxY].allSatisfy({ abs($0) < 1e9 }) else {
             throw PDFUnsupported("shading bounds")
         }
-        var stops = try shadingColors(fields, space: space, alpha: fill.components.w)
+        var stops = try shadingColors(fields, domain: domain, space: space, alpha: fill.components.w)
         let geometry: Gradient.Geometry
         var path = CGPath(rect: bounds, transform: nil)
         if type == 2 {
@@ -91,7 +91,7 @@ extension Interpreter {
         try appendPaint(.path(elements, Paint(fill: .gradient(gradient))))
     }
 
-    private func shadingColors(_ fields: Dict, space: PaintSpace, alpha: Double) throws -> [ColorStop] {
+    private func shadingColors(_ fields: Dict, domain: [Double], space: PaintSpace, alpha: Double) throws -> [ColorStop] {
         var stops = [ColorStop]()
         func stop(_ offset: Double, _ values: [Double]) throws {
             shadingStops += 1
@@ -127,6 +127,7 @@ extension Interpreter {
             }
         }
         if let fn = dict(fields, "Function") {
+            guard domain == [0, 1] else { throw PDFUnsupported("shading domain") }
             if try integer(fn, "FunctionType") == 3 {
                 try validate(fn)
                 let parts = try require(list(fn, "Functions"))
@@ -146,21 +147,81 @@ extension Interpreter {
             }
         } else {
             let data = try require(stream(fields, "Function"))
-            let fn = try require(CGPDFStreamGetDictionary(data))
-            try validate(fn)
-            guard try integer(fn, "FunctionType") == 0, try integer(fn, "BitsPerSample") == 8,
-                  has(fn, "Range"), !has(fn, "Decode"), !has(fn, "Encode"),
-                  try !has(fn, "Order") || integer(fn, "Order") == 1,
-                  let count = Int(exactly: try numbers(list(fn, "Size"), 1)[0]), (2...16384).contains(count)
-            else { throw PDFUnsupported("sampled shading function") }
-            let bytes = try decoded(data)
-            guard bytes.count == count * space.count else { throw PDFUnsupported("shading samples") }
-            for i in 0..<count {
-                let offset = i * space.count
-                try stop(Double(i) / Double(count - 1), (0..<space.count).map { Double(bytes[offset + $0]) / 255 })
-            }
+            try sampledShading(data, domain: domain, channels: space.count, stop: stop)
         }
         return stops
+    }
+
+    private func sampledShading(_ data: Stream, domain: [Double], channels: Int,
+                                stop: (Double, [Double]) throws -> Void) throws {
+        let fn = try require(CGPDFStreamGetDictionary(data))
+        let bits = try integer(fn, "BitsPerSample")
+        let input = try numbers(list(fn, "Domain"), 2)
+        let limits = try numbers(list(fn, "Range"), channels * 2)
+        guard try integer(fn, "FunctionType") == 0, [1, 2, 4, 8, 12, 16, 24, 32].contains(bits),
+              input[0] < input[1], try !has(fn, "Order") || integer(fn, "Order") == 1,
+              let count = Int(exactly: try numbers(list(fn, "Size"), 1)[0]), (1...16384).contains(count)
+        else { throw PDFUnsupported("sampled shading function") }
+        let last = Double(count - 1)
+        let encode = try has(fn, "Encode") ? numbers(list(fn, "Encode"), 2) : [0, last]
+        let decode = try has(fn, "Decode") ? numbers(list(fn, "Decode"), channels * 2) : limits
+        let bytes = try decoded(data)
+        guard bytes.count == (count * channels * bits + 7) / 8 else { throw PDFUnsupported("shading samples") }
+        let components = 0..<channels
+        for c in components {
+            guard limits[2*c] >= 0, limits[2*c] <= limits[2*c+1], limits[2*c+1] <= 1 else {
+                throw PDFUnsupported("shading range")
+            }
+        }
+
+        // Split at every change of slope: function domain, sample positions
+        // (including clamped Encode endpoints), then per-channel Range limits.
+        let span = domain[1] - domain[0], width = input[1] - input[0], delta = encode[1] - encode[0]
+        var cuts: Set<Double> = [0, 1]
+        func cut(_ x: Double) {
+            let t = (x - domain[0]) / span
+            if t > 0 && t < 1 { cuts.insert(t) }
+        }
+        cut(input[0])
+        cut(input[1])
+        if delta != 0 {
+            for i in 0..<count {
+                let u = (Double(i) - encode[0]) / delta
+                if u > 0 && u < 1 { cut(input[0] + u * width) }
+            }
+        }
+        func values(_ t: Double) -> [Double] {
+            let x = min(input[1], max(input[0], domain[0] + span * t))
+            let p = min(last, max(0, encode[0] + delta * ((x - input[0]) / width)))
+            let i = Int(p), j = min(i + 1, count - 1)
+            return components.map { c in
+                let a = bytes.pdfSample(i * channels + c, bits: bits)
+                let b = bytes.pdfSample(j * channels + c, bits: bits)
+                let v = a + (b - a) * (p - Double(i))
+                return decode[2*c] + v * (decode[2*c+1] - decode[2*c])
+            }
+        }
+        func clipped(_ v: [Double]) -> [Double] {
+            components.map { min(limits[2*$0+1], max(limits[2*$0], v[$0])) }
+        }
+        var lo = 0.0, a = values(0)
+        try stop(0, clipped(a))
+        for hi in cuts.sorted().dropFirst() {
+            let b = values(hi)
+            var crossings = Set<Double>()
+            for c in components where a[c] != b[c] {
+                for bound in limits[(2*c)...(2*c+1)] {
+                    let u = (bound - a[c]) / (b[c] - a[c])
+                    if u > 0 && u < 1 { crossings.insert(u) }
+                }
+            }
+            for u in crossings.sorted() {
+                try stop(lo + u * (hi - lo), clipped(components.map { a[$0] + u * (b[$0] - a[$0]) }))
+            }
+            try stop(hi, clipped(b))
+            lo = hi
+            a = b
+        }
     }
 }
 
