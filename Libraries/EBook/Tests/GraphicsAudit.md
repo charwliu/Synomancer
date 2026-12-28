@@ -35,43 +35,76 @@ frameworks’ internal dependencies.
   PDF text recording. EBookMVGRenderer consumes GraphicsCore page snapshots.
   The optional MVGCG product supplies platform path import and snapshots.
 
-## Previous iPad Pro 13-inch M5 Release baseline (before animation playback)
+## iPad Pro 13-inch M5 · iPadOS 27.3 · Release
 
-Three FixedPageQA profile runs used the same HarfBuzz page snapshot per backend
-at 2064 × 2752 pixels. First draw is the median of three measurements. Warm draw
-is the median of nine repeats. Times include image publication and exclude layout
-and renderer construction. They do not measure display refresh or a texture-only
-consumer. The English chapter has three images and the Chinese chapter
-has none. These timings measure page rendering. Separate MVG changes
-were present in the working tree during the device run, so the comparison
-does not isolate codec performance.
+On 2026-12-28, FixedPageQA ran on the physical device using an isolated
+copy of revision `13f9d2f1` plus the alternating-frame benchmark in
+`LayoutTests.swift`. The build excluded local renderer changes. All 28
+distinct tests passed. The three profile runs repeated six tests each,
+with seven additional raster tests in the first run and 15 separate
+rendering checks (40 executions, no failures or skips). The harness
+exercises the EPUB snapshots, playback and rendering APIs directly.
 
-| Sample page | Metal first / warm, ms | Core Graphics first / warm, ms | Mean absolute RGBA channel difference, 0–255 | Pixels with any channel difference > 32 |
+### English and Chinese EPUB samples
+
+Both backends rendered the same HarfBuzz snapshots at 2064 × 2752.
+First draw is the median of three first renders on newly created renderers.
+Warm draw is the median of nine repeats. Times include image publication
+and exclude layout and renderer construction. The English chapter has
+three images and the Chinese chapter has none.
+
+MAE is the mean absolute RGBA channel difference on a 0–255 scale.
+The last column counts pixels where any channel differs by more than 32.
+Neither renderer is treated as ground truth. Each comparison must have
+MAE below 3 and fewer than 5.5% of pixels above 32.
+
+| Page | Metal first / warm, ms | Core Graphics first / warm, ms | MAE | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |
-| English 2 | 7.58 / 1.99 | 11.43 / 9.62 | 0.8443 | 0.4449% |
-| Chinese 1 | 10.80 / 1.89 | 20.59 / 14.66 | 0.2836 | 0.0419% |
+| English 2 | 7.47 / 1.98 | 10.86 / 8.99 | 0.8443 | 0.4449% |
+| Chinese 1 | 10.69 / 1.90 | 20.46 / 14.68 | 0.2836 | 0.0419% |
 
-The scroll sequence includes cache hits and strip updates. Across 36 frames per
-book, median Metal / Core Graphics times were 8.89 / 8.93 ms for English and
-3.78 / 17.41 ms for Chinese. The English medians differed by only
-0.04 ms. The single-page image differences compare renderers without designating
-either renderer as ground truth.
+The scroll test includes cached pixels and strip updates. Values are
+medians of 36 viewport renders per book.
 
-| Scroll sequence | Median RGBA difference | Pixels above 32, median |
-| --- | ---: | ---: |
-| English | 0.6496 | 0.3467% |
-| Chinese | 0.3216 | 0.0544% |
+| Scroll sequence | Metal, ms | Core Graphics, ms | MAE | Pixels above 32 |
+| --- | ---: | ---: | ---: | ---: |
+| English | 9.16 | 8.70 | 0.6496 | 0.3467% |
+| Chinese | 3.98 | 17.46 | 0.3216 | 0.0544% |
 
-The device also passed 15 focused rendering tests and seven independent
-raster tests. The separate layout and PDF probes covered 9 English, 19 Chinese and 30 Where Money Is pages.
+Metal was faster on warm single pages and Chinese scrolling. English
+scrolling took about 0.46 ms longer on Metal. The single-page MAE and
+outlier fractions match the pre-playback baseline at the precision shown.
 
-## EPUB animation playback
+### Animated inline artwork
 
 The inline-artwork EPUB test substitutes a 160 × 96 two-frame image for its
 signal flag. GIF, animated WebP and APNG use identical red and blue frames
 lasting 70 and 130 ms. The test checks both renderers, including a Metal
 window cache lookup, a full loop and an independent poster capture. The
 native canvas also checks cancellation and a GIF with one repeat.
+
+The decode timer surrounds only `RasterDecoder.decode` on in-memory bytes
+at source resolution. Frame 1 includes reconstruction of preceding content.
+Each value is the median of three per-run medians, each with 30 calls after
+one warm-up. Drawing uses the same two predecoded page snapshots, alternating
+frames and varying which backend runs first. After one warm-up per frame,
+each backend rendered 20 times per format per run. Draw times are medians
+of 60 calls including image publication, excluding layout, decode, playback
+delays, pixel comparisons and the Metal window cache.
+
+| Format | Decode frame 0, ms | Decode frame 1, ms | Metal draw, ms | Core Graphics draw, ms |
+| --- | ---: | ---: | ---: | ---: |
+| GIF | 0.500 | 0.572 | 2.090 | 0.497 |
+| Animated WebP | 0.134 | 0.157 | 2.051 | 0.506 |
+| APNG | 0.124 | 0.156 | 2.148 | 0.544 |
+
+Across all three formats, both frames on the 500 × 250 page had MAE 0.2866
+and 0.0544% of pixels above 32. Core Graphics was faster for these small
+redraws. The images have identical, simple content, so small differences
+in draw time cannot establish a format advantage. These measurements do
+not predict decoding costs for large images or long animation sequences.
+
+## Earlier macOS Release measurements
 
 The following macOS Release measurements use three runs. Each decode value
 is the median of three per-run medians of 30 calls after one warm-up. The
@@ -91,9 +124,7 @@ absolute RGBA channel difference of 0.3640 between the two renderers.
 The fraction of pixels with any channel differing by more than 32 was 0.2016%.
 
 The playback build also ran the English and Chinese benchmarks on macOS
-at 2064 × 2752. These results are separate from the older device baseline.
-The updated iPad test bundle built successfully but the device required
-unlocking before Xcode could run it.
+at 2064 × 2752. The macOS and iPad samples were measured separately.
 
 | macOS sample | Metal first / warm, ms | Core Graphics first / warm, ms | Mean absolute RGBA difference | Pixels above 32 |
 | --- | ---: | ---: | ---: | ---: |

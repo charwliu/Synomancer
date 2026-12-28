@@ -1224,7 +1224,8 @@ extension LayoutTests {
 
     @MainActor
     func testAnimatedInlinePlayback() async throws {
-        let window = EBookMetalWindow()
+        let metal = try EBookMetalPageRenderer.makeDefault()
+        let window = EBookMetalWindow(renderer: metal)
         defer { window.releaseResources() }
         let system = SystemPageRenderer()
         for (format, encoded) in timedImages {
@@ -1256,6 +1257,28 @@ extension LayoutTests {
             XCTAssertTrue(looped)
             let loop = try player.capture { try snapshot() }
             XCTAssertTrue(try rgba(system.render(loop)) == poster)
+
+            // Alternate decoded snapshots without the page-window cache or playback timers.
+            // Warm both frames before measuring and vary which renderer runs first.
+            for step in 0..<22 {
+                let frame = step.isMultiple(of: 2) ? first : second
+                let order = (step / 2).isMultiple(of: 2) ? ["Metal", "System"] : ["System", "Metal"]
+                for backend in order {
+                    let start = CACurrentMediaTime()
+                    let image: CGImage
+                    if backend == "Metal" {
+                        image = try await metal.render(frame)
+                    } else {
+                        image = try system.render(frame)
+                    }
+                    let elapsed = (CACurrentMediaTime() - start) * 1000
+                    XCTAssertEqual(image.width, gpuPoster.width)
+                    XCTAssertEqual(image.height, gpuPoster.height)
+                    if step >= 2 {
+                        print("Animation draw \(format) \(backend) frame=\(step % 2) ms=\(elapsed)")
+                    }
+                }
+            }
         }
     }
 
