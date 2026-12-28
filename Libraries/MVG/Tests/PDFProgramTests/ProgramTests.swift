@@ -5801,6 +5801,74 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testFunctionBasedShading() async throws {
+        let rgb = "0 1 0 1 0 1"
+        func stream(_ attributes: String, _ body: String) -> String {
+            "<< \(attributes) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
+        }
+        func calc(_ code: String, range: String = "0 1") -> String {
+            stream("/FunctionType 4 /Domain [0 1 0 1] /Range [\(range)]", "{ \(code) }")
+        }
+        // (x, y, x*y) at the four corners, x changing fastest, no row padding.
+        let grid = "/FunctionType 0 /Domain [0 1 0 1] /Range [0 1 0 1 0 1] /Size [2 2] /BitsPerSample 1 /Filter /ASCIIHexDecode"
+        let sampled = stream(grid, "1170>")
+        func sample(_ functions: [String], transform: String = "64 0 0 40 16 20", extra: String = "",
+                    color: String = "DeviceRGB", text: Bool = false) throws -> Data {
+            let font = text ? try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")) : Data()
+            let refs = functions.count == 1 ? "11 0 R" : "[11 0 R 12 0 R 13 0 R]"
+            return fixture("/S sh" + (text ? " BT /F 10 Tf 18 60 Td (AB) Tj ET" : ""),
+                annotation: "/Resources << /Shading << /S 10 0 R >> /Font << /F 6 0 R >> >>", font: font,
+                extraObjects: ["<< /ShadingType 1 /ColorSpace /\(color) /Matrix [\(transform)] /Function \(refs) \(extra) >>"] + functions)
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func color(_ bytes: Data, _ x: Int, _ y: Int) -> [UInt8] {
+            let i = ((70 - y) * 240 + x - 8) * 12
+            return [bytes[i + 2], bytes[i + 1], bytes[i]]
+        }
+        let source = try sample([sampled])
+        let image = try await pixels(source)
+        XCTAssertEqual(color(image, 12, 40), [255,255,255])
+        XCTAssertEqual(color(image, 32, 50), [64,190,48])
+        let formula = calc("2 copy mul", range: rgb)
+        for functions in [[formula], [calc("pop"), calc("exch pop"), calc("mul")]] {
+            let actual = try await pixels(sample(functions))
+            XCTAssertEqual(actual, image)
+        }
+        let swapped = try await pixels(sample([sampled], transform: "0 40 64 0 16 20", extra: "/BBox [24 20 72 60]"))
+        XCTAssertEqual(color(swapped, 32, 50), [190,64,48])
+        XCTAssertEqual(color(swapped, 20, 40), [255,255,255])
+        let reverse = stream(grid + " /Encode [1 0 1 0] /Decode [0 1 0 1 1 0]", "1170>")
+        let reversed = try await pixels(sample([reverse]))
+        XCTAssertEqual(color(reversed, 32, 50), [191,65,207])
+        let gray = try await pixels(sample([calc("pop", range: ".25 .75")], extra: "/Domain [-1 2 0 1]", color: "DeviceGray"))
+        XCTAssertEqual(color(gray, 10, 40), [64,64,64])
+        XCTAssertEqual(color(gray, 85, 40), [191,191,191])
+        let editor = try PDFEditingDocument(data: sample([formula], text: true))
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(try XCTUnwrap(runs.first), "BA")])
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        let erased = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 42, y: 34, width: 12, height: 12)]], style: .erase).data
+        let opened = try await pixels(erased)
+        XCTAssertEqual(color(opened, 48, 40), [255,255,255])
+        XCTAssertEqual(Int(color(opened, 32, 50)[2]), 48, accuracy: 2)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            for (key, data) in [("sampled", source), ("edited", saved), ("erased", erased)] {
+                try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("surface-\(key).pdf"))
+            }
+        }
+        for bad in [stream(grid, "11>"), stream(grid + " /Order 3", "1170>"),
+                    stream(grid.replacingOccurrences(of: "[2 2]", with: "[0 1]"), "1170>"),
+                    calc("mul", range: rgb), calc("2 copy mul", range: "1 0 0 1 0 1")] {
+            XCTAssertThrowsError(try program(sample([bad])))
+        }
+        XCTAssertThrowsError(try program(sample([sampled], transform: "1 2 2 4 0 0")))
+    }
+
     @MainActor func testNonNestedRadialShading() async throws {
         let sweep = "28 40 10 68 40 10"
         func sample(_ coords: String, extend: String = "false false", extra: String = "",

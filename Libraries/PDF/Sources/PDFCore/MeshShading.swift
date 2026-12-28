@@ -255,7 +255,7 @@ extension Interpreter {
         try appendShading(pixels, grid: grid, sx: sx, sy: sy, opacity: opacity)
     }
 
-    private func shadingGrid(_ bounds: CGRect) throws -> (CGRect, Double, Double) {
+    func shadingGrid(_ bounds: CGRect) throws -> (CGRect, Double, Double) {
         let sx = scale?.width ?? 2, sy = scale?.height ?? 2
         let grid = bounds.applying(CGAffineTransform(scaleX: sx, y: sy)).integral
         guard sx > 0, sy > 0, grid.width > 0, grid.height > 0,
@@ -265,7 +265,7 @@ extension Interpreter {
         return (grid, sx, sy)
     }
 
-    private func appendShading(_ pixels: [UInt8], grid: CGRect, sx: Double, sy: Double, opacity: Double) throws {
+    func appendShading(_ pixels: [UInt8], grid: CGRect, sx: Double, sy: Double, opacity: Double) throws {
         let width = Int(grid.width), height = Int(grid.height)
         imageBytes += pixels.count
         let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
@@ -307,7 +307,7 @@ extension Interpreter {
 
     /// Convert interpolated source components in bounded batches. The fourth
     /// slot holds K for CMYK, so those pixels have separate coverage.
-    private func convertMesh(_ pixels: inout [UInt8], coverage: [UInt8], profile: CGColorSpace) throws {
+    func convertMesh(_ pixels: inout [UInt8], coverage: [UInt8], profile: CGColorSpace) throws {
         let channels = profile.numberOfComponents
         guard let rgb = CGColorSpace(name: CGColorSpace.sRGB),
               var target = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,

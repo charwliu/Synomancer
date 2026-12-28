@@ -76,8 +76,9 @@ struct PDFCalculator {
         guard cursor == bytes.count else { throw PDFUnsupported("trailing calculator content") }
     }
 
-    func evaluate(_ input: Double, outputs: Int, budget: inout Int) throws -> [Double] {
+    func evaluate(_ input: Double, second: Double? = nil, outputs: Int, budget: inout Int) throws -> [Double] {
         var stack: [Value] = [.number(input)]
+        if let second { stack.append(.number(second)) }
         let invalid = PDFUnsupported("calculator operand")
         func pop() throws -> Value { try require(stack.popLast(), "calculator stack underflow") }
         func number() throws -> Double {
