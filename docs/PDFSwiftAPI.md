@@ -27,9 +27,11 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - `PDFPage` 的点和矩形使用未旋转的 PDF 用户空间。字符位置和 `NSRange` 按 UTF-16 计数。选区按页面对象身份匹配。字符、单词、行和矩形选择均使用原生文字层。跨页选择支持字符索引和坐标两种形式。
 - `findString` 逐页搜索。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。
 - `PDFPage.annotations` 包含暂存的修改。`dataRepresentation()` 和 `write(to:)` 合并批注后生成增量更新。`pageRef` 和 `documentRef` 仍指向打开时的页面与文档。重新打开保存的结果可读取新原始对象。增量保存保留历史字节，不适用于安全涂黑。
-- 支持新建文本便签、自由文本、矩形、圆形及高亮、下划线、删除线和波浪线。已有批注支持修改备注和移除，受原文件权限及关联对象限制。修改已有批注的颜色或矩形会导致序列化失败。需要详细错误时使用 `try document.serialized()`。
+- 支持新建文本便签、自由文本、矩形、圆形及高亮、下划线、删除线和波浪线。已有批注支持修改备注和移除，受原文件权限及关联对象限制。除链接矩形外，修改已有批注的颜色或矩形会导致序列化失败。需要详细错误时使用 `try document.serialized()`。
+- 可通过 `PDFDocument.outlineRoot` 读取或替换目录，用 `PDFOutline` 编辑标题、折叠状态和子节点。移动时先调用 `removeFromParent()`，再调用 `insertChild(_:at:)`。目录根节点作为容器使用。目录项和链接批注支持 `PDFDestination(page:at:)`、`PDFActionGoTo` 和 `PDFActionURL`。目标页须属于当前文档，网址限无凭据的 HTTP 和 HTTPS。
+- `.link` 批注支持新增、调整矩形、更换目标、移除。链接的颜色和备注暂不支持修改。保留未改动的命名目标和适配模式，显式设置新坐标时写入 XYZ 目标。读取时缺省坐标按页面显示原点推算。
 - 视图层继续使用 SwiftUI 的 `PDFViewer`。当前公开接口尚未覆盖系统的 `PDFView`、缩略图视图、完整表单、委托、通知和所有批注属性。页面重排、正文修改、历史管理等操作由 `PDFEditingDocument` 提供。
 
 ## 验证
 
-在 macOS 项目根目录执行 `bash Tests/run-pdf-independent.sh`。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。
+在 macOS 项目根目录执行 `bash Tests/run-pdf-independent.sh`。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。目录与链接使用独立模块写入，再由两个客户端分别检查层级、跳转坐标及网址。本机系统 PDFKit 在测试文件中未保存新建目录，未将系统写入目录列为通过项。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。

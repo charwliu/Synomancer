@@ -10,12 +10,13 @@ extension PDFReadingLink {
             && url.baseURL == nil && url.absoluteString.utf8.count <= 8192
     }
 
-    fileprivate func destination(in store: PDFObjectStore, landing: CGPoint? = nil) throws -> (String, String) {
+    func destination(in store: PDFObjectStore, landing: CGPoint? = nil, zoom: CGFloat = 0) throws -> (String, String) {
         switch self {
         case .page(let number):
             guard (1...store.pages.count).contains(number) else { throw PDFUnsupported("link target page") }
             if let landing {
-                return ("A", "<< /S /GoTo /D [\(store.pages[number - 1].token) /XYZ \(try pointString(landing)) null] >>")
+                let scale = try zoom == 0 ? "null" : numberString(zoom)
+                return ("A", "<< /S /GoTo /D [\(store.pages[number - 1].token) /XYZ \(try pointString(landing)) \(scale)] >>")
             }
             return ("Dest", "[\(store.pages[number - 1].token) /Fit]")
         case .web(let url):
@@ -29,13 +30,13 @@ extension PDFReadingLink {
     }
 
     func create(in store: PDFObjectStore, on page: PDFObjectReference, box: CGRect,
-                geometry: PageGeometry, landing: CGPoint? = nil) throws -> Data {
+                geometry: PageGeometry, landing: CGPoint? = nil, zoom: CGFloat = 0) throws -> Data {
         guard !box.isEmpty, CGRect(origin: .zero, size: geometry.size).contains(box) else {
             throw PDFUnsupported("link rectangle")
         }
         let rect = box.applying(geometry.userToPage.inverted())
         let bounds = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
-        let (key, target) = try destination(in: store, landing: landing)
+        let (key, target) = try destination(in: store, landing: landing, zoom: zoom)
         let id = try store.allocate()
         let body = """
             << /Type /Annot /Subtype /Link /P \(page.token) /NM (\(UUID().uuidString))
@@ -54,7 +55,7 @@ extension PDFReadingLink {
 
 extension PDFObjectStore {
     func reshapeLink(_ fields: PDFDictionary, box: CGRect, geometry: PageGeometry,
-                     target: PDFReadingLink?, landing: CGPoint?) throws -> Data {
+                     target: PDFReadingLink?, landing: CGPoint?, zoom: CGFloat = 0) throws -> Data {
         guard !box.isEmpty, CGRect(origin: .zero, size: geometry.size).contains(box) else {
             throw PDFUnsupported("link rectangle")
         }
@@ -63,7 +64,7 @@ extension PDFObjectStore {
         var patch = ["Rect": Data("[\(bounds)]".utf8)]
         var kept = fields
         if let target {
-            let (key, action) = try target.destination(in: self, landing: landing)
+            let (key, action) = try target.destination(in: self, landing: landing, zoom: zoom)
             kept.removeValue(forKey: "Dest")
             kept.removeValue(forKey: "A")
             patch[key] = Data(action.utf8)

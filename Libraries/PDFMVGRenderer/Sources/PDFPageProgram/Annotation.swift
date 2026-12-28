@@ -11,6 +11,7 @@ public typealias PDFAnnotationColor = UIColor
 public struct PDFAnnotationSubtype: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
+    public static let link = Self(rawValue: "/Link")
     public static let text = Self(rawValue: "/Text")
     public static let freeText = Self(rawValue: "/FreeText")
     public static let highlight = Self(rawValue: "/Highlight")
@@ -33,6 +34,20 @@ public final class PDFAnnotation {
     public var contents: String?
     public var bounds: CGRect
     public var color: PDFAnnotationColor = .yellow
+    fileprivate let navigation = NavigationAction()
+    public var action: PDFAction? {
+        get { navigation.action }
+        set { navigation.action = newValue }
+    }
+    public var destination: PDFDestination? {
+        get { navigation.destination }
+        set { navigation.destination = newValue }
+    }
+    public var url: URL? {
+        get { (action as? PDFActionURL)?.url }
+        set { action = newValue.map(PDFActionURL.init(url:)) }
+    }
+
     fileprivate let name = UUID().uuidString
     fileprivate var original: (index: Int, bounds: CGRect, contents: String?, color: PDFAnnotationColor)?
 
@@ -88,6 +103,9 @@ extension PDFPage {
             if let rgb = try? numbers(list(item, "C"), 3) {
                 mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
             }
+            if kind == "Link", let document {
+                try mark.navigation.load(reader.target(item), in: document)
+            }
             mark.original = (i, box, mark.contents, mark.color)
             result.append(mark)
         }
@@ -123,6 +141,28 @@ extension PDFPage {
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation]) throws {
         for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
         for mark in marks ?? [] {
+            if mark.type == "Link" {
+                let target = try mark.navigation.value(in: require(document))
+                let changed = target != mark.navigation.original
+                let original = mark.original
+                guard mark.contents == original?.contents, mark.color == (original?.color ?? .yellow) else {
+                    throw PDFUnsupported("link appearance or comment")
+                }
+                if !changed, original?.bounds == mark.bounds { continue }
+                let box = mark.bounds.applying(try reader.geometry(index + 1).userToPage)
+                var edit: PDFEdit
+                if let original {
+                    edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box,
+                                                                        to: changed ? try require(target).link : nil))
+                } else {
+                    edit = PDFEdit(page: index + 1, action: .link(in: box, to: try require(target).link))
+                }
+                edit.landing = target?.point
+                edit.zoom = target?.zoom ?? 0
+                edits.append(edit)
+                continue
+            }
+            guard mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
             if let original = mark.original {
                 guard mark.bounds == original.bounds, mark.color == original.color else {
                     throw PDFUnsupported("changing imported annotation bounds or color")

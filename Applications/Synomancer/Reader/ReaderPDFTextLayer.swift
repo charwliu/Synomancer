@@ -2,6 +2,9 @@ import CoreGraphics
 import CoreText
 import Foundation
 import PDFKit
+import class PDFKit.PDFOutline
+import class PDFKit.PDFDestination
+import class PDFKit.PDFActionGoTo
 import class PDFKit.PDFDocument
 import class PDFKit.PDFPage
 import class PDFKit.PDFSelection

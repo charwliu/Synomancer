@@ -54,6 +54,9 @@ mkdir "$out/reference"
 "$bin/PDFAPIClient" "$out/client.pdf" >"$out/reference/client.txt"
 diff -u "$out/reference/system.txt" "$out/reference/client.txt"
 "$bin/PDFKitReference" "$out/client.pdf" --verify
+# The system serializer can omit new outlines. Test both readers against our writer.
+"$bin/PDFAPIClient" "$out/navigation.pdf" --navigation
+"$bin/PDFKitReference" "$out/navigation.pdf" --navigation --verify
 "$bin/PDFAPIClient" "$out/reference/system.pdf" --verify
 echo "Verified shared Swift API and reciprocal annotation edits"
 "$bin/PDFScriptCheck" "$out" "${files[@]}"

@@ -20,7 +20,7 @@ private final class OutlineNode {
     var title: String?
     var children = [OutlineNode]()
     var patch = [String: Data]()
-    let closed: Bool
+    var closed: Bool
 
     init(_ id: PDFObjectReference, fields: PDFDictionary = [:], title: String? = nil, closed: Bool = false) {
         self.id = id
@@ -170,7 +170,7 @@ extension PDFEditingDocument {
         let store = try PDFObjectStore(data)
         guard store.pages.count == doc.numberOfPages else { throw PDFUnsupported("outline page tree") }
         let catalogID = try require(store.catalogReference)
-        var catalog = try require(store.object(catalogID).dictionary)
+        let catalog = try require(store.object(catalogID).dictionary)
         let existing = try readOutline(store, catalog: catalog, document: doc)
         let root = try existing ?? OutlineNode(store.allocate())
         if existing == nil { root.patch["Type"] = Data("/Outlines".utf8) }
@@ -241,6 +241,66 @@ extension PDFEditingDocument {
                 grandparent.children.insert(item, at: path[path.count - 2] + 1)
             }
         }
+        return try finishOutline(root, store: store, document: doc)
+    }
+
+    static func savingOutline(_ tree: PDFOutline?, in document: PDFDocument, data: Data) throws -> Data {
+        let doc = try open(data)
+        guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
+        let store = try PDFObjectStore(data)
+        guard store.pages.count == doc.numberOfPages else { throw PDFUnsupported("outline page tree") }
+        let catalog = try require(store.object(require(store.catalogReference)).dictionary)
+        let existing = try readOutline(store, catalog: catalog, document: doc)
+        let root = try existing ?? OutlineNode(store.allocate())
+        if existing == nil { root.patch["Type"] = Data("/Outlines".utf8) }
+
+        // Both readers visit the original tree in preorder. Retain the original
+        // object and its unmodified fields even when moving an entire subtree.
+        var originals = [OutlineNode]()
+        func collect(_ node: OutlineNode) {
+            for child in node.children {
+                originals.append(child)
+                collect(child)
+            }
+        }
+        collect(root)
+        var seen = Set<ObjectIdentifier>()
+        func build(_ item: PDFOutline, depth: Int) throws -> OutlineNode {
+            guard depth <= 128, seen.count < 50_000, seen.insert(ObjectIdentifier(item)).inserted else {
+                throw PDFUnsupported("outline tree")
+            }
+            let node: OutlineNode
+            if let origin = item.origin {
+                guard origin.document == document.identity, originals.indices.contains(origin.ordinal) else {
+                    throw PDFUnsupported("foreign outline")
+                }
+                node = originals[origin.ordinal]
+                node.closed = !item.isOpen
+            } else {
+                node = try OutlineNode(store.allocate(), closed: !item.isOpen)
+            }
+            let label = try require(item.label)
+            if node.title != label { try node.rename(label) }
+            let target = try item.navigation.value(in: document)
+            if target != item.navigation.original {
+                node.fields.removeValue(forKey: "Dest")
+                node.fields.removeValue(forKey: "A")
+                node.dirty = true
+                if let target {
+                    let (key, action) = try target.link.destination(in: store, landing: target.point, zoom: target.zoom)
+                    node.patch[key] = Data(action.utf8)
+                }
+            }
+            node.children = try item.children.map { try build($0, depth: depth + 1) }
+            return node
+        }
+        root.children = try (tree?.children ?? []).map { try build($0, depth: 1) }
+        return try finishOutline(root, store: store, document: doc)
+    }
+
+    private static func finishOutline(_ root: OutlineNode, store: PDFObjectStore, document doc: CGPDFDocument) throws -> Data {
+        let catalogID = try require(store.catalogReference)
+        var catalog = try require(store.object(catalogID).dictionary)
         if root.children.isEmpty {
             catalog.removeValue(forKey: "Outlines")
             try store.replace(catalogID, with: PDFObjectStore.encode(catalog, replacing: [:]))

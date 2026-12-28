@@ -26,6 +26,8 @@ public final class PDFReadingSnapshot {
     public let count: Int
     fileprivate let identity = UUID()
     private let cache = PageFontCache()
+    var namedTargets: [Data: List]?
+    var pageNumbers: [Dict: Int]?
     private var recent = [PDFReadingPage]()
 
     public let isEncrypted: Bool
@@ -73,10 +75,8 @@ public final class PDFReadingSnapshot {
 /// scoped to this instance. No display driver is created for text operations.
 public actor PDFReadingDocument {
     let document: CGPDFDocument
-    var namedTargets: [Data: List]?
-    var pageNumbers: [Dict: Int]?
     public nonisolated let count: Int
-    private let snapshot: PDFReadingSnapshot
+    let snapshot: PDFReadingSnapshot
     private var identity: UUID { snapshot.identity }
 
     public nonisolated let isEncrypted: Bool

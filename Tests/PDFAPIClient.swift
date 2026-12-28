@@ -29,13 +29,26 @@ import PDFPageProgram
         return data
     }
 
-    static func verify(_ file: URL) {
+    static func verify(_ file: URL, navigation: Bool) {
         let doc = PDFDocument(url: file)!
         let first = doc.page(at: 0)!
         let annotation = first.annotations.first { $0.contents == "Review 复核" }!
         precondition(annotation.page === first && annotation.type == "Highlight")
         precondition(annotation.bounds.contains(CGPoint(x: 44, y: 93)))
         precondition(first.annotation(at: CGPoint(x: 44, y: 93)) != nil)
+        if navigation {
+            let chapter = doc.outlineRoot!.child(at: 0)!
+            let child = chapter.child(at: 0)!
+            precondition(chapter.label == "Chapter" && child.label == "Section")
+            precondition(child.parent === chapter && child.index == 0)
+            let dest = child.destination ?? (child.action as? PDFActionGoTo)?.destination
+            precondition(dest?.page === doc.page(at: 1) && dest?.point == CGPoint(x: 36, y: 80))
+            let links = doc.page(at: 1)!.annotations.filter { $0.type == "Link" }
+            precondition(links.contains { $0.url?.absoluteString == "https://example.org/" })
+            precondition(links.contains { $0.destination?.page === first && $0.destination?.point == CGPoint(x: 30, y: 90) })
+            child.label = "Edited"
+            child.destination = PDFDestination(page: first, at: CGPoint(x: 42, y: 67))
+        }
         annotation.contents = "Updated"
         let edited = PDFDocument(data: doc.dataRepresentation()!)!
         precondition(edited.page(at: 0)!.annotations.contains { $0.contents == "Updated" })
@@ -47,7 +60,8 @@ import PDFPageProgram
     static func main() {
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
-        if args.count == 3 { verify(output); return }
+        let navigation = args.contains("--navigation")
+        if args.contains("--verify") { verify(output, navigation: navigation); return }
         let doc = PDFDocument(data: fixture())!
         precondition(doc.pageCount == 2 && !doc.isLocked && doc.allowsCopying)
         let first = doc.page(at: 0)!, last = doc.page(at: 1)!
@@ -77,8 +91,26 @@ import PDFPageProgram
         mark.contents = "Review 复核"
         first.addAnnotation(mark)
         precondition(first.annotations.contains { $0 === mark })
+        if navigation {
+            let root = PDFOutline()
+            let chapter = PDFOutline()
+            chapter.label = "Chapter"
+            chapter.destination = PDFDestination(page: first, at: CGPoint(x: 30, y: 90))
+            root.insertChild(chapter, at: 0)
+            let child = PDFOutline()
+            child.label = "Section"
+            child.action = PDFActionGoTo(destination: PDFDestination(page: last, at: CGPoint(x: 36, y: 80)))
+            chapter.insertChild(child, at: 0)
+            doc.outlineRoot = root
+            let web = PDFAnnotation(bounds: CGRect(x: 20, y: 30, width: 40, height: 12), forType: .link, withProperties: nil)
+            web.action = PDFActionURL(url: URL(string: "https://example.org/")!)
+            last.addAnnotation(web)
+            let back = PDFAnnotation(bounds: CGRect(x: 20, y: 55, width: 40, height: 12), forType: .link, withProperties: nil)
+            back.destination = PDFDestination(page: first, at: CGPoint(x: 30, y: 90))
+            last.addAnnotation(back)
+        }
         precondition(doc.write(to: output))
-        verify(output)
+        verify(output, navigation: navigation)
         print(doc.pageCount, first.rotation, range.location, range.length, hit.string!, full.selectionsByLine().count,
               across.pages.count, mark.contents!)
     }

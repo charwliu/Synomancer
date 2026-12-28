@@ -7,6 +7,29 @@ import PDFLabelCore
 /// text ranges use UTF-16 and geometry is in unrotated PDF user space.
 public final class PDFDocument {
     public private(set) var documentURL: URL?
+    let identity = UUID()
+    private var root: PDFOutline?
+    private var loadedOutline = false
+    private var replacedOutline = false
+
+    public var outlineRoot: PDFOutline? {
+        get {
+            if !loadedOutline, let reader {
+                root = try? PDFOutline.read(reader, in: self)
+                loadedOutline = true
+            }
+            return root
+        }
+        set {
+            guard newValue?.parent == nil, newValue?.owner == nil || newValue?.owner === self else { return }
+            root?.owner = nil
+            root = newValue
+            root?.owner = self
+            loadedOutline = true
+            replacedOutline = true
+        }
+    }
+
     private let source: Data
     private let reference: CGPDFDocument
     private var reader: PDFReadingSnapshot?
@@ -123,10 +146,12 @@ public final class PDFDocument {
         for page in pages.values.sorted(by: { $0.index < $1.index }) {
             try page.collect(edits: &edits, added: &added)
         }
-        if edits.isEmpty && added.isEmpty { return source }
+        let outlineChanged = try replacedOutline || root?.changed(in: self) == true
+        if edits.isEmpty && added.isEmpty && !outlineChanged { return source }
         guard allowsDocumentChanges, edits.count <= 4096 else { throw PDFReadOnly() }
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
-        return try added.isEmpty ? base : PDFEditingDocument.snapshotting(base, removing: [:], adding: added)
+        let marked = try added.isEmpty ? base : PDFEditingDocument.snapshotting(base, removing: [:], adding: added)
+        return try outlineChanged ? PDFEditingDocument.savingOutline(root, in: self, data: marked) : marked
     }
 
     @discardableResult public func write(to url: URL) -> Bool {

@@ -94,8 +94,10 @@ struct WidgetInfo {
     }
 }
 
-extension PDFReadingDocument {
-    func target(_ d: Dict) -> (link: PDFReadingLink, point: CGPoint?)? {
+typealias ResolvedTarget = (link: PDFReadingLink, point: CGPoint?, zoom: CGFloat)
+
+extension PDFReadingSnapshot {
+    func target(_ d: Dict) -> ResolvedTarget? {
         let target: List?
         if let action = dict(d, "A") {
             switch name(action, "S") {
@@ -103,7 +105,7 @@ extension PDFReadingDocument {
                 guard let text = string(action, "URI"), let url = URL(string: text),
                     PDFReadingLink.allowed(url)
                 else { return nil }
-                return (.web(url), nil)
+                return (.web(url), nil, 0)
             case "GoTo": target = destination(action, "D")
             default: return nil
             }
@@ -122,7 +124,13 @@ extension PDFReadingDocument {
             pageNumbers = result
         }
         guard let page = pageNumbers?[destination] else { return nil }
-        return (.page(page), landing(target, page: page))
+        var kind: UnsafePointer<CChar>?
+        var zoom: CGFloat = 0
+        if CGPDFArrayGetCount(target) >= 5, CGPDFArrayGetName(target, 1, &kind), let kind,
+           String(cString: kind) == "XYZ", let value = try? number(target, 4), value > 0 {
+            zoom = value
+        }
+        return (.page(page), landing(target, page: page), zoom)
     }
 
     private func landing(_ target: List, page: Int) -> CGPoint? {
@@ -152,6 +160,9 @@ extension PDFReadingDocument {
         return CGPoint(x: min(bounds.maxX, max(bounds.minX, point.x)), y: min(bounds.maxY, max(bounds.minY, point.y)))
     }
 
+}
+
+extension PDFReadingDocument {
     public func annotations(_ number: Int) throws -> [PDFReadingAnnotation] {
         let page = try source(number)
         let geometry = try PageGeometry(page)
@@ -182,7 +193,7 @@ extension PDFReadingDocument {
                 popupBounds = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1])
                     .standardized.applying(geometry.userToPage)
             }
-            let destination = kind == "Link" ? target(annotation) : nil
+            let destination = kind == "Link" ? snapshot.target(annotation) : nil
             result.append(
                 .init(
                     id: index, kind: kind, bounds: bounds,

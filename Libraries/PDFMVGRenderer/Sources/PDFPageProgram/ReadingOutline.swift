@@ -9,7 +9,7 @@ public struct PDFOutlineEntry: Identifiable, Sendable, Equatable {
     public let destinationPoint: CGPoint?
 }
 
-extension PDFReadingDocument {
+extension PDFReadingSnapshot {
     /// Names in a destination name tree are binary keys, including embedded zeroes.
     private func keyBytes(_ value: CGPDFStringRef) -> Data? {
         let length = CGPDFStringGetLength(value)
@@ -71,7 +71,7 @@ extension PDFReadingDocument {
         return namedTargets?[data]
     }
 
-    public func outline() throws -> [PDFOutlineEntry] {
+    func outline(visit: ((Dict, Int, ResolvedTarget?) throws -> Void)? = nil) throws -> [PDFOutlineEntry] {
         guard let catalog = document.catalog, let tree = dict(catalog, "Outlines"),
             let first = dict(tree, "First") else { return [] }
         var result = [PDFOutlineEntry]()
@@ -85,6 +85,7 @@ extension PDFReadingDocument {
             budget -= title.utf8.count
             guard budget >= 0 else { throw PDFUnsupported("outline titles") }
             let destination = target(node)
+            try visit?(node, level, destination)
             result.append(.init(id: result.count, level: level, title: title, link: destination?.link,
                                 destinationPoint: destination?.point))
             if let next = dict(node, "Next") { pending.append((next, level)) }
@@ -93,4 +94,8 @@ extension PDFReadingDocument {
         try Task.checkCancellation()
         return result
     }
+}
+
+extension PDFReadingDocument {
+    public func outline() throws -> [PDFOutlineEntry] { try snapshot.outline() }
 }

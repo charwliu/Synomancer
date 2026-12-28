@@ -2328,6 +2328,49 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(doc.dataRepresentation(), source)
     }
 
+    func testDocumentAPINavigationEdits() throws {
+        let source = fixture("", annotation: "/Annots [<< /Subtype /Link /Dest /last /Rect [12 12 44 44] >>]",
+            second: "", catalog: """
+            /Dests << /last [10 0 R /FitH 42] >>
+            /Outlines << /First << /Title (Top) /Dest /last /Count -1
+                /First << /Title (Child) /Dest [3 0 R /XYZ 20 50 1.5] >> >> >>
+            """)
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let root = try XCTUnwrap(doc.outlineRoot)
+        let chapter = try XCTUnwrap(root.child(at: 0))
+        let section = try XCTUnwrap(chapter.child(at: 0))
+        let first = try XCTUnwrap(doc.page(at: 0))
+        let link = try XCTUnwrap(first.annotations.first)
+        XCTAssertTrue(link.destination?.page === doc.page(at: 1))
+        XCTAssertFalse(chapter.isOpen)
+        XCTAssertEqual(section.destination?.zoom, 1.5)
+        XCTAssertEqual(try doc.serialized(), source)
+        chapter.label = "Renamed"
+        section.destination = PDFDestination(page: first, at: CGPoint(x: 28, y: 40))
+        section.destination?.zoom = 2
+        link.url = URL(string: "https://example.org/next")
+        let result = try doc.serialized()
+        XCTAssertTrue(String(decoding: result.dropFirst(source.count), as: UTF8.self).contains("/Dest /last"))
+        let saved = try XCTUnwrap(PDFDocument(data: result))
+        let top = try XCTUnwrap(saved.outlineRoot?.child(at: 0))
+        XCTAssertEqual(top.label, "Renamed")
+        XCTAssertFalse(top.isOpen)
+        XCTAssertTrue(top.destination?.page === saved.page(at: 1))
+        XCTAssertEqual(top.child(at: 0)?.destination?.zoom, 2)
+        XCTAssertEqual(top.child(at: 0)?.destination?.point, CGPoint(x: 28, y: 40))
+        XCTAssertEqual(saved.page(at: 0)?.annotations.first?.url, link.url)
+        chapter.removeFromParent()
+        section.insertChild(chapter, at: 0)
+        XCTAssertNil(chapter.parent)
+        section.removeFromParent()
+        root.insertChild(section, at: 0)
+        XCTAssertEqual(PDFDocument(data: try doc.serialized())?.outlineRoot?.child(at: 0)?.label, "Child")
+        section.destination = PDFDestination(page: try XCTUnwrap(saved.page(at: 0)), at: .zero)
+        XCTAssertThrowsError(try doc.serialized())
+        doc.outlineRoot = nil
+        XCTAssertNil(PDFDocument(data: try doc.serialized())?.outlineRoot)
+    }
+
     func testDocumentAPISampleSaveAndReopen() throws {
         let env = ProcessInfo.processInfo.environment
         guard let source = env["PDF_PRINT_SAMPLES"], let output = env["PDF_PRINT_OUTPUT"] else { return }
@@ -2346,6 +2389,13 @@ final class ProgramTests: XCTestCase {
             let annotation = PDFAnnotation(bounds: match.bounds(for: first), forType: .highlight, withProperties: nil)
             annotation.contents = "API 批注"
             first.addAnnotation(annotation)
+            let root = document.outlineRoot ?? PDFOutline()
+            let count = root.numberOfChildren
+            let chapter = PDFOutline()
+            chapter.label = "API 目录"
+            chapter.destination = PDFDestination(page: first, at: annotation.bounds.origin)
+            root.insertChild(chapter, at: count)
+            document.outlineRoot = root
             let target = URL(fileURLWithPath: output).appendingPathComponent("client-" + file.lastPathComponent)
             XCTAssertTrue(document.write(to: target))
             let reopened = try XCTUnwrap(PDFDocument(url: target))
@@ -2353,6 +2403,10 @@ final class ProgramTests: XCTestCase {
             XCTAssertEqual(reopened.page(at: 0)?.string, text)
             XCTAssertEqual(reopened.page(at: 0)?.annotations.last?.contents, annotation.contents)
             XCTAssertEqual(try Data(contentsOf: file), original)
+            XCTAssertEqual(reopened.outlineRoot?.numberOfChildren, count + 1)
+            let added = try XCTUnwrap(reopened.outlineRoot?.child(at: count))
+            XCTAssertEqual(added.label, chapter.label)
+            XCTAssertTrue(added.destination?.page === reopened.page(at: 0))
             print("Verified Swift document API", file.lastPathComponent, document.pageCount)
         }
     }
