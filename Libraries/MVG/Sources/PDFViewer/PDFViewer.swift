@@ -590,7 +590,7 @@ private struct ViewerScroll: Equatable {
         }
         .sheet(isPresented: $showRedaction) {
             if let revision = model.current {
-                ViewerRedaction(revision: revision, selection: model.selection, backend: backend)
+                ViewerRedaction(revision: revision, selection: model.selection, backend: backend, recognize: recognize)
             }
         }
         .sheet(isPresented: $showPages) {

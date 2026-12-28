@@ -3,6 +3,7 @@ import Foundation
 import CoreText
 import Metal
 import PDFRenderer
+import PDFViewer
 
 // Only the host's error type is stubbed. Compile the actual recognition
 // implementation in isolation and audit the executable for PDFKit imports.
@@ -10,7 +11,7 @@ enum ReaderFailure: Error { case unsupportedPDFEdit }
 
 @main struct PDFRecognitionCheck {
     // Create a bitmap-only scan. Core Text is used only to draw the test fixture.
-    static func scanFixture() throws -> Data {
+    static func scanFixture(secret: Bool = false) throws -> Data {
         var box = CGRect(x: 0, y: 0, width: 640, height: 240)
         let data = NSMutableData()
         guard let bitmap = CGContext(data: nil, width: 640, height: 240, bitsPerComponent: 8, bytesPerRow: 640,
@@ -25,6 +26,13 @@ enum ReaderFailure: Error { case unsupportedPDFEdit }
             NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 72, nil)
         ])
         CTLineDraw(CTLineCreateWithAttributedString(title), bitmap)
+        if secret {
+            bitmap.textPosition = CGPoint(x: 40, y: 25)
+            let hidden = NSAttributedString(string: "SECRET", attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 60, nil)
+            ])
+            CTLineDraw(CTLineCreateWithAttributedString(hidden), bitmap)
+        }
         guard let image = bitmap.makeImage() else { throw PDFUnsupported("scan image") }
         pdf.beginPDFPage(nil)
         pdf.draw(image, in: box)
@@ -53,6 +61,33 @@ enum ReaderFailure: Error { case unsupportedPDFEdit }
 
     static func main() async throws {
         if let output = ProcessInfo.processInfo.environment["PDF_READING_OUTPUT"] {
+            let marked = try scanFixture(secret: true)
+            let before = try await ReaderPDFRecognition.recognizeForViewer(scanInput(marked))
+            guard before.contains(where: { $0.text.contains("SECRET") }) else { throw PDFUnsupported("missing control") }
+            for backend in [PDFDrawingBackend.mvg, .quartz] {
+                let copy = try PDFRedactedCopy(source: marked, pageCount: 1,
+                    regions: [1: [CGRect(x: 20, y: 5, width: 340, height: 83)]],
+                    style: .blackout, resolution: backend == .mvg ? .native : .dpi300)
+                let bytes = try await copy.searchableData(backend: backend) { input in
+                    let lines = try await ReaderPDFRecognition.recognizeForViewer(input)
+                    guard input.words.isEmpty, !lines.contains(where: { $0.text.contains("SECRET") }) else {
+                        throw PDFUnsupported("unsanitized OCR input")
+                    }
+                    return lines + [PDFOCRLine(text: "REJECT", start: CGPoint(x: 0, y: 91),
+                                                end: CGPoint(x: 400, y: 90), height: 20)]
+                }
+                let path = URL(fileURLWithPath: output).appendingPathComponent("redacted-ocr-\(backend.rawValue).pdf")
+                try bytes.write(to: path, options: .atomic)
+                let saved = try Data(contentsOf: path)
+                let reader = try PDFReadingDocument(data: saved)
+                let reopened = try await scanInput(saved)
+                let clean = try await scanInput(copy.data)
+                guard try await reader.find("RAVEN").count == 1, try await reader.find("SECRET").isEmpty,
+                      try await reader.find("REJECT").isEmpty, reopened.words.map(\.text) == ["RAVEN"],
+                      let first = reopened.image.dataProvider?.data, let second = clean.image.dataProvider?.data,
+                      first as Data == second as Data else { throw PDFUnsupported("redaction OCR round trip") }
+                print("Verified searchable redaction, filtered overlap and identical pixels", backend)
+            }
             let original = try scanFixture()
             let input = try await scanInput(original)
             let lines = try await ReaderPDFRecognition.recognizeForViewer(input)

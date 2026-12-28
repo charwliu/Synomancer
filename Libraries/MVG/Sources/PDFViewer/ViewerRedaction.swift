@@ -31,10 +31,62 @@ extension ViewerRevision {
     }
 }
 
+extension PDFRedactedCopy {
+    /// Only the sanitized document is rendered. Never pass original text, objects or pixels to recognition.
+    public func searchableData(backend: PDFDrawingBackend, using recognize: PDFViewerRecognition,
+                               progress: @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> Data {
+        let reader = try PDFReadingDocument(data: data)
+        let renderer = try PDFMetalDocument(viewerData: data, password: nil)
+        var pages = [Int: [PDFOCRLine]]()
+        var remaining = 2_000_000
+        for page in 1...reader.count {
+            try Task.checkCancellation()
+            await progress(page, reader.count)
+            let geometry = try await reader.geometry(page)
+            let size = geometry.size
+            let width = size.width * min(4, 2600 / max(size.width, size.height))
+            let image = try await renderer.pageImage(page: page, width: width, size: size,
+                annotations: .omitted, quartzSource: backend == .quartz ? data : nil)
+            let lines = try await recognize(PDFOCRInput(page: page, image: image, geometry: geometry, words: []))
+            guard lines.count <= 8192 else { throw PDFUnsupported("redaction OCR line limit") }
+            for line in lines {
+                try Task.checkCancellation()
+                // Cover both ascent and descent, including angled baselines and rounding in the text writer.
+                let dx = line.end.x - line.start.x, dy = line.end.y - line.start.y
+                let length = hypot(dx, dy)
+                guard length.isFinite, length > 0, line.height.isFinite, line.height > 0 else {
+                    throw PDFUnsupported("redaction OCR geometry")
+                }
+                // Vision places the baseline at 15% of line height. Include the OCR font's
+                // full descriptor box (-200...900 units) as well as the recognized rectangle.
+                let extent = max(0.01, line.height)
+                let transform = CGAffineTransform(a: dx / length, b: dy / length,
+                    c: -dy / length, d: dx / length, tx: line.start.x, ty: line.start.y)
+                let bounds = CGRect(x: 0, y: -0.2 * extent, width: length, height: 1.1 * extent)
+                    .applying(transform).insetBy(dx: -0.1, dy: -0.1)
+                guard !(masks[page] ?? []).contains(where: { $0.intersects(bounds) }) else { continue }
+                remaining -= line.text.unicodeScalars.count
+                guard remaining >= 0 else { throw PDFUnsupported("redaction OCR text limit") }
+                pages[page, default: []].append(line)
+            }
+        }
+        try Task.checkCancellation()
+        guard !pages.isEmpty else { throw PDFUnsupported("No text recognized outside redactions") }
+        let bytes = try PDFOCRTextLayer.write(into: data, pages: pages)
+        guard bytes.count <= 512 << 20 else { throw PDFUnsupported("redaction output size") }
+        return bytes
+    }
+}
+
 struct ViewerRedaction: View {
     let revision: ViewerRevision
     let selection: [PDFTextFragment]
     let backend: PDFDrawingBackend
+    let recognize: PDFViewerRecognition?
+    @State private var searchable = false
+    @State private var searchableCopy: PDFCopy?
+    @State private var recognitionFailure: String?
+    @State private var currentPage = 0
     @Environment(\.dismiss) private var dismiss
     @State private var style = PDFRedactedCopy.Style.blackout
     @State private var resolution = PDFRedactedCopy.Resolution.native
@@ -42,6 +94,7 @@ struct ViewerRedaction: View {
     @State private var viewport: CGFloat = 0
     @State private var zoom: CGFloat = 1
     @State private var customDPI = ""
+    @State private var preparedKey: ExportKey?
     @State private var result: PDFRedactedCopy?
     @State private var renderer: PDFMetalDocument?
     @State private var preview: CGImage?
@@ -57,13 +110,19 @@ struct ViewerRedaction: View {
 
     private var pixelWidth: CGFloat { ceil(viewport * zoom * displayScale) }
 
+    private var exportKey: ExportKey { ExportKey(style: style, resolution: resolution) }
+    private var exportCopy: PDFCopy? {
+        guard preparedKey == exportKey else { return nil }
+        return searchable ? searchableCopy : result.map { PDFCopy($0.data) }
+    }
+
     var body: some View {
         VStack(spacing: 12) {
             HStack {
                 Button("Close") { dismiss() }
                 Spacer()
                 Button("Export Copy…") { exporting = true }
-                    .disabled(result == nil || preview == nil || failure != nil)
+                    .disabled(exportCopy == nil || preview == nil || failure != nil)
             }
             Picker("Redaction", selection: $style) {
                 Text("Blackout").tag(PDFRedactedCopy.Style.blackout)
@@ -92,6 +151,18 @@ struct ViewerRedaction: View {
                     Text("Check the masked areas before exporting. The copy turns every page into an image. Text, links and editable annotations are removed. The original file is unchanged.")
                 }
             }.font(.callout)
+            if recognize != nil {
+                Toggle("Make visible text searchable with OCR", isOn: $searchable)
+                if searchable, result != nil {
+                    if let recognitionFailure {
+                        Text(recognitionFailure).foregroundStyle(.red)
+                    } else if searchableCopy == nil {
+                        ProgressView("Recognizing page \(max(1, currentPage)) of \(revision.sizes.count)…")
+                    } else {
+                        Text("Check OCR results before sharing. Lines touching a mark are excluded.").font(.caption)
+                    }
+                }
+            }
             Picker("Preview zoom", selection: $zoom) {
                 Text("Fit Width").tag(CGFloat(1))
                 Text("2×").tag(CGFloat(2))
@@ -139,17 +210,21 @@ struct ViewerRedaction: View {
         #if os(macOS)
         .frame(minWidth: 440, idealWidth: 720, minHeight: 460, idealHeight: 820)
         #endif
-        .task(id: ExportKey(style: style, resolution: resolution)) {
+        .task(id: exportKey) {
+            let key = exportKey
+            preparedKey = nil
+            searchableCopy = nil
             result = nil
             renderer = nil
             preview = nil
             failure = nil
             do {
-                let copy = try await revision.redactedCopy(selection, style: style, resolution: resolution)
+                let copy = try await revision.redactedCopy(selection, style: key.style, resolution: key.resolution)
                 let document = try PDFMetalDocument(viewerData: copy.data, password: nil)
                 try Task.checkCancellation()
                 result = copy
                 renderer = document
+                preparedKey = key
             } catch {
                 if !Task.isCancelled { failure = String(describing: error) }
             }
@@ -168,7 +243,24 @@ struct ViewerRedaction: View {
                 if !Task.isCancelled { failure = String(describing: error) }
             }
         }
-        .fileExporter(isPresented: $exporting, document: result.map { PDFCopy($0.data) },
+        .task(id: searchable ? renderer.map(ObjectIdentifier.init) : nil) {
+            searchableCopy = nil
+            recognitionFailure = nil
+            currentPage = 0
+            guard searchable, let result, let recognize else { return }
+            do {
+                let key = preparedKey
+                let bytes = try await result.searchableData(backend: backend, using: recognize) { page, _ in
+                    await MainActor.run { if !Task.isCancelled { currentPage = page } }
+                }
+                try Task.checkCancellation()
+                guard key == preparedKey, key == exportKey, searchable else { return }
+                searchableCopy = PDFCopy(bytes)
+            } catch {
+                if !Task.isCancelled { recognitionFailure = String(describing: error) }
+            }
+        }
+        .fileExporter(isPresented: $exporting, document: exportCopy,
                       contentType: .pdf, defaultFilename: "Redacted") { outcome in
             switch outcome {
             case .success: dismiss()

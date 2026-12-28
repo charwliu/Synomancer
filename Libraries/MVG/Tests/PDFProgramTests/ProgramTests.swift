@@ -3176,6 +3176,32 @@ extension ProgramTests {
         XCTAssertGreaterThan(bytes[(240 * 600 + 300) * 4 + 1], 245)
     }
 
+    @MainActor func testSearchableRedactionExcludesRotatedMaskAndHiddenSource() async throws {
+        for rotation in [0, 90, 180, 270] {
+            let original = fixture("BT /F 10 Tf 3 Tr 14 22 Td (HIDDEN) Tj ET", rotation: rotation,
+                                   baseFont: "Helvetica")
+            let copy = try PDFRedactedCopy(source: original, pageCount: 1,
+                regions: [1: [CGRect(x: 20, y: 19, width: 16, height: 12)]], style: .erase)
+            let mask = try XCTUnwrap(copy.masks[1]?.first)
+            let blocked = PDFOCRLine(text: "BLOCKED", start: CGPoint(x: mask.midX, y: mask.minY - 1),
+                                     end: CGPoint(x: mask.midX, y: mask.maxY + 1), height: 4)
+            do {
+                _ = try await copy.searchableData(backend: .quartz) { _ in [blocked] }
+                XCTFail("All recognized text intersects the mark")
+            } catch {
+                XCTAssertTrue(String(describing: error).contains("No text recognized"))
+            }
+            let bytes = try await copy.searchableData(backend: .mvg) { input in
+                guard input.words.isEmpty else { throw PDFUnsupported("original text leaked") }
+                return [blocked, PDFOCRLine(text: "中文", start: CGPoint(x: 5, y: 3),
+                                           end: CGPoint(x: 15, y: 3), height: 3)]
+            }
+            let saved = try PDFReadingDocument(data: bytes)
+            let words = try await saved.words(1)
+            XCTAssertEqual(words.map(\.text).joined(), "中文")
+        }
+    }
+
     @MainActor func testRedactionPreviewRegionMatchesPagePixels() async throws {
         let data = fixture("1 0 0 rg 19 23 40 21 re f 0 0 1 rg 42 35 10 18 re f")
         let renderer = try PDFMetalDocument(data: data)
