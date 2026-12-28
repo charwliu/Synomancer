@@ -11,6 +11,7 @@ final class PageFont {
     let simple: Bool
     var widths = [Int: Double]()
     var defaultWidth = 1000.0
+    private(set) var outlineTransform = CGAffineTransform.identity
     private var cff2 = false
     private var cffIDs: [UInt16: UInt16]?
     private var cidMap: Data?
@@ -254,6 +255,7 @@ final class PageFont {
                 bytes = container
             } else {
                 (bytes, cffIDs) = try cff.unpack(simple: simple, container: container)
+                outlineTransform = cff.outlineTransform
                 if simple, simpleNames?.base == nil, cff.encoding != 0 {
                     if cff.encoding > 1 { builtInGlyphs = try cff.customEncoding() }
                     mappedOnly = true

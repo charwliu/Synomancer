@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// CID-keyed CFF1 subsets store sparse CIDs in glyph order, not a CIDToGIDMap.
@@ -6,6 +7,7 @@ struct CIDFont {
     let data: Data
     var offset = 0
     private(set) var encoding = 0
+    private(set) var outlineTransform = CGAffineTransform.identity
     private var charset = 0
     private var glyphCount = 0
     mutating func read(_ length: Int = 1) throws -> Int {
@@ -89,35 +91,71 @@ struct CIDFont {
         }
     }
 
+    // CFF DICT real operands are packed decimal nibbles, high digit first.
+    private mutating func real(until end: Int) throws -> Double {
+        var token = ""
+        while offset < end {
+            let pair = try read()
+            for digit in [pair >> 4, pair & 15] {
+                switch digit {
+                case 0...9: token += String(digit)
+                case 10: token += "."
+                case 11: token += "e"
+                case 12: token += "e-"
+                case 14: token += "-"
+                case 15:
+                    guard let number = Double(token), number.isFinite else { throw PDFUnsupported("CFF real") }
+                    return number
+                default: throw PDFUnsupported("reserved CFF digit")
+                }
+                guard token.utf8.count <= 64 else { throw PDFUnsupported("CFF real length") }
+            }
+        }
+        throw PDFUnsupported("unterminated CFF real")
+    }
+
     private mutating func topDictionary(_ top: Range<Int>, wrapped: Bool) throws -> (Bool, Int) {
         charset = 0
         encoding = 0
         var strings = 0
-        var value = 0
+        var operands = [Double]()
         var cid = false
+        var hasMatrix = false
         while offset < top.upperBound {
             let b = try read()
             switch b {
-            case 32...246: value = b - 139
-            case 247...250: value = try (b - 247) * 256 + read() + 108
-            case 251...254: value = try -(b - 251) * 256 - read() - 108
-            case 28: value = try read(2)
-            case 29: value = try read(4)
-            case 30:
-                while true {
-                    let n = try read()
-                    if n & 15 == 15 || n >> 4 == 15 { break }
+            case 32...246: operands.append(Double(b - 139))
+            case 247...250: operands.append(Double(try (b - 247) * 256 + read() + 108))
+            case 251...254: operands.append(Double(try -(b - 251) * 256 - read() - 108))
+            case 28: operands.append(Double(Int16(truncatingIfNeeded: try read(2))))
+            case 29: operands.append(Double(Int32(truncatingIfNeeded: try read(4))))
+            case 30: operands.append(try real(until: top.upperBound))
+            default:
+                defer { operands.removeAll(keepingCapacity: true) }
+                if b == 12 {
+                    let op = try read()
+                    if op == 30 { cid = true }
+                    if op == 7 && !wrapped {
+                        guard !hasMatrix, operands.count == 6, operands.allSatisfy({ abs($0) <= 1000 }) else {
+                            throw PDFUnsupported("CFF FontMatrix")
+                        }
+                        // The synthetic SFNT has 1000 units per em. HB returns
+                        // normalized y-down outlines. Translation is already in em.
+                        let m = try matrix(operands)
+                        outlineTransform = CGAffineTransform(a: 1000 * m.a, b: -1000 * m.b,
+                            c: -1000 * m.c, d: 1000 * m.d, tx: m.tx, ty: -m.ty)
+                        hasMatrix = true
+                    }
+                } else if (15...17).contains(b) {
+                    guard operands.count == 1, let value = Int(exactly: operands[0]), value >= 0 else {
+                        throw PDFUnsupported("CFF DICT offset")
+                    }
+                    if b == 15 { charset = value }
+                    if b == 16 { encoding = value }
+                    if b == 17 { strings = value }
                 }
-                value = 0
-            case 12:
-                let op = try read()
-                if op == 30 { cid = true }
-                if op == 7 && !wrapped { throw PDFUnsupported("custom CFF FontMatrix") }
-            case 15: charset = value
-            case 16: encoding = value
-            case 17: strings = value
-            default: value = 0
             }
+            guard operands.count <= 513 else { throw PDFUnsupported("CFF DICT operands") }
         }
         guard strings > 0, offset == top.upperBound else { throw PDFUnsupported("CFF Top DICT") }
         return (cid, strings)

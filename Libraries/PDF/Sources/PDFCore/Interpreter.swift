@@ -118,10 +118,9 @@ final class Interpreter {
         }
         func show(_ items: [Operand]) throws {
             guard inside, let font = state.font else { throw PDFUnsupported("text state") }
-            let basis = CGAffineTransform(
+            let basis = font.outlineTransform.concatenating(CGAffineTransform(
                 a: state.size * state.horizontal, b: 0, c: 0, d: -state.size, tx: 0, ty: state.rise
-            )
-            .concatenating(text).concatenating(state.ctm)
+            )).concatenating(text).concatenating(state.ctm)
             let ppem = basis.d * (scale?.height ?? 0)
             // Hint upright glyphs in either writing mode. Preserve continuous placement
             // for rotations, extreme zoom, and the unscaled semantic program.
@@ -171,7 +170,7 @@ final class Interpreter {
                         guard expandedGlyphs < 50_000 else { throw PDFUnsupported("glyph budget") }
                         expandedGlyphs += 1
                         let metric = font.verticalMetric(for: code)
-                        let t = CGAffineTransform(
+                        let textPlacement = CGAffineTransform(
                             a: state.size * state.horizontal, b: 0, c: 0, d: -state.size,
                             tx: -(metric?.x ?? 0) * state.size * state.horizontal / 1000,
                             ty: state.rise - (metric?.y ?? 0) * state.size / 1000
@@ -183,10 +182,12 @@ final class Interpreter {
                         text = text.translatedBy(x: dx, y: dy)
                         if reading {
                             let width = font.width(for: code) / 1000
-                            records.append(try ReadingGlyph(text: font.text(code), face: font.readingFace, transform: t, width: width,
+                            records.append(try ReadingGlyph(text: font.text(code), face: font.readingFace, transform: textPlacement, width: width,
                                 ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible, vertical: metric))
                             continue
                         }
+                        // PDF widths, descriptor metrics and text advances are already in text space.
+                        let t = font.outlineTransform.concatenating(textPlacement)
                         if maskDepth > 0, clips || font.type3 != nil { compositeMaskGlyphs += 1 }
                         if let type3 = font.type3 {
                             if visible {

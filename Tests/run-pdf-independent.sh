@@ -142,7 +142,9 @@ if shutil.which("pdftotext"):
         text = subprocess.check_output(["pdftotext", str(path), "-"]).strip()
         if text != b"ABC":
             raise SystemExit(f"Poppler extraction failed for {filename}: {text!r}")
-    print("Verified edited Type1C and OpenType CFF text with Poppler")
+    matrix = Path(sys.argv[1]) / "matrix-type1c.pdf"
+    assert subprocess.check_output(["pdftotext", str(matrix), "-"]).strip() == b"CAB"
+    print("Verified edited Type1C, custom FontMatrix and OpenType CFF text with Poppler")
     for path in cff2_files:
         text = subprocess.check_output(["pdftotext", str(path), "-"]).strip()
         if text != b"AB":

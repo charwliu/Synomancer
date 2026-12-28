@@ -891,9 +891,10 @@ final class ProgramTests: XCTestCase {
         var wrongType = CIDFont(data: raw)
         XCTAssertThrowsError(try wrongType.unpack())
 
-        func sample(_ wrapped: Bool, encoding: String, custom: Data? = nil) -> Data {
+        func sample(_ wrapped: Bool, encoding: String, custom: Data? = nil,
+                    content: String = "BT /T 20 Tf 12 42 Td (ABC) Tj ET") -> Data {
             let field = encoding.isEmpty ? "" : "/Encoding \(encoding)"
-            return fixture("BT /T 20 Tf 12 42 Td (ABC) Tj ET",
+            return fixture(content,
                 annotation: "/Resources << /Font << /T 10 0 R >> >>",
                 font: custom ?? (wrapped ? otf : raw), openType: wrapped, type1C: !wrapped, extraObjects: [
                     """
@@ -930,6 +931,52 @@ final class ProgramTests: XCTestCase {
                 let filename = wrapped ? "opentype-cff.pdf" : "type1c.pdf"
                 try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent(filename))
             }
+        }
+        // Replace only the 19 bytes of name metadata in this fixture's
+        // Top DICT, preserving every absolute offset in the CFF stream.
+        var parser = CIDFont(data: raw)
+        parser.offset = Int(raw[2])
+        _ = try parser.singleIndex()
+        let start = try parser.singleIndex().lowerBound
+        var transformed = raw
+        let matrix = Data([30, 0x5c, 0x4f, 139, 30, 0x2c, 0x4f, 30, 0x1c, 0x3f,
+                           30, 0x0a, 0x1f, 30, 0xe0, 0xa1, 0xff, 12, 7])
+        transformed.replaceSubrange(start..<(start + matrix.count), with: matrix)
+        let data = sample(false, encoding: "/WinAnsiEncoding", custom: transformed)
+        let normal = sample(false, encoding: "/WinAnsiEncoding")
+        let originalText = try PDFReadingSnapshot(data: normal).text(1)
+        let mappedText = try PDFReadingSnapshot(data: data).text(1)
+        XCTAssertEqual(mappedText.text, "ABC")
+        XCTAssertEqual(mappedText.clusters.map(\.quads), originalText.clusters.map(\.quads))
+        func pixels(_ bytes: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: bytes).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for mode in [0, 7] {
+            let end = mode == 7 ? "ET 0 g 8 10 80 60 re f" : "ET"
+            let actual = sample(false, encoding: "/WinAnsiEncoding", custom: transformed,
+                                content: "BT /T 20 Tf \(mode) Tr 12 42 Td (ABC) Tj \(end)")
+            let expected = sample(false, encoding: "/WinAnsiEncoding", content: """
+                BT /T 20 Tf \(mode) Tr .5 0 .2 1 14 40 Tm (A) Tj
+                .5 0 .2 1 29 40 Tm (B) Tj .5 0 .2 1 44 40 Tm (C) Tj \(end)
+                """)
+            let a = try await pixels(actual), b = try await pixels(expected)
+            XCTAssertGreaterThan(a.filter { $0 < 128 }.count, 200)
+            XCTAssertEqual(a, b)
+        }
+        let editor = try PDFEditingDocument(data: data)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "CAB")
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "CAB")
+        XCTAssertEqual(try program(data).glyphs.map(\.transform), try program(saved).glyphs.map(\.transform))
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("matrix-type1c.pdf"))
+        }
+        for digit: UInt8 in [0xdc, 0x0c] {
+            var invalid = transformed
+            invalid[start + 1] = digit // Reserved nibble or singular matrix.
+            XCTAssertThrowsError(try program(sample(false, encoding: "/WinAnsiEncoding", custom: invalid)))
         }
         // The bundled CFF encodes its default Encoding offset as a long DICT integer.
         let operand = try XCTUnwrap(raw.prefix(100).range(of: Data([29, 0, 0, 0, 0, 16])))
