@@ -4301,11 +4301,88 @@ final class ProgramTests: XCTestCase {
         func sample(_ x: Int, _ y: Int) -> UInt8 { bytes[((70 - y) * 3 * 240 + (x - 8) * 3) * 4] }
         XCTAssertEqual(sample(30, 34), 255)
         XCTAssertEqual(sample(42, 34), 0)
-        for content in ["q 30 0 0 10 18 25 cm /Image Do Q", "BT /F 10 Tf 7 Tr 20 30 Td (A) Tj ET"] {
-            let unsupported = softMaskPage("/Mask gs /Layer Do", mask: content)
-            XCTAssertThrowsError(try PDFRedactedCopy(source: unsupported, pageCount: 1,
-                                                      regions: [1: [outside]], style: .erase))
+        let image = softMaskPage("/Mask gs /Layer Do", mask: "q 30 0 0 10 18 25 cm /Image Do Q")
+        XCTAssertNoThrow(try PDFRedactedCopy(source: image, pageCount: 1, regions: [1: [outside]], style: .erase))
+        let unsupported = softMaskPage("/Mask gs /Layer Do", mask: "BT /F 10 Tf 7 Tr 20 30 Td (A) Tj ET")
+        XCTAssertThrowsError(try PDFRedactedCopy(source: unsupported, pageCount: 1,
+                                                  regions: [1: [outside]], style: .erase))
+    }
+
+    @MainActor func testSoftMaskImageCellsAndHiddenSamples() async throws {
+        func sample(_ mode: String, angle: Int, secret: String, smooth: Bool = false) -> Data {
+            let mask = "q 48 0 0 24 16 24 cm /Pixels Do Q"
+            let rgb = "ff000000ff0000ff00" + String(repeating: secret, count: 3)
+                + "0000ffffffffffffff" + String(repeating: secret, count: 3) + ">"
+            let alpha = "ff8080" + secret + "ff00ff" + secret + ">"
+            func image(_ bytes: String, _ fields: String) -> String {
+                """
+                << /Type /XObject /Subtype /Image /Width 4 /Height 2 /BitsPerComponent 8
+                /Filter /ASCIIHexDecode /Length \(bytes.utf8.count) \(fields) >>
+                stream
+                \(bytes)
+                endstream
+                """
+            }
+            return fixture("/Mask gs 0 g 8 10 80 60 re f", rotation: angle, annotation: """
+                /Resources << /ExtGState << /Mask << /SMask << /S /\(mode) /G 10 0 R >> >> >>
+                /XObject << /Pixels 11 0 R >> >>
+                """, extraObjects: [
+                    """
+                    << /Type /XObject /Subtype /Form /BBox [0 0 96 80] /Length \(mask.utf8.count)
+                    /Group << /S /Transparency /I true /CS /DeviceRGB >> >>
+                    stream
+                    \(mask)
+                    endstream
+                    """,
+                    image(rgb, "/ColorSpace /DeviceRGB /SMask 12 0 R /Interpolate \(smooth)"),
+                    image(alpha, "/ColorSpace /DeviceGray")
+                ])
         }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        // Align the effective cut (including the 0.01 pt safety margin)
+        // with the final image column at every page rotation.
+        let column = CGRect(x: 52, y: 24, width: 12, height: 24)
+        let mark = column.insetBy(dx: 0.01, dy: 0.01)
+        for mode in ["Alpha", "Luminosity"] {
+            for angle in [0, 90, 180, 270] {
+                var outputs = [Data]()
+                for secret in ["40", "c0"] {
+                    let data = sample(mode, angle: angle, secret: secret)
+                    let copy = try PDFRedactedCopy(source: data, pageCount: 1, regions: [1: [mark]], style: .erase)
+                    let scene = try program(copy.data)
+                    XCTAssertTrue(scene.masks.isEmpty)
+                    XCTAssertTrue(scene.resources.images.isEmpty)
+                    let before = try await pixels(data), after = try await pixels(copy.data)
+                    outputs.append(after)
+                    let geometry = try program(data).geometry
+                    let scale = 240 / geometry.size.width
+                    let cut = column.applying(geometry.userToPage).applying(CGAffineTransform(scaleX: scale, y: scale))
+                    var worst = 0
+                    for i in stride(from: 0, to: after.count, by: 4) {
+                        let point = CGPoint(x: CGFloat(i / 4 % 240) + 0.5, y: CGFloat(i / 4 / 240) + 0.5)
+                        let expected = cut.contains(point) ? 255 : Int(before[i])
+                        worst = max(worst, abs(expected - Int(after[i])))
+                    }
+                    XCTAssertLessThanOrEqual(worst, 2, "\(mode) rotation \(angle)")
+                    if angle == 0 {
+                        func gray(_ x: Int, _ y: Int) -> Double { Double(after[((70 - y) * 3 * 240 + (x - 8) * 3) * 4]) }
+                        XCTAssertEqual(gray(22, 42), mode == "Alpha" ? 0 : 178.5, accuracy: 2)
+                        XCTAssertEqual(gray(34, 42), mode == "Alpha" ? 127 : 179.48, accuracy: 2)
+                        XCTAssertEqual(gray(34, 30), 255)
+                        XCTAssertEqual(gray(46, 30), 0)
+                        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                            try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("cells-\(mode)-\(secret).pdf"))
+                        }
+                    }
+                }
+                XCTAssertEqual(outputs[0], outputs[1])
+            }
+        }
+        XCTAssertThrowsError(try PDFRedactedCopy(source: sample("Luminosity", angle: 0, secret: "40", smooth: true),
+            pageCount: 1, regions: [1: [mark]], style: .erase))
     }
 
     @MainActor func testSoftMaskEditingAndImages() async throws {

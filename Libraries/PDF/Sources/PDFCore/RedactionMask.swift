@@ -2,7 +2,7 @@ import CoreGraphics
 import GraphicsCore
 import GraphicsCoreCG
 
-/// A vector soft mask resolved into disjoint regions of constant coverage.
+/// A soft mask resolved into disjoint regions of constant coverage.
 /// No mask stream, source font or unpainted mask outline goes into the copy.
 struct RedactionMask {
     struct Region {
@@ -62,6 +62,67 @@ struct RedactionMask {
         try composite(ink, coverage: intensity * v.w, alpha: v.w)
     }
 
+    /// Nearest-neighbor samples cover exact pixel cells. Coalesce equal
+    /// horizontal runs vertically before converting them into page geometry.
+    /// An interpolated image is equivalent only when its mask is constant.
+    private mutating func paintImage(_ image: ImageResource, _ placement: Affine2D, nearest: Bool) throws {
+        struct Run: Hashable {
+            let start, end, sample: Int
+        }
+        let width = image.width, height = image.height
+        budget -= width * height
+        guard budget >= 0, image.format == .premultipliedRGBA8, image.orientation == .up else {
+            throw PDFUnsupported("soft mask image budget or format")
+        }
+        let bytes = image.bytes
+        let useLuma = luminosity
+        func sample(_ i: Int) -> Int {
+            let alpha = Int(bytes[i + 3])
+            // RGB is already premultiplied. Preserve alpha separately so a
+            // dark sample can still obscure the mask's previous content.
+            let light = useLuma ? 30 * Int(bytes[i]) + 59 * Int(bytes[i + 1]) + 11 * Int(bytes[i + 2]) : 100 * alpha
+            return alpha << 16 | light
+        }
+        var paths = [Int: CGMutablePath]()
+        var open = [Run: Int]()
+        var count = 0
+        func close(_ run: Run, from start: Int, to end: Int) throws {
+            count += 1
+            guard count <= 50_000 else { throw PDFUnsupported("soft mask image complexity") }
+            let path = paths[run.sample] ?? CGMutablePath()
+            path.addRect(CGRect(x: run.start, y: start, width: run.end - run.start, height: end - start))
+            paths[run.sample] = path
+            guard paths.count <= 256 else { throw PDFUnsupported("soft mask image levels") }
+        }
+        let first = sample(0)
+        for y in 0..<height {
+            try Task.checkCancellation()
+            let row = y * image.rowBytes
+            var current = [Run: Int]()
+            var x = 0
+            while x < width {
+                let start = x, key = sample(row + 4 * x)
+                guard nearest || key == first else { throw PDFUnsupported("interpolated soft mask image") }
+                repeat { x += 1 } while x < width && sample(row + 4 * x) == key
+                if key >> 16 == 0 { continue }
+                let run = Run(start: start, end: x, sample: key)
+                current[run] = open.removeValue(forKey: run) ?? y
+                guard current.count <= 50_000 else { throw PDFUnsupported("soft mask image row") }
+            }
+            for (run, start) in open { try close(run, from: start, to: y) }
+            open = current
+        }
+        for (run, start) in open { try close(run, from: start, to: height) }
+        var matrix = try GraphicsCG.transform(placement).scaledBy(x: 1 / CGFloat(width), y: 1 / CGFloat(height))
+        for key in paths.keys.sorted() {
+            let path = try require(paths[key]?.copy(using: &matrix))
+            try charge(clip)
+            try charge(path)
+            let ink = path.normalized(using: .winding).intersection(clip)
+            try composite(ink, coverage: Double(key & 65535) / 25500, alpha: Double(key >> 16) / 255)
+        }
+    }
+
     private mutating func composite(_ ink: CGPath, coverage: Double, alpha: Double) throws {
         guard alpha > 0, !ink.isEmpty else { return }
         var next = [Patch]()
@@ -116,7 +177,7 @@ struct RedactionMask {
         }
     }
 
-    mutating func resolve(_ mask: PDFSoftMask, cuts: [CGRect], nested: [Int: Resolved],
+    mutating func resolve(_ mask: PDFSoftMask, cuts: [CGRect], nested: [Int: Resolved], resources: ResourceTable,
                           stroke: (CGPath, StrokeStyle, PDFStrokeSpace?) throws -> CGPath,
                           glyph: (PositionedGlyph, GlyphRun, Paint, PDFStrokeSpace?) throws -> (CGPath, CGPath?, CGRect))
         throws -> (mask: Resolved, remaining: Int) {
@@ -172,8 +233,10 @@ struct RedactionMask {
                     if let fill = paint.fill { try self.paint(path, fill, rule: paint.rule) }
                     if let brush = paint.stroke, let outline { try self.paint(outline, brush, rule: .nonZero) }
                 }
-            case .image, .transformedStroke:
-                throw PDFUnsupported("image soft mask")
+            case .image(let id, let transform, let nearest):
+                try paintImage(resources.image(id), transform, nearest: nearest)
+            case .transformedStroke:
+                throw PDFUnsupported("nested soft mask stroke")
             }
         }
         guard stack.isEmpty, layers.isEmpty else { throw PDFUnsupported("soft mask stack") }
@@ -195,6 +258,14 @@ struct RedactionMask {
                 try charge(path)
                 try charge(excluded)
                 path = path.subtracting(excluded)
+            }
+            // Drop completely redacted mask levels before creating PDF
+            // transparency groups, including their numeric opacity values.
+            budget -= cuts.count
+            guard budget >= 0 else { throw PDFUnsupported("soft mask cut budget") }
+            for cut in cuts where path.boundingBoxOfPath.intersects(cut) {
+                try charge(path)
+                path = path.subtracting(CGPath(rect: cut, transform: nil))
             }
             if !path.isEmpty { result.append(Region(path: path, opacity: opacity)) }
         }

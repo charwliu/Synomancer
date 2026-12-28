@@ -318,7 +318,8 @@ extension PageProgram {
                 _ = try resolveMask(child)
             }
             var builder = RedactionMask(paper: paper, luminosity: mask.luminosity, budget: budget)
-            let result = try builder.resolve(mask, cuts: masks, nested: resolved, stroke: strokePath, glyph: glyphPaths)
+            let result = try builder.resolve(mask, cuts: masks, nested: resolved, resources: resources,
+                                             stroke: strokePath, glyph: glyphPaths)
             budget = result.remaining
             resolved[id] = result.mask
             return result.mask

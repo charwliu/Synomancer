@@ -210,6 +210,7 @@ final class Interpreter {
                         // stroking and native export freeze its pixels and geometry together.
                         let freezeBitmap = outline == nil && (vector || scale == nil) && (visible || clips)
                         if freezeBitmap {
+                            if maskDepth > 0 { compositeMaskGlyphs += 1 }
                             try flushInk()
                             let source = try require(font.source)
                             outlines.faces[face] = FontFace(id: face, metrics: font.metrics)

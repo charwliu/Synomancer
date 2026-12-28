@@ -245,6 +245,19 @@ for filename in ("mask-overlap.pdf", "mask-redacted.pdf", "nested-mask.pdf"):
         assert not subprocess.check_output(["pdftotext", str(path), "-"]).strip()
 print("Verified native and nested soft mask coverage, sanitized image data and removed fonts")
 
+for mode in ("Alpha", "Luminosity"):
+    # The PDF writer serializes /ca to four decimal places.
+    expected = [round(128 / 255, 4)] if mode == "Alpha" else [0.11, round(0.59 * 128 / 255, 4), 0.30]
+    for secret in ("40", "c0"):
+        path = Path(sys.argv[1]) / f"cells-{mode}-{secret}.pdf"
+        raw = subprocess.check_output(["qpdf", "--json", str(path)])
+        assert all(token not in raw for token in (b'"/Image"', b'"/SMask"', b'"/Prev"'))
+        objects = json.loads(raw)["qpdf"][1]
+        levels = sorted({o["value"]["/ca"] for o in objects.values()
+                         if isinstance(o.get("value"), dict) and "/ca" in o["value"]} - {1})
+        assert levels == expected, (path, levels)
+print("Verified image soft mask opacity levels and removal of original images")
+
 # A covered sample must disappear from the color function itself. Removing
 # the clip from the output should not recover either original hidden color.
 for kind in ("linear", "radial"):
