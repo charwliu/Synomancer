@@ -9925,3 +9925,59 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
     }
 }
+
+extension ComparisonTests {
+    func testExternalPatternPixels() throws {
+        let host = ##"""
+        <svg width="48" height="16">
+          <pattern id="cell" width="8" height="8" patternUnits="userSpaceOnUse">
+            <image href="red.png" width="4" height="4" image-rendering="pixelated"/>
+            <rect y="4" width="4" height="4" fill="blue"/>
+          </pattern>
+          <pattern id="ink" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="8" height="8" fill="url(#cell)"/>
+          </pattern>
+          <pattern id="empty" width="1" height="1"/>
+          <use href="sub/items.svg#pair" fill="url(#ink) yellow"/>
+          <use href="sub/items.svg#last" fill="url(#empty) blue"/>
+        </svg>
+        """##
+        let items = ##"""
+        <svg>
+          <pattern id="ink" width="8" height="8" patternUnits="userSpaceOnUse">
+            <rect width="8" height="8" fill="lime"/>
+          </pattern>
+          <g id="pair">
+            <rect width="16" height="16"/>
+            <rect x="16" width="16" height="16" fill="url(#ink)"/>
+          </g>
+          <rect id="last" x="32" width="16" height="16"/>
+        </svg>
+        """##
+        let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=="
+        let resources = [
+            "red.png": SVGResource(bytes: try XCTUnwrap(Data(base64Encoded: red)), revision: "1"),
+            "sub/items.svg": SVGResource(bytes: Data(items.utf8), revision: "1")
+        ]
+        func build(_ pixels: Int) throws -> SVGScene {
+            let doc = try SVGDocument(data: Data(host.utf8), source: "host.svg", limits: SVGLimits(decodedPixels: pixels))
+            return try doc.scene(resources: resources, text: SVGHarfBuzzProvider())
+        }
+        let actual = try bitmapPixels(build(1), 48, 16)
+        var expected = [UInt8](repeating: 0, count: 48 * 16 * 4)
+        for y in 0..<16 {
+            for x in 0..<48 {
+                if x < 16 && x % 8 >= 4 { continue }
+                let channel = x < 16 ? (y % 8 < 4 ? 0 : 2) : (x < 32 ? 1 : 2)
+                let index = 4 * (48 * y + x)
+                expected[index + channel] = 255
+                expected[index + 3] = 255
+            }
+        }
+        XCTAssertEqual(actual.count, expected.count)
+        XCTAssertNil(zip(actual, expected).enumerated().first { $0.element.0 != $0.element.1 })
+        XCTAssertThrowsError(try build(0)) { error in
+            guard case SVGError.limitExceeded = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+    }
+}

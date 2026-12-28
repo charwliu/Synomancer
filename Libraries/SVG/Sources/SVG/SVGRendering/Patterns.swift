@@ -13,6 +13,7 @@ enum PaintBinding {
 }
 
 struct PatternTile {
+    var owner: SceneBuilder?
     let id: Int
     let content: Int
     let tile: Rect2D
@@ -21,13 +22,14 @@ struct PatternTile {
     let contentTransform: Affine2D
 
     func relocated(_ transform: Affine2D) throws -> PatternTile {
-        try PatternTile(id: id, content: content, tile: tile,
+        try PatternTile(owner: owner, id: id, content: content, tile: tile,
                         toUser: Geometry64.compose(transform, toUser),
                         contentSize: contentSize, contentTransform: contentTransform)
     }
 }
 
 struct PatternReference {
+    var owner: SceneBuilder?
     let id: Int
     let fallback: Substring
 }
@@ -167,13 +169,16 @@ extension SceneBuilder {
     }
 
     func patternReference(_ token: String?) -> PatternReference? {
-        guard let token, let url = CSSSyntax.address(token[...], quoted: false), url.url.hasPrefix("#"),
-              let id = document.ids[String(url.url.dropFirst())], document.nodes[id].name == "pattern" else { return nil }
+        guard let token, let url = CSSSyntax.address(token[...], quoted: false), url.url.hasPrefix("#") else { return nil }
+        if let imported = importedPatterns[url.url] {
+            return PatternReference(owner: imported.owner, id: imported.id, fallback: url.rest)
+        }
+        guard let id = document.ids[String(url.url.dropFirst())], document.nodes[id].name == "pattern" else { return nil }
         return PatternReference(id: id, fallback: url.rest)
     }
 
     func patternNeedsObjectBounds(_ ref: PatternReference) -> Bool {
-        let node = document.nodes[ref.id]
+        let node = (ref.owner ?? self).document.nodes[ref.id]
         let attributes = node.attributes
         if attributes["patternUnits"] != "userSpaceOnUse" { return true }
         if attributes["viewBox"] != nil { return false }
@@ -183,7 +188,15 @@ extension SceneBuilder {
     }
 
     func resolvePattern(_ ref: PatternReference, style: CSSComputedStyle, in space: EffectSpace) throws -> PaintBinding {
-        if let tile = try patternTile(ref.id, in: space) { return .tile(tile) }
+        if let owner = ref.owner {
+            let before = owner.gradients.remaining
+            let result = Result { try owner.patternTile(ref.id, in: space) }
+            try gradients.charge(before - owner.gradients.remaining)
+            if var tile = try result.get() {
+                tile.owner = owner
+                return .tile(tile)
+            }
+        } else if let tile = try patternTile(ref.id, in: space) { return .tile(tile) }
         return try .brush(style.paintFallback(ref.fallback).map(Brush.color))
     }
 
@@ -201,7 +214,7 @@ extension SceneBuilder {
         if let binding { return try contextualPaint(binding, world: world) }
         if let reference { return try resolvePattern(reference, style: style, in: space) }
         if let marker, let tile = markerTile {
-            guard !ancestors.contains(tile.id), !ancestors.contains(tile.content) else { return .brush(nil) }
+            guard !isActive(tile) else { return .brush(nil) }
             let inverse = try Geometry64.inverse(Geometry64.compose(marker.placement, world))
             return try .tile(tile.relocated(inverse))
         }
@@ -227,7 +240,7 @@ extension SceneBuilder {
             }
             if !binding.measuring { binding.paint = paint }
         }
-        if case .tile(let tile) = paint, ancestors.contains(tile.id) || ancestors.contains(tile.content) {
+        if case .tile(let tile) = paint, isActive(tile) {
             guard case .pattern(let ref) = binding.source else { return .brush(nil) }
             return try .brush(binding.style.paintFallback(ref.fallback).map(Brush.color))
         }
@@ -244,6 +257,11 @@ extension SceneBuilder {
             return try .brush(.gradient(gradient.relocated(map)))
         case .brush: return paint
         }
+    }
+
+    private func isActive(_ tile: PatternTile) -> Bool {
+        let active = (tile.owner ?? self).ancestors
+        return active.contains(tile.id) || active.contains(tile.content)
     }
 
     private func patternTile(_ id: Int, in space: EffectSpace) throws -> PatternTile? {
@@ -328,9 +346,12 @@ extension SceneBuilder {
         let tile = pattern.tile
         let placement = try Geometry64.compose(world, pattern.toUser)
         try reserve(tile, in: placement)
-        let k = key(document.nodes[pattern.id].attributes["id"] ?? "pattern")
-        table[k] = try expand(pattern.content, key: k, user: pattern.contentSize, mapping: pattern.contentTransform,
+        let builder = try pattern.owner.map { try patternBuilder(from: $0) } ?? self
+        let k = builder.key(builder.document.nodes[pattern.id].attributes["id"] ?? "pattern")
+        let commands = try builder.expand(pattern.content, key: k, user: pattern.contentSize, mapping: pattern.contentTransform,
                               placement: placement, target: tile).commands
+        if builder !== self { try adoptExternal(builder) }
+        table[k] = commands
         var mask: SVGInstance?
         var area = paintArea ?? space.bounds
         if let coverage {

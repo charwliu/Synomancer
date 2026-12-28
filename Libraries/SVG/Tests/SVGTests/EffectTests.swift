@@ -2042,3 +2042,58 @@ extension EffectTests {
         XCTAssertThrowsError(try render(legacy, "url(https://example.org/f.svg#f)"))
     }
 }
+
+extension EffectTests {
+    func testExternalPatternOwnershipAndGeometry() throws {
+        let host = ##"""
+        <svg width="64" height="32">
+          <pattern id="base" width=".5" height=".25" patternContentUnits="objectBoundingBox">
+            <rect width=".25" height=".25" fill="blue"/>
+          </pattern>
+          <pattern id="ink" href="#base"/>
+          <use href="outer.svg#forward" fill="url(#ink)" stroke="url(#ink)" stroke-width="2"/>
+        </svg>
+        """##
+        let outer = "<svg><use id='forward' href='inner.svg#pair'/></svg>"
+        let inner = ##"""
+        <svg>
+          <pattern id="ink" width="3" height="4" patternUnits="userSpaceOnUse">
+            <rect width="3" height="4" fill="red"/>
+          </pattern>
+          <g id="pair">
+            <rect x="2" y="3" width="12" height="8" stroke="none"/>
+            <rect x="20" y="5" width="24" height="12" fill="url(#ink)"/>
+          </g>
+        </svg>
+        """##
+        func build(bytes: Int) throws -> SVGScene {
+            let doc = try SVGDocument(data: Data(host.utf8), source: "host.svg", limits: SVGLimits(surfaceBytes: bytes))
+            return try doc.scene(resources: [
+                "outer.svg": SVGResource(bytes: Data(outer.utf8), revision: "1"),
+                "inner.svg": SVGResource(bytes: Data(inner.utf8), revision: "1")
+            ])
+        }
+        let drawing = try build(bytes: 1 << 20)
+        var keys = Set<SVGInstance>()
+        var maps = [Affine2D]()
+        for command in drawing.commands {
+            guard case .pattern(_, _, let key, let tile, let map) = command else { continue }
+            XCTAssertTrue(keys.insert(key).inserted)
+            XCTAssertNotNil(drawing.definitions[key])
+            if key.source == "host.svg" {
+                XCTAssertEqual(tile.size, Size2D(width: 0.5, height: 0.25))
+                maps.append(map)
+            } else {
+                XCTAssertEqual(key.source, "inner.svg")
+                XCTAssertEqual(tile.size, Size2D(width: 3, height: 4))
+                XCTAssertEqual(map, Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
+            }
+        }
+        XCTAssertEqual(keys.count, 3)
+        XCTAssertEqual(maps, [Affine2D(a: 12, b: 0, c: 0, d: 8, tx: 2, ty: 3),
+                              Affine2D(a: 24, b: 0, c: 0, d: 12, tx: 20, ty: 5)])
+        XCTAssertThrowsError(try build(bytes: 0)) { error in
+            guard case SVGError.limitExceeded = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+    }
+}

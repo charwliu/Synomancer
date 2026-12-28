@@ -4,7 +4,7 @@
  */
 
 import Foundation
-@_spi(Parsing) @_spi(Values) import CSS
+@_spi(Values) import CSS
 import GraphicsCore
 
 /**
@@ -109,28 +109,8 @@ final class GradientResolver {
     private var styles: [Int: CSSComputedStyle] = [:]
     /// @brief 按渐变节点索引缓存的已解析渐变定义。
     private var definitions: [Int: GradientDefinition] = [:]
-    private var imported: [String: (owner: GradientResolver, reference: String)] = [:]
+    var imported: [String: (owner: GradientResolver, reference: String)] = [:]
 
-    // Only inherited URLs travel across the boundary. An explicit declaration
-    // in the target can have exactly the same spelling but a different owner.
-    func inheritPaints(_ style: CSSComputedStyle, from owner: GradientResolver) -> CSSComputedStyle {
-        var replacements = [String: String]()
-        for key in ["fill", "stroke"] {
-            guard let tokens = style[key]?.tokens,
-                  let address = CSSSyntax.address(tokens[...], quoted: false),
-                  address.url.hasPrefix("#") else { continue }
-            // Pattern commands belong to a different scene resource table.
-            // Do not let their IDs accidentally select a child paint server.
-            if let id = owner.document.ids[String(address.url.dropFirst())], owner.document.nodes[id].name == "pattern" {
-                replacements[key] = address.rest.isEmpty ? "none" : String(address.rest)
-                continue
-            }
-            let scoped = "#" + UUID().uuidString
-            imported[scoped] = (owner, address.url)
-            replacements[key] = "url(" + scoped + ") " + address.rest
-        }
-        return replacements.isEmpty ? style : style.replacingTokens(replacements)
-    }
     /// @brief 剩余允许执行的节点与色标访问配额。
     private(set) var remaining: Int
 

@@ -551,6 +551,27 @@ final class SceneBuilder {
         return acceptsUseTarget(document.nodes[target].name) ? target : nil
     }
 
+    var importedPatterns: [String: (owner: SceneBuilder, id: Int)] = [:]
+
+    // Only inherited URLs travel across the boundary. An explicit declaration
+    // in the target can have exactly the same spelling but a different owner.
+    private func inheritPaints(_ style: CSSComputedStyle, from owner: SceneBuilder) -> CSSComputedStyle {
+        var replacements = [String: String]()
+        for key in ["fill", "stroke"] {
+            guard let tokens = style[key]?.tokens,
+                  let address = CSSSyntax.address(tokens[...], quoted: false),
+                  address.url.hasPrefix("#") else { continue }
+            let scoped = "#" + UUID().uuidString
+            if let pattern = owner.patternReference(tokens) {
+                importedPatterns[scoped] = (pattern.owner ?? owner, pattern.id)
+            } else {
+                gradients.imported[scoped] = (owner.gradients, address.url)
+            }
+            replacements[key] = "url(" + scoped + ") " + address.rest
+        }
+        return replacements.isEmpty ? style : style.replacingTokens(replacements)
+    }
+
     private func externalUse(_ href: String, from id: Int, style: CSSComputedStyle, user: Size2D,
                              world: Affine2D, chain: [String], link: String?) throws -> Rect2D? {
         guard let reference = SVGTextReference(href), let file = reference.file,
@@ -565,7 +586,7 @@ final class SceneBuilder {
         child.output = Output(target: output.target, toScene: output.toScene)
         child.output.clipping = output.clipping
         child.output.useGeometry = output.useGeometry
-        let inherited = child.gradients.inheritPaints(style, from: gradients)
+        let inherited = child.inheritPaints(style, from: self)
         try child.visit(target, root: target, parent: inherited, user: user, transform: world,
                         chain: chain, link: link)
         try child.drain(until: 0)
@@ -580,15 +601,35 @@ final class SceneBuilder {
                          inherited: CSSComputedStyle? = nil) throws -> SceneBuilder {
         guard activeExternalDocuments.count < min(document.limits.depth, 16) else { throw SVGError.limitExceeded }
         let child = try source.builder(viewport, inherited: inherited, resources: supplied, text: text, conditions: conditions)
-        child.activeExternalDocuments = activeExternalDocuments.union([source.source])
+        try prepareExternal(child)
+        return child
+    }
+
+    // Keep the declaring document's styles and node IDs, but expand in the
+    // recipient's output space and resource budget, never on the suspended stack.
+    func patternBuilder(from owner: SceneBuilder) throws -> SceneBuilder {
+        let child = SceneBuilder(document: owner.document, cascade: owner.cascade, viewport: owner.viewport.size,
+                                 inherited: owner.gradients.inherited, rootStyle: owner.rootStyle,
+                                 rootIsEmpty: owner.rootIsEmpty, text: text, resources: supplied,
+                                 hasSheets: owner.hasSheets, conditions: conditions)
+        child.ancestors = owner.ancestors
+        child.expansionDepth = owner.expansionDepth
+        child.importedPatterns = owner.importedPatterns
+        child.gradients.imported = owner.gradients.imported
+        child.output = Output(target: output.target, toScene: output.toScene)
+        try prepareExternal(child)
+        return child
+    }
+
+    private func prepareExternal(_ child: SceneBuilder) throws {
+        child.activeExternalDocuments = activeExternalDocuments.union([child.document.source])
         child.encodedRemaining = encodedRemaining
         child.remainingPixels = remainingPixels
         child.segments = segments
         child.surfaceBytes = surfaceBytes
         child.fonts = fonts
         child.serial = serial
-        try child.gradients.charge(source.limits.visits - gradients.remaining)
-        return child
+        try child.gradients.charge(child.document.limits.visits - gradients.remaining)
     }
 
     func adoptExternal(_ child: SceneBuilder) throws {
