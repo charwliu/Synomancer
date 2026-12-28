@@ -269,7 +269,8 @@ public struct EBookTypography {
         /// @brief 按优先级排列的 CSS `font-family` 字体族列表。
         var fontFamilies: [String] = []
         /// @brief 是否粗体。
-        var bold = false
+        var weight = 400
+        var allowsSyntheticWeight = true
         /// @brief 是否斜体。
         var italic = false
         /// @brief 是否等宽字体（如 `<code>`、`<pre>`）。
@@ -278,8 +279,8 @@ public struct EBookTypography {
         var underline = false
         /// @brief 是否位于超链接内部。
         var link = false
-        /// @brief 是否由 `font-kerning: none` 禁用字偶距。
-        var disablesFontKerning = false
+        /// @brief CSS 字偶距开关，自动时使用字体默认值。
+        var fontKerning: Bool?
         /// @brief 由 `font-variant-ligatures` 解析出的 OpenType 连字特性字典。
         var ligatureFeatures: [String: Int] = [:]
         /// @brief 由 `font-feature-settings` 解析出的底层 OpenType 字体特性字典。
@@ -342,7 +343,7 @@ public struct EBookTypography {
          */
         func suppressesKerning(in mode: EBookWritingMode) -> Bool {
             let tag = mode == .horizontal ? "kern" : "vkrn"
-            return fontFeatures[tag].map { $0 == 0 } ?? disablesFontKerning
+            return fontFeatures[tag].map { $0 == 0 } ?? (fontKerning == false)
         }
     }
 
@@ -1042,7 +1043,9 @@ public struct EBookTypography {
         /// @brief 按优先级排列的字体族名称列表。
         let families: [String]
         /// @brief 是否粗体。
-        let bold: Bool
+        let weight: Int
+        var bold: Bool { weight >= 600 }
+        let allowsSyntheticWeight: Bool
         /// @brief 是否斜体。
         let italic: Bool
         /// @brief 是否允许优先匹配出版物内嵌 `@font-face` 字体。
@@ -1090,6 +1093,7 @@ public struct EBookTypography {
         private struct Binding: Hashable {
             let path: String
             let range: CharacterSet?
+            let synthesizeBold: Bool
         }
         private var aliases: [Binding: String] = [:]
         private var hbResources: [String: HBFonts] = [:]
@@ -1102,7 +1106,15 @@ public struct EBookTypography {
             for family in key.families where !family.isEmpty {
                 if key.useEmbeddedFonts, let candidates = faces[family.lowercased()] {
                     func distance(_ face: EBookCSS.FontFace) -> Int {
-                        (face.italic == key.italic ? 0 : 2) + (face.bold == key.bold ? 0 : 1)
+                        // CSS Fonts weight search: 400...500 prefers up to 500,
+                        // then lighter, then heavier. Style matching takes precedence.
+                        let w = face.weight, target = key.weight
+                        let rank: Int
+                        if target < 400 { rank = w <= target ? target - w : 1000 + w }
+                        else if target > 500 { rank = w >= target ? w - target : 2000 - w }
+                        else if w >= target && w <= 500 { rank = w - target }
+                        else { rank = w < target ? 1000 - w : 1000 + w }
+                        return (face.italic == key.italic ? 0 : 3000) + rank
                     }
                     // Resolve weight and style before glyph fallback. Keep all subsets
                     // of the best usable match, then try the next authored family.
@@ -1121,11 +1133,13 @@ public struct EBookTypography {
                                 primary = fonts
                                 features = face.features.merging(features) { _, value in value }
                             }
-                            let binding = Binding(path: ref.path, range: face.unicodeRange)
+                            let binding = Binding(path: ref.path, range: face.unicodeRange,
+                                                  synthesizeBold: key.allowsSyntheticWeight && key.bold && !face.bold)
                             let alias = aliases[binding] ?? UUID().uuidString
                             if aliases[binding] == nil {
                                 aliases[binding] = alias
-                                resources.append(fonts.assigning(family: alias, unicodeRange: face.unicodeRange))
+                                resources.append(fonts.assigning(family: alias, unicodeRange: face.unicodeRange,
+                                                                synthesizeBold: binding.synthesizeBold))
                             }
                             names.append(alias)
                             break
@@ -1139,7 +1153,7 @@ public struct EBookTypography {
             }
             let fonts = primary ?? (try? HBSystemFonts.shared.fonts(for: "", families: names))
             return EBookHBFont(families: names, size: key.size, bold: key.bold, italic: key.italic, features: features,
-                               metrics: try? fonts?.metrics(families: names, bold: key.bold, italic: key.italic))
+                               metrics: try? fonts?.metrics(families: names, bold: key.bold, italic: key.italic), weight: key.weight)
         }
 
         private(set) var resources: [HBFonts] = []
@@ -1364,8 +1378,7 @@ public struct EBookTypography {
             // A collapsed space can be emitted inside the next element while belonging to the preceding source text.
             guard let point = source.sourcePoint(at: offset + space.location, affinity: .after),
                   let spacing = spacings[Array(point.path.dropLast())] else { continue }
-            let kern = text.attribute(kernAttribute, at: space.location, effectiveRange: nil) as? Double
-            let key = kern == 0 ? trackingAttribute : kernAttribute
+            let key = trackingAttribute
             let existing = text.attribute(key, at: space.location, effectiveRange: nil) as? Double ?? 0
             text.addAttribute(key, value: existing + spacing * scale, range: space)
         }
@@ -1659,13 +1672,13 @@ public struct EBookTypography {
         default: break
         }
         switch element.name {
-        case "b", "strong", "th": style.bold = true
+        case "b", "strong", "th": style.weight = 700
         case "em", "i", "cite", "dfn", "var": style.italic = true
         case "u", "ins": style.underline = true
         case "code", "kbd", "samp", "pre": style.monospace = true
         case "small": style.size *= 0.85
         case "h1", "h2", "h3", "h4", "h5", "h6":
-            style.bold = true
+            style.weight = 700
             let rank = Int(element.name.suffix(1)) ?? 6
             style.size *= [1.9, 1.55, 1.3, 1.15, 1.0, 0.93][rank - 1]
         default: break
@@ -1704,9 +1717,12 @@ public struct EBookTypography {
         }
         if let weight = declarations["font-weight"] {
             switch weight.lowercased() {
-            case "bold", "bolder": style.bold = true
-            case "normal", "lighter": style.bold = false
-            default: if let weight = Int(weight) { style.bold = weight >= 600 }
+            case "bold": style.weight = 700
+            case "normal", "initial": style.weight = 400
+            case "inherit", "unset": style.weight = inherited.weight
+            case "bolder": style.weight = inherited.weight < 350 ? 400 : inherited.weight < 550 ? 700 : max(900, inherited.weight)
+            case "lighter": style.weight = inherited.weight < 550 ? min(100, inherited.weight) : inherited.weight < 750 ? 400 : 700
+            default: if let weight = Int(weight), (1...1000).contains(weight) { style.weight = weight }
             }
         }
         switch declarations["font-style"]?.lowercased() {
@@ -1714,9 +1730,23 @@ public struct EBookTypography {
         case "normal": style.italic = false
         default: break
         }
+        if let synthesis = declarations["font-synthesis"]?.lowercased() {
+            let tokens = synthesis.split(whereSeparator: { $0.isWhitespace })
+            if synthesis == "none" { style.allowsSyntheticWeight = false }
+            else if synthesis == "initial" { style.allowsSyntheticWeight = true }
+            else if !tokens.isEmpty, tokens.allSatisfy({ ["weight", "style", "small-caps", "position"].contains($0) }) {
+                style.allowsSyntheticWeight = tokens.contains("weight")
+            }
+        }
+        switch declarations["font-synthesis-weight"]?.lowercased() {
+        case "none": style.allowsSyntheticWeight = false
+        case "auto", "initial": style.allowsSyntheticWeight = true
+        default: break
+        }
         switch declarations["font-kerning"]?.lowercased() {
-        case "none": style.disablesFontKerning = true
-        case "auto", "normal", "initial": style.disablesFontKerning = false
+        case "none": style.fontKerning = false
+        case "normal": style.fontKerning = true
+        case "auto", "initial": style.fontKerning = nil
         default: break
         }
         if let value = declarations["font-variant-ligatures"],
@@ -1819,9 +1849,15 @@ public struct EBookTypography {
             case .sansSerif: families = ["sans-serif"]
             }
         }
-        let key = FontKey(size: size, families: families, bold: style.bold, italic: style.italic,
+        var features = style.ligatureFeatures
+        if let enabled = style.fontKerning {
+            features[style.mode == .horizontal ? "kern" : "vkrn"] = enabled ? 1 : 0
+        }
+        features.merge(style.fontFeatures) { _, lowLevel in lowLevel }
+        let key = FontKey(size: size, families: families, weight: style.weight,
+                          allowsSyntheticWeight: style.allowsSyntheticWeight, italic: style.italic,
                           useEmbeddedFonts: appearance.font == .publication && !style.monospace,
-                          features: style.ligatureFeatures.merging(style.fontFeatures) { _, lowLevel in lowLevel })
+                          features: features)
         if let cached = fonts[key] { return cached }
         let font: ResolvedFamily
         font = ResolvedFamily(primary: .hb(embedded.hbFont(key)))
@@ -1882,10 +1918,8 @@ public struct EBookTypography {
         if style.suppressesKerning(in: mode) {
             // A zero kern suppresses font pairs while tracking still supplies authored spacing.
             attributes[kernAttribute] = 0
-            if let spacing { attributes[trackingAttribute] = spacing }
-        } else if let spacing {
-            attributes[kernAttribute] = spacing
         }
+        if let spacing { attributes[trackingAttribute] = spacing }
         if let language = style.language { attributes[.init(TextAttribute.language as String)] = language }
         if style.svgFill != nil {
             var painting: [String: String] = [:]

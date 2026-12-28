@@ -23,7 +23,8 @@ public struct EBookCSS {
         /// @brief 字体族名称。
         public let family: String
         /// @brief 是否匹配粗体字重（`bold` 或数值不小于 600）。
-        public let bold: Bool
+        public var bold: Bool { weight >= 600 }
+        public let weight: Int
         /// @brief 是否匹配斜体字形（`italic` 或 `oblique`）。
         public let italic: Bool
         /// @brief 按声明顺序排列的字体资源引用列表（最多保留 16 项）。
@@ -70,6 +71,7 @@ public struct EBookCSS {
 
     /// @brief 原生排版与 SVG/布局渲染引擎支持解析的标准 CSS 属性白名单集合。
     private static let properties = Set(["font-family", "font-size", "font-style", "font-weight", "font-kerning",
+        "font-synthesis", "font-synthesis-weight",
         "font-feature-settings", "font-variant-ligatures", "direction",
         "writing-mode", "-epub-writing-mode", "-webkit-writing-mode", "text-orientation", "glyph-orientation-vertical",
         "line-height", "letter-spacing", "word-spacing", "text-align", "text-indent", "vertical-align", "baseline-source",
@@ -1008,7 +1010,7 @@ public struct EBookCSS {
         let weight = declarations["font-weight"]?.value.lowercased() ?? "normal"
         let slant = declarations["font-style"]?.value.lowercased() ?? "normal"
         let features = declarations["font-feature-settings"].flatMap { fontFeatures($0.value, property: "font-feature-settings") } ?? [:]
-        return FontFace(family: family, bold: weight == "bold" || (Int(weight) ?? 400) >= 600,
+        return FontFace(family: family, weight: weight == "bold" ? 700 : Int(weight).flatMap { (1...1000).contains($0) ? $0 : nil } ?? 400,
                         italic: slant == "italic" || slant.hasPrefix("oblique"), sources: sources, features: features,
                         unicodeRange: declarations["unicode-range"].flatMap { unicodeRange($0.value) })
     }

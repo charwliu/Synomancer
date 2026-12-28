@@ -1171,6 +1171,11 @@ public final class EBookLayout {
             }
             let authoredBreaks = paged ? layoutText.authoredPageBoundaries.filter { $0 > 0 && $0 < end } : []
             let hb = tables.isEmpty && layoutText.rectangularFlow && end > 0 ? layoutText.hb : nil
+            // Only the trailing synthetic height reservation can shrink. Never discard
+            // authored text, an intervening block, or scrollable content.
+            let trailingEdge = paged && hb != nil && writingMode == .horizontal ? layoutText.boxes.last {
+                $0.style.contentHeight > 0 && $0.range.upperBound == end
+            }?.closingEdge : nil
             // Let the table paginator fit opening prose, short tables and following text together.
             if hb == nil, let openingLeaf, prefix.isEmpty, text.horizontalBlocks.isEmpty, tables.isEmpty,
                let page = try Self.openingPage(layoutText, in: openingLeaf, viewport: size, mode: writingMode,
@@ -1183,7 +1188,8 @@ public final class EBookLayout {
             func paginateRange(_ range: Range<Int>, continuedCaption: Int?) throws -> [Page] {
                 if let hb {
                     return try Self.paginateHB(hb, bounds: bounds, mode: typography.writingMode, viewport: size,
-                                               range: range, opening: range.lowerBound == 0 ? openingLeaf : nil)
+                                               range: range, opening: range.lowerBound == 0 ? openingLeaf : nil,
+                                               trailingEdge: trailingEdge)
                 }
                 if mixed {
                     return try Self.paginateMixedWritingModes(layoutText, bounds: bounds, mode: typography.writingMode,
@@ -5466,6 +5472,7 @@ private struct EBookLayoutText {
     struct Box {
         let range: Range<Int>
         let style: EBookTypography.FlowBox
+        let closingEdge: Int
     }
     let boxes: [Box]
     let authoredPageBoundaries: [Int]
@@ -5810,7 +5817,7 @@ private struct EBookLayoutText {
                 if opening {
                     boxStarts[path] = edge
                 } else if let lower = boxStarts.removeValue(forKey: path) {
-                    boxes.append(Box(range: lower..<output.length, style: box))
+                    boxes.append(Box(range: lower..<output.length, style: box, closingEdge: edge))
                 }
             case .transformedText(let value, _):
                 let attributes = attributed.attributes(at: edit.sourceOffset, effectiveRange: nil)
@@ -6600,7 +6607,7 @@ public extension LayoutDecoration.Color {
 
 private extension EBookLayout {
     static func paginateHB(_ chapter: EBookHBText, bounds: [Rect2D], mode: EBookWritingMode,
-                           viewport: Size2D, range: Range<Int>, opening: Rect2D?) throws -> [Page] {
+                           viewport: Size2D, range: Range<Int>, opening: Rect2D?, trailingEdge: Int?) throws -> [Page] {
         guard !range.isEmpty, let first = bounds.first else { return [] }
         let vertical = mode != .horizontal
         let setter = try chapter.setter(range, extent: vertical ? first.height : first.width)
@@ -6622,7 +6629,7 @@ private extension EBookLayout {
                     guard index < setter.lines.count else { throw PublicationReadError.resourceLimit }
                     lines = [setter.lines[index]]
                 }
-                let rows = lines.map { row -> Line in
+                var rows = lines.map { row -> Line in
                     var baseline = row.origin
                     if frame.lines.isEmpty {
                         baseline = vertical
@@ -6631,6 +6638,17 @@ private extension EBookLayout {
                             : Point2D(x: slot.minX + row.origin.x, y: slot.minY + row.ascent)
                     }
                     return hbLine(row, baseline: baseline, mode: mode)
+                }
+                // An empty tail of a fixed-height block must not occupy the next leaf.
+                // Consume its layout range so anchors and the closing border stay on this page.
+                if let trailingEdge, let last = rows.last, last.layoutRange.upperBound == trailingEdge,
+                   index + rows.count < setter.lines.count,
+                   setter.lines[index + rows.count].consumed.bounds == trailingEdge..<range.upperBound {
+                    let top = min(slot.maxY, last.bounds.maxY)
+                    rows.append(Line(bounds: Rect2D(x: slot.minX, y: top, width: 1, height: slot.maxY - top),
+                                     baseline: Point2D(x: slot.minX, y: slot.maxY),
+                                     layoutRange: trailingEdge..<range.upperBound, mode: mode,
+                                     hb: setter.lines[index + rows.count]))
                 }
                 columns.append(Column(bounds: slot, lines: rows))
                 index += rows.count

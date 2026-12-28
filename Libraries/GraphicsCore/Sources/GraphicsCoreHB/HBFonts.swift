@@ -71,9 +71,10 @@ public struct HBFonts: FontResources {
     public func names(for id: FontID) throws -> [String] { try lookup(id).names }
 
     /// Bind a publication's CSS family without modifying the underlying face or registering it.
-    public func assigning(family: String, unicodeRange: CharacterSet?) -> Self {
+    public func assigning(family: String, unicodeRange: CharacterSet?, synthesizeBold: Bool = false) -> Self {
         HBFonts(scope: scope, ordered: ordered.map {
-            OpenTypeFace(base: $0, font: hb_font_reference($0.font), alias: family.lowercased(), coverage: unicodeRange)
+            OpenTypeFace(base: $0, font: hb_font_reference($0.font), alias: family.lowercased(), coverage: unicodeRange,
+                         synthesizeBold: synthesizeBold)
         })
     }
 
@@ -277,6 +278,7 @@ final class OpenTypeFace: @unchecked Sendable {
     let names: [String]
     let restrictedFamily: String?
     private let coverage: CharacterSet?
+    private var synthesizeBold = false
     let weight: Double
     let width: Double
     let italic: Bool
@@ -345,7 +347,8 @@ final class OpenTypeFace: @unchecked Sendable {
         hb_font_make_immutable(font)
     }
 
-    fileprivate init(base: OpenTypeFace, font: OpaquePointer, alias: String? = nil, coverage: CharacterSet? = nil) {
+    fileprivate init(base: OpenTypeFace, font: OpaquePointer, alias: String? = nil, coverage: CharacterSet? = nil,
+                     synthesizeBold: Bool = false) {
         id = FontID(scope: base.id.scope, instance: SIMD2(
             UInt64.random(in: (1 << 63) ... .max), UInt64.random(in: .min ... .max)))
         self.font = font
@@ -355,6 +358,7 @@ final class OpenTypeFace: @unchecked Sendable {
         baselines = base.baselines
         restrictedFamily = alias ?? base.restrictedFamily
         self.coverage = coverage ?? base.coverage
+        self.synthesizeBold = synthesizeBold
         names = alias.map { [$0] } ?? base.names
         weight = base.weight
         width = base.width
@@ -394,7 +398,11 @@ final class OpenTypeFace: @unchecked Sendable {
     }
 
     func instance(for request: FontRequest, named index: UInt32?, embolden: Float) throws -> OpenTypeFace {
-        guard installedName == nil, !axes.isEmpty || embolden > 0 else { return self }
+        // Publication aliases describe CSS faces independently of the file's internal weight.
+        // Prefer the native weight axis when it can supply a bold instance.
+        let expand = synthesizeBold && request.descriptor.weight >= 600 &&
+            !axes.contains { $0.tag == HB_STYLE_TAG_WEIGHT.rawValue && $0.max_value >= 600 }
+        guard installedName == nil, !axes.isEmpty || embolden > 0 || expand else { return self }
         var preferred: [hb_tag_t: Double] = [:]
         let face = hb_font_get_face(font)
         if let index {
@@ -432,12 +440,15 @@ final class OpenTypeFace: @unchecked Sendable {
             guard clamped != axis.default_value else { return nil }
             return hb_variation_t(tag: axis.tag, value: clamped)
         }
-        guard !coords.isEmpty || embolden > 0 else { return self }
+        guard !coords.isEmpty || embolden > 0 || expand else { return self }
         // The default subfont functions delegate to their parent and would use its axis coordinates.
         guard let instance = hb_font_create(face) else { throw FontError.limitExceeded }
         hb_ot_font_set_funcs(instance)
         hb_font_set_variations(instance, coords, UInt32(coords.count))
-        if embolden > 0 {
+        if expand {
+            // Grow ink and advances together by up to one CSS pixel, preserving vertical metrics.
+            hb_font_set_synthetic_bold(instance, Float(min(1 / request.size, 0.08)), 0, 0)
+        } else if embolden > 0 {
             // Keep the italic face's advances and kerning. Only thicken the contours.
             hb_font_set_synthetic_bold(instance, embolden, embolden, 1)
         }

@@ -29,6 +29,7 @@ private struct LayoutBook: ChapterFlowPublication {
     var chapterStyles: any ChapterStyleSupport.Type { TestStyles.self }
 
     let images: [String: Data]
+    var testFonts: [String: Data] = [:]
 
     init(_ bodies: [String], fixed: CGSize? = nil, standalone: Bool = false, images: [String: Data] = [:]) throws {
         self.images = images
@@ -56,8 +57,13 @@ private struct LayoutBook: ChapterFlowPublication {
         guard let data = images[reference.path], data.count <= limit else { return nil }
         return data
     }
-    func fontData(for reference: EBookReference, limit: Int) throws -> Data? { nil }
-    func styleResource(_ href: String, from source: String) -> EBookReference? { nil }
+    func fontData(for reference: EBookReference, limit: Int) throws -> Data? {
+        guard let data = testFonts[reference.path], data.count <= limit else { return nil }
+        return data
+    }
+    func styleResource(_ href: String, from source: String) -> EBookReference? {
+        testFonts[href] == nil ? nil : .init(path: href)
+    }
     func stylesheet(for reference: EBookReference, limit: Int) throws -> String? { nil }
 }
 
@@ -4315,6 +4321,57 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(tables.map { borderCount($0.fragment, layout: layout) }, [0, 1])
     }
 
+    #if os(macOS)
+    func testReflowDeclaredWeightsAndSynthesis() throws {
+        let directory = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental")
+        var book = try LayoutBook(["""
+        <style>
+          @font-face { font-family: Sample; src:url(a.ttf); font-weight:400 }
+          @font-face { font-family: Sample; src:url(b.ttf); font-weight:500 }
+          @font-face { font-family: Single; src:url(a.ttf) }
+          @font-face { font-family: Heavy; src:url(a.ttf); font-weight:700 }
+          p { font-family:Sample; font-size:32px }
+        </style>
+        <p>WWW<span style="font-weight:500">WWW</span><span style="font-weight:450">WWW</span></p>
+        <p style="font-family:Single"><strong>WWW<span style="font-synthesis:none">WWW</span><span style="font-synthesis-weight:none">WWW</span></strong></p>
+        <p style="font-family:Heavy;font-weight:700">WWW</p>
+        """])
+        book.testFonts = ["a.ttf": try Data(contentsOf: directory.appendingPathComponent("Arial.ttf")),
+                          "b.ttf": try Data(contentsOf: directory.appendingPathComponent("Georgia.ttf"))]
+        let chapter = try book.chapter(at: 0)
+        let typography = try EBookTypography(chapter: chapter, stylesheet: EBookCSS(chapter: chapter, publication: book),
+                                            appearance: .init(), publication: book)
+        let hb = try typography.hbText(typography.attributed, chapter: chapter, mode: .horizontal)
+        let widths = try NSRegularExpression(pattern: "WWW").matches(in: typography.attributed.string,
+            range: NSRange(0..<typography.attributed.length)).map {
+                try hb.measure($0.range.location..<NSMaxRange($0.range), extent: 500).width
+            }
+        guard widths.count == 7 else { return XCTFail("Missing samples") }
+        XCTAssertNotEqual(widths[0], widths[1])
+        XCTAssertEqual(widths[1], widths[2], accuracy: 0.01)
+        XCTAssertGreaterThan(widths[3], widths[0] + 1)
+        for index in 4...6 { XCTAssertEqual(widths[index], widths[0], accuracy: 0.01) }
+    }
+    #endif
+
+    func testReflowTrackingAndKerning() throws {
+        func measure(_ css: String) throws -> Double {
+            let book = try LayoutBook(["<p style='font-family:Arial;font-size:40px;\(css)'><span>AVAV</span></p>"])
+            let chapter = try book.chapter(at: 0)
+            let typography = try EBookTypography(chapter: chapter, stylesheet: EBookCSS(chapter: chapter, publication: book),
+                                                appearance: .init(), publication: book)
+            let hb = try typography.hbText(typography.attributed, chapter: chapter, mode: .horizontal)
+            return try hb.measure(0..<4, extent: 500).width
+        }
+        let natural = try measure("font-kerning:normal")
+        let loose = try measure("font-kerning:none")
+        XCTAssertGreaterThan(loose, natural)
+        XCTAssertEqual(try measure("letter-spacing:0px"), natural, accuracy: 0.01)
+        XCTAssertEqual(try measure("letter-spacing:0.05em"), natural + 8, accuracy: 0.01)
+        XCTAssertEqual(try measure("letter-spacing:-1px;font-kerning:none"), loose - 4, accuracy: 0.01)
+        XCTAssertEqual(try measure("font-kerning:none;font-feature-settings:&quot;kern&quot; 1"), natural, accuracy: 0.01)
+    }
+
     func testReflowInheritedLineHeights() throws {
         for (value, expected) in [("1.5", 30.0), ("150%", 24.0), ("1.5em", 24.0), ("32px", 32.0)] {
             let book = try LayoutBook(["""
@@ -4427,6 +4484,24 @@ final class LayoutTests: XCTestCase {
         let heading = try XCTUnwrap(opening.pages.first?.columns.first?.lines.first {
             $0.bounds.minY >= box.rect.minY - 0.1 && $0.bounds.width > 10
         })
+        let hb = try style.hbText(style.attributed, chapter: part, mode: .horizontal)
+        let advance = try hb.measure(title..<(title + 11), extent: 846).width
+        let leaf = EBookLayout.Configuration(viewport: .init(width: 625, height: 911), appearance: .init(columns: .single))
+        let landscape = try EBookLayout(package: book, chapter: part, configuration: leaf)
+        XCTAssertEqual(landscape.pages.count, 1)
+        let panel = try XCTUnwrap(landscape.flowBoxFragments(onPage: 0).first)
+        XCTAssertEqual(panel.rect.width, 561, accuracy: 0.1)
+        XCTAssertEqual(panel.rect.height, 600, accuracy: 1)
+        XCTAssertEqual(panel.rect.maxY, 879, accuracy: 1)
+        let compact = try EBookLayout(package: book, chapter: part, configuration:
+            .init(viewport: .init(width: 625, height: 850), appearance: .init(columns: .single)))
+        XCTAssertEqual(compact.pages.count, 1)
+        XCTAssertNotNil(try EBookTextPageSnapshot(.init(layout: compact, index: 0), pixelsPerPoint: 2))
+        let clipped = try XCTUnwrap(compact.flowBoxFragments(onPage: 0).first)
+        XCTAssertEqual(clipped.rect.minY, panel.rect.minY, accuracy: 0.1)
+        XCTAssertEqual(clipped.rect.maxY, 818, accuracy: 0.1)
+        // 7,833 design units plus one synthetic bold advance per spacing glyph.
+        XCTAssertEqual(advance, 292.988, accuracy: 0.2)
         let expected = (metrics.ascent + metrics.leading / 2) * font.size
         XCTAssertEqual(heading.baseline.y - box.rect.minY, expected, accuracy: 0.15)
         let chapter = try book.chapter(at: 1)

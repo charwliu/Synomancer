@@ -21,6 +21,22 @@ final class RichTextTests: XCTestCase {
         try TextIndexMap(text).range(0..<text.utf16.count, in: .utf16)
     }
 
+    func testPublicationBoldAdvancesAreScopedToAlias() throws {
+        let source = try fonts()
+        let normal = source.assigning(family: "Sample", unicodeRange: nil)
+        let synthetic = source.assigning(family: "Sample", unicodeRange: nil, synthesizeBold: true)
+        let text = try whole("A V")
+        for weight in [400.0, 700.0] {
+            let request = try FontRequest(descriptor: FontDescriptor(families: ["Sample"], weight: weight),
+                size: 36, style: .normal, language: nil, script: nil, features: FontFeatures([:]), orientation: .horizontal)
+            let base = HBTextStyle(font: request)
+            let plain = try normal.shapeLine(text, defaultStyle: base, spans: [])
+            let bold = try synthetic.shapeLine(text, defaultStyle: base, spans: [])
+            XCTAssertEqual(bold.advance - plain.advance, weight == 700 ? 3 : 0, accuracy: 0.08)
+            XCTAssertEqual(try normal.shapeLine(text, defaultStyle: base, spans: []).advance, plain.advance)
+        }
+    }
+
     func testInlineHalfLeadingAndShiftedRuns() throws {
         let fonts = try fonts()
         let text = try whole("aB\naB")

@@ -64,11 +64,21 @@ import SwiftUI
         }
         let nested = try locate("〈Swap")
         let condition = try locate("if (x < y)")
-        let metrics = ["width": box.rect.width, "height": box.rect.height,
+        // Match one leaf of the reference spread, excluding reader chrome.
+        let leaf = EBookLayout.Configuration(viewport: .init(width: 625, height: 911), appearance: .init(columns: .single))
+        let landscape = try EBookLayout(package: book, chapter: book.chapter(at: 0), configuration: leaf)
+        let introduction = try EBookLayout(package: book, chapter: chapter, configuration: leaf)
+        guard let panel = landscape.flowBoxFragments(onPage: 0).first else { throw CocoaError(.fileReadCorruptFile) }
+        let compact = try EBookLayout(package: book, chapter: book.chapter(at: 0), configuration:
+            .init(viewport: .init(width: 625, height: 850), appearance: .init(columns: .single)))
+        let metrics = ["compactPages": Double(compact.pages.count), "landscapePages": Double(landscape.pages.count), "landscapeHeight": panel.rect.height,
+                       "landscapeTop": panel.rect.minY, "landscapeWidth": panel.rect.width,
+                       "width": box.rect.width, "height": box.rect.height,
                        "padding": first.baseline.x - cell.rect.minX, "cellIndent": last.baseline.x - first.baseline.x,
                        "bodyIndent": try condition.x - locate("void complexFunc(").x,
                        "nestedIndent": nested.x - condition.x]
-        var samples = [("opening", opening, 0), ("code", body, code)]
+        var samples = [("opening", opening, 0), ("landscape", landscape, 0),
+                       ("introduction", introduction, 0), ("compact", compact, 0), ("code", body, code)]
         if nested.page != code { samples.append(("nested", body, nested.page)) }
         let engine = try EBookMetalPageRenderer.makeDefault()
         let system = SystemPageRenderer()

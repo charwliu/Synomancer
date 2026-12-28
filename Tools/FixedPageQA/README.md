@@ -32,7 +32,7 @@ xcrun devicectl device copy from --device "<iPad UDID>" \
 
 ```sh
 EBOOK_PBRT4_FIXTURE="/path/to/book.epub" swift test --scratch-path .build/unified -c release \
-  --filter 'testPBRT4|testReflowInheritedLineHeights|testReflowInlineBaselineAlignment|testReflowLineStrutAndBreaks|testReflowFirstChildTopMargin|testReflowTableCellPadding|testReflowBoxAndAuthoredBorders'
+  --filter 'testPBRT4|testReflowTrackingAndKerning|testReflowDeclaredWeightsAndSynthesis|testReflowInheritedLineHeights|testReflowInlineBaselineAlignment|testReflowLineStrutAndBreaks|testReflowFirstChildTopMargin|testReflowTableCellPadding|testReflowBoxAndAuthoredBorders'
 ```
 
 ### 13 英寸 iPad Pro（M5）原书验证结果
@@ -43,19 +43,36 @@ EBOOK_PBRT4_FIXTURE="/path/to/book.epub" swift test --scratch-path .build/unifie
 
 原书章首页使用内嵌的 Univers LT Std Black。每 em 为 1000 字体单位，上升部 724、下降部 276、行间隙 200，字号为 36 个逻辑单位。此前全部行间隙都留在行底。横排流式文本现在按实际字形串的字体度量，在上、下各分配一半行间隙，理论基线距行顶为 `36 × (724 + 200 / 2) / 1000 = 29.664`。2× 输出中，基线下移约 7.2 个物理像素。生产代码不使用本书的字体名和数值。
 
-在 2× PNG 的标题区域，以红通道值小于 180 识别字形墨迹。两种后端的色块上沿均为 y=797，墨迹从修复前的 y=796–849 移至 y=803–856，相对上沿从 −1 变为 +6 像素。Apple Books 截图目测约 +6 像素。标题墨迹宽度为 557 像素，参考图约 578 像素，仍有约 21 像素差异。
+在 2× PNG 的标题区域，以红通道值小于 180 识别字形墨迹。两种后端的色块上沿均为 y=797，墨迹从修复前的 y=796–849 移至 y=803–856，相对上沿从 −1 变为 +6 像素。Apple Books 截图目测约 +6 像素。上轮按竖屏截图目测宽度约 578 像素。本轮使用可直接量取像素的横屏原图，按相同阈值测得 576 像素，修复前为 557 像素。
+
+**字宽与字重**
+
+原书用 `<strong>` 请求粗体，但 `@font-face` 没有声明粗体字重。文件名含 Black 不能代替 CSS 字重描述符。原书没有为标题设置 `letter-spacing`。用原字体运行 HarfBuzz，开启和关闭 `kern` 都得到 7833 个设计单位。在 macOS WebKit 中用 36px 和同一内嵌字体单独测量，关闭和允许合成粗体时推进宽度分别为 281.988 和 292.988 逻辑单位。推进宽度含字形两侧的留白，不能直接当作墨迹宽度。
+
+先按字体族、样式与声明字重选择可用字面。允许合成且缺少粗体时，由 HarfBuzz 对对应的内嵌字体实例加粗并调整推进量。`font-synthesis: none` 或 `font-synthesis-weight: none` 可禁用。正负字间距独立于字偶距，零字间距保留原生字偶距。用 Arial 的 AV 字对验证，Georgia 的 AV 在本机没有字偶距变化。
+
+**横屏双页中的章首页**
+
+Apple Books 横屏参考图为 2752 × 2064。左页插图宽 1122、高约 471 像素，下方间隔约 22 像素，色块从 y=693 到 1892，高 1200 像素。原书声明 `height: 600px`，横屏仍保留这个高度。用 625 × 911 逻辑单位模拟单页，另以 625 × 850 模拟工具栏占用更多高度。预览分别导出左页和下一章首屏，未模拟完整双页切换。
 
 显式行高采用行高与字体上升部、下降部之和的差值分配上下留白。无单位倍率随子元素字号重新计算，百分比和长度在声明处计算后继承。段内换行不附加段后距，只有较小文字的行仍保留所在段落的基线度量。回归测试还覆盖负行间距、上下标、嵌套行内元素以及长度和百分比基线偏移。
+
+真机在参考宽度下仅有 1 页，色块逻辑高度 600。短视口修复前有 2 页，第二页仅剩色块的高度占位和空行。横向分页时，若章末只剩固定高度块的结束占位，则将其收至当前栏底。保留原有文本范围和 HarfBuzz 占位行，不缩放插图、标题或正文，不改变连续滚动布局。修复后两种横屏视口在真机上都只有 1 页，两个后端均能生成快照。短页色块覆盖 y=558–1635，恰好止于下页边距前。
+
+按红通道值小于 180 测量，真机横竖两种尺寸下 Metal 标题墨迹宽 579 像素，Core Graphics 宽 580 像素，距离色块顶边均为 6 像素。相对横屏参考图仍宽 3–4 像素。右页的标题链接颜色、下划线和段距仍与参考图有差异。
 
 代码和表格没有对应的 Apple Books 对照图，依据原书样式及真机输出核验。函数体和内层语句分别多缩进 32、24 个逻辑单位，单元格内代码多缩进 21.33。无边框表格未绘制网格，编号右对齐，单元格内边距 2.67，符合原书的 `2pt`。
 
 | 页面 | Metal 与 Core Graphics 的 RGBA 平均绝对误差（0–255） | 任一通道差值超过 32 的像素占比 |
 | --- | ---: | ---: |
-| 章首页 | 0.150 | 0.000% |
+| 竖屏章首页 | 0.151 | 0.000% |
+| 横屏章首页 | 0.183 | 0.0002% |
+| 短横屏章首页 | 0.196 | 0.0002% |
+| 横屏正文首页 | 0.629 | 0.190% |
 | 表格和代码 | 0.374 | 0.104% |
-| 嵌套代码 | 0.520 | 0.151% |
+| 嵌套代码 | 0.518 | 0.147% |
 
-数据来自同一版真机应用、同一快照的两份 PNG。真机验证使用独立应用导出页面，未覆盖完整阅读器的 SwiftUI 合成。本轮 macOS EBook 测试 138 项（含原书）、GraphicsCoreHB 测试 38 项均通过，严格依赖审计的 20 项结果均为零。
+数据来自同一版真机应用、同一快照的两份 PNG。真机验证使用独立应用导出页面，未覆盖完整阅读器的 SwiftUI 合成。本轮 macOS EBook 测试 141 项（含原书）、GraphicsCoreHB 测试 39 项均通过。对 20 个目标文件的未定义符号检查未发现直接 Core Graphics 或 ImageIO 引用。另查 Core Text，GraphicsCoreHB 既有的 InstalledFace 系统字体访问路径引用 9 个符号，不属于本次内嵌字体的加粗和排版路径。
 
 ## 中英文纯文字相位对照
 

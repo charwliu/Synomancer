@@ -31,22 +31,24 @@ final class EBookHBParagraph: NSObject {
 final class EBookHBFont: NSObject {
     let families: [String]
     let size: Double
-    let bold, italic: Bool
+    let weight: Int
+    var bold: Bool { weight >= 600 }
+    let italic: Bool
     let features: [String: Int]
     let metrics: FontMetrics?
 
     init(families: [String], size: Double, bold: Bool = false, italic: Bool = false,
-         features: [String: Int] = [:], metrics: FontMetrics? = nil) {
+         features: [String: Int] = [:], metrics: FontMetrics? = nil, weight: Int? = nil) {
         self.families = families
         self.size = size
-        self.bold = bold
+        self.weight = weight ?? (bold ? 700 : 400)
         self.italic = italic
         self.features = features
         self.metrics = metrics
     }
 
     func resized(_ size: Double) -> EBookHBFont {
-        EBookHBFont(families: families, size: size, bold: bold, italic: italic, features: features, metrics: metrics)
+        EBookHBFont(families: families, size: size, bold: bold, italic: italic, features: features, metrics: metrics, weight: weight)
     }
 }
 
@@ -121,15 +123,20 @@ struct EBookHBText {
 
     private static func style(_ font: EBookHBFont, attributes: [NSAttributedString.Key: Any],
                               orientation: WritingOrientation) throws -> HBTextStyle {
-        let descriptor = try FontDescriptor(families: font.families, weight: font.bold ? 700 : 400)
+        let descriptor = try FontDescriptor(families: font.families, weight: Double(font.weight))
         let kern = attributes[.ebookKern] as? NSNumber
         var features = font.features
-        if kern?.doubleValue == 0 { features["kern"] = 0 }
+        if kern?.doubleValue == 0 { features[orientation == .horizontal ? "kern" : "vkrn"] = 0 }
+        let tracking = ((attributes[.ebookTracking] as? NSNumber) ?? kern)?.doubleValue ?? 0
+        // Optional ligatures would hide spacing between typographic characters.
+        if tracking != 0, orientation == .horizontal {
+            for tag in ["liga", "clig"] where features[tag] == nil { features[tag] = 0 }
+        }
         let language = attributes[.ebookLanguage] as? String
         var style = try HBTextStyle(font: FontRequest(descriptor: descriptor, size: font.size,
             style: font.italic ? .italic : .normal, language: language?.isEmpty == false ? language : nil,
             script: nil, features: FontFeatures(features), orientation: orientation))
-        style.tracking = ((attributes[.ebookTracking] as? NSNumber) ?? kern)?.doubleValue ?? 0
+        style.tracking = tracking
         style.underline = (attributes[.ebookUnderline] as? NSNumber)?.boolValue == true
         if let ink = attributes[.ebookMathInk] as? SRGBA {
             style.foreground = try ColorValue(ink.components, in: .sRGB)
