@@ -761,20 +761,36 @@ final class ProgramTests: XCTestCase {
         let runs = try await edit.bodyRuns(page: 1)
         try await edit.correct(XCTUnwrap(runs.first), text: "CBA")
         let saved = await edit.data
-        func verifyLocalMaps(_ bytes: Data) throws {
+        func verifyLocalMaps(_ bytes: Data, pages: Int = 1) throws {
             let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: bytes as CFData)!))
-            let page = try XCTUnwrap(doc.page(at: 1)?.dictionary)
-            let resources = try XCTUnwrap(dict(page, "Resources"))
-            let fonts = try XCTUnwrap(dict(resources, "Font"))
-            for key in ["Encoding", "ToUnicode"] {
-                let changed = try XCTUnwrap(stream(XCTUnwrap(dict(fonts, "T")), key))
-                let shared = try XCTUnwrap(stream(XCTUnwrap(dict(fonts, "Shared")), key))
-                XCTAssertFalse(has(try XCTUnwrap(CGPDFStreamGetDictionary(changed)), "UseCMap"))
-                XCTAssertTrue(has(try XCTUnwrap(CGPDFStreamGetDictionary(shared)), "UseCMap"))
-                XCTAssertFalse(try String(decoding: decoded(changed), as: UTF8.self).contains("usecmap"))
+            try withExtendedLifetime(doc) {
+                XCTAssertEqual(doc.numberOfPages, pages)
+                for number in 1...pages {
+                    let page = try XCTUnwrap(doc.page(at: number)?.dictionary)
+                    let resources = try XCTUnwrap(dict(page, "Resources"))
+                    let fonts = try XCTUnwrap(dict(resources, "Font"))
+                    for key in ["Encoding", "ToUnicode"] {
+                        let primary = try XCTUnwrap(stream(XCTUnwrap(dict(fonts, "T")), key))
+                        let shared = try XCTUnwrap(stream(XCTUnwrap(dict(fonts, "Shared")), key))
+                        XCTAssertEqual(primary, shared)
+                        XCTAssertEqual(has(try XCTUnwrap(CGPDFStreamGetDictionary(shared)), "UseCMap"), number != 1)
+                        XCTAssertEqual(try String(decoding: decoded(primary), as: UTF8.self).contains("usecmap"), number != 1)
+                    }
+                }
             }
         }
         try verifyLocalMaps(saved)
+        // A page copy shares the original font object. Editing page one
+        // must leave both page-two aliases and their embedded bases intact.
+        let pair = try PDFEditingDocument(data: data)
+        try await pair.organize(.duplicate, page: 1, expected: pair.revision)
+        let firstPage = try await pair.bodyRuns(page: 1)
+        try await pair.correct(XCTUnwrap(firstPage.first), text: "CAB")
+        let sharedBytes = await pair.data
+        try verifyLocalMaps(sharedBytes, pages: 2)
+        let opened = try PDFReadingSnapshot(data: sharedBytes)
+        XCTAssertEqual(try opened.text(1).text, "CAB")
+        XCTAssertEqual(try opened.text(2).text, "ABC")
         let batch = try PDFEditingDocument(data: data)
         let targets = try await batch.bodyRuns(page: 1)
         try await batch.replaceBodyText([(try XCTUnwrap(targets.first), "BAC")])

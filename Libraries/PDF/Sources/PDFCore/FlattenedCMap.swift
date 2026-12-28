@@ -21,9 +21,12 @@ extension PDFObjectStore {
         for (kind, group) in Dictionary(grouping: selected, by: { $0.resource.kind }) {
             let entries = try dictionary(require(resources[kind.rawValue]))
             var replacements = [String: Data]()
+            var localFonts = [PDFObjectReference: Data]()
             for run in group where replacements[run.resource.name] == nil {
                 let key = run.resource.name
-                let entry = try dictionary(require(entries[key]))
+                let resource = try require(entries[key])
+                if kind == .font, let original = resource.reference, localFonts[original] != nil { continue }
+                let entry = try dictionary(resource)
                 let fields: PDFDictionary
                 var size: Data?
                 if kind == .graphicsState {
@@ -46,8 +49,20 @@ extension PDFObjectStore {
                 if let size {
                     let pair = Data("[\(ref.token) ".utf8) + size + Data("]".utf8)
                     replacements[key] = try Self.encode(entry, replacing: ["Font": pair])
+                } else if let original = resource.reference {
+                    localFonts[original] = Data(ref.token.utf8)
                 } else {
                     replacements[key] = Data(ref.token.utf8)
+                }
+            }
+            // Readers may load the entire Font dictionary, including unused
+            // aliases. Keep each indirect font shared on this page only.
+            // An ExtGState is a separate binding with its own graphics state.
+            if !localFonts.isEmpty {
+                for (key, value) in entries {
+                    if let original = value.reference, let updated = localFonts[original] {
+                        replacements[key] = updated
+                    }
                 }
             }
             updates[kind.rawValue] = try Self.encode(entries, replacing: replacements)

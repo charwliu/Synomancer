@@ -231,9 +231,9 @@ print("Verified unchanged embedded CFF2 programs after body edits")
 
 if shutil.which("pdftotext"):
     sample = Path(sys.argv[1]) / "inherited-map.pdf"
-    extracted = subprocess.check_output(["pdftotext", str(sample), "-"]).strip()
-    if extracted != b"CBA":
-        raise SystemExit(f"Poppler inherited CMap extraction failed: {extracted!r}")
+    result = subprocess.run(["pdftotext", str(sample), "-"], check=True, capture_output=True)
+    if result.stdout.strip() != b"CBA" or result.stderr.strip():
+        raise SystemExit(f"Poppler inherited CMap extraction failed: {result.stdout!r} {result.stderr!r}")
     assert subprocess.check_output(["pdftotext", str(state_font), "-"]).strip() == b"CAB"
     bmp = Path(sys.argv[1]) / "full-bmp.pdf"
     assert subprocess.check_output(["pdftotext", str(bmp), "-"]).strip() == b"CAB"
