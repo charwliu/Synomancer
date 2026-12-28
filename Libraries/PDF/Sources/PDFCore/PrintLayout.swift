@@ -2,6 +2,27 @@ import Foundation
 import CoreGraphics
 import PDFObjectStore
 
+/// The system may report both quality flags even when only low quality
+/// printing is granted. Call only after checking the unlocked document's
+/// printing permission. Match both file IDs when reopening a host URL.
+@_spi(PDFRendering) public func protectedPrintDPI(_ data: Data, matching source: CGPDFDocument? = nil) -> CGFloat {
+    var identifiers: [Data]?
+    if let source {
+        guard source.isUnlocked, source.isEncrypted, source.allowsPrinting,
+              let ids = source.fileIdentifier, CGPDFArrayGetCount(ids) == 2 else { return 150 }
+        var values = [Data]()
+        for index in 0..<2 {
+            var value: CGPDFStringRef?
+            guard CGPDFArrayGetString(ids, index, &value), let value,
+                  (1...65536).contains(CGPDFStringGetLength(value)),
+                  let bytes = CGPDFStringGetBytePtr(value) else { return 150 }
+            values.append(Data(bytes: bytes, count: CGPDFStringGetLength(value)))
+        }
+        identifiers = values
+    }
+    return (try? PDFObjectStore.permitsHighQualityPrint(data, identifiers: identifiers)) == true ? 300 : 150
+}
+
 /// Internal drawing source only. Incremental bytes retain previous revisions,
 /// so never give this data to a printer, file exporter or sharing service.
 @_spi(PDFRendering) public func vectorPrintSource(_ bytes: Data) throws -> Data {

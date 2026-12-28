@@ -13914,47 +13914,51 @@ struct ReaderLibraryTests {
             return url
         }
 
-        let printableURL = try makePrintFixture("Limited Printing.pdf", permissions: .allowsLowQualityPrinting)
-        let printableOriginal = try Data(contentsOf: printableURL)
-        guard let protected = PDFDocument(url: printableURL) else {
-            preconditionFailure("Could not open the limited printing fixture")
-        }
-        precondition(protected.isLocked && !ReaderPDFPrintJob.canPrint(protected))
-        precondition(protected.unlock(withPassword: "fixture-user") && ReaderPDFPrintJob.canPrint(protected))
-        let protectedJob = try ReaderPDFPrintJob(title: book.title)
-        try await protectedJob.prepare(protected)
-        guard let rasterized = PDFDocument(url: protectedJob.url), rasterized.pageCount == 2 else {
-            preconditionFailure("The limited printing fixture did not produce two printable pages")
-        }
-        for index in 0..<rasterized.pageCount {
-            let output = rasterized.page(at: index)!.pageRef!
-            let y = CGFloat(90 + 30 * index)
-            precondition(output.getBoxRect(.mediaBox).size == CGSize(width: 200, height: 260))
-            precondition(hasRedStroke(near: CGPoint(x: 55, y: y), on: output))
-            precondition(!hasRedStroke(near: CGPoint(x: 55, y: 210 - y), on: output))
-            var resources: CGPDFDictionaryRef?
-            var images: CGPDFDictionaryRef?
-            guard let dictionary = output.dictionary, CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources),
-                  let resources, CGPDFDictionaryGetDictionary(resources, "XObject", &images), let images else {
-                preconditionFailure("The protected print output had no raster image")
+        for permissions: CGPDFAccessPermissions in [.allowsLowQualityPrinting, .allowsHighQualityPrinting] {
+            let dpi: Double = permissions.contains(.allowsHighQualityPrinting) ? 300 : 150
+            let printableURL = try makePrintFixture("Printing-\(dpi).pdf", permissions: permissions)
+            let printableOriginal = try Data(contentsOf: printableURL)
+            guard let protected = PDFDocument(url: printableURL) else {
+                preconditionFailure("Could not open the limited printing fixture")
             }
-            var foundImage = false
-            CGPDFDictionaryApplyBlock(images, { _, object, _ in
-                var image: CGPDFStreamRef?
-                guard CGPDFObjectGetValue(object, .stream, &image), let image,
-                      let imageDictionary = CGPDFStreamGetDictionary(image) else { return true }
-                var width: CGPDFInteger = 0
-                var height: CGPDFInteger = 0
-                guard CGPDFDictionaryGetInteger(imageDictionary, "Width", &width),
-                      CGPDFDictionaryGetInteger(imageDictionary, "Height", &height) else { return true }
-                foundImage = true
-                precondition(width == Int(200 * 150.0 / 72) && height == Int(260 * 150.0 / 72))
-                return true
-            }, nil)
-            precondition(foundImage)
+            precondition(protected.isLocked && !ReaderPDFPrintJob.canPrint(protected))
+            precondition(protected.unlock(withPassword: "fixture-user") && ReaderPDFPrintJob.canPrint(protected))
+            let protectedJob = try ReaderPDFPrintJob(title: book.title)
+            try await protectedJob.prepare(protected)
+            guard let rasterized = PDFDocument(url: protectedJob.url), rasterized.pageCount == 2 else {
+                preconditionFailure("The limited printing fixture did not produce two printable pages")
+            }
+            for index in 0..<rasterized.pageCount {
+                let output = rasterized.page(at: index)!.pageRef!
+                let y = CGFloat(90 + 30 * index)
+                precondition(output.getBoxRect(.mediaBox).size == CGSize(width: 200, height: 260))
+                precondition(hasRedStroke(near: CGPoint(x: 55, y: y), on: output))
+                precondition(!hasRedStroke(near: CGPoint(x: 55, y: 210 - y), on: output))
+                var resources: CGPDFDictionaryRef?
+                var images: CGPDFDictionaryRef?
+                guard let dictionary = output.dictionary, CGPDFDictionaryGetDictionary(dictionary, "Resources", &resources),
+                      let resources, CGPDFDictionaryGetDictionary(resources, "XObject", &images), let images else {
+                    preconditionFailure("The protected print output had no raster image")
+                }
+                var foundImage = false
+                CGPDFDictionaryApplyBlock(images, { _, object, _ in
+                    var image: CGPDFStreamRef?
+                    guard CGPDFObjectGetValue(object, .stream, &image), let image,
+                          let imageDictionary = CGPDFStreamGetDictionary(image) else { return true }
+                    var width: CGPDFInteger = 0
+                    var height: CGPDFInteger = 0
+                    guard CGPDFDictionaryGetInteger(imageDictionary, "Width", &width),
+                          CGPDFDictionaryGetInteger(imageDictionary, "Height", &height) else { return true }
+                    foundImage = true
+                    precondition(width == Int(200 * dpi / 72) && height == Int(260 * dpi / 72))
+                    return true
+                }, nil)
+                precondition(foundImage)
+            }
+            let untouched = try Data(contentsOf: printableURL) == printableOriginal
+            precondition(untouched && PDFDocument(url: printableURL)?.isLocked == true)
+            print("Verified protected print resolution", dpi)
         }
-        let untouched = try Data(contentsOf: printableURL) == printableOriginal
-        precondition(untouched && PDFDocument(url: printableURL)?.isLocked == true)
 
         let crop = CGRect(x: 16, y: 28, width: 150, height: 220)
         let rotations = [0, 90, 180, 270]

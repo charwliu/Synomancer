@@ -71,7 +71,7 @@ func movePages(in editor: PDFEditingDocument) async throws {
 
 macOS 客户端可以在主线程调用 `document.printOperation(for: info, scalingMode: .pageScaleDownToFit, autoRotate: true)`。返回的 `NSPrintOperation` 使用创建任务时的批注快照。它按裁剪框和页面旋转绘制，忽略隐藏或未设打印标志的批注。`.pageScaleNone` 保留原尺寸，超出可打印区域的内容会被裁剪。`.pageScaleToFit` 允许放大或缩小，`.pageScaleDownToFit` 只缩小。
 
-禁止打印、加密或无法构建打印外观时，上述接口返回 `nil`。阅读器对已解锁且允许打印的加密文件另行生成限分辨率的位图。打印中间数据可能含有历史内容，只能用于绘制，不能作为导出或涂黑副本。
+禁止打印、加密或无法构建打印外观时，上述接口返回 `nil`。普通文档的只读预览也使用矢量打印。独立阅读器对受保护的未加密表单使用 300 DPI 位图，避免把表单对象传给打印系统。对已解锁且允许打印的加密文件，阅读器从原文件核对标准安全处理程序的打印权限。允许高质量打印时按 300 DPI 生成位图，仅允许低质量打印或无法确认质量时按 150 DPI 生成。宿主使用所有者权限打开时按 300 DPI 生成。位图长边最多 4096 像素，大幅面页面的实际分辨率可能更低。打印中间数据可能含有历史内容，只能用于绘制，不能作为导出或涂黑副本。
 
 ## 验证
 

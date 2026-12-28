@@ -11,7 +11,7 @@ import UIKit
 
 @MainActor
 final class ReaderPDFPrintJob: NSObject {
-    private enum Output { case vector, bitmap(dpi: CGFloat) }
+    private enum Output { case vector, bitmap }
 
     let url: URL
     private let directory: URL
@@ -36,8 +36,7 @@ final class ReaderPDFPrintJob: NSObject {
     private static func output(for document: PDFDocument) -> Output? {
         guard !document.isLocked, document.allowsPrinting, document.pageCount > 0 else { return nil }
         if !document.isEncrypted { return .vector }
-        // PDFKit and Core Graphics can report high-quality printing for PDFs restricted to low resolution.
-        return .bitmap(dpi: document.permissionsStatus == .owner ? 300 : 150)
+        return .bitmap
     }
 
     init(title: String) throws {
@@ -58,7 +57,16 @@ final class ReaderPDFPrintJob: NSObject {
         case .vector:
             guard let data = document.dataRepresentation() else { throw Self.preparationError }
             try await Self.writeVector(data, to: url)
-        case .bitmap(let dpi):
+        case .bitmap:
+            let dpi: CGFloat
+            if document.permissionsStatus == .owner {
+                dpi = 300
+            } else if let url = document.documentURL, url.isFileURL, let source = document.documentRef,
+                      let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
+                dpi = protectedPrintDPI(data, matching: source)
+            } else {
+                dpi = 150
+            }
             try await writeBitmaps(document, dpi: dpi)
         }
         try Task.checkCancellation()

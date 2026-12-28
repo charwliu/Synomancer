@@ -52,7 +52,27 @@ package final class PDFObjectStore {
     private var changeBytes = 0
     package private(set) var pages = [PDFObjectReference]()
 
-    package init(_ input: Data) throws {
+    /// Inspect only the original permissions dictionary. Never return an
+    /// editable store for encrypted bytes or interpret encrypted page content.
+    package static func permitsHighQualityPrint(_ input: Data, identifiers: [Data]?) throws -> Bool {
+        let index = try PDFObjectStore(input, permissionsOnly: true)
+        if let identifiers {
+            guard let ids = index.trailer["ID"]?.array, ids.count == 2,
+                  try ids.map({ try $0.stringBytes() }) == identifiers else { return false }
+        }
+        guard let encryption = index.trailer["Encrypt"] else { return false }
+        let fields = try index.dictionary(encryption)
+        guard fields["Filter"]?.name == "Standard", let revision = fields["R"]?.integer,
+              (3...6).contains(revision), let flags = fields["P"]?.integer else { return false }
+        // PDF standard security handler, Table 22, permission bits 3 and 12.
+        return flags & 0x804 == 0x804
+    }
+
+    package convenience init(_ input: Data) throws {
+        try self.init(input, permissionsOnly: false)
+    }
+
+    private init(_ input: Data, permissionsOnly: Bool) throws {
         source = input.startIndex == 0 ? input : Data(input)
         guard source.starts(with: "%PDF-".utf8), source.count <= 1 << 30,
             let start = source.range(
@@ -71,7 +91,7 @@ package final class PDFObjectStore {
                 throw PDFObjectError.invalid
             }
             let fields = try directory(at: current)
-            guard fields["Encrypt"] == nil else { throw PDFObjectError.protectedDocument }
+            guard permissionsOnly || fields["Encrypt"] == nil else { throw PDFObjectError.protectedDocument }
             guard fields["XRefStm"] == nil else { throw PDFObjectError.unsupported }
             trailer.merge(fields) { recent, _ in recent }
             if let prev = fields["Prev"] {
@@ -84,6 +104,7 @@ package final class PDFObjectStore {
         guard let size = trailer["Size"]?.integer, (1...10_000_000).contains(size),
             (locations.keys.max() ?? 0) < size, let root = trailer["Root"]
         else { throw PDFObjectError.invalid }
+        if permissionsOnly { return }
         next = size
         let catalog = try dictionary(root)
         guard catalog["Perms"] == nil else { throw PDFObjectError.protectedDocument }

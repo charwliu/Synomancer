@@ -10,7 +10,12 @@ extension ViewerRevision {
     /// rasterized by MVG, never forwarded as unlocked vector documents.
     func printSource() async throws -> Data {
         guard reader.allowsPrinting else { throw PDFUnsupported("printing denied") }
-        if editor != nil { return try vectorPrintSource(copy.data) }
+        // A read-only library preview can still carry ordinary vector pages.
+        // Keep restricted forms and action dictionaries out of the print source.
+        if editor != nil || (!reader.isEncrypted && (try? PDFEditingDocument(data: copy.data)) != nil) {
+            return try vectorPrintSource(copy.data)
+        }
+        let dpi: CGFloat = reader.isEncrypted ? protectedPrintDPI(copy.data) : 300
         let buffer = NSMutableData()
         guard let consumer = CGDataConsumer(data: buffer),
               let output = CGContext(consumer: consumer, mediaBox: nil, nil) else {
@@ -20,7 +25,7 @@ extension ViewerRevision {
         defer { if !closed { output.closePDF() } }
         for (index, size) in sizes.enumerated() {
             try Task.checkCancellation()
-            let scale = min(150 / 72, 4096 / max(size.width, size.height))
+            let scale = min(dpi / 72, 4096 / max(size.width, size.height))
             let bitmap = try await image(index + 1, width: size.width * scale, annotations: .print)
             var paper = CGRect(origin: .zero, size: size)
             let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)

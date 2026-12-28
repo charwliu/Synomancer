@@ -2888,6 +2888,9 @@ extension ProgramTests {
         XCTAssertNil(viewer.editor)
         XCTAssertFalse(viewer.canEditPages)
         XCTAssertEqual(viewer.sourcePage(2), 2)
+        let printed = try await capturePrint(viewer)
+        XCTAssertNil(printed.range(of: Data("/Subtype /Image".utf8)))
+        XCTAssertEqual(try PDFReadingDocument(data: printed).count, 2)
         let page = try await viewer.image(1, width: 240, backend: .quartz)
         let next = try await viewer.image(2, width: 240, backend: .quartz)
         XCTAssertEqual(page.width, 240)
@@ -3036,8 +3039,9 @@ extension ProgramTests {
     @MainActor func testProtectedPrintPermissions() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }
-        for allowed in [false, true] {
-            let permissions: CGPDFAccessPermissions = allowed ? .allowsLowQualityPrinting : []
+        for permissions: CGPDFAccessPermissions in [[], .allowsLowQualityPrinting, .allowsHighQualityPrinting] {
+            let allowed = !permissions.isEmpty
+            let dpi = permissions.contains(.allowsHighQualityPrinting) ? 300 : 150
             let options = [kCGPDFContextOwnerPassword: "owner", kCGPDFContextUserPassword: "user",
                            kCGPDFContextAccessPermissions: NSNumber(value: permissions.rawValue)] as CFDictionary
             var box = CGRect(x: 0, y: 0, width: 144, height: 72)
@@ -3048,6 +3052,10 @@ extension ProgramTests {
             context.closePDF()
             let original = try Data(contentsOf: url)
             let revision = try await ViewerRevision.open(url, password: "user")
+            XCTAssertThrowsError(try PDFEditingDocument(data: original))
+            let unlocked = try openReadingSource(original, password: "user")
+            XCTAssertEqual(protectedPrintDPI(original, matching: unlocked), CGFloat(dpi))
+            XCTAssertEqual(protectedPrintDPI(Data(), matching: unlocked), 150)
             XCTAssertEqual(revision.reader.allowsPrinting, allowed)
             XCTAssertFalse(revision.reader.allowsCopying)
             if allowed {
@@ -3056,8 +3064,8 @@ extension ProgramTests {
                 XCTAssertEqual(result.count, 1)
                 let words = try await result.words(1)
                 XCTAssertTrue(words.isEmpty)
-                XCTAssertNotNil(printed.range(of: Data("/Width 300".utf8)))
-                XCTAssertNotNil(printed.range(of: Data("/Height 150".utf8)))
+                XCTAssertNotNil(printed.range(of: Data("/Width \(2 * dpi)".utf8)))
+                XCTAssertNotNil(printed.range(of: Data("/Height \(dpi)".utf8)))
             } else {
                 do { _ = try await revision.printSource(); XCTFail("printed despite restrictions") }
                 catch is PDFUnsupported {}
