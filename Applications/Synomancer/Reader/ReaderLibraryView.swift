@@ -1,6 +1,7 @@
 import EBookSystemRenderer
 import EBookLayout
 import OSLog
+import struct PDFViewer.PDFCopy
 import CoreTransferable
 import Observation
 import SwiftUI
@@ -355,7 +356,7 @@ struct ReaderLibraryView: View {
     @State private var pdfMergeRequest: ReaderPDFMergeRequest?
     @State private var orderedPDFsToMerge: [ReaderBook] = []
     @State private var pdfMergeTask: Task<Void, Never>?
-    @State private var mergedPDF: ReaderPDFExport?
+    @State private var mergedPDF: PDFCopy?
     @State private var exportingMergedPDF = false
     @State private var bookCommands: ReaderCommandActions?
     @State private var pdfEditors = [ReaderPDFEditorHandle]()
@@ -1910,7 +1911,7 @@ struct ReaderLibraryView: View {
                     }
                 }
                 guard !Task.isCancelled, cloud.libraryRevision == account else { return }
-                mergedPDF = ReaderPDFExport(data: bytes)
+                mergedPDF = PDFCopy(bytes)
                 exportingMergedPDF = true
             } catch is CancellationError {
             } catch {

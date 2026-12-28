@@ -20,7 +20,9 @@ let package = Package(
             .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ]),
-        .target(name: "PDF", dependencies: ["PDFLabelCore", "PDFCatalogCore"]),
+        // The standalone system comparison runners compile the old view adapters directly.
+        .target(name: "PDF", dependencies: ["PDFLabelCore", "PDFCatalogCore"],
+                exclude: ["PDFKitLayout.swift", "PDFPageBuffer.swift", "PDFTaggedSelection.swift"]),
         .testTarget(name: "PDFTests", dependencies: ["PDF"])
     ]
 )

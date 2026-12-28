@@ -17,7 +17,7 @@ final class PDFTests: XCTestCase {
     func testUnauthoredPageLabels() throws {
         let document = PDFDocument()
         document.insert(PDFPage(), at: 0)
-        XCTAssertTrue(try PDFPageLabels.read(in: document).isEmpty)
+        XCTAssertTrue(try PDFPageLabels.read(pageCount: document.pageCount) { document.page(at: $0)?.pageRef }.isEmpty)
     }
 
     func testFieldFormula() throws {

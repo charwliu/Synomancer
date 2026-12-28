@@ -53,19 +53,19 @@ public struct PDFViewerFileAccess: Sendable {
     }
 }
 
-struct PDFCopy: FileDocument {
-    static var readableContentTypes: [UTType] { [.pdf] }
+public struct PDFCopy: FileDocument {
+    public static var readableContentTypes: [UTType] { [.pdf] }
     let data: Data
     private var filename: String?
-    init(_ data: Data, filename: String? = nil) {
+    public init(_ data: Data, filename: String? = nil) {
         self.data = data
         self.filename = filename
     }
-    init(configuration: ReadConfiguration) throws {
+    public init(configuration: ReadConfiguration) throws {
         guard let bytes = configuration.file.regularFileContents else { throw PDFUnsupported("PDF file") }
         data = bytes
     }
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+    public func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         let wrapper = FileWrapper(regularFileWithContents: data)
         if let filename { wrapper.preferredFilename = filename }
         return wrapper

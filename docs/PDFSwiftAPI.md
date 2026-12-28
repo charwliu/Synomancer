@@ -93,9 +93,17 @@ macOS 客户端可以在主线程调用 `document.printOperation(for: info, scal
 
 独立阅读器从打开时的书库快照生成可编辑副本。保存文件和把批注更新到书库是两步操作。回写前，宿主核对保存文件、书籍版本和批注版本，再由 `ReaderPDFAnnotationChanges` 按原始页标识与批注名称比较记录。页面重排后批注跟随原页，删除整页不会删除书库中的批注。文件中仍有同名条目却无法读取、名称重复或新标识已被占用时，宿主拒绝回写。
 
-`ReaderPDFMarks`、`ReaderPDFAnnotations` 和 `ReaderPDFAnnotationChanges` 这三个源文件可以独立于系统 PDFKit 编译。旧阅读器使用的系统批注对象和页面适配保留在 `ReaderPDFKitAnnotations.swift`。宿主应用仍链接 PDFKit。
+`ReaderPDFMarks`、`ReaderPDFAnnotations` 和 `ReaderPDFAnnotationChanges` 这三个源文件可以独立于系统 PDFKit 编译。旧阅读器使用的系统批注对象和页面适配保留在 `ReaderPDFKitAnnotations.swift`。这些旧适配文件仅供系统对照测试，应用目标通过 `Configurations/App.xcconfig` 排除它们。
+
+## 宿主集成
+
+macOS 和 iPad 应用的阅读标签、分屏和翻译预览统一使用 `PDFViewer`。原来的阅读器切换设置不再生效。绘制仍可在 Quartz 和 MVG 之间切换。每个标签的两个窗格共用一个 `PDFViewerComparison`。启用同步后，聚焦窗格发送物理页码、旋转后裁切框内的相对中心和绘制比例。另一侧将位置映射回自身页面，页码超出范围时停在最后一页，缩放受本窗格的 50% 至 400% 限制。标签关闭由宿主统一核对两个窗格的未保存编辑，翻译预览仍可单独关闭。
+
+SwiftPM 的 `PDF` 产品保留页码、侧栏布局、目录读取和绘制调度等共享功能。原来依赖 PDFKit 的页面缓冲、选区适配和布局扩展仅参与独立对照测试。调用方可通过 `PDFPageLabels.read(pageCount:pageAt:)` 传入 Core Graphics 页面。系统阅读器专用的接口不在该产品中。
 
 ## 验证
+
+构建后执行 `bash Tests/check-pdf-host.sh path/to/Synomancer.app`。脚本检查主程序、调试动态库和内嵌框架的直接链接与未解析符号，发现系统 PDFKit 依赖时退出失败。该检查不涵盖系统框架内部依赖、动态加载和运行时交互。
 
 在 macOS 项目根目录执行 `bash Tests/run-pdf-core.sh`，用仅包含 PDF 和 GraphicsCore 两个包的客户端验证选区、搜索、批注和目录保存重开。执行 `bash Tests/run-pdf-independent.sh` 可继续验证渲染器和样书。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。目录与链接使用独立模块写入，再由两个客户端分别检查层级、跳转坐标及网址。本机系统 PDFKit 在测试文件中未保存新建目录，未将系统写入目录列为通过项。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。
 

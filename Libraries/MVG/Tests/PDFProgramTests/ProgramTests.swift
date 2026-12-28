@@ -305,6 +305,24 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(page.text, "中")
     }
 
+    @MainActor func testComparisonMapsRotatedPapersAndClampsShorterDocument() throws {
+        let sender = UUID()
+        let source = try PDFReadingSnapshot(data: fixture("", rotation: 90)).geometry(1)
+        let point = CGPoint(x: source.size.width * 0.3, y: source.size.height * 0.75)
+            .applying(source.userToPage.inverted())
+        let position = PDFViewerComparison.Position(sender: sender, page: 8, point: point,
+                                                    geometry: source, width: source.size.width * 2)
+        XCTAssertNil(position.destination(in: [], fittedWidth: 300))
+        for rotation in [0, 90, 180, 270] {
+            let target = try PDFReadingSnapshot(data: fixture("", rotation: rotation)).geometry(1)
+            let (page, anchor, zoom) = try XCTUnwrap(position.destination(in: [source, target], fittedWidth: target.size.width))
+            XCTAssertEqual(page, 2)
+            XCTAssertEqual(zoom, 2, accuracy: 0.0001)
+            XCTAssertEqual(anchor.applying(target.userToPage).x, target.size.width * 0.3, accuracy: 0.0001)
+            XCTAssertEqual(anchor.applying(target.userToPage).y, target.size.height * 0.75, accuracy: 0.0001)
+        }
+    }
+
     func testReadingPointUsesVisiblePaperAndUnrotatedCropCoordinates() async throws {
         for angle in [0, 90, 180, 270] {
             let reader = try PDFReadingDocument(data: fixture("", rotation: angle))

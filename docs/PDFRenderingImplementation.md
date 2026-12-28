@@ -1,6 +1,8 @@
 # PDF 渲染 v1.0 实现与 v1.1 呈现调度验证
 
-以[冻结设计](Product%20Design.md#pdf-统一渲染与翻页设计)和[验收表](Product%20Design.md#pdf-渲染验收)为准。当前 macOS 和 iPad 阅读器均采用方案 A，由 PDFKit 绘制正文与已提交的批注。下文的 Metal 调度、栅格化和页组合成记录保留给独立渲染测试和历史性能对照。
+macOS 和 iPad 应用使用 PDFCore、PDFRenderer 和 PDFViewer。阅读器默认使用 Quartz，可手动切换到 MVG。宿主接入方式与验证命令见[独立阅读器接口](PDFSwiftAPI.md#宿主集成)。
+
+下文记录旧版 PDFKit 视图及其对照测试，保留[冻结设计](Product%20Design.md#pdf-统一渲染与翻页设计)和[验收表](Product%20Design.md#pdf-渲染验收)供历史性能对比。
 
 ## macOS 原生翻页
 
@@ -286,7 +288,7 @@ Mac 仍未达标，48 次超预算中 33 次没有重试。iPad 本轮通过，�
 ```bash
 mkdir -p .build
 xcrun swiftc -O -swift-version 6 -D PDF_RENDER_WINDOW -D PDF_FRAME_TRACE \
-    Libraries/PDF/Sources/PDF/PDF{Presentation,Rendering,PageLayout,PageBuffer}.swift \
+    Libraries/PDF/Sources/PDF/PDF{Presentation,Rendering,PageLayout,KitLayout,PageBuffer}.swift \
     Tests/ReaderPDFRenderingTests.swift Tests/ReaderPDFMetalTests.swift -o .build/FrameProfileWindow
 run=$(mktemp -d .build/frames.XXXXXX)
 .build/FrameProfileWindow --markup-audit --acceptance --paced "$original" "$annotated" >"$run/frames.log" 2>&1 &

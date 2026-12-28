@@ -77,8 +77,39 @@ private struct CommandKey: PreferenceKey {
         }
         try await verifyNarration(file, window: window)
         try await verifyLayouts(file, window: window)
+        try await verifyComparison(file, window: window)
         try await verifyBookmark(file, window: window)
         try await verifyCitation(file, window: window)
+    }
+
+    @MainActor static func verifyComparison(_ file: URL, window: NSWindow) async throws {
+        let channel = PDFViewerComparison()
+        let bytes = try Data(contentsOf: file)
+        let access = PDFViewerFileAccess(readEdition: { (bytes, bytes.count) },
+                                        write: { _, _, _ in throw PDFUnsupported("unexpected comparison save") })
+        var pages = [0, 0]
+        func pane(_ index: Int, leader: Int, target: Int?) -> PDFViewer {
+            let request = index == leader ? target : nil
+            let navigation = PDFViewerNavigation(request: request.map { "sync-\($0)" }, page: request,
+                                                 bookmarks: {}) { page, _, _, _ in pages[index] = page ?? 0 }
+            return PDFViewer(file: file, access: access, navigation: navigation, onClose: { _ in })
+                .displayMode(.constant(.singlePage))
+                .hostedInTab(menu: nil, comparison: channel, focused: leader == index)
+        }
+        func pair(_ leader: Int, _ target: Int?) -> some View {
+            HStack {
+                pane(0, leader: leader, target: target)
+                pane(1, leader: leader, target: target)
+            }
+        }
+        let host = NSHostingView(rootView: pair(0, nil))
+        window.contentView = host
+        for (leader, target) in [(0, 1), (0, 4), (1, 2)] {
+            host.rootView = pair(leader, target)
+            for _ in 0..<100 where pages != [target, target] { try await Task.sleep(for: .milliseconds(50)) }
+            guard pages == [target, target] else { throw PDFUnsupported("split viewer pages \(pages)") }
+        }
+        print("Verified two independent panes following page changes in both directions")
     }
 
     @MainActor static func verifyNarration(_ file: URL, window: NSWindow) async throws {

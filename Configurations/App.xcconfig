@@ -19,3 +19,6 @@ SWIFT_STRICT_CONCURRENCY = complete
 SWIFT_UPCOMING_FEATURE_GLOBAL_CONCURRENCY = NO
 SWIFT_UPCOMING_FEATURE_REGION_BASED_ISOLATION = NO
 SWIFT_VERSION = 6.0
+
+// Keep the system PDF viewer available to the standalone comparison tests only.
+EXCLUDED_SOURCE_FILE_NAMES = $(inherited) ReaderPDFEditing.swift ReaderPDFIPadContentEditor.swift ReaderPDFKitAnnotations.swift ReaderPDFKitSelection.swift ReaderPDFNavigation.swift ReaderPDFPageContent.swift ReaderPDFPagesView.swift ReaderPDFPanZoom.swift ReaderPDFReplay.swift ReaderPDFSpeech.swift ReaderPDFTextLayer.swift ReaderPDFTrackpadSlide.swift ReaderPDFView.swift ReaderPDFWordSelection.swift

@@ -170,6 +170,37 @@ private struct ViewerScroll: Equatable {
     let request: String?
 }
 
+/// One channel per split tab. Only the focused viewer publishes a position.
+/// Relative coordinates are measured on the displayed (rotated) crop box.
+@MainActor @Observable public final class PDFViewerComparison {
+    struct Position: Equatable {
+        let sender: UUID
+        let page: Int
+        let anchor: CGPoint
+        let scale: CGFloat
+
+        init(sender: UUID, page: Int, point: CGPoint, geometry: PageGeometry, width: CGFloat) {
+            self.sender = sender
+            self.page = page
+            let local = point.applying(geometry.userToPage)
+            anchor = CGPoint(x: local.x / geometry.size.width, y: local.y / geometry.size.height)
+            scale = width / geometry.size.width
+        }
+
+        func destination(in pages: [PageGeometry], fittedWidth: CGFloat) -> (Int, CGPoint, CGFloat)? {
+            guard page > 0, !pages.isEmpty, fittedWidth > 0 else { return nil }
+            let target = min(page, pages.count)
+            let geometry = pages[target - 1]
+            let point = CGPoint(x: anchor.x * geometry.size.width, y: anchor.y * geometry.size.height)
+                .applying(geometry.userToPage.inverted())
+            return (target, point, min(4, max(0.5, scale * geometry.size.width / fittedWidth)))
+        }
+    }
+
+    fileprivate var position: Position?
+    public init() {}
+}
+
 /// A standalone viewer exports through the document picker. A host may
 /// additionally supply coordinated access for explicit in-place saves.
 @MainActor public struct PDFViewer: View {
@@ -220,11 +251,18 @@ private struct ViewerScroll: Equatable {
         }
     }
 
-    private var switchesReader = false
+    private var comparison: PDFViewerComparison?
+    private var leadsComparison = false
+    private var comparisonMenu: AnyView?
+    private var showsClose = true
 
-    public func switchingReaderOnClose() -> Self {
+    /// A tab host owns its close confirmation across both panes.
+    public func hostedInTab(menu: AnyView?, comparison: PDFViewerComparison?, focused: Bool) -> Self {
         var viewer = self
-        viewer.switchesReader = true
+        viewer.showsClose = false
+        viewer.comparisonMenu = menu
+        viewer.comparison = comparison
+        viewer.leadsComparison = focused
         return viewer
     }
 
@@ -376,15 +414,13 @@ private struct ViewerScroll: Equatable {
     public var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button {
-                    if model.dirty { confirming = true } else { onClose(model.displayPage) }
-                } label: {
-                    if switchesReader {
-                        Label("Switch to Previous Reader", systemImage: "arrow.left.arrow.right")
-                    } else {
+                if showsClose {
+                    Button {
+                        if model.dirty { confirming = true } else { onClose(model.displayPage) }
+                    } label: {
                         Label("Close", systemImage: "xmark")
-                    }
-                }.disabled(model.operation)
+                    }.disabled(model.operation)
+                }
                 if let revision = model.current {
                     controls(revision).disabled(model.operation)
                     if model.operation { ProgressView().controlSize(.small) }
@@ -645,6 +681,7 @@ private struct ViewerScroll: Equatable {
                 } label: {
                     Label("Page Layout", systemImage: mode.showsSpread ? "book" : "doc")
                 }
+                if let comparisonMenu { comparisonMenu }
                 if let navigation {
                     Button(action: navigation.bookmarks) { Label("Bookmarks", systemImage: "bookmark") }
                 }
@@ -947,10 +984,18 @@ private struct ViewerScroll: Equatable {
         model.error = "Could not display the requested PDF page."
     }
 
+    private func comparisonPosition(_ revision: ViewerRevision, layout: ViewerLayout) -> PDFViewerComparison.Position? {
+        guard comparison != nil, leadsComparison, layout == settled, let observedCenter,
+              revision.geometries.indices.contains(model.displayPage - 1) else { return nil }
+        return .init(sender: scope, page: model.displayPage, point: observedCenter,
+                     geometry: revision.geometries[model.displayPage - 1], width: layout.width)
+    }
+
     private func pages(_ revision: ViewerRevision) -> some View {
         GeometryReader { proxy in
             let available = proxy.size.width - 32
-            let width = max(80, mode.showsSpread ? (available - ViewerLayout.gutter) / 2 : available) * zoom
+            let fittedWidth = max(80, mode.showsSpread ? (available - ViewerLayout.gutter) / 2 : available)
+            let width = fittedWidth * zoom
             let layout = ViewerLayout(revision: revision.id, viewport: proxy.size, width: width, mode: mode, cover: cover)
             let stops = mode.pageStops(pageCount: revision.reader.count, displaysAsBook: cover)
             let requested = navigation?.request != handledRequest ? navigation?.page.flatMap(revision.physicalPage) : nil
@@ -1013,6 +1058,16 @@ private struct ViewerScroll: Equatable {
                     observedCenter = point
                     focus = (source, point)
                     navigation?.report(source, revision.sourceCount, true, nil, point)
+                }
+                .onChange(of: comparisonPosition(revision, layout: layout), initial: true) { _, position in
+                    if let position { comparison?.position = position }
+                }
+                .onChange(of: leadsComparison ? nil : comparison?.position, initial: true) { _, position in
+                    guard let position, position.sender != scope,
+                          let (page, point, scale) = position.destination(in: revision.geometries, fittedWidth: fittedWidth)
+                    else { return }
+                    zoom = scale
+                    model.navigate(to: page, point: point)
                 }
                 .task(id: command) { await restore(command, revision: revision, scroll: scroll) }
                 .highPriorityGesture(selectionGesture(revision), including: tool == .select ? .gesture : .subviews)

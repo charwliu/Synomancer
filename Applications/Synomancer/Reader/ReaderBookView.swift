@@ -1,8 +1,6 @@
 import OSLog
-#if canImport(PDFViewer)
 import PDFRenderer
 import PDFViewer
-#endif
 import SwiftUI
 
 struct ReaderHandoffRequest: Identifiable {
@@ -83,17 +81,16 @@ struct ReaderBookView: View {
     @State private var cloud = ReaderCloudController.shared
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
-    #if canImport(PDFViewer)
     @Environment(\.dismiss) private var dismiss
     @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @AppStorage("reader.pdf.independentDisplayMode") private var pdfMode = PDFDisplayMode.singlePageContinuous
     @AppStorage("reader.pdf.showsFirstPageAlone") private var pdfCover = false
     @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
-    @AppStorage("reader.pdf.openIndependentCopy") private var opensIndependently = true
+    @Environment(\.readerPDFPane) private var pdfPane
+    @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @State private var independentBook: ReaderBook?
     @State private var independentPages: ReaderPDFPageOrder?
     @State private var showPDFBookmarks = false
-    #endif
     @State private var readingLease: ReaderReadingLease?
 
     private var positionKey: String { direct?.id ?? bookID }
@@ -121,7 +118,6 @@ struct ReaderBookView: View {
         return request.payload.location
     }
 
-    #if canImport(PDFViewer)
     private func independentIndex(_ location: ReaderLocation?) -> Int? {
         guard let location else { return nil }
         if let independentPages { return independentPages.index(for: location) }
@@ -184,10 +180,8 @@ struct ReaderBookView: View {
             }
         }
     }
-    #endif
 
     @ViewBuilder private func pdfReader(file: URL, book: ReaderBook) -> some View {
-        #if canImport(PDFViewer)
         // Library notifications may change the selected revision while a
         // document is dirty. Keep reads and writes bound to the opened edition.
         if let book = independentBook {
@@ -228,11 +222,12 @@ struct ReaderBookView: View {
             })
             let viewer = PDFViewer(file: file, initialPage: index + 1, access: access, navigation: independentNavigation,
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
-                if preview { dismiss() } else { independentBook = nil }
+                dismiss()
             }.drawingBackend($drawingBackend)
                 .displayMode($pdfMode).displaysAsBook($pdfCover)
                 .savingExcerpts(excerptHandler(book: book, file: file))
-            let configured = preview ? viewer : viewer.switchingReaderOnClose()
+            let configured = preview ? viewer : viewer.hostedInTab(
+                menu: comparisonMenu, comparison: pdfPane?.synchronization, focused: isActive)
             #if os(macOS)
             let narrated = ReaderNarratedPDF(viewer: configured.printCommand(\.readerPrint, active: isActive))
             #else
@@ -260,22 +255,7 @@ struct ReaderBookView: View {
                     bookmarkPanel.content(afterSelection: { showPDFBookmarks = false }, pageOrder: independentPages?.indices)
                 }.padding().frame(minWidth: 280, minHeight: 320)
             }
-        } else {
-            libraryPDF(file: file, book: book)
         }
-        #else
-        libraryPDF(file: file, book: book)
-        #endif
-    }
-
-    private func libraryPDF(file: URL, book: ReaderBook) -> some View {
-        ReaderPDFView(
-            file: file, book: book, jump: jump, library: library,
-            onLocation: updateLocation, initialLocation: handoffStart ?? initialLocation, bookmarkPanel: bookmarkPanel,
-            readingLease: readingLease, resumeRequest: pendingResume?.request,
-            onPositionRestored: didRestorePDFPosition, onResume: didResumePosition,
-            onAddBookmark: { addBookmark(at: $0, chapterTitle: $1, renameAfterAdding: $2) })
-        .id(book.generation)
     }
 
     var body: some View {
@@ -371,11 +351,9 @@ struct ReaderBookView: View {
                             await load()
                             return
                         }
-                        #if canImport(PDFViewer)
                         if let opened = independentBook, opened.pdfRevisionID != state.book.pdfRevisionID {
                             lastPosition = nil
                         }
-                        #endif
                         book = state.book
                         if bookmarks != state.bookmarks { bookmarks = state.bookmarks }
                     } else {
@@ -558,11 +536,8 @@ struct ReaderBookView: View {
     }
 
     private func load(keepingEdition: Bool = false) async {
-        #if canImport(PDFViewer)
-        let preferCopy = opensIndependently
         let prepareMetal = drawingBackend == .mvg
         if prepareMetal && openingTab?.format == .pdf { PDFMetalDocument.prewarm() }
-        #endif
         let expected = cloud.libraryRevision
         let keepOpen = keepingEdition && loadedRevision == expected && book?.format == .azw3
         if !keepOpen {
@@ -600,9 +575,7 @@ struct ReaderBookView: View {
                 guard isCurrentLoad() else { return }
             }
             let prepared = try await resolvedLibrary.prepareReading(bookID) { [cloud] target, edition in
-                #if canImport(PDFViewer)
                 if prepareMetal && target.format == .pdf { PDFMetalDocument.prewarm() }
-                #endif
                 if resolvedLibrary.opensExternalFile { return try await resolvedLibrary.originalForReading(target) }
                 if let edition { return try await cloud.file(for: edition, library: resolvedLibrary, account: expected) }
                 return try await cloud.file(for: target, library: resolvedLibrary, account: expected)
@@ -622,8 +595,7 @@ struct ReaderBookView: View {
                 }
                 guard isCurrentLoad() else { return }
             }
-            #if canImport(PDFViewer)
-            let independent = preferCopy && prepared.book.format == .pdf
+            let independent = prepared.book.format == .pdf
             var revisionPages: [String]?
             if independent, let id = prepared.book.pdfRevisionID {
                 guard let revision = try await resolvedLibrary.pdfRevision(id, for: prepared.book.id) else {
@@ -636,7 +608,6 @@ struct ReaderBookView: View {
                 }
                 revisionPages = revision.pages
             }
-            #endif
             if book?.generation != prepared.book.generation || edition?.id != prepared.edition?.id || file != prepared.file {
                 resetNavigation()
                 openingPosition = prepared.book.primaryPosition
@@ -647,12 +618,9 @@ struct ReaderBookView: View {
                 openingPosition = nil
                 beginPositionBranch(.init(current: prepared.book.primaryPosition))
             }
-            #if canImport(PDFViewer)
-            // Snapshot the setting once. Changes in another tab must not close
-            // a live editor. The immutable page order belongs to this revision.
+            // The immutable page order belongs to the opened revision.
             independentPages = revisionPages.map(ReaderPDFPageOrder.init)
             independentBook = independent ? prepared.book : nil
-            #endif
             readingLease = prepared.lease
             edition = prepared.edition
             file = prepared.file
@@ -680,11 +648,9 @@ struct ReaderBookView: View {
     }
 
     private func closeReader() {
-        #if canImport(PDFViewer)
         independentBook = nil
         independentPages = nil
         showPDFBookmarks = false
-        #endif
         loadID = UUID()
         book = nil
         file = nil

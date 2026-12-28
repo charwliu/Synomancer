@@ -3,6 +3,19 @@ import CoreGraphics
 import SwiftText
 
 enum ReaderPDFTranslation {
+    // PDFKit uses the same menu-item identifier for Look Up and Translate on macOS.
+    // Match the complete command form, leaving arbitrary selected words inside the quotes.
+    static func isSystemTranslationTitle(_ title: String) -> Bool {
+        switch title {
+        case "Translate", "翻译", "翻譯", "翻訳": return true
+        default:
+            return (title.hasPrefix("Translate “") && title.hasSuffix("”"))
+                || (title.hasPrefix("翻译“") && title.hasSuffix("”"))
+                || (title.hasPrefix("翻譯「") && title.hasSuffix("」"))
+                || (title.hasPrefix("“") && title.hasSuffix("”を翻訳"))
+        }
+    }
+
     struct Line {
         let text: String
         let page: Int

@@ -1,4 +1,5 @@
 import Observation
+import PDFViewer
 import SwiftUI
 import UniformTypeIdentifiers
 #if os(iOS)
@@ -15,38 +16,7 @@ final class ReaderPDFSplitFocus {
 
     private(set) var side = Side.primary
     var syncEnabled = false
-    var isVisible = false
-    private weak var primaryView: ReaderPDFNavigationView?
-    private weak var comparisonView: ReaderPDFNavigationView?
-    private var syncScheduled = false
-
-    func attach(_ view: ReaderPDFNavigationView, to side: Side) {
-        switch side {
-        case .primary: primaryView = view
-        case .comparison: comparisonView = view
-        }
-        scheduleSync(from: self.side)
-    }
-
-    func detach(_ view: ReaderPDFNavigationView, from side: Side) {
-        switch side {
-        case .primary: if primaryView === view { primaryView = nil }
-        case .comparison: if comparisonView === view { comparisonView = nil }
-        }
-    }
-
-    func scheduleSync(from side: Side) {
-        guard isVisible, syncEnabled, self.side == side, !syncScheduled else { return }
-        syncScheduled = true
-        Task {
-            syncScheduled = false
-            guard isVisible, syncEnabled, let primaryView, let comparisonView else { return }
-            let side = self.side
-            let source = side == .primary ? primaryView : comparisonView
-            let target = side == .primary ? comparisonView : primaryView
-            if let viewport = source.comparisonViewport { target.applyComparisonViewport(viewport) }
-        }
-    }
+    let synchronization = PDFViewerComparison()
 
     func select(_ side: Side, capturingWith writer: ReaderReadingPositionWriter? = nil) {
         guard self.side != side else { return }
@@ -60,6 +30,10 @@ struct ReaderPDFPaneContext {
     let focus: ReaderPDFSplitFocus
     let isVisible: Bool
     let positionWriter: ReaderReadingPositionWriter
+
+    @MainActor var synchronization: PDFViewerComparison? {
+        isVisible && focus.syncEnabled ? focus.synchronization : nil
+    }
 
     @MainActor var isReading: Bool { isVisible && focus.side == side }
 
@@ -207,10 +181,6 @@ struct ReaderPDFSplitView: View {
                 .presentationDetents([.medium, .large])
                 #endif
         }
-        .onChange(of: isTabActive, initial: true) { _, active in
-            focus.isVisible = active
-            if active { focus.scheduleSync(from: focus.side) }
-        }
         .onChange(of: handoffInbox?.pending?.id, initial: true) {
             if handoffInbox?.pending?.payload.generation.bookID == tab.primaryPDFID {
                 focus.select(.primary, capturingWith: positionWriter)
@@ -227,7 +197,6 @@ struct ReaderPDFSplitView: View {
             }
         }
         .onDisappear {
-            focus.isVisible = false
             cancelImport()
         }
     }
@@ -428,15 +397,15 @@ struct ReaderPDFSplitView: View {
             Button("Choose Another PDF…", action: showChooser)
                 .disabled(isChoosingPDF)
             if isSplit {
-                #if os(iOS)
                 Button("Change Primary PDF") { changePDF(in: .primary) }
                 Picker("Split View", selection: $splitDirection) {
                     Text(ReaderPDFSplitLayout.vertical.title).tag(ReaderPDFSplitLayout.vertical)
                     Text(ReaderPDFSplitLayout.horizontal.title).tag(ReaderPDFSplitLayout.horizontal)
                 }
+                #if os(iOS)
                 .disabled(horizontalSizeClass == .compact)
-                syncToggle
                 #endif
+                syncToggle
                 Divider()
                 if !isChoosingPDF {
                     Button(focus.side == .primary ? "Focus Comparison Pane" : "Focus Primary Pane") {
@@ -500,9 +469,8 @@ struct ReaderPDFSplitView: View {
         .id(direct?.book.id ?? bookID)
         .environment(\.readerTabIsActive, context.isReading)
         .environment(\.readerPDFPane, isSplit ? context : nil)
-        #if os(iOS)
         .simultaneousGesture(TapGesture().onEnded { context.activate() }, isEnabled: isSplit)
-        #endif
+        .simultaneousGesture(DragGesture(minimumDistance: 3).onChanged { _ in context.activate() }, isEnabled: isSplit)
     }
 
     private func chooser(_ side: ReaderPDFSplitFocus.Side) -> some View {
@@ -570,10 +538,7 @@ struct ReaderPDFSplitView: View {
     private var syncToggle: some View {
         Toggle("Sync scroll and zoom", isOn: Binding(
             get: { focus.syncEnabled },
-            set: {
-                focus.syncEnabled = $0
-                focus.scheduleSync(from: focus.side)
-            }
+            set: { focus.syncEnabled = $0 }
         ))
         .disabled(comparison == nil)
         .accessibilityIdentifier("ReaderPDFSyncScrollZoom")
