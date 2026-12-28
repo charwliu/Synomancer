@@ -442,8 +442,11 @@ struct ReaderBookView: View {
     }
 
     private var bookToolbar: ReaderBookToolbar {
-        let latest = book?.primaryPosition
-        let alternate = book?.alternatePosition
+        // EPUB uses Handoff directly. A library refresh must not add a
+        // temporary resume control beside the playback options.
+        let manualResume = book?.format != .epub
+        let latest = manualResume ? book?.primaryPosition : nil
+        let alternate = manualResume ? book?.alternatePosition : nil
         let resumeLatest: (() -> Void)? = if let latest, alternate != nil ||
             (latest != positionBasis.current && latest.location != lastPosition) {
             { resume(latest, resolving: alternate) }
