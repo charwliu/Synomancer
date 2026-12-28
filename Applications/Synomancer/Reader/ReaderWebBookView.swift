@@ -362,6 +362,8 @@ struct ReaderReflowBookView: View {
                     showSearch()
                     if !usesFullReader { session.search(text) }
                 })
+                .allowsHitTesting(!session.showingVirtualCover)
+                .accessibilityHidden(session.showingVirtualCover)
             if let error = session.error {
                 ContentUnavailableView("Could Not Read Book", systemImage: "book.closed",
                                        description: Text(error))
@@ -372,6 +374,24 @@ struct ReaderReflowBookView: View {
                 } else {
                     ProgressView("Opening Book")
                 }
+            } else if session.showingVirtualCover, let cover = session.virtualCover {
+                paper.overlay {
+                    Image(decorative: cover, scale: 1)
+                        .resizable().scaledToFit()
+                }
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Book Cover"))
+                .accessibilityAddTraits(.isButton)
+                .onTapGesture { session.navigate("next", "") }
+                .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
+                    let delta = drag.translation
+                    if abs(delta.width) > abs(delta.height) {
+                        session.turnFromEdge(delta.width < 0)
+                    } else if delta.height < 0 {
+                        session.navigate("next", "")
+                    }
+                })
             }
         }
         .overlayPreferenceValue(ReaderPageBookmarkHitRegions.self) { bookmarkHitRegions in
@@ -394,7 +414,7 @@ struct ReaderReflowBookView: View {
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if isPaginated && session.error == nil {
+            if isPaginated && session.error == nil && !session.showingVirtualCover {
                 VStack(spacing: 0) {
                     ReaderEbookPageFooter(position: footer,
                                           canGoBack: isTabActive && !progressInFooter && session.canGoBack,
@@ -697,7 +717,7 @@ struct ReaderReflowBookView: View {
             appearance = settings
             let restored = initialPosition == nil || initialPosition == book.location ? onPositionRestored : nil
             await session.open(file: file, book: book, edition: edition, initialPosition: initialPosition,
-                               appearance: appearance, location: onLocation, restored: restored) { url in openURL(url) }
+                               appearance: appearance, includesCover: true, location: onLocation, restored: restored) { url in openURL(url) }
         }
         .task(id: session.ready ? resumeRequest?.id : nil) {
             guard session.ready, let resumeRequest else { return }

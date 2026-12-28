@@ -170,6 +170,52 @@ final class EBookSession: ReaderReflowSession {
     @ObservationIgnored private var recentPageLayouts: [EBookLayout] = []
     private(set) var fixed = false
     private(set) var ready = false
+
+    // A cover is a presentation before the first linear item, never a spine
+    // entry. Saved offsets, page numbers and annotation anchors stay canonical.
+    private(set) var virtualCover: CGImage?
+    private(set) var showingVirtualCover = false
+    private var coverFile: URL?
+    private var opensAtPhysicalStart = false
+    @ObservationIgnored private var virtualCoverTask: Task<Void, Never>?
+
+    private var atCoverBoundary: Bool {
+        virtualCover != nil && !isReadingPanels && pageIndex == 0
+            && address?.section == continuousSpine?.linear.first
+    }
+
+    @concurrent
+    private static func needsCover(_ first: EBookChapter, in package: any ReaderReflowPublication,
+                                   file: URL) async -> Bool {
+        let images = first.elements.compactMap(\.image)
+        if let epub = package as? EPUBPackage {
+            let covers = Set(epub.coverReferences.map(\.path))
+            guard !covers.isEmpty, !covers.contains(first.reference.path),
+                  !images.contains(where: { covers.contains($0.path) }) else { return false }
+        } else if let image = images.first,
+                  let embedded = try? package.data(for: image, limit: 16 * 1024 * 1024),
+                  let cover = try? KindleFile(file: file).source.coverPreview(using: { $0 }),
+                  embedded == cover {
+            return false
+        }
+        // Some publishers include a separately resized or wrapped frontispiece.
+        return first.imagePage == nil && first.standaloneIllustration == nil
+            && !(first.text.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !images.isEmpty)
+    }
+
+    private func prepareCover(for first: EBookChapter, present: Bool) {
+        guard let file = coverFile, let package, let book,
+              first.spineIndex == continuousSpine?.linear.first else { return }
+        coverFile = nil
+        virtualCoverTask = Task { [weak self, library, readingLease] in
+            defer { withExtendedLifetime(readingLease) {} }
+            guard await Self.needsCover(first, in: package, file: file), !Task.isCancelled,
+                  let image = try? await library.coverImage(for: book, tier: .opening),
+                  !Task.isCancelled, let self else { return }
+            self.virtualCover = image
+            self.showingVirtualCover = present
+        }
+    }
     private(set) var marks: [ReaderTextMark] = []
     private(set) var hasLoadedMarks = false
     private var highlights: [EBookLayout.Highlight] = []
@@ -361,10 +407,13 @@ final class EBookSession: ReaderReflowSession {
     var readingOffset: Int? { address?.offset }
     var isReadingPanels: Bool { address?.panel != nil }
     var canGoToPreviousPage: Bool {
+        if showingVirtualCover { return false }
+        if atCoverBoundary { return true }
         if isReadingPanels { return canTurnPanel(forward: false) }
         return pageIndex > 0 || neighbor(forward: false) != nil
     }
     var canGoToNextPage: Bool {
+        if showingVirtualCover { return true }
         if isReadingPanels { return canTurnPanel(forward: true) }
         return pageIndex + 1 < (layout?.pages.count ?? 0) || neighbor(forward: true) != nil
     }
@@ -439,6 +488,13 @@ final class EBookSession: ReaderReflowSession {
 
     func open(file: URL, book: ReaderBook, edition: ReaderDerivedEPUB?, initialPosition: ReaderLocation?, appearance: ReaderWebAppearance,
               location: @escaping (ReaderLocation, Bool, Bool) -> Void, restored: (() -> Void)?,
+              external: @escaping (URL) -> Void) async {
+        await open(file: file, book: book, edition: edition, initialPosition: initialPosition, appearance: appearance,
+                   includesCover: false, location: location, restored: restored, external: external)
+    }
+
+    func open(file: URL, book: ReaderBook, edition: ReaderDerivedEPUB?, initialPosition: ReaderLocation?, appearance: ReaderWebAppearance,
+              includesCover: Bool, location: @escaping (ReaderLocation, Bool, Bool) -> Void, restored: (() -> Void)?,
               external: @escaping (URL) -> Void) async {
         guard self.book == nil else { return }
         self.book = book
@@ -546,6 +602,16 @@ final class EBookSession: ReaderReflowSession {
             }
             try Task.checkCancellation()
             guard id == sessionID else { return }
+            if includesCover, !readOnly, edition == nil {
+                opensAtPhysicalStart = position == nil
+                coverFile = file
+                prepareCover(for: chapter, present: position == nil)
+                if position == nil {
+                    await virtualCoverTask?.value
+                    try Task.checkCancellation()
+                    guard id == sessionID else { return }
+                }
+            }
             // Start the resumed chapter on the left without paginating earlier chapters.
             if package is any ChapterFlowPublication, !chapter.isFixedPage, opening.section > 0 {
                 openingSection = opening.section
@@ -697,6 +763,11 @@ final class EBookSession: ReaderReflowSession {
     }
 
     func stop() {
+        virtualCoverTask?.cancel()
+        virtualCoverTask = nil
+        virtualCover = nil
+        coverFile = nil
+        showingVirtualCover = false
         openingRenderer?.cancel()
         openingRenderer = nil
         openingTask?.cancel()
@@ -860,6 +931,10 @@ final class EBookSession: ReaderReflowSession {
 
     private func install(_ layout: EBookLayout, spread: EBookFixedSpread?, at address: Address, turnRight: Bool? = nil) {
         let changedChapter = chapter?.spineIndex != layout.chapter.spineIndex
+        if changedChapter {
+            showingVirtualCover = false
+            prepareCover(for: layout.chapter, present: false)
+        }
         let advancing = chapter.map { $0.spineIndex <= layout.chapter.spineIndex } ?? true
         pageTurnRight = turnRight
         fixedSpread = spread
@@ -877,7 +952,15 @@ final class EBookSession: ReaderReflowSession {
         }
         if changedChapter { updateHighlights() }
         fixed = layout.chapter.isFixedPage
-        pageIndex = layout.pageIndex(forLogicalOffset: address.offset) ?? 0
+        // A leading image can occupy a whole page with no text range.
+        // Resolving offset zero with downstream affinity skips that page.
+        let retainFirstLeaf = ready && !changedChapter && pageIndex == 0 && address.offset == 0
+            && address.section == continuousSpine?.linear.first && !address.pointsToText
+        if ((!ready && opensAtPhysicalStart) || retainFirstLeaf), layout.openingLeaf == nil {
+            pageIndex = 0
+        } else {
+            pageIndex = layout.pageIndex(forLogicalOffset: address.offset) ?? 0
+        }
         presentation = UUID()
         continuousAtEnd = false
         continuousVisibleSections = []
@@ -1000,7 +1083,8 @@ final class EBookSession: ReaderReflowSession {
     private func turnPage(_ right: Bool, source: TurnSource) {
         let start = ContinuousClock.now
         defer { EBookTiming.record("turn.dispatch", since: start) }
-        if animatePageTurn?(right, source) == true { return }
+        if !showingVirtualCover, !(atCoverBoundary && right == (progress?.rightToLeft == true)),
+           animatePageTurn?(right, source) == true { return }
         turn(forward: right != (progress?.rightToLeft == true), right: right)
     }
 
@@ -1010,6 +1094,19 @@ final class EBookSession: ReaderReflowSession {
 
     private func turn(forward advance: Bool, right: Bool? = nil) {
         guard ready, let layout else { return }
+        if showingVirtualCover {
+            if advance {
+                showingVirtualCover = false
+                publish(reading: true)
+            }
+            return
+        }
+        if !advance, atCoverBoundary, pendingTurns == nil {
+            cancelNavigation()
+            clearSelection()
+            showingVirtualCover = true
+            return
+        }
         if isReadingPanels {
             guard canTurnPanel(forward: advance) else { return }
             let source = presentation
@@ -1074,7 +1171,7 @@ final class EBookSession: ReaderReflowSession {
     }
 
     func previewPageTurn(right: Bool) async throws -> PageTurnPreview? {
-        guard ready, acceptsPageArrows, !hasTextSelection, selectionDrag == nil,
+        guard ready, !showingVirtualCover, acceptsPageArrows, !hasTextSelection, selectionDrag == nil,
               let layout, let package else { return nil }
         let source = presentation
         let advancing = right != (progress?.rightToLeft == true)
@@ -1101,7 +1198,7 @@ final class EBookSession: ReaderReflowSession {
     }
 
     func commitPageTurn(_ preview: PageTurnPreview) -> Bool {
-        guard ready, acceptsPageArrows, !hasTextSelection, selectionDrag == nil,
+        guard ready, !showingVirtualCover, acceptsPageArrows, !hasTextSelection, selectionDrag == nil,
               presentation == preview.source else { return false }
         if preview.panel != nil {
             guard pendingJumpOrigin == nil else { return false }
@@ -1226,7 +1323,8 @@ final class EBookSession: ReaderReflowSession {
     func pageScrolled(to page: EBookContinuousPageID, visibleOffset: Int?, visibleFixedPoint: ReaderPagePoint? = nil,
                       reachedScrollEnd: Bool,
                       savesReadingPosition: Bool = true) {
-        guard ready, let next = continuousLayouts.first(where: { $0.chapter.spineIndex == page.section }),
+        guard ready, !showingVirtualCover,
+              let next = continuousLayouts.first(where: { $0.chapter.spineIndex == page.section }),
               next.pages.indices.contains(page.page) else { return }
         let start = next.logicalRange(onPage: page.page)?.lowerBound ?? 0
         let crossing = page.section != address?.section || page.page != pageIndex
@@ -1243,6 +1341,7 @@ final class EBookSession: ReaderReflowSession {
         layout = next
         pageIndex = page.page
         chapter = next.chapter
+        prepareCover(for: next.chapter, present: false)
         address = Address(section: page.section, offset: offset, point: point)
         pendingJumpOrigin = nil
         fixed = next.chapter.isFixedPage
@@ -1523,6 +1622,7 @@ final class EBookSession: ReaderReflowSession {
     }
 
     private func enqueue(_ operation: @escaping @MainActor (EBookSession, UUID, UUID) async throws -> Void) {
+        showingVirtualCover = false
         cancelNavigation()
         let id = navigationID
         let restoration = restorationID
@@ -1940,6 +2040,7 @@ final class EBookSession: ReaderReflowSession {
     }
 
     var ebookPosition: ReaderEbookPosition? {
+        guard !showingVirtualCover else { return nil }
         guard ready, let progress, let index = progress.sectionIndex, let count = progress.sectionCount, count > 0 else {
             return nil
         }
@@ -2335,6 +2436,7 @@ final class EBookSession: ReaderReflowSession {
     private func openSavedLocation(_ location: ReaderLocation, recordsReading: Bool,
                                    allowsApproximation: Bool) async -> ReaderLocation? {
         guard ready, let package else { showMissingPosition(); return nil }
+        showingVirtualCover = false
         let index = section(for: location)
         guard index != nil || (allowsApproximation && location.epubRangeEnd == nil) else {
             showMissingPosition()
@@ -2596,7 +2698,7 @@ final class EBookSession: ReaderReflowSession {
         progress = ReaderReflowProgress(chapter: entry?.label, chapterID: currentPanelID ?? entry?.id, page: page?.label,
                                        pageID: page?.id, sectionIndex: address.section, sectionCount: package.spine.count,
                                        fraction: location?.progression, rightToLeft: package.readingDirection == "rtl")
-        if notifyingLocation, let location { updateLocation?(location, atEnd && reading, reading) }
+        if !showingVirtualCover, notifyingLocation, let location { updateLocation?(location, atEnd && reading, reading) }
         return location
     }
 

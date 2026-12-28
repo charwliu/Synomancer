@@ -108,6 +108,14 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        if CommandLine.arguments.dropFirst().first == "--virtual-cover" {
+            guard CommandLine.arguments.count == 4, ["virtual", "original"].contains(CommandLine.arguments[2]) else {
+                throw ReaderFailure.invalidFormat
+            }
+            try await VirtualCoverProbe.check(file: URL(fileURLWithPath: CommandLine.arguments[3]),
+                                              expected: CommandLine.arguments[2] == "virtual")
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--markdown-preview" {
             try await checkMarkdownPreviewReading()
             return
@@ -44724,5 +44732,72 @@ extension ReaderLibraryTests {
         precondition(edited.1.contains { $0.id == .note(resultID) && $0.title.hasPrefix("笔记") })
         print("PASS local web snapshot, URL policy, restart, cross-base removal and confirmed revision identity")
         print("PASS member isolation, short queries, note revision, synthetic PDF index, encrypted PDF and private notes")
+    }
+}
+
+@MainActor
+enum VirtualCoverProbe {
+    static func check(file: URL, expected: Bool) async throws {
+        let base = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let library = ReaderLibrary(root: base)
+        let book = try await library.importBook(from: file)
+        func require(_ ok: Bool, _ message: String) throws {
+            if !ok { throw ReaderFailure.storage(file.lastPathComponent + " " + message) }
+        }
+        let session = EBookSession(library: library, readingLease: nil)
+        defer { session.stop() }
+        session.setViewport(CGSize(width: 1100, height: 830))
+        var updates = 0
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil,
+                           appearance: .init(), includesCover: true, location: { _, _, _ in updates += 1 },
+                           restored: nil, external: { _ in })
+        try require(session.ready && session.showingVirtualCover == expected, "cover \(session.error ?? "-")")
+        try require(!session.canGoToPreviousPage && session.pageIndex == 0 && (session.virtualCover != nil) == expected,
+                    "first page \(session.pageIndex), virtual \(session.virtualCover != nil)")
+        if !expected {
+            print("PASS original first page \(file.lastPathComponent)")
+            return
+        }
+        try require(updates == 0 && session.canGoToNextPage && session.virtualCover != nil, "initial publication")
+        session.turnFromKeyboard(true)
+        try require(!session.showingVirtualCover && session.pageIndex == 0 && session.canGoToPreviousPage, "forward")
+        session.navigate("previous", "")
+        try require(session.showingVirtualCover && !session.canGoToPreviousPage, "return")
+        session.turnFromEdge(true)
+        try require(!session.showingVirtualCover && session.pageIndex == 0, "edge")
+        print("PASS virtual cover \(file.lastPathComponent) \(session.virtualCover?.width ?? 0)x\(session.virtualCover?.height ?? 0)")
+        guard book.format == .azw3 else { return }
+        try require(session.layout?.chapter.text.string.contains("目录") == true, "contents")
+        let package = try EPUBPackage.openReflow(file: file, format: book.format)
+        for i in package.spine.indices {
+            let chapter = try package.chapter(at: i)
+            let range = (chapter.text.string as NSString).range(of: "河南文艺出版社")
+            if range.location == NSNotFound { continue }
+            func anchor(_ end: Int) -> ReaderLocation? {
+                EBookAnchor.location(in: chapter, range: range.location..<end, revision: book.id,
+                                     spineID: package.spine[i].resource.id, sectionCount: package.spine.count)
+            }
+            guard let position = anchor(range.location), let mark = anchor(NSMaxRange(range)) else { break }
+            try await library.savePosition(position, for: book.id, reachedEnd: false)
+            try await library.addBookmark(.init(bookID: book.id, location: position, title: "bookmark"))
+            try await library.saveTextMark(.init(bookID: book.id, location: mark, color: .yellow, note: "note"))
+            guard let state = try await library.readingState(for: book.id) else { break }
+            let resume = EBookSession(library: library, readingLease: nil)
+            defer { resume.stop() }
+            resume.setViewport(CGSize(width: 700, height: 900))
+            await resume.open(file: file, book: state.book, edition: nil, initialPosition: nil,
+                              appearance: .init(columns: .single), includesCover: true,
+                              location: { _, _, _ in }, restored: nil, external: { _ in })
+            try require(resume.ready && !resume.showingVirtualCover && resume.layout?.chapter.spineIndex == i,
+                        "resume section \(i)")
+            let marks = try await library.textMarks(for: book.id)
+            try require(state.book.location == position && state.bookmarks.first?.location == position, "position")
+            try require(marks.count == 1 && marks[0].location == mark && marks[0].note == "note"
+                        && marks[0].color == .yellow, "highlight")
+            print("PASS contents, resume section \(i), bookmark, highlight and note")
+            return
+        }
+        throw ReaderFailure.storage("missing copyright anchor")
     }
 }
