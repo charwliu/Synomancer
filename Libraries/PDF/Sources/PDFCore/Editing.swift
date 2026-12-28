@@ -41,6 +41,7 @@ public enum PDFPageEdit: Sendable {
     case freeText(in: CGRect, text: String, size: CGFloat, color: PDFInkColor)
     case setText(index: Int, value: String)
     case setChecked(index: Int, value: Bool)
+    case setChoice(index: Int, indices: [Int])
     case link(in: CGRect, to: PDFReadingLink)
     case retarget(index: Int, to: PDFReadingLink)
     /// A nil target keeps the complete authored destination or action.
@@ -553,7 +554,7 @@ public actor PDFEditingDocument {
                 case .rotate(let turns):
                     rotation = ((rotation % 360 + (turns % 4) * 90) % 360 + 360) % 360
                     patch["Rotate"] = Data(String(rotation).utf8)
-                case .setText(let i, _), .setChecked(let i, _):
+                case .setText(let i, _), .setChecked(let i, _), .setChoice(let i, _):
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("widget index")
                     }
@@ -574,6 +575,9 @@ public actor PDFEditingDocument {
                         let output = calculation?.steps.contains { $0.field == title } == true
                         updated = try store.updateField(old[i], item: entry, defaults: defaults, text: value, checked: nil,
                             validatedNumeric: calculation?.numericInputs.contains(title) == true, derived: output)
+                    case .setChoice(_, let indices):
+                        updated = try store.updateField(old[i], item: entry, defaults: defaults, text: nil, checked: nil,
+                                                        indices: indices)
                     case .setChecked(_, let value):
                         updated = try store.updateField(old[i], item: entry, defaults: defaults, text: nil, checked: value)
                     default: throw PDFUnsupported("field action")

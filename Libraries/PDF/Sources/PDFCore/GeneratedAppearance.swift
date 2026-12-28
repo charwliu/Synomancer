@@ -85,9 +85,10 @@ struct GeneratedAppearance {
         return (size, color, font)
     }
 
-    init(_ item: Dict, replacement: String? = nil, checked: Bool? = nil, defaults: Dict? = nil) throws {
+    init(_ item: Dict, replacement: String? = nil, checked: Bool? = nil, defaults: Dict? = nil,
+         choice: PDFChoiceField? = nil) throws {
         let kind = try require(name(item, "Subtype"))
-        guard (!has(item, "AP") || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
+        guard (!has(item, "AP") || choice != nil || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
               !has(item, "Path"), !has(item, "BE"), !has(item, "Measure"),
               !has(item, "LL"), !has(item, "Cap"), !has(item, "OC"), !has(item, "BM") else {
             throw PDFUnsupported("custom annotation appearance")
@@ -205,6 +206,33 @@ struct GeneratedAppearance {
                                   CGPoint(x: box.midX - side * 0.08, y: box.midY - side * 0.25),
                                   CGPoint(x: box.midX + side * 0.3, y: box.midY + side * 0.28)]
                     body += try "[] 0 d 0 G \(numberString(side * 0.1)) w " + path(points, closed: false) + "S"
+                }
+            } else if let options = choice ?? field.choice {
+                let style = try Self.textStyle(info.source("DA", defaults: defaults) ?? item)
+                let size = style.size == 0 ? 12 : style.size
+                let q = info.source("Q", defaults: defaults) ?? item
+                let alignment = try has(q, "Q") ? integer(q, "Q") : 0
+                guard (0...2).contains(alignment), box.width > 4, box.height > 4, box.height < 1e6 else {
+                    throw PDFUnsupported("choice box")
+                }
+                let rowHeight = options.isCombo ? box.height : min(box.height, max(10, size * 1.3 + 4))
+                let count = options.isCombo ? 1 : min(options.options.count - options.top, Int(box.height / rowHeight))
+                guard count <= 256 else { throw PDFUnsupported("visible choice rows") }
+                let selected = Set(options.indices)
+                for row in 0..<count {
+                    let index = options.top + row
+                    let label = options.isCombo ? (options.labels.first ?? "") : options.options[index].label
+                    let area = CGRect(x: box.minX, y: box.maxY - CGFloat(row + 1) * rowHeight,
+                                      width: box.width, height: rowHeight)
+                    let highlight = !options.isCombo && selected.contains(index)
+                    if highlight {
+                        body += try "0.12 0.35 0.72 rg \(pointString(area.origin)) \(numberString(area.width)) \(numberString(rowHeight)) re f\n"
+                    }
+                    let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: area.minX, ty: area.maxY)
+                    let line = try TextAppearance(text: label, box: CGRect(origin: .zero, size: area.size),
+                        pageToUser: transform, requested: size, shrink: true, alignment: alignment)
+                    body += try paint(highlight ? [1] : style.color) + line.paths
+                    guard body.utf8.count <= 8 << 20 else { throw PDFUnsupported("choice appearance size") }
                 }
             } else if field.type == "Tx" {
                 guard !field.password else { break }

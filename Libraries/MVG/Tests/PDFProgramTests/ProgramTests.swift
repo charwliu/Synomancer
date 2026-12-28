@@ -3139,6 +3139,66 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testChoiceFieldsAndAppearances() async throws {
+        let options = try "/Opt [[(east) \(stringToken("东区"))] [(west) \(stringToken("西区"))] (South) [(west) (Other)]]"
+        let source = fixture("", annotation: "/Annots [12 0 R 14 0 R]", second: "",
+            secondAnnotation: "/Annots [15 0 R]", catalog: "/AcroForm << /Fields [12 0 R 13 0 R] /DA (/Helv 8 Tf 0 g) >>",
+            extraObjects: [
+                "<< /Subtype /Widget /FT /Ch /T (Combo) /Ff 393216 /Rect [10 51 86 69] \(options) /V (east) >>",
+                "<< /FT /Ch /T (List) /Ff 2097152 /Kids [14 0 R 15 0 R] \(options) /V (west) /I [3] >>",
+                "<< /Subtype /Widget /Parent 13 0 R /Rect [10 11 86 49] >>",
+                "<< /Subtype /Widget /Parent 13 0 R /Rect [10 10 86 76] >>"
+            ])
+        func choices(_ data: Data, _ page: Int = 1) async throws -> [PDFChoiceField] {
+            let items = try await PDFReadingDocument(data: data).annotations(page)
+            return try items.map { try XCTUnwrap($0.field?.choice) }
+        }
+        let original = try await choices(source)
+        XCTAssertEqual(original[0].labels, ["东区"])
+        XCTAssertEqual(original[1].labels, ["Other"])
+        let editor = try PDFEditingDocument(data: source)
+        try await editor.apply([.init(page: 1, action: .setChoice(index: 0, indices: [1])),
+                                .init(page: 2, action: .setChoice(index: 0, indices: [3, 0]))], expected: editor.revision)
+        let selected = await editor.data
+        let first = try await choices(selected)
+        let second = try await choices(selected, 2)
+        XCTAssertEqual(first[0].labels, ["西区"])
+        XCTAssertEqual(first[1].indices, [0, 3])
+        XCTAssertEqual(first[1].labels, ["东区", "Other"])
+        XCTAssertEqual(second[0], first[1])
+        let image = try await PDFMetalDocument(data: selected).pageImage(page: 2, width: 288)
+        let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+        XCTAssertTrue(bytes.contains { $0 < 80 })
+        let reopened = try PDFEditingDocument(data: selected)
+        for action in [PDFPageEdit.setChoice(index: 0, indices: [0, 1]), .setChoice(index: 1, indices: [1, 1]),
+                       .setChoice(index: 1, indices: [-1]), .setChoice(index: 0, indices: [4]),
+                       .setText(index: 1, value: "unknown")] {
+            do {
+                try await reopened.apply([.init(page: 1, action: action)], expected: reopened.revision)
+                XCTFail("invalid choice")
+            } catch {}
+        }
+        let unchanged = await reopened.data
+        XCTAssertEqual(unchanged, selected)
+        try await reopened.apply([.init(page: 1, action: .setText(index: 0, value: "自定义")),
+                                  .init(page: 1, action: .setChoice(index: 1, indices: []))], expected: reopened.revision)
+        let changed = await reopened.data
+        let custom = try await choices(changed)
+        XCTAssertEqual(custom[0].customText, "自定义")
+        XCTAssertEqual(custom[1].indices, [])
+        await reopened.undo()
+        let undone = await reopened.data
+        XCTAssertEqual(undone, selected)
+        await reopened.redo()
+        let redone = await reopened.data
+        XCTAssertEqual(redone, changed)
+        if let output = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            for (key, bytes) in [("selected", selected), ("custom", changed)] {
+                try bytes.write(to: URL(fileURLWithPath: output).appendingPathComponent("choice-\(key).pdf"))
+            }
+        }
+    }
+
     @MainActor func testCrossPageRadioSelection() async throws {
         func sample(flags: Int = 32768, second: String = "", same: Bool = false, custom: Bool = false) -> Data {
             let a = custom ? "/AP << /N << /Off 5 0 R /North#20East 5 0 R >> >>" : ""

@@ -181,16 +181,36 @@ extension PDFObjectStore {
         return result
     }
 
+    private func encodeField(_ fields: PDFDictionary, token: Data, choice: PDFChoiceField?,
+                             patch: [String: Data] = [:]) throws -> Data {
+        var fields = fields
+        var changes = patch
+        changes["V"] = token
+        if let choice {
+            fields.removeValue(forKey: "I")
+            if !choice.indices.isEmpty {
+                changes["I"] = Data(("[" + choice.indices.map(String.init).joined(separator: " ") + "]").utf8)
+            } else if choice.customText == nil { changes["V"] = nil; fields["V"] = nil }
+            if !choice.isCombo { changes["TI"] = Data(String(choice.top).utf8) }
+        }
+        return try Self.encode(fields, replacing: changes)
+    }
+
     /// A terminal field owns V. Each of its widgets owns a distinct AP and AS,
     /// possibly on another page. Stage them together in the same revision.
     func updateField(_ value: PDFValue, item: Dict, defaults: Dict?, text: String?, checked: Bool?,
-                     validatedNumeric: Bool = false, derived: Bool = false) throws -> Data {
+                     indices: [Int]? = nil, validatedNumeric: Bool = false, derived: Bool = false) throws -> Data {
         let widget = try dictionary(value)
         let approved = validatedNumeric || derived
+        let field = try WidgetInfo(item).field
+        let choice: PDFChoiceField?
+        if indices != nil || (text != nil && field.type == "Ch") {
+            choice = try require(field.choice, "choice field").updating(indices, text: text)
+        } else { choice = nil }
         guard let parent = widget["Parent"]?.reference else {
             guard widget["Parent"] == nil else { throw PDFUnsupported("direct field parent") }
             return try prepareWidget(widget, item: item, inherited: widget, defaults: defaults,
-                                     text: text, checked: checked, approved: approved, derived: derived).bytes
+                                     text: text, checked: checked, approved: approved, derived: derived, choice: choice).bytes
         }
         let owner = try require(object(parent).dictionary)
         guard let selected = value.reference, let kids = owner["Kids"], let children = try resolve(kids).array,
@@ -211,10 +231,9 @@ extension PDFObjectStore {
             }
             inherited.merge(ancestor) { current, _ in current }
         }
-        let radio = try WidgetInfo(item).field
         var selection: String?
-        if radio.isRadioButton, let checked {
-            guard checked || (radio.allowsDeselect && radio.isSelected),
+        if field.isRadioButton, let checked {
+            guard checked || (field.allowsDeselect && field.isSelected),
                   let index = children.firstIndex(where: { $0.reference == selected }) else {
                 throw PDFUnsupported("radio deselection")
             }
@@ -247,7 +266,7 @@ extension PDFObjectStore {
             }
             let edit = try prepareWidget(fields, item: native, inherited: merged, defaults: defaults,
                                          text: text, checked: mark, approved: approved, derived: derived,
-                                         radioStateName: radioStateName, selection: selection)
+                                         radioStateName: radioStateName, selection: selection, choice: choice)
             if let token, token != edit.token || exportName != edit.exportName {
                 throw PDFUnsupported("inconsistent widget export values")
             }
@@ -255,13 +274,14 @@ extension PDFObjectStore {
             exportName = edit.exportName
             if ref == selected { result = edit.bytes } else { try replace(ref, with: edit.bytes) }
         }
-        try replace(parent, with: Self.encode(owner, replacing: ["V": require(token)]))
+        try replace(parent, with: encodeField(owner, token: require(token), choice: choice))
         return try require(result)
     }
 
     private func prepareWidget(_ widget: PDFDictionary, item: Dict, inherited: PDFDictionary,
                                defaults: Dict?, text: String?, checked: Bool?, approved: Bool,
-                               derived: Bool, radioStateName: String? = nil, selection: String? = nil
+                               derived: Bool, radioStateName: String? = nil, selection: String? = nil,
+                               choice: PDFChoiceField? = nil
     ) throws -> (bytes: Data, token: Data, exportName: String?) {
         // Only the validated calculation transaction can write derived outputs.
         guard widget["Subtype"]?.name == "Widget", widget["A"] == nil, approved || widget["AA"] == nil,
@@ -278,7 +298,16 @@ extension PDFObjectStore {
         }
         var patch = [String: Data]()
         let token: Data
-        if let text {
+        if let choice {
+            guard info.field.choice?.options == choice.options,
+                  widget["Parent"] == nil || (widget["I"] == nil && widget["TI"] == nil) else {
+                throw PDFUnsupported("conflicting choice widget")
+            }
+            let form = try GeneratedAppearance(item, defaults: defaults, choice: choice).write(to: self)
+            patch["AP"] = Data("<< /N \(form.token) >>".utf8)
+            let values = try choice.values.map(stringToken)
+            token = Data((values.count == 1 ? values[0] : "[" + values.joined(separator: " ") + "]").utf8)
+        } else if let text {
             guard inherited["FT"]?.name == "Tx", flags & (8192 | 1_048_576 | 16_777_216 | 33_554_432) == 0,
                 inherited["RV"] == nil, !text.contains("\u{0}")
             else {
@@ -330,7 +359,8 @@ extension PDFObjectStore {
         } else {
             throw PDFUnsupported("field action")
         }
-        if widget["Parent"] == nil { patch["V"] = token }
-        return (try Self.encode(widget, replacing: patch), token, exportName)
+        let bytes = try widget["Parent"] == nil ? encodeField(widget, token: token, choice: choice, patch: patch)
+                                                : Self.encode(widget, replacing: patch)
+        return (bytes, token, exportName)
     }
 }

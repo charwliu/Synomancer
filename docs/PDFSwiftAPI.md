@@ -96,6 +96,12 @@ func movePages(in editor: PDFEditingDocument) async throws {
 
 单选组通过 `PDFReadingField.isRadioButton`、`isSelected` 和 `allowsDeselect` 读取当前控件状态。阅读器与 `setChecked(index:value:)` 共用同一条写入路径。选中一个控件时更新父字段 `/V` 及各页控件的 `/AS`，保留已有的开关外观和选项名。缺少外观时生成空心圆和实心圆点，优先保留已有的非 Off 状态名，其余按 `/Kids` 的零基索引命名。支持禁止取消（NoToggleToOff）和相同导出名联动（RadiosInUnison）。仅允许取消当前选中的选项。
 
+## 下拉框与列表框
+
+`PDFReadingField.choice` 可读取选项的导出值、显示名、零基选中索引和自定义文本。阅读器与 `setChoice(index:indices:)` 支持单选、多选和清空。可编辑下拉框还可以用 `setText(index:value:)` 输入自定义文字。共享控件按各自的尺寸重建外观。索引排序后写入 `/I`，相应导出值写入 `/V`，以区分导出值相同的选项。列表用 `/TI` 指定起始行，选中项显示蓝底白字。
+
+每个字段最多 4096 个选项，单个字符串最多 8192 字节，选项及数组值的解码输入合计最多 1 MiB。列表最多绘制 256 个可见行。选项和索引不一致时不提供选择编辑。
+
 ## 插入文件与导出选页
 
 在独立阅读器的页面整理菜单中选择“在此页后插入 PDF”，将所选文件的全部页面插入当前页后。对应的 `PDFEditingDocument.insertPages(from:after:expected:)` 接收 PDF 数据、从 1 开始的物理页码和当前修订。整次插入可一次撤销。输入文档的目录不会覆盖当前目录。

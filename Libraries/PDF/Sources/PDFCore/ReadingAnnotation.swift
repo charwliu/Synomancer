@@ -7,12 +7,113 @@ public enum PDFReadingLink: Sendable, Equatable {
     case web(URL)
 }
 
+public struct PDFChoiceField: Sendable, Equatable {
+    public struct Option: Sendable, Equatable {
+        public let value: String
+        public let label: String
+    }
+    public let options: [Option]
+    public let isCombo: Bool
+    public let isEditable: Bool
+    public let allowsMultiple: Bool
+    public private(set) var indices: [Int]
+    public private(set) var customText: String?
+    private(set) var top: Int
+    public var labels: [String] { customText.map { [$0] } ?? indices.map { options[$0].label } }
+    var values: [String] { customText.map { [$0] } ?? indices.map { options[$0].value } }
+
+    init(flags: Int, owner: (String) -> Dict?) throws {
+        isCombo = flags & 131072 != 0
+        isEditable = isCombo && flags & 262144 != 0
+        allowsMultiple = flags & 2097152 != 0
+        guard !isCombo || !allowsMultiple else { throw PDFUnsupported("multi-select combo") }
+        var budget = 1 << 20
+        func text(_ items: List, _ i: Int) throws -> String {
+            var value: CGPDFStringRef?
+            guard CGPDFArrayGetString(items, i, &value), let value,
+                  CGPDFStringGetLength(value) <= min(budget, 8192),
+                  let decoded = CGPDFStringCopyTextString(value) else { throw PDFUnsupported("choice string") }
+            budget -= CGPDFStringGetLength(value)
+            return decoded as String
+        }
+        var entries = [Option]()
+        if let source = owner("Opt") {
+            let items = try require(list(source, "Opt"))
+            guard CGPDFArrayGetCount(items) <= 4096 else { throw PDFUnsupported("choice count") }
+            for i in 0..<CGPDFArrayGetCount(items) {
+                var pair: List?
+                if CGPDFArrayGetArray(items, i, &pair), let pair {
+                    guard CGPDFArrayGetCount(pair) == 2 else { throw PDFUnsupported("choice pair") }
+                    entries.append(try Option(value: text(pair, 0), label: text(pair, 1)))
+                } else {
+                    let title = try text(items, i)
+                    entries.append(Option(value: title, label: title))
+                }
+            }
+        }
+        options = entries
+        top = try owner("TI").map { try integer($0, "TI") } ?? 0
+        guard top == 0 || entries.indices.contains(top) else { throw PDFUnsupported("choice top index") }
+        var current = [String]()
+        if let source = owner("V") {
+            if let items = list(source, "V") {
+                guard CGPDFArrayGetCount(items) <= entries.count else { throw PDFUnsupported("choice values") }
+                current = try (0..<CGPDFArrayGetCount(items)).map { try text(items, $0) }
+            } else { current = [try require(string(source, "V", limit: 8192))] }
+        }
+        indices = []
+        if let source = owner("I") {
+            let items = try require(list(source, "I"))
+            guard CGPDFArrayGetCount(items) <= entries.count else { throw PDFUnsupported("choice indices") }
+            for i in 0..<CGPDFArrayGetCount(items) {
+                var index = 0
+                guard CGPDFArrayGetInteger(items, i, &index), entries.indices.contains(index),
+                      index > (indices.last ?? -1) else { throw PDFUnsupported("choice index") }
+                indices.append(index)
+            }
+            guard current.isEmpty || current == indices.map({ entries[$0].value }) else {
+                throw PDFUnsupported("inconsistent choice values")
+            }
+        } else {
+            var used = Set<Int>()
+            for value in current {
+                if let i = entries.indices.first(where: { !used.contains($0) && entries[$0].value == value }) {
+                    indices.append(i)
+                    used.insert(i)
+                } else if isEditable && current.count == 1 { customText = value }
+                else if !value.isEmpty { throw PDFUnsupported("unknown choice value") }
+            }
+            indices.sort()
+        }
+        guard allowsMultiple || indices.count <= 1 else { throw PDFUnsupported("multiple choices") }
+    }
+
+    func updating(_ selected: [Int]?, text: String?) throws -> Self {
+        var result = self
+        if let selected {
+            guard selected.count <= options.count, allowsMultiple || selected.count <= 1,
+                  Set(selected).count == selected.count, selected.allSatisfy(options.indices.contains)
+            else { throw PDFUnsupported("invalid choice selection") }
+            result.indices = selected.sorted()
+            result.customText = nil
+        } else {
+            guard isEditable, let text, text.utf8.count <= 8192, !text.contains("\u{0}"),
+                  !text.contains(where: \.isNewline) else { throw PDFUnsupported("custom choice text") }
+            result.indices = []
+            result.customText = text
+        }
+        result.top = isCombo ? 0 : (result.indices.first ?? 0)
+        return result
+    }
+}
+
 public struct PDFReadingField: Sendable {
     public let name: String
     public let type: String
     public let value: String?
     public let readOnly: Bool
     public let password: Bool
+    public let choice: PDFChoiceField?
     public let isCheckbox: Bool
     public let isRadioButton: Bool
     public let isSelected: Bool
@@ -89,12 +190,14 @@ struct WidgetInfo {
                 else { value = string(d, "V") ?? name(d, "V") }
             } else if checkbox { value = name(item, "AS") }
         }
+        let choice = type == "Ch" ? try? PDFChoiceField(flags: flags, owner: owner) : nil
+        if let choice { value = choice.values.first }
         let names = chain.reversed().compactMap { string($0, "T") }
         let locked = chain.contains { has($0, "A") || has($0, "AA") }
         let annotationFlags = try has(item, "F") ? integer(item, "F") : 0
         field = .init(name: names.joined(separator: "."), type: type, value: value,
                       readOnly: locked || flags & 1 != 0 || annotationFlags & 0x2e3 != 0,
-                      password: password, isCheckbox: checkbox, isRadioButton: radio,
+                      password: password, choice: choice, isCheckbox: checkbox, isRadioButton: radio,
                       isSelected: radio ? (name(item, "AS") ?? "Off") != "Off" : checkbox && (value ?? "Off") != "Off",
                       allowsDeselect: checkbox || (radio && flags & 16384 == 0))
     }

@@ -1135,7 +1135,14 @@ private struct ViewerScroll: Equatable {
                 } else if let field = item.field {
                     Text(field.name)
                     let writable = model.current?.editor?.formInputs?.contains(field.name) ?? !field.readOnly
-                    if field.type == "Tx", !field.password, writable {
+                    if let choice = field.choice, writable {
+                        ViewerChoice(choice: choice, index: item.id) { action in
+                            model.edit([.init(page: page, action: action)])
+                            closeNote()
+                        }
+                    } else if let choice = field.choice {
+                        Text(choice.labels.joined(separator: ", ")).textSelection(.enabled)
+                    } else if field.type == "Tx", !field.password, writable {
                         TextEditor(text: $model.draft).frame(minHeight: 100)
                         Button("Update field") {
                             model.edit([.init(page: page, action: .setText(index: item.id, value: model.draft))])
@@ -1283,6 +1290,51 @@ private struct ViewerTextBox: View {
                 model.error = String(describing: error)
             }
         }.disabled(model.draft.isEmpty || model.draft.utf8.count > 8192)
+    }
+}
+
+private struct ViewerChoice: View {
+    let choice: PDFChoiceField
+    let index: Int
+    let apply: (PDFPageEdit) -> Void
+    @State private var selected: Set<Int>
+    @State private var custom: String
+    @State private var useCustom: Bool
+
+    init(choice: PDFChoiceField, index: Int, apply: @escaping (PDFPageEdit) -> Void) {
+        self.choice = choice
+        self.index = index
+        self.apply = apply
+        _selected = State(initialValue: Set(choice.indices))
+        _custom = State(initialValue: choice.customText ?? "")
+        _useCustom = State(initialValue: choice.customText != nil)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            if choice.isEditable {
+                Toggle("Custom value", isOn: $useCustom)
+                if useCustom { TextField("Value", text: $custom) }
+            }
+            if !useCustom {
+                ScrollView {
+                    LazyVStack(alignment: .leading) {
+                        ForEach(choice.options.indices, id: \.self) { i in
+                            Button {
+                                if selected.contains(i) { selected.remove(i) }
+                                else if choice.allowsMultiple { selected.insert(i) }
+                                else { selected = [i] }
+                            } label: {
+                                Label(choice.options[i].label, systemImage: selected.contains(i) ? "checkmark.circle.fill" : "circle")
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }.frame(minHeight: 90, maxHeight: 220)
+            }
+            Button("Update field") {
+                apply(useCustom ? .setText(index: index, value: custom) : .setChoice(index: index, indices: selected.sorted()))
+            }
+        }
     }
 }
 
