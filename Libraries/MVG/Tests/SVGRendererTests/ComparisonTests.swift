@@ -10048,3 +10048,26 @@ extension ComparisonTests {
         XCTAssertNil(zip(actual, expected).enumerated().first { $0.element.0 != $0.element.1 })
     }
 }
+
+extension ComparisonTests {
+    func testSVGGrayGammaPixels() throws {
+        // Identical 4 × 1 gray + alpha samples, with different PNG encoding exponents.
+        let rows: [(Double, String)] = [
+            (0.3, "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAHUw/7TdUgAAABFJREFUeJxjaPjv0MD4/z8DABQBBD/QOpPTAAAAAElFTkSuQmCC"),
+            (1, "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAYagMeiWXwAAABFJREFUeJxjaPjv0MD4/z8DABQBBD/QOpPTAAAAAElFTkSuQmCC"),
+            (2, "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAw1AShHhyQAAABFJREFUeJxjaPjv0MD4/z8DABQBBD/QOpPTAAAAAElFTkSuQmCC")
+        ]
+        var xml = "<svg width='4' height='3'>"
+        var expected = [UInt8]()
+        for (y, row) in rows.enumerated() {
+            xml += "<image y='\(y)' width='4' height='1' href='data:image/png;base64,\(row.1)'/>"
+            for (gray, alpha) in [(128, 255), (64, 128), (1, 255), (255, 0)] {
+                let light = pow(Double(gray) / 255, 1 / row.0)
+                let srgb = light <= 0.0031308 ? 12.92 * light : 1.055 * pow(light, 1 / 2.4) - 0.055
+                let value = UInt8((Int((srgb * 255).rounded()) * alpha + 127) / 255)
+                expected += [value, value, value, UInt8(alpha)]
+            }
+        }
+        XCTAssertEqual(try bitmapPixels(scene(xml + "</svg>"), 4, 3), expected)
+    }
+}

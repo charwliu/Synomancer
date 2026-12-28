@@ -273,3 +273,29 @@ final class RasterDecoderTests: XCTestCase {
         XCTAssertNil(RasterDecoder.decode(data, maxSize: 2, frameIndex: 3))
     }
 }
+
+extension RasterDecoderTests {
+    func testPNGGrayGammaBeforePremultiplication() throws {
+        // Four gray/alpha pairs: (128,255), (64,128), (1,255), (255,0).
+        let linear = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAYagMeiWXwAAABFJREFUeJxjaPjv0MD4/z8DABQBBD/QOpPTAAAAAElFTkSuQmCC"
+        let srgb = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAYagMeiWXwAAAAFzUkdCAK7OHOkAAAARSURBVHicY2j479DA+P8/AwAUAQQ/0DqT0wAAAABJRU5ErkJggg=="
+        let zero = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAAAAiyVgTQAAABFJREFUeJxjaPjv0MD4/z8DABQBBD/QOpPTAAAAAElFTkSuQmCC"
+        func pixels(_ data: Data) throws -> [UInt8] {
+            Array(try XCTUnwrap(RasterDecoder.decode(data, maxSize: 4)?.pixels).bytes)
+        }
+        let data = try XCTUnwrap(Data(base64Encoded: linear))
+        XCTAssertEqual(try pixels(data), [188,188,188,255, 69,69,69,128, 13,13,13,255, 0,0,0,0])
+        // A different fallback exponent before iCCP must not change the ICC result.
+        var profiled = try XCTUnwrap(Data(base64Encoded: grayPNG, options: .ignoreUnknownCharacters))
+        let gammaTwo: [UInt8] = [0, 0, 0, 4, 103, 65, 77, 65, 0, 3, 13, 64, 74, 17, 225, 201]
+        profiled.insert(contentsOf: gammaTwo, at: 33)
+        XCTAssertEqual(try pixels(profiled), [188, 188, 188, 255, 0, 0, 0, 255])
+        var corrupt = data
+        corrupt[45] ^= 1 // gAMA CRC
+        var srgbFallback = data
+        srgbFallback.replaceSubrange(41..<49, with: [0, 0, 177, 143, 11, 252, 97, 5]) // 45455 and CRC
+        for sample in [corrupt, srgbFallback, try XCTUnwrap(Data(base64Encoded: srgb)), try XCTUnwrap(Data(base64Encoded: zero))] {
+            XCTAssertEqual(try pixels(sample), [128,128,128,255, 32,32,32,128, 1,1,1,255, 0,0,0,0])
+        }
+    }
+}
