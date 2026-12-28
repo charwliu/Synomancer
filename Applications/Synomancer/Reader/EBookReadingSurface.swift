@@ -15,7 +15,6 @@ import UIKit
 #endif
 
 extension EnvironmentValues {
-    @Entry var readerEPUBWindowTurn = false
     @Entry var readerEditEPUBHighlightNote: ReaderAction<ReaderTextMark>? = nil
     @Entry var readerSearchEPUBHighlight: ReaderAction<String>? = nil
     @Entry var readerEPUBPageBookmarks: EBookPageBookmarks? = nil
@@ -513,7 +512,6 @@ struct EBookReadingSurface: View {
     let acceptsArrows: Bool
     let pageMode: Bool
     @ObservedObject private var speech = SpeechSynthesizer.shared
-    @Environment(\.readerEPUBWindowTurn) private var windowTurn
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -708,14 +706,14 @@ struct EBookReadingSurface: View {
             .overlay {
                 let scene = transitionScene(viewport: geometry.size)
                 #if os(iOS)
-                ReaderInteractivePageCurl(scene: scene, windowTurn: windowTurn, canTurn: canStartPageTurn,
+                ReaderInteractivePageCurl(scene: scene, canTurn: canStartPageTurn,
                                           configureCommands: { session.animatePageTurn = $0 }) { right in
                     await transitionDestination(right: right, viewport: geometry.size)
                 }
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 #elseif os(macOS)
-                ReaderSlidingPageTurn(scene: scene, animate: session.curlsPages && !reduceMotion, windowTurn: windowTurn,
+                ReaderSlidingPageTurn(scene: scene, animate: session.curlsPages && !reduceMotion,
                                       canTurn: canStartPageTurn, directTurn: session.turnFromEdge,
                                       configureCommands: { command in
                                           session.animatePageTurn = command.map { turn in { right, _ in turn(right) } }
@@ -1181,7 +1179,7 @@ struct EBookReadingSurface: View {
             }
             #if os(iOS)
             .overlay {
-                if pageMode && !joinsSpread && !session.fixed && session.curlsPages {
+                if UIDevice.current.userInterfaceIdiom != .pad && pageMode && !joinsSpread && !session.fixed && session.curlsPages {
                     EBookTurnOverlay(page: page)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
@@ -2499,7 +2497,7 @@ struct EBookReadingSurface: View {
         return right != (session.progress?.rightToLeft == true) ? session.canGoToNextPage : session.canGoToPreviousPage
     }
 
-    private func transitionScene(viewport: CGSize) -> ReaderPageTurnScene? {
+    private func transitionScene(viewport: CGSize) -> ReaderMetalTurnScene? {
         #if os(iOS)
         guard UIDevice.current.userInterfaceIdiom == .pad, session.curlsPages, !reduceMotion else { return nil }
         #endif
@@ -2541,7 +2539,7 @@ struct EBookReadingSurface: View {
 
     private func transitionScene(_ layout: EBookLayout, spread: EBookFixedSpread?, index: Int, viewport: CGSize,
                                  identity: UUID, requireWholePage: Bool, viewportOffset: CGPoint? = nil,
-                                 prepared: EBookMetalFrame? = nil) -> ReaderPageTurnScene? {
+                                 prepared: EBookMetalFrame? = nil) -> ReaderMetalTurnScene? {
         let placements = Self.pagePlacements(layout, spread: spread, index: index)
         let canvas = placements.canvas
         guard !requireWholePage || (canvas.width <= viewport.width + 0.5 && canvas.height <= viewport.height + 0.5) else { return nil }
@@ -2558,7 +2556,6 @@ struct EBookReadingSurface: View {
             paperBounds = paperBounds.union((page.layout.fixedPageBounds(onPage: page.index)?.platformRect
                 ?? CGRect(origin: .zero, size: size.platformSize)).offsetBy(dx: origin.x, dy: origin.y))
         }
-        let background = paperColor
         let paper = paperBounds.intersection(viewportBounds)
         guard !paper.isEmpty, !paper.isNull else { return nil }
         // Page-turn effects consume the Metal pixels, never replay the glyphs.
@@ -2572,16 +2569,14 @@ struct EBookReadingSurface: View {
             frame = output.raster
         }
         let target = layout.chapter.isFixedPage ? viewportBounds : CGRect(origin: canvasOrigin, size: canvas)
-        return ReaderPageTurnScene(identity: identity, viewport: viewport, paper: paper, paperColor: paperColor,
-                                   background: background) { context in
-            guard let image = try? frame.systemImage() else { return }
-            context.saveGState()
-            context.interpolationQuality = .none
-            context.translateBy(x: target.minX, y: target.maxY)
-            context.scaleBy(x: 1, y: -1)
-            context.draw(image, in: CGRect(origin: .zero, size: target.size))
-            context.restoreGState()
-        }
+        guard let texture = frame.texture, target.width > 0, target.height > 0 else { return nil }
+        let rgb = paperColor.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent,
+                                       options: nil)?.components ?? [1, 1, 1, 1]
+        let region = SIMD4(Float(target.minX / viewport.width), Float(target.minY / viewport.height),
+                           Float(target.width / viewport.width), Float(target.height / viewport.height))
+        let page = ReaderTurnPage(texture: texture, lease: frame, region: region,
+                                  paper: SIMD4(Float(rgb[0]), Float(rgb[1]), Float(rgb[2]), 1))
+        return ReaderMetalTurnScene(identity: identity, viewport: viewport, paper: paper, page: page)
     }
 
     private func fixedPageCanvas(_ layout: EBookLayout, spread: EBookFixedSpread?, canvas: CGSize,
@@ -2615,14 +2610,6 @@ struct EBookReadingSurface: View {
         return ScrollView(axes) {
             fixedPageCanvas(layout, spread: spread, canvas: canvas, placements: placements)
         }
-        #if os(iOS)
-        .overlay {
-            EBookFixedPageCurl(scene: fixedCurlScene(layout, spread: spread, index: session.pageIndex, viewport: viewport),
-                                   turnRight: session.pageTurnRight)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
-        #endif
         .scrollPosition($pan)
         .onChange(of: session.presentation, initial: true) { _, _ in
             clearFixedPan()
@@ -2707,17 +2694,6 @@ struct EBookReadingSurface: View {
               hypot(visible.minX - origin.offset.x, visible.minY - origin.offset.y) >= 0.5 else { return }
         session.imagePanned(in: visible)
     }
-
-    #if os(iOS)
-    private func fixedCurlScene(_ layout: EBookLayout, spread: EBookFixedSpread?, index: Int,
-                                viewport: CGSize) -> EBookFixedPageCurl.Scene? {
-        guard UIDevice.current.userInterfaceIdiom == .pad, acceptsArrows, session.curlsPages, !reduceMotion, !session.isReadingPanels,
-              let scene = transitionScene(layout, spread: spread, index: index, viewport: viewport,
-                                          identity: session.presentation, requireWholePage: true) else { return nil }
-        return .init(sections: spread?.plan.sections ?? [layout.chapter.spineIndex],
-                     viewport: scene.viewport, paper: UIColor(cgColor: scene.paperColor), draw: scene.draw)
-    }
-    #endif
 
     private var fixedFitsHorizontally: Bool {
         if let spread = session.fixedSpread {

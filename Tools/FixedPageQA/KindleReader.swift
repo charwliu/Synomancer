@@ -10,8 +10,19 @@ import Metal
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 900),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Kindle QA"
+        if ProcessInfo.processInfo.environment["TURN_HZ"] != nil {
+            // Ignore unrelated hardware input in this automated window only.
+            window.ignoresMouseEvents = true
+            _ = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .keyDown, .leftMouseDown]) {
+                $0.window === window ? nil : $0
+            }
+        }
         window.contentView = NSHostingView(rootView: KindleReader().environment(\.scenePhase, .active).frame(width: 760, height: 900))
         window.center()
+        if let hz = ProcessInfo.processInfo.environment["TURN_HZ"].flatMap(Int.init),
+           let screen = NSScreen.screens.first(where: { $0.maximumFramesPerSecond == hz }) {
+            window.setFrameOrigin(CGPoint(x: screen.frame.midX - 380, y: screen.frame.midY - 450))
+        }
         window.makeKeyAndOrderFront(nil)
         app.activate(ignoringOtherApps: true)
         withExtendedLifetime(window) { app.run() }
@@ -45,7 +56,7 @@ private struct KindleReader: View {
         UserDefaults.standard.set(false, forKey: "readerCloudSyncEnabled")
         let book = try await library.importBook(from: file)
         print("BOOK", book.format, size)
-        guard book.epubRevisionID == nil else { throw CocoaError(.fileReadCorruptFile) }
+        guard book.format == .epub || book.epubRevisionID == nil else { throw CocoaError(.fileReadCorruptFile) }
         let unsupported = EBookSession(library: library, readingLease: nil, metalAvailable: { false })
         await unsupported.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(),
                                location: { _, _, _ in }, restored: nil, external: { _ in })
@@ -58,7 +69,7 @@ private struct KindleReader: View {
         defer { reader.stop() }
         reader.setViewport(size)
         var settings = ReaderWebAppearance(columns: .single)
-        settings.pageTurnEffect = .instant
+        settings.pageTurnEffect = env["TURN_HZ"] == nil ? .instant : .curl
         await reader.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: settings,
                           location: { _, _, _ in }, restored: nil, external: { _ in })
         if let error = reader.error { print("OPEN", error) }
@@ -105,6 +116,32 @@ private struct KindleReader: View {
               references.allSatisfy({ $0.filter { $0 < 160 }.count > 40 }) else {
             print("EMPTY OR IDENTICAL PAGES")
             throw CocoaError(.fileReadCorruptFile)
+        }
+        if let hz = env["TURN_HZ"].flatMap(Int.init) {
+            guard NSApp.windows.first(where: { $0.title == "Kindle QA" })?.screen?.maximumFramesPerSecond == hz
+            else { throw CocoaError(.fileReadUnknown) }
+            config.minimumFrameInterval = CMTime(value: 1, timescale: 120)
+            config.pixelFormat = kCVPixelFormatType_32BGRA
+            config.queueDepth = 5
+            let observer = TurnObserver()
+            let stream = SCStream(filter: filter, configuration: config, delegate: nil)
+            try stream.addStreamOutput(observer, type: .screen, sampleHandlerQueue: DispatchQueue(label: "turn.capture"))
+            try await stream.startCapture()
+            try await Task.sleep(for: .milliseconds(400))
+            print("SCREEN", hz, footprint())
+            for turn in 0..<8 {
+                print("ARROW", turn, CACurrentMediaTime(), footprint())
+                reader.turnWithArrow(turn.isMultiple(of: 2))
+                print("DISPATCH", CACurrentMediaTime())
+                for _ in 0..<22 {
+                    try await Task.sleep(for: .milliseconds(20))
+                    print("MEM", footprint())
+                }
+                guard reader.pageIndex == (turn.isMultiple(of: 2) ? 1 : 0),
+                      try samples(await capture()) == references[1 - turn % 2] else { throw CocoaError(.fileReadUnknown) }
+            }
+            try await stream.stopCapture()
+            return
         }
         guard let layout = reader.layout, let range = layout.logicalRange(onPage: reader.pageIndex),
               range.count > 80 else { throw CocoaError(.fileReadUnknown) }
@@ -188,4 +225,21 @@ private func footprint() -> Int {
         }
     }
     return result == KERN_SUCCESS ? Int(info.phys_footprint) : 0
+}
+
+private final class TurnObserver: NSObject, SCStreamOutput {
+    nonisolated func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer,
+                            of type: SCStreamOutputType) {
+        guard let buffer = sampleBuffer.imageBuffer, CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { return }
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let bytes = CVPixelBufferGetBaseAddress(buffer)?.assumingMemoryBound(to: UInt8.self) else { return }
+        var hash: UInt64 = 0
+        let row = CVPixelBufferGetBytesPerRow(buffer)
+        for y in stride(from: 90, to: CVPixelBufferGetHeight(buffer) - 50, by: 23) {
+            for x in stride(from: 40, to: CVPixelBufferGetWidth(buffer) - 40, by: 19) {
+                hash = hash &* 31 &+ UInt64(bytes[y * row + x * 4 + 1])
+            }
+        }
+        print("CONTENT", sampleBuffer.presentationTimeStamp.seconds, hash)
+    }
 }

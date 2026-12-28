@@ -1,150 +1,200 @@
-#if os(iOS)
-import CoreImage
-import CoreImage.CIFilterBuiltins
-import SwiftUI
-import UIKit
+import MetalKit
 
+/// Both effects sample the same immutable page textures. Only the geometry differs.
 @MainActor
-final class ReaderWebPageCurl: UIImageView {
-    enum Sweep: String, Decodable {
-        case left, right, up, down
+final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
+    private struct Pipelines {
+        let queue: any MTLCommandQueue
+        let slide: any MTLRenderPipelineState
+        #if os(iOS)
+        let paper, shadow: any MTLRenderPipelineState
+        let depth: any MTLDepthStencilState
+        #endif
 
-        var angle: Float {
-            switch self {
-            case .left: .pi - 0.13
-            case .right: 0.13
-            case .up: .pi / 2 - 0.13
-            case .down: -.pi / 2 + 0.13
+        @MainActor init?() {
+            guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
+                  let library = try? device.makeLibrary(source: ReaderTurnMetalView.shader, options: nil)
+            else { return nil }
+            func pipeline(_ vertex: String, _ fragment: String, blend: Bool = false) -> (any MTLRenderPipelineState)? {
+                let spec = MTLRenderPipelineDescriptor()
+                spec.vertexFunction = library.makeFunction(name: vertex)
+                spec.fragmentFunction = library.makeFunction(name: fragment)
+                #if os(iOS)
+                spec.depthAttachmentPixelFormat = .depth32Float
+                #endif
+                let color = spec.colorAttachments[0]!
+                color.pixelFormat = .bgra8Unorm
+                color.isBlendingEnabled = blend
+                color.sourceRGBBlendFactor = .sourceAlpha
+                color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+                color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+                return try? device.makeRenderPipelineState(descriptor: spec)
             }
+            guard let slide = pipeline("flatVertex", "flatFragment") else { return nil }
+            self.queue = queue
+            self.slide = slide
+            #if os(iOS)
+            let depth = MTLDepthStencilDescriptor()
+            depth.depthCompareFunction = .lessEqual
+            depth.isDepthWriteEnabled = true
+            guard let paper = pipeline("paperVertex", "paperFragment"),
+                  let shadow = pipeline("shadowVertex", "shadowFragment", blend: true),
+                  let state = device.makeDepthStencilState(descriptor: depth) else { return nil }
+            self.paper = paper
+            self.shadow = shadow
+            self.depth = state
+            #endif
         }
     }
 
-    private static let context = CIContext(options: [.cacheIntermediates: false])
-    private let source: CIImage
-    private let originalSize: CGSize
-    private let filter = CIFilter.pageCurlWithShadowTransition()
-    private var displayLink: CADisplayLink?
-    private var startedAt: CFTimeInterval?
-    private var progress: Double = 0
+    private static let shared = Pipelines()
+    private let pipelines: Pipelines
+    private var source: ReaderTurnPage?
+    var destination: ReaderTurnPage?
+    private var shift: Float = 0
+    #if os(iOS)
+    private var mesh: ReaderPageCurlMesh?
+    #endif
 
-    init?(image: UIImage, covering surface: UIView) {
-        guard let pixels = image.cgImage else { return nil }
-        source = CIImage(cgImage: pixels)
-        originalSize = surface.bounds.size
-        super.init(frame: surface.bounds)
-        self.image = image
-        contentMode = .scaleToFill
+    static func prepare() { _ = shared }
+
+    static func tune(_ link: CADisplayLink, maximum: Int) {
+        let hz = Float(min(120, max(1, maximum)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, hz), maximum: hz, preferred: hz)
+    }
+
+    init?(page: ReaderTurnPage, frame: CGRect) {
+        guard let pipelines = Self.shared, pipelines.queue.device.registryID == page.texture.device.registryID else { return nil }
+        self.pipelines = pipelines
+        source = page
+        super.init(frame: frame, device: pipelines.queue.device)
+        colorPixelFormat = .bgra8Unorm
+        clearColor = MTLClearColorMake(0, 0, 0, 0)
+        #if os(iOS)
+        depthStencilPixelFormat = .depth32Float
+        isOpaque = false
+        layer.isOpaque = false
         isUserInteractionEnabled = false
-        accessibilityElementsHidden = true
-        autoresizingMask = [.flexibleHeight, .flexibleWidth]
-        surface.addSubview(self)
+        #else
+        layer?.isOpaque = false
+        #endif
+        isPaused = true
+        enableSetNeedsDisplay = false
+        delegate = self
     }
 
-    required init?(coder: NSCoder) { nil }
+    required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
 
-    func reveal(_ image: UIImage, sweep: Sweep, paper: UIColor) {
-        guard superview != nil, bounds.size == originalSize, !UIAccessibility.isReduceMotionEnabled,
-              let pixels = image.cgImage, pixels.width == Int(source.extent.width),
-              pixels.height == Int(source.extent.height) else { finish(); return }
-        filter.inputImage = source
-        filter.targetImage = CIImage(cgImage: pixels)
-        filter.backsideImage = CIImage(color: CIColor(color: paper)).cropped(to: source.extent)
-        filter.extent = source.extent
-        filter.angle = sweep.angle
-        filter.radius = Float(min(source.extent.width, source.extent.height) * 0.07)
-        filter.shadowSize = filter.radius * 0.55
-        filter.shadowAmount = 0.55
-        filter.shadowExtent = source.extent
-        let link = CADisplayLink(target: self, selector: #selector(drawFrame(_:)))
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 30, preferred: 30)
-        displayLink = link
-        link.add(to: .main, forMode: .common)
+    #if os(iOS)
+    func present(_ mesh: ReaderPageCurlMesh) {
+        self.mesh = mesh
+        draw()
+    }
+    #else
+    override var isOpaque: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func reuse(_ page: ReaderTurnPage, in bounds: CGRect) {
+        frame = bounds
+        source = page
+        isHidden = false
     }
 
-    func finish() {
-        displayLink?.invalidate()
-        displayLink = nil
-        removeFromSuperview()
+    func retire() {
+        isHidden = true
+        source = nil
+        destination = nil
     }
 
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window == nil {
-            displayLink?.invalidate()
-            displayLink = nil
+    func slide(by distance: CGFloat) {
+        guard bounds.width > 0 else { return }
+        let scale = window?.backingScaleFactor ?? 1
+        shift = Float((distance * scale).rounded() / (bounds.width * scale))
+        draw()
+    }
+    #endif
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+
+    func draw(in view: MTKView) {
+        guard let source, let pass = currentRenderPassDescriptor, let drawable = currentDrawable,
+              let command = pipelines.queue.makeCommandBuffer(),
+              let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
+        func bind(_ page: ReaderTurnPage) {
+            var region = page.region, paper = page.paper
+            encoder.setFragmentTexture(page.texture, index: 0)
+            encoder.setFragmentBytes(&paper, length: MemoryLayout.size(ofValue: paper), index: 0)
+            encoder.setFragmentBytes(&region, length: MemoryLayout.size(ofValue: region), index: 1)
         }
+        func flat(_ page: ReaderTurnPage, offset: Float) {
+            var position = offset
+            encoder.setRenderPipelineState(pipelines.slide)
+            encoder.setVertexBytes(&position, length: MemoryLayout<Float>.stride, index: 0)
+            bind(page)
+            encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        }
+        if let destination { flat(destination, offset: 0) }
+        #if os(iOS)
+        if let mesh, !mesh.vertices.isEmpty, let buffer = mesh.vertices.withUnsafeBytes({ bytes in
+            bytes.baseAddress.flatMap { pipelines.queue.device.makeBuffer(bytes: $0, length: bytes.count) }
+        }) {
+            encoder.setVertexBuffer(buffer, offset: 0, index: 0)
+            encoder.setRenderPipelineState(pipelines.shadow)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mesh.vertices.count)
+            encoder.setRenderPipelineState(pipelines.paper)
+            encoder.setDepthStencilState(pipelines.depth)
+            bind(source)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: mesh.vertices.count)
+        }
+        #else
+        flat(source, offset: shift)
+        #endif
+        encoder.endEncoding()
+        command.addCompletedHandler { [front = source.lease, back = destination?.lease] _ in
+            withExtendedLifetime((front, back)) {}
+        }
+        command.present(drawable)
+        command.commit()
     }
 
-    @objc private func drawFrame(_ link: CADisplayLink) {
-        guard bounds.size == originalSize, !UIAccessibility.isReduceMotionEnabled else { finish(); return }
-        if startedAt == nil { startedAt = link.timestamp }
-        let elapsed = (link.targetTimestamp - (startedAt ?? link.timestamp)) / 0.37
-        // Keep an intermediate frame visible even if the first GPU render stalls.
-        progress = min(elapsed, progress + 0.20)
-        guard progress < 1 else { finish(); return }
-        let time = max(0, progress)
-        filter.time = Float(time * time * (3 - 2 * time))
-        guard let output = filter.outputImage,
-              let frame = Self.context.createCGImage(output, from: source.extent) else { finish(); return }
-        image = UIImage(cgImage: frame)
+    private static let shader = """
+    #include <metal_stdlib>
+    using namespace metal;
+    struct Flat { float4 position [[position]]; float2 uv; };
+    vertex Flat flatVertex(uint i [[vertex_id]], constant float &offset [[buffer(0)]]) {
+        float2 uv = float2(i & 1, i >> 1);
+        return {float4(2 * (uv.x + offset) - 1, 1 - 2 * uv.y, 0, 1), uv};
     }
+    float4 readPage(texture2d<float> page, float2 uv, float4 region, float4 paper) {
+        float2 coord = (uv - region.xy) / region.zw;
+        constexpr sampler pixel(filter::linear, address::clamp_to_edge);
+        return all(coord >= 0) && all(coord <= 1) ? page.sample(pixel, coord) : paper;
+    }
+    fragment float4 flatFragment(Flat in [[stage_in]], texture2d<float> page [[texture(0)]],
+                                  constant float4 &paper [[buffer(0)]], constant float4 &region [[buffer(1)]]) {
+        return readPage(page, in.uv, region, paper);
+    }
+    struct Vertex { float4 positionAndNormal; float2 uv; };
+    struct Varying { float4 position [[position]]; float2 uv; float normal; float elevation; };
+    vertex Varying paperVertex(const device Vertex *mesh [[buffer(0)]], uint i [[vertex_id]]) {
+        Vertex v = mesh[i];
+        return { float4(v.positionAndNormal.xyz, 1), v.uv, v.positionAndNormal.w, 0.5 - v.positionAndNormal.z };
+    }
+    vertex Varying shadowVertex(const device Vertex *mesh [[buffer(0)]], uint i [[vertex_id]]) {
+        Vertex v = mesh[i];
+        float height = 0.5 - v.positionAndNormal.z;
+        float2 offset = float2(0.45, -0.38) * height;
+        return { float4(v.positionAndNormal.xy + offset, 0.9, 1), v.uv, v.positionAndNormal.w, height };
+    }
+    fragment float4 paperFragment(Varying in [[stage_in]], texture2d<float> paper [[texture(0)]],
+                                  constant float4 &backside [[buffer(0)]], constant float4 &region [[buffer(1)]]) {
+        float3 color = readPage(paper, in.uv, region, backside).rgb;
+        if (in.normal < 0) color = mix(backside.rgb, color, 0.36);
+        float curvature = sqrt(saturate(1 - in.normal * in.normal));
+        return float4(color * (1 - 0.26 * curvature), 1);
+    }
+    fragment float4 shadowFragment(Varying in [[stage_in]]) {
+        return float4(0, 0, 0, 0.28 * smoothstep(0.0, 0.07, in.elevation));
+    }
+    """
 }
-
-/// A viewport-sized transition keeps the two pages of a fixed-layout spread in one curl.
-struct EBookFixedPageCurl: UIViewRepresentable {
-    struct Scene {
-        let sections: [Int]
-        let viewport: CGSize
-        let paper: UIColor
-        let draw: (CGContext) -> Void
-
-        func snapshot(scale: CGFloat) -> UIImage {
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(scale, 4096 / max(viewport.width, viewport.height))
-            format.opaque = true
-            return UIGraphicsImageRenderer(size: viewport, format: format).image { rendering in
-                let context = rendering.cgContext
-                context.setFillColor(UIColor.systemBackground.cgColor)
-                context.fill(CGRect(origin: .zero, size: viewport))
-                draw(context)
-            }
-        }
-    }
-
-    let scene: Scene?
-    let turnRight: Bool?
-
-    func makeUIView(context: Context) -> Surface {
-        let surface = Surface(frame: .zero)
-        surface.isUserInteractionEnabled = false
-        surface.isOpaque = false
-        return surface
-    }
-
-    func updateUIView(_ surface: Surface, context: Context) {
-        surface.configure(scene, turnRight: turnRight)
-    }
-
-    final class Surface: UIView {
-        private var scene: Scene?
-        private weak var curl: ReaderWebPageCurl?
-
-        func configure(_ next: Scene?, turnRight: Bool?) {
-            let previous = scene
-            scene = next
-            guard let previous, let next, previous.viewport == next.viewport,
-                  abs(bounds.width - next.viewport.width) < 1, abs(bounds.height - next.viewport.height) < 1,
-                  window != nil, !UIAccessibility.isReduceMotionEnabled else {
-                curl?.finish()
-                return
-            }
-            guard previous.sections != next.sections else { return }
-            curl?.finish()
-            guard let turnRight else { return }
-            let overlay = ReaderWebPageCurl(image: previous.snapshot(scale: traitCollection.displayScale), covering: self)
-            curl = overlay
-            overlay?.reveal(next.snapshot(scale: traitCollection.displayScale), sweep: turnRight ? .left : .right, paper: next.paper)
-        }
-    }
-}
-#endif

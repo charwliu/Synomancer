@@ -272,3 +272,106 @@ outlier did not recur. In that order, peak samples were 1565.7 / 1598.8,
 1559.3 / 1602.2 and 1381.9 / 1390.6 MiB. Growth was 16.6 / 3.1,
 22.4 / 1.1 and 10.5 / 0.0 MiB. The repeat again shows a cost in absolute
 residency and a reduction in turn-time growth. All 12 RGB pairs matched.
+
+## Shared Metal page transitions on macOS and iPad
+
+The reflow readers now hand the immutable Metal frame and its viewport
+mapping to a shared Metal view. It retains the frame through command
+completion, including the destination of a drag. macOS slides a flat
+sheet over the live page with display-linked smoothstep timing. iPad keeps
+the curled mesh, reverse shading and shadow. Only the reading surface moves.
+The Mac overlay survives the transient absence of a published frame and
+reuses its view across turns, releasing both page references when hidden.
+A scene requires a sampleable texture. When one is unavailable, when
+motion is reduced or when instant turns are selected, navigation can
+proceed without a transition. No screenshot or Quartz page rendering is
+needed by the new effects.
+
+### Measurement
+
+Run `TURN_HZ=120 KINDLE_SECTION=8 KINDLE_FILE=... bash Tools/FixedPageQA/kindle.sh`
+on a Mac with a matching display, then repeat with 60. Each run imports an
+original into an isolated library. The QA window hosts the native session
+and reading surface at 760 × 900 pt, 2×. It uses the same first two pages
+and reference captures as the instant test. For EPUB use the original
+fourth edition of Physically Based Rendering, section 9. This harness
+does not include the full library UI or full-window reader chrome.
+
+For each screen and title, eight alternating arrow commands followed two
+warm-up turns. ScreenCaptureKit sampled the window at a requested 120 Hz.
+We hashed a grid of green-channel samples inside the content area and
+compared successive hashes using presentation timestamps in the first
+300 ms. Each settled page also had to match its reference grid and index.
+We excluded exploratory runs with unexpected navigation during warm-up.
+The final harness ignores unrelated pointer and keyboard input in the QA
+window. The comparison used the same isolated Metal reader baseline as
+the cache tests with animation enabled. Builds running in parallel may
+affect scheduling.
+
+Dispatch measures synchronous session work. First and last change are
+relative to arrow dispatch, excluding physical keyboard latency. Observed
+fps is the number of intervals between changed samples divided by their
+total duration within turns. For each such interval we estimate missed
+updates as max(0, round(interval × nominal Hz) − 1). Window timestamps can
+jitter or coalesce and ProMotion is adaptive. These are capture estimates,
+not physical scanout or GPU drop counters. The measured rate can slightly
+exceed the nominal refresh rate. A single change supplies no intervals.
+
+Process physical footprint includes graphics allocations and capture,
+sampled before the loop and about every 20 ms. Growth is peak minus start.
+Extra growth measures how far later turns exceeded the first turn's peak.
+Memory summaries use medians across books. Run `turn_metrics.py` on the
+result directories for one version at a time.
+
+### Results
+
+The Mac with a 120 Hz built-in screen ran all nine titles. A 60 Hz external
+screen ran the first five titles, covering EPUB, MOBI6, AZW3 and dual-format
+KF8. All 224 measured turns landed on the expected pages. The old overlay
+was removed when the scene briefly became nil during publication. Despite
+animation being enabled, we saw one content change per turn on every old
+run. Its animation fps and missed intervals are therefore unavailable.
+
+| Hz | Build | Turns | Changes | Dispatch ms | First ms | Last ms | Observed fps | Missed / intervals | Peak MiB | Growth MiB | Extra MiB |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 120 | Old | 72 | 72 | 2.13 | 20.93 | 20.93 | — | — | 1400.3 | 88.1 | 75.2 |
+| 120 | New | 72 | 1572 | 0.42 | 20.45 | 222.05 | 103.4 | 84 / 1584 | 1594.4 | 229.7 | 1.3 |
+| 60 | Old | 40 | 40 | 2.20 | 21.35 | 21.35 | — | — | 1351.7 | 84.3 | 73.4 |
+| 60 | New | 40 | 529 | 0.42 | 25.37 | 225.28 | 61.1 | 1 / 490 | 1557.3 | 227.8 | 0.7 |
+
+The transition now has intermediate frames. First visible change was
+similar on the built-in screen and 4.02 ms later on the external screen.
+The effect takes about 0.22 s to finish visibly. Reuse limited growth
+after the first measured turn, but peak footprint was substantially
+higher on both screens. This comparison cannot isolate the cost of
+the drawable pool from other graphics and window-capture allocations.
+
+Pairs below are old / new. Cadence columns cover the new version.
+
+| Hz | Original | First ms | Peak MiB | fps | Missed / intervals |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 120 | Physically Based Rendering, 4e | 19.91 / 17.38 | 1449.1 / 1651.1 | 99.5 | 17 / 179 |
+| 120 | 国富论 | 18.66 / 18.42 | 1380.6 / 1438.6 | 107.0 | 5 / 176 |
+| 120 | Automate the Boring Stuff | 22.02 / 18.84 | 1494.2 / 1673.9 | 101.3 | 10 / 177 |
+| 120 | 历史深处的民国壹晚清 | 20.86 / 19.57 | 1433.4 / 1489.3 | 106.8 | 6 / 179 |
+| 120 | 大明王朝的七张面孔 | 20.79 / 20.87 | 1385.9 / 1572.5 | 100.0 | 13 / 175 |
+| 120 | 14 Habits of Highly Productive Developers | 22.75 / 19.47 | 1425.4 / 1597.3 | 99.1 | 16 / 175 |
+| 120 | Practical SQL | 21.79 / 22.02 | 1360.5 / 1594.4 | 103.3 | 9 / 175 |
+| 120 | Financially Forward | 22.67 / 27.04 | 1400.3 / 1545.3 | 105.2 | 6 / 171 |
+| 120 | The Master Money Blueprint | 21.52 / 21.36 | 1387.1 / 1617.2 | 108.3 | 2 / 177 |
+| 60 | Physically Based Rendering, 4e | 23.82 / 19.39 | 1351.7 / 1568.4 | 62.1 | 0 / 102 |
+| 60 | 国富论 | 19.69 / 20.67 | 1343.0 / 1531.4 | 61.1 | 1 / 100 |
+| 60 | Automate the Boring Stuff | 20.52 / 26.96 | 1502.1 / 1388.9 | 60.3 | 0 / 96 |
+| 60 | 历史深处的民国壹晚清 | 21.60 / 27.50 | 1329.7 / 1595.8 | 60.6 | 0 / 96 |
+| 60 | 大明王朝的七张面孔 | 20.96 / 27.58 | 1433.8 / 1557.3 | 61.1 | 0 / 96 |
+
+All 42 pairs of settled page images (first, second and return) matched
+pixel-for-pixel below the title bar. An additional PBRT window capture
+showed the outgoing text sliding over the arriving illustration. The
+standalone Mac test exercised 24 rapid forward/back commands and the
+nil-scene handoff. The geometry test checked 300 curl meshes with maximum
+anchor error below 0.000033 pt. No physical iPad cadence was measured.
+
+The signed macOS Release and unsigned generic iPad Release built successfully
+from isolated sources. The iPad build included the separate highlight guard
+fix and a fresh device speech library from the adjacent KernStride checkout.

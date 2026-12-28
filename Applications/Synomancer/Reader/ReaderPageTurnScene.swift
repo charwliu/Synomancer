@@ -1,5 +1,14 @@
 import CoreGraphics
 import Foundation
+import Metal
+
+/// The lease keeps the MVG tile out of the reuse pool until GPU completion.
+struct ReaderTurnPage {
+    let texture: any MTLTexture
+    let lease: any Sendable
+    let region: SIMD4<Float>
+    let paper: SIMD4<Float>
+}
 
 /// The same native page drawing used for the live view, captured only when a turn starts.
 struct ReaderPageTurnScene {
@@ -49,8 +58,15 @@ struct ReaderPageTurnScene {
     }
 }
 
+struct ReaderMetalTurnScene {
+    let identity: UUID
+    let viewport: CGSize
+    let paper: CGRect
+    let page: ReaderTurnPage
+}
+
 struct ReaderPageTurnDestination {
-    let scene: ReaderPageTurnScene
+    let scene: ReaderMetalTurnScene
     /// A prepared destination can be published once its origin is still the displayed page.
     let commit: @MainActor () -> Bool
 }

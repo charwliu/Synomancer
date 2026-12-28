@@ -3,9 +3,8 @@ import AppKit
 import SwiftUI
 
 struct ReaderSlidingPageTurn: NSViewRepresentable {
-    let scene: ReaderPageTurnScene?
+    let scene: ReaderMetalTurnScene?
     let animate: Bool
-    var windowTurn = false
     var vertical = false
     var acceptsScrollAt: ((NSPoint) -> Bool)? = nil
     let canTurn: (Bool) -> Bool
@@ -18,7 +17,7 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
     func makeNSView(context: Context) -> Surface { Surface(frame: .zero) }
 
     func updateNSView(_ surface: Surface, context: Context) {
-        surface.configure(scene, animate: animate, windowTurn: windowTurn, vertical: vertical, acceptsScrollAt: acceptsScrollAt,
+        surface.configure(scene, animate: animate, vertical: vertical, acceptsScrollAt: acceptsScrollAt,
                           tracksPagePaint: tracksPagePaint, paintedPresentation: paintedPresentation,
                           canTurn: canTurn, directTurn: directTurn, destination: destination)
         configureCommands(scene == nil || !animate ? nil : { [weak surface] right in surface?.turn(right: right) ?? false })
@@ -36,14 +35,14 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
         }
 
         private struct Settlement {
-            let start: TimeInterval
+            var start: TimeInterval?
             let from: CGFloat
             let to: CGFloat
             let commit: Bool
         }
 
         private let thresholds = ReaderPageTurnMotion.SlideThresholds()
-        private var scene: ReaderPageTurnScene?
+        private var scene: ReaderMetalTurnScene?
         private var canTurn: ((Bool) -> Bool)?
         private var directTurn: ((Bool) -> Void)?
         private var animateTurns = false
@@ -55,8 +54,7 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
         private var lockedGesture = false
         private var right: Bool?
         private var travel: CGFloat = 0
-        private var origin: NSImage?
-        private var revealing: NSImage?
+        private var metal: ReaderTurnMetalView?
         private var target: ReaderPageTurnDestination?
         private var preparation: Task<Void, Never>?
         private var waitingForDestination = false
@@ -64,46 +62,15 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
         private var handoff: Task<Void, Never>?
         private var tracksPagePaint = false
         private var settlement: Settlement?
-        private var timer: Timer?
+        private var clock: CADisplayLink?
+        private var revealingLivePage = false
+        private var extent: CGFloat { vertical ? bounds.height : bounds.width }
 
         override var isFlipped: Bool { true }
 
-        private final class WindowSheet: NSView {
-            weak var owner: Surface?
-            override var isFlipped: Bool { true }
-            override func hitTest(_ point: NSPoint) -> NSView? { nil }
-            override func draw(_ dirtyRect: NSRect) { owner?.drawTurn(in: bounds) }
-        }
-
-        private var windowTurn = false
-        private var sheet: WindowSheet?
-        private var windowImage: CGImage?
-        private var pageOrigin = CGPoint.zero
-        private var revealingLivePage = false
-        private var extent: CGFloat {
-            let frame = sheet?.bounds ?? bounds
-            return vertical ? frame.height : frame.width
-        }
-
-        private func captureWindow() -> CGImage? {
-            guard windowTurn, let window, let root = window.contentView?.superview,
-                  !root.bounds.isEmpty, let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds) else { return nil }
-            root.cacheDisplay(in: root.bounds, to: bitmap)
-            guard let image = bitmap.cgImage else { return nil }
-            let overlay = WindowSheet(frame: root.bounds)
-            overlay.owner = self
-            overlay.wantsLayer = true
-            overlay.setAccessibilityElement(false)
-            root.addSubview(overlay, positioned: .above, relativeTo: nil)
-            sheet = overlay
-            windowImage = image
-            pageOrigin = ReaderPageTurnMotion.pixelAligned(convert(bounds, to: overlay).origin, scale: window.backingScaleFactor)
-            return image
-        }
-
         private func redraw() {
-            if let sheet { sheet.needsDisplay = true }
-            else { needsDisplay = true }
+            guard let right else { return }
+            metal?.slide(by: right ? -travel : travel)
         }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -113,12 +80,16 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             if window == nil { stop() }
         }
 
-        func configure(_ next: ReaderPageTurnScene?, animate: Bool, windowTurn: Bool, vertical: Bool,
+        func configure(_ next: ReaderMetalTurnScene?, animate: Bool, vertical: Bool,
                        acceptsScrollAt: ((NSPoint) -> Bool)?, tracksPagePaint: Bool, paintedPresentation: UUID?,
                        canTurn: @escaping (Bool) -> Bool,
                        directTurn: @escaping (Bool) -> Void, destination: @escaping (Bool) async -> ReaderPageTurnDestination?) {
+            // A page change temporarily unpublishes the old frame. Its lease
+            // belongs to the running transition until the new frame arrives.
+            if revealingLivePage, next == nil, animate, window != nil { return }
+            if next != nil, animate { ReaderTurnMetalView.prepare() }
             if scene?.viewport != next?.viewport || animateTurns != animate || self.vertical != vertical
-                || self.windowTurn != windowTurn || next == nil
+                || next == nil
                 || self.tracksPagePaint != tracksPagePaint {
                 reset()
             } else if let committedOrigin, tracksPagePaint {
@@ -126,7 +97,6 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             } else if !revealingLivePage, scene?.identity != next?.identity {
                 reset()
             }
-            self.windowTurn = windowTurn
             scene = next
             animateTurns = animate
             self.vertical = vertical
@@ -148,6 +118,8 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
             reset()
+            metal?.removeFromSuperview()
+            metal = nil
         }
 
         func turn(right: Bool) -> Bool {
@@ -167,13 +139,20 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
 
         private func begin(right: Bool, command: Bool = false) -> Bool {
             guard let scene, canTurn?(right) == true else { return false }
-            let image = animateTurns ? captureWindow() ?? snapshot(scene) : nil
-            if animateTurns, image == nil { return false }
+            if !animateTurns {
+                self.right = right
+                return true
+            }
+            if let metal {
+                metal.reuse(scene.page, in: bounds)
+            } else {
+                guard let overlay = ReaderTurnMetalView(page: scene.page, frame: bounds) else { return false }
+                metal = overlay
+                addSubview(overlay)
+            }
             self.right = right
             travel = 0
-            guard let image else { return true }
-            origin = NSImage(cgImage: image, size: sheet?.bounds.size ?? scene.viewport)
-            if command, tracksPagePaint, !vertical {
+            if command, tracksPagePaint {
                 revealingLivePage = true
                 redraw()
                 return true
@@ -182,30 +161,14 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
                 guard let self else { return }
                 let next = await destination?(right)
                 guard !Task.isCancelled, self.right != nil else { return }
-                // Slide the captured window off the live destination, with no second bitmap handoff.
-                if command, sheet != nil, let next {
-                    revealingLivePage = true
-                    if !next.commit() { reset(); return }
-                } else {
-                    target = next
-                    if let next, let image = snapshot(next.scene) {
-                        revealing = NSImage(cgImage: image, size: sheet?.bounds.size ?? next.scene.viewport)
-                    }
-                }
+                target = next
+                metal?.destination = next?.scene.page
                 preparation = nil
                 redraw()
-                if waitingForDestination { settle(commit: revealingLivePage || revealing != nil) }
+                if waitingForDestination { settle(commit: revealingLivePage || metal?.destination != nil) }
             }
             redraw()
             return true
-        }
-
-        private func snapshot(_ scene: ReaderPageTurnScene) -> CGImage? {
-            let scale = window?.backingScaleFactor ?? 2
-            if let windowImage, let sheet {
-                return scene.framed(in: windowImage, size: sheet.bounds.size, pageOrigin: pageOrigin).snapshot(scale: scale)
-            }
-            return scene.snapshot(scale: scale)
         }
 
         private func receive(_ event: NSEvent) -> NSEvent? {
@@ -285,22 +248,28 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
                 return
             }
             waitingForDestination = false
-            let commit = commit && (revealingLivePage || revealing != nil)
-            settlement = Settlement(start: ProcessInfo.processInfo.systemUptime,
-                                    from: travel, to: commit ? extent : 0, commit: commit)
-            let timer = Timer(timeInterval: 1 / 60, target: self, selector: #selector(animate), userInfo: nil, repeats: true)
-            self.timer = timer
-            RunLoop.main.add(timer, forMode: .common)
+            let commit = commit && (revealingLivePage || metal?.destination != nil)
+            settlement = Settlement(start: nil, from: travel, to: commit ? extent : 0, commit: commit)
+            let link = displayLink(target: self, selector: #selector(animate(_:)))
+            ReaderTurnMetalView.tune(link, maximum: window?.screen?.maximumFramesPerSecond ?? 60)
+            clock = link
+            link.add(to: .main, forMode: .common)
         }
 
-        @objc private func animate() {
-            guard let settlement else { reset(); return }
-            let progress = min(1, (ProcessInfo.processInfo.systemUptime - settlement.start) / (settlement.commit ? 0.24 : 0.19))
-            travel = settlement.from + (settlement.to - settlement.from) * (1 - pow(1 - progress, 3))
+        @objc private func animate(_ link: CADisplayLink) {
+            guard var settlement else { reset(); return }
+            if settlement.start == nil {
+                settlement.start = link.timestamp
+                self.settlement = settlement
+            }
+            let elapsed = link.targetTimestamp - (settlement.start ?? link.timestamp)
+            let progress = min(1, max(0, elapsed / (settlement.commit ? 0.24 : 0.19)))
+            let eased = progress * progress * (3 - 2 * progress)
+            travel = settlement.from + (settlement.to - settlement.from) * eased
             redraw()
             if progress >= 1 {
-                timer?.invalidate()
-                timer = nil
+                clock?.invalidate()
+                clock = nil
                 if settlement.commit && !revealingLivePage { finishCommittedTurn() }
                 else { reset() }
             }
@@ -322,60 +291,11 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             }
         }
 
-        override func draw(_ dirtyRect: NSRect) {
-            if sheet == nil { drawTurn(in: bounds) }
-        }
-
-        private func drawTurn(in bounds: CGRect) {
-            guard let right, let origin, let scene, extent > 0 else { return }
-            let width = bounds.width
-            let height = bounds.height
-            let scale = window?.backingScaleFactor ?? 1
-            func aligned(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
-            if revealingLivePage {
-                let dx = aligned(right ? -travel : travel)
-                origin.draw(in: bounds.offsetBy(dx: dx, dy: 0), from: .zero, operation: .sourceOver,
-                            fraction: 1, respectFlipped: true, hints: nil)
-                return
-            }
-            let fraction = travel / extent
-            // While the target is prepared, keep the source fixed. After committing,
-            // keep the target still until the native drawing has replaced the preview.
-            if committedOrigin != nil || revealing == nil || travel == 0 || travel >= extent {
-                let still = committedOrigin != nil || travel >= extent ? revealing ?? origin : origin
-                still.draw(in: bounds, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-                return
-            }
-            let foreground = right ? origin : revealing
-            let background = right ? revealing : origin
-            var positions = ReaderPageTurnMotion.slidePageOrigins(width: extent, travel: travel, right: right)
-            positions = (aligned(positions.foreground), aligned(positions.background))
-            let seam = positions.foreground + extent
-
-            NSGraphicsContext.saveGraphicsState()
-            defer { NSGraphicsContext.restoreGraphicsState() }
-            NSBezierPath(rect: bounds).addClip()
-            NSColor(cgColor: scene.paperColor)?.setFill()
-            NSBezierPath(rect: bounds).fill()
-            background?.draw(in: bounds.offsetBy(dx: vertical ? 0 : positions.background, dy: vertical ? positions.background : 0),
-                             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            NSColor.black.withAlphaComponent(0.16 * min(1, fraction * 8, (1 - fraction) * 8)).setFill()
-            NSBezierPath(rect: bounds).fill()
-            let shadow = vertical ? CGRect(x: 0, y: seam, width: width, height: 20)
-                : CGRect(x: seam, y: 0, width: 20, height: height)
-            NSGradient(starting: .black.withAlphaComponent(0.19), ending: .clear)?
-                .draw(in: shadow, angle: vertical ? 90 : 0)
-            foreground?.draw(in: bounds.offsetBy(dx: vertical ? 0 : positions.foreground, dy: vertical ? positions.foreground : 0),
-                             from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-        }
-
         private func reset() {
-            sheet?.removeFromSuperview()
-            sheet = nil
-            windowImage = nil
+            metal?.retire()
             revealingLivePage = false
-            timer?.invalidate()
-            timer = nil
+            clock?.invalidate()
+            clock = nil
             preparation?.cancel()
             preparation = nil
             handoff?.cancel()
@@ -385,8 +305,6 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             waitingForDestination = false
             settlement = nil
             right = nil
-            origin = nil
-            revealing = nil
             travel = 0
             redraw()
         }

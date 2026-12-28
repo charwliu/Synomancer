@@ -1,7 +1,7 @@
 #!/bin/bash
 # Local macOS Release reader with a separate library. Run from the repository root.
 set -euo pipefail
-: "${KINDLE_FILE:?Set KINDLE_FILE to an AZW3 or MOBI original}"
+: "${KINDLE_FILE:?Set KINDLE_FILE to an EPUB, AZW3 or MOBI original}"
 test -f "$KINDLE_FILE"
 mkdir -p .build
 base=$(mktemp -d "$PWD/.build/KindleQA.XXXXXXXX")
@@ -30,4 +30,8 @@ awk '$1 == "PAGE" && $2 == 1 && $7 > 0 { found = 1 } END { exit !found }' "$KIND
 for i in 0 1 2 3; do test -s "$KINDLE_OUTPUT/page-$i.png"; done
 grep -q '^NO_METAL rejected$' "$KINDLE_OUTPUT/reader.log"
 grep -q '^METAL true$' "$KINDLE_OUTPUT/reader.log"
-for name in drag clear green removed; do test -s "$KINDLE_OUTPUT/$name.png"; done
+if [[ -n "${TURN_HZ:-}" ]]; then
+    python3 Tools/FixedPageQA/turn_metrics.py "$KINDLE_OUTPUT"
+else
+    for name in drag clear green removed; do test -s "$KINDLE_OUTPUT/$name.png"; done
+fi

@@ -1,7 +1,7 @@
 
 extension EBookSession {
     func kindleProbe(section: Int?) async throws {
-        guard let package, requiresMetal, package is KF8ReflowPublication || package is MOBI6Publication else {
+        guard let package, requiresMetal, package is KF8ReflowPublication || package is MOBI6Publication || package is EPUBPackage else {
             throw CocoaError(.fileReadCorruptFile)
         }
         print("NATIVE", type(of: package), package.spine.count)
