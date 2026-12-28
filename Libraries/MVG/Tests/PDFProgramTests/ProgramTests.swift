@@ -4831,6 +4831,72 @@ final class ProgramTests: XCTestCase {
             state: "/ca .5 /BM /Multiply", form: "/Half gs 0 0 10 10 re f")))
     }
 
+    @MainActor func testStrokeAdjustmentOnAbsolutePixelGrid() async throws {
+        func sample(_ body: String, rotation: Int = 0) -> Data {
+            fixture(body, rotation: rotation, annotation: """
+                /Resources << /ExtGState << /On << /SA true >> /Off << /SA false >> >> >>
+                """)
+        }
+        func pixels(_ tile: PDFReplayTile) -> [UInt8] {
+            let t = tile.texture
+            var bytes = [UInt8](repeating: 0, count: t.width * t.height * 4)
+            t.getBytes(&bytes, bytesPerRow: t.width * 4, from: MTLRegionMake2D(0, 0, t.width, t.height), mipmapLevel: 0)
+            return bytes
+        }
+        let body = ".85 w 20.21 15 m 20.21 35 l 20.21 60 l S 30 40.19 m 72 40.19 l S"
+        let source = sample("/On gs " + body)
+        let renderer = try PDFMetalDocument(data: source)
+        for (scale, width) in [(1, 1), (2, 2), (4, 3)] {
+            let w = 80 * scale, h = 60 * scale
+            let size = CGSize(width: w, height: h)
+            let full = pixels(try await renderer.render(page: 1, pixels: size))
+            func check(_ row: [UInt8]) {
+                XCTAssertEqual(row.filter { $0 == 0 }.count, width)
+                XCTAssertTrue(row.allSatisfy { $0 == 0 || $0 == 255 })
+            }
+            for y in [17, 46] {
+                check((0..<w).map { full[(y * scale * w + $0) * 4] })
+            }
+            check((0..<h).map { full[($0 * w + 40 * scale) * 4] })
+            let region = CGRect(x: 7, y: 9, width: w - 16, height: h - 18)
+            let tile = pixels(try await renderer.render(page: 1, pixels: size, region: region))
+            let stride = Int(region.width) * 4
+            for y in 0..<Int(region.height) {
+                let offset = ((y + 9) * w + 7) * 4
+                XCTAssertEqual(Array(tile[(y * stride)..<((y + 1) * stride)]), Array(full[offset..<(offset + stride)]))
+            }
+        }
+        func image(_ bytes: Data) async throws -> Data {
+            let page = try await PDFMetalDocument(data: bytes).pageImage(page: 1, width: 80)
+            return try XCTUnwrap(page.dataProvider?.data) as Data
+        }
+        let adjusted = try await image(source)
+        let original = try await image(sample(body))
+        let restored = try await image(sample("q /On gs Q " + body))
+        let reset = try await image(sample("/On gs /Off gs " + body))
+        XCTAssertNotEqual(adjusted, original)
+        XCTAssertEqual(restored, original)
+        XCTAssertEqual(reset, original)
+        let dashed = try await image(sample("/On gs 2 0 0 1 0 0 cm 0 w [3 2] 0 d 10 40.2 m 35 40.2 l S"))
+        let expected = try await image(fixture("1 w [6 4] 0 d 20 40.5 m 70 40.5 l S"))
+        XCTAssertEqual(dashed, expected)
+        let box = try await image(sample("/On gs 2 0 0 1 0 0 cm .8 w 10.1 20.2 15 20 re S"))
+        let reference = try await image(fixture("2 0 0 1 0 0 cm 1 w 10 20.5 15 20 re S"))
+        XCTAssertEqual(box, reference)
+        let semantic = try program(source)
+        let baseline = try program(sample(body))
+        XCTAssertEqual(semantic.commands.count, baseline.commands.count)
+        for (a, b) in zip(semantic.commands, baseline.commands) {
+            if case .path(let path, let paint) = a, case .path(let other, _) = b {
+                XCTAssertEqual(path, other)
+                XCTAssertEqual(paint.style?.width, 0.85)
+            }
+        }
+        let copy = try PDFRedactedCopy(source: source, pageCount: 1,
+            regions: [1: [CGRect(x: 72, y: 56, width: 4, height: 5)]], style: .erase)
+        _ = try await image(copy.data)
+    }
+
     @MainActor func testExtendedStrokeStateAndRestore() async throws {
         func sample(_ settings: String, _ content: String = "/Pen gs") -> Data {
             fixture(content, annotation: """
@@ -4856,7 +4922,7 @@ final class ProgramTests: XCTestCase {
             _ = try await pixels(copy.data)
         }
         for bad in ["/LW -1", "/LC 1.5", "/LJ 3", "/ML 0", "/D [[0 0] 0]", "/D [[1 -1] 0]",
-                    "/D [1 0]", "/D [[]]", "/FL 101", "/RI 1", "/SA true", "/Font [1 10]", "/Unknown 1"] {
+                    "/D [1 0]", "/D [[]]", "/FL 101", "/RI 1", "/SA 1", "/Font [1 10]", "/Unknown 1"] {
             XCTAssertThrowsError(try program(sample(bad)), bad)
         }
     }

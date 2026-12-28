@@ -37,6 +37,7 @@ public struct PageGeometry: Sendable {
 public struct PDFStrokeSpace: Sendable {
     public let userToPage: Affine2D
     public let hairline: Bool
+    @_spi(PDFRendering) public let adjust: Bool
 }
 
 public enum PageCommand: Sendable {

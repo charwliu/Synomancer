@@ -16,6 +16,7 @@ struct State {
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
     var softMask: Int?
+    var adjustStroke = false
     var blend = PDFPaintBlend.normal
     mutating func lineParameter(_ key: String, _ value: Double) throws {
         switch key {
@@ -66,9 +67,10 @@ struct State {
         }
         if has(d, "SA") {
             var enabled: CGPDFBoolean = 0
-            guard CGPDFDictionaryGetBoolean(d, "SA", &enabled), enabled == 0 else {
+            guard CGPDFDictionaryGetBoolean(d, "SA", &enabled) else {
                 throw PDFUnsupported("automatic stroke adjustment")
             }
+            adjustStroke = enabled != 0
             keys += 1
         }
         var selected: (Dict, Double)?
@@ -687,7 +689,9 @@ final class Interpreter {
         let uniform = abs(hypot(t.c, t.d) - scale) < 1e-7 * scale
             && abs(t.a * t.c + t.b * t.d) < 1e-7 * scale * scale
         let hairline = state.width == 0
-        let resolved = uniform && !hairline
+        // Semantic replay, including native redaction, has no pixel grid.
+        let adjust = state.adjustStroke && self.scale != nil
+        let resolved = uniform && !hairline && !adjust
         let factor = resolved ? scale : 1
         let style = try StrokeStyle(
             width: hairline ? 1 : state.width * factor, join: state.join, startCap: state.cap, endCap: state.cap,
@@ -697,6 +701,6 @@ final class Interpreter {
         // only the linear part also avoids cancellation at large origins.
         let linear = Affine2D(a: t.a, b: t.b, c: t.c, d: t.d, tx: 0, ty: 0)
         _ = try Geometry64.inverse(linear)
-        return (style, PDFStrokeSpace(userToPage: linear, hairline: hairline))
+        return (style, PDFStrokeSpace(userToPage: linear, hairline: hairline, adjust: adjust))
     }
 }

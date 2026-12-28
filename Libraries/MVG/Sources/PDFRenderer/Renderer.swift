@@ -293,6 +293,63 @@ public actor PDFMetalDocument {
                           grid: mosaicGrid(program, pixels: pixels))
     }
 
+    // Align parallel stroke edges to the absolute page grid. Each vertex
+    // can receive its x and y from different segments, including the closing
+    // edge of a rectangle. Leave curved subpaths continuous.
+    private func alignedLines(_ path: [PathElement2D], scale: CGSize, width: CGSize) -> [PathElement2D] {
+        var result = path
+        func snap(_ value: Double, _ factor: Double, _ width: Double) -> Double {
+            let phase = width.truncatingRemainder(dividingBy: 2) * 0.5
+            return (floor(value * factor - phase + 0.5 + 1e-9) + phase) / factor
+        }
+        func vertex(_ item: PathElement2D) -> Point2D? {
+            switch item {
+            case .move(let p), .line(let p): return p
+            default: return nil
+            }
+        }
+        func align(_ i: Int, _ j: Int) {
+            guard let a = vertex(path[i]), let b = vertex(path[j]), a != b else { return }
+            let vertical = abs(a.x - b.x) < 1e-9
+            guard vertical || abs(a.y - b.y) < 1e-9 else { return }
+            let x = snap(a.x, scale.width, width.width)
+            let y = snap(a.y, scale.height, width.height)
+            func update(_ index: Int) {
+                guard let old = vertex(result[index]) else { return }
+                let point = vertical ? Point2D(x: x, y: old.y) : Point2D(x: old.x, y: y)
+                if case .move = result[index] { result[index] = .move(point) }
+                else { result[index] = .line(point) }
+            }
+            update(i)
+            update(j)
+        }
+        var start = 0
+        while start < path.count {
+            var end = start + 1
+            var straight = true
+            while end < path.count {
+                if case .move = path[end] { break }
+                switch path[end] {
+                case .quad, .cubic: straight = false
+                default: break
+                }
+                end += 1
+            }
+            if straight {
+                for i in (start + 1)..<end {
+                    if case .close = path[i] {
+                        if i > start + 2, vertex(path[i - 1]) == vertex(path[start]) {
+                            align(i - 2, start)
+                            align(i - 1, start + 1)
+                        } else { align(i - 1, start) }
+                    } else { align(i - 1, i) }
+                }
+            }
+            start = end
+        }
+        return result
+    }
+
     private func replay(_ commands: [PageCommand], _ program: PageProgram, _ pixels: CGSize,
                         _ root: MVGRecorder, _ masks: [DisplayList], grid: CGSize?) throws -> DisplayList {
         let rect = CGRect(origin: .zero, size: program.geometry.size)
@@ -301,24 +358,42 @@ public actor PDFMetalDocument {
         func draw(_ path: [PathElement2D], _ paint: GraphicsCore.Paint, _ space: PDFStrokeSpace?) throws {
             guard let space else { return try recorder.draw(path: path, paint: paint) }
             let toUser = try space.userToPage.inverted()
-            guard space.hairline else {
+            guard space.hairline || space.adjust else {
                 return try recorder.draw(path: path, paint: paint, userToPen: toUser)
             }
-            guard let style = paint.style else { throw PDFUnsupported("missing hairline style") }
-            let device = Affine2D(scaleX: pixels.width / rect.width, y: pixels.height / rect.height)
-            if style.dash.isEmpty {
+            guard let style = paint.style else { throw PDFUnsupported("missing stroke style") }
+            let scale = CGSize(width: pixels.width / rect.width, height: pixels.height / rect.height)
+            let device = Affine2D(scaleX: scale.width, y: scale.height)
+            if !space.adjust && style.dash.isEmpty {
                 return try recorder.draw(path: path, paint: paint, userToPen: device)
             }
-            // Dashes are measured before device scaling. Only the final
-            // hairline width and cap geometry are defined in device pixels.
+            // Fill and dash spacing belong to the original geometry.
             if let fill = paint.fill {
                 try recorder.draw(path: path, paint: Paint(fill: fill, rule: paint.rule))
             }
-            let dashed = try style.dashedPath(path.transformed(by: toUser)).transformed(by: space.userToPage)
-            guard !dashed.isEmpty else { return }
-            let solid = try GraphicsCore.StrokeStyle(width: 1, join: style.join, startCap: style.startCap,
+            let t = space.userToPage
+            var center = path
+            if !style.dash.isEmpty {
+                center = try style.dashedPath(path.transformed(by: toUser)).transformed(by: t)
+            }
+            guard !center.isEmpty else { return }
+            var pen = device
+            if space.adjust {
+                // Project the user-space pen onto both page axes, retaining
+                // its shear while rounding each projected diameter separately.
+                let x = style.width * hypot(t.a, t.c) * scale.width
+                let y = style.width * hypot(t.b, t.d) * scale.height
+                let w = space.hairline ? 1 : max(1, x.rounded())
+                let h = space.hairline ? 1 : max(1, y.rounded())
+                if !space.hairline {
+                    let fx = w / x, fy = h / y
+                    pen = try Affine2D(a: t.a * fx, b: t.b * fy, c: t.c * fx, d: t.d * fy, tx: 0, ty: 0).inverted()
+                }
+                center = alignedLines(center, scale: scale, width: CGSize(width: w, height: h))
+            }
+            let solid = try GraphicsCore.StrokeStyle(width: style.width, join: style.join, startCap: style.startCap,
                                         endCap: style.endCap, miterLimit: style.miterLimit)
-            try recorder.draw(path: dashed, paint: Paint(fill: nil, stroke: paint.stroke, style: solid), userToPen: device)
+            try recorder.draw(path: center, paint: Paint(fill: nil, stroke: paint.stroke, style: solid), userToPen: pen)
         }
         for item in try orderedClips(commands) {
             let (command, space) = item.drawing
