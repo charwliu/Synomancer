@@ -2,7 +2,6 @@ import CoreGraphics
 import Foundation
 import GraphicsCore
 import GraphicsCoreCG
-import zlib
 
 struct StencilImage: Hashable {
     let width, height: Int
@@ -64,27 +63,35 @@ extension Interpreter {
     /// payload length, even when its bytes spell an operator or whitespace.
     func inlineImage(_ lexer: inout Lexer, resources: Dict?) throws {
         var width = 0, height = 0
-        var filter: String?
+        var filters = [String]()
+        var parameters: [Operand]?
         var mask = false, smooth = false
         var bits: Int?
         var space: Operand?
         var decode: [Double]?
         var seen = Set<String>()
         let keys = ["F": "Filter", "W": "Width", "H": "Height", "IM": "ImageMask", "BPC": "BitsPerComponent",
-                    "D": "Decode", "I": "Interpolate", "CS": "ColorSpace"]
+                    "D": "Decode", "I": "Interpolate", "CS": "ColorSpace", "DP": "DecodeParms"]
         while true {
             let item = try require(lexer.next())
             if case .op("ID") = item { break }
             let name = try item.key()
             let key = keys[name] ?? name
             guard seen.insert(key).inserted else { throw PDFUnsupported("duplicate inline image key") }
-            let value = try require(lexer.next())
+            let value = try require(lexer.next(decodeParms: key == "DecodeParms"))
             switch key {
             case "Filter":
-                if case .array(let filters) = value, filters.count == 1 {
-                    filter = try filters[0].key()
+                if case .array(let items) = value {
+                    guard (1...8).contains(items.count) else { throw PDFUnsupported("inline filter count") }
+                    filters = try items.map { try $0.key() }
                 } else {
-                    filter = try value.key()
+                    filters = [try value.key()]
+                }
+            case "DecodeParms":
+                switch value {
+                case .array(let items): parameters = items
+                case .op("null"): break
+                default: parameters = [value]
                 }
             case "ColorSpace": space = value
             case "Width": width = try require(Int(exactly: value.scalar()))
@@ -123,66 +130,8 @@ extension Interpreter {
         let separator = try lexer.take()
         guard lexer.space(separator) else { throw PDFUnsupported("inline image header") }
         if separator == 13, lexer.byte == 10 { lexer.i += 1 }
-        let start = lexer.i
-        let samples: Data
-        switch filter {
-        case nil:
-            guard length < lexer.data.count - start else { throw PDFUnsupported("truncated inline image") }
-            lexer.i += length
-            samples = Data(lexer.data[start..<lexer.i])
-        case "Fl", "FlateDecode":
-            var buffer = Data(count: length)
-            var available = uLong(lexer.data.count - start)
-            var written = uLongf(length)
-            guard available > 0, let source = lexer.data.baseAddress?.advanced(by: start) else {
-                throw PDFUnsupported("empty inline Flate stream")
-            }
-            let status = buffer.withUnsafeMutableBytes { output in
-                uncompress2(output.bindMemory(to: UInt8.self).baseAddress, &written,
-                            source.assumingMemoryBound(to: UInt8.self), &available)
-            }
-            guard status == Z_OK, written == length else { throw PDFUnsupported("inline Flate image") }
-            lexer.i += Int(available)
-            samples = buffer
-        case "AHx", "ASCIIHexDecode":
-            var buffer = Data()
-            var high: UInt8?
-            while true {
-                let byte = try lexer.take()
-                if byte == 62 { break }
-                if lexer.space(byte) { continue }
-                guard buffer.count < length else { throw PDFUnsupported("long inline hex image") }
-                let digit = try lexer.hex(byte)
-                if let first = high {
-                    buffer.append(first << 4 | digit)
-                    high = nil
-                } else {
-                    high = digit
-                }
-            }
-            if let high { buffer.append(high << 4) }
-            guard buffer.count == length else { throw PDFUnsupported("short inline hex image") }
-            samples = buffer
-        case "RL", "RunLengthDecode":
-            var buffer = Data()
-            buffer.reserveCapacity(length)
-            while true {
-                let control = Int(try lexer.take())
-                if control == 128 { break }
-                let count = control < 128 ? control + 1 : 257 - control
-                guard count <= length - buffer.count else { throw PDFUnsupported("long inline run") }
-                if control < 128 {
-                    guard count <= lexer.data.count - lexer.i else { throw PDFUnsupported("short inline run") }
-                    buffer.append(contentsOf: lexer.data[lexer.i..<(lexer.i + count)])
-                    lexer.i += count
-                } else {
-                    buffer.append(contentsOf: repeatElement(try lexer.take(), count: count))
-                }
-            }
-            guard buffer.count == length else { throw PDFUnsupported("short inline image") }
-            samples = buffer
-        default: throw PDFUnsupported("inline image filter")
-        }
+        let samples = try lexer.inlineSamples(filters: filters, parameters: parameters, length: length,
+                                              budget: &inlineFilterBudget)
         let terminator = try lexer.take()
         guard lexer.space(terminator), case .op("EI") = try lexer.next() else {
             throw PDFUnsupported("inline image terminator")

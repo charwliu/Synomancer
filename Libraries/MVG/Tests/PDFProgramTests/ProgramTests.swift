@@ -2116,6 +2116,61 @@ final class ProgramTests: XCTestCase {
         XCTAssertFalse(glyph.stencil)
     }
 
+    @MainActor func testInlineFilterChainsAndPredictors() async throws {
+        func pixels(_ body: String) throws -> [UInt8] {
+            let scene = try program(fixture("BI \(body) EI"))
+            return try XCTUnwrap(scene.resources.images.values.first).bytes
+        }
+        let tiff = "/F [/AHx /Fl] /DP [null << /Predictor 2 /Columns 4 /BitsPerComponent 2 >>]"
+        XCTAssertEqual(try pixels("/W 4 /H 1 /CS /G /BPC 2 \(tiff) ID 789c0b050000560056>"),
+                       [85,170,255,0].flatMap { (v: UInt8) in [v,v,v,255] })
+        let gray = "/W 3 /H 1 /CS /G /BPC 16 /Filter [/ASCIIHexDecode /FlateDecode]"
+        let params = "/DecodeParms [null << /Predictor 2 /Columns 3 /BitsPerComponent 16 >>]"
+        XCTAssertEqual(try pixels("\(gray) \(params) ID 789c63f8cfc8f8ff3f0008050300>"),
+                       [1,1,1,255, 2,2,2,255, 2,2,2,255])
+        XCTAssertEqual(try pixels("/W 5 /H 1 /CS /G /BPC 8 /F /A85 ID z!!~>"),
+                       Array(repeating: [UInt8(0),0,0,255], count: 5).flatMap { $0 })
+        var png = fixture("BI /W 2 /H 5 /CS /G /BPC 8 /F /Fl /DP << /Predictor 15 /Columns 2 >> ID xxxxxxxxxxxxxxxxxxxxxxx EI")
+        let payload = try XCTUnwrap(png.range(of: Data("xxxxxxxxxxxxxxxxxxxxxxx".utf8)))
+        png.replaceSubrange(payload, with: [120, 156, 99, 224, 18, 97, 148, 227, 98, 18, 17, 97, 214, 229, 103, 17, 225, 2, 0, 6, 4, 0, 211])
+        let values: [UInt8] = [10,20,30,40,50,60,70,80,90,100]
+        XCTAssertEqual(try program(png).resources.images.values.first?.bytes, values.flatMap { [$0,$0,$0,255] })
+        let mask = "/W 2 /H 2 /IM true /F [/AHx /Fl] /DP [null << /Predictor 2 /Columns 2 /BitsPerComponent 1 >>]"
+        XCTAssertEqual(try pixels("\(mask) ID 789c73680000010200c1>"),
+                       [0,0,0,255, 0,0,0,0, 0,0,0,0, 0,0,0,0])
+        let body = """
+            /W 2 /H 2 /CS /RGB /BPC 8 /F [/A85 /Fl]
+            /DP [null << /Predictor 15 /Colors 3 /Columns 2 >>] ID Gar:AcbR?kT7M]YiBND-!$*Qm"9~>
+            """
+        let expected: [UInt8] = [255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,255,255]
+        XCTAssertEqual(try pixels(body), expected)
+        let source = fixture("q 20 0 0 20 20 20 cm BI \(body) EI Q BT /G 10 Tf 14 50 Td (ABC) Tj ET",
+                             baseFont: "Helvetica")
+        let editor = try PDFEditingDocument(data: source)
+        let items = try await editor.pageImages(page: 1)
+        try await editor.updatePageImage(XCTUnwrap(items.first), offset: CGSize(width: 4, height: 0))
+        let moved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: moved).text(1).text, "ABC")
+        XCTAssertEqual(try program(moved).resources.images.values.first?.bytes, expected)
+        let tile = try await PDFMetalDocument(data: moved).render(page: 1, pixels: CGSize(width: 160, height: 120))
+        for (x, y, green) in [(42,70,0), (62,70,255), (42,90,0), (62,90,255)] {
+            var pixel = [UInt8](repeating: 0, count: 4)
+            tile.texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+            XCTAssertEqual(Int(pixel[1]), green, accuracy: 1)
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try moved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("inline-predictor.pdf"))
+        }
+        let bad = "/W 2 /H 1 /CS /G /BPC 8 "
+        for suffix in ["/F /A85 ID !~>", "/F /A85 ID !z~>", "/F /A85 ID uuuuu~>",
+                       "/F [/AHx /Fl] /DP [null] ID 00>",
+                       "/F [/AHx /RL] ID 0141428000>",
+                       "/F [/AHx /Fl] /DP [null << /Predictor 15 /Columns 2 >>] ID 789c636560000000120006>",
+                       "/F /Fl /DP << /Predictor 2 /Columns 0 >> ID xx"] {
+            XCTAssertThrowsError(try pixels(bad + suffix), suffix)
+        }
+    }
+
     func testInlineRasterSamplesAndBoundaries() throws {
         func pixels(_ body: String) throws -> [UInt8] {
             let scene = try program(fixture("q 20 0 0 20 20 30 cm BI \(body) EI Q"))

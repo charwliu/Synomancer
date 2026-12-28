@@ -155,6 +155,7 @@ final class Interpreter {
         self.page = page
         self.scale = scale
     }
+    var inlineFilterBudget = 256 << 20
     var ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
 
     func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil) throws {

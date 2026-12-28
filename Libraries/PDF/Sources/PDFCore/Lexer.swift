@@ -36,7 +36,7 @@ struct Lexer {
         default: throw PDFUnsupported("hex digit")
         }
     }
-    mutating func next(inArray: Bool = false, inDictionary: Bool = false) throws -> Operand? {
+    mutating func next(inArray: Bool = false, inDictionary: Bool = false, decodeParms: Bool = false) throws -> Operand? {
         while let c = byte {
             if space(c) { i += 1 } else if c == 37 { while let b = byte, b != 10 && b != 13 { i += 1 } } else { break }
         }
@@ -48,7 +48,7 @@ struct Lexer {
             i += 2
             return nil
         }
-        if c == 60 && !inArray && !inDictionary && i + 1 < data.count && data[i + 1] == 60 {
+        if c == 60 && (!inArray || decodeParms) && !inDictionary && i + 1 < data.count && data[i + 1] == 60 {
             i += 2
             var pairs = [String: Operand]()
             while let item = try next(inDictionary: true) {
@@ -70,8 +70,8 @@ struct Lexer {
         if c == 91 && !inArray && !inDictionary {
             i += 1
             var items = [Operand]()
-            while let t = try next(inArray: true) {
-                guard items.count < 65536 else { throw PDFUnsupported("array budget") }
+            while let t = try next(inArray: true, decodeParms: decodeParms) {
+                guard items.count < (decodeParms ? 8 : 65536) else { throw PDFUnsupported("array budget") }
                 items.append(t)
             }
             return .array(items)
