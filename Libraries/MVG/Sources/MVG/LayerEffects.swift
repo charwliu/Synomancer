@@ -202,7 +202,14 @@ extension Collection where Element == LayerFilter {
             case .gaussian: return true
             // Lighting differentiates source alpha, amplifying edge errors.
             case .lighting: return true
-            case .composite(let pass, _) where pass.scaledInput != nil: return true
+            // Tiling repeats the input edge coverage across the output.
+            case .tile: return true
+            case .composite(let pass, _):
+                // A primitive subregion is encoded as a cropped identity copy.
+                // Retain source precision without bypassing the crop itself.
+                if pass.operation == .arithmetic, pass.area != nil, pass.source == pass.backdrop,
+                   !pass.sourceAlpha, pass.coefficients == SIMD4<Float>(0, 1, 0, 0) { return true }
+                return pass.scaledInput != nil || $0.combinesInputsPointwise
             case .offset(let dx, let dy, _, let passthrough): return passthrough || dx != 0 || dy != 0
             default: return $0.combinesInputsPointwise
             }

@@ -7451,6 +7451,56 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallTileDiskCoverage() async throws {
+        let ink: SIMD4<Double> = [51, 153, 221, 255]
+        for alpha in [1.0, 0.8] {
+            let disk = #"<circle cx="64" cy="48" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
+            let original = try scene("<svg width='128' height='96'>\(disk)</svg>")
+            let direct = [try system(original, 128, 96),
+                          try await compare(original, label: "tile-source-\(alpha)")]
+            // The second translation cuts through the disk at two tile edges.
+            for (dx, dy) in [(0, 0), (5, -8)] {
+                let label = "small-tile-\(dx)-\(dy)-\(alpha)"
+                let drawing = try scene("""
+                <svg width="128" height="96">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="96">
+                    <feOffset dx="\(dx)" dy="\(dy)" x="43" y="27" width="40" height="40" result="cell"/>
+                    <feTile in="cell"/>
+                  </filter>
+                  <g filter="url(#f)">\(disk)</g>
+                </svg>
+                """)
+                let metal = try await compare(drawing, label: label, replayRegions: [
+                    PixelRegion(x: 71, y: 14, width: 41, height: 39)
+                ])
+                for (pixels, source) in zip([try system(drawing, 128, 96), metal], direct) {
+                    var peak = [Int](repeating: 0, count: 4)
+                    var changes = 0
+                    for y in 0..<96 {
+                        for x in 0..<128 {
+                            // Wrap into the declared cell before undoing the translation.
+                            let i = 43 + (x - 43 + 2 * 40) % 40 - dx
+                            let j = 27 + (y - 27 + 40) % 40 - dy
+                            let area = diskCoverage(radius: 15, left: abs(Double(i) - 63.5) - 0.5,
+                                                    bottom: abs(Double(j) - 47.5) - 0.5)
+                            for c in ink.indices {
+                                let value = pixels[(y * 128 + x) * 4 + c]
+                                if value != source[(j * 128 + i) * 4 + c] { changes += 1 }
+                                let expected = Int((ink[c] * alpha * area).rounded())
+                                peak[c] = max(peak[c], abs(Int(value) - expected))
+                            }
+                        }
+                    }
+                    print(label, "peak", peak, "changes", changes)
+                    XCTAssertEqual(changes, 0, label)
+                    for c in ink.indices {
+                        XCTAssertLessThanOrEqual(peak[c], Int(ceil(ink[c] * alpha * sqrt(2.0) / 16)), label)
+                    }
+                }
+            }
+        }
+    }
+
     func testSmallLightingDiskCoverage() async throws {
         // At azimuth and elevation 45 degrees, the light has equal x/y
         // components. The specular half-vector has elevation 67.5 degrees.
