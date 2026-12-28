@@ -102,7 +102,10 @@ struct RecordedPath: Sendable {
     // integer-aligned line art for the coverage tie resolver.
     let flattenedCurve: Bool
 
-    init(_ path: [PathElement2D], flattenedCurve: Bool = false) throws {
+    let circularDash: Bool
+
+    init(_ path: [PathElement2D], flattenedCurve: Bool = false, circularDash: Bool = false) throws {
+        self.circularDash = circularDash
         self.flattenedCurve = flattenedCurve
         var low = Point2D(.infinity, .infinity)
         var high = Point2D(-.infinity, -.infinity)
@@ -134,7 +137,7 @@ struct RecordedPath: Sendable {
 extension RecordedPath {
     func applying(_ matrix: Affine2D) throws -> RecordedPath {
         guard !matrix.isIdentity else { return self }
-        return try RecordedPath(path.transformed(by: matrix), flattenedCurve: flattenedCurve)
+        return try RecordedPath(path.transformed(by: matrix), flattenedCurve: flattenedCurve, circularDash: circularDash)
     }
 }
 
@@ -195,7 +198,62 @@ extension RecordedPath {
         return try stroked(style)
     }
 
+    // A chord at a dash break tilts a butt cap by half the chord angle.
+    // Measure canonical circles on an unrolled circumference instead and
+    // connect concentric arcs along radii at the exact dash boundaries.
+    private func circularDashes(_ style: StrokeStyle) throws -> RecordedPath? {
+        guard !style.dash.isEmpty, style.startCap == .butt, style.endCap == .butt,
+              path.count == 6, case .move(let start) = path[0], case .close = path[5],
+              case .cubic(_, _, let opposite) = path[2] else { return nil }
+        let center = (start + opposite) * 0.5
+        let axis = start - center
+        let r = hypot(axis.x, axis.y)
+        let inner = r - style.width / 2, outer = r + style.width / 2
+        guard inner > 0, outer > inner, outer.isFinite else { return nil }
+        func close(_ a: Point2D, _ b: Point2D) -> Bool {
+            hypot(a.x - b.x, a.y - b.y) <= r * 1e-10
+        }
+        let k = 4 * tan(Double.pi / 8) / 3
+        var v = axis
+        for element in path[1...4] {
+            let w = Point2D(-v.y, v.x)
+            guard case .cubic(let a, let b, let end) = element,
+                  close(end, center + w), close(a, center + v + w * k),
+                  close(b, center + w + v * k) else { return nil }
+            v = w
+        }
+        let length = 2 * Double.pi * r
+        guard length.isFinite else { throw MVGError.invalidGeometry }
+        let line = try RecordedPath([.move(.zero), .line(.init(length, 0))])
+        let intervals = try line.dashed(style)
+        let initial = atan2(axis.y, axis.x)
+        // Sagitta <= outer * angle² / 8. Bound expansion before allocating.
+        let density = max(1, sqrt(outer * 32))
+        var result = [PathElement2D]()
+        var from = 0.0
+        for element in intervals.path {
+            if case .move(let p) = element { from = p.x }
+            guard case .line(let p) = element, p.x > from else { continue }
+            let span = (p.x - from) / r
+            let count = ceil(span * density)
+            guard count <= 500_000 else { throw MVGError.capacityExceeded }
+            let n = max(1, Int(count))
+            guard result.count + 2 * n + 3 <= 500_000 else { throw MVGError.capacityExceeded }
+            for radius in [outer, inner] {
+                for i in 0...n {
+                    let j = radius == outer ? i : n - i
+                    let angle = initial + from / r + span * Double(j) / Double(n)
+                    let point = center + Point2D(cos(angle), sin(angle)) * radius
+                    result.append(radius == outer && i == 0 ? .move(point) : .line(point))
+                }
+            }
+            result.append(.close)
+        }
+        return try RecordedPath(result, flattenedCurve: true, circularDash: true)
+    }
+
     func stroked(_ style: StrokeStyle) throws -> RecordedPath {
+        if let circle = try circularDashes(style) { return circle }
         let centerline = try dashed(style)
         let curved = path.contains { element in
             switch element {

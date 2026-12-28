@@ -778,6 +778,47 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testCircularDashCoverage() async throws {
+        // stroke-dashoffset/default.svg without the frame. Integrate an annulus
+        // cut by radial butt caps, independently of the cubic path and dash expansion.
+        let drawing = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <circle cx="100" cy="100" r="70" fill="none" stroke="#39d"
+                  stroke-width="10" stroke-dasharray="10 20"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "circle-dash", replayRegions: [
+            PixelRegion(x: 247, y: 87, width: 210, height: 281)
+        ])
+        var peak = [Int](repeating: 0, count: 4)
+        for y in 62..<438 {
+            for x in 62..<438 {
+                let dx = Double(x) - 250, dy = Double(y) - 250
+                let radius = hypot(dx + 0.5, dy + 0.5)
+                guard radius >= 161, radius <= 189 else { continue }
+                var area = 0
+                for j in 0..<32 {
+                    for i in 0..<32 {
+                        let u = dx + (Double(i) + 0.5) / 32, v = dy + (Double(j) + 0.5) / 32
+                        let r = u*u + v*v
+                        guard r >= 162.5 * 162.5, r <= 187.5 * 187.5 else { continue }
+                        let angle = atan2(v, u)
+                        let length = (angle < 0 ? angle + 2 * .pi : angle) * 175
+                        if length.truncatingRemainder(dividingBy: 75) < 25 { area += 1 }
+                    }
+                }
+                for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                    let expected = Int((value * Double(area) / 1024).rounded())
+                    peak[c] = max(peak[c], abs(Int(metal[4 * (500*y + x) + c]) - expected))
+                }
+            }
+        }
+        print("circular dash peak", peak)
+        for (c, value) in [51.0, 153, 221, 255].enumerated() {
+            XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 16)), "channel \(c)")
+        }
+    }
+
     func testDashes() async throws {
         let s = try scene("""
           <svg width="128" height="64">

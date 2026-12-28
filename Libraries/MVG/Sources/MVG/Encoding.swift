@@ -146,6 +146,8 @@ struct Encoding {
                 flags =
                     0x8000_0000 | stroke.join.rawValue << 28 | stroke.startCap.rawValue << 26 | stroke.endCap
                     .rawValue << 24 | UInt32(Float16(stroke.miterLimit).bitPattern)
+            } else if draw.path.circularDash {
+                flags |= 0x0008_0000 // STYLE_FLAGS_CIRCULAR_DASH
             } else if draw.path.patternFill {
                 flags |= 0x0001_0000 // STYLE_FLAGS_PATTERN_FILL
             } else if translucentDepth == nil {

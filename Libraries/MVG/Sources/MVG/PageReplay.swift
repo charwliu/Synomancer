@@ -35,10 +35,19 @@ extension RecordedPath {
                     stroke: StrokeStyle? = nil) throws -> VectorPath {
         let shape = try localized(to: canvas, transform: placement.compose(matrix).checked(), stroke: stroke)
         var result = VectorPath()
+        result.circularDash = circularDash
         result.reserveCapacity(shape.path.count)
         func point(_ p: Point2D) throws -> Point {
             let exact = matrix.mapPoint(p)
-            let value = Point(exact)
+            // Align radial vertices before narrowing to Float so integer
+            // tile translations do not change the fractional endpoint.
+            let value: Point
+            if circularDash && placement.isIdentity {
+                value = Point(Point2D((exact.x * 4096).rounded(.toNearestOrEven) / 4096,
+                              (exact.y * 4096).rounded(.toNearestOrEven) / 4096))
+            } else {
+                value = Point(exact)
+            }
             let error = Point2D(Double(value.x), Double(value.y)) - exact
             guard abs(placement.a * error.x + placement.c * error.y) <= 1.0 / 256,
                   abs(placement.b * error.x + placement.d * error.y) <= 1.0 / 256

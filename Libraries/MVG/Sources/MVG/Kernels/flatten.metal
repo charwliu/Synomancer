@@ -1283,7 +1283,13 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
         float tolerance = (style_flags & STYLE_FLAGS_PATTERN_FILL) ? 0.015625f : 0.25f;
         // Long oval chords need a tighter fit to retain edge coverage.
         if (style_flags & STYLE_FLAGS_OVAL_FILL) tolerance = 0.0078125f;
-        if ((style_flags & STYLE_FLAGS_ECCENTRIC_OVAL) && seg_type == PATH_TAG_CUBICTO) {
+        if ((style_flags & STYLE_FLAGS_CIRCULAR_DASH) && seg_type == PATH_TAG_LINETO) {
+            // The annular sector is already subdivided. Intersect in tile
+            // coordinates so a crop cannot change the coverage of a cap.
+            uint ix = atomic_fetch_add_explicit(&bump.lines, 1u, memory_order_relaxed);
+            write_line(ix, path_ix, transform_apply(transform, pts.p0),
+                       transform_apply(transform, pts.p3), config, lines, bbox, true);
+        } else if ((style_flags & STYLE_FLAGS_ECCENTRIC_OVAL) && seg_type == PATH_TAG_CUBICTO) {
             // Keep the same subpixel grid when a replay changes the viewport origin.
             float2 start = transform_apply(transform, pts.p0);
             float2 origin = floor(start);
