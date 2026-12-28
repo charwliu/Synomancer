@@ -22,7 +22,7 @@ sed -i '' '/^ *published = output$/a\
 ' "$target/Reader/EBookReadingSurface.swift"
 sed -i '' 's/com.synomancer.notebook$/com.synomancer.ebook.latency.qa/' "$work/Configurations/App.xcconfig"
 derived="$PWD/.build/DerivedData/${base##*/}"
-swiftc -O -parse-as-library "$qa/ScreenFrames.swift" -o "$base/frames"
+swiftc -O -parse-as-library "$PWD/Tools/FixedPageQA/ScreenFrames.swift" -o "$base/frames"
 xcodebuild -project "$work/Synomancer.xcodeproj" -scheme Synomancer-Release \
     -configuration Release -destination platform=macOS -derivedDataPath "$derived" \
     -clonedSourcePackagesDirPath "$PWD/.build/SourcePackages/Mac" -disableAutomaticPackageResolution \
@@ -43,4 +43,4 @@ grep '^SEED ' "$base/events.log"
 NSUnbufferedIO=YES "$base/frames" "$pid" | tee "$base/frames.log"
 wait "$pid"
 trap - EXIT
-python3 "$qa/screen-marks.py" "$base"
+python3 "$PWD/Tools/FixedPageQA/screen-marks.py" "$base"

@@ -27,13 +27,20 @@ def intervals(folder):
         if len(batch) != 4 or [kind for _, kind in batch[:3]] != ["3", "1", "2"] or batch[3][1].isdigit():
             raise ValueError(f"Incomplete right-click sequence at {batch[0][0]}: {batch}")
         (opened, _), (down, _), (up, _), (published, target) = batch
-        deadline = min(up + 2, events[index + 4][0] if index + 4 < len(events) else math.inf)
-        old = next((name for stamp, name in reversed(frames) if stamp <= down), None)
+        following = events[index + 4][0] if index + 4 < len(events) else math.inf
+        deadline = min(up + 2, following)
+        old = next((name for stamp, name in reversed(frames) if stamp <= opened), None)
         if not old or old in ("none", target) or not opened <= down <= up <= published:
             raise ValueError(f"Invalid transition at {up}")
         match = next((stamp for stamp, name in frames if published <= stamp < deadline and name == target), None)
         if match is None:
             raise ValueError(f"No {target} window frame after publication at {published}")
+        # A matched frame alone cannot rule out a blank flash or a stale repaint.
+        for stamp, name in frames:
+            if opened < stamp < following:
+                required = old if stamp < match else target
+                if name != required:
+                    raise ValueError(f"Unstable highlight at {stamp}: expected {required}, saw {name}")
         yield target, (published - up) * 1000, (match - up) * 1000, (match - down) * 1000
 
 

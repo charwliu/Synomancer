@@ -6,6 +6,7 @@ import CoreMedia
 import QuartzCore
 
 @main final class Frames: NSObject, SCStreamOutput {
+    private let logEveryFrame = ProcessInfo.processInfo.environment["EBOOK_MARK_ALL_FRAMES"] == "1"
     private var last = ""
     private let samples = [
         ("yellow", 255, 219, 0), ("green", 131, 223, 118), ("blue", 141, 184, 255),
@@ -38,7 +39,7 @@ import QuartzCore
         }
         guard let i = counts.indices.max(by: { counts[$0] < counts[$1] }) else { return }
         let name = counts[i] > width * height / 4000 ? samples[i].0 : "none"
-        if name != last {
+        if logEveryFrame || name != last {
             print("FRAME", name, stamp, counts, "received", CACurrentMediaTime())
             last = name
         }

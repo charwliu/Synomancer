@@ -25,6 +25,21 @@ class ScreenMarksTests(unittest.TestCase):
         self.assertAlmostEqual(visible, 50)
         self.assertAlmostEqual(total, 100)
 
+    def test_reject_blank_flash_and_stale_repaint(self):
+        for frames in [
+            FRAMES.replace("FRAME blue", "FRAME none 1.56\nFRAME blue"),
+            FRAMES + "FRAME green 1.63\nFRAME blue 1.65\n",
+            FRAMES + "FRAME none 1.64\n",
+            FRAMES + "FRAME pink 3.8\n",
+        ]:
+            with self.subTest(frames=frames), self.assertRaisesRegex(ValueError, "Unstable highlight"):
+                self.measure(CHANGE, frames)
+
+    def test_next_click_starts_a_new_observation(self):
+        events = CHANGE + "EVENT 3 2\nEVENT 1 2.5\nEVENT 2 2.55\nPUBLISHED pink 2.59\n"
+        rows = self.measure(events, FRAMES + "FRAME pink 2.60\n")
+        self.assertEqual([row[0] for row in rows], ["blue", "pink"])
+
     def test_incomplete_or_unrelated_changes_fail(self):
         for events, frames in [
             (CLICK, FRAMES),
