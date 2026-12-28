@@ -2,6 +2,32 @@ import CoreGraphics
 import Foundation
 import PDFKit
 import class PDFCore.PDFEditingDocument
+@_spi(PDFRendering) import func PDFCore.protectedPrintDPI
+
+extension PDFDocument: ReaderPrintSource {
+    var printDPI: CGFloat {
+        if permissionsStatus == .owner { return 300 }
+        guard let url = documentURL, url.isFileURL, let source = documentRef,
+              let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return 150 }
+        return protectedPrintDPI(data, matching: source)
+    }
+
+    func printRepresentation() throws -> Data {
+        guard let data = dataRepresentation() else { throw ReaderFailure.unsupportedPDFEdit }
+        return data
+    }
+
+    func printPage(at index: Int) -> CGPDFPage? { page(at: index)?.pageRef }
+
+    func drawPrintAnnotations(at index: Int, in context: CGContext) throws {
+        guard let page = page(at: index) else { throw ReaderFailure.unsupportedPDFEdit }
+        for annotation in page.annotations where annotation.shouldPrint {
+            context.saveGState()
+            annotation.draw(with: .cropBox, in: context)
+            context.restoreGState()
+        }
+    }
+}
 
 enum ReaderPDFEditing {
     enum Change {

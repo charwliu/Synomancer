@@ -1,4 +1,5 @@
-import PDFKit
+import CoreGraphics
+import Foundation
 import QuartzCore
 import os
 import Metal
@@ -293,7 +294,7 @@ struct PDFPanHistory {
     }
 }
 
-/// The original document remains confined to PDFKit. Each slot serializes its
+/// The original document stays with the caller. Each slot serializes its
 /// own drawing handle, including while a cancelled Quartz draw drains.
 private actor PDFRenderWorker {
     private var session: UUID?
@@ -445,6 +446,11 @@ private extension PDFRenderWorker {
             return key.bitmap { $0.drawPDFPage(page) }
         }
     }
+}
+
+@MainActor protocol PDFRenderSource: AnyObject {
+    var isEncrypted: Bool { get }
+    var documentURL: URL? { get }
 }
 
 struct PDFRenderIdentity: Hashable {
@@ -661,13 +667,13 @@ public final class PDFRenderScheduler {
         for waiter in pending.values { waiter.resume() }
     }
 
-    // Unverified documents can share only the same live PDFKit object.
+    // Unverified documents can share only the same live document.
     private final class Session {
-        weak var document: PDFDocument?
+        weak var document: (any PDFRenderSource)?
         var owners = Set<UUID>()
         var workingSets: [UUID: Set<PDFRaster>] = [:]
         let identity: PDFRenderIdentity?
-        init(_ document: PDFDocument, identity: PDFRenderIdentity?) {
+        init(_ document: any PDFRenderSource, identity: PDFRenderIdentity?) {
             self.document = document
             self.identity = identity
         }
@@ -703,7 +709,7 @@ public final class PDFRenderScheduler {
         pump()
     }
 
-    func open(_ document: PDFDocument, owner: UUID, verified: PDFRenderIdentity? = nil) -> UUID {
+    func open(_ document: any PDFRenderSource, owner: UUID, verified: PDFRenderIdentity? = nil) -> UUID {
         let identity = !document.isEncrypted && document.documentURL?.standardizedFileURL == verified?.url ? verified : nil
         let id = active.first { session in
             session.value.identity == identity && (identity != nil || session.value.document === document)
@@ -796,7 +802,7 @@ public final class PDFRenderScheduler {
         !keys.isEmpty && keys.allSatisfy { entries[$0]?.image != nil }
     }
 
-    // Synchronous PDFKit recording cannot yield while this scratch lease is held.
+    // Synchronous page recording cannot yield while this scratch lease is held.
     // Transfer the actual data charge to the ticket in the same actor turn.
     func recordOverlay(maximum: Int, draw: (Int) -> Data?) -> Data? {
         let capacity = min(maximum, limit - used)

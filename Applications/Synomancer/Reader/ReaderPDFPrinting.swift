@@ -1,13 +1,32 @@
 @_spi(PDFRendering) import PDFCore
-import PDFKit
-import class PDFKit.PDFDocument
-import class PDFKit.PDFView
 import Foundation
 #if os(macOS)
 import AppKit
+typealias ReaderPrintAnchorView = NSView
 #else
 import UIKit
+typealias ReaderPrintAnchorView = UIView
 #endif
+
+@MainActor protocol ReaderPrintSource: AnyObject {
+    var pageCount: Int { get }
+    var isLocked: Bool { get }
+    var isEncrypted: Bool { get }
+    var allowsPrinting: Bool { get }
+    var printDPI: CGFloat { get }
+    func printRepresentation() throws -> Data
+    func printPage(at index: Int) -> CGPDFPage?
+    func drawPrintAnnotations(at index: Int, in context: CGContext) throws
+}
+
+extension PDFDocument: ReaderPrintSource {
+    var printDPI: CGFloat { protectedPrintDPI((try? serialized()) ?? Data(), matching: documentRef) }
+    func printRepresentation() throws -> Data { try serialized() }
+    func printPage(at index: Int) -> CGPDFPage? { page(at: index)?.pageRef }
+    func drawPrintAnnotations(at index: Int, in context: CGContext) throws {
+        try validatePrintBody(at: index)
+    }
+}
 
 @MainActor
 final class ReaderPDFPrintJob: NSObject {
@@ -31,9 +50,9 @@ final class ReaderPDFPrintJob: NSObject {
         #endif
     }
 
-    static func canPrint(_ document: PDFDocument) -> Bool { output(for: document) != nil }
+    static func canPrint(_ document: any ReaderPrintSource) -> Bool { output(for: document) != nil }
 
-    private static func output(for document: PDFDocument) -> Output? {
+    private static func output(for document: any ReaderPrintSource) -> Output? {
         guard !document.isLocked, document.allowsPrinting, document.pageCount > 0 else { return nil }
         if !document.isEncrypted { return .vector }
         return .bitmap
@@ -49,25 +68,16 @@ final class ReaderPDFPrintJob: NSObject {
 
     deinit { try? FileManager.default.removeItem(at: directory) }
 
-    func prepare(_ document: PDFDocument) async throws {
+    func prepare(_ document: any ReaderPrintSource) async throws {
         guard let output = Self.output(for: document) else {
             throw ReaderFailure.storage(String(appLocalized: "This PDF does not allow printing."))
         }
         switch output {
         case .vector:
-            guard let data = document.dataRepresentation() else { throw Self.preparationError }
+            let data = try document.printRepresentation()
             try await Self.writeVector(data, to: url)
         case .bitmap:
-            let dpi: CGFloat
-            if document.permissionsStatus == .owner {
-                dpi = 300
-            } else if let url = document.documentURL, url.isFileURL, let source = document.documentRef,
-                      let data = try? Data(contentsOf: url, options: .mappedIfSafe) {
-                dpi = protectedPrintDPI(data, matching: source)
-            } else {
-                dpi = 150
-            }
-            try await writeBitmaps(document, dpi: dpi)
+            try await writeBitmaps(document, dpi: document.printDPI)
         }
         try Task.checkCancellation()
         guard CGPDFDocument(url as CFURL)?.numberOfPages == document.pageCount else { throw Self.preparationError }
@@ -79,44 +89,18 @@ final class ReaderPDFPrintJob: NSObject {
         try pages.write(to: url)
     }
 
-    private func writeBitmaps(_ document: PDFDocument, dpi: CGFloat) async throws {
+    private func writeBitmaps(_ document: any ReaderPrintSource, dpi: CGFloat) async throws {
         guard let consumer = CGDataConsumer(url: url as CFURL),
               let output = CGContext(consumer: consumer, mediaBox: nil, nil) else { throw Self.preparationError }
         defer { output.closePDF() }
         for index in 0..<document.pageCount {
             try Task.checkCancellation()
             try autoreleasepool {
-                guard let page = document.page(at: index), let source = page.pageRef else { throw Self.preparationError }
-                let crop = source.getBoxRect(.cropBox)
-                let rotated = source.rotationAngle % 180 != 0
-                let size = rotated ? CGSize(width: crop.height, height: crop.width) : crop.size
-                guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
-                    throw Self.preparationError
+                guard let source = document.printPage(at: index) else { throw Self.preparationError }
+                var paper = CGRect(origin: .zero, size: try PageGeometry(source).size)
+                let printable = try PDFPrintPages.raster(source, dpi: dpi) { context in
+                    try document.drawPrintAnnotations(at: index, in: context)
                 }
-                let scale = min(dpi / 72, 4096 / max(size.width, size.height))
-                let width = Int(max(1, (size.width * scale).rounded(.down)))
-                let height = Int(max(1, (size.height * scale).rounded(.down)))
-                guard let bitmap = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
-                    bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
-                else { throw Self.preparationError }
-                let pixelBounds = CGRect(x: 0, y: 0, width: width, height: height)
-                bitmap.setFillColor(gray: 1, alpha: 1)
-                bitmap.fill(pixelBounds)
-                var paper = CGRect(origin: .zero, size: size)
-                // The PDF drawing transform may center a smaller page instead of enlarging it.
-                bitmap.scaleBy(x: CGFloat(width) / paper.width, y: CGFloat(height) / paper.height)
-                bitmap.saveGState()
-                bitmap.concatenate(source.getDrawingTransform(.cropBox, rect: paper, rotate: 0, preserveAspectRatio: true))
-                bitmap.clip(to: crop)
-                bitmap.drawPDFPage(source)
-                bitmap.restoreGState()
-                // PDFKit applies the crop origin and page rotation when drawing an annotation.
-                for annotation in page.annotations where annotation.shouldPrint {
-                    bitmap.saveGState()
-                    annotation.draw(with: .cropBox, in: bitmap)
-                    bitmap.restoreGState()
-                }
-                guard let printable = bitmap.makeImage() else { throw Self.preparationError }
                 let mediaBox = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                 output.beginPDFPage([kCGPDFContextMediaBox: mediaBox] as CFDictionary)
                 output.draw(printable, in: paper)
@@ -130,7 +114,7 @@ final class ReaderPDFPrintJob: NSObject {
         .storage(String(appLocalized: "Could not prepare this PDF for printing."))
     }
 
-    func present(from view: PDFView, completion: @escaping @MainActor (Error?) -> Void) throws {
+    func present(from view: ReaderPrintAnchorView, completion: @escaping @MainActor (Error?) -> Void) throws {
         guard view.window != nil else { throw Self.preparationError }
         self.completion = completion
         #if os(macOS)

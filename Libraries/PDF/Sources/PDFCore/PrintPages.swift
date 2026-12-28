@@ -11,6 +11,48 @@ public enum PDFPrintScalingMode: Int, Sendable {
     private let lock = NSLock()
     private let document: CGPDFDocument
     public let sizes: [CGSize]
+    private let protectedDPI: CGFloat?
+
+    fileprivate init(protected source: PDFDocument) throws {
+        guard source.isEncrypted, source.allowsPrinting, !source.isLocked, let pdf = source.documentRef else {
+            throw PDFUnsupported("printing denied")
+        }
+        var sizes = [CGSize]()
+        for index in 0..<source.pageCount {
+            try Task.checkCancellation()
+            try source.validatePrintBody(at: index)
+            sizes.append(try PageGeometry(require(pdf.page(at: index + 1))).size)
+        }
+        self.sizes = sizes
+        document = pdf
+        protectedDPI = protectedPrintDPI(try source.serialized(), matching: pdf)
+    }
+
+    /// The overlay receives upright, cropped paper coordinates.
+    public static func raster(_ page: CGPDFPage, dpi: CGFloat,
+                              overlay: (CGContext) throws -> Void) throws -> CGImage {
+        guard let document = page.document, document.isUnlocked, document.allowsPrinting,
+              dpi == 150 || dpi == 300 else { throw PDFUnsupported("printing denied") }
+        let geometry = try PageGeometry(page)
+        let size = geometry.size
+        let scale = min(dpi / 72, 4096 / max(size.width, size.height))
+        let width = max(1, Int(size.width * scale)), height = max(1, Int(size.height * scale))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+        else { throw PDFUnsupported("print bitmap") }
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        context.scaleBy(x: CGFloat(width) / size.width, y: CGFloat(height) / size.height)
+        context.saveGState()
+        context.translateBy(x: 0, y: size.height)
+        context.scaleBy(x: 1, y: -1)
+        context.concatenate(geometry.userToPage)
+        context.clip(to: geometry.userBounds)
+        context.drawPDFPage(page)
+        context.restoreGState()
+        try overlay(context)
+        return try require(context.makeImage(), "print image")
+    }
 
     public init(_ data: Data, sizes expected: [CGSize]? = nil) throws {
         let source = try openReadingSource(data, password: nil)
@@ -29,6 +71,7 @@ public enum PDFPrintScalingMode: Int, Sendable {
             sizes.append(actual)
         }
         document = source
+        protectedDPI = nil
         self.sizes = sizes
     }
 
@@ -75,8 +118,36 @@ public enum PDFPrintScalingMode: Int, Sendable {
         context.scaleBy(x: scale, y: scale)
         let rect = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
         context.clip(to: rect)
+        if let protectedDPI {
+            if let image = try? Self.raster(page, dpi: protectedDPI, overlay: { _ in }) {
+                context.draw(image, in: rect)
+            }
+            return
+        }
         context.concatenate(page.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: true))
         context.drawPDFPage(page)
+    }
+}
+
+extension PDFDocument {
+    /// A protected page cannot be rewritten to flatten annotation streams.
+    /// Require a renderer with overlay support when printable marks are present.
+    @_spi(PDFRendering) public func validatePrintBody(at index: Int) throws {
+        guard allowsPrinting, isEncrypted, let page = page(at: index)?.pageRef, let dictionary = page.dictionary else {
+            throw PDFUnsupported("printing denied")
+        }
+        guard has(dictionary, "Annots") else { return }
+        let entries = try require(list(dictionary, "Annots"))
+        let count = CGPDFArrayGetCount(entries)
+        guard count <= 4096 else { throw PDFUnsupported("print annotation count") }
+        let defaults = documentRef?.catalog.flatMap { dict($0, "AcroForm") }
+        for i in 0..<count {
+            var entry: Dict?
+            guard CGPDFArrayGetDictionary(entries, i, &entry), let entry,
+                  try annotationAppearance(entry, printing: true, defaults: defaults) == nil else {
+                throw PDFUnsupported("protected print appearance requires the viewer")
+            }
+        }
     }
 }
 
@@ -85,11 +156,11 @@ import AppKit
 
 extension PDFDocument {
     /// Capture pending annotations now so the panel cannot observe later edits.
-    /// Encrypted files require the reader's permission-limited bitmap path.
+    /// Protected pages are rasterized on demand at the permitted print quality.
     @MainActor public func printOperation(for printInfo: NSPrintInfo?, scalingMode: PDFPrintScalingMode,
                                           autoRotate: Bool) -> NSPrintOperation? {
-        guard allowsPrinting, !isEncrypted,
-              let pages = try? PDFPrintPages(vectorPrintSource(serialized())),
+        guard allowsPrinting,
+              let pages = try? (isEncrypted ? PDFPrintPages(protected: self) : PDFPrintPages(vectorPrintSource(serialized()))),
               let info = (printInfo ?? NSPrintInfo.shared).copy() as? NSPrintInfo else { return nil }
         let sheet = PDFPrintSheet(pages, size: info.paperSize, scalingMode: scalingMode, autoRotate: autoRotate)
         return NSPrintOperation(view: sheet, printInfo: info)

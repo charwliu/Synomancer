@@ -2,6 +2,8 @@ import PDFKit
 import QuartzCore
 import os.signpost
 
+extension PDFDocument: PDFRenderSource {}
+
 enum PDFPreparation: Sendable { case ready, native, failed }
 
 @MainActor

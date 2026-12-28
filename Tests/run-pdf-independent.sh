@@ -50,12 +50,16 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
     Applications/Synomancer/Services/SpeechReadingStream.swift Applications/Synomancer/Reader/ReaderPDFNarration.swift \
     Tests/PDFTextCheck.swift "$out"/libSwiftText{PDF,}.a \
     "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFTextCheck"
+xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
+    -I "$bin" "${flags[@]}" Libraries/PDF/Sources/PDF/PDFRendering.swift \
+    Applications/Synomancer/Reader/ReaderPDFPrinting.swift Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
+    Tests/PDFPrintCheck.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFPrintCheck"
 # One Swift caller compiled against the SDK and the independent module.
 xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
     Tests/PDFAPIClient.swift -o "$bin/PDFKitReference"
 xcrun swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Tests/PDFAPIClient.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFAPIClient"
-for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck,PDFTextCheck,PDFAPIClient}; do
+for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck,PDFTextCheck,PDFPrintCheck,PDFAPIClient}; do
     links=$(otool -L "$client")
     symbols=$(nm -u "$client")
     if grep -Eq 'PDFKit|OBJC_CLASS_\$_PDF(Document|Page|View|Selection|Annotation)' <<<"$links $symbols"; then
@@ -73,6 +77,7 @@ diff -u "$out/reference/system.txt" "$out/reference/client.txt"
 "$bin/PDFKitReference" "$out/navigation.pdf" --navigation --verify
 "$bin/PDFAPIClient" "$out/reference/system.pdf" --verify
 echo "Verified shared Swift API and reciprocal annotation edits"
+"$bin/PDFPrintCheck" "$out" "${files[0]}"
 "$bin/PDFTextCheck" "$out/tagged-order.pdf" "${files[@]}"
 "$bin/PDFScriptCheck" "$out" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFRecognitionCheck" "${files[@]}"
@@ -97,6 +102,20 @@ def page_order(path):
 
 def decoded(path, ref):
     return subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(path)])
+
+# The protected fixture is 2 x 1 inches. Check the ink below the midline
+# and the corresponding blank area above it in the raw, top-down RGB rows.
+for dpi in (150, 300):
+    path = Path(sys.argv[1]) / f"host-printed-{dpi}.pdf"
+    page, = json.loads(subprocess.check_output(["qpdf", "--json", "--json-key=pages", str(path)]))["pages"]
+    image, = page["images"]
+    assert (image["width"], image["height"]) == (2 * dpi, dpi)
+    assert b"BT" not in b" ".join(decoded(path, obj) for obj in page["contents"]).split()
+    rgb = decoded(path, image["object"])
+    assert len(rgb) == 6 * dpi * dpi
+    for x, y, value in ((36, 24, 0), (36, 48, 255), (108, 24, 255)):
+        offset = 3 * (((72 - y) * dpi // 72) * 2 * dpi + x * dpi // 72)
+        assert rgb[offset:offset + 3] == bytes([value]) * 3, (path, x, y)
 
 # Inspect the embedded image before any PDF drawing operations. An overlay on
 # top of an unmodified bitmap must not pass this check.

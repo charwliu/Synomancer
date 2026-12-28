@@ -12150,7 +12150,7 @@ struct ReaderPDFView: View {
                 }
                 try Task.checkCancellation()
                 guard self.document === document, isTabActive else { throw ReaderFailure.pdfRevisionChanged }
-                let printable: PDFDocument
+                let printable: any ReaderPrintSource
                 #if os(macOS)
                 let needsEditingCopy = hiddenInlineTextID != nil || pdfView.hasSurfaceAnnotations
                 #else
@@ -12159,7 +12159,7 @@ struct ReaderPDFView: View {
                 if document.isEncrypted || (pendingSnapshotAnnotations.isEmpty && !needsEditingCopy) {
                     printable = document
                 } else {
-                    guard let data = committedPDFData(document), let committed = PDFDocument(data: data),
+                    guard let data = committedPDFData(document), let committed = PDFCore.PDFDocument(data: data),
                           committed.pageCount == document.pageCount else { throw ReaderFailure.unsupportedPDFEdit }
                     printable = committed
                 }
