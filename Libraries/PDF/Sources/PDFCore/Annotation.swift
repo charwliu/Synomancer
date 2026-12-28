@@ -139,6 +139,9 @@ public final class PDFAnnotation {
 
     fileprivate var originalPoints: [NSValue]?
     fileprivate var originalOpacity: CGFloat?
+    public var interiorColor: PDFAnnotationColor?
+    fileprivate var originalInterior: PDFAnnotationColor?
+    fileprivate var isShape: Bool { type == "Square" || type == "Circle" }
     public var border: PDFBorder?
     fileprivate var originalBorder: PDFBorder?
     fileprivate var changedBorder: Bool {
@@ -205,9 +208,40 @@ public final class PDFAnnotation {
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
     }
 
-    fileprivate func colorComponents() throws -> [CGFloat] {
+    private static func shapeColor(_ item: Dict, key: String, alpha: CGFloat) throws -> PDFAnnotationColor? {
+        guard has(item, key) else { return nil }
+        let array = try require(list(item, key))
+        let count = CGPDFArrayGetCount(array)
+        if count == 0 { return nil }
+        guard [1, 3, 4].contains(count) else { throw PDFUnsupported("shape color components") }
+        var values = try numbers(array, count).map { CGFloat($0) }
+        guard values.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("shape color range") }
+        if count == 1 { values = Array(repeating: values[0], count: 3) }
+        if count == 4 {
+            let color = try require(CGColor(colorSpace: CGColorSpaceCreateDeviceCMYK(), components: values + [1]))
+            let rgb = try require(CGColorSpace(name: CGColorSpace.sRGB))
+            values = try require(color.converted(to: rgb, intent: .defaultIntent, options: nil)?.components)
+        }
+        return PDFAnnotationColor(red: values[0], green: values[1], blue: values[2], alpha: alpha)
+    }
+
+    fileprivate func loadShapeColors(_ item: Dict) throws {
+        let opacity = originalOpacity ?? 1
+        var fillOpacity = opacity
+        if has(item, "ca") {
+            guard CGPDFDictionaryGetNumber(item, "ca", &fillOpacity), (0...1).contains(fillOpacity) else {
+                throw PDFUnsupported("shape fill opacity")
+            }
+        }
+        interiorColor = try Self.shapeColor(item, key: "IC", alpha: fillOpacity)
+        originalInterior = interiorColor
+        color = try Self.shapeColor(item, key: "C", alpha: opacity)
+            ?? PDFAnnotationColor(red: 0, green: 0, blue: 0, alpha: has(item, "C") ? 0 : opacity)
+    }
+
+    fileprivate func colorComponents(_ input: PDFAnnotationColor? = nil) throws -> [CGFloat] {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
-              let components = color.cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components,
+              let components = (input ?? color).cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components,
               components.count == 4 else { throw PDFUnsupported("annotation bounds or color") }
         return components
     }
@@ -217,7 +251,7 @@ public final class PDFAnnotation {
         let components = try colorComponents()
         let ink = PDFInkColor(red: components[0], green: components[1], blue: components[2])
         var alpha = components[3]
-        let stroke = try border?.validated()
+        let stroke = try border?.validated(allowZero: isShape)
         let borderWidth = stroke?.width ?? 1
         let action: PDFPageEdit
         if let style = PDFMarkupStyle(rawValue: type) {
@@ -239,6 +273,15 @@ public final class PDFAnnotation {
         if type == "Ink" || type == "Square" || type == "Circle" {
             result.stroke = stroke ?? AnnotationStroke(width: 1, dash: [])
             result.replaceBorder = changedBorder
+        }
+        if isShape {
+            result.replaceInterior = interiorColor != originalInterior
+            result.keepStrokeColor = original?.color == color
+            if let interiorColor {
+                let rgba = try colorComponents(interiorColor)
+                let rgb = try rgba.prefix(3).map(numberString).joined(separator: " ")
+                result.interior = (rgb, rgba[3])
+            }
         }
         return result
     }
@@ -459,7 +502,7 @@ extension PDFPage {
                 } else { mark.supportsRedraw = false }
             }
             if ["Square", "Circle", "Ink", "Link"].contains(kind) {
-                if has(item, "IC") || has(item, "BE") { mark.supportsRedraw = false }
+                if (!mark.isShape && has(item, "IC")) || has(item, "BE") { mark.supportsRedraw = false }
                 do {
                     if let border = try PDFBorder.read(item) { mark.border = border }
                 } catch is PDFUnsupported {
@@ -468,7 +511,10 @@ extension PDFPage {
                 mark.originalBorder = mark.border?.copy() as? PDFBorder
             }
             mark.contents = PDFCore.string(item, "Contents")
-            if let rgb = try? numbers(list(item, "C"), 3) {
+            if mark.isShape {
+                do { try mark.loadShapeColors(item) }
+                catch is PDFUnsupported { mark.supportsRedraw = false }
+            } else if let rgb = try? numbers(list(item, "C"), 3) {
                 var alpha: CGFloat = 1
                 if kind == "Link" { CGPDFDictionaryGetNumber(item, "CA", &alpha) }
                 mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: alpha)
@@ -515,6 +561,7 @@ extension PDFPage {
             if changedPoints, mark.quadrilateralPoints == nil || PDFMarkupStyle(rawValue: mark.type ?? "") == nil {
                 throw PDFUnsupported("missing or non-markup quads")
             }
+            if mark.interiorColor != nil, !mark.isShape { throw PDFUnsupported("annotation interior color") }
             if mark.changedBorder, !["Square", "Circle", "Ink", "Link"].contains(mark.type ?? "") {
                 throw PDFUnsupported("annotation border type")
             }
@@ -536,7 +583,7 @@ extension PDFPage {
                 }
                 edit.linkPatch.preserveBounds = preserveBounds
                 if mark.changedBorder {
-                    let stroke = try mark.border?.validated(link: true) ?? AnnotationStroke(width: 0, dash: [])
+                    let stroke = try mark.border?.validated(allowZero: true) ?? AnnotationStroke(width: 0, dash: [])
                     edit.linkPatch.fields["BS"] = Data(try stroke.dictionary.utf8)
                 }
                 if comment {
@@ -559,7 +606,8 @@ extension PDFPage {
             }
             guard mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
             if let original = mark.original {
-                if changedPoints || mark.changedInk || mark.changedBorder || mark.bounds.size != original.bounds.size || mark.color != original.color {
+                if changedPoints || mark.changedInk || mark.changedBorder || mark.interiorColor != mark.originalInterior
+                    || mark.bounds.size != original.bounds.size || mark.color != original.color {
                     guard mark.supportsRedraw, try reader.geometry(index + 1).userBounds
                         .insetBy(dx: -0.00001, dy: -0.00001).contains(mark.bounds) else {
                         throw PDFUnsupported("unsupported annotation style or bounds")

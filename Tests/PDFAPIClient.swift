@@ -86,6 +86,9 @@ import PDFCore
             precondition(child.parent === chapter && child.index == 0)
             let dest = child.destination ?? (child.action as? PDFActionGoTo)?.destination
             precondition(dest?.page === doc.page(at: 1) && dest?.point == CGPoint(x: 36, y: 80))
+            let shape = doc.page(at: 1)!.annotations.first { $0.type == "Square" }!
+            let fill = shape.interiorColor!.usingColorSpace(.sRGB)!
+            precondition(fill.greenComponent > 0.95 && fill.redComponent < 0.1 && fill.blueComponent < 0.1)
             let drawing = doc.page(at: 1)!.annotations.first { $0.type == "Ink" }!
             precondition(drawing.contents == "手写笔迹")
             precondition(drawing.paths?.count == 2)
@@ -417,6 +420,11 @@ import PDFCore
             drawing.add(firstStroke)
             drawing.add(secondStroke)
             last.addAnnotation(drawing)
+            let shape = PDFAnnotation(bounds: CGRect(x: 143, y: 30, width: 40, height: 30),
+                                      forType: .square, withProperties: nil)
+            shape.interiorColor = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
+            shape.color = .blue
+            last.addAnnotation(shape)
         }
         precondition(doc.write(to: output))
         verify(output, navigation: navigation)

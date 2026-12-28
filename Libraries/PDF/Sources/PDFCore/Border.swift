@@ -42,8 +42,8 @@ public final class PDFBorder: NSObject, NSCopying {
         return style != .dashed || NSArray(array: pattern ?? []).isEqual(to: other.pattern ?? [])
     }
 
-    func validated(link: Bool = false) throws -> AnnotationStroke {
-        guard (0.01...100).contains(lineWidth) || (link && lineWidth == 0),
+    func validated(allowZero: Bool = false) throws -> AnnotationStroke {
+        guard (0.01...100).contains(lineWidth) || (allowZero && lineWidth == 0),
               style == .solid || style == .dashed else { throw PDFUnsupported("annotation border style or width") }
         var lengths = [CGFloat]()
         if style == .dashed {
@@ -86,7 +86,7 @@ public final class PDFBorder: NSObject, NSCopying {
             guard (1...32).contains(count) else { throw PDFUnsupported("border dash count") }
             border.dashPattern = try numbers(dash, count)
         }
-        _ = try border.validated(link: name(item, "Subtype") == "Link")
+        _ = try border.validated(allowZero: ["Link", "Square", "Circle"].contains(name(item, "Subtype") ?? ""))
         return border
     }
 }

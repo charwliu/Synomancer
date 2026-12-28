@@ -308,8 +308,8 @@ extension Interpreter {
             case .generated(let drawing, let transform):
                 var t = transform.concatenating(geometry.userToPage)
                 state.ctm = t
-                state.fill = .solid(try SRGBA(0, 0, 0, drawing.alpha))
-                state.stroke = state.fill
+                state.fill = .solid(try SRGBA(0, 0, 0, drawing.fillAlpha))
+                state.stroke = .solid(try SRGBA(0, 0, 0, drawing.alpha))
                 commands.append(.save)
                 commands.append(.clip(try GraphicsCG.path(CGPath(rect: drawing.rect, transform: &t)), .nonZero))
                 try run(drawing.operations, nil, depth: 1)

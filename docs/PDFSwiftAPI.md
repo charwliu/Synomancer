@@ -70,8 +70,9 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - 页面解释器支持标记点 `MP` 和 `DP`、平坦度提示 `i` 和嵌套的 `BX`、`EX` 兼容区段。兼容区段允许跳过未知扩展指令。已知但未实现的绘制操作、错误参数和未闭合区段仍会报错。
 - `findString` 逐页搜索。`findString(_:fromSelection:withOptions:)` 从已选范围之后查找首个匹配，指定 `.backwards` 时从范围之前向前查找。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。
 - `PDFPage.annotations` 包含暂存的修改。`dataRepresentation()` 和 `write(to:)` 合并批注后生成增量更新。`pageRef` 和 `documentRef` 仍指向打开时的页面与文档。重新打开保存的结果可读取新原始对象。增量保存保留历史字节，不适用于安全涂黑。
-- 支持新建文本便签、自由文本、矩形、圆形、手写笔迹及高亮、下划线、删除线和波浪线。已有可编辑批注支持修改备注、平移和移除，受原文件权限及关联对象限制。平移会同步更新页面坐标中的顶点和笔迹，可同时修改 `contents`。文字标记、无填充的矩形和圆形还支持修改 `bounds` 尺寸和 `color`。保存时重建标准外观并保留批注标识、作者、弹窗和回复。移出页面、修改受保护批注或重绘不支持的复杂样式时，序列化失败。需要详细错误时使用 `try document.serialized()`。
-- 手写、矩形、圆形和链接批注可通过 `border` 读写 `PDFBorder`。支持 `lineWidth`、`style` 和 `dashPattern`，可以原地修改。实线与虚线均可保存，其他样式会报错。线宽范围为 0.01 至 100 点，链接另允许 0 点隐藏边框。虚线接受 1 至 32 个正数，每段 0.01 至 10000 点。读取时兼容普通 `/Border` 数组与 `/BS` 字典。
+- 支持新建文本便签、自由文本、矩形、圆形、手写笔迹及高亮、下划线、删除线和波浪线。已有可编辑批注支持修改备注、平移和移除，受原文件权限及关联对象限制。平移会同步更新页面坐标中的顶点和笔迹，可同时修改 `contents`。文字标记、矩形和圆形还支持修改 `bounds` 尺寸和 `color`。保存时重建标准外观并保留批注标识、作者、弹窗和回复。移出页面、修改受保护批注或重绘不支持的复杂样式时，序列化失败。需要详细错误时使用 `try document.serialized()`。
+- 矩形和圆形批注可以读写 `interiorColor`。设为 `nil` 清除填充，填充与描边可分别指定透明度。已有的灰度、RGB 和 CMYK 填充在只修改边框时保留原颜色数组。写出时同步更新 `/IC`、透明度和标准外观。
+- 手写、矩形、圆形和链接批注可通过 `border` 读写 `PDFBorder`。支持 `lineWidth`、`style` 和 `dashPattern`，可以原地修改。实线与虚线均可保存，其他样式会报错。线宽范围为 0.01 至 100 点，链接、矩形和圆形另允许 0 点隐藏边框。虚线接受 1 至 32 个正数，每段 0.01 至 10000 点。读取时兼容普通 `/Border` 数组与 `/BS` 字典。
 - 手写批注使用 `.ink`、`paths`、`add(_:)` 和 `remove(_:)`。macOS 接受 `NSBezierPath`，iOS 接受 `UIBezierPath`，坐标相对批注矩形左下角。可原地修改路径、移除单笔、调整颜色和备注。保存时按 0.025 点容差把曲线转成 `/InkList` 折线，每个子路径单独成笔，同时更新外观。重绘要求路径落在批注范围内，最多 2048 笔、65536 个点。删除整条批注请调用 `page.removeAnnotation(_:)`，空笔迹不能保存。
 - 新建文字标记时可设置 `PDFAnnotation.quadrilateralPoints`。每组四个 `NSValue` 按左上、右上、左下、右下排列，坐标相对批注矩形左下角。未设置时使用整个矩形。重新打开后可读取和改写各行顶点。仅改变批注矩形大小或位置时相对坐标不变，要改变每行形状需显式设置新顶点。
 - 可通过 `PDFDocument.outlineRoot` 读取或替换目录，用 `PDFOutline` 编辑标题、折叠状态和子节点。移动时先调用 `removeFromParent()`，再调用 `insertChild(_:at:)`。目录根节点作为容器使用。目录项和链接批注支持 `PDFDestination(page:at:)`、`PDFActionGoTo` 和 `PDFActionURL`。目标页须属于当前文档，网址限无凭据的 HTTP 和 HTTPS。

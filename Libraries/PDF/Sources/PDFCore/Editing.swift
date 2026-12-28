@@ -119,6 +119,7 @@ struct AnnotationWriter {
         var quadPoints: Data?
         var inkList: Data?
         let stroke = snapshot?.stroke
+        let interior = snapshot?.interior
         let border = try stroke?.dictionary
         var inset: String?
         var bounds = CGRect.null
@@ -190,7 +191,8 @@ struct AnnotationWriter {
             extra = "/BS " + style + " /InkList " + lines
             if preserveMetadata { inkList = Data(lines.utf8) }
         case .square(let rect, let width, let tint), .ellipse(let rect, let width, let tint):
-            guard !rect.isEmpty, !rect.isInfinite, (0.01...100).contains(width) else { throw PDFUnsupported("shape") }
+            guard !rect.isEmpty, !rect.isInfinite, (0.01...100).contains(width) || (width == 0 && stroke != nil)
+            else { throw PDFUnsupported("shape") }
             color = tint
             margin = width
             bounds = rect.applying(map)
@@ -204,13 +206,18 @@ struct AnnotationWriter {
             let distances = try "[\(String(repeating: numberString(margin) + " ", count: 4))]"
             inset = distances
             extra = "/BS \(style) /RD \(distances)"
+            if let interior {
+                extra += try " /IC [\(interior.rgb)] /ca \(numberString(interior.alpha))"
+                body += "\(interior.rgb) rg "
+            }
             if case .ellipse = action {
                 kind = "Circle"
-                body += try ellipsePath(bounds) + " S"
+                body += try ellipsePath(bounds)
             } else {
                 kind = "Square"
-                body += try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re S"
+                body += try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re"
             }
+            body += interior == nil ? (width == 0 ? " n" : " S") : (width == 0 ? " f" : " B")
         case .line(let start, let end, let arrow, let width, let tint):
             guard start != end, (0.01...100).contains(width) else { throw PDFUnsupported("line") }
             kind = "Line"
@@ -328,8 +335,8 @@ struct AnnotationWriter {
             if styled == nil { bounds = snapshot.bounds }
         }
         let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x:bounds.maxX,y:bounds.maxY)))]"
-        let appearance = try form(box: box, rgb: rgb, body: body, alpha: alpha, resources: resources,
-                                  states: styled?.states ?? snapshot?.drawing?.resources ?? "")
+        let appearance = try form(box: box, rgb: rgb, body: body, alpha: alpha, fillAlpha: interior?.alpha,
+                                  resources: resources, states: styled?.states ?? snapshot?.drawing?.resources ?? "")
         if let reply {
             extra += try " /IRT \(reply.parent.token) /RT /R /T \(stringToken(reply.author)) /Popup \(reply.popup.token)"
         }
@@ -350,6 +357,16 @@ struct AnnotationWriter {
             if let quadPoints { patch["QuadPoints"] = quadPoints }
             if let inkList { patch["InkList"] = inkList }
             var kept = replacing.fields
+            if snapshot.keepStrokeColor { patch.removeValue(forKey: "C") }
+            if snapshot.replaceInterior {
+                if let interior {
+                    patch["IC"] = Data("[\(interior.rgb)]".utf8)
+                } else {
+                    kept.removeValue(forKey: "IC")
+                    kept.removeValue(forKey: "ca")
+                }
+            }
+            if let interior { patch["ca"] = Data(try numberString(interior.alpha).utf8) }
             if snapshot.replaceBorder, let border {
                 kept.removeValue(forKey: "Border")
                 patch["BS"] = Data(border.utf8)
@@ -381,13 +398,14 @@ struct AnnotationWriter {
         return Data(annotation.token.utf8)
     }
 
-    private func form(box: String, rgb: String, body: String, alpha: Double, resources: String, states: String) throws
+    private func form(box: String, rgb: String, body: String, alpha: Double, fillAlpha: CGFloat? = nil,
+                      resources: String, states: String) throws
         -> PDFObjectReference {
         let paint = "q /GS gs \(rgb) rg \(rgb) RG\n\(body)\nQ\n"
         let appearance = try store.allocate()
         let stream = """
             << /Type /XObject /Subtype /Form /BBox \(box)
-            /Resources << \(resources) /ExtGState << /GS << /ca \(alpha) /CA \(alpha) >> \(states) >> >>
+            /Resources << \(resources) /ExtGState << /GS << /ca \(fillAlpha ?? alpha) /CA \(alpha) >> \(states) >> >>
             /Length \(paint.utf8.count) >>
             stream
             \(paint)endstream

@@ -4065,6 +4065,91 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testSwiftInteriorColorUpdatesAndClearsFill() async throws {
+        func center(_ data: Data) async throws -> [UInt8] {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240,
+                size: CGSize(width: 240, height: 180), annotations: .screen)
+            let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+            let offset = 90 * image.bytesPerRow + 120 * 4
+            return Array(pixels[offset..<(offset + 3)])
+        }
+        for kind: PDFAnnotationSubtype in [.square, .circle] {
+            let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
+            let mark = PDFAnnotation(bounds: CGRect(x: 18, y: 20, width: 60, height: 40),
+                                     forType: kind, withProperties: nil)
+            mark.color = .blue
+            mark.border?.lineWidth = 3
+            mark.border?.dashPattern = [5, 2]
+            mark.interiorColor = PDFAnnotationColor(red: 1, green: 0, blue: 0, alpha: 0.5)
+            doc.page(at: 0)?.addAnnotation(mark)
+            let first = try doc.serialized()
+            let red = try await center(first)
+            XCTAssertEqual(red, [127, 127, 255])
+            let saved = try XCTUnwrap(PDFDocument(data: first))
+            let item = try XCTUnwrap(saved.page(at: 0)?.annotations.first)
+            XCTAssertEqual(try XCTUnwrap(item.interiorColor).cgColor.alpha, 0.5, accuracy: 0.001)
+            XCTAssertEqual(try saved.serialized(), first)
+            item.interiorColor = PDFAnnotationColor(red: 0, green: 1, blue: 0, alpha: 1)
+            item.contents = "绿色区域"
+            let changed = try saved.serialized()
+            let green = try await center(changed)
+            XCTAssertEqual(green, [0, 255, 0])
+            let reopened = try XCTUnwrap(PDFDocument(data: changed))
+            let edited = try XCTUnwrap(reopened.page(at: 0)?.annotations.first)
+            XCTAssertEqual(edited.contents, "绿色区域")
+            XCTAssertEqual(edited.border?.dashPattern as? [NSNumber], [5, 2])
+            edited.interiorColor = nil
+            let cleared = try reopened.serialized()
+            let white = try await center(cleared)
+            XCTAssertEqual(white, [255, 255, 255])
+            XCTAssertNil(PDFDocument(data: cleared)?.page(at: 0)?.annotations.first?.interiorColor)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let subtype = String(kind.rawValue.dropFirst())
+                try first.write(to: URL(fileURLWithPath: dir).appendingPathComponent("swift-filled-\(subtype).pdf"))
+            }
+        }
+    }
+
+    @MainActor func testSwiftInteriorColorPreservesLegacyFillAndDiscussion() async throws {
+        let source = fixture("", annotation: "/Annots [10 0 R 11 0 R]", extraObjects: [
+            "<< /Type /Annot /Subtype /Square /Rect [18 20 78 60] /IC [.5] /C [0] /CA .8 /ca .5 /BS << /W 0 >> /NM (shape) /T (Ada) >>",
+            "<< /Type /Annot /Subtype /Text /IRT 10 0 R /Contents (Reply) /Rect [10 12 16 18] >>"
+        ])
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240,
+                size: CGSize(width: 240, height: 180), annotations: .screen)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let shape = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+        XCTAssertEqual(shape.border?.lineWidth, 0)
+        XCTAssertEqual(try XCTUnwrap(shape.interiorColor).cgColor.alpha, 0.5, accuracy: 0.001)
+        let before = try await pixels(source)
+        shape.color = .red
+        let saved = try doc.serialized()
+        let after = try await pixels(saved)
+        XCTAssertEqual(before, after)
+        let reader = try PDFReadingDocument(data: saved)
+        let items = try await reader.annotations(1)
+        XCTAssertEqual(items.last?.replyTo, 0)
+        let page = try XCTUnwrap(PDFDocument(data: saved)?.page(at: 0))
+        let entries = try XCTUnwrap(PDFCore.list(XCTUnwrap(page.pageRef?.dictionary), "Annots"))
+        var item: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFArrayGetDictionary(entries, 0, &item))
+        let fields = try XCTUnwrap(item)
+        XCTAssertEqual(try numbers(list(fields, "IC"), 1), [0.5])
+        XCTAssertEqual(PDFCore.string(fields, "NM"), "shape")
+        XCTAssertEqual(PDFCore.string(fields, "T"), "Ada")
+        shape.interiorColor = nil
+        let cleared = try doc.serialized()
+        let empty = try await pixels(cleared)
+        var blank = source
+        let fillRange = try XCTUnwrap(blank.range(of: Data("/IC [.5]".utf8)))
+        blank.replaceSubrange(fillRange, with: repeatElement(UInt8(32), count: fillRange.count))
+        let reference = try await pixels(blank)
+        XCTAssertEqual(empty, reference)
+    }
+
     @MainActor func testSwiftBorderEditingAndAppearance() async throws {
         func pixels(_ data: Data) async throws -> Data {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240,

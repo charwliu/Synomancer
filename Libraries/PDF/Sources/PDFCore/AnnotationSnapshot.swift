@@ -16,6 +16,9 @@ public struct PDFSnapshotAnnotation: Sendable {
     let drawing: PDFSnapshotDrawing?
     var stroke: AnnotationStroke?
     var replaceBorder = false
+    var interior: (rgb: String, alpha: CGFloat)?
+    var replaceInterior = false
+    var keepStrokeColor = false
 
     public init(page: Int, name: String, bounds: CGRect, contents: String, author: String,
                 modified: Date?, opacity: CGFloat, action: PDFPageEdit) {

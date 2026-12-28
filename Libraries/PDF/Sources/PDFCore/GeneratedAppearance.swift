@@ -24,16 +24,18 @@ func squiggle(from a: CGPoint, to b: CGPoint, remaining: inout Int) throws -> St
 struct GeneratedAppearance {
     let rect: CGRect
     let alpha: Double
+    let fillAlpha: Double
     let operations: Data
 
     func write(to store: PDFObjectStore) throws -> PDFObjectReference {
         let form = try store.allocate()
         let box = try "\(pointString(rect.origin)) \(pointString(CGPoint(x: rect.maxX, y: rect.maxY)))"
         let opacity = try numberString(alpha)
+        let fillOpacity = try numberString(fillAlpha)
         let prefix = "/GS gs\n"
         let header = """
         << /Type /XObject /Subtype /Form /BBox [\(box)]
-        /Resources << /ExtGState << /GS << /ca \(opacity) /CA \(opacity) >> >> >>
+        /Resources << /ExtGState << /GS << /ca \(fillOpacity) /CA \(opacity) >> >> >>
         /Length \(prefix.utf8.count + operations.count) >>
         stream
 
@@ -105,7 +107,8 @@ struct GeneratedAppearance {
         }
         let opacity = try scalar(item, "CA", kind == "Highlight" ? 0.32 : 1)
         alpha = (opacity * 1e6).rounded() / 1e6
-        guard (0...1).contains(opacity) else { throw PDFUnsupported("annotation opacity") }
+        fillAlpha = try kind == "Square" || kind == "Circle" ? scalar(item, "ca", alpha) : alpha
+        guard (0...1).contains(opacity), (0...1).contains(fillAlpha) else { throw PDFUnsupported("annotation opacity") }
         func color(_ key: String, default fallback: [Double], from source: Dict? = nil) throws -> [Double] {
             let item = source ?? item
             guard has(item, key) else { return fallback }
