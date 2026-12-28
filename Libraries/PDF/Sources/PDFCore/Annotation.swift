@@ -102,6 +102,8 @@ public final class PDFAnnotation {
     }
 
     fileprivate let name = UUID().uuidString
+    var draft = WidgetDraft()
+    var isNewWidget: Bool { type == "Widget" && original == nil }
     fileprivate var original: (index: Int, bounds: CGRect, contents: String?, color: PDFAnnotationColor)?
 
     public init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]?) {
@@ -151,59 +153,127 @@ extension PDFAnnotation {
     }
 
     public var widgetFieldType: PDFAnnotationWidgetSubtype {
-        widget { info, _ in PDFAnnotationWidgetSubtype(rawValue: "/" + info.field.type) } ?? .init(rawValue: "")
+        get {
+            if isNewWidget { return draft.type }
+            return widget { info, _ in PDFAnnotationWidgetSubtype(rawValue: "/" + info.field.type) } ?? .init(rawValue: "")
+        }
+        set { if isNewWidget { draft.type = newValue } }
     }
-    public var fieldName: String? { widget { info, _ in info.field.name } }
+    public var fieldName: String? {
+        get {
+            if isNewWidget { return draft.name }
+            return widget { info, _ in info.field.name }
+        }
+        set { if isNewWidget { draft.name = newValue } }
+    }
     public var isPasswordField: Bool { widget { info, _ in info.field.password } ?? false }
-    public var isReadOnly: Bool { widget { info, _ in info.flags & 1 != 0 } ?? false }
-    public var isMultiline: Bool { widget { info, _ in info.flags & 4096 != 0 } ?? false }
+    public var isReadOnly: Bool {
+        get {
+            if isNewWidget { return draft.readOnly }
+            return widget { info, _ in info.flags & 1 != 0 } ?? false
+        }
+        set { if isNewWidget { draft.readOnly = newValue } }
+    }
+    public var isMultiline: Bool {
+        get {
+            if isNewWidget { return draft.multiline }
+            return widget { info, _ in info.flags & 4096 != 0 } ?? false
+        }
+        set { if isNewWidget { draft.multiline = newValue } }
+    }
     public var hasComb: Bool { widget { info, _ in info.flags & 16777216 != 0 } ?? false }
     public var maximumLength: Int {
-        widget { info, _ in
-            guard let owner = info.source("MaxLen", defaults: nil) else { return 0 }
-            return (try? integer(owner, "MaxLen")) ?? 0
-        } ?? 0
+        get {
+            if isNewWidget { return draft.limit }
+            return widget { info, _ in
+                guard let owner = info.source("MaxLen", defaults: nil) else { return 0 }
+                return (try? integer(owner, "MaxLen")) ?? 0
+            } ?? 0
+        }
+        set { if isNewWidget { draft.limit = newValue } }
     }
-    public var isListChoice: Bool { widget { info, _ in info.field.choice?.isCombo == false } ?? false }
-    public var choices: [String]? { widget { info, _ in info.field.choice?.options.map(\.label) } ?? nil }
+    public var isListChoice: Bool {
+        get {
+            if isNewWidget { return draft.list }
+            return widget { info, _ in info.field.choice?.isCombo == false } ?? false
+        }
+        set { if isNewWidget { draft.list = newValue } }
+    }
+    public var choices: [String]? {
+        get {
+            if isNewWidget { return draft.choices }
+            return widget { info, _ in info.field.choice?.options.map(\.label) } ?? nil
+        }
+        set { if isNewWidget { draft.choices = newValue } }
+    }
     public var values: [String]? {
-        widget { info, _ in info.field.choice?.options.filter(\.explicitExport).map(\.value) } ?? nil
+        get {
+            if isNewWidget { return draft.values }
+            return widget { info, _ in info.field.choice?.options.filter(\.explicitExport).map(\.value) } ?? nil
+        }
+        set { if isNewWidget { draft.values = newValue } }
     }
     public var widgetDefaultStringValue: String? {
-        widget { info, _ -> String? in
-            guard !info.field.password, let d = info.source("DV", defaults: nil) else { return nil }
-            return string(d, "DV") ?? PDFCore.name(d, "DV")
-        } ?? nil
+        get {
+            if isNewWidget { return draft.defaultValue }
+            return widget { info, _ -> String? in
+                guard !info.field.password, let d = info.source("DV", defaults: nil) else { return nil }
+                return string(d, "DV") ?? PDFCore.name(d, "DV")
+            } ?? nil
+        }
+        set { if isNewWidget { draft.defaultValue = newValue } }
     }
     public var widgetControlType: PDFWidgetControlType {
-        widget { info, _ in
-            if info.field.isRadioButton { return PDFWidgetControlType.radioButtonControl }
-            if info.field.isCheckbox { return .checkBoxControl }
-            return info.field.type == "Btn" ? .pushButtonControl : .unknownControl
-        } ?? .unknownControl
+        get {
+            if isNewWidget { return draft.control }
+            return widget { info, _ in
+                if info.field.isRadioButton { return PDFWidgetControlType.radioButtonControl }
+                if info.field.isCheckbox { return .checkBoxControl }
+                return info.field.type == "Btn" ? .pushButtonControl : .unknownControl
+            } ?? .unknownControl
+        }
+        set { if isNewWidget { draft.control = newValue } }
     }
-    public var allowsToggleToOff: Bool { widget { info, _ in info.field.allowsDeselect } ?? false }
-    public var radiosInUnison: Bool { widget { info, _ in info.flags & 33554432 != 0 } ?? false }
+    public var allowsToggleToOff: Bool {
+        get {
+            if isNewWidget { return draft.toggle }
+            return widget { info, _ in info.field.allowsDeselect } ?? false
+        }
+        set { if isNewWidget { draft.toggle = newValue } }
+    }
+    public var radiosInUnison: Bool {
+        get {
+            if isNewWidget { return draft.unison }
+            return widget { info, _ in info.flags & 33554432 != 0 } ?? false
+        }
+        set { if isNewWidget { draft.unison = newValue } }
+    }
     public var buttonWidgetStateString: String {
-        widget { _, item in
-            guard let ap = dict(item, "AP"), let states = dict(ap, "N") else { return "Yes" }
-            var on = "Yes"
-            CGPDFDictionaryApplyBlock(states, { key, _, _ in
-                let value = String(cString: key)
-                if value != "Off" { on = value }
-                return true
-            }, nil)
-            return on
-        } ?? "Yes"
+        get {
+            if isNewWidget { return draft.on }
+            return widget { _, item in
+                guard let ap = dict(item, "AP"), let states = dict(ap, "N") else { return "Yes" }
+                var on = "Yes"
+                CGPDFDictionaryApplyBlock(states, { key, _, _ in
+                    let value = String(cString: key)
+                    if value != "Off" { on = value }
+                    return true
+                }, nil)
+                return on
+            } ?? "Yes"
+        }
+        set { if isNewWidget { draft.on = newValue } }
     }
     public var buttonWidgetState: PDFWidgetCellState {
         get {
-            widget { info, _ in
+            if isNewWidget { return draft.state }
+            return widget { info, _ in
                 guard info.field.isCheckbox || info.field.isRadioButton else { return PDFWidgetCellState.mixedState }
                 return info.field.isSelected ? .onState : .offState
             } ?? .mixedState
         }
         set {
+            if isNewWidget { draft.state = newValue; return }
             guard newValue != .mixedState, let index = original?.index, let page,
                   buttonWidgetState != .mixedState, newValue != buttonWidgetState else { return }
             try? page.document?.updateWidget(.init(page: page.index + 1,
@@ -212,12 +282,14 @@ extension PDFAnnotation {
     }
     public var widgetStringValue: String? {
         get {
-            widget { info, _ -> String? in
+            if isNewWidget { return draft.value }
+            return widget { info, _ -> String? in
                 if let choice = info.field.choice { return choice.labels.count == 1 ? choice.labels.first : "" }
                 return info.field.value
             } ?? nil
         }
         set {
+            if isNewWidget { draft.value = newValue; return }
             guard let page, let index = original?.index, let field = widget({ info, _ in info.field }) else { return }
             let value = newValue ?? ""
             let action: PDFPageEdit
@@ -322,7 +394,7 @@ extension PDFPage {
 
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation]) throws {
         for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
-        for mark in marks ?? [] {
+        for mark in marks ?? [] where !mark.isNewWidget {
             let changedPoints = mark.quadrilateralPoints != mark.originalPoints
             if changedPoints, mark.quadrilateralPoints == nil || PDFMarkupStyle(rawValue: mark.type ?? "") == nil {
                 throw PDFUnsupported("missing or non-markup quads")

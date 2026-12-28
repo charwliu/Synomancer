@@ -188,7 +188,7 @@ public final class PDFDocument {
             try page.collect(edits: &edits, added: &added)
         }
         let outlineChanged = try replacedOutline || root?.changed(in: self) == true
-        let source = widgetRevision?.0 ?? self.source
+        let source = try WidgetDraft.adding(to: widgetRevision?.0 ?? self.source, pages: Array(pages.values))
         if edits.isEmpty && added.isEmpty && !outlineChanged { return source }
         guard allowsDocumentChanges, edits.count <= 4096 else { throw PDFReadOnly() }
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)

@@ -1,0 +1,189 @@
+import CoreGraphics
+import Foundation
+import PDFObjectStore
+
+/// Unattached widgets remain editable until the document builds its export graph.
+struct WidgetDraft {
+    var type = PDFAnnotationWidgetSubtype.text
+    var control = PDFWidgetControlType.checkBoxControl
+    var state = PDFWidgetCellState.offState
+    var name, value, defaultValue: String?
+    var choices, values: [String]?
+    var limit = 0
+    var readOnly = false, multiline = false, list = false, toggle = true, unison = false
+    var on = "Yes"
+
+    private var radio: Bool { type == .button && control == .radioButtonControl }
+    private var flags: Int {
+        var n = readOnly ? 1 : 0
+        if type == .text && multiline { n |= 4096 }
+        if type == .choice && !list { n |= 131072 }
+        if radio {
+            n |= 32768
+            if !toggle { n |= 16384 }
+            if unison { n |= 33554432 }
+        }
+        return n
+    }
+
+    private func attributes(_ store: PDFObjectStore, title: String, group: [WidgetDraft], font: String) throws -> String {
+        var body = try "/T \(stringToken(title)) /Ff \(flags)"
+        switch type {
+        case .text:
+            guard limit >= 0, limit <= 65536 else { throw PDFUnsupported("field length") }
+            body += "/FT /Tx /DA (/\(font) 0 Tf 0 g)"
+            if limit > 0 { body += " /MaxLen \(limit)" }
+            for (key, text) in [("V", value), ("DV", defaultValue)] {
+                guard let text else { continue }
+                guard limit == 0 || text.utf16.count <= limit, multiline || !text.contains(where: \.isNewline),
+                      !text.contains("\u{0}") else { throw PDFUnsupported("field text") }
+                body += try " /\(key) \(stringToken(text))"
+            }
+        case .choice:
+            guard let choices, (1...4096).contains(choices.count), values == nil || values?.count == choices.count
+            else { throw PDFUnsupported("field choices") }
+            let exports = values ?? choices
+            body += "/FT /Ch /DA (/\(font) 0 Tf 0 g) /Opt ["
+            for (i, label) in choices.enumerated() {
+                let text = try stringToken(label)
+                body += try values == nil ? text : "[\(stringToken(exports[i])) \(text)]"
+                guard body.utf8.count <= 2 << 20 else { throw PDFUnsupported("field option budget") }
+            }
+            body += "]"
+            for (key, text) in [("V", value), ("DV", defaultValue)] {
+                guard let text else { continue }
+                let index = try require(choices.firstIndex(of: text) ?? exports.firstIndex(of: text), "field choice")
+                body += try " /\(key) \(stringToken(exports[index]))"
+                if key == "V" { body += " /I [\(index)]" + (list ? " /TI \(index)" : "") }
+            }
+        case .button:
+            guard radio || control == .checkBoxControl,
+                  group.allSatisfy({ $0.control == control && $0.flags == flags && $0.state != .mixedState &&
+                      (1...127).contains($0.on.utf8.count) && $0.on != "Off" && !$0.on.contains("\u{0}") })
+            else { throw PDFUnsupported("button configuration") }
+            let selected = group.filter { $0.state == .onState }
+            guard selected.count <= 1 || (unison && Set(selected.map(\.on)).count == 1) else {
+                throw PDFUnsupported("multiple radio selections")
+            }
+            body += "/FT /Btn /V " + store.buttonName(selected.first?.on ?? "Off")
+        default: throw PDFUnsupported("new widget type")
+        }
+        return body
+    }
+
+    static func adding(to data: Data, pages: [PDFPage]) throws -> Data {
+        let pending = pages.sorted { $0.index < $1.index }.flatMap { page in
+            (page.marks ?? []).filter(\.isNewWidget).map { (page.index, $0) }
+        }
+        guard !pending.isEmpty else { return data }
+        guard pending.count <= 4096 else { throw PDFUnsupported("widget count") }
+        let original = try PDFEditingDocument.open(data)
+        defer { withExtendedLifetime(original) {} }
+        var names = Set<String>()
+        if let catalog = original.catalog, let form = dict(catalog, "AcroForm"), let roots = PDFCore.list(form, "Fields") {
+            for i in 0..<CGPDFArrayGetCount(roots) {
+                var field: Dict?
+                guard CGPDFArrayGetDictionary(roots, i, &field), let field else { throw PDFUnsupported("field tree") }
+                if let key = string(field, "T") { names.insert(key) }
+            }
+        }
+        var groups = [String: [Int]]()
+        for (index, pair) in pending.enumerated() {
+            let mark = pair.1
+            guard let title = mark.fieldName, !title.isEmpty, title.utf8.count <= 1024,
+                  !title.contains("."), !title.contains("\u{0}"), !names.contains(title),
+                  mark.action == nil, mark.bounds.width > 0, mark.bounds.height > 0,
+                  mark.bounds.width < 1e6, mark.bounds.height < 1e6 else { throw PDFUnsupported("widget name or bounds") }
+            groups[title, default: []].append(index)
+        }
+
+        // First build a transient graph to resolve inherited properties using the
+        // normal reader. Emit the final graph from the original bytes in one revision.
+        func build(_ preview: CGPDFDocument?) throws -> Data {
+            let store = try PDFObjectStore(data)
+            let root = try require(store.catalogReference)
+            let catalog = try require(store.object(root).dictionary)
+            let form = try catalog["AcroForm"].map(store.dictionary) ?? [:]
+            guard form["XFA"] == nil, form["CO"] == nil else { throw PDFUnsupported("active form") }
+            let resources = try form["DR"].map(store.dictionary) ?? [:]
+            let fonts = try resources["Font"].map(store.dictionary) ?? [:]
+            var font = "Helv"
+            var suffix = 0
+            while fonts[font] != nil { suffix += 1; font = "Helv" + String(suffix) }
+            let helvetica = try store.allocate()
+            try store.replace(helvetica, with: Data("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".utf8))
+            let bindings = try PDFObjectStore.encode(fonts, replacing: [font: Data(helvetica.token.utf8)])
+            let dr = try PDFObjectStore.encode(resources, replacing: ["Font": bindings])
+            func append(_ refs: [PDFObjectReference], to old: PDFValue?) throws -> (Data, Int) {
+                let items = try old.map { try require(store.resolve($0).array) } ?? []
+                guard items.count + refs.count <= 4096 else { throw PDFUnsupported("widget array size") }
+                var result = Data("[".utf8)
+                for item in items { result.append(item.raw); result.append(32) }
+                for ref in refs { result.append(Data((ref.token + " ").utf8)) }
+                result.append(93)
+                return (result, items.count)
+            }
+            let refs = try pending.map { _ in try store.allocate() }
+            var positions = [Int: Int]()
+            for (page, members) in Dictionary(grouping: pending.indices, by: { pending[$0].0 }) {
+                let ref = store.pages[page]
+                let fields = try require(store.object(ref).dictionary)
+                let (array, count) = try append(members.map { refs[$0] }, to: fields["Annots"])
+                for (offset, i) in members.enumerated() { positions[i] = count + offset }
+                try store.replace(ref, with: PDFObjectStore.encode(fields, replacing: ["Annots": array]))
+            }
+            var roots = [PDFObjectReference]()
+            for title in groups.keys.sorted() {
+                try Task.checkCancellation()
+                let members = try require(groups[title])
+                let drafts = members.map { pending[$0].1.draft }
+                let first = try require(drafts.first)
+                guard members.count == 1 || drafts.allSatisfy(\.radio) else { throw PDFUnsupported("duplicate field name") }
+                let attributes = try first.attributes(store, title: title, group: drafts, font: font)
+                let binding: String
+                if first.radio {
+                    let parent = try store.allocate()
+                    let children = members.map { refs[$0].token }.joined(separator: " ")
+                    try store.replace(parent, with: Data("<< \(attributes) /Kids [\(children)] >>".utf8))
+                    roots.append(parent)
+                    binding = "/Parent " + parent.token
+                } else {
+                    roots.append(refs[members[0]])
+                    binding = attributes
+                }
+                let selected = drafts.first { $0.state == .onState }?.on
+                for index in members {
+                    let (page, mark) = pending[index]
+                    let b = mark.bounds, draft = mark.draft
+                    let rect = try "\(pointString(b.origin)) \(pointString(CGPoint(x: b.maxX, y: b.maxY)))"
+                    var body = "<< /Type /Annot /Subtype /Widget /F 4 /Rect [\(rect)] /P \(store.pages[page].token) \(binding)"
+                    if draft.type == .button {
+                        let active = draft.state == .onState || (draft.unison && selected == draft.on)
+                        body += " /AS " + store.buttonName(active ? draft.on : "Off")
+                    }
+                    if let preview {
+                        var item: Dict?
+                        guard let fields = preview.page(at: page + 1)?.dictionary, let list = PDFCore.list(fields, "Annots"),
+                              let position = positions[index], CGPDFArrayGetDictionary(list, position, &item), let item
+                        else { throw PDFUnsupported("new widget appearance") }
+                        if draft.type == .button {
+                            let off = try GeneratedAppearance(item, checked: false).write(to: store)
+                            let on = try GeneratedAppearance(item, checked: true).write(to: store)
+                            body += " /AP << /N << /Off \(off.token) \(store.buttonName(draft.on)) \(on.token) >> >>"
+                        } else {
+                            let normal = try GeneratedAppearance(item).write(to: store)
+                            body += " /AP << /N \(normal.token) >>"
+                        }
+                    }
+                    try store.replace(refs[index], with: Data((body + " >>").utf8))
+                }
+            }
+            let fields = try append(roots, to: form["Fields"]).0
+            let updated = try PDFObjectStore.encode(form, replacing: ["Fields": fields, "DR": dr])
+            try store.replace(root, with: PDFObjectStore.encode(catalog, replacing: ["AcroForm": updated]))
+            return try store.export()
+        }
+        let preview = try PDFEditingDocument.open(build(nil))
+        return try build(preview)
+    }
+}

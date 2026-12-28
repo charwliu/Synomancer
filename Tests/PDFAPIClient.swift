@@ -145,10 +145,86 @@ import PDFCore
         }
     }
 
+    static func checkCreatedFields(_ directory: URL, verify: Bool) {
+        let file = directory.appendingPathComponent("api-created-fields.pdf")
+        if !verify {
+            let doc = PDFDocument(data: fixture(rotation: 0))!
+            func field(_ page: Int, _ y: CGFloat, _ name: String, _ kind: PDFAnnotationWidgetSubtype) -> PDFAnnotation {
+                let bounds = CGRect(x: kind == .choice ? 70 : 15, y: y, width: kind == .button ? 16 : 88, height: 16)
+                let item = PDFAnnotation(bounds: bounds, forType: .widget, withProperties: nil)
+                item.widgetFieldType = kind
+                item.fieldName = name
+                doc.page(at: page)!.addAnnotation(item)
+                return item
+            }
+            let label = field(0, 110, "Label", .text)
+            label.maximumLength = 16
+            label.widgetDefaultStringValue = "Original"
+            label.widgetStringValue = "中文 123"
+            let button = field(0, 42, "Confirm", .button)
+            button.widgetControlType = .checkBoxControl
+            button.buttonWidgetState = .onState
+            let choice = field(0, 20, "Destination", .choice)
+            choice.isListChoice = false
+            choice.choices = ["东区", "西区"]
+            choice.values = ["east", "west"]
+            choice.widgetStringValue = "西区"
+            for page in 0...1 {
+                let radio = field(page, 75, "Route", .button)
+                radio.widgetControlType = .radioButtonControl
+                radio.buttonWidgetStateString = page == 0 ? "North" : "South"
+                radio.allowsToggleToOff = false
+                radio.buttonWidgetState = page == 0 ? .offState : .onState
+            }
+            precondition(doc.write(to: file))
+        }
+        let doc = PDFDocument(url: file)!
+        let marks = doc.page(at: 0)!.annotations
+        let second = doc.page(at: 1)!.annotations[0]
+        precondition(marks.count == 4 && marks[0].fieldName == "Label" && marks[0].maximumLength == 16)
+        precondition(marks[0].widgetStringValue == "中文 123" && marks[0].widgetDefaultStringValue == "Original")
+        precondition(marks[1].widgetControlType == .checkBoxControl && marks[1].buttonWidgetState == .onState)
+        precondition(marks[2].widgetStringValue == "西区" && marks[2].values == ["east", "west"])
+        precondition(marks[3].buttonWidgetState == .offState && second.buttonWidgetState == .onState)
+        precondition(second.widgetControlType == .radioButtonControl && second.buttonWidgetStateString == "South")
+        if !verify {
+            marks[3].buttonWidgetState = .onState
+            precondition(second.buttonWidgetState == .offState)
+            marks[0].widgetStringValue = "修改"
+            marks[2].widgetStringValue = "东区"
+            let revised = PDFDocument(data: doc.dataRepresentation()!)!
+            let changed = revised.page(at: 0)!.annotations
+            precondition(changed[0].widgetStringValue == "修改" && changed[2].widgetStringValue == "东区")
+            precondition(changed[3].buttonWidgetState == .onState)
+            let page = revised.page(at: 1)!
+            let extra = PDFAnnotation(bounds: CGRect(x: 98, y: 20, width: 84, height: 52),
+                                      forType: .widget, withProperties: nil)
+            extra.widgetFieldType = .choice
+            extra.isListChoice = true
+            extra.fieldName = "Label"
+            extra.choices = ["First", "Second"]
+            extra.widgetStringValue = "First"
+            page.addAnnotation(extra)
+            precondition(revised.dataRepresentation() == nil)
+            extra.fieldName = "Priority"
+            extra.values = ["1"]
+            precondition(revised.dataRepresentation() == nil)
+            extra.values = ["1", "2"]
+            let appended = PDFDocument(data: revised.dataRepresentation()!)!
+            let last = appended.page(at: 1)!.annotations
+            precondition(last.count == 2 && last[1].isListChoice && last[1].widgetStringValue == "First")
+            precondition(appended.page(at: 0)!.annotations[0].widgetStringValue == "修改")
+            precondition(appended.page(at: 0)!.annotations[3].buttonWidgetState == .onState)
+            page.removeAnnotation(extra)
+            precondition(PDFDocument(data: revised.dataRepresentation()!)!.page(at: 1)!.annotations.count == 1)
+        }
+    }
+
     static func checkForms(_ directory: URL, verify: Bool) {
         func open(_ name: String) -> PDFDocument {
             PDFDocument(url: directory.appendingPathComponent(name + ".pdf"))!
         }
+        if verify || CommandLine.arguments.contains("--fill") { checkCreatedFields(directory, verify: verify) }
         let shared = open(verify ? "api-shared" : "shared-fields-on")
         let a = shared.page(at: 0)!.annotations
         let b = shared.page(at: 1)!.annotations

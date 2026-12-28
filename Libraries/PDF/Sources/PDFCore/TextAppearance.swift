@@ -169,7 +169,7 @@ extension PDFObjectStore {
         return key
     }
 
-    private func buttonName(_ key: String) -> String {
+    func buttonName(_ key: String) -> String {
         var result = "/"
         for byte in key.utf8 {
             if (33...126).contains(byte), ![35, 37, 40, 41, 47, 60, 62, 91, 93, 123, 125].contains(byte) {

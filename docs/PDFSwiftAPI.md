@@ -77,7 +77,7 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 
 ## 通过 PDFAnnotation 填写已有表单
 
-从 `page.annotations` 读取已有的 Widget。可使用 `fieldName`、`widgetFieldType`、`widgetControlType`、`isReadOnly`、`isPasswordField`、`isMultiline`、`hasComb`、`maximumLength`、`widgetDefaultStringValue`、`isListChoice`、`choices`、`values`、`buttonWidgetStateString`、`allowsToggleToOff` 和 `radiosInUnison` 查询属性。这些元数据在当前实现中只读。
+从 `page.annotations` 读取已有的 Widget。可使用 `fieldName`、`widgetFieldType`、`widgetControlType`、`isReadOnly`、`isPasswordField`、`isMultiline`、`hasComb`、`maximumLength`、`widgetDefaultStringValue`、`isListChoice`、`choices`、`values`、`buttonWidgetStateString`、`allowsToggleToOff` 和 `radiosInUnison` 查询属性。对已有控件，这些元数据在当前实现中只读。
 
 ```swift
 if let page = document.page(at: 0) {
@@ -89,7 +89,23 @@ if let page = document.page(at: 0) {
 }
 ```
 
-`widgetStringValue` 可写普通文本、可编辑下拉框的自定义值和单个选项。选择字段优先匹配显示名，其次匹配导出值。多选时请通过 `PDFReadingField.choice` 读取全部索引。`buttonWidgetState` 可切换复选框和单选按钮。每次成功修改会创建一份内存增量版本，跨页控件、计算结果、页面预览、`dataRepresentation()` 和 `write(to:)` 共用这个版本。校验失败时属性保持原值。批量修改、需要错误信息或指定重名选项索引时，请使用 `PDFEditingDocument.apply(_:expected:)`。目前未支持通过这些属性新建控件、修改表单结构或设置签名。
+`widgetStringValue` 可写普通文本、可编辑下拉框的自定义值和单个选项。选择字段优先匹配显示名，其次匹配导出值。多选时请通过 `PDFReadingField.choice` 读取全部索引。`buttonWidgetState` 可切换复选框和单选按钮。每次成功修改会创建一份内存增量版本，跨页控件、计算结果、页面预览、`dataRepresentation()` 和 `write(to:)` 共用这个版本。校验失败时属性保持原值。批量修改、需要错误信息或指定重名选项索引时，请使用 `PDFEditingDocument.apply(_:expected:)`。已有控件的字段结构属性仍为只读，暂不支持设置签名。
+
+## 新建表单控件
+
+```swift
+let item = PDFAnnotation(bounds: CGRect(x: 20, y: 130, width: 160, height: 24),
+                         forType: .widget, withProperties: nil)
+item.widgetFieldType = .text
+item.fieldName = "City"
+item.maximumLength = 32
+item.widgetStringValue = "上海"
+page.addAnnotation(item)
+```
+
+保存前可设置新控件的字段名、类型、只读状态、文本长度及多行标记、选项与导出值、按钮类型及选中状态。支持文本框、复选框、单选按钮、单选列表和下拉框。相同字段名的单选按钮组成同一组，可分布在多个页面。用 `buttonWidgetStateString` 指定各自的选项名。每组只选中一个选项，除非开启同值联动。
+
+新字段使用不含句点的非空名称，不能与已有根字段重名。新增控件会写入页面批注和 AcroForm 字段树，并保存可独立绘制的正常外观。无效名称、冲突选项、超长文字或不支持的控件会使 `serialized()` 抛出错误。暂不支持新建签名、密码、推送按钮和脚本控件。
 
 ## 跨页共享表单字段
 
