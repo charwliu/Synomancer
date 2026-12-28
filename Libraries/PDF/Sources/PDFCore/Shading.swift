@@ -71,14 +71,20 @@ extension Interpreter {
         } else {
             var start = Point2D(x: coords[0], y: coords[1]), end = Point2D(x: coords[3], y: coords[4])
             var r0 = coords[2], r1 = coords[5]
+            guard r0 >= 0, r1 >= 0 else { throw PDFUnsupported("negative shading radius") }
+            if abs(r1 - r0) <= hypot(end.x - start.x, end.y - start.y) {
+                // The later of two admissible roots wins. Swapping endpoints
+                // here would change the visible color where circles overlap.
+                guard start != end, r0 > 0 || r1 > 0 else { return }
+                try sweptCircles(coords, bounds: bounds, before: before != 0, after: after != 0,
+                                 stops: stops, opacity: fill.components.w)
+                return
+            }
             if r0 > r1 {
                 swap(&start, &end)
                 swap(&r0, &r1)
                 swap(&before, &after)
                 stops = try stops.reversed().map { try ColorStop(offset: 1 - $0.offset, color: $0.color) }
-            }
-            guard r0 >= 0, r1 - r0 > hypot(end.x - start.x, end.y - start.y) else {
-                throw PDFUnsupported("non-nested radial shading")
             }
             geometry = .radial(center: end, radius: r1, focus: start, focalRadius: r0)
             func disk(_ center: Point2D, _ radius: Double) -> CGPath {

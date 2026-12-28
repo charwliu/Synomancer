@@ -5801,6 +5801,74 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testNonNestedRadialShading() async throws {
+        let sweep = "28 40 10 68 40 10"
+        func sample(_ coords: String, extend: String = "false false", extra: String = "",
+                    command: String = "/S sh", text: Bool = false) throws -> Data {
+            let font = text ? try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")) : Data()
+            return fixture(command + (text ? " BT /F 10 Tf 18 60 Td (AB) Tj ET" : ""),
+                annotation: "/Resources << /Shading << /S 10 0 R >> /Font << /F 6 0 R >> /ExtGState << /A << /ca .5 >> >> >>",
+                font: font, extraObjects: ["""
+                    << /ShadingType 3 /Coords [\(coords)] /Extend [\(extend)] \(extra)
+                    /ColorSpace /DeviceRGB /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [0 0 1] >> >>
+                    """])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func rgb(_ bytes: Data, _ x: Int, _ y: Int = 40) -> [UInt8] {
+            let i = ((70 - y) * 240 + x - 8) * 12
+            return [bytes[i + 2], bytes[i + 1], bytes[i]]
+        }
+        let white: [UInt8] = [255,255,255]
+        let data = try sample(sweep)
+        let plain = try await pixels(data)
+        // At x=48 both t=.25 and .75 are in range. At x=68 the
+        // second intersection lies beyond 1, so the earlier one wins.
+        for x in [48, 68] {
+            XCTAssertEqual(Int(rgb(plain, x)[2]), 192, accuracy: 2)
+            XCTAssertEqual(rgb(plain, x)[1], 0)
+        }
+        XCTAssertEqual(rgb(plain, 12), white)
+        XCTAssertEqual(rgb(plain, 84), white)
+        XCTAssertEqual(rgb(plain, 48, 54), white)
+        let leading = try await pixels(sample(sweep, extend: "true false"))
+        XCTAssertEqual(rgb(leading, 12), [255,0,0])
+        XCTAssertEqual(rgb(leading, 84), white)
+        let trailing = try await pixels(sample(sweep, extend: "false true"))
+        XCTAssertEqual(rgb(trailing, 12), white)
+        XCTAssertEqual(rgb(trailing, 68), [0,0,255])
+        XCTAssertEqual(rgb(trailing, 84), [0,0,255])
+        let shrinking = try await pixels(sample("28 40 15 68 40 5"))
+        XCTAssertEqual(Int(rgb(shrinking, 48)[2]), 179, accuracy: 2)
+        let tangent = try await pixels(sample("28 40 0 48 40 20", extend: "true true"))
+        XCTAssertEqual(Int(rgb(tangent, 48)[2]), 129, accuracy: 2)
+        XCTAssertEqual(rgb(tangent, 16), white)
+        let clipped = try await pixels(sample(sweep, extra: "/BBox [30 20 55 60]",
+            command: "q 1 0 0 1 5 0 cm /A gs /S sh Q"))
+        XCTAssertEqual(rgb(clipped, 33), white)
+        XCTAssertEqual(rgb(clipped, 61), white)
+        XCTAssertEqual(Int(rgb(clipped, 53)[1]), 128, accuracy: 1)
+        let editor = try PDFEditingDocument(data: sample(sweep, text: true))
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(try XCTUnwrap(runs.first), "BA")])
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        let edited = try await pixels(saved)
+        XCTAssertEqual(rgb(edited, 48), rgb(plain, 48))
+        let erased = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 42, y: 34, width: 12, height: 12)]], style: .erase).data
+        let reopened = try await pixels(erased)
+        XCTAssertEqual(rgb(reopened, 48), white)
+        XCTAssertEqual(Int(rgb(reopened, 68)[2]), 192, accuracy: 3)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            for (label, bytes) in [("source", data), ("edited", saved), ("erased", erased)] {
+                try bytes.write(to: URL(fileURLWithPath: dir).appendingPathComponent("radial-sweep-\(label).pdf"))
+            }
+        }
+    }
+
     @MainActor func testCustomShadingDomainsAndNestedEncode() async throws {
         func sample(_ fn: String, _ domain: String, radial: Bool = false, text: Bool = false) throws -> Data {
             let spec = radial ? "/ShadingType 3 /Coords [48 40 0 48 40 24]" : "/ShadingType 2 /Coords [16 40 80 40]"

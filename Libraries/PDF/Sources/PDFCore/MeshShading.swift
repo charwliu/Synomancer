@@ -137,12 +137,7 @@ extension Interpreter {
             box = rect
         }
         guard !bounds.isEmpty else { return }
-        let sx = scale?.width ?? 2, sy = scale?.height ?? 2
-        let grid = bounds.applying(CGAffineTransform(scaleX: sx, y: sy)).integral
-        guard sx > 0, sy > 0, grid.width > 0, grid.height > 0,
-              grid.width * grid.height <= Double(((64 << 20) - imageBytes) / 4) else {
-            throw PDFUnsupported("mesh image budget")
-        }
+        let (grid, sx, sy) = try shadingGrid(bounds)
         let width = Int(grid.width), height = Int(grid.height)
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         var coverage = channels == 4 ? [UInt8](repeating: 0, count: width * height) : []
@@ -196,6 +191,82 @@ extension Interpreter {
         if case .profile(let profile) = space {
             try convertMesh(&pixels, coverage: coverage, profile: profile.space)
         }
+        try appendShading(pixels, grid: grid, sx: sx, sy: sy, opacity: opacity)
+    }
+
+    /// Non-nested PDF radial gradients may cross a pixel twice. A pad
+    /// gradient cannot represent the first crossing when the second lies
+    /// beyond an unextended endpoint. Sample just the affected page region.
+    func sweptCircles(_ coords: [Double], bounds: CGRect, before: Bool, after: Bool,
+                      stops: [ColorStop], opacity: Double) throws {
+        let x0 = coords[0], y0 = coords[1], r0 = coords[2]
+        let dx = coords[3] - x0, dy = coords[4] - y0, dr = coords[5] - r0
+        let a = dx * dx + dy * dy - dr * dr
+        var region = bounds
+        if !before && !after {
+            let r1 = coords[5]
+            let left = min(x0 - r0, coords[3] - r1), top = min(y0 - r0, coords[4] - r1)
+            let right = max(x0 + r0, coords[3] + r1), bottom = max(y0 + r0, coords[4] + r1)
+            region = region.intersection(CGRect(x: left, y: top, width: right - left, height: bottom - top))
+        }
+        guard !region.isEmpty else { return }
+        let page = region.applying(state.ctm).intersection(pageRect)
+        guard !page.isEmpty else { return }
+        let (grid, sx, sy) = try shadingGrid(page)
+        let width = Int(grid.width), height = Int(grid.height)
+        meshPixelBudget -= width * height
+        guard meshPixelBudget >= 0 else { throw PDFUnsupported("radial coverage budget") }
+        let ramp = MeshRamp(low: 0, high: 1, stops: stops.map { ($0.offset, $0.color.channels) })
+        let inverse = state.ctm.inverted()
+        func valid(_ t: Double) -> Bool {
+            t.isFinite && (before || t >= 0) && (after || t <= 1) && r0 + t * dr >= 0
+        }
+        func parameter(_ x: Double, _ y: Double) -> Double? {
+            // |p - t*d|² = (r0 + t*dr)², or a*t² - 2*b*t + c = 0.
+            let b = x * dx + y * dy + r0 * dr
+            let c = x * x + y * y - r0 * r0
+            if a == 0 {
+                if b == 0 { return c == 0 ? 1 : nil }
+                let t = c / (2 * b)
+                return valid(t) ? t : nil
+            }
+            let discriminant = b * b - a * c
+            guard discriminant >= 0 else { return nil }
+            let q = b + copysign(sqrt(discriminant), b)
+            let u = q / a, v = q == 0 ? u : c / q
+            let last = max(u, v), first = min(u, v)
+            if valid(last) { return last }
+            return valid(first) ? first : nil
+        }
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        for row in 0..<height {
+            try Task.checkCancellation()
+            let y = (grid.minY + Double(row) + 0.5) / sy
+            for column in 0..<width {
+                let x = (grid.minX + Double(column) + 0.5) / sx
+                let p = CGPoint(x: x, y: y).applying(inverse)
+                guard region.contains(p), let t = parameter(p.x - x0, p.y - y0) else { continue }
+                let color = ramp.evaluate(t)
+                let index = 4 * (row * width + column)
+                for i in 0..<3 { pixels[index + i] = UInt8(clamping: Int((255 * color[i]).rounded())) }
+                pixels[index + 3] = 255
+            }
+        }
+        try appendShading(pixels, grid: grid, sx: sx, sy: sy, opacity: opacity)
+    }
+
+    private func shadingGrid(_ bounds: CGRect) throws -> (CGRect, Double, Double) {
+        let sx = scale?.width ?? 2, sy = scale?.height ?? 2
+        let grid = bounds.applying(CGAffineTransform(scaleX: sx, y: sy)).integral
+        guard sx > 0, sy > 0, grid.width > 0, grid.height > 0,
+              grid.width * grid.height <= Double(((64 << 20) - imageBytes) / 4) else {
+            throw PDFUnsupported("shading image budget")
+        }
+        return (grid, sx, sy)
+    }
+
+    private func appendShading(_ pixels: [UInt8], grid: CGRect, sx: Double, sy: Double, opacity: Double) throws {
+        let width = Int(grid.width), height = Int(grid.height)
         imageBytes += pixels.count
         let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
         images.append(try ImageResource(id: id, width: width, height: height, rowBytes: width * 4,
