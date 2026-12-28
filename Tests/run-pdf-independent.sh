@@ -147,6 +147,9 @@ if shutil.which("pdftotext"):
         text = subprocess.check_output(["pdftotext", str(path), "-"]).strip()
         if text != b"ABC":
             raise SystemExit(f"Poppler extraction failed for {filename}: {text!r}")
+    subfonts = Path(sys.argv[1]) / "cid-subfonts.pdf"
+    assert subprocess.check_output(["pdftotext", str(subfonts), "-"]).strip() == b"BAB"
+    print("Verified sparse CID subfont text after editing with Poppler")
     matrix = Path(sys.argv[1]) / "matrix-type1c.pdf"
     assert subprocess.check_output(["pdftotext", str(matrix), "-"]).strip() == b"CAB"
     print("Verified edited Type1C, custom FontMatrix and OpenType CFF text with Poppler")

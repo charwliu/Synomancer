@@ -757,6 +757,101 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testCIDSubfontMatrices() async throws {
+        // Two copies of the same 100 x 500 mark. Sparse CIDs 10 and 20
+        // select glyphs 1 and 2, which use different font dictionaries.
+        func font(_ selection: [UInt8], explicit: Bool) -> Data {
+            func index(_ entries: [[UInt8]]) -> [UInt8] {
+                var result: [UInt8] = [0, UInt8(entries.count), 1, 1]
+                for entry in entries { result.append(result.last! + UInt8(entry.count)) }
+                return result + entries.flatMap { $0 }
+            }
+            func number(_ value: Int) -> [UInt8] { [28, UInt8(value >> 8), UInt8(truncatingIfNeeded: value)] }
+            let header = [UInt8](arrayLiteral: 1, 0, 4, 1) + index([Array("TwoFD".utf8)])
+            let strings = index([Array("Adobe".utf8), Array("Identity".utf8)]) + [0, 0]
+            let charset: [UInt8] = [0, 0, 10, 0, 20]
+            let mark: [UInt8] = [139, 139, 21, 239, 248, 136, 39, 6, 14]
+            let shapes = index([[14], mark, mark])
+            func top(_ base: Int) -> [UInt8] {
+                var fields: [UInt8] = [248, 27, 248, 28, 139, 12, 30, 160, 12, 34]
+                if explicit { fields += [30, 0x2c, 0x3f, 139, 139, 30, 0x1c, 0x3f, 139, 139, 12, 7] }
+                fields += number(base) + [15]
+                fields += number(base + charset.count) + [17]
+                let select = base + charset.count + shapes.count
+                fields += number(select) + [12, 37]
+                fields += number(select + selection.count) + [12, 36]
+                return index([fields])
+            }
+            // Top [.002 0 0 .001 0 0] and local [.5 0 0 1 50 0],
+            // or only a local [.0005 0 0 .001 .05 0].
+            let local: [UInt8] = explicit
+                ? [30, 0x0a, 0x5f, 139, 139, 140, 189, 139, 12, 7]
+                : [30, 0x5c, 0x4f, 139, 139, 30, 0x1c, 0x3f, 30, 0x5c, 0x2f, 139, 12, 7]
+            let base = header.count + top(0).count + strings.count
+            var bytes = header + top(base) + strings
+            bytes += charset + shapes + selection
+            let end = bytes.count + index([[139, 28, 0, 0, 18], local + [139, 28, 0, 0, 18]]).count
+            let emptyPrivate = [UInt8(139)] + number(end) + [18]
+            bytes += index([emptyPrivate, local + emptyPrivate])
+            return Data(bytes)
+        }
+        func sample(_ bytes: Data, mode: Int) -> Data {
+            let hex = bytes.map { String(format: "%02X", $0) }.joined() + ">"
+            let map = "2 beginbfchar <000A> <0041> <0014> <0042> endbfchar"
+            let paint = mode == 7 ? "0 g 8 10 80 60 re f" : ""
+            return fixture("BT /T 20 Tf \(mode) Tr 12 42 Td <000A0014000A> Tj ET \(paint)",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type0 /BaseFont /TwoFD /Encoding /Identity-H /ToUnicode 12 0 R
+                    /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /TwoFD /DW 600
+                    /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                    /FontDescriptor << /Type /FontDescriptor /FontName /TwoFD /Flags 4 /FontBBox [0 0 200 500]
+                    /Ascent 500 /Descent 0 /CapHeight 500 /StemV 80 /ItalicAngle 0 /FontFile3 11 0 R >> >>] >>
+                    """,
+                    "<< /Subtype /CIDFontType0C /Length \(hex.utf8.count) /Filter /ASCIIHexDecode >>\nstream\n\(hex)\nendstream",
+                    "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream"
+                ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let dense: [UInt8] = [0, 0, 0, 1]
+        let ranged: [UInt8] = [3, 0, 2, 0, 0, 0, 0, 2, 1, 0, 3]
+        for explicit in [false, true] {
+            let rects = explicit ? "12 42 4 10 re 26 42 2 10 re 36 42 4 10 re f"
+                                 : "12 42 2 10 re 25 42 1 10 re 36 42 2 10 re f"
+            let reference = try await pixels(fixture(rects))
+            for selection in [dense, ranged] {
+                let bytes = font(selection, explicit: explicit)
+                for mode in [0, 7] {
+                    let data = sample(bytes, mode: mode)
+                    XCTAssertEqual(try program(data).glyphs.map { $0.id.value }, [1, 2, 1])
+                    let rendered = try await pixels(data)
+                    XCTAssertEqual(rendered, reference, "top \(explicit), selection \(selection[0]), mode \(mode)")
+                }
+            }
+        }
+        let data = sample(font(ranged, explicit: true), mode: 0)
+        XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, "ABA")
+        let edit = try PDFEditingDocument(data: data)
+        let runs = try await edit.bodyRuns(page: 1)
+        try await edit.correct(XCTUnwrap(runs.first), text: "BAB")
+        let saved = await edit.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BAB")
+        let result = try await pixels(saved)
+        let target = try await pixels(fixture("14 42 2 10 re 24 42 4 10 re 38 42 2 10 re f"))
+        XCTAssertEqual(result, target)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("cid-subfonts.pdf"))
+        }
+        let invalid: [[UInt8]] = [[0, 0, 0, 2], [3, 0, 1, 0, 1, 0, 0, 3], [3, 0, 1, 0, 0, 0, 0, 2], [4]]
+        for selection in invalid {
+            var parser = CIDFont(data: font(selection, explicit: true))
+            XCTAssertThrowsError(try parser.unpack())
+        }
+    }
+
     @MainActor func testOpenTypeSparseCIDOutlinesOnSamples() async throws {
         guard let source = ProcessInfo.processInfo.environment["PDF_PRINT_SAMPLES"] else {
             throw XCTSkip("PDF_PRINT_SAMPLES not set")

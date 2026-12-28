@@ -12,6 +12,7 @@ final class PageFont {
     var widths = [Int: Double]()
     var defaultWidth = 1000.0
     private(set) var outlineTransform = CGAffineTransform.identity
+    private(set) var subfonts: CIDFont.Subfonts?
     private var cff2 = false
     private var cffIDs: [UInt16: UInt16]?
     private var cidMap: Data?
@@ -258,6 +259,7 @@ final class PageFont {
             } else {
                 (bytes, cffIDs) = try cff.unpack(simple: simple, container: container)
                 outlineTransform = cff.outlineTransform
+                subfonts = cff.subfonts
                 if simple, simpleNames?.base == nil, cff.encoding != 0 {
                     expertEncoding = cff.encoding == 1
                     if !expertEncoding { builtInGlyphs = try cff.customEncoding() }
@@ -288,7 +290,7 @@ final class PageFont {
                 throw PDFUnsupported("CIDToGIDMap")
             }
         }
-        byteCount = bytes.count + (cidMap?.count ?? 0) + mappingCost
+        byteCount = bytes.count + (cidMap?.count ?? 0) + mappingCost + (subfonts?.byteCount ?? 0)
         let fonts = try HBFonts(files: [], embedded: [bytes])
         // CID CFF body fonts benefit from symmetric stem darkening.
         // Use a separate face so the original instance and PDF metrics stay intact.

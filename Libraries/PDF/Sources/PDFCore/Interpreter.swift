@@ -127,7 +127,7 @@ final class Interpreter {
             let vertical = font.verticalMetrics != nil
             let clips = state.clipsText && font.type3 == nil
             let vector = clips || state.strokesText
-            let upright = !vector && basis.b == 0 && basis.c == 0 && basis.a > 0 && ppem > 0 && ppem <= 64
+            let upright = font.subfonts == nil && !vector && basis.b == 0 && basis.c == 0 && basis.a > 0 && ppem > 0 && ppem <= 64
             let darken = font.darkFace != nil && upright
             // System faces share a scope, embedded subsets each own a distinct scope.
             let instance = darken ? try require(font.darkFace).instance : font.instance
@@ -187,7 +187,7 @@ final class Interpreter {
                             continue
                         }
                         // PDF widths, descriptor metrics and text advances are already in text space.
-                        let t = font.outlineTransform.concatenating(textPlacement)
+                        var t = font.outlineTransform.concatenating(textPlacement)
                         if maskDepth > 0, clips || font.type3 != nil { compositeMaskGlyphs += 1 }
                         if let type3 = font.type3 {
                             if visible {
@@ -202,6 +202,14 @@ final class Interpreter {
                             continue
                         }
                         let (id, outline) = try font.glyph(code, darken: darken, batch: batch)
+                        var glyphLinear = linear
+                        if let subfonts = font.subfonts {
+                            let gid = Int(id.value)
+                            guard gid < subfonts.selection.count else { throw PDFUnsupported("CFF FDSelect glyph") }
+                            let selected = subfonts.matrices[Int(subfonts.selection[gid])]
+                            t = selected.concatenating(textPlacement)
+                            glyphLinear = Affine2D(a: t.a, b: t.b, c: t.c, d: t.d, tx: 0, ty: 0)
+                        }
                         segments += outline?.count ?? 0
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
                         glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: id, transform: t, visible: visible))
@@ -281,7 +289,7 @@ final class Interpreter {
                                     id: id, position: position,
                                     advance: Point2D(
                                         x: dx * toPage.a + dy * toPage.c,
-                                        y: dx * toPage.b + dy * toPage.d), transform: linear))
+                                        y: dx * toPage.b + dy * toPage.d), transform: glyphLinear))
                         }
                     }
                 default: throw PDFUnsupported("TJ item")

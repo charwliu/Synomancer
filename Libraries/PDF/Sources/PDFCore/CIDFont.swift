@@ -8,6 +8,12 @@ struct CIDFont {
     var offset = 0
     private(set) var encoding = 0
     private(set) var outlineTransform = CGAffineTransform.identity
+    struct Subfonts {
+        let matrices: [CGAffineTransform]
+        let selection: [UInt8]
+        var byteCount: Int { selection.count + matrices.count * MemoryLayout<CGAffineTransform>.stride }
+    }
+    private(set) var subfonts: Subfonts?
     private var charset = 0
     private var glyphCount = 0
     mutating func read(_ length: Int = 1) throws -> Int {
@@ -76,7 +82,7 @@ struct CIDFont {
         let length = try read(2)
         guard length > 0, length <= data.count - offset else { throw PDFUnsupported("CFF2 Top DICT") }
         let top = offset..<(offset + length)
-        let (_, strings) = try topDictionary(top, wrapped: true)
+        let strings = try dictionary(top, wrapped: true).strings
         guard strings >= top.upperBound + 4, glyphs > 0 else { throw PDFUnsupported("CFF2 CharStrings") }
         offset = strings
         guard try read(4) == glyphs else { throw PDFUnsupported("CFF2 glyph count") }
@@ -114,13 +120,19 @@ struct CIDFont {
         throw PDFUnsupported("unterminated CFF real")
     }
 
-    private mutating func topDictionary(_ top: Range<Int>, wrapped: Bool) throws -> (Bool, Int) {
-        charset = 0
-        encoding = 0
-        var strings = 0
-        var operands = [Double]()
+    private struct DictionaryFields {
         var cid = false
-        var hasMatrix = false
+        var strings = 0
+        var charset = 0
+        var encoding = 0
+        var transform: CGAffineTransform?
+        var array, selection: Int?
+    }
+
+    private mutating func dictionary(_ top: Range<Int>, wrapped: Bool) throws -> DictionaryFields {
+        offset = top.lowerBound
+        var fields = DictionaryFields()
+        var operands = [Double]()
         while offset < top.upperBound {
             let b = try read()
             switch b {
@@ -134,31 +146,95 @@ struct CIDFont {
                 defer { operands.removeAll(keepingCapacity: true) }
                 if b == 12 {
                     let op = try read()
-                    if op == 30 { cid = true }
+                    if op == 30 { fields.cid = true }
                     if op == 7 && !wrapped {
-                        guard !hasMatrix, operands.count == 6, operands.allSatisfy({ abs($0) <= 1000 }) else {
+                        guard fields.transform == nil, operands.count == 6, operands.allSatisfy({ abs($0) <= 1000 }) else {
                             throw PDFUnsupported("CFF FontMatrix")
                         }
-                        // The synthetic SFNT has 1000 units per em. HB returns
-                        // normalized y-down outlines. Translation is already in em.
-                        let m = try matrix(operands)
-                        outlineTransform = CGAffineTransform(a: 1000 * m.a, b: -1000 * m.b,
-                            c: -1000 * m.c, d: 1000 * m.d, tx: m.tx, ty: -m.ty)
-                        hasMatrix = true
+                        fields.transform = try matrix(operands)
+                    }
+                    if !wrapped && (op == 36 || op == 37) {
+                        guard operands.count == 1, let value = Int(exactly: operands[0]), value > 0, value < data.count,
+                              (op == 36 ? fields.array : fields.selection) == nil else {
+                            throw PDFUnsupported("CFF font dictionary offset")
+                        }
+                        if op == 36 { fields.array = value } else { fields.selection = value }
                     }
                 } else if (15...17).contains(b) {
                     guard operands.count == 1, let value = Int(exactly: operands[0]), value >= 0 else {
                         throw PDFUnsupported("CFF DICT offset")
                     }
-                    if b == 15 { charset = value }
-                    if b == 16 { encoding = value }
-                    if b == 17 { strings = value }
+                    if b == 15 { fields.charset = value }
+                    if b == 16 { fields.encoding = value }
+                    if b == 17 { fields.strings = value }
                 }
             }
             guard operands.count <= 513 else { throw PDFUnsupported("CFF DICT operands") }
         }
-        guard strings > 0, offset == top.upperBound else { throw PDFUnsupported("CFF Top DICT") }
-        return (cid, strings)
+        guard offset == top.upperBound, operands.isEmpty else { throw PDFUnsupported("CFF DICT") }
+        return fields
+    }
+
+    // The synthetic SFNT has 1000 units per em and HB returns y-down outlines.
+    private func normalized(_ m: CGAffineTransform?) -> CGAffineTransform {
+        guard let m else { return .identity }
+        return CGAffineTransform(a: 1000 * m.a, b: -1000 * m.b, c: -1000 * m.c,
+                                 d: 1000 * m.d, tx: m.tx, ty: -m.ty)
+    }
+
+    private mutating func loadSubfonts(_ top: DictionaryFields) throws {
+        guard let array = top.array, let selection = top.selection else {
+            throw PDFUnsupported("missing CFF FDArray or FDSelect")
+        }
+        offset = array
+        let count = try read(2), size = try read()
+        guard (1...256).contains(count), (1...4).contains(size), try read(size) == 1 else {
+            throw PDFUnsupported("CFF FDArray INDEX")
+        }
+        let start = offset + count * size
+        var bounds = [start]
+        for _ in 0..<count {
+            let end = start + (try read(size)) - 1
+            guard end > bounds.last!, end <= data.count else { throw PDFUnsupported("CFF FDArray bounds") }
+            bounds.append(end)
+        }
+        var matrices = [CGAffineTransform]()
+        for i in 0..<count {
+            let fd = try dictionary(bounds[i]..<bounds[i + 1], wrapped: false)
+            if let local = fd.transform {
+                // With no explicit Top DICT matrix, the local matrix already
+                // maps into text space. Apply the 1000-unit conversion once.
+                let combined = top.transform.map { local.concatenating($0) } ?? local
+                matrices.append(normalized(combined))
+            } else {
+                matrices.append(outlineTransform)
+            }
+        }
+        offset = selection
+        var indices = [UInt8]()
+        indices.reserveCapacity(glyphCount)
+        switch try read() {
+        case 0:
+            for _ in 0..<glyphCount { indices.append(UInt8(try read())) }
+        case 3:
+            let ranges = try read(2)
+            guard (1...glyphCount).contains(ranges), try read(2) == 0 else { throw PDFUnsupported("CFF FDSelect ranges") }
+            for _ in 0..<ranges {
+                let fd = UInt8(try read()), next = try read(2)
+                guard next > indices.count, next <= glyphCount else { throw PDFUnsupported("CFF FDSelect range") }
+                indices.append(contentsOf: repeatElement(fd, count: next - indices.count))
+            }
+        default: throw PDFUnsupported("CFF FDSelect format")
+        }
+        guard indices.count == glyphCount, indices.allSatisfy({ Int($0) < count }) else {
+            throw PDFUnsupported("CFF FDSelect index or sentinel")
+        }
+        let first = matrices[Int(indices[0])]
+        if indices.allSatisfy({ matrices[Int($0)] == first }) {
+            outlineTransform = first
+        } else {
+            subfonts = Subfonts(matrices: matrices, selection: indices)
+        }
     }
 
     mutating func unpack(simple: Bool = false, container: Data? = nil) throws -> (Data, [UInt16: UInt16]?) {
@@ -167,10 +243,12 @@ struct CIDFont {
         offset = try read()
         _ = try singleIndex()
         let top = try singleIndex()
-        offset = top.lowerBound
-        let (cid, strings) = try topDictionary(top, wrapped: container != nil)
-        guard cid != simple else { throw PDFUnsupported("CFF font type") }
-        offset = strings
+        let fields = try dictionary(top, wrapped: container != nil)
+        guard fields.cid != simple, fields.strings > 0 else { throw PDFUnsupported("CFF font type or CharStrings") }
+        charset = fields.charset
+        encoding = fields.encoding
+        outlineTransform = normalized(fields.transform)
+        offset = fields.strings
         let count = try read(2)
         guard count > 0 else { throw PDFUnsupported("empty CFF CharStrings") }
         let size = try read()
@@ -182,6 +260,7 @@ struct CIDFont {
         glyphCount = count
         let map = simple ? nil : try charsetMap()
         if let container { return (container, map) }
+        if fields.cid { try loadSubfonts(fields) }
         return (wrap(count), map)
     }
 
