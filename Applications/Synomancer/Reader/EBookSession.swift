@@ -154,6 +154,13 @@ final class EBookSession: ReaderReflowSession {
     private(set) var marks: [ReaderTextMark] = []
     private(set) var hasLoadedMarks = false
     private var highlights: [EBookLayout.Highlight] = []
+    // Keep only display geometry while persistence and cross-chapter verification run.
+    private struct PendingHighlight {
+        let mark: ReaderTextMark
+        let ranges: [Int: Range<Int>]
+        var written = false
+    }
+    private var pendingHighlights: [String: PendingHighlight] = [:]
     private var citedRanges: [Int: Range<Int>] = [:]
     private(set) var selectedLocation: ReaderLocation?
     private(set) var selection: Range<Int>?
@@ -360,7 +367,16 @@ final class EBookSession: ReaderReflowSession {
     }
 
     func displayedHighlights(in page: EBookLayout) -> [EBookLayout.Highlight] {
-        let saved = page === layout ? highlights : highlights(in: page.chapter)
+        var saved = page === layout ? highlights : highlights(in: page.chapter)
+        if !pendingHighlights.isEmpty {
+            for pending in pendingHighlights.values {
+                guard let range = pending.ranges[page.chapter.spineIndex] else { continue }
+                let mark = pending.mark
+                saved.append(.init(markID: mark.id, range: range, color: mark.color, style: mark.style))
+            }
+            // Use the same overlap order before and after the database snapshot arrives.
+            saved.sort { ($0.markID ?? "") < ($1.markID ?? "") }
+        }
         guard let range = citedRanges[page.chapter.spineIndex] else { return saved }
         return saved + [.init(markID: nil, range: range, color: .yellow)]
     }
@@ -647,6 +663,7 @@ final class EBookSession: ReaderReflowSession {
         marks.removeAll()
         hasLoadedMarks = false
         verifiedSpineMarks.removeAll()
+        pendingHighlights.removeAll()
         clearSelection()
     }
 
@@ -2954,7 +2971,9 @@ final class EBookSession: ReaderReflowSession {
         guard layout === page || visibleContinuation?.layout === page, let drag = selectionDrag, !drag.finished, !selectionTurning else { return }
         let section = page.chapter.spineIndex
         let insideInitialWord = section == drag.section && drag.stationaryEdge == nil && drag.initial.contains(offset)
-        selectionDrag?.focus = .init(section: section, offset: insideInitialWord ? drag.initial.upperBound : offset)
+        let focus = EBookSpineSelection.Point(section: section, offset: insideInitialWord ? drag.initial.upperBound : offset)
+        guard drag.focus != focus else { return }
+        selectionDrag?.focus = focus
         updateSelectionPreview()
     }
 
@@ -3343,10 +3362,14 @@ final class EBookSession: ReaderReflowSession {
         let id = sessionID
         let ticket = UUID()
         markReloadID = ticket
+        let written = pendingHighlights.compactMap { $0.value.written ? $0.key : nil }
         do {
             let updated = try await library.textMarks(for: book.generation).sorted { $0.id < $1.id }
             guard id == sessionID, ticket == markReloadID, !Task.isCancelled else { return }
+            // A newer reload can supersede this one while awaiting verification.
+            // Retire previews only when installing the winning snapshot.
             guard marks != updated else {
+                for key in written { pendingHighlights.removeValue(forKey: key) }
                 hasLoadedMarks = true
                 return
             }
@@ -3358,6 +3381,10 @@ final class EBookSession: ReaderReflowSession {
                     verified[mark.id] = VerifiedSpineMark(location: mark.location, ranges: ranges)
                 }
                 guard id == sessionID, ticket == markReloadID, !Task.isCancelled else { return }
+            }
+            for key in written { pendingHighlights.removeValue(forKey: key) }
+            for mark in updated where !pendingHighlights.isEmpty {
+                pendingHighlights.removeValue(forKey: mark.id)
             }
             marks = updated
             verifiedSpineMarks = verified
@@ -3397,10 +3424,28 @@ final class EBookSession: ReaderReflowSession {
     }
 
     func saveTextMark(_ mark: ReaderTextMark) {
-        guard let book, book.id == mark.bookID else { return }
+        guard !readOnly, let book, book.id == mark.bookID else { return }
         var scoped = mark
         scoped.libraryGeneration = book.libraryGeneration
-        updateMarks { try await self.library.saveTextMark(scoped) }
+        if selectedLocation == mark.location, !marks.contains(where: { $0.id == mark.id }) {
+            var ranges: [Int: Range<Int>] = [:]
+            if let selectedSpine {
+                for fragment in selectedSpine.fragments { ranges[fragment.section] = fragment.range }
+            } else if let selection, let chapter {
+                ranges[chapter.spineIndex] = selection
+            }
+            if !ranges.isEmpty { pendingHighlights[mark.id] = .init(mark: scoped, ranges: ranges) }
+        }
+        let session = sessionID
+        updateMarks {
+            do {
+                try await self.library.saveTextMark(scoped)
+                if session == self.sessionID { self.pendingHighlights[mark.id]?.written = true }
+            } catch {
+                if session == self.sessionID { self.pendingHighlights.removeValue(forKey: mark.id) }
+                throw error
+            }
+        }
     }
 
     func updateTextMark(_ id: String, note: String?, color: ReaderTextMark.Color?) {

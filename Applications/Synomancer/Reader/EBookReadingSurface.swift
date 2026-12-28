@@ -6,6 +6,7 @@ import EBookStyles
 import SwiftUI
 import Translation
 import OSLog
+import QuartzCore
 @_spi(Reader) import EBookMVGRenderer
 #if os(macOS)
 import AppKit
@@ -31,6 +32,40 @@ struct EBookPageBookmarks {
     let remove: (Set<String>) -> Void
 }
 
+/// One pending endpoint per display refresh. End gestures synchronously
+/// drain the last sample, even if the display hasn't refreshed yet.
+@MainActor final class EBookSelectionClock: NSObject {
+    private var link: CADisplayLink?
+    private var pending: (() -> Void)?
+
+    func submit(_ action: @escaping () -> Void) {
+        pending = action
+        guard link == nil else { return }
+        #if os(macOS)
+        link = NSApp.keyWindow?.displayLink(target: self, selector: #selector(tick))
+        #else
+        link = CADisplayLink(target: self, selector: #selector(tick))
+        #endif
+        guard let link else { finish(cancelled: false); return }
+        link.preferredFrameRateRange = .init(minimum: 30, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+    }
+
+    @objc private func tick() {
+        guard let action = pending else { finish(cancelled: true); return }
+        pending = nil
+        action()
+    }
+
+    func finish(cancelled: Bool) {
+        link?.invalidate()
+        link = nil
+        let action = pending
+        pending = nil
+        if !cancelled { action?() }
+    }
+}
+
 struct EBookReadingSurface: View {
     @AppStorage("EBookMetalEnabled") private var legacyMetalEnabled = false
     private var metalEnabled: Bool {
@@ -49,7 +84,24 @@ struct EBookReadingSurface: View {
     @State private var animatedScrollPages = Set<EBookPageFrames.Address>()
     @State private var animationRevision: UInt64 = 0
     @State private var metalWindow = EBookMetalWindow()
-    @State private var published: (request: DisplayRequest, raster: EBookMetalFrame, updates: EBookLayerUpdates?)?
+    private struct PublishedPage {
+        let request: DisplayRequest
+        let raster: EBookMetalFrame
+        let updates: EBookLayerUpdates?
+        let image: CGImage?
+
+        @MainActor init(request: DisplayRequest, raster: EBookMetalFrame, updates: EBookLayerUpdates?) {
+            self.request = request
+            self.raster = raster
+            self.updates = updates
+            #if os(macOS)
+            image = try? raster.systemImage()
+            #else
+            image = nil
+            #endif
+        }
+    }
+    @State private var published: PublishedPage?
     private static let renderLog = Logger(subsystem: "Synomancer", category: "EBookRenderer")
 
     // Hold the layout references for identity checks only on the main actor.
@@ -124,9 +176,9 @@ struct EBookReadingSurface: View {
         let mode: DisplayRequest.Mode = session.fixed ? .fixed : pageMode ? .paged : .continuous
         var bounds = CGRect(origin: .zero, size: size)
         func sheet(_ chapter: EBookLayout, _ index: Int, origin: CGPoint) -> Sheet {
-            let markup = pageMarkup(in: chapter)
+            let markup = pageMarkup(in: chapter, index: index)
             let offset = tableOffset(for: pageAddress(in: chapter, index: index), in: chapter) ?? 0
-            return Sheet(layout: chapter, index: index, selection: markup.selection,
+            return Sheet(layout: chapter, index: index, selection: overlaysSelection(chapter, index) ? nil : markup.selection,
                 highlights: chapter.pageHighlights(markup.highlights, onPage: index),
                 ruby: chapter === layout ? session.rubySearchMatch : nil, offset: offset, origin: origin)
         }
@@ -201,6 +253,24 @@ struct EBookReadingSurface: View {
         }
     }
 
+    // Keep a static Metal page mounted during a palette change. Dropping it
+    // exposes a temporary system redraw before the new highlight is ready.
+    private func bridgesHighlight(to request: DisplayRequest?) -> Bool {
+        guard let request, request.usesMetal, let current = published, current.updates == nil else { return false }
+        let old = current.request
+        guard old.presentation == request.presentation, old.mode == request.mode,
+              old.scale == request.scale, old.bounds == request.bounds,
+              old.sheets.count == request.sheets.count else { return false }
+        var changed = false
+        for (before, after) in zip(old.sheets, request.sheets) {
+            guard before.layout === after.layout, before.index == after.index,
+                  before.origin == after.origin, before.offset == after.offset,
+                  before.ruby == after.ruby, after.selection == nil else { return false }
+            if before.highlights != after.highlights { changed = true }
+        }
+        return changed
+    }
+
     // Keep the last presented drawable in the same layer until the next
     // animated leaf is ready. Restrict this bridge to like-sized page turns.
     private func bridgesTurn(to request: DisplayRequest?) -> Bool {
@@ -259,7 +329,7 @@ struct EBookReadingSurface: View {
         if request?.mode != .paged || request?.animates != true { pageClock.next = nil }
         nativePlayback = nil
         let previous = published?.request.sheets.first
-        if !bridgesTurn(to: request) { published = nil }
+        if !bridgesTurn(to: request) && !bridgesHighlight(to: request) { published = nil }
         guard let request else {
             if !metalEnabled || scenePhase != .active || session.layout == nil { metalWindow.releaseResources() }
             else { metalWindow.invalidate() }
@@ -317,7 +387,7 @@ struct EBookReadingSurface: View {
             let updates = animation.map {
                 EBookLayerUpdates(bounds: $0.pixelBounds?.platformRect, raster: raster, margin: margin, edgeImage: edgeImage)
             }
-            published = (request, raster, updates)
+            published = PublishedPage(request: request, raster: raster, updates: updates)
             Self.renderLog.debug("MVG generation \(metalWindow.generation) \(String(describing: request.mode))")
             if let updates, let animation {
                 var playback = EBookMetalPlayback(animation: animation, player: player, scale: request.scale)
@@ -410,6 +480,7 @@ struct EBookReadingSurface: View {
     @Environment(\.readerEPUBBookmarkNavigatorIsOpen) private var bookmarkNavigatorIsOpen
     @State private var paintedPages: Set<EBookPageFrames.Address> = []
     #endif
+    @State private var selectionClock = EBookSelectionClock()
     @State private var trackingDrag = false
     @State private var edgeDirection: Bool?
     @State private var edgeTask: Task<Void, Never>?
@@ -529,8 +600,11 @@ struct EBookReadingSurface: View {
                 }
             }
             .environment(\.ebookMetalOutput, published.flatMap { output in
-                guard let request, output.request == request || bridgesTurn(to: request) else { return nil }
-                return EBookMetalOutput(raster: output.raster, updates: output.updates, scale: output.request.scale,
+                guard let request, output.request == request || bridgesTurn(to: request) || bridgesHighlight(to: request) else { return nil }
+                return EBookMetalOutput(raster: output.raster, image: output.image, updates: output.updates, scale: output.request.scale,
+                    bridgingMarks: !bridgesHighlight(to: request) ? [:] : Dictionary(uniqueKeysWithValues: output.request.sheets.map {
+                        (pageAddress(in: $0.layout, index: $0.index), $0.highlights.compactMap(\.markID))
+                    }),
                     origins: Dictionary(uniqueKeysWithValues: request.sheets.map {
                         (pageAddress(in: $0.layout, index: $0.index), $0.origin)
                     }))
@@ -771,8 +845,9 @@ struct EBookReadingSurface: View {
         -> EBookPageView.SpreadCompanion? {
         guard let continuation else { return nil }
         let next = continuation.layout
-        let markup = pageMarkup(in: next)
-        return .init(layout: next, crop: continuation.frame.platformRect, selection: markup.selection,
+        let markup = pageMarkup(in: next, index: 0)
+        return .init(layout: next, crop: continuation.frame.platformRect,
+                     selection: overlaysSelection(next, 0) ? nil : markup.selection,
                      highlights: next.pageHighlights(markup.highlights, onPage: 0),
                      tableOffset: tableOffset(for: pageAddress(in: next, index: 0), in: next) ?? 0)
     }
@@ -800,7 +875,8 @@ struct EBookReadingSurface: View {
         page.usesContinuousArtwork = continuous && session.continuousWritingMode == layout.writingMode
         let scrollingTable = page.usesContinuousTableSnapshot
         let allowsSpineDrag = layout.pages[index].table == nil || scrollingTable || spreadCompanion != nil || artworkDrawnBySpread
-        let markup = pageMarkup(in: layout)
+        let markup = pageMarkup(in: layout, index: index)
+        page.overlaysSelection = overlaysSelection(layout, index)
         page.selection = markup.selection
         page.highlights = layout.pageHighlights(markup.highlights, onPage: index)
         if acceptsArrows, page.selection != nil, session.hasCompletedSelection, let selector = session.selectedLocation?.selector {
@@ -1000,6 +1076,14 @@ struct EBookReadingSurface: View {
                         .accessibilityHidden(true)
                 }
             }
+            .overlay {
+                if page.overlaysSelection {
+                    EBookSelectionOverlay(address: address, crop: crop, layout: layout, index: index,
+                                          range: markup.selection, pencil: pencilPreview, highlights: page.highlights)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
             #if os(iOS)
             .overlay {
                 if pageMode && !joinsSpread && !session.fixed && session.curlsPages {
@@ -1067,12 +1151,24 @@ struct EBookReadingSurface: View {
         return -table.contentOffset(content.bookRect)
     }
 
-    private func pageMarkup(in layout: EBookLayout)
+    private var pencilPreview: ReaderTextMark.Color? {
+        #if os(iOS)
+        padPencilColor
+        #else
+        nil
+        #endif
+    }
+
+    private func overlaysSelection(_ layout: EBookLayout, _ index: Int) -> Bool {
+        !session.fixed && layout.pages[index].table == nil
+    }
+
+    private func pageMarkup(in layout: EBookLayout, index: Int? = nil)
         -> (selection: Range<Int>?, highlights: [EBookLayout.Highlight]) {
         var selection = session.selectionRange(in: layout)
         var highlights = session.displayedHighlights(in: layout)
         #if os(iOS)
-        if let color = padPencilColor, let range = selection {
+        if let color = padPencilColor, let range = selection, index.map({ !overlaysSelection(layout, $0) }) ?? true {
             highlights.append(.init(markID: nil, range: range, color: color))
             selection = nil
         }
@@ -1384,7 +1480,13 @@ struct EBookReadingSurface: View {
                     updateDrag(from: drag.startLocation, to: drag.location, beginsAtWord: true)
                 }
             }
-            .onEnded { _ in if grabbedHandle == nil { finishDrag() } }
+            .onEnded { value in
+                guard grabbedHandle == nil else { return }
+                if trackingDrag, case .second(true, let drag?) = value {
+                    updateDrag(from: drag.startLocation, to: drag.location, beginsAtWord: true)
+                }
+                finishDrag()
+            }
     }
 
     private var padSelectionMenuTarget: CGRect? {
@@ -1749,7 +1851,11 @@ struct EBookReadingSurface: View {
                         .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .named(Self.selectionSpace))
                             .updating($handleGestureActive) { _, active, _ in active = true }
                             .onChanged { drag in moveHandle(identity, caret: caret, drag: drag) }
-                            .onEnded { _ in if grabbedHandle == identity { releaseHandle() } })
+                            .onEnded { drag in
+                                guard grabbedHandle == identity else { return }
+                                moveHandle(identity, caret: caret, drag: drag)
+                                releaseHandle()
+                            })
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(edge == .start ? Text("Selection Start") : Text("Selection End"))
                         .accessibilityAdjustableAction { direction in
@@ -1796,7 +1902,8 @@ struct EBookReadingSurface: View {
         }
         guard grabbedHandle == identity, hypot(drag.translation.width, drag.translation.height) >= 2 else { return }
         let point = CGPoint(x: drag.location.x + handleDragOffset.width, y: drag.location.y + handleDragOffset.height)
-        updateFocus(at: point, edgePosition: drag.location)
+        let edge = drag.location
+        selectionClock.submit { updateFocus(at: point, edgePosition: edge) }
     }
 
     private func releaseHandle(cancelled: Bool = false) {
@@ -1871,7 +1978,7 @@ struct EBookReadingSurface: View {
             }
         }
         guard trackingDrag else { return }
-        updateFocus(at: current, edgePosition: current)
+        selectionClock.submit { updateFocus(at: current, edgePosition: current) }
     }
 
     private func beginWordSelection(at point: CGPoint, index: Int, in layout: EBookLayout) {
@@ -1920,6 +2027,7 @@ struct EBookReadingSurface: View {
     }
 
     private func finishDrag(cancelled: Bool = false) {
+        selectionClock.finish(cancelled: cancelled)
         trackEdge(nil)
         guard trackingDrag else {
             if cancelled { session.cancelSpineSelection() }
@@ -2773,6 +2881,7 @@ private struct EBookMouseSelection: NSViewRepresentable {
                 }
             case .leftMouseUp:
                 let selected = callbacks.hasDraft()
+                if selected, let origin { callbacks.changed(origin, point) }
                 if origin != nil { callbacks.finished() }
                 origin = nil
                 if selected { return nil }
@@ -3044,14 +3153,57 @@ private struct EBookSelectionHandle: View {
 
 struct EBookMetalOutput: Sendable {
     let raster: EBookMetalFrame
+    let image: CGImage?
     fileprivate let updates: EBookLayerUpdates?
     @MainActor var pixelWidth: Int { raster.width + 2 * (updates?.margin ?? 0) }
     let scale: CGFloat
+    let bridgingMarks: [EBookPageFrames.Address: [String]]
     let origins: [EBookPageFrames.Address: CGPoint]
 }
 
 extension EnvironmentValues {
     @Entry var ebookMetalOutput: EBookMetalOutput? = nil
+}
+
+private struct EBookSelectionOverlay: View {
+    let address: EBookPageFrames.Address
+    let crop: CGRect?
+    let layout: EBookLayout
+    let index: Int
+    let range: Range<Int>?
+    let pencil: ReaderTextMark.Color?
+    let highlights: [EBookLayout.Highlight]
+    @Environment(\.ebookMetalOutput) private var output
+
+    var body: some View {
+        let previous = output?.bridgingMarks[address]
+        if range != nil || previous != nil {
+            let ink = pencil.map { color in
+                let rgba = color.epubColor(alpha: 0.40).channels
+                return Color(red: rgba.x, green: rgba.y, blue: rgba.z, opacity: rgba.w)
+            } ?? Color(red: 0.97, green: 0.77, blue: 0.19, opacity: 0.42)
+            Canvas { context, _ in
+                context.translateBy(x: -(crop?.minX ?? 0), y: -(crop?.minY ?? 0))
+                if let range {
+                    for rect in layout.selectionRects(for: range, onPage: index) {
+                        context.fill(Path(rect.platformRect), with: .color(ink))
+                    }
+                }
+                // The old raster remains visible while a new mark is saved.
+                if let previous {
+                    for mark in highlights {
+                        guard let id = mark.markID, !previous.contains(id) else { continue }
+                        let rgba = mark.color.epubColor(alpha: 0.40).channels
+                        let color = mark.style == .underline ? ink :
+                            Color(red: rgba.x, green: rgba.y, blue: rgba.z, opacity: rgba.w)
+                        for rect in layout.selectionRects(for: mark.range, onPage: index) {
+                            context.fill(Path(rect.platformRect), with: .color(color))
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// All slices are taken from the same published frame. The native responder,
@@ -3083,7 +3235,7 @@ private struct EBookMetalSlice: View {
                                   viewport: CGRect(origin: CGPoint(x: offset.x - inset, y: offset.y),
                                                    size: geometry.size))
                 #else
-                if let image = try? output.raster.systemImage() {
+                if let image = output.image {
                     EBookAnimationSurface(image: image, patches: patches, scale: output.scale)
                         .offset(x: -offset.x, y: -offset.y)
                 }

@@ -505,6 +505,15 @@ struct ReaderLibraryTests {
             }
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--epub-highlights" {
+            let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let file = try makeSpineSelectionEPUB(in: root)
+            try await checkReadOnlyEPUB(in: file)
+            try await checkPendingEPUBHighlights(in: file)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--epub-narration" {
             let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
@@ -16997,6 +17006,7 @@ struct ReaderLibraryTests {
         anchor.publicationRevision = imported.id
         try await checkNativeEPUBCitation(in: file, library: publisher, book: imported, anchor: anchor, text: original)
         try await checkReadOnlyEPUB(in: file)
+        try await checkPendingEPUBHighlights(in: file)
         anchor = displaced
         anchor.publicationRevision = imported.id
         let mark = ReaderTextMark(bookID: imported.id, location: anchor, color: .yellow, note: "Original")
@@ -17121,6 +17131,76 @@ struct ReaderLibraryTests {
     }
 
     @MainActor
+    private static func checkPendingEPUBHighlights(in file: URL) async throws {
+        let library = ReaderLibrary(root: file.deletingLastPathComponent().appending(path: "Highlight QA"))
+        let book = try await library.importBook(from: file)
+        let session = EBookSession(library: library, readingLease: nil)
+        defer { session.stop() }
+        session.setViewport(.init(width: 620, height: 580))
+        await session.open(file: file, book: book, edition: nil, initialPosition: nil,
+                           appearance: .init(columns: .single), location: { _, _, _ in }, restored: nil, external: { _ in })
+        let first = session.layout!
+        var body = EBookPageView(layout: first, index: 0)
+        body.overlaysSelection = true
+        var drag = body
+        for end in 1...5 {
+            drag.selection = 0..<end
+            precondition(drag.updateKind(comparedTo: body) == .unchanged)
+            precondition(drag.selection == 0..<end && drag.paintedSelection == nil)
+            precondition(!first.selectionRects(for: 0..<end, onPage: 0).isEmpty)
+        }
+        drag.highlights = [.init(markID: nil, range: 0..<5, color: .blue)]
+        precondition(drag.updateKind(comparedTo: body) == .redraw)
+        drag.highlights = []
+        drag.overlaysSelection = false
+        precondition(drag.updateKind(comparedTo: body) == .redraw)
+        session.select(0..<5, on: first)
+        session.addTextMark(color: .blue)
+        session.dismissSelection()
+        session.select(6..<10, on: first)
+        session.addTextMark(color: .yellow, style: .underline)
+        session.dismissSelection()
+        let preview = session.displayedHighlights(in: first)
+        precondition(preview.count == 2 && session.marks.isEmpty)
+        precondition(preview.contains { $0.range == 0..<5 && $0.color == .blue })
+        precondition(preview.contains { $0.range == 6..<10 && $0.style == .underline })
+        for _ in 0..<200 where session.marks.count != 2 {
+            await session.reloadMarks()
+            precondition(session.displayedHighlights(in: first) == preview)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        precondition(session.marks.count == 2 && session.displayedHighlights(in: first) == preview)
+
+        session.select(11..<14, on: first)
+        var invalid = session.draftTextMark(color: .pink)!
+        invalid.note = String(repeating: "x", count: 32769)
+        session.saveTextMark(invalid)
+        session.dismissSelection()
+        precondition(session.displayedHighlights(in: first).count == 3)
+        for _ in 0..<200 where session.markError == nil { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(session.markError != nil && session.displayedHighlights(in: first) == preview)
+
+        session.beginSpineSelection(14..<19, on: first)
+        session.turnDuringSelection(advance: true)
+        for _ in 0..<400 where session.layout === first { try await Task.sleep(for: .milliseconds(5)) }
+        let second = session.layout!
+        precondition(second.chapter.spineIndex == 2)
+        session.extendSpineSelection(to: 12, on: second)
+        session.finishSpineSelection()
+        for _ in 0..<200 where !session.hasCompletedSelection { try await Task.sleep(for: .milliseconds(5)) }
+        session.addTextMark(color: .green)
+        session.dismissSelection()
+        let start = session.displayedHighlights(in: first)
+        let end = session.displayedHighlights(in: second)
+        precondition(start.count == 3 && end.count == 1 && end[0].range == 0..<12)
+        precondition(start.contains { $0.markID == end[0].markID && $0.range == 14..<first.chapter.text.length })
+        for _ in 0..<200 where session.marks.count != 3 { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(session.marks.count == 3 && session.displayedHighlights(in: first) == start)
+        precondition(session.displayedHighlights(in: second) == end)
+        print("EPUB highlights stayed visible through save, reload, rollback and cross-chapter selection")
+    }
+
+    @MainActor
     private static func checkReadOnlyEPUB(in file: URL) async throws {
         let library = ReaderLibrary(root: file.deletingLastPathComponent().appending(path: "Read-only EPUB QA"))
         let book = try await library.importBook(from: file)
@@ -17159,6 +17239,7 @@ struct ReaderLibraryTests {
         precondition(copied == "selected text" && archive.translationSelectionText() == "selected text")
 
         archive.addTextMark(color: .yellow)
+        precondition(archive.displayedHighlights(in: archivePage).isEmpty)
         archive.saveTextMark(.init(bookID: book.id, location: location, color: .green))
         archive.updateTextMark(existing.id, note: "Archive edit", color: .pink)
         archive.relocateTextMark(existing)

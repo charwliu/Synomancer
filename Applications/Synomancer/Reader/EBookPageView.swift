@@ -91,6 +91,10 @@ struct EBookPageView: View {
     var artworkDrawnExternally = false
     var usesContinuousArtwork = false
     var selection: Range<Int>?
+    // Keep selection available to the responder and accessibility without
+    // invalidating the backing page when only the overlay moves.
+    var overlaysSelection = false
+    var paintedSelection: Range<Int>? { overlaysSelection ? nil : selection }
     var rubyMatch: EBookChapter.RubySearchMatch?
     var highlights: [EBookLayout.Highlight] = []
     var readingCaret: CGRect?
@@ -157,7 +161,7 @@ struct EBookPageView: View {
             || previous.spreadTableOffset != spreadTableOffset
             || previous.spreadCompanion != spreadCompanion || previous.artworkDrawnExternally != artworkDrawnExternally
             || previous.usesContinuousArtwork != usesContinuousArtwork
-            || previous.readingCaret != readingCaret || previous.selection != selection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
+            || previous.readingCaret != readingCaret || previous.paintedSelection != paintedSelection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
             return .redraw
         }
         return .unchanged
@@ -189,7 +193,7 @@ struct EBookPageView: View {
                         let offset = table.contentOffset(tableViewport.bookRect)
                         Canvas { graphics, _ in
                             graphics.withCGContext { context in
-                                let page = EBookNativePage(layout: layout, index: index, selection: selection,
+                                let page = EBookNativePage(layout: layout, index: index, selection: paintedSelection,
                                                            highlights: highlights, rubyMatch: rubyMatch, tableOffset: offset)
                                 capturingImages {
                                     if !ReaderPageRenderer.drawText(page, scrollCrop: viewportCrop, in: context) {
@@ -451,7 +455,7 @@ struct EBookPageView: View {
     }
 
     private func drawSpread(_ spreadCompanion: SpreadCompanion, in context: CGContext, fillsPaper: Bool) {
-        let leading = EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights,
+        let leading = EBookNativePage(layout: layout, index: index, selection: paintedSelection, highlights: highlights,
                                       rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOffset: spreadTableOffset)
         let following = EBookNativePage(layout: spreadCompanion.layout, index: 0,
                                         selection: spreadCompanion.selection, highlights: spreadCompanion.highlights,
@@ -473,7 +477,7 @@ struct EBookPageView: View {
         if let spreadCompanion {
             drawSpread(spreadCompanion, in: context, fillsPaper: fillsPaper)
         } else if !artworkDrawnExternally {
-            let page = EBookNativePage(layout: layout, index: index, selection: selection, highlights: highlights,
+            let page = EBookNativePage(layout: layout, index: index, selection: paintedSelection, highlights: highlights,
                                        rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil)
             let painted = (crop == nil || usesContinuousArtwork)
                 && ReaderPageRenderer.drawText(page, scrollCrop: crop, in: context)
@@ -622,6 +626,10 @@ protocol EBookSelectionHitTarget: AnyObject {
 private struct EBookPlatformPage: NSViewRepresentable {
     let page: EBookPageView
     @Environment(\.readerUsesSharedPaper) private var usesSharedPaper
+    #if READER_LIBRARY_TESTS
+    // The standalone reader tests have no reading surface to publish Metal frames.
+    private var covered: Bool { false }
+    #else
     @Environment(\.ebookMetalOutput) private var metal
 
     // Keep the AppKit responder and its paint acknowledgement. Suppress the
@@ -634,9 +642,9 @@ private struct EBookPlatformPage: NSViewRepresentable {
         let size = page.layout.pages[page.index].size.platformSize
         return CGFloat(metal.raster.width) >= size.width * metal.scale
             && CGFloat(metal.raster.height) >= size.height * metal.scale
-            && (try? metal.raster.systemImage()) != nil
+            && metal.image != nil
     }
-
+    #endif
 
     func makeNSView(context: Context) -> Surface {
         Surface(frame: .zero)
