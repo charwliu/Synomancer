@@ -26,6 +26,7 @@ constant uint PATH_TAG_SUBPATH_END = 4u;
 
 constant uint STYLE_SIZE_IN_WORDS = 2u;
 constant uint STYLE_FLAGS_STYLE = 0x80000000u;
+constant uint STYLE_FLAGS_PATTERN_FILL = 0x00010000u;
 constant uint STYLE_FLAGS_FILL = 0x40000000u;
 constant uint STYLE_MITER_LIMIT_MASK = 0xFFFF;
 constant uint STYLE_FLAGS_START_CAP_MASK = 0x0C000000u;

@@ -75,6 +75,7 @@ final class PageReplay {
     let atlasCache: GlyphAtlasCache
     var atlasBuilder: AtlasBuilder?
     var groupHasBitmap = false
+    var isPatternTile = false
     var scene: Scene
     var textures: [RasterSource] = []
     var patternSlots: [PatternRasterKey: Int] = [:]
@@ -249,7 +250,8 @@ final class PageReplay {
                            visibility: visible)
             case .shape(let shape, let brush, let rule, let stroke, let state):
                 try paint(shape, brush: brush, rule: rule, stroke: stroke, state: state,
-                          matrix: transform.compose(state.transform).checked(), plan: plan)
+                          matrix: transform.compose(state.transform).checked(), plan: plan,
+                          patternFill: isPatternTile && !state.outlinedStroke)
             case .image(let id, let rect, let state):
                 let matrix = try transform.compose(state.transform).checked()
                 guard rect.applying(matrix).intersects(canvas) else { continue }
@@ -271,7 +273,7 @@ final class PageReplay {
     }
 
     func paint(_ shape: RecordedPath, brush: RasterBrush, rule: FillRule, stroke: StrokeStyle?,
-               state: GraphicsState, matrix: Affine2D, plan: PagePlan) throws {
+               state: GraphicsState, matrix: Affine2D, plan: PagePlan, patternFill: Bool = false) throws {
         let opacity = stroke == nil ? state.fill : state.stroke
         guard opacity > 0, !shape.path.isEmpty else { return }
         if stroke == nil && !shape.bounds.applying(matrix).intersects(canvas) { return }
@@ -313,6 +315,8 @@ final class PageReplay {
             paint = .image(try slot(image), opacity: opacity, extend: mode)
         }
         var path = try shape.vectorPath(local, canvas: canvas, placement: placement, stroke: stroke)
+        // Only recorded shapes opt in. Glyph outlines also pass through paint().
+        path.patternFill = patternFill && stroke == nil
         // Both filled contours and strokes can straddle a half-byte coverage
         // tie when the tile origin changes under a rotation.
         if !wide, !shape.flattenedCurve, case .solid = paint,

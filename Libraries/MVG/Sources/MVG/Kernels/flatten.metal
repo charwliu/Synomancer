@@ -524,7 +524,7 @@ void flatten_euler(CubicPoints cubic,
                    device BumpAllocators& bump,
                    device LineSoup* lines,
                    thread float4& bbox,
-                   float2 cornerTurn) {
+                   float2 cornerTurn, float tolerance) {
     float2 p0 = {};
     float2 p1 = {};
     float2 p2 = {};
@@ -609,7 +609,6 @@ void flatten_euler(CubicPoints cubic,
 
         // 检查误差是否在容忍范围内。scale 用于将误差从局部空间转换到屏幕像素空间。
         // 如果误差足够小，或者细分已经达到极限，则认为此段曲线可以用一条欧拉螺线近似。
-        const float tolerance = offset == 0.0f ? 0.25f : 0.03125f;
         if (((cubic_params.err * scale) <= tolerance) || (dt <= SUBDIV_LIMIT)) {
             // [成功分支]: 近似误差可接受，开始生成直线段。
             EulerParams euler_params = es_params_from_angles(cubic_params.th0, cubic_params.th1);
@@ -1247,9 +1246,9 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
                     }
                 }
                 flatten_euler(
-                    pts, path_ix, transform, offset, pts.p0 + n_start, pts.p3 + n_prev, config, bump, lines, bbox, cornerTurn);
+                    pts, path_ix, transform, offset, pts.p0 + n_start, pts.p3 + n_prev, config, bump, lines, bbox, cornerTurn, 0.03125f);
                 flatten_euler(
-                    pts, path_ix, transform, -(offset), pts.p0 - n_start, pts.p3 - n_prev, config, bump, lines, bbox, cornerTurn);
+                    pts, path_ix, transform, -(offset), pts.p0 - n_start, pts.p3 - n_prev, config, bump, lines, bbox, cornerTurn, 0.03125f);
             }
             bool cap_join = round_caps && neighbor.returns_to_start;
             if (neighbor.do_join || cap_join) {
@@ -1280,8 +1279,11 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
             }
         }
     } else {
-        // 填充逻辑
-        flatten_euler(pts, path_ix, transform, 0.0, pts.p0, pts.p3, config, bump, lines, bbox, float2(0));
+        // A tile repeats the same chord deficit at every period. Use a
+        // finer device-space bound without changing ordinary page fills.
+        float tolerance = (style_flags & STYLE_FLAGS_PATTERN_FILL) ? 0.015625f : 0.25f;
+        flatten_euler(pts, path_ix, transform, 0.0, pts.p0, pts.p3,
+                      config, bump, lines, bbox, float2(0), tolerance);
     }
 
     // 如果边界框有效，则原子性地更新全局边界框

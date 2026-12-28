@@ -6664,15 +6664,53 @@ extension ComparisonTests {
         }
     }
 
-    func testCoincidentRoundCapsCoverDiskOnce() async throws {
-        // open-path-with-round.svg and its reverse. The upper right quadrant
-        // is outside the fill and both straight bodies. Only the disk at
-        // (375,125) contributes, even where the two semicircles overlap.
-        let radius = 25.0
+    // Exact area of a unit pixel in the first quadrant of a disk.
+    private func diskCoverage(radius: Double, left: Double, bottom: Double) -> Double {
         func edge(_ x: Double) -> Double { sqrt(max(0, radius * radius - x * x)) }
         func integral(_ x: Double) -> Double {
             0.5 * (x * edge(x) + radius * radius * asin(x / radius))
         }
+        let a = min(left + 1, max(left, edge(bottom + 1)))
+        let b = min(left + 1, max(left, edge(bottom)))
+        return a - left + integral(b) - integral(a) - bottom * (b - a)
+    }
+
+    func testUpscaledCirclePatternCoverage() async throws {
+        // Interior of tiny-pattern-upscaled.svg, without the frame and stroke.
+        let drawing = try scene("""
+        <svg width="150" height="100" viewBox="0 0 60 40">
+          <pattern id="p" patternUnits="userSpaceOnUse" patternTransform="scale(10)" width="2" height="2">
+            <circle cx="1" cy="1" r="1" fill="green"/>
+          </pattern>
+          <rect width="60" height="40" fill="url(#p)"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "upscaled-circle-tile", replayRegions: [
+            PixelRegion(x: 33, y: 18, width: 81, height: 67)
+        ])
+        for pixels in [try system(drawing, 150, 100), metal] {
+            var peak = [Int](repeating: 0, count: 4)
+            for y in 0..<100 {
+                for x in 0..<150 {
+                    let left = abs(Double(x % 50) - 24.5) - 0.5
+                    let bottom = abs(Double(y % 50) - 24.5) - 0.5
+                    let area = diskCoverage(radius: 25, left: left, bottom: bottom)
+                    let i = 4 * (150 * y + x)
+                    for (c, value) in [0.0, 128, 0, 255].enumerated() {
+                        peak[c] = max(peak[c], abs(Int(pixels[i+c]) - Int((area * value).rounded())))
+                    }
+                }
+            }
+            for (c, value) in [0.0, 128, 0, 255].enumerated() {
+                XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 32)), "channel \(c)")
+            }
+        }
+    }
+
+    func testCoincidentRoundCapsCoverDiskOnce() async throws {
+        // open-path-with-round.svg and its reverse. The upper right quadrant
+        // is outside the fill and both straight bodies. Only the disk at
+        // (375,125) contributes, even where the two semicircles overlap.
         for (index, path) in ["M150 50v80l-100 -40 100 -40",
                               "M150 50l-100 40 100 40V50", "M150 50h0"].enumerated() {
             let drawing = try scene("""
@@ -6685,11 +6723,7 @@ extension ComparisonTests {
             ])
             for y in 100..<125 {
                 for x in 375..<400 {
-                    // Integrate the full-height strip and curved remainder separately.
-                    let left = Double(x - 375), bottom = Double(124 - y)
-                    let a = min(left + 1, max(left, edge(bottom + 1)))
-                    let b = min(left + 1, max(left, edge(bottom)))
-                    let area = a - left + integral(b) - integral(a) - bottom * (b - a)
+                    let area = diskCoverage(radius: 25, left: Double(x - 375), bottom: Double(124 - y))
                     let i = 4 * (500 * y + x)
                     for (channel, value) in [51.0, 153, 221, 255].enumerated() {
                         let delta = abs(Int(pixels[i + channel]) - Int((area * value).rounded()))

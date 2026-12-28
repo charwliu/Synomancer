@@ -40,6 +40,7 @@ public struct VectorPath: Sendable {
     }
     package private(set) var commands: [Command] = []
     var stableCoverage = false
+    var patternFill = false
     public init() {}
     mutating func reserveCapacity(_ count: Int) { commands.reserveCapacity(count) }
     public mutating func move(to p: Point) { commands.append(.move(p)) }
