@@ -6872,6 +6872,52 @@ extension ComparisonTests {
         }
     }
 
+    func testCircularMaskCoverage() async throws {
+        // masking/mask/with-clip-path and on-a-small-object. A neutral
+        // sRGB mask scales premultiplied RGBA by its gray level.
+        for (radius, gray, geometry) in [
+            (150, 128, """
+            <mask id="m"><circle cx="100" cy="100" r="60" fill="gray"/></mask>
+            <clipPath id="c"><rect x="50" y="50" width="100" height="100"/></clipPath>
+            <rect width="200" height="200" mask="url(#m)" clip-path="url(#c)"/>
+            """),
+            (125, 211, """
+            <mask id="m" maskUnits="objectBoundingBox" maskContentUnits="objectBoundingBox">
+              <circle cx=".5" cy=".5" r=".5" fill="lightgray"/>
+            </mask>
+            <rect x="50" y="50" width="100" height="100" mask="url(#m)"/>
+            """)
+        ] {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200" fill="#39d">\(geometry)</svg>
+            """)
+            let metal = try await compare(drawing, label: "disk-mask-\(radius)", replayRegions: [
+                PixelRegion(x: 77, y: 98, width: 139, height: 191),
+                PixelRegion(x: 303, y: 251, width: 132, height: 157)
+            ])
+            for pixels in [try system(drawing, 500, 500), metal] {
+                var peak = [Int](repeating: 0, count: 4)
+                for y in 0..<500 {
+                    for x in 0..<500 {
+                        let inside = (125..<375).contains(x) && (125..<375).contains(y)
+                        let area = inside ? diskCoverage(radius: Double(radius),
+                            left: abs(Double(x) - 249.5) - 0.5,
+                            bottom: abs(Double(y) - 249.5) - 0.5) : 0
+                        let alpha = area * Double(gray) / 255
+                        for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                            let error = Int(pixels[4 * (500 * y + x) + c]) - Int((alpha * value).rounded())
+                            peak[c] = max(peak[c], abs(error))
+                        }
+                    }
+                }
+                print("disk mask peak", radius, peak)
+                for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                    XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 16)), "channel \(c)")
+                }
+            }
+        }
+    }
+
     func testLargeCircularClipCoverage() async throws {
         // For the viewport disk, the intersections with the square have
         // offsets 150 and 200 from its center (a 3:4:5 triangle).

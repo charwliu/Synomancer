@@ -466,9 +466,9 @@ private extension VectorPath {
         }
         let minimumChord: Float = 224
         var longChords = true
-        // A single disk clips directly. Sibling disks use opaque fills
-        // in a clip layer. Both need the same device-space precision.
-        var circularClip = isClip || clipInput
+        // Clip and mask layers draw disks as opaque fills. Their edges
+        // need the same precision as disks encoded directly as clips.
+        var circularCoverage = isClip || coverageInput
         var from = start
         for command in commands[1...4] {
             guard case .cubic(let a, let b, let end) = command else { return 0 }
@@ -479,14 +479,14 @@ private extension VectorPath {
             guard (error * error).sum() <= (chord * chord).sum() * 1e-8 else { return 0 }
             let span2 = squaredSpan(chord)
             if span2 < minimumChord * minimumChord { longChords = false }
-            if circularClip {
-                circularClip = span2 >= 32 * 32 && circularHandles(a - from, end - b, transform)
+            if circularCoverage {
+                circularCoverage = span2 >= 32 * 32 && circularHandles(a - from, end - b, transform)
             }
             from = end
         }
         guard from == start else { return 0 }
         if longChords { return 0x0002_0000 } // STYLE_FLAGS_OVAL_FILL
-        if circularClip { return 0x0010_0000 } // STYLE_FLAGS_ROUNDED_CORNERS
+        if circularCoverage { return 0x0010_0000 } // STYLE_FLAGS_ROUNDED_CORNERS
         // A circle's diameter is sqrt(2) times its quarter chord. Check
         // both opposite vertex pairs so shortening the minor axis cannot
         // coarsen a long ellipse.

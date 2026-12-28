@@ -85,7 +85,7 @@ final class PageReplay {
     var atlasBuilder: AtlasBuilder?
     var groupHasBitmap = false
     var isPatternTile = false
-    var isClipInput = false
+    var isCoverageInput = false
     var scene: Scene
     var textures: [RasterSource] = []
     var patternSlots: [PatternRasterKey: Int] = [:]
@@ -327,7 +327,7 @@ final class PageReplay {
         var path = try shape.vectorPath(local, canvas: canvas, placement: placement, stroke: stroke)
         // Only recorded shapes opt in. Glyph outlines also pass through paint().
         path.patternFill = patternFill && stroke == nil
-        path.clipInput = isClipInput && stroke == nil && !state.outlinedStroke
+        path.coverageInput = isCoverageInput && stroke == nil && !state.outlinedStroke
         // Both filled contours and strokes can straddle a half-byte coverage
         // tie when the tile origin changes under a rotation.
         if !wide, !shape.flattenedCurve, case .solid = paint,
