@@ -75,6 +75,22 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - `PDFDisplayMode` 的四个枚举值与系统一致。SwiftUI 端使用 `PDFViewer.displayMode($mode).displaysAsBook($cover)` 绑定单页、双页、连续滚动及封面选项。默认单页连续滚动。双页模式下前后翻页按页组移动，跳转和编辑仍按物理页定位。
 - 视图层继续使用 SwiftUI 的 `PDFViewer`。当前公开接口尚未覆盖系统的 `PDFView`、缩略图视图、完整表单、委托、通知和所有批注属性。页面重排、正文修改、历史管理等操作由 `PDFEditingDocument` 提供。
 
+## 通过 PDFAnnotation 填写已有表单
+
+从 `page.annotations` 读取已有的 Widget。可使用 `fieldName`、`widgetFieldType`、`widgetControlType`、`isReadOnly`、`isPasswordField`、`isMultiline`、`hasComb`、`maximumLength`、`widgetDefaultStringValue`、`isListChoice`、`choices`、`values`、`buttonWidgetStateString`、`allowsToggleToOff` 和 `radiosInUnison` 查询属性。这些元数据在当前实现中只读。
+
+```swift
+if let page = document.page(at: 0) {
+    for widget in page.annotations where widget.fieldName == "Amount" {
+        if widget.widgetFieldType == .text && !widget.isReadOnly {
+            widget.widgetStringValue = "15"
+        }
+    }
+}
+```
+
+`widgetStringValue` 可写普通文本、可编辑下拉框的自定义值和单个选项。选择字段优先匹配显示名，其次匹配导出值。多选时请通过 `PDFReadingField.choice` 读取全部索引。`buttonWidgetState` 可切换复选框和单选按钮。每次成功修改会创建一份内存增量版本，跨页控件、计算结果、页面预览、`dataRepresentation()` 和 `write(to:)` 共用这个版本。校验失败时属性保持原值。批量修改、需要错误信息或指定重名选项索引时，请使用 `PDFEditingDocument.apply(_:expected:)`。目前未支持通过这些属性新建控件、修改表单结构或设置签名。
+
 ## 跨页共享表单字段
 
 `PDFEditingDocument.apply(_:expected:)` 的 `setText` 和 `setChecked` 可从任意一个控件修改同一终端字段。按父字段的 `Kids` 关联控件，支持嵌套字段继承。父字段只保存一份值，各页文本框按自身尺寸和对齐方式生成外观，复选框同步选中状态。整个操作对应一次撤销或重做。

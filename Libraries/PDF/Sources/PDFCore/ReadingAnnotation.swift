@@ -11,6 +11,7 @@ public struct PDFChoiceField: Sendable, Equatable {
     public struct Option: Sendable, Equatable {
         public let value: String
         public let label: String
+        let explicitExport: Bool
     }
     public let options: [Option]
     public let isCombo: Bool
@@ -44,10 +45,10 @@ public struct PDFChoiceField: Sendable, Equatable {
                 var pair: List?
                 if CGPDFArrayGetArray(items, i, &pair), let pair {
                     guard CGPDFArrayGetCount(pair) == 2 else { throw PDFUnsupported("choice pair") }
-                    entries.append(try Option(value: text(pair, 0), label: text(pair, 1)))
+                    entries.append(try Option(value: text(pair, 0), label: text(pair, 1), explicitExport: true))
                 } else {
                     let title = try text(items, i)
-                    entries.append(Option(value: title, label: title))
+                    entries.append(Option(value: title, label: title, explicitExport: false))
                 }
             }
         }

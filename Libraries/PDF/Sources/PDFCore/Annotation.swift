@@ -11,6 +11,7 @@ public typealias PDFAnnotationColor = UIColor
 public struct PDFAnnotationSubtype: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
+    public static let widget = Self(rawValue: "/Widget")
     public static let link = Self(rawValue: "/Link")
     public static let text = Self(rawValue: "/Text")
     public static let freeText = Self(rawValue: "/FreeText")
@@ -20,6 +21,23 @@ public struct PDFAnnotationSubtype: RawRepresentable, Hashable, Sendable {
     public static let squiggly = Self(rawValue: "/Squiggly")
     public static let square = Self(rawValue: "/Square")
     public static let circle = Self(rawValue: "/Circle")
+}
+
+public struct PDFAnnotationWidgetSubtype: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let text = Self(rawValue: "/Tx")
+    public static let button = Self(rawValue: "/Btn")
+    public static let choice = Self(rawValue: "/Ch")
+    public static let signature = Self(rawValue: "/Sig")
+}
+
+public enum PDFWidgetControlType: Int, Sendable {
+    case unknownControl = -1, pushButtonControl, radioButtonControl, checkBoxControl
+}
+
+public enum PDFWidgetCellState: Int, Sendable {
+    case mixedState = -1, offState, onState
 }
 
 public struct PDFAnnotationKey: RawRepresentable, Hashable, Sendable {
@@ -115,6 +133,110 @@ public final class PDFAnnotation {
         if let originalOpacity, components[3] == 1 { alpha = originalOpacity }
         return PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                      author: "", modified: nil, opacity: alpha, action: action)
+    }
+}
+
+extension PDFAnnotation {
+    // Resolve using the original annotation index. Ordinary annotation edits
+    // remain pending until serialization and cannot shift this index.
+    private func widget<T>(_ body: (WidgetInfo, Dict) -> T) -> T? {
+        guard type == "Widget", let page, let original else { return nil }
+        let doc = page.document?.widgetRevision?.1 ?? page.reader.document
+        defer { withExtendedLifetime(doc) {} }
+        var entry: Dict?
+        guard let fields = doc.page(at: page.index + 1)?.dictionary, let items = list(fields, "Annots"),
+              CGPDFArrayGetDictionary(items, original.index, &entry), let entry,
+              let info = try? WidgetInfo(entry) else { return nil }
+        return body(info, entry)
+    }
+
+    public var widgetFieldType: PDFAnnotationWidgetSubtype {
+        widget { info, _ in PDFAnnotationWidgetSubtype(rawValue: "/" + info.field.type) } ?? .init(rawValue: "")
+    }
+    public var fieldName: String? { widget { info, _ in info.field.name } }
+    public var isPasswordField: Bool { widget { info, _ in info.field.password } ?? false }
+    public var isReadOnly: Bool { widget { info, _ in info.flags & 1 != 0 } ?? false }
+    public var isMultiline: Bool { widget { info, _ in info.flags & 4096 != 0 } ?? false }
+    public var hasComb: Bool { widget { info, _ in info.flags & 16777216 != 0 } ?? false }
+    public var maximumLength: Int {
+        widget { info, _ in
+            guard let owner = info.source("MaxLen", defaults: nil) else { return 0 }
+            return (try? integer(owner, "MaxLen")) ?? 0
+        } ?? 0
+    }
+    public var isListChoice: Bool { widget { info, _ in info.field.choice?.isCombo == false } ?? false }
+    public var choices: [String]? { widget { info, _ in info.field.choice?.options.map(\.label) } ?? nil }
+    public var values: [String]? {
+        widget { info, _ in info.field.choice?.options.filter(\.explicitExport).map(\.value) } ?? nil
+    }
+    public var widgetDefaultStringValue: String? {
+        widget { info, _ -> String? in
+            guard !info.field.password, let d = info.source("DV", defaults: nil) else { return nil }
+            return string(d, "DV") ?? PDFCore.name(d, "DV")
+        } ?? nil
+    }
+    public var widgetControlType: PDFWidgetControlType {
+        widget { info, _ in
+            if info.field.isRadioButton { return PDFWidgetControlType.radioButtonControl }
+            if info.field.isCheckbox { return .checkBoxControl }
+            return info.field.type == "Btn" ? .pushButtonControl : .unknownControl
+        } ?? .unknownControl
+    }
+    public var allowsToggleToOff: Bool { widget { info, _ in info.field.allowsDeselect } ?? false }
+    public var radiosInUnison: Bool { widget { info, _ in info.flags & 33554432 != 0 } ?? false }
+    public var buttonWidgetStateString: String {
+        widget { _, item in
+            guard let ap = dict(item, "AP"), let states = dict(ap, "N") else { return "Yes" }
+            var on = "Yes"
+            CGPDFDictionaryApplyBlock(states, { key, _, _ in
+                let value = String(cString: key)
+                if value != "Off" { on = value }
+                return true
+            }, nil)
+            return on
+        } ?? "Yes"
+    }
+    public var buttonWidgetState: PDFWidgetCellState {
+        get {
+            widget { info, _ in
+                guard info.field.isCheckbox || info.field.isRadioButton else { return PDFWidgetCellState.mixedState }
+                return info.field.isSelected ? .onState : .offState
+            } ?? .mixedState
+        }
+        set {
+            guard newValue != .mixedState, let index = original?.index, let page,
+                  buttonWidgetState != .mixedState, newValue != buttonWidgetState else { return }
+            try? page.document?.updateWidget(.init(page: page.index + 1,
+                action: .setChecked(index: index, value: newValue == .onState)))
+        }
+    }
+    public var widgetStringValue: String? {
+        get {
+            widget { info, _ -> String? in
+                if let choice = info.field.choice { return choice.labels.count == 1 ? choice.labels.first : "" }
+                return info.field.value
+            } ?? nil
+        }
+        set {
+            guard let page, let index = original?.index, let field = widget({ info, _ in info.field }) else { return }
+            let value = newValue ?? ""
+            let action: PDFPageEdit
+            if let choice = field.choice {
+                if value.isEmpty { action = .setChoice(index: index, indices: []) }
+                else if let i = choice.options.firstIndex(where: { $0.label == value })
+                    ?? choice.options.firstIndex(where: { $0.value == value }) {
+                    action = .setChoice(index: index, indices: [i])
+                } else if choice.isEditable { action = .setText(index: index, value: value) }
+                else { return }
+            } else if field.type == "Tx", !field.password {
+                action = .setText(index: index, value: value)
+            } else if field.isCheckbox || field.isRadioButton {
+                guard value == buttonWidgetStateString || value == "Off" || value.isEmpty else { return }
+                buttonWidgetState = value == buttonWidgetStateString ? .onState : .offState
+                return
+            } else { return }
+            try? page.document?.updateWidget(.init(page: page.index + 1, action: action))
+        }
     }
 }
 

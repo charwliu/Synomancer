@@ -145,11 +145,60 @@ import PDFCore
         }
     }
 
+    static func checkForms(_ directory: URL, verify: Bool) {
+        func open(_ name: String) -> PDFDocument {
+            PDFDocument(url: directory.appendingPathComponent(name + ".pdf"))!
+        }
+        let shared = open(verify ? "api-shared" : "shared-fields-on")
+        let a = shared.page(at: 0)!.annotations
+        let b = shared.page(at: 1)!.annotations
+        precondition(a[0].fieldName == "Group.Label" && a[1].widgetFieldType == .button)
+        precondition(a[1].widgetControlType == .checkBoxControl && a[1].buttonWidgetStateString == "Yes")
+        let radio = open(verify ? "api-radio" : "radio-second")
+        let r = radio.page(at: 0)!.annotations[0]
+        precondition(r.widgetControlType == .radioButtonControl && r.buttonWidgetStateString == "0")
+        let combo = open(verify ? "api-choice" : "choice-selected")
+        let fields = combo.page(at: 0)!.annotations
+        precondition(fields[0].widgetFieldType == .choice && !fields[0].isListChoice && fields[1].isListChoice)
+        precondition(fields[0].choices == ["东区", "西区", "South", "Other"])
+        precondition(fields[0].values == ["east", "west", "west"])
+        let invoice = open(verify ? "api-invoice" : "shared-calculated")
+        let rows = invoice.page(at: 0)!.annotations
+        precondition(rows[0].widgetFieldType == .text && rows[1].isReadOnly)
+        if verify {
+            precondition(a[0].widgetStringValue == "中文 42" && b[0].widgetStringValue == "中文 42")
+            precondition(a[1].buttonWidgetState == .offState && b[1].buttonWidgetState == .offState)
+            precondition(r.buttonWidgetState == .onState && radio.page(at: 1)!.annotations[0].buttonWidgetState == .offState)
+            precondition(fields[0].widgetStringValue == "东区")
+            precondition(rows.map(\.widgetStringValue) == ["15", "30", "1.50"])
+            return
+        }
+        precondition(a[0].widgetStringValue == "跨页 AB" && a[1].buttonWidgetState == .onState)
+        precondition(r.buttonWidgetState == .offState && fields[0].widgetStringValue == "西区")
+        precondition(rows.map(\.widgetStringValue) == ["32", "64", "3.20"])
+        if CommandLine.arguments.contains("--fill") {
+            b[0].widgetStringValue = "中文 42"
+            a[1].buttonWidgetState = .offState
+            r.buttonWidgetState = .onState
+            fields[0].widgetStringValue = "东区"
+            invoice.page(at: 1)!.annotations[1].widgetStringValue = "15"
+            precondition(a[0].widgetStringValue == "中文 42" && b[1].buttonWidgetState == .offState)
+            precondition(rows[2].widgetStringValue == "1.50")
+            for (name, file) in [("shared", shared), ("radio", radio), ("choice", combo), ("invoice", invoice)] {
+                precondition(file.write(to: directory.appendingPathComponent("api-" + name + ".pdf")))
+            }
+        }
+    }
+
     static func main() {
         let modes: [PDFDisplayMode] = [.singlePage, .singlePageContinuous, .twoUp, .twoUpContinuous]
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--forms") {
+            checkForms(output, verify: args.contains("--verify"))
+            return
+        }
         let navigation = args.contains("--navigation")
         if args.contains("--verify") { verify(output, navigation: navigation); return }
         checkDrawing()

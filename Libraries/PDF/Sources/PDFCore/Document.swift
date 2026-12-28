@@ -34,6 +34,18 @@ public final class PDFDocument {
     private let reference: CGPDFDocument
     private var reader: PDFReadingSnapshot?
     private var pages = [Int: PDFPage]()
+    // Widget changes can affect other pages and computed fields. Share the
+    // validated revision across live annotations, previews and serialization.
+    private(set) var widgetRevision: (Data, CGPDFDocument)?
+
+    func updateWidget(_ edit: PDFEdit) throws {
+        guard !isEncrypted, let reader else { throw PDFReadOnly() }
+        let inspection = try PDFCatalogInspection(reader.document)
+        guard inspection.allowsEditing || inspection.calculation != nil else { throw PDFReadOnly() }
+        let bytes = try PDFEditingDocument.applying([edit], to: widgetRevision?.0 ?? source,
+                                                     calculation: inspection.calculation)
+        widgetRevision = (bytes, try PDFEditingDocument.open(bytes))
+    }
     fileprivate lazy var labels = (try? PDFPageLabels.display(in: reference)) ?? []
 
     public convenience init?(url: URL) {
@@ -176,6 +188,7 @@ public final class PDFDocument {
             try page.collect(edits: &edits, added: &added)
         }
         let outlineChanged = try replacedOutline || root?.changed(in: self) == true
+        let source = widgetRevision?.0 ?? self.source
         if edits.isEmpty && added.isEmpty && !outlineChanged { return source }
         guard allowsDocumentChanges, edits.count <= 4096 else { throw PDFReadOnly() }
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
