@@ -5639,6 +5639,44 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(sample("ZapfDingbats", "FF")))
     }
 
+    @MainActor func testSimpleFontMissingWidth() async throws {
+        let arial = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for embedded in [false, true] {
+            func sample(_ missing: String, full: Bool = false, text: String = "ABC") -> Data {
+                let font = embedded ? "/Subtype /TrueType /BaseFont /ArialMT" : "/Subtype /Type1 /BaseFont /Helvetica"
+                let range = full ? "/FirstChar 65 /LastChar 67 /Widths [525.5 610 525.5]" : "/FirstChar 66 /LastChar 66 /Widths [610]"
+                return fixture("BT /T 10 Tf 14 35 Td (\(text)) Tj ET", annotation: """
+                    /Resources << /Font << /T << /Type /Font \(font) /Encoding /WinAnsiEncoding \(range)
+                    /FontDescriptor << \(embedded ? "/FontFile2 7 0 R" : "") \(missing) >> >> >> >>
+                    """, font: embedded ? arial : Data())
+            }
+            let source = sample("/MissingWidth 525.5")
+            let parsed = try program(source)
+            XCTAssertEqual(parsed.glyphs.map(\.transform), try program(sample("", full: true)).glyphs.map(\.transform))
+            XCTAssertEqual(parsed.glyphs.last?.transform.tx ?? 0, 17.355, accuracy: 1e-8)
+            XCTAssertEqual(try program(sample("")).glyphs.last?.transform.tx ?? 0, 12.1, accuracy: 1e-8)
+            XCTAssertThrowsError(try program(sample("/MissingWidth /bad")))
+            XCTAssertEqual(try PDFReadingSnapshot(data: source).text(1).text, "ABC")
+            let editor = try PDFEditingDocument(data: source)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "CBA")
+            let saved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "CBA")
+            XCTAssertEqual(try program(saved).glyphs.map(\.transform), parsed.glyphs.map(\.transform))
+            let actual = try await pixels(saved)
+            let reference = try await pixels(sample("", full: true, text: "CBA"))
+            XCTAssertEqual(actual, reference)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let filename = embedded ? "missing-width-ttf.pdf" : "missing-width-base.pdf"
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent(filename))
+            }
+        }
+    }
+
     @MainActor func testEmbeddedTrueTypeSymbolEncoding() async throws {
         let arial = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         func read(_ offset: Int, _ length: Int) -> Int {
@@ -5647,7 +5685,7 @@ final class ProgramTests: XCTestCase {
         let tables = stride(from: 12, to: 12 + 16 * read(4, 2), by: 16)
         let record = try XCTUnwrap(tables.first { read($0, 4) == 0x636d6170 })
         let start = read(record + 8, 4)
-        func sample(_ prefix: Int, unicode: Bool, encoding: String = "") -> Data {
+        func sample(_ prefix: Int, unicode: Bool, encoding: String = "", partial: Bool = false) -> Data {
             // The symbol cmap maps byte codes A/B to the outlines of B/C.
             // The PDF text layer deliberately uses unrelated characters X/Y.
             let words = [0, 1, 3, 0, 0, 12,
@@ -5660,9 +5698,10 @@ final class ProgramTests: XCTestCase {
             return fixture("BT /T 12 Tf 16 36 Td (AB) Tj ET", annotation: "/Resources << /Font << /T 10 0 R >> >>",
                 font: font, extraObjects: [
                     """
-                    << /Type /Font /Subtype /TrueType /BaseFont /ArialMT /FirstChar 65 /LastChar 66 /Widths [600 600]
+                    << /Type /Font /Subtype /TrueType /BaseFont /ArialMT /FirstChar 65
+                    \(partial ? "/LastChar 65 /Widths [600]" : "/LastChar 66 /Widths [600 600]")
                     \(encoding) \(unicode ? "/ToUnicode 11 0 R" : "")
-                    /FontDescriptor << /Type /FontDescriptor /FontName /ArialMT /Flags 4 /FontBBox [-665 -325 2000 1040]
+                    /FontDescriptor << /Type /FontDescriptor /FontName /ArialMT /Flags 4 /MissingWidth 600 /FontBBox [-665 -325 2000 1040]
                     /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 /FontFile2 7 0 R >> >>
                     """,
                     "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream"
@@ -5675,6 +5714,8 @@ final class ProgramTests: XCTestCase {
         let expected = try await pixels(fixture("BT /F 12 Tf 16 36 Td (BC) Tj ET",
             annotation: "/Resources << /Font << /F << /Subtype /TrueType /BaseFont /ArialMT /Encoding /WinAnsiEncoding /FirstChar 66 /LastChar 67 /Widths [600 600] /FontDescriptor << /FontFile2 7 0 R >> >> >> >>", font: arial))
         for prefix in [0, 0xf000, 0xf100, 0xf200] {
+            let partial = try await pixels(sample(prefix, unicode: true, partial: true))
+            XCTAssertEqual(partial, expected)
             let source = sample(prefix, unicode: true)
             let parsed = try program(source)
             XCTAssertEqual(parsed.glyphs.map { $0.id.value }, [37, 38])

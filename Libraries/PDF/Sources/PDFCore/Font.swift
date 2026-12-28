@@ -72,6 +72,17 @@ final class PageFont {
     init(_ root: Dict, page: CGPDFPage, metricsOnly: Bool = false) throws {
         let subtype = name(root, "Subtype")
         simple = subtype == "TrueType" || subtype == "Type1" || subtype == "Type3"
+        // Simple font codes outside FirstChar...LastChar use MissingWidth
+        // (zero when omitted). DW and its 1000-unit default are CID-only.
+        if simple, subtype != "Type3" {
+            var missing: CGFloat = 0
+            if let descriptor = dict(root, "FontDescriptor"), has(descriptor, "MissingWidth") {
+                guard CGPDFDictionaryGetNumber(descriptor, "MissingWidth", &missing), abs(missing) < 1e8 else {
+                    throw PDFUnsupported("MissingWidth")
+                }
+            }
+            defaultWidth = missing
+        }
         // Embedded Type 1 fonts can provide all the text metrics and
         // mappings without a drawable outline. Never guess a custom encoding.
         let mappedType1 = subtype == "Type1" && has(root, "Widths") && stream(root, "ToUnicode") != nil
@@ -344,15 +355,23 @@ final class PageFont {
             // Use a single symbol block for the whole font. HarfBuzz also
             // maps low bytes to F000 in Windows symbol cmaps. Do not use
             // ToUnicode here: it describes text, not the glyph selection.
-            let codes = widths.keys.filter { [simpleNames] in simpleNames?[$0] == nil }
+            // Prefer the block covering the most declared widths, but retain
+            // out-of-range glyphs from that same block for MissingWidth.
+            let codes = (0...255).filter { [simpleNames] in simpleNames?[$0] == nil }
+            var bestCoverage = -1
             for base in [0, 0xf000, 0xf100, 0xf200] {
                 var glyphs = [Int: UInt32]()
+                var coverage = 0
                 for code in codes {
                     guard let scalar = Unicode.Scalar(base + code),
                           let glyph = try? fonts.embeddedGlyph(face, scalar: scalar, index: 0) else { continue }
                     glyphs[code] = glyph.value
+                    if widths[code] != nil { coverage += 1 }
                 }
-                if glyphs.count > builtInGlyphs.count { builtInGlyphs = glyphs }
+                if coverage > bestCoverage || (coverage == bestCoverage && glyphs.count > builtInGlyphs.count) {
+                    builtInGlyphs = glyphs
+                    bestCoverage = coverage
+                }
                 if glyphs.count == codes.count { break }
             }
         }
@@ -376,7 +395,6 @@ final class PageFont {
             batch.entries[slot].uses += 1
             return (batch.entries[slot].glyph, nil)
         }
-        if simple, widths[code] == nil { throw PDFUnsupported("missing width") }
         let index: Int
         if let cidMap {
             let offset = code * 2
