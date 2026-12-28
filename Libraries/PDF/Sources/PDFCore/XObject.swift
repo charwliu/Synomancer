@@ -1,7 +1,7 @@
 import Accelerate
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(PDFRendering) import GraphicsCore
 import GraphicsCoreCG
 import ImageIO
 
@@ -76,6 +76,7 @@ extension Interpreter {
             switch name(d, "ColorSpace") {
             case "DeviceRGB": channels = 3
             case "DeviceGray": channels = 1
+            case "DeviceCMYK": channels = 4
             default:
                 var tag: UnsafePointer<CChar>?
                 var icc: Stream?
@@ -109,8 +110,23 @@ extension Interpreter {
             var format = CGPDFDataFormat.raw
             let samples = try require(CGPDFStreamCopyData(s, &format))
             imageBytes += width * height * 4
-            var rgba = [UInt8](repeating: 255, count: w * h * 4)
-            if format == .jpegEncoded || profile != nil {
+            var rgba = channels == 4 ? [] : [UInt8](repeating: 255, count: w * h * 4)
+            if channels == 4 {
+                let raster = try PDFDeviceRaster(width: w, bits: 8, space: .name("DeviceCMYK"),
+                                                 decode: ranges, resources: nil)
+                var ink = samples as Data
+                if format == .jpegEncoded {
+                    let params = dict(d, "DecodeParms")
+                    let transform = try params.flatMap { try has($0, "ColorTransform") ? integer($0, "ColorTransform") : nil }
+                    let decoded = ink.withUnsafeBytes {
+                        RasterDecoder.jpegSamples($0, width: w, height: h, components: 4, transform: transform)
+                    }
+                    ink = try require(decoded, "CMYK JPEG").samples
+                } else if format != .raw {
+                    throw PDFUnsupported("CMYK image encoding")
+                }
+                rgba = try raster.expand(ink, width: w, height: h, intent: name(d, "Intent").map(renderingIntent) ?? state.intent)
+            } else if format == .jpegEncoded || profile != nil {
                 let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
                 guard !has(d, "Decode"), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
                     var target = vImage_CGImageFormat(

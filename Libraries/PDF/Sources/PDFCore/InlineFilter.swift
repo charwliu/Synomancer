@@ -1,11 +1,12 @@
 import Foundation
+@_spi(PDFRendering) import GraphicsCore
 import zlib
 
 extension Lexer {
     /// Only the outer filter consumes page content. Each inner filter gets
     /// exactly the preceding result and must consume it completely.
     mutating func inlineSamples(filters: [String], parameters: [Operand]?, length: Int,
-                                budget: inout Int) throws -> Data {
+                                width: Int, height: Int, jpegComponents: Int?, budget: inout Int) throws -> Data {
         guard parameters == nil || parameters?.count == filters.count else {
             throw PDFUnsupported("inline filter parameters")
         }
@@ -17,8 +18,29 @@ extension Lexer {
         var result = Data()
         for (index, name) in filters.enumerated() {
             try Task.checkCancellation()
-            let predictor = try InlinePredictor(parameters?[index])
             let final = index + 1 == filters.count
+            if name == "DCT" || name == "DCTDecode" {
+                guard final, let components = jpegComponents, length <= budget else {
+                    throw PDFUnsupported("inline JPEG layout")
+                }
+                let transform = try jpegTransform(parameters?[index])
+                if index == 0 {
+                    let input = UnsafeRawBufferPointer(rebasing: data[i...])
+                    let decoded = try require(RasterDecoder.jpegSamples(input, width: width, height: height,
+                        components: components, transform: transform), "inline JPEG")
+                    i += decoded.consumed
+                    result = decoded.samples
+                } else {
+                    let decoded = result.withUnsafeBytes {
+                        RasterDecoder.jpegSamples($0, width: width, height: height, components: components, transform: transform)
+                    }
+                    guard let decoded, decoded.consumed == result.count else { throw PDFUnsupported("filtered JPEG") }
+                    result = decoded.samples
+                }
+                budget -= result.count
+                break
+            }
+            let predictor = try InlinePredictor(parameters?[index])
             let expected = final ? try predictor.encodedLength(length) : 64 << 20
             let limit = min(expected, budget)
             guard limit > 0, !final || limit == expected else { throw PDFUnsupported("inline filter budget") }
@@ -40,6 +62,20 @@ extension Lexer {
         }
         guard result.count == length else { throw PDFUnsupported("inline sample length") }
         return result
+    }
+
+    private func jpegTransform(_ item: Operand?) throws -> Int? {
+        switch item {
+        case nil, .op("null"): return nil
+        case .properties(let fields):
+            if fields.isEmpty { return nil }
+            guard fields.count == 1, let value = fields["ColorTransform"],
+                  let mode = try Int(exactly: value.scalar()), mode == 0 || mode == 1 else {
+                throw PDFUnsupported("JPEG color transform")
+            }
+            return mode
+        default: throw PDFUnsupported("JPEG DecodeParms")
+        }
     }
 
     private mutating func filtered(_ name: String, limit: Int, exact: Bool) throws -> Data {

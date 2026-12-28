@@ -59,3 +59,46 @@ done:
     free(reader->samples);
     free(reader);
 }
+
+size_t gc_pdf_jpeg(const uint8_t *data, size_t n, int width, int height, int components,
+                   int transform, uint8_t *output, size_t capacity) {
+    if (!data || !output || !n || !valid_extent(width, height) ||
+        (components != 1 && components != 3 && components != 4) ||
+        capacity != (size_t)width * height * components || transform < -1 || transform > 1) return 0;
+    JPEGReader *reader = calloc(1, sizeof(*reader));
+    if (!reader) return 0;
+    struct jpeg_decompress_struct *d = &reader->decoder;
+    d->err = jpeg_std_error(&reader->errors);
+    reader->errors.error_exit = fail;
+    reader->errors.output_message = quiet;
+    if (setjmp(reader->failure)) goto failed;
+    jpeg_create_decompress(d);
+    jpeg_mem_src(d, data, n);
+    if (jpeg_read_header(d, TRUE) != JPEG_HEADER_OK || d->image_width != (unsigned)width ||
+        d->image_height != (unsigned)height || d->num_components != components ||
+        d->data_precision != 8) goto failed;
+
+    // Adobe APP14 takes precedence over the PDF ColorTransform parameter.
+    // A CMYK Decode array, when present, owns the ink polarity.
+    if (d->saw_Adobe_marker) transform = d->Adobe_transform != 0;
+    if (components == 3 && transform >= 0) d->jpeg_color_space = transform ? JCS_YCbCr : JCS_RGB;
+    if (components == 4 && transform >= 0) d->jpeg_color_space = transform ? JCS_YCCK : JCS_CMYK;
+    d->out_color_space = components == 1 ? JCS_GRAYSCALE : components == 3 ? JCS_RGB : JCS_CMYK;
+    if (!jpeg_start_decompress(d) || d->output_components != components ||
+        d->output_width != (unsigned)width || d->output_height != (unsigned)height) goto failed;
+    while (d->output_scanline < d->output_height) {
+        JSAMPROW row = output + (size_t)d->output_scanline * width * components;
+        if (jpeg_read_scanlines(d, &row, 1) != 1) goto failed;
+    }
+    // The memory source may synthesize EOI for truncated input. Never advance
+    // the content lexer using a repaired stream or search for an EI substring.
+    if (!jpeg_finish_decompress(d) || reader->errors.num_warnings || d->src->bytes_in_buffer > n) goto failed;
+    size_t consumed = n - d->src->bytes_in_buffer;
+    jpeg_destroy_decompress(d);
+    free(reader);
+    return consumed >= 2 && data[consumed - 2] == 0xff && data[consumed - 1] == JPEG_EOI ? consumed : 0;
+failed:
+    jpeg_destroy_decompress(d);
+    free(reader);
+    return 0;
+}

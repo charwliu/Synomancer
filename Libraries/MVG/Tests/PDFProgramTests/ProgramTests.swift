@@ -2116,6 +2116,98 @@ final class ProgramTests: XCTestCase {
         XCTAssertFalse(glyph.stencil)
     }
 
+    @MainActor func testInlineJPEGAndCMYK() async throws {
+        // Constant red JFIF and Adobe CMYK cyan. Place an apparent end marker
+        // and EI inside a length-delimited comment before the actual scan.
+        var red = try XCTUnwrap(Data(base64Encoded:
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAABAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAACQr/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCL4Ap1/D//2Q=="))
+        red.insert(contentsOf: [255,254,0,8,255,217,32,69,73,32], at: 2)
+        let cyan = try XCTUnwrap(Data(base64Encoded:
+            "/9j/7gAOQWRvYmUAZAAAAAAC/9sAQwABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB/9sAQwEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB/8AAFAgAAQACBAERAAIRAQMRAQQRAP/EABUAAQEAAAAAAAAAAAAAAAAAAAkK/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/EABUBAQEAAAAAAAAAAAAAAAAAAAkK/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAA4EAQACEQMRBAAAPwAXxTr+F/D/2Q=="))
+        func sample(_ jpeg: Data, _ fields: String = "/CS /RGB /F /DCT", hex: Bool = false) throws -> Data {
+            let token = hex ? jpeg.map { String(format: "%02X", $0) }.joined() + ">" : String(repeating: "x", count: jpeg.count)
+            let body = "q 20 0 0 12 16 22 cm BI /W 2 /H 1 /BPC 8 \(fields) ID \(token) EI Q"
+            var file = fixture(body + " BT /G 12 Tf 20 52 Td (ABC) Tj ET", baseFont: "Helvetica")
+            if !hex {
+                let range = try XCTUnwrap(file.range(of: Data(token.utf8)))
+                file.replaceSubrange(range, with: jpeg)
+            }
+            return file
+        }
+        func bytes(_ file: Data) throws -> [UInt8] {
+            let scene = try program(file)
+            return try XCTUnwrap(scene.resources.images.values.first).bytes
+        }
+        let gray = try XCTUnwrap(Data(base64Encoded:
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wgALCAABAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//aAAgBAQAAAAE//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oACAEBAAAAEH//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EH//2Q=="))
+        XCTAssertEqual(try bytes(sample(gray, "/CS /G /F /DCT")), [127,127,127,255, 127,127,127,255])
+        let original = try sample(red)
+        let rgb = try bytes(original)
+        XCTAssertGreaterThan(rgb[0], 250)
+        XCTAssertLessThan(rgb[1], 4)
+        XCTAssertLessThan(rgb[2], 4)
+        XCTAssertEqual(rgb[3], 255)
+        let chain = "/CS /RGB /F [/AHx /DCTDecode] /DP [null << /ColorTransform 1 >>]"
+        XCTAssertEqual(try bytes(sample(red, chain, hex: true)), rgb)
+        for bad in [try sample(red.dropLast(2)), try sample(red, "/CS /G /F /DCT"),
+                    try sample(red, "/CS /RGB /F /DCT /DP << /ColorTransform 2 >>"),
+                    try sample(red + Data([42]), chain, hex: true)] {
+            XCTAssertThrowsError(try program(bad))
+        }
+        let fields = "/CS /CMYK /F /DCT /D [1 0 1 0 1 0 1 0]"
+        let cmyk = try sample(cyan, fields)
+        let ink = try bytes(cmyk)
+        XCTAssertLessThan(ink[0], ink[1])
+        XCTAssertLessThan(ink[0], ink[2])
+        XCTAssertEqual(ink[3], 255)
+        // The lossy YCCK stream decodes to 254 units of cyan after inversion.
+        // Compare the same ink values through each lossless representation.
+        let raw = fixture("BI /W 2 /H 1 /CS /DeviceCMYK /BPC 8 /F /AHx ID FE000000FE000000> EI")
+        let indexed = fixture("BI /W 2 /H 1 /CS [/I /CMYK 0 <FE000000>] /BPC 1 /F /AHx ID 00> EI")
+        XCTAssertEqual(try bytes(raw), ink)
+        XCTAssertEqual(try bytes(indexed), ink)
+        let stream = "FE000000FE000000>"
+        let object = fixture("/Test Do", annotation: "/Resources << /XObject << /Test 10 0 R >> >>",
+            extraObjects: ["""
+                << /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8
+                /ColorSpace /DeviceCMYK /Filter /ASCIIHexDecode /Length \(stream.utf8.count) >>
+                stream
+                \(stream)
+                endstream
+                """])
+        XCTAssertEqual(try bytes(object), ink)
+        let placeholder = String(repeating: "x", count: cyan.count)
+        var external = fixture("/Test Do", annotation: "/Resources << /XObject << /Test 10 0 R >> >>",
+            extraObjects: ["""
+                << /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8
+                /ColorSpace /DeviceCMYK /Filter /DCTDecode /Decode [1 0 1 0 1 0 1 0] /Length \(cyan.count) >>
+                stream
+                \(placeholder)
+                endstream
+                """])
+        let payload = try XCTUnwrap(external.range(of: Data(placeholder.utf8)))
+        external.replaceSubrange(payload, with: cyan)
+        XCTAssertEqual(try bytes(external), ink)
+        for (name, source, expected) in [("rgb", original, rgb), ("cmyk", cmyk, ink)] {
+            let editor = try PDFEditingDocument(data: source)
+            let items = try await editor.pageImages(page: 1)
+            try await editor.updatePageImage(XCTUnwrap(items.first), offset: CGSize(width: 4, height: 0))
+            let moved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: moved).text(1).text, "ABC")
+            XCTAssertEqual(try bytes(moved), expected)
+            let tile = try await PDFMetalDocument(data: moved).render(page: 1, pixels: CGSize(width: 160, height: 120))
+            var pixel = [UInt8](repeating: 0, count: 4)
+            tile.texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(44, 84, 1, 1), mipmapLevel: 0)
+            XCTAssertEqual(Int(pixel[1]), Int(expected[1]), accuracy: 1)
+            let erased = try PDFRedactedCopy(source: moved, pageCount: 1,
+                regions: [1: [CGRect(x: 19, y: 21, width: 22, height: 14)]], style: .erase).data
+            XCTAssertTrue(try program(erased).resources.images.isEmpty)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try moved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("inline-jpeg-\(name).pdf"))
+            }
+        }
+    }
+
     @MainActor func testInlineFilterChainsAndPredictors() async throws {
         func pixels(_ body: String) throws -> [UInt8] {
             let scene = try program(fixture("BI \(body) EI"))

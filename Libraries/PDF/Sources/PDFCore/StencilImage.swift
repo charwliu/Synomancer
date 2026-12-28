@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import Foundation
 import GraphicsCore
@@ -110,7 +111,7 @@ extension Interpreter {
             }
         }
         let maskLength = try reserveStencil(width, height)
-        let raster: InlineRaster?
+        let raster: PDFDeviceRaster?
         let length: Int
         if mask {
             guard space == nil, bits == nil || bits == 1, decode == nil || decode == [0, 1] || decode == [1, 0]
@@ -119,7 +120,7 @@ extension Interpreter {
             length = maskLength
         } else {
             guard type3Stencil != true else { throw PDFUnsupported("color image in Type 3 stencil") }
-            let layout = try InlineRaster(width: width, bits: require(bits), space: require(space),
+            let layout = try PDFDeviceRaster(width: width, bits: require(bits), space: require(space),
                                           decode: decode, resources: resources)
             raster = layout
             length = layout.rowBytes * height
@@ -131,6 +132,7 @@ extension Interpreter {
         guard lexer.space(separator) else { throw PDFUnsupported("inline image header") }
         if separator == 13, lexer.byte == 10 { lexer.i += 1 }
         let samples = try lexer.inlineSamples(filters: filters, parameters: parameters, length: length,
+                                              width: width, height: height, jpegComponents: raster?.jpegComponents,
                                               budget: &inlineFilterBudget)
         let terminator = try lexer.take()
         guard lexer.space(terminator), case .op("EI") = try lexer.next() else {
@@ -144,7 +146,7 @@ extension Interpreter {
         guard case .solid(let color) = state.fill else { throw PDFUnsupported("inline image opacity") }
         imageBytes += width * height * 4
         let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
-        let rgba = try raster.expand(samples, width: width, height: height)
+        let rgba = try raster.expand(samples, width: width, height: height, intent: state.intent)
         images.append(try ImageResource(id: id, width: width, height: height, rowBytes: width * 4,
             format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: rgba))
         let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
@@ -153,10 +155,11 @@ extension Interpreter {
 }
 
 /// The inline stream has no Length. Compute the packed row size before consuming ID data.
-private struct InlineRaster {
+struct PDFDeviceRaster {
     let bits, channels, rowBytes: Int
     let palette: [UInt8]?
     let decode: [Double]
+    var jpegComponents: Int? { bits == 8 && palette == nil ? channels : nil }
 
     init(width: Int, bits: Int, space: Operand, decode: [Double]?, resources: Dict?) throws {
         guard [1, 2, 4, 8, 16].contains(bits) else { throw PDFUnsupported("inline image depth") }
@@ -167,6 +170,7 @@ private struct InlineRaster {
             switch table.flatMap({ name($0, key) }) ?? key {
             case "G", "DeviceGray": return 1
             case "RGB", "DeviceRGB": return 3
+            case "CMYK", "DeviceCMYK": return 4
             default: throw PDFUnsupported("inline image color space")
             }
         }
@@ -193,7 +197,8 @@ private struct InlineRaster {
         self.decode = ranges
     }
 
-    func expand(_ data: Data, width: Int, height: Int) throws -> [UInt8] {
+    func expand(_ data: Data, width: Int, height: Int, intent: CGColorRenderingIntent) throws -> [UInt8] {
+        guard data.count == rowBytes * height else { throw PDFUnsupported("image sample length") }
         let maximum = (1 << bits) - 1
         var rgba = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
@@ -224,6 +229,27 @@ private struct InlineRaster {
                     rgba[dest + 1] = rgba[dest]
                     rgba[dest + 2] = rgba[dest]
                 }
+            }
+        }
+        if channels == 4 {
+            // The fourth channel is black ink. Convert after Decode and indexed
+            // lookup, before applying page opacity or image soft masks.
+            let ink = Data(rgba) as CFData
+            guard let provider = CGDataProvider(data: ink),
+                  let input = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                    bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceCMYK(),
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
+                    decode: nil, shouldInterpolate: false, intent: intent),
+                  let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+                  var target = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
+            else { throw PDFUnsupported("CMYK image format") }
+            target.renderingIntent = intent
+            try rgba.withUnsafeMutableBytes { ptr in
+                var buffer = vImage_Buffer(data: ptr.baseAddress, height: vImagePixelCount(height),
+                                          width: vImagePixelCount(width), rowBytes: width * 4)
+                guard vImageBuffer_InitWithCGImage(&buffer, &target, nil, input, vImage_Flags(kvImageNoAllocate))
+                        == kvImageNoError else { throw PDFUnsupported("CMYK image conversion") }
             }
         }
         return rgba
