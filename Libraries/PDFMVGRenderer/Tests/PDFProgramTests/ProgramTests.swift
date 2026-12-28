@@ -2295,6 +2295,68 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), reopened.copy.data)
     }
 
+    func testDocumentAPIUsesUTF16AndPageIdentity() throws {
+        let stream = "BT /G 10 Tf 16 50 Td /Span << /ActualText <FEFFD83DDE00> >> BDC (A) Tj EMC (Hi) Tj ET"
+        let source = fixture(stream, rotation: 270, second: "BT /G 10 Tf 16 50 Td (Hi) Tj ET", baseFont: "Helvetica")
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let first = try XCTUnwrap(doc.page(at: 0))
+        let other = try XCTUnwrap(PDFDocument(data: source))
+        let foreign = try XCTUnwrap(other.page(at: 0))
+        XCTAssertNil(doc.page(at: -1))
+        XCTAssertNil(doc.page(at: Int.max))
+        XCTAssertEqual(doc.index(for: foreign), NSNotFound)
+        XCTAssertNil(doc.selection(from: first, atCharacterIndex: 0, to: foreign, atCharacterIndex: 1))
+        XCTAssertEqual(first.string, "😀Hi")
+        XCTAssertEqual(first.numberOfCharacters, 4)
+        XCTAssertEqual(first.characterBounds(at: 0), first.characterBounds(at: 1))
+        XCTAssertNil(first.selection(for: NSRange(location: 1, length: Int.max)))
+        let matches = doc.findString("hi", withOptions: [.caseInsensitive, .backwards])
+        XCTAssertEqual(matches.count, 2)
+        XCTAssertTrue(matches.first?.pages.first === doc.page(at: 1))
+        XCTAssertEqual(matches.last?.range(at: 0, on: first), NSRange(location: 2, length: 2))
+        XCTAssertEqual(matches.last?.bounds(for: foreign), .zero)
+        let mark = PDFAnnotation(bounds: CGRect(x: 30, y: 30, width: 16, height: 16), forType: .text,
+                                 withProperties: [PDFAnnotationKey.contents: "Note"])
+        first.addAnnotation(mark)
+        first.addAnnotation(mark)
+        foreign.addAnnotation(mark)
+        XCTAssertTrue(foreign.annotations.isEmpty)
+        XCTAssertEqual(first.annotations.count, 1)
+        let copy = try XCTUnwrap(PDFDocument(data: doc.serialized()))
+        XCTAssertEqual(copy.page(at: 0)?.annotations.first?.contents, "Note")
+        first.removeAnnotation(mark)
+        XCTAssertEqual(doc.dataRepresentation(), source)
+    }
+
+    func testDocumentAPISampleSaveAndReopen() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let source = env["PDF_PRINT_SAMPLES"], let output = env["PDF_PRINT_OUTPUT"] else { return }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
+            includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let original = try Data(contentsOf: file)
+            let document = try XCTUnwrap(PDFDocument(url: file))
+            let first = try XCTUnwrap(document.page(at: 0))
+            let text = try XCTUnwrap(first.string)
+            let query = try XCTUnwrap(text.split(whereSeparator: \.isWhitespace).first.map { String($0.prefix(6)) })
+            let match = try XCTUnwrap(document.findString(query, withOptions: []).first)
+            XCTAssertEqual(match.string, query)
+            XCTAssertTrue(match.pages.first === first)
+            let annotation = PDFAnnotation(bounds: match.bounds(for: first), forType: .highlight, withProperties: nil)
+            annotation.contents = "API 批注"
+            first.addAnnotation(annotation)
+            let target = URL(fileURLWithPath: output).appendingPathComponent("client-" + file.lastPathComponent)
+            XCTAssertTrue(document.write(to: target))
+            let reopened = try XCTUnwrap(PDFDocument(url: target))
+            XCTAssertEqual(reopened.pageCount, document.pageCount)
+            XCTAssertEqual(reopened.page(at: 0)?.string, text)
+            XCTAssertEqual(reopened.page(at: 0)?.annotations.last?.contents, annotation.contents)
+            XCTAssertEqual(try Data(contentsOf: file), original)
+            print("Verified Swift document API", file.lastPathComponent, document.pageCount)
+        }
+    }
+
     @MainActor func testPasswordProtectedReadOnlySession() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -2308,6 +2370,16 @@ final class ProgramTests: XCTestCase {
             context.endPDFPage()
             context.closePDF()
             let data = try Data(contentsOf: url)
+            let client = try XCTUnwrap(PDFDocument(data: data))
+            if !password.isEmpty {
+                XCTAssertTrue(client.isLocked)
+                XCTAssertNil(client.page(at: 0))
+                XCTAssertFalse(client.unlock(withPassword: "incorrect"))
+                XCTAssertTrue(client.unlock(withPassword: password))
+            }
+            XCTAssertFalse(client.isLocked)
+            XCTAssertFalse(client.allowsDocumentChanges)
+            XCTAssertEqual(client.pageCount, 1)
             let model = ViewerModel()
             await model.open(url, initial: 1)
             if !password.isEmpty {

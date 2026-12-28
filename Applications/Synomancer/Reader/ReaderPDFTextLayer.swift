@@ -2,12 +2,11 @@ import CoreGraphics
 import CoreText
 import Foundation
 import PDFKit
-import struct PDFPageProgram.PageGeometry
-import class PDFPageProgram.PDFReadingSnapshot
-import struct PDFPageProgram.PDFReadingPage
-import struct PDFPageProgram.PDFReadingLine
-import struct PDFPageProgram.PDFOCRLine
-import enum PDFPageProgram.PDFOCRTextLayer
+import class PDFKit.PDFDocument
+import class PDFKit.PDFPage
+import class PDFKit.PDFSelection
+import class PDFKit.PDFAnnotation
+import PDFPageProgram
 
 struct ReaderPDFInsertedPages {
     private struct Name {
@@ -1567,13 +1566,12 @@ extension ReaderPDFBodyText {
     static func write(_ edit: Edit, on index: Int, into file: URL) throws {
         guard edit.isValid else { throw ReaderFailure.unsupportedPDFBodyText }
         let source = try Data(contentsOf: file, options: .mappedIfSafe)
-        guard let provider = CGDataProvider(data: source as CFData), let document = CGPDFDocument(provider),
-              (0..<document.numberOfPages).contains(index), let pageRef = document.page(at: index + 1),
-              let catalog = PDFCatalogSource(url: file, data: source), try catalog.inspection().allowsEditing
+        guard let document = PDFPageProgram.PDFDocument(data: source), document.allowsDocumentChanges,
+              let target = document.page(at: index), let pageRef = target.pageRef
         else { throw ReaderFailure.unsupportedPDFBodyText }
         defer { withExtendedLifetime(document) {} }
         let geometry = try PageGeometry(pageRef)
-        let page = try PDFReadingPage.nativeText(on: pageRef)
+        let page = try target.readingPage()
         let crop = geometry.userBounds
         guard crop.insetBy(dx: -0.5, dy: -0.5).contains(CGPoint(x: edit.frame.minX, y: edit.frame.maxY))
         else { throw ReaderFailure.unsupportedPDFBodyText }
@@ -1593,9 +1591,9 @@ extension ReaderPDFBodyText {
         var output = try IncrementalPDF(source: source)
         try output.replaceBodyContent(content, generated: generated, on: index)
         let bytes = try output.finish()
-        let proof = try PDFReadingSnapshot(data: bytes)
-        guard proof.count == document.numberOfPages else { throw ReaderFailure.unsupportedPDFBodyText }
-        let result = try comparable(proof.text(index + 1).text)
+        guard let proof = PDFPageProgram.PDFDocument(data: bytes), proof.pageCount == document.pageCount,
+              let changed = proof.page(at: index) else { throw ReaderFailure.unsupportedPDFBodyText }
+        let result = try comparable(changed.readingPage().text)
         if added.isEmpty {
             guard result == remaining else { throw ReaderFailure.unsupportedPDFBodyText }
         } else {
@@ -1825,13 +1823,12 @@ extension ReaderPDFPageContent {
 
     static func writeImage(_ edit: Image, on index: Int, into file: URL) throws {
         let source = try Data(contentsOf: file, options: .mappedIfSafe)
-        guard let provider = CGDataProvider(data: source as CFData), let document = CGPDFDocument(provider),
-              (0..<document.numberOfPages).contains(index), let pageRef = document.page(at: index + 1),
-              let catalog = PDFCatalogSource(url: file, data: source), try catalog.inspection().allowsEditing
+        guard let document = PDFPageProgram.PDFDocument(data: source), document.allowsDocumentChanges,
+              let target = document.page(at: index), let pageRef = target.pageRef
         else { throw ReaderFailure.unsupportedPDFEdit }
         defer { withExtendedLifetime(document) {} }
         let geometry = try PageGeometry(pageRef)
-        let before = try PDFReadingSnapshot(data: source).text(index + 1).text
+        let before = try target.readingPage().text
         let bytes: Data
         if edit.removesTarget == true {
             guard let target = edit.target else { throw ReaderFailure.unsupportedPDFEdit }
@@ -1839,9 +1836,8 @@ extension ReaderPDFPageContent {
         } else {
             bytes = try writingImage(edit, on: index, geometry: geometry, pageRef: pageRef, source: source)
         }
-        let proof = try PDFReadingSnapshot(data: bytes)
-        guard proof.count == document.numberOfPages,
-              try proof.text(index + 1).text.utf8.elementsEqual(before.utf8)
+        guard let proof = PDFPageProgram.PDFDocument(data: bytes), proof.pageCount == document.pageCount,
+              let changed = proof.page(at: index), try changed.readingPage().text.utf8.elementsEqual(before.utf8)
         else { throw ReaderFailure.unsupportedPDFEdit }
         try bytes.write(to: file, options: .atomic)
     }

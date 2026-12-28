@@ -1,0 +1,35 @@
+# PDF Swift 源码兼容接口
+
+使用本地包 `Libraries/PDFMVGRenderer` 的 `PDFPageProgram` 产品。在仅使用下列接口的 Swift 文件中，把 `import PDFKit` 改为 `import PDFPageProgram`。同时链接两个模块时，用 `PDFKit.PDFDocument` 或 `PDFPageProgram.PDFDocument` 指定类型。自研模块没有系统 PDFKit 的二进制或 Objective-C 类身份。
+
+```swift
+import Foundation
+import PDFPageProgram
+
+func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
+    guard let document = PDFDocument(url: input), document.allowsDocumentChanges,
+          let hit = document.findString(query, withOptions: [.caseInsensitive]).first else {
+        return false
+    }
+    for line in hit.selectionsByLine() {
+        guard let page = line.pages.first else { return false }
+        let mark = PDFAnnotation(bounds: line.bounds(for: page), forType: .highlight, withProperties: nil)
+        mark.contents = query
+        page.addAnnotation(mark)
+    }
+    return document.write(to: output)
+}
+```
+
+## 调用约定
+
+- 文档、页面、选区和批注在同一隔离域内同步使用。通过 `page(at:)` 和 `index(for:)` 使用从零开始的页索引。保留文档以维持页面与文档之间的关系。加密文件可通过 `unlock(withPassword:)` 解锁阅读，当前编辑器拒绝写入加密文件的修改。
+- `PDFPage` 的点和矩形使用未旋转的 PDF 用户空间。字符位置和 `NSRange` 按 UTF-16 计数。选区按页面对象身份匹配。字符、单词、行和矩形选择均使用原生文字层。跨页选择支持字符索引和坐标两种形式。
+- `findString` 逐页搜索。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。
+- `PDFPage.annotations` 包含暂存的修改。`dataRepresentation()` 和 `write(to:)` 合并批注后生成增量更新。`pageRef` 和 `documentRef` 仍指向打开时的页面与文档。重新打开保存的结果可读取新原始对象。增量保存保留历史字节，不适用于安全涂黑。
+- 支持新建文本便签、自由文本、矩形、圆形及高亮、下划线、删除线和波浪线。已有批注支持修改备注和移除，受原文件权限及关联对象限制。修改已有批注的颜色或矩形会导致序列化失败。需要详细错误时使用 `try document.serialized()`。
+- 视图层继续使用 SwiftUI 的 `PDFViewer`。当前公开接口尚未覆盖系统的 `PDFView`、缩略图视图、完整表单、委托、通知和所有批注属性。页面重排、正文修改、历史管理等操作由 `PDFEditingDocument` 提供。
+
+## 验证
+
+在 macOS 项目根目录执行 `bash Tests/run-pdf-independent.sh`。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。

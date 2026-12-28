@@ -115,7 +115,7 @@ import PDFMVGRenderer
         if let renderer {
             let u = await renderer.usage()
             print("peakMVG", u.peakCPUBytes, u.peakGPUBytes)
-        } else if let reader = PDFDocument(data: data) {
+        } else if let reader = PDFKit.PDFDocument(data: data) {
             for n in pages {
                 try (reader.page(at: n - 1)?.string ?? "").write(
                     to: dir.appendingPathComponent("\(n).txt"), atomically: true, encoding: .utf8)

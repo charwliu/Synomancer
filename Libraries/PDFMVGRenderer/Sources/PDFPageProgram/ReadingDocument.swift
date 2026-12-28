@@ -125,24 +125,7 @@ public actor PDFReadingDocument {
     }
 
     public func word(at position: PDFTextPosition) throws -> PDFTextFragment? {
-        guard position.identity == identity else { throw PDFUnsupported("foreign text position") }
-        let page = try text(position.page)
-        let bytes = page.text.utf8
-        let index = bytes.index(bytes.startIndex, offsetBy: position.offset)
-        var range = position.offset..<(position.offset + 1)
-        page.text.enumerateSubstrings(
-            in: page.text.startIndex..<page.text.endIndex, options: [.byWords, .substringNotRequired]
-        ) {
-            _, word, _, stop in
-            if word.contains(index) {
-                range =
-                    bytes.distance(
-                        from: bytes.startIndex, to: word.lowerBound)..<bytes.distance(
-                        from: bytes.startIndex, to: word.upperBound)
-                stop = true
-            }
-        }
-        return page.fragment(range)
+        try snapshot.word(at: position)
     }
 
     /// Streaming search keeps only a pattern-sized window of source positions.
@@ -204,4 +187,27 @@ public actor PDFReadingDocument {
 
 public struct PDFTextMatch: Equatable, Sendable {
     public let start, end: PDFTextPosition
+}
+
+extension PDFReadingSnapshot {
+    public func word(at position: PDFTextPosition) throws -> PDFTextFragment? {
+        guard position.identity == identity else { throw PDFUnsupported("foreign text position") }
+        let page = try text(position.page)
+        let bytes = page.text.utf8
+        let index = bytes.index(bytes.startIndex, offsetBy: position.offset)
+        var range = position.offset..<(position.offset + 1)
+        page.text.enumerateSubstrings(
+            in: page.text.startIndex..<page.text.endIndex, options: [.byWords, .substringNotRequired]
+        ) {
+            _, word, _, stop in
+            if word.contains(index) {
+                range =
+                    bytes.distance(
+                        from: bytes.startIndex, to: word.lowerBound)..<bytes.distance(
+                        from: bytes.startIndex, to: word.upperBound)
+                stop = true
+            }
+        }
+        return page.fragment(range)
+    }
 }

@@ -1,6 +1,10 @@
 import EBookLayout
 import CoreTransferable
 import PDFKit
+import class PDFKit.PDFDocument
+import class PDFKit.PDFPage
+import class PDFKit.PDFSelection
+import class PDFKit.PDFAnnotation
 #if canImport(PDFMVGRenderer)
 import PDFMVGRenderer
 #endif

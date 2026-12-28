@@ -1,6 +1,9 @@
 #if canImport(PDFMVGRenderer)
     import MetalKit
     import PDFKit
+    import class PDFKit.PDFPage
+    import class PDFKit.PDFAnnotation
+    import enum PDFKit.PDFDisplayBox
     import PDFMVGRenderer
     import SwiftUI
 

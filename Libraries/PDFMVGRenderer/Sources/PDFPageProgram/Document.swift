@@ -1,0 +1,184 @@
+import CoreGraphics
+import Foundation
+import PDFCatalogCore
+import PDFLabelCore
+
+/// Synchronous PDF client for one isolation domain. Public indices are zero-based,
+/// text ranges use UTF-16 and geometry is in unrotated PDF user space.
+public final class PDFDocument {
+    public private(set) var documentURL: URL?
+    private let source: Data
+    private let reference: CGPDFDocument
+    private var reader: PDFReadingSnapshot?
+    private var pages = [Int: PDFPage]()
+    fileprivate lazy var labels = (try? PDFPageLabels.display(in: reference)) ?? []
+
+    public convenience init?(url: URL) {
+        guard url.isFileURL, let data = try? Data(contentsOf: url) else { return nil }
+        self.init(data: data)
+        documentURL = url
+    }
+
+    public init?(data: Data) {
+        let bytes = data.startIndex == 0 ? data : Data(data)
+        guard let provider = CGDataProvider(data: bytes as CFData), let ref = CGPDFDocument(provider),
+              !ref.isUnlocked || ref.numberOfPages > 0 else { return nil }
+        reference = ref
+        source = bytes
+        if ref.isUnlocked {
+            guard let opened = try? PDFReadingSnapshot(data: bytes) else { return nil }
+            reader = opened
+        }
+    }
+
+    public var documentRef: CGPDFDocument? { reader?.document ?? reference }
+    public var pageCount: Int { reader?.count ?? 0 }
+    public var isLocked: Bool { reader == nil }
+    public var isEncrypted: Bool { reference.isEncrypted }
+    public var allowsCopying: Bool { reader?.allowsCopying == true }
+    public var allowsPrinting: Bool { reader?.allowsPrinting == true }
+    public var allowsDocumentChanges: Bool {
+        guard !isEncrypted, let reader else { return false }
+        return (try? PDFCatalogInspection(reader.document).allowsEditing) == true
+    }
+
+    @discardableResult public func unlock(withPassword password: String) -> Bool {
+        if !isLocked { return true }
+        guard let opened = try? PDFReadingSnapshot(data: source, password: password) else { return false }
+        reader = opened
+        labels = (try? PDFPageLabels.display(in: opened.document)) ?? []
+        return true
+    }
+
+    public func page(at index: Int) -> PDFPage? {
+        guard (0..<pageCount).contains(index), let reader else { return nil }
+        if let page = pages[index] { return page }
+        guard let ref = reader.document.page(at: index + 1) else { return nil }
+        let page = PDFPage(document: self, reader: reader, ref: ref, index: index)
+        pages[index] = page
+        return page
+    }
+
+    public func index(for page: PDFPage) -> Int {
+        page.document === self ? page.index : NSNotFound
+    }
+
+    public var string: String? {
+        guard allowsCopying else { return nil }
+        var result = [String]()
+        for i in 0..<pageCount {
+            guard let value = page(at: i)?.string else { return nil }
+            result.append(value)
+        }
+        return result.joined(separator: "\n")
+    }
+
+    public func findString(_ query: String, withOptions options: NSString.CompareOptions = []) -> [PDFSelection] {
+        guard allowsCopying, !query.isEmpty else { return [] }
+        var result = [PDFSelection]()
+        let reverse = options.contains(.backwards)
+        for i in 0..<pageCount {
+            guard let page = page(at: reverse ? pageCount - i - 1 : i), let string = page.string else { continue }
+            let text = string as NSString
+            var range = NSRange(location: 0, length: text.length)
+            while range.length > 0 {
+                let hit = text.range(of: query, options: options, range: range)
+                guard hit.location != NSNotFound, hit.length > 0 else { break }
+                if let selection = page.selection(for: hit) { result.append(selection) }
+                range = reverse ? NSRange(location: 0, length: hit.location)
+                    : NSRange(location: NSMaxRange(hit), length: text.length - NSMaxRange(hit))
+                if options.contains(.anchored) { break }
+            }
+        }
+        return result
+    }
+
+    public func selection(from first: PDFPage, at start: CGPoint, to last: PDFPage, at end: CGPoint) -> PDFSelection? {
+        selection(from: first, atCharacterIndex: first.characterIndex(at: start),
+                  to: last, atCharacterIndex: last.characterIndex(at: end))
+    }
+
+    public func selection(from first: PDFPage, atCharacterIndex start: Int,
+                          to last: PDFPage, atCharacterIndex end: Int) -> PDFSelection? {
+        guard first.document === self, last.document === self, start >= 0, end >= 0,
+              start < first.numberOfCharacters, end < last.numberOfCharacters else { return nil }
+        if (first.index, start) > (last.index, end) {
+            return selection(from: last, atCharacterIndex: end, to: first, atCharacterIndex: start)
+        }
+        var parts = [PDFSelection.Part]()
+        for i in first.index...last.index {
+            guard let page = page(at: i), let text = page.string else { return nil }
+            let lower = i == first.index ? start : 0
+            let upper = i == last.index ? end + 1 : text.utf16.count
+            if lower < upper { parts.append(.init(page: page, range: NSRange(location: lower, length: upper - lower))) }
+        }
+        return PDFSelection(parts)
+    }
+
+    public func dataRepresentation() -> Data? { try? serialized() }
+
+    public func serialized() throws -> Data {
+        var edits = [PDFEdit]()
+        var added = [PDFSnapshotAnnotation]()
+        for page in pages.values.sorted(by: { $0.index < $1.index }) {
+            try page.collect(edits: &edits, added: &added)
+        }
+        if edits.isEmpty && added.isEmpty { return source }
+        guard allowsDocumentChanges, edits.count <= 4096 else { throw PDFReadOnly() }
+        let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
+        return try added.isEmpty ? base : PDFEditingDocument.snapshotting(base, removing: [:], adding: added)
+    }
+
+    @discardableResult public func write(to url: URL) -> Bool {
+        guard url.isFileURL else { return false }
+        do {
+            let data = try serialized()
+            try Task.checkCancellation()
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch { return false }
+    }
+}
+
+public enum PDFDisplayBox: Int, Sendable {
+    case mediaBox, cropBox, bleedBox, trimBox, artBox
+    fileprivate var box: CGPDFBox {
+        switch self {
+        case .mediaBox: .mediaBox
+        case .cropBox: .cropBox
+        case .bleedBox: .bleedBox
+        case .trimBox: .trimBox
+        case .artBox: .artBox
+        }
+    }
+}
+
+public final class PDFPage {
+    public private(set) weak var document: PDFDocument?
+    let reader: PDFReadingSnapshot
+    private let ref: CGPDFPage
+    let index: Int
+    var marks: [PDFAnnotation]?
+    var removed = [Int]()
+
+    fileprivate init(document: PDFDocument, reader: PDFReadingSnapshot, ref: CGPDFPage, index: Int) {
+        self.document = document
+        self.reader = reader
+        self.ref = ref
+        self.index = index
+    }
+
+    public var pageRef: CGPDFPage? { ref }
+    public var rotation: Int { (Int(ref.rotationAngle) % 360 + 360) % 360 }
+    public var label: String? {
+        guard let labels = document?.labels, labels.indices.contains(index) else { return nil }
+        return labels[index]
+    }
+    public func bounds(for box: PDFDisplayBox) -> CGRect {
+        ref.getBoxRect(box.box).intersection(ref.getBoxRect(.mediaBox))
+    }
+
+    public func readingPage() throws -> PDFReadingPage { try reader.text(index + 1) }
+    public var string: String? { try? readingPage().text }
+    public var numberOfCharacters: Int { string?.utf16.count ?? 0 }
+}

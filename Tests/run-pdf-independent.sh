@@ -36,7 +36,12 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderPDFScript.swift \
     Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
     Tests/PDFScriptCheck.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFScriptCheck"
-for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck}; do
+# One Swift caller compiled against the SDK and the independent module.
+xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
+    Tests/PDFAPIClient.swift -o "$bin/PDFKitReference"
+xcrun swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos14.0" \
+    -I "$bin" "${flags[@]}" Tests/PDFAPIClient.swift "$bin"/*.o -lc++ -licucore -lz -o "$bin/PDFAPIClient"
+for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck,PDFAPIClient}; do
     links=$(otool -L "$client")
     symbols=$(nm -u "$client")
     if grep -Eq 'PDFKit|OBJC_CLASS_\$_PDF(Document|Page|View|Selection|Annotation)' <<<"$links $symbols"; then
@@ -44,6 +49,13 @@ for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognit
         exit 1
     fi
 done
+mkdir "$out/reference"
+"$bin/PDFKitReference" "$out/reference/system.pdf" >"$out/reference/system.txt"
+"$bin/PDFAPIClient" "$out/client.pdf" >"$out/reference/client.txt"
+diff -u "$out/reference/system.txt" "$out/reference/client.txt"
+"$bin/PDFKitReference" "$out/client.pdf" --verify
+"$bin/PDFAPIClient" "$out/reference/system.pdf" --verify
+echo "Verified shared Swift API and reciprocal annotation edits"
 "$bin/PDFScriptCheck" "$out" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFRecognitionCheck" "${files[@]}"
 PDF_READING_OUTPUT="$out" "$bin/PDFReadingCheck" "${files[@]}"
