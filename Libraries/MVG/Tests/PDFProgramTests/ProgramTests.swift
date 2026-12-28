@@ -2970,6 +2970,92 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try PDFEditingDocument.merging([("one", book), ("two", fixture("", catalog: "/Perms << >>"))]))
     }
 
+    @MainActor func testSharedWidgetEditsAcrossPages() async throws {
+        func sample(_ extra: String = "", kids: String = "13 0 R 14 0 R",
+                    checkbox: String = "", flags: Int = 0) -> Data {
+            fixture("", annotation: "/Annots [13 0 R 16 0 R]", second: "",
+                secondAnnotation: "/Annots [14 0 R 17 0 R]", catalog: "/AcroForm << /Fields [18 0 R 15 0 R] >>",
+                extraObjects: [
+                    "<< /Parent 18 0 R /T (Label) /V (old) /Kids [\(kids)] >>",
+                    "<< /Subtype /Widget /Parent 12 0 R /F 4 /P 3 0 R /Rect [12 44 80 64] >>",
+                    "<< /Subtype /Widget /Parent 12 0 R /P 10 0 R /Rect [8 24 86 54] /Q 2 \(extra) >>",
+                    "<< /FT /Btn /T (Flag) /V /Off /Kids [16 0 R 17 0 R] >>",
+                    "<< /Subtype /Widget /Parent 15 0 R /P 3 0 R /Rect [12 15 26 29] /AS /Off >>",
+                    "<< /Subtype /Widget /Parent 15 0 R /P 10 0 R /Rect [8 4 24 20] /AS /Off \(checkbox) >>",
+                    "<< /FT /Tx /T (Group) /Ff \(flags) /MaxLen 8 /Kids [12 0 R] >>"
+                ])
+        }
+        let source = sample()
+        let editor = try PDFEditingDocument(data: source)
+        let text = PDFEdit(page: 2, action: .setText(index: 0, value: "跨页 AB"))
+        let check = PDFEdit(page: 1, action: .setChecked(index: 1, value: true))
+        try await editor.apply([text, check], expected: editor.revision)
+        let saved = await editor.data
+        XCTAssertTrue(saved.starts(with: source))
+        let reader = try PDFReadingDocument(data: saved)
+        let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: saved as CFData)!))
+        var appearances = [Data]()
+        for n in 1...2 {
+            let fields = try await reader.annotations(n).compactMap(\.field)
+            XCTAssertEqual(fields.map(\.name), ["Group.Label", "Flag"])
+            XCTAssertEqual(fields.map(\.value), ["跨页 AB", "Yes"])
+            try withExtendedLifetime(doc) {
+                let items = try XCTUnwrap(list(try XCTUnwrap(doc.page(at: n)?.dictionary), "Annots"))
+                var entry: Dict?
+                XCTAssertTrue(CGPDFArrayGetDictionary(items, 0, &entry))
+                let widget = try XCTUnwrap(entry)
+                XCTAssertFalse(has(widget, "V"))
+                let normal = try XCTUnwrap(stream(try XCTUnwrap(dict(widget, "AP")), "N"))
+                appearances.append(try decoded(normal))
+                XCTAssertTrue(CGPDFArrayGetDictionary(items, 1, &entry))
+                XCTAssertEqual(PDFCore.name(try XCTUnwrap(entry), "AS"), "Yes")
+            }
+            let image = try await PDFMetalDocument(data: saved).pageImage(page: n, width: 240)
+            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            XCTAssertTrue(bytes.contains { $0 < 100 })
+        }
+        XCTAssertNotEqual(appearances[0], appearances[1])
+        await editor.undo()
+        let undone = await editor.data
+        XCTAssertEqual(undone, source)
+        await editor.redo()
+        let redone = await editor.data
+        XCTAssertEqual(redone, saved)
+        let reopened = try PDFEditingDocument(data: saved)
+        try await reopened.apply([.init(page: 1, action: .setText(index: 0, value: "再次修改")),
+                                  .init(page: 2, action: .setChecked(index: 1, value: false))], expected: reopened.revision)
+        let revised = await reopened.data
+        let after = try PDFReadingDocument(data: revised)
+        for n in 1...2 {
+            let fields = try await after.annotations(n).compactMap(\.field)
+            XCTAssertEqual(fields.map(\.value), ["再次修改", "Off"])
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            for (key, data) in [("on", saved), ("off", revised)] {
+                try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("shared-fields-\(key).pdf"))
+            }
+        }
+        let conflict = PDFEdit(page: 1, action: .setText(index: 0, value: "other"))
+        XCTAssertThrowsError(try PDFEditingDocument(data: sample(kids: "13 0 R 14 0 R 13 0 R"))) {
+            XCTAssertTrue($0 is PDFReadOnly)
+        }
+        for (input, edits) in [(sample("/F 128"), [check, conflict]), (sample(flags: 1), [text]),
+                               (sample("/MaxLen 2"), [check, conflict]),
+                               (sample(checkbox: "/AP << /N << /Off 5 0 R /Other 5 0 R >> >>"), [check]),
+                               (source, [text, conflict])] {
+            let invalid = try PDFEditingDocument(data: input)
+            let revision = await invalid.revision
+            do {
+                try await invalid.apply(edits, expected: revision)
+                XCTFail("invalid shared widget transaction")
+            } catch {}
+            let unchanged = await invalid.data
+            let current = await invalid.revision
+            XCTAssertEqual(unchanged, input)
+            XCTAssertEqual(current, revision)
+        }
+    }
+
     @MainActor func testExportMultilingualTextWidgets() async throws {
         let original = try stringToken("中文 AB")
         let password = try stringToken("密码")

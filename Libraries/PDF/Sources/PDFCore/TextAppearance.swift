@@ -151,13 +151,71 @@ extension PDFObjectStore {
         return Data("<< /N \(ref.token) >>".utf8)
     }
 
-    /// Change a single terminal field. For a shared field, changing only
-    /// one widget's appearance would leave the others stale, so reject it.
+    /// A terminal field owns V. Each of its widgets owns a distinct AP and AS,
+    /// possibly on another page. Stage them together in the same revision.
     func updateField(_ value: PDFValue, item: Dict, defaults: Dict?, text: String?, checked: Bool?,
                      validatedNumeric: Bool = false, derived: Bool = false) throws -> Data {
-        // Only the validated calculation transaction can write derived outputs.
-        let approved = derived || validatedNumeric
         let widget = try dictionary(value)
+        let approved = validatedNumeric || derived
+        guard let parent = widget["Parent"]?.reference else {
+            guard widget["Parent"] == nil else { throw PDFUnsupported("direct field parent") }
+            return try prepareWidget(widget, item: item, inherited: widget, defaults: defaults,
+                                     text: text, checked: checked, approved: approved, derived: derived).bytes
+        }
+        let owner = try require(object(parent).dictionary)
+        guard let selected = value.reference, let kids = owner["Kids"], let children = try resolve(kids).array,
+              (1...4096).contains(children.count), let nativeOwner = dict(item, "Parent"),
+              let nativeKids = list(nativeOwner, "Kids"), CGPDFArrayGetCount(nativeKids) == children.count,
+              children.contains(where: { $0.reference == selected }),
+              children.count == 1 || !approved else { throw PDFUnsupported("field widget list") }
+
+        var inherited = owner
+        var ancestor = owner
+        var visited: Set<PDFObjectReference> = [parent]
+        while let link = ancestor["Parent"] {
+            guard let ref = link.reference, visited.count < 63, visited.insert(ref).inserted else {
+                throw PDFUnsupported("field hierarchy")
+            }
+            ancestor = try dictionary(link)
+            guard ancestor["A"] == nil, ancestor["AA"] == nil, !approved else {
+                throw PDFUnsupported("scripted field hierarchy")
+            }
+            inherited.merge(ancestor) { current, _ in current }
+        }
+        var result: Data?
+        var token: Data?
+        var exportName: String?
+        for (index, child) in children.enumerated() {
+            try Task.checkCancellation()
+            var native: Dict?
+            guard let ref = child.reference, visited.insert(ref).inserted,
+                  CGPDFArrayGetDictionary(nativeKids, index, &native), let native else {
+                throw PDFUnsupported("duplicate or invalid widget")
+            }
+            let fields = try dictionary(child)
+            guard fields["Parent"]?.reference == parent, fields["T"] == nil, fields["V"] == nil,
+                  fields["Kids"] == nil, fields["FT"] == nil || fields["FT"]?.name == inherited["FT"]?.name,
+                  children.count == 1 || fields["Ff"] == nil else {
+                throw PDFUnsupported("inconsistent widget owner")
+            }
+            let merged = fields.merging(inherited) { local, _ in local }
+            let edit = try prepareWidget(fields, item: native, inherited: merged, defaults: defaults,
+                                         text: text, checked: checked, approved: approved, derived: derived)
+            if let token, token != edit.token || exportName != edit.exportName {
+                throw PDFUnsupported("inconsistent widget export values")
+            }
+            token = edit.token
+            exportName = edit.exportName
+            if ref == selected { result = edit.bytes } else { try replace(ref, with: edit.bytes) }
+        }
+        try replace(parent, with: Self.encode(owner, replacing: ["V": require(token)]))
+        return try require(result)
+    }
+
+    private func prepareWidget(_ widget: PDFDictionary, item: Dict, inherited: PDFDictionary,
+                               defaults: Dict?, text: String?, checked: Bool?, approved: Bool,
+                               derived: Bool) throws -> (bytes: Data, token: Data, exportName: String?) {
+        // Only the validated calculation transaction can write derived outputs.
         guard widget["Subtype"]?.name == "Widget", widget["A"] == nil, approved || widget["AA"] == nil,
             widget["F"] == nil || (widget["F"]?.integer ?? -1) & 0x2e3 == 0
         else {
@@ -165,22 +223,7 @@ extension PDFObjectStore {
         }
         let info = try WidgetInfo(item)
         guard approved || !info.field.readOnly else { throw PDFUnsupported("protected field") }
-        var inherited = widget
-        let parent = widget["Parent"]?.reference
-        let owner: PDFDictionary
-        if let parent {
-            owner = try require(object(parent).dictionary)
-            guard let kids = owner["Kids"], let array = try resolve(kids).array, array.count == 1,
-                array.first?.reference == value.reference, value.reference != nil,
-                widget["T"] == nil, widget["V"] == nil, owner["Parent"] == nil
-            else {
-                throw PDFUnsupported("shared or nested field")
-            }
-            inherited.merge(owner) { a, _ in a }
-        } else {
-            guard widget["Parent"] == nil else { throw PDFUnsupported("direct field parent") }
-            owner = widget
-        }
+        var exportName: String?
         let flags = try inherited["Ff"].map { try require($0.integer) } ?? 0
         guard flags >= 0, derived || flags & 1 == 0, approved || inherited["AA"] == nil, inherited["A"] == nil else {
             throw PDFUnsupported("read-only field")
@@ -224,16 +267,13 @@ extension PDFObjectStore {
                 let mark = try GeneratedAppearance(item, checked: true).write(to: self)
                 patch["AP"] = Data("<< /N << /Off \(off.token) /\(on) \(mark.token) >> >>".utf8)
             }
+            exportName = on
             token = Data(("/" + (checked ? on : "Off")).utf8)
             patch["AS"] = token
         } else {
             throw PDFUnsupported("field action")
         }
-        if let parent {
-            try replace(parent, with: Self.encode(owner, replacing: ["V": token]))
-        } else {
-            patch["V"] = token
-        }
-        return try Self.encode(widget, replacing: patch)
+        if widget["Parent"] == nil { patch["V"] = token }
+        return (try Self.encode(widget, replacing: patch), token, exportName)
     }
 }

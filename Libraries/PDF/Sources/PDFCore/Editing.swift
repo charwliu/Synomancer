@@ -506,6 +506,7 @@ public actor PDFEditingDocument {
         }
         let commands = transaction?.commands ?? commands
         var checks = [Int: (Int, Int)]()
+        var editedFields = Set<PDFObjectReference>()
         for (number, edits) in Dictionary(grouping: commands, by: \.page) {
             try Task.checkCancellation()
             guard (1...doc.numberOfPages).contains(number), let page = doc.page(at: number) else {
@@ -559,6 +560,11 @@ public actor PDFEditingDocument {
                     var entry: Dict?
                     guard let native, CGPDFArrayGetDictionary(native, i, &entry), let entry else {
                         throw PDFUnsupported("widget dictionary")
+                    }
+                    let widget = try store.dictionary(old[i])
+                    if let owner = widget["Parent"]?.reference ?? old[i].reference,
+                       !editedFields.insert(owner).inserted {
+                        throw PDFUnsupported("multiple edits to one field")
                     }
                     let defaults = doc.catalog.flatMap { dict($0, "AcroForm") }
                     let updated: Data
