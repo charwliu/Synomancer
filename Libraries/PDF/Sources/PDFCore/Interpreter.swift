@@ -119,6 +119,7 @@ final class Interpreter {
     var shadingStops = 0
     var needsBackdrop = false
     var masks = [PDFSoftMask]()
+    var transferBudget = PDFMaskTransfer.Budget()
     var maskDepth = 0
     var compositeMaskGlyphs = 0
     var maskSamples = [Stream: Data]()

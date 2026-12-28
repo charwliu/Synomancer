@@ -157,61 +157,6 @@ extension Interpreter {
     }
 }
 
-@_spi(PDFRendering) public enum PDFMaskTransfer: Sendable {
-    case exponential(Double, Double, Double)
-    case samples([Double])
-
-    static func parse(_ mask: Dict) throws -> Self? {
-        if !has(mask, "TR") || name(mask, "TR") == "Identity" { return nil }
-        let source = stream(mask, "TR")
-        let fn = try require(dict(mask, "TR") ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "mask transfer")
-        guard try numbers(list(fn, "Domain"), 2) == [0, 1],
-              try !has(fn, "Range") || numbers(list(fn, "Range"), 2) == [0, 1] else {
-            throw PDFUnsupported("mask transfer domain or range")
-        }
-        switch try integer(fn, "FunctionType") {
-        case 2:
-            let start = try has(fn, "C0") ? numbers(list(fn, "C0"), 1)[0] : 0
-            let end = try has(fn, "C1") ? numbers(list(fn, "C1"), 1)[0] : 1
-            var n: CGFloat = 0
-            guard CGPDFDictionaryGetNumber(fn, "N", &n), n > 0, n <= 1e6,
-                  (0...1).contains(start), (0...1).contains(end) else { throw PDFUnsupported("mask transfer exponent") }
-            if start == 0 && end == 1 && n == 1 { return nil }
-            return .exponential(start, end, n)
-        case 0:
-            let count = try numbers(list(fn, "Size"), 1)[0]
-            let bits = try integer(fn, "BitsPerSample")
-            guard let source, let size = Int(exactly: count), (1...1000).contains(size),
-                  bits == 8 || bits == 16, has(fn, "Range"),
-                  try !has(fn, "Order") || integer(fn, "Order") == 1,
-                  try !has(fn, "Encode") || numbers(list(fn, "Encode"), 2) == [0, count - 1],
-                  try !has(fn, "Decode") || numbers(list(fn, "Decode"), 2) == [0, 1] else {
-                throw PDFUnsupported("sampled mask transfer")
-            }
-            let bytes = try decoded(source)
-            guard bytes.count == size * (bits / 8) else { throw PDFUnsupported("mask transfer samples") }
-            if bits == 8 { return .samples(bytes.map { Double($0) / 255 }) }
-            var values = [Double]()
-            for i in stride(from: 0, to: bytes.count, by: 2) {
-                values.append(Double(Int(bytes[i]) * 256 + Int(bytes[i + 1])) / 65535)
-            }
-            return .samples(values)
-        default: throw PDFUnsupported("mask transfer function")
-        }
-    }
-
-    func evaluate(_ input: Double) -> Double {
-        let x = min(1, max(0, input))
-        switch self {
-        case .exponential(let start, let end, let n): return start + (end - start) * pow(x, n)
-        case .samples(let values):
-            let position = x * Double(values.count - 1)
-            let i = Int(position), j = min(i + 1, values.count - 1)
-            return values[i] + (values[j] - values[i]) * (position - Double(i))
-        }
-    }
-}
-
 public struct PDFSoftMask: Sendable {
     public let commands: [PageCommand]
     public let luminosity: Bool
@@ -233,7 +178,7 @@ extension Interpreter {
               name(group, "S") == "Transparency", maskDepth < 8 else {
             throw PDFUnsupported("soft mask group or transfer")
         }
-        let transfer = try PDFMaskTransfer.parse(mask)
+        let transfer = try PDFMaskTransfer.parse(mask, budget: &transferBudget)
         var background: Brush?
         if mode == "Luminosity" {
             guard has(group, "CS") else { throw PDFUnsupported("luminosity mask color space") }

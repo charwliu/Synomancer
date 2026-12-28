@@ -299,13 +299,9 @@ public actor PDFMetalDocument {
             let coverage = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
             try coverage.composite(white.finish(), filters: [], clip: nil, mask: raw,
                                    mode: mask.luminosity ? .pdfLuminosity : .alpha, opacity: 1)
-            let function: LayerChannelFunction
-            switch transfer {
-            case .exponential(let start, let end, let n):
-                function = .gamma(Float(end - start), Float(n), Float(start))
-            case .samples(let values):
-                function = .table(values.map(Float.init), discrete: false)
-            }
+            // The PDF sRGB coverage surface is UNorm8. Evaluate every
+            // representable input, without interpolating across stitch jumps.
+            let function = LayerChannelFunction.table(transfer.coverageTable, discrete: true)
             let mapped = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
             let filter = LayerFilter.componentTransfer([.identity, .identity, .identity, function], linear: false)
             try mapped.composite(coverage.finish(), filters: [filter], clip: nil, mask: nil, mode: .alpha, opacity: 1)

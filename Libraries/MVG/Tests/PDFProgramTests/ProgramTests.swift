@@ -4467,10 +4467,11 @@ final class ProgramTests: XCTestCase {
     }
 
     @MainActor func testSoftMaskBackdropAndTransfer() async throws {
-        func source(_ mode: String, _ options: String, bits: Int = 8) -> Data {
+        func source(_ mode: String, _ options: String, bits: Int = 8, samples: String? = nil,
+                    size: Int = 3, parameters: String = "") -> Data {
             let color = options.contains("[1 0 0]") ? "DeviceRGB" : "DeviceGray"
             let ink = "0 g 20 25 10 20 re f q /Half gs 1 g 30 25 10 20 re f Q 1 g 40 25 10 20 re f"
-            let bytes = bits == 16 ? "0000FFFF0000>" : "00FF00>"
+            let bytes = samples ?? (bits == 16 ? "0000FFFF0000>" : "00FF00>")
             return fixture("/M gs 0 g 8 10 80 60 re f", annotation: """
                 /Resources << /ExtGState << /M << /SMask << /S /\(mode) /G 10 0 R \(options) >> >>
                 /Half << /ca .5 >> >> >>
@@ -4483,7 +4484,7 @@ final class ProgramTests: XCTestCase {
                     endstream
                     """,
                     """
-                    << /FunctionType 0 /Domain [0 1] /Range [0 1] /Size [3] /BitsPerSample \(bits)
+                    << /FunctionType 0 /Domain [0 1] /Range [0 1] /Size [\(size)] /BitsPerSample \(bits) \(parameters)
                     /Length \(bytes.utf8.count) /Filter /ASCIIHexDecode >>
                     stream
                     \(bytes)
@@ -4501,13 +4502,24 @@ final class ProgramTests: XCTestCase {
         }
         let invert = "/TR << /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>"
         let square = "/TR << /FunctionType 2 /Domain [0 1] /N 2 >>"
+        let stitch = """
+            /TR << /FunctionType 3 /Domain [0 1] /Functions [11 0 R
+            << /FunctionType 2 /Domain [0 2] /C0 [.25] /C1 [.5] /N 1 >>]
+            /Bounds [.5] /Encode [.5 1 0 2] >>
+            """
         let cases: [(String, Data, [Double])] = [
             ("rgb", source("Luminosity", "/BC [1 0 0]"), [0.3, 0, 0.65, 1, 0.3]),
             ("square", source("Luminosity", "/BC [.5] " + square), [0.25, 0, 0.5625, 1, 0.25]),
             ("inverse", source("Alpha", invert), [1, 0, 0.5, 0, 1]),
             ("inverse-gray", source("Luminosity", "/BC [1] " + invert), [0, 1, 0, 0, 0]),
             ("sample8", source("Alpha", "/TR 11 0 R"), [0, 0, 1, 0, 0]),
-            ("sample16", source("Luminosity", "/TR 11 0 R", bits: 16), [0, 0, 1, 0, 0])
+            ("sample16", source("Luminosity", "/TR 11 0 R", bits: 16), [0, 0, 1, 0, 0]),
+            ("stitched", source("Alpha", stitch), [1, 0.75, 0.25, 0.75, 1]),
+            ("reversed", source("Luminosity", "/TR 11 0 R", samples: "0033FF>",
+                parameters: "/Encode [2 0] /Decode [.8 .2]"), [0.2, 0.2, 0.68, 0.8, 0.2]),
+            ("packed12", source("Alpha", "/TR 11 0 R", bits: 12, samples: "000FFF0000>"), [0, 0, 1, 0, 0]),
+            ("large", source("Alpha", "/TR 11 0 R", samples: String(repeating: "00", count: 4096) + "FF>",
+                size: 4097), [0, 1, 0, 1, 0])
         ]
         for (label, data, expected) in cases {
             try await check(data, expected, label, cut: false)
@@ -4519,7 +4531,22 @@ final class ProgramTests: XCTestCase {
                 try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("transfer-\(label).pdf"))
             }
         }
-        XCTAssertThrowsError(try program(source("Alpha", "/TR 11 0 R", bits: 4)))
+        for (bits, samples) in [(1, "40>"), (2, "30>"), (4, "0F00>"), (12, "000FFF0000>"),
+                                (24, "000000FFFFFF000000>"), (32, "00000000FFFFFFFF00000000>")] {
+            let page = try program(source("Alpha", "/TR 11 0 R", bits: bits, samples: samples))
+            let table = try XCTUnwrap(page.masks.first?.transfer).coverageTable
+            for i in 0...255 {
+                XCTAssertEqual(table[i], Float(min(i, 255 - i) * 2) / 255, accuracy: 1e-6)
+            }
+        }
+        var nested = "<< /FunctionType 2 /Domain [0 1] /N 2 >>"
+        for _ in 0..<8 {
+            nested = "<< /FunctionType 3 /Domain [0 1] /Functions [\(nested)] /Bounds [] /Encode [0 1] >>"
+        }
+        XCTAssertThrowsError(try program(source("Alpha", "/TR " + nested)))
+        XCTAssertThrowsError(try program(source("Alpha", stitch.replacingOccurrences(of: "[.5]", with: "[1]"))))
+        XCTAssertThrowsError(try program(source("Alpha", "/TR 11 0 R", bits: 4, samples: "0F>")))
+        XCTAssertThrowsError(try program(source("Alpha", "/TR 11 0 R", bits: 3)))
         XCTAssertThrowsError(try program(source("Alpha", "/TR << /FunctionType 2 /Domain [0 1] /N -1 >>")))
     }
 

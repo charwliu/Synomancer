@@ -1,0 +1,133 @@
+import CoreGraphics
+import Foundation
+
+/// Scalar transfer functions shared by device replay and native redaction.
+@_spi(PDFRendering) public struct PDFMaskTransfer: Sendable {
+    struct Budget {
+        var functions = 4096
+        var bytes = 16 << 20
+    }
+
+    private enum Body: Sendable {
+        case exponential(Double, Double, Double)
+        case sampled(Data, Int, Int, [Double], [Double])
+        case stitched([PDFMaskTransfer], [Double], [Double])
+    }
+
+    private let body: Body
+    private let domain: [Double]
+    private let range: [Double]?
+
+    static func parse(_ mask: Dict, budget: inout Budget) throws -> Self? {
+        if !has(mask, "TR") || name(mask, "TR") == "Identity" { return nil }
+        let source = stream(mask, "TR")
+        let fields = try require(dict(mask, "TR") ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "mask transfer")
+        let result = try Self(fields, source: source, depth: 0, budget: &budget)
+        if case .exponential(0, 1, 1) = result.body { return nil }
+        return result
+    }
+
+    private init(_ fn: Dict, source: Stream?, depth: Int, budget: inout Budget) throws {
+        try Task.checkCancellation()
+        guard depth < 8, budget.functions > 0 else { throw PDFUnsupported("mask transfer complexity") }
+        budget.functions -= 1
+        let bounds = try numbers(list(fn, "Domain"), 2)
+        let limits = try has(fn, "Range") ? numbers(list(fn, "Range"), 2) : nil
+        guard bounds[0] < bounds[1], depth > 0 || bounds == [0, 1],
+              limits.map({ $0[0] <= $0[1] && (depth > 0 || $0 == [0, 1]) }) ?? true else {
+            throw PDFUnsupported("mask transfer domain or range")
+        }
+        domain = bounds
+        range = limits
+        switch try integer(fn, "FunctionType") {
+        case 2:
+            let start = try has(fn, "C0") ? numbers(list(fn, "C0"), 1)[0] : 0
+            let end = try has(fn, "C1") ? numbers(list(fn, "C1"), 1)[0] : 1
+            var n: CGFloat = 0
+            guard CGPDFDictionaryGetNumber(fn, "N", &n), n > 0, n <= 1e6,
+                  bounds[0] >= 0, pow(bounds[1], n) < 1e100 else { throw PDFUnsupported("mask transfer exponent") }
+            body = .exponential(start, end, n)
+        case 0:
+            let count = try numbers(list(fn, "Size"), 1)[0]
+            let bits = try integer(fn, "BitsPerSample")
+            guard let source, let size = Int(exactly: count), size > 0, let limits,
+                  [1, 2, 4, 8, 12, 16, 24, 32].contains(bits),
+                  try !has(fn, "Order") || integer(fn, "Order") == 1 else {
+                throw PDFUnsupported("sampled mask transfer")
+            }
+            let length = (size * bits + 7) / 8
+            guard length <= budget.bytes else { throw PDFUnsupported("mask transfer sample budget") }
+            budget.bytes -= length
+            let bytes = try decoded(source)
+            guard bytes.count == length else { throw PDFUnsupported("mask transfer samples") }
+            let encode = try has(fn, "Encode") ? numbers(list(fn, "Encode"), 2) : [0, count - 1]
+            let decode = try has(fn, "Decode") ? numbers(list(fn, "Decode"), 2) : limits
+            body = .sampled(bytes, size, bits, encode, decode)
+        case 3:
+            let listOfFunctions = try require(list(fn, "Functions"), "mask transfer functions")
+            let count = CGPDFArrayGetCount(listOfFunctions)
+            guard count > 0, count <= budget.functions else { throw PDFUnsupported("mask transfer function count") }
+            let cuts = try [bounds[0]] + numbers(list(fn, "Bounds"), count - 1) + [bounds[1]]
+            let encode = try numbers(list(fn, "Encode"), 2 * count)
+            var children = [Self]()
+            for i in 0..<count {
+                guard cuts[i] < cuts[i + 1] else { throw PDFUnsupported("mask transfer bounds") }
+                var child: Dict?
+                var samples: Stream?
+                if CGPDFArrayGetStream(listOfFunctions, i, &samples), let samples {
+                    child = CGPDFStreamGetDictionary(samples)
+                } else {
+                    CGPDFArrayGetDictionary(listOfFunctions, i, &child)
+                }
+                children.append(try Self(require(child, "mask transfer child"), source: samples,
+                                         depth: depth + 1, budget: &budget))
+            }
+            body = .stitched(children, cuts, encode)
+        default: throw PDFUnsupported("mask transfer function")
+        }
+    }
+
+    public var coverageTable: [Float] {
+        (0...255).map { Float(evaluate(Double($0) / 255)) }
+    }
+
+    func evaluate(_ input: Double) -> Double {
+        min(1, max(0, value(input)))
+    }
+
+    private func value(_ input: Double) -> Double {
+        let x = min(domain[1], max(domain[0], input))
+        let output: Double
+        switch body {
+        case .exponential(let start, let end, let n):
+            output = start + (end - start) * pow(x, n)
+        case .sampled(let bytes, let count, let bits, let encode, let decode):
+            // PDF samples are packed MSB first without per-sample padding.
+            func sample(_ index: Int) -> Double {
+                let bit = index * bits
+                let end = (bit + bits + 7) / 8
+                var word: UInt64 = 0
+                for i in (bit / 8)..<end { word = (word << 8) | UInt64(bytes[i]) }
+                let mask = (UInt64(1) << bits) - 1
+                return Double((word >> (end * 8 - bit - bits)) & mask) / Double(mask)
+            }
+            let fraction = (x - domain[0]) / (domain[1] - domain[0])
+            let position = min(Double(count - 1), max(0, encode[0] + (encode[1] - encode[0]) * fraction))
+            let i = Int(position)
+            let a = sample(i), b = sample(min(i + 1, count - 1))
+            let y = a + (b - a) * (position - Double(i))
+            output = decode[0] + (decode[1] - decode[0]) * y
+        case .stitched(let children, let bounds, let encode):
+            // A shared endpoint belongs to the interval on its right.
+            var i = 0, high = children.count
+            while i + 1 < high {
+                let mid = (i + high) / 2
+                if x < bounds[mid] { high = mid } else { i = mid }
+            }
+            let t = (x - bounds[i]) / (bounds[i + 1] - bounds[i])
+            output = children[i].value(encode[2 * i] + t * (encode[2 * i + 1] - encode[2 * i]))
+        }
+        guard let range else { return output }
+        return min(range[1], max(range[0], output))
+    }
+}
