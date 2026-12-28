@@ -7180,6 +7180,39 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallArithmeticCopyDiskCoverage() async throws {
+        // A unit k2 or k3 selects exactly one surface. Make the other
+        // transparent so selecting the wrong input also fails at the center.
+        let clear = #"<feComponentTransfer result="empty"><feFuncA type="linear" slope="0"/></feComponentTransfer>"#
+        for alpha in [1.0, 0.8] {
+            for alphaOnly in [false, true] {
+                let input = alphaOnly ? "SourceAlpha" : "SourceGraphic"
+                let color = alphaOnly ? "black" : "#39d"
+                let rgba: SIMD4<Double> = alphaOnly ? [0, 0, 0, 255] : [51, 153, 221, 255]
+                var direct = [UInt8]()
+                for (name, steps) in [
+                    ("direct", ""),
+                    ("front", clear + #"<feComposite in="\#(input)" in2="empty" operator="arithmetic" k2="1"/>"#),
+                    ("back", clear + #"<feComposite in="empty" in2="\#(input)" operator="arithmetic" k3="1"/>"#)
+                ] {
+                    let paint = steps.isEmpty ? "fill='\(color)'" : "fill='#39d' filter='url(#copy)'"
+                    let drawing = try scene("""
+                    <svg width="64" height="64">
+                      <filter id="copy" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                        \(steps)
+                      </filter>
+                      <circle cx="32" cy="32" r="15" \(paint) fill-opacity="\(alpha)"/>
+                    </svg>
+                    """)
+                    let label = "small-copy-\(input)-\(name)-\(alpha)"
+                    let pixels = try await checkSmallDisk(drawing, label: label, alpha: alpha, rgba: rgba)
+                    if steps.isEmpty { direct = pixels }
+                    else { XCTAssertTrue(pixels == direct, label) }
+                }
+            }
+        }
+    }
+
     func testSmallSourceAlphaDiskCoverage() async throws {
         // SourceAlpha must erase every color channel without changing coverage.
         let extract = #"<feOffset in="SourceAlpha"/>"#
