@@ -6002,12 +6002,63 @@ extension LayoutTests {
 }
 
 extension LayoutTests {
+    @MainActor
+    func testPBRT4MetalHighlightColors() async throws {
+        guard let path = ProcessInfo.processInfo.environment["EBOOK_PBRT4_FIXTURE"] else {
+            throw XCTSkip("Set EBOOK_PBRT4_FIXTURE to the fourth edition EPUB")
+        }
+        let book = try FileLayoutBook(source: .archive(Archive(file: URL(fileURLWithPath: path))),
+                                      paths: ["OEBPS/chapter001.xhtml"])
+        let chapter = try book.chapter(at: 0)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: .init(width: 710, height: 900), appearance: .init(columns: .single)))
+        let source = chapter.text.string as NSString
+        let start = try XCTUnwrap(Range(source.range(of: "The PBRTOptions class stores")))
+        let remaining = NSRange(location: start.upperBound, length: source.length - start.upperBound)
+        let end = try XCTUnwrap(Range(source.range(of: "parallelization of pbrt.", options: [], range: remaining)))
+        let range = start.lowerBound..<end.upperBound
+        let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: range.lowerBound))
+        let bands = layout.highlightBands(for: range, onPage: page)
+        XCTAssertGreaterThan(bands.count, 1)
+        XCTAssertEqual(layout.pageIndex(forLogicalOffset: range.upperBound - 1), page)
+        let crop = bands.reduce(CGRect.null) { $0.union($1.rect.platformRect) }.integral
+        let metal = FixedPageMetalRenderer(renderer: try MVGRenderer(device: XCTUnwrap(MTLCreateSystemDefaultDevice())))
+        let renderer = EBookTextPageRenderer(system: { _ in throw CocoaError(.featureUnsupported) }, mvg: metal.render)
+        let fills = LayoutDecoration.Color.allCases.map { ($0, LayoutDecoration.Style.highlight) }
+        for (color, style) in fills + [(.yellow, .underline)] {
+            let mark = EBookLayout.Highlight(markID: "saved", range: range, color: color, style: style)
+            let native = EBookNativePage(layout: layout, index: page, highlights: [mark])
+            let snapshot = try XCTUnwrap(EBookTextPageSnapshot(native, crop: crop, pixelsPerPoint: 2))
+            let result = try await renderer.render(snapshot)
+            guard case .mvg = result.path else { return XCTFail("Expected Metal") }
+            let bytes = try rgba(result.output)
+            let expected = (style == .underline ? LayoutDecoration.underlineInk : color.highlightBackground(theme: .light)).channels
+            let rgb = [expected.x, expected.y, expected.z].map { Int(($0 * 255).rounded()) }
+            for band in bands {
+                let rect = band.rect.platformRect.offsetBy(dx: -crop.minX, dy: -crop.minY)
+                var matching = 0
+                for y in Int(ceil(rect.minY * 2))..<Int(rect.maxY * 2) {
+                    for x in Int(ceil(rect.minX * 2))..<Int(rect.maxX * 2) {
+                        let offset = (y * result.output.width + x) * 4
+                        if (0..<3).allSatisfy({ abs(Int(bytes[offset + $0]) - rgb[$0]) <= 1 }) { matching += 1 }
+                    }
+                }
+                XCTAssertGreaterThan(matching, Int(rect.width * 2), "\(style) \(color) at \(rect)")
+            }
+        }
+    }
+
     func testHighlightPaletteAndUnderline() throws {
         let swatches = LayoutDecoration.Color.allCases.map { $0.epubColor().channels }
         let rgb = swatches.map { c in [c.x, c.y, c.z].map { Int(($0 * 255).rounded()) } }
         XCTAssertEqual(rgb, [[239, 208, 57], [153, 220, 130], [149, 185, 255], [255, 155, 180], [197, 175, 251]])
         let green = LayoutDecoration.Color.green
-        XCTAssertEqual(green.highlightBackground(theme: .light).channels.y, 223.0 / 255, accuracy: 0.001)
+        let fills = LayoutDecoration.Color.allCases.map { $0.highlightBackground(theme: .light).channels }
+        let colors = (fills + [LayoutDecoration.underlineInk.channels]).map { c in
+            [c.x, c.y, c.z].map { Int(($0 * 255).rounded()) }
+        }
+        XCTAssertEqual(colors, [[255, 219, 0], [131, 223, 118], [141, 184, 255],
+                                [255, 147, 180], [202, 171, 255], [255, 59, 51]])
         XCTAssertLessThan(green.highlightBackground(theme: .dark).channels.w, 0.5)
         let book = try LayoutBook(["<p>Underline</p>"])
         let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
@@ -6015,7 +6066,7 @@ extension LayoutTests {
         let mark = EBookLayout.Highlight(markID: "line", range: 0..<9, color: green, style: .underline)
         let snapshot = try XCTUnwrap(EBookTextPageSnapshot(.init(layout: layout, index: 0, highlights: [mark])))
         let bar = try XCTUnwrap(snapshot.highlightBoxes.first?.first)
-        XCTAssertLessThanOrEqual(bar.height, 2.5)
+        XCTAssertEqual(bar.height, 2, accuracy: 0.001)
         XCTAssertGreaterThan(bar.width, bar.height)
     }
 

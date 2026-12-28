@@ -3311,7 +3311,7 @@ public final class EBookLayout {
                     // Keep disjoint visual runs separate, just like filled highlights.
                     var strokes = [Rect2D]()
                     paintBands(rectangles[firstRect...], in: column, row: row) { band, _ in
-                        strokes.append(underlineRect(band, mode: line.mode))
+                        strokes.append(underlineRect(band, mode: line.mode, reflowable: true))
                     }
                     rectangles.replaceSubrange(firstRect..., with: strokes)
                 }
@@ -3327,9 +3327,9 @@ public final class EBookLayout {
      * @param mode 该行的书写方向模式。
      * @return 厚度不超过 2.5 pt 的下划线矩形。
      */
-    private func underlineRect(_ rect: Rect2D, mode: EBookWritingMode) -> Rect2D {
+    private func underlineRect(_ rect: Rect2D, mode: EBookWritingMode, reflowable: Bool = false) -> Rect2D {
         if mode == .horizontal {
-            let thickness = min(2.5, rect.height * 0.09)
+            let thickness = reflowable ? min(2, rect.height * 0.14) : min(2.5, rect.height * 0.09)
             return Rect2D(x: rect.minX, y: rect.maxY - thickness, width: rect.width, height: thickness)
         }
         let thickness = min(2.5, rect.width * 0.09)
@@ -3560,7 +3560,14 @@ public final class EBookLayout {
                 continue
             }
             let rects = markupRects(highlight.range, underline: highlight.style == .underline)
-            for rect in rects { try builder.fill(highlight.ink, in: rect) }
+            for rect in rects {
+                if highlight.style == .underline {
+                    let radius = min(rect.width, rect.height) / 2
+                    try builder.fill(highlight.ink, in: HighlightBand(rect: rect, radius: radius))
+                } else {
+                    try builder.fill(highlight.ink, in: rect)
+                }
+            }
             highlightRects.append(rects)
         }
         let selectedRects = selection.map { markupRects($0) } ?? []
@@ -6670,7 +6677,7 @@ final class AttachmentMetrics {
  */
 public extension LayoutDecoration {
     /// @brief 下划线标注默认使用的朱红色墨水 `RGBColor`。
-    static var underlineInk: RGBColor { RGBColor(red: 0.88, green: 0.21, blue: 0.24, alpha: 1) }
+    static var underlineInk: RGBColor { RGBColor(red: 1, green: 59.0 / 255, blue: 51.0 / 255, alpha: 1) }
 }
 
 extension LayoutDecoration {
@@ -6702,9 +6709,16 @@ public extension LayoutDecoration.Color {
     /// Reflowable text is painted on top of these bands. Keep pale text legible on dark paper.
     func highlightBackground(theme: LayoutAppearance.Theme) -> RGBColor {
         if theme == .dark { return epubColor(alpha: 0.35) }
-        // The green page sample has a Display P3 profile distinct from the menu.
-        if self == .green { return RGBColor(red: 131.0 / 255, green: 223.0 / 255, blue: 118.0 / 255, alpha: 1) }
-        return epubColor()
+        if theme == .paper && self != .green { return epubColor() }
+        // Apple Books white-page fills, sampled independently of the menu swatches.
+        let rgb: (Double, Double, Double) = switch self {
+        case .yellow: (255, 219, 0)
+        case .green: (131, 223, 118)
+        case .blue: (141, 184, 255)
+        case .pink: (255, 147, 180)
+        case .purple: (202, 171, 255)
+        }
+        return RGBColor(red: rgb.0 / 255, green: rgb.1 / 255, blue: rgb.2 / 255, alpha: 1)
     }
 }
 
