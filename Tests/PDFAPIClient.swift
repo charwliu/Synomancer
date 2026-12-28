@@ -178,6 +178,26 @@ import PDFCore
             }
             precondition(doc.write(to: file))
         }
+        let pruned = directory.appendingPathComponent("api-pruned-fields.pdf")
+        if !verify {
+            let saved = PDFDocument(url: file)!
+            for index in [1, 0] {
+                let page = saved.page(at: index)!
+                page.removeAnnotation(page.annotations[0])
+            }
+            precondition(saved.write(to: pruned))
+        }
+        let reopened = PDFDocument(url: pruned)!
+        let first = reopened.page(at: 0)!
+        precondition(first.annotations.map { $0.fieldName } == ["Confirm", "Destination", "Route"])
+        precondition(first.annotations[0].buttonWidgetState == .onState)
+        precondition(first.annotations[2].buttonWidgetState == .offState)
+        precondition(reopened.page(at: 1)!.annotations.isEmpty)
+        if !verify {
+            for mark in first.annotations { first.removeAnnotation(mark) }
+            let empty = PDFDocument(data: reopened.dataRepresentation()!)!
+            precondition(empty.page(at: 0)!.annotations.isEmpty)
+        }
         let doc = PDFDocument(url: file)!
         let marks = doc.page(at: 0)!.annotations
         let second = doc.page(at: 1)!.annotations[0]

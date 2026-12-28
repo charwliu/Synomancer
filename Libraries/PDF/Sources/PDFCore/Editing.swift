@@ -508,6 +508,8 @@ public actor PDFEditingDocument {
         let commands = transaction?.commands ?? commands
         var checks = [Int: (Int, Int)]()
         var editedFields = Set<PDFObjectReference>()
+        var removedWidgets = Set<PDFObjectReference>()
+        var prunedFields = Set<PDFObjectReference>()
         for (number, edits) in Dictionary(grouping: commands, by: \.page) {
             try Task.checkCancellation()
             guard (1...doc.numberOfPages).contains(number), let page = doc.page(at: number) else {
@@ -620,6 +622,22 @@ public actor PDFEditingDocument {
                     }
                     let annotation = try relations.fields[i] ?? store.dictionary(old[i])
                     let flags = try annotation["F"].map { try require($0.integer) } ?? 0
+                    if case .remove = edit.action, annotation["Subtype"]?.name == "Widget" {
+                        var item: Dict?
+                        guard let native, CGPDFArrayGetDictionary(native, i, &item), let item,
+                              let widget = old[i].reference, removedWidgets.insert(widget).inserted,
+                              annotation["P"] == nil || annotation["P"]?.reference == ref,
+                              annotation["Parent"] == nil || annotation["Parent"]?.reference != nil,
+                              annotation["StructParent"] == nil else { throw PDFUnsupported("widget reference") }
+                        let info = try WidgetInfo(item)
+                        let field = info.field
+                        guard !field.readOnly, !field.password,
+                              field.type == "Tx" || field.choice != nil || field.isCheckbox || field.isRadioButton
+                        else { throw PDFUnsupported("protected widget") }
+                        prunedFields.insert(annotation["Parent"]?.reference ?? widget)
+                        entries[i] = nil
+                        continue
+                    }
                     guard let subtype = annotation["Subtype"]?.name,
                         (subtype == "Link" || PDFReadingAnnotation.editableKinds.contains(subtype)),
                         flags & (64 | 128 | 512) == 0, annotation["StateModel"] == nil,
@@ -728,6 +746,8 @@ public actor PDFEditingDocument {
             try store.replace(ref, with: PDFObjectStore.encode(fields, replacing: patch))
             checks[number] = (kept.count, rotation)
         }
+        guard prunedFields.isDisjoint(with: editedFields) else { throw PDFUnsupported("conflicting widget edits") }
+        try store.removeWidgets(removedWidgets)
         let candidate = try store.export()
         let reopened = try Self.open(candidate)
         let parsed = try PDFObjectStore(candidate)

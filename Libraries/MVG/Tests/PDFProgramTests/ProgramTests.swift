@@ -3274,6 +3274,47 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testRemoveSavedWidgets() async throws {
+        func sample(_ flags: Int = 0, second: Int = 14) -> Data {
+            fixture("", annotation: "/Annots [13 0 R]", second: "",
+                secondAnnotation: "/Annots [\(second) 0 R]", catalog: "/AcroForm 15 0 R", extraObjects: [
+                    "<< /FT /Btn /Ff \(32768 | flags) /T (Route) /Kids [13 0 R 14 0 R] /Opt [(A) (B)] /V /B /DV /B >>",
+                    "<< /Subtype /Widget /Parent 12 0 R /Rect [20 22 32 34] /AS /Off /AP << /N << /Off 5 0 R /A 5 0 R >> >> >>",
+                    "<< /Subtype /Widget /Parent 12 0 R /Rect [20 22 32 34] /AS /B /AP << /N << /Off 5 0 R /B 5 0 R >> >> >>",
+                    "<< /Fields [12 0 R] >>"
+                ])
+        }
+        let first = PDFEdit(page: 1, action: .remove(index: 0))
+        let last = PDFEdit(page: 2, action: .remove(index: 0))
+        for source in [sample(1), sample(second: 13)] {
+            let editor = try PDFEditingDocument(data: source)
+            do {
+                try await editor.apply([first], expected: editor.revision)
+                XCTFail("Removed protected or multiply referenced widget")
+            } catch {
+                let bytes = await editor.data
+                XCTAssertEqual(bytes, source)
+            }
+        }
+        let editor = try PDFEditingDocument(data: sample())
+        try await editor.apply([last], expected: editor.revision)
+        let saved = await editor.data
+        let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: saved as CFData)!))
+        try withExtendedLifetime(doc) {
+            let form = try XCTUnwrap(dict(try XCTUnwrap(doc.catalog), "AcroForm"))
+            let roots = try XCTUnwrap(list(form, "Fields"))
+            var root: Dict?
+            XCTAssertTrue(CGPDFArrayGetDictionary(roots, 0, &root))
+            let field = try XCTUnwrap(root)
+            for key in ["V", "DV"] { XCTAssertEqual(PDFCore.name(field, key), "Off") }
+            for key in ["Kids", "Opt"] { XCTAssertEqual(CGPDFArrayGetCount(try XCTUnwrap(list(field, key))), 1) }
+        }
+        try await editor.apply([first], expected: editor.revision)
+        let bytes = await editor.data
+        let empty = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: bytes as CFData)!))
+        XCTAssertNil(dict(try XCTUnwrap(empty.catalog), "AcroForm"))
+    }
+
     @MainActor func testExportPrunesDiscardedWidgetsAndRadioValues() async throws {
         let data = fixture("", annotation: "/Annots [13 0 R 15 0 R]", second: "",
             secondAnnotation: "/Annots [14 0 R]", catalog: "/AcroForm 16 0 R", extraObjects: [

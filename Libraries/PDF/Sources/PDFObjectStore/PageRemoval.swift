@@ -1,6 +1,32 @@
 import Foundation
 
 extension PDFObjectStore {
+    package func removeWidgets(_ widgets: Set<PDFObjectReference>) throws {
+        guard !widgets.isEmpty else { return }
+        guard let root = trailer["Root"], let id = root.reference else { throw PDFObjectError.invalid }
+        var catalog = try dictionary(root)
+        let pruning = Removal(store: self, removed: [])
+        // The original page lists must contain each removed widget exactly once.
+        var pending = widgets
+        for page in pages {
+            try pruning.step(0)
+            guard let list = try object(page).dictionary?["Annots"] else { continue }
+            for item in try pruning.array(list) {
+                try pruning.step(0)
+                if let ref = item.reference, widgets.contains(ref), pending.remove(ref) == nil {
+                    throw PDFObjectError.unsupported
+                }
+            }
+        }
+        pruning.discardedWidgets = widgets
+        var patch = [String: Data]()
+        try pruning.pruneForm(&catalog, patch: &patch)
+        guard pending.isEmpty, widgets.isSubset(of: pruning.fieldNodes) else { throw PDFObjectError.unsupported }
+        if !patch.isEmpty || catalog["AcroForm"] == nil {
+            try replace(id, with: Self.encode(catalog, replacing: patch))
+        }
+    }
+
     /// Unlike a single interactive delete, the book journal also prunes
     /// navigation to the discarded pages. Keep all surviving page identities.
     package func retainPages(_ kept: Set<PDFObjectReference>) throws -> [PDFObjectReference] {
