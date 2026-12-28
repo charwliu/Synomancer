@@ -2877,9 +2877,10 @@ extension LayoutTests {
                                                  pixelsPerPoint: scale))
         }
         func check(_ snapshot: EBookTextPageSnapshot, hit: Bool) async throws {
-            let count = engine.statistics.readbacks + engine.statistics.sharedImages
+            // A single miss can read back multiple bands on the simulator.
+            let hits = window.pageHits
             let output = try await window.display(.page(snapshot))
-            XCTAssertEqual(engine.statistics.readbacks + engine.statistics.sharedImages, count + (hit ? 0 : 1))
+            XCTAssertEqual(window.pageHits, hits + (hit ? 1 : 0))
             assertFixedPixels(try rgba(system.render(snapshot)), try rgba(output), label: "cache")
         }
         try await check(page(day, 0), hit: false)

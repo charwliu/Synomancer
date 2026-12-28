@@ -519,6 +519,8 @@ TEST_RUNNER_MVG_TIGER="$TIGER_SVG" xcodebuild -scheme MVG-Package \
 
 ## 冻结接口
 
+MVG 核心通过 VectorRenderer.snapshotBytes 返回纹理字节。需要 CGImage 的调用者导入 MVGCG，使用 [VectorRenderer.snapshot 和 VectorPath 的 CGPath 初始化器](Sources/MVGCG/Quartz.swift)。[SVGMetalCanvas](Sources/MVGCG/SVGMetalCanvas.swift) 负责同步位图导出。桥接扩展随 MVGCG 的实际符号图一同冻结。
+
 以下两段声明是[九包验证脚本](../../Tests/verify-shared-contracts.py)读取的唯一 MVG 接口来源。函数体占位仅供类型检查。接口变更须依照[统一契约](../GraphicsContracts.md)评审，文档移动不改变声明指纹。
 
 录制、文档与页面、场景、提交和资源管理构成跨包主接口。底层矢量场景与同步绘制、已求值 CSS 参数、字体与排版适配同样公开，分别在声明中分组。两层一起冻结。SVG 桥还公开了定义在外部类型 `VectorPath` 上的初始化器和路径读取属性。新增公开扩展必须与主模块声明一起评审。
@@ -532,7 +534,6 @@ TEST_RUNNER_MVG_TIGER="$TIGER_SVG" xcodebuild -scheme MVG-Package \
 import GraphicsCore
 import Metal
 import Foundation
-import CoreGraphics
 import GraphicsCoreHB
 
 public typealias Point = SIMD2<Float>
@@ -686,7 +687,6 @@ public struct VectorPath: Sendable {
     public mutating func cubic(to p: Point, control1 c: Point, control2 d: Point) { fatalError() }
     public mutating func close() { fatalError() }
     public mutating func append(_ path: VectorPath) { fatalError() }
-    public init(_ path: CGPath) { fatalError() }
     public static func rect(_ x: Float, _ y: Float, _ width: Float, _ height: Float,
         radius: Float = 0) -> VectorPath { fatalError() }
     public static func ellipse(center: Point, radii: Point) -> VectorPath { fatalError() }
@@ -750,7 +750,7 @@ public enum Antialiasing: Sendable, CaseIterable {
     case area, msaa4, msaa8, msaa16
 }
 public final class VectorRenderer {
-    public static func snapshot(_ texture: any MTLTexture) throws -> CGImage { fatalError() }
+    public static func snapshotBytes(_ texture: any MTLTexture) throws -> Data { fatalError() }
     public let device: any MTLDevice
     public var scratchBytes: Int { fatalError() }
     public init(device: (any MTLDevice)? = MTLCreateSystemDefaultDevice()) throws { fatalError() }

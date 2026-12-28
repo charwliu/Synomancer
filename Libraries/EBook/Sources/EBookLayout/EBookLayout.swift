@@ -613,7 +613,8 @@ public final class EBookLayout {
         }
 
         public func pageRect(_ local: Rect2D) -> Rect2D {
-            local.offsetBy(dx: contentOrigin.x, dy: contentOrigin.y).intersection(frame)
+            let placed = local.offsetBy(dx: contentOrigin.x, dy: contentOrigin.y)
+            return frame.contains(placed) ? placed : placed.intersection(frame)
         }
 
         public func contentPoint(_ point: Point2D) -> Point2D? {
@@ -2963,9 +2964,8 @@ public final class EBookLayout {
         guard pages.indices.contains(index), !selection.isEmpty, selection.lowerBound >= 0,
               selection.upperBound <= chapter.text.length else { return [] }
         if let table = pages[index].table {
-            return tableSelectionRects(for: selection, onPage: index).map {
-                $0.offsetBy(dx: table.frame.minX, dy: table.frame.minY).intersection(table.frame)
-            }.filter { !$0.isEmpty }
+            return tableSelectionRects(for: selection, onPage: index)
+                .map(table.viewport(at: 0).pageRect).filter { !$0.isEmpty }
         }
         let page = pages[index]
         if let fixed = page.fixedDrawing {

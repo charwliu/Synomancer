@@ -4,7 +4,7 @@
 
 | 当前产品 | 直接依赖 | 范围 |
 | --- | --- | --- |
-| SwiftText | Foundation、CryptoKit | DocumentText、TextUnit、TextChunk、TextAnchor、TextSegmenter |
+| SwiftText | Foundation、CryptoKit | DocumentText、TextUnit、TextChunk、TextAnchor、TextSegmenter、PDFTextSegmenter |
 | SwiftTextPDF | SwiftText、Foundation、PDFCore、AppKit 或 UIKit | 在私有 actor 内打开授权 PDF 数据，提取原生行，可合入区域识别或请求整页 OCR |
 | SwiftTextEBook | SwiftText、Foundation、EBook | 复用 Reader SPI 的 ParsedChapter 及 narrationParagraphs，支持现有 EPUB、KF8 和 MOBI 章节加载器 |
 | SwiftTextMarkdown | SwiftText | 复用宿主 Markdown 预览的逻辑正文和可读区间 |
@@ -36,6 +36,17 @@ func extract(_ bytes: Data, revision: String) async throws -> String {
 
 ```swift-example
 import SwiftText
+import SwiftTextPDF
+
+func passage(_ strings: [String], at index: Int, hasOCR: Bool) throws -> TextSegmenter.Fragment? {
+    let source = try SwiftText.PDFTextSegmenter(passages: strings, hasOCR: hasOCR)
+    let adapter: SwiftTextPDF.PDFTextSegmenter = source
+    return try adapter.passage(at: index)
+}
+```
+
+```swift-example
+import SwiftText
 @_spi(Reader) import SwiftTextEBook
 @_spi(Reader) import EBook
 
@@ -55,6 +66,8 @@ func chapters(id: String, revision: String, count: Int,
 
 ## PDF 结构
 
+已加载的 PDF 阅读段落直接传给 [SwiftText.PDFTextSegmenter](Sources/SwiftText/PDFTextSegmenter.swift)。该值仅依赖有序字符串和 OCR 标记，不持有 PDF 文档。段间插入一个换行，passage(at:) 返回的范围以拼接原文的 UTF-16 计数，朗读时去掉软连字符，原文偏移保持不变。空白段和越界索引返回 nil。SwiftTextPDF 通过[类型别名](Sources/SwiftTextPDF/PDFTextSegmenter.swift)暴露同一类型，原始 PDF 数据的解析仍由 SwiftTextPDF 调用 PDFCore。
+
 没有区域 OCR 输入且本页结构树能完整映射正文时，SwiftTextPDF 按结构树顺序提取，沿用原文范围并排除装饰标记，策略为 `pdfcore/tagged/1`。其余页面使用行框排序。默认用 U+000C 分页，相邻每两页之间恰好插入一次，保留空白页位置，无附加首尾标记。行框转为显示方向后按行框中心与高度分组，左右相邻的行检测公共栏间空隙，跨栏行分隔上下区域。同一行内的片段在水平间隙大于较大行高的 0.15 倍时插入一个空格，否则直接拼接。普通行用一个换行，行中心间距达到较大行高的 1.7 倍后按比例增加换行，最多八个。间距表达相对空间，不保证像素级复原。无法获得完整且不重叠的原生行范围时，若没有区域识别输入则保留 PDFCore 原文，否则抛出 invalidRange，禁止在缺少几何信息时猜测去重。复杂表格、竖排、从右向左的分栏和多于两栏的阅读顺序仍需额外规则。
 
 ## 引用与富文本
@@ -71,7 +84,7 @@ TextUnit.attributedContent 和 DocumentText.attributedText(for:) 按需生成 Fo
 
 ## 冻结接口
 
-SwiftText 核心以[提取](Sources/SwiftText/DocumentText.swift)和[朗读](Sources/SwiftText/TextSegmenter.swift)的实际声明为准。以下四个模块给出依赖格式包冻结接口的目标设计。当前 PDFCore、Reader SPI 和 Markdown 预览入口由独立包测试，目标投影桥和格式快照适配接口参加声明验证。
+SwiftText 核心以[提取](Sources/SwiftText/DocumentText.swift)、[朗读](Sources/SwiftText/TextSegmenter.swift)和 [PDF 段落](Sources/SwiftText/PDFTextSegmenter.swift)的实际声明为准。以下四个模块给出依赖格式包冻结接口的目标设计。当前 PDFCore、Reader SPI 和 Markdown 预览入口由独立包测试，目标投影桥和格式快照适配接口参加声明验证。
 
 ```swift
 // Module: SwiftTextProjection

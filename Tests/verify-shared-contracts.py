@@ -17,7 +17,7 @@ CLIENT = ROOT / "Tests" / "SharedContractClient.swift"
 
 # Source of each public module and permitted imports in its interface model.
 MODULES = {
-    "GraphicsCore": ("GraphicsCore", ""),
+    "GraphicsCore": ("GraphicsCore", "Foundation"),
     "GraphicsCoreCG": ("GraphicsCore", "CoreGraphics GraphicsCore"),
     "GraphicsCoreCT": ("GraphicsCore", "CoreText GraphicsCore"),
     "CSS": ("CSS", "GraphicsCore"),
@@ -38,7 +38,7 @@ MODULES = {
     "SwiftTextEBook": ("SwiftText", "SwiftText SwiftTextProjection EBook"),
     "SwiftTextMarkdown": ("SwiftText", "SwiftText SwiftTextProjection SwiftMarkdown"),
     "PDFMetalRenderer": ("PDF", "PDFFrameRendering Metal QuartzCore"),
-    "MVG": ("MVG", "Foundation CoreGraphics GraphicsCoreHB Metal GraphicsCore"),
+    "MVG": ("MVG", "Foundation GraphicsCoreHB Metal GraphicsCore"),
     "SVGRenderer": ("MVG", "MVG SVG SVGHBText GraphicsCore"),
     "EBookSystemRenderer": ("EBook", "CoreGraphics EBookRenderer EBook GraphicsCore MathSystemRenderer"),
     "MathMVGRenderer": ("SwiftMath", "SwiftMath MVG"),
@@ -50,11 +50,11 @@ MODULES = {
 SHIPPED = {
     "GraphicsCoreHB": ("GraphicsCore", "GraphicsCore"),
     "SVGHBText": ("SVG", "SVG GraphicsCore GraphicsCoreHB"),
+    "MVGCG": ("MVG", "MVG SVGRenderer SVG"),
 }
 # Additional local dependencies behind public products, including internal targets.
 INTERNAL = {
     "GraphicsCoreCT": {"GraphicsCoreCG"},
-    "MVG": {"GraphicsCoreCG"},
     "MathSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
     "SwiftMarkdown": {"GraphicsCoreCT"},
     "MarkdownSystemRenderer": {"GraphicsCoreCG", "GraphicsCoreCT"},
@@ -170,7 +170,7 @@ def check_graph():
         elif name == "SVG":
             products["SVGHBText"] = SHIPPED["SVGHBText"]
         elif name == "SVGRenderer":
-            products["MVGCG"] = ("MVG", "MVG SVGRenderer SVG")
+            products["MVGCG"] = SHIPPED["MVGCG"]
         elif name == "PDF":
             products["PDFCore"] = ("PDF", "GraphicsCore GraphicsCoreCG GraphicsCoreHB")
         elif name == "MVG":
@@ -462,7 +462,7 @@ def check_behavior():
     with ThreadPoolExecutor(max_workers=2) as workers:
         list(workers.map(build_and_test, (LIB / name for name in sorted(names))))
     options = build_and_test(package)
-    # These examples import the shipping PDFKit and Reader SPI adapters, not the stubs.
+    # These examples import the shipping PDFCore and Reader SPI adapters, not the stubs.
     text = (package / "DESIGN.md").read_text()
     examples = re.findall(r"^```swift-example\n(.*?)^```$", text, re.M | re.S)
     adapters = {"SwiftTextPDF", "SwiftTextEBook"}
@@ -517,7 +517,7 @@ def main():
             for name, digest in values.items():
                 baseline["shipped"][name]["symbols"][target] = digest
     if not args.freeze and frozen != baseline:
-        raise ValueError("HarfBuzz public interfaces or dependencies changed. Review before freezing.")
+        raise ValueError("Shipped public interfaces or dependencies changed. Review before freezing.")
     if args.freeze or args.behavior:
         check_behavior()
     if args.freeze:

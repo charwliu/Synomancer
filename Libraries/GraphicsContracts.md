@@ -4,7 +4,7 @@
 
 | 包 | 模块与边界 |
 | --- | --- |
-| [GraphicsCore](GraphicsCore/DESIGN.md) | GraphicsCore 公开值不依赖平台框架。GraphicsCoreCG 提供平台转换，GraphicsCoreHB 和 GraphicsCoreCT 分别提供 HarfBuzz 和原生文字服务 |
+| [GraphicsCore](GraphicsCore/DESIGN.md) | GraphicsCore 位图接口使用 Foundation.Data，公开类型不依赖 CoreGraphics。GraphicsCoreCG 提供平台转换，GraphicsCoreHB 和 GraphicsCoreCT 分别提供 HarfBuzz 和原生文字服务 |
 | [CSS](CSS/DESIGN.md) | CSS 只消费共享值 |
 | [SVG](SVG/DESIGN.md) | SVG 使用 CSS 与共享值，SVGHBText 提供文字塑形，SVGRenderer 录制场景交由 Metal 绘制 |
 | [MVG](MVG/DESIGN.md#冻结接口) | MVG 核心不导入格式模块，SVGRenderer 单向引入 SVG，PDFRenderer 单向引入 PDFCore，PDFViewer 提供阅读器界面 |
@@ -32,6 +32,8 @@
 
 ## 边界与冻结范围
 
+GraphicsCore 的声明模型包含 RGBColor、RasterPixels、RasterInput、RasterDecoder 和 RasterAnimationDecoder。CRasterCodec 保持内部依赖。SwiftText 核心指纹覆盖 PDFTextSegmenter，SwiftTextPDF 的类型别名、PDFCore 提取实现及依赖清单由 swiftTextFiles 逐文件记录。行为测试验证两个模块入口共享同一段落类型和原文坐标。
+
 颜色值、图像资源、画刷插值及 MVG 输出共享 `GraphicsCore.ColorSpace`。跨包客户端核验该类型的传递，边界测试禁止通过别名重新导出旧名称。
 
 包级直接依赖以 [GraphicsCore 表格](GraphicsCore/DESIGN.md) 为准。验证器从公开导入与声明的内部依赖合并推导包图，检查表格一致性和包级环。内部依赖按公开产品汇总，包括 EBookLayout 和 EBookStyles 等下层实现所需的本地模块。冻结清单记录每模块归属、声明指纹和依赖。冻结指纹约束目标接口。当前产品表单独通过 SwiftPM 清单核对，不把尚未迁移的产品当作已实现的目标接口。
@@ -57,6 +59,6 @@ MVG 与 SVGRenderer 在每个 SDK 上由 SwiftPM 构建，包含包资源访问�
 
 ### HarfBuzz 接口和双端验收
 
-版本 4 清单在 `modules` 中保留 27 个声明模型及其依赖，在 `shipped` 中按 SDK 分别记录 GraphicsCoreHB 和 SVGHBText。两者直接从 SwiftPM 产物提取公开符号，按符号标识和协议关系排序后取指纹。主图和跨模块扩展图都参与检查。显式声明的成员必须匹配，GraphicsCore 和 CSS 内部导入 Foundation 带来的编译器合成 `localizedDescription` 不参与比对。HarfBuzz 接口通过[实际调用方](../Tests/MVGResourceTests.swift)和 GraphicsCore 的富文本示例检查。
+版本 4 清单在 `modules` 中保留 27 个声明模型及其依赖，在 `shipped` 中按 SDK 分别记录 GraphicsCoreHB、SVGHBText 和 MVGCG。三者直接从 SwiftPM 产物提取公开符号，按符号标识和协议关系排序后取指纹。主图和跨模块扩展图都参与检查。显式声明的成员必须匹配，GraphicsCore 和 CSS 导入 Foundation 带来的编译器合成 `localizedDescription` 不参与比对。HarfBuzz 接口通过[实际调用方](../Tests/MVGResourceTests.swift)和 GraphicsCore 的富文本示例检查。
 
-`python3 Tests/verify-shared-contracts.py --freeze` 在 macOS 与 iOS SDK 的接口校验、九包测试和构建通过后原子更新清单。无参数运行可复核冻结结果。iOS SDK 构建与模拟器运行分别验收。在每个包目录使用 `xcodebuild -scheme <scheme> -configuration Release ENABLE_TESTABILITY=YES -destination 'platform=iOS Simulator,id=<UDID>' -parallel-testing-enabled NO test`。CSS、SwiftMarkdown 和 PDF 使用包名，其他包使用包名加 `-Package`。记录各包的通过、失败及跳过数量。
+`python3 Tests/verify-shared-contracts.py --freeze` 在 macOS 与 iOS SDK 的接口校验、九包测试和构建通过后原子更新清单。无参数运行可复核冻结结果。iOS SDK 构建与模拟器运行分别验收。在每个包目录使用 `xcodebuild -scheme <scheme> -configuration Release ENABLE_TESTABILITY=YES -destination 'platform=iOS Simulator,id=<UDID>' -parallel-testing-enabled NO test`。CSS 和 SwiftMarkdown 使用包名，其他包使用包名加 `-Package`。记录各包的通过、失败及跳过数量。

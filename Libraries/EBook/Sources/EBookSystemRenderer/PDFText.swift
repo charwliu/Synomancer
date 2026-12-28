@@ -7,6 +7,46 @@ import GraphicsCoreCG
 import EBookLayout
 
 enum PDFText {
+    #if os(iOS)
+    // Installed CJK faces may share a glyph between a Kangxi radical and
+    // its ordinary ideograph. Quartz reverses that mapping to the radical.
+    // Use the bundled face with a disambiguated cmap only for invisible ink.
+    private static let radicals: [Unicode.Scalar: Unicode.Scalar] = {
+        var result = [Unicode.Scalar: Unicode.Scalar]()
+        for code in 0x2f00...0x2fd5 {
+            guard let radical = Unicode.Scalar(code),
+                  let unified = String(radical).precomposedStringWithCompatibilityMapping.unicodeScalars.first
+            else { continue }
+            result[unified] = radical
+        }
+        return result
+    }()
+
+    private static let searchableFace: (HBFonts, FontID)? = {
+        let name = "SourceHanSansSC-Regular"
+        guard let fonts = try? HBSystemFonts.shared.fonts(for: "", families: [name]),
+              let id = fonts.pdfFace(postScriptName: name) else { return nil }
+        return (fonts, id)
+    }()
+
+    private static func searchGlyph(_ range: GraphicsCore.TextRange, fonts: HBFonts, id: FontID,
+                                    glyph: GlyphID) -> (CGFont, CGGlyph, Double)? {
+        guard let span = try? range.source.convert(range, to: .utf8).bounds, span.count == 3 else { return nil }
+        let bytes = range.source.text.utf8
+        let start = bytes.index(bytes.startIndex, offsetBy: span.lowerBound)
+        guard let scalar = String(decoding: bytes[start...].prefix(3), as: UTF8.self).unicodeScalars.first,
+              let radical = radicals[scalar],
+              (try? fonts.embeddedGlyph(id, scalar: radical, index: 0)) == glyph,
+              fonts.fontFile(id) == nil,
+              let (alternate, face) = searchableFace,
+              let replacement = try? alternate.embeddedGlyph(face, scalar: scalar, index: 0),
+              let code = CGGlyph(exactly: replacement.value), code != 0,
+              let width = try? alternate.nominalPDFAdvance(face, scalar: scalar), width > 0,
+              let font = alternate.graphicsFont(face) else { return nil }
+        return (font, code, width)
+    }
+    #endif
+
     static func withRecording(in context: CGContext, _ body: () -> Void) {
         guard context.width == 0 else { return body() }
         LayoutTextRecording.$emit.withValue({ blob, index, range, origin, matrix, target in
@@ -34,6 +74,7 @@ enum PDFText {
         var ids: [CGGlyph] = []
         var positions: [CGPoint] = []
         var scales = [Int: CGFloat]()
+        var alternateFonts = [Int: CGFont]()
         var needsRTLMark = false
         var cursor = glyphRange.lowerBound
         func appendOriginal(until end: Int) -> Bool {
@@ -49,8 +90,23 @@ enum PDFText {
             var origins: [Int: Point2D] = [:]
             for cluster in mapping.clusters where cluster.runIndex == index {
                 let range = cluster.glyphRange
-                guard range.lowerBound >= cursor, range.upperBound <= glyphRange.upperBound,
-                      let letters = fonts.arabicPDFGlyphs(for: cluster.source, in: run.font) else { continue }
+                guard range.lowerBound >= cursor, range.upperBound <= glyphRange.upperBound else { continue }
+                #if os(iOS)
+                if range.count == 1 {
+                    let glyph = run.glyphs[range.lowerBound]
+                    if glyph.advance.x > 0, let (alternate, code, width) = searchGlyph(
+                        cluster.source, fonts: fonts, id: run.font, glyph: glyph.id) {
+                        guard appendOriginal(until: range.lowerBound) else { return }
+                        alternateFonts[ids.count] = alternate
+                        scales[ids.count] = glyph.advance.x / (width * run.fontSize)
+                        ids.append(code)
+                        positions.append(CGPoint(x: glyph.position.x, y: -glyph.position.y))
+                        cursor = range.upperBound
+                        continue
+                    }
+                }
+                #endif
+                guard let letters = fonts.arabicPDFGlyphs(for: cluster.source, in: run.font) else { continue }
                 let shaped = run.glyphs[range]
                 guard let base = shaped.first(where: { $0.advance.x > 0 }) else { continue }
                 // Marks can be first in visual order and carry GPOS offsets.
@@ -106,6 +162,7 @@ enum PDFText {
             context.showGlyphs(ids, at: positions)
         } else {
             for i in ids.indices {
+                if !alternateFonts.isEmpty { context.setFont(alternateFonts[i] ?? font) }
                 context.textMatrix = CGAffineTransform(a: scales[i] ?? 1, b: 0, c: 0, d: 1,
                                                        tx: positions[i].x, ty: positions[i].y)
                 context.showGlyphs([ids[i]], at: [.zero])

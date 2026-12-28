@@ -47,3 +47,13 @@ func speechFragments(in unit: TextUnit, bySentence: Bool = false) throws -> [Tex
     #expect(try text.passage(at: 2)?.text == "Recognized text.")
     #expect(try text.text() == "Leading text.\n \nRecognized text.")
 }
+
+@Test func sharedPDFSegmenterPreservesUTF16Origins() throws {
+    let core = try SwiftText.PDFTextSegmenter(passages: ["甲😀", "co\u{00AD}op"], hasOCR: false)
+    let reader: SwiftTextPDF.PDFTextSegmenter = core
+    let fragment = try #require(try reader.passage(at: 1))
+    #expect(fragment.range == 4..<9)
+    #expect(fragment.text == "coop")
+    #expect(try core.passage(at: -1) == nil)
+    #expect(try reader.passage(at: 2) == nil)
+}

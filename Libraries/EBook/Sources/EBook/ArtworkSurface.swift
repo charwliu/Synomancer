@@ -24,7 +24,8 @@ package struct EBookArtworkSurface: Sendable {
         }
 
         func localRects(_ pageRects: [Rect2D]) -> [Rect2D] {
-            pageRects.map { $0.intersection(crop) }.filter { !$0.isEmpty }
+            // Preserve the size of a fully visible fragment across translations.
+            pageRects.map { crop.contains($0) ? $0 : $0.intersection(crop) }.filter { !$0.isEmpty }
                 .map { $0.offsetBy(dx: -crop.minX, dy: -crop.minY) }
         }
     }

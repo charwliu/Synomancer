@@ -8,11 +8,17 @@
 
 ## 包边界
 
-包提供四个独立产品及同名 Target。GraphicsCore 公开接口仅依赖 Swift 标准库，内部使用 Foundation 和系统数学函数，内部按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
+包提供五个独立产品及同名 Target。GraphicsCore 公开接口使用 Swift 标准库及 Foundation 的 Data，通过内部 CRasterCodec 解码图像。源码按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
+
+GraphicsCoreHBCG 集中提供 [CGFont 桥接](Sources/GraphicsCoreHBCG/FontBridge.swift)。GraphicsCoreHB 提供字体数据和身份，PDF 搜索字体与可见绘制字体分别解析。字体族映射通过 synthesizeBold 显式控制合成粗体，默认关闭。
+
+排版支持矩形排除区域、HBLineStrut 的行框基准和 HBLineHeight 行高策略。段落可指定末行对齐、换行、空格断行及制表间隔。以上接口与字体映射随 GraphicsCoreHB 的实际符号图冻结。
 
 GraphicsCoreHB 是独立的塑形与排版产品，使用包内 CHarfBuzz、CTextBoundary 和共享 GraphicsCore 类型。它随 SwiftPM 构建。九包校验从两个 SDK 的实际公开符号图计算接口指纹，另用宿主传入的字体请求、字体集合和路径编译下列两个示例。[HarfBuzz 来源与许可证](Sources/CHarfBuzz/README.md)
 
 [系统字面](Sources/GraphicsCoreHB/InstalledFace.swift) 通过启用 HAVE_CORETEXT 的 CHarfBuzz 访问 Apple 平台已安装字体。iPad 宿主使用 Use Installed Fonts 的 app-usage 权限，不主动下载字体。默认系统目录之外的自定义目录保持隔离。按 PostScript 名核对实际字面，拒绝系统静默替换，再结合样式名、轴和字重特征选面。Core Text 提供字面、度量和轮廓，塑形显式限定为 HarfBuzz ot，MVG 使用 Metal 绘制矢量轮廓。
+
+目录扫描可直接读取的静态字面若报告字重 400，按英文排印子族名、字体子族名的顺序查找样式，沿用系统字面的字重映射。这使同一 TTC 的 Regular、Bold、Black 能分别选中。保留可变字体轴、显式非 400 字重及书内嵌入字体原有的选面规则。
 
 Heiti SC 和 Heiti TC 的 Light、Medium 四个静态字面可能在首次枚举时缺席。系统目录快照将四个 PostScript 名与枚举结果去重，逐一探测。首次失败按完整英文名重试一次。只有 Core Text 返回的 PostScript 名和 HarfBuzz 读取的 OpenType name ID 6 都匹配目标时才注册系统字面。连续失败时保留已有文件字面，不将苹方登记为黑体。此项双重校验仅用于这四个静态字面，可变字体的不同实例可能共用默认名称表。
 
@@ -116,7 +122,7 @@ PostScript 名称，或按请求的字体族顺序查找实例的子族名称。
 | --- | --- | --- |
 | GraphicsCore | 无 | 颜色、几何、绘制样式、字体与已定位文字 |
 | [CSS](../CSS/DESIGN.md) | GraphicsCore | CSS 语法、值、层叠 |
-| [SVG](../SVG/DESIGN.md) | GraphicsCore、CSS | 静态场景、HarfBuzz 塑形、系统绘制 |
+| [SVG](../SVG/DESIGN.md) | GraphicsCore、CSS | 静态场景、HarfBuzz 塑形、图像资源解码 |
 | [MVG](../MVG/DESIGN.md) | GraphicsCore、SVG、PDF | SVGRenderer 依赖 SVG，PDFRenderer 依赖 PDFCore，PDFViewer 提供阅读界面。核心只依赖 GraphicsCore 和 GraphicsCoreHB |
 | [SwiftMath](../SwiftMath/DESIGN.md) | GraphicsCore、可选 MVG | 数学语法、布局与绘制 |
 | [SwiftMarkdown](../SwiftMarkdown/DESIGN.md) | GraphicsCore、SwiftMath、可选 MVG | 源码编辑与预览 |
@@ -151,6 +157,10 @@ SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 
 
 ## 资源与平台转换
 
+[RGBColor](Sources/GraphicsCore/Color/RGBColor.swift) 保存非预乘的浮点颜色和色彩空间。可选构造器要求分量有限且 Alpha 在 0…1，允许 RGB 超出显示范围。转换保留 Alpha，显式调用 boundedSRGBA() 时才将转到 sRGB 的颜色截断到单位区间。RGBColor.Space 区分线性 P3 和扩展 sRGB，画刷与渲染目标沿用 ColorSpace。
+
+[RasterPixels](Sources/GraphicsCore/Image/RasterPixels.swift) 按从上到下的行序保存预乘 RGBA8 或单通道覆盖率。行步长可含填充，必须容纳整行，Data 必须容纳全部行。[RasterDecoder](Sources/GraphicsCore/Image/RasterDecoder.swift) 省略 maxSize 时仅读元数据，传入正值时解码指定帧。RasterInput.size 表示原图尺寸，缩小后的尺寸取自 pixels。RasterAnimationDecoder 在锁内推进单个游标，每帧独立持有像素。入口已取消、解码失败或到达尾部时 next() 返回 nil，重新播放需新建游标。
+
 - [图片](Sources/GraphicsCore/Image/ImageResource.swift) 接受已解码字节。[资源表](Sources/GraphicsCore/Resource/ResourceTable.swift) 对每个 ImageID 只计费一次，计入行填充和 ICC。相同键的不同修订可同时持有。查不到指定修订时区分跨域、过期和缺失。
 - [共享高斯核](Sources/GraphicsCore/Image/GaussianKernel.swift) 作为 Rendering SPI 提供设备像素下的直接卷积权重和有采样上限的宽核计划。系统和 Metal 渲染器各自负责前缀和计算、表面保留及资源计费。
 - [字体](Sources/GraphicsCore/Font/Font.swift) 校验请求、度量和字形位图，单个字形上限为 64 MiB。[文本绘制对象](Sources/GraphicsCore/Text/GlyphRun.swift) 持有实际字体租约。
@@ -174,6 +184,49 @@ SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 
 
 ```swift
 // Module: GraphicsCore
+import Foundation
+
+public struct RGBColor: Hashable, Sendable {
+    public enum Space: Sendable {
+        case sRGB, extendedSRGB, linearSRGB, displayP3, linearP3
+    }
+    public let space: Space
+    public let channels: SIMD4<Double>
+    public var alpha: Double { channels.w }
+    public init?(_ channels: SIMD4<Double>, in space: Space) { fatalError() }
+    public init(red: Double, green: Double, blue: Double, alpha: Double) { fatalError() }
+    public init(gray: Double, alpha: Double) { fatalError() }
+    public func withAlpha(_ opacity: Double) -> Self? { fatalError() }
+    public func converted(to target: Space) -> Self? { fatalError() }
+    public func boundedSRGBA() throws -> SRGBA { fatalError() }
+}
+
+public final class RasterPixels: Sendable {
+    public let width, height, bytesPerRow: Int
+    public let space: RGBColor.Space
+    public let bytes: Data
+    public let isMask: Bool
+    public init?(width: Int, height: Int, bytesPerRow: Int, space: RGBColor.Space = .sRGB,
+                 bytes: Data, isMask: Bool = false) { fatalError() }
+}
+public struct RasterInput: Sendable {
+    public let size: Size2D
+    public let pixels: RasterPixels?
+    public let frameCount: Int
+    public let durationMilliseconds: Int
+    public let animationPlays: Int?
+    public init(size: Size2D, pixels: RasterPixels?, frameCount: Int = 1,
+                durationMilliseconds: Int = 0, animationPlays: Int? = nil) { fatalError() }
+}
+public enum RasterDecoder {
+    public static func decode(_ bytes: Data, mimeType: String? = nil, maxSize: Int? = nil,
+                              frameIndex: Int = 0) -> RasterInput? { fatalError() }
+}
+public final class RasterAnimationDecoder: @unchecked Sendable {
+    public init?(_ data: Data, maxSize: Int) { fatalError() }
+    public func next() -> RasterInput? { fatalError() }
+}
+
 public struct Point2D: Sendable, Hashable {
     public let x, y: Double
     public init(x: Double, y: Double) { self.x = x; self.y = y }

@@ -1,8 +1,29 @@
 import XCTest
 import class GraphicsCore.RasterAnimationDecoder
 import enum GraphicsCore.RasterDecoder
+import struct GraphicsCore.RGBColor
+import class GraphicsCore.RasterPixels
 
 final class RasterDecoderTests: XCTestCase {
+    func testSharedColorAndRasterContract() throws {
+        let color = try XCTUnwrap(RGBColor(.init(-0.25, 0.5, 1.5, 0.75), in: .extendedSRGB))
+        XCTAssertEqual(try color.boundedSRGBA().components, .init(0, 0.5, 1, 0.75))
+        XCTAssertEqual(color.converted(to: .linearP3)?.alpha, 0.75)
+        XCTAssertNil(color.withAlpha(1.1))
+        let bytes = Data([64, 128, 0, 0])
+        XCTAssertNil(RasterPixels(width: 2, height: 1, bytesPerRow: 4, bytes: bytes))
+        XCTAssertNil(RasterPixels(width: 1, height: 2, bytesPerRow: 4, bytes: bytes))
+        let mask = try XCTUnwrap(RasterPixels(width: 2, height: 1, bytesPerRow: 4, bytes: bytes, isMask: true))
+        XCTAssertTrue(mask.isMask)
+        XCTAssertEqual(mask.bytesPerRow, 4)
+        XCTAssertEqual(mask.space, .sRGB)
+        let data = try XCTUnwrap(Data(base64Encoded: png, options: .ignoreUnknownCharacters))
+        let metadata = try XCTUnwrap(RasterDecoder.decode(data))
+        XCTAssertNil(metadata.pixels)
+        XCTAssertEqual(metadata.frameCount, 1)
+        XCTAssertNil(RasterDecoder.decode(data, frameIndex: -1))
+    }
+
     // Synthetic linear-light sRGB primaries (gamma 1) and D65 gray profiles.
     // The color value 128 maps to sRGB 188, or 94 at half opacity.
     func testEmbeddedProfilesAndPremultiplication() throws {

@@ -345,7 +345,16 @@ final class OpenTypeFace: @unchecked Sendable {
                 postScript: Self.name(in: face, id: hb_ot_var_named_instance_get_postscript_name_id(face, index)),
                 subfamily: Self.name(in: face, id: hb_ot_var_named_instance_get_subfamily_name_id(face, index)))
         }
-        weight = Double(hb_style_get_value(font, HB_STYLE_TAG_WEIGHT))
+        let declaredWeight = Double(hb_style_get_value(font, HB_STYLE_TAG_WEIGHT))
+        // Readable system TTCs bypass InstalledFace. Some static members
+        // report the regular weight even when their English style is bold.
+        if localized, axisCount == 0, declaredWeight == 400,
+           let style = Self.name(in: face, id: HB_OT_NAME_ID_TYPOGRAPHIC_SUBFAMILY.rawValue)
+                ?? Self.name(in: face, id: HB_OT_NAME_ID_FONT_SUBFAMILY.rawValue) {
+            weight = InstalledFace.cssWeight(fullName: style, variation: declaredWeight, trait: 0)
+        } else {
+            weight = declaredWeight
+        }
         width = Double(hb_style_get_value(font, HB_STYLE_TAG_WIDTH)) / 100
         italic = hb_style_get_value(font, HB_STYLE_TAG_ITALIC) > 0
         hb_font_make_immutable(font)
