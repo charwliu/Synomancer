@@ -429,15 +429,18 @@ extension PageReplay {
             }
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
+        // A replacement installs a surface, not a zero-offset filter.
+        // Skip later placeholders without renumbering saved operands.
+        let operationsAfter = { (slot: Int) in
+            layer.filters.indices.dropFirst(slot + 1).lazy
+                .filter { layer.inputs[$0] == nil }
+                .map { layer.filters[$0] }
+        }
         // Displacement, blending and compositing can read retained content before
         // a later offset or tile consumes the combined result.
         let preciseContent: Bool
         if unclipped, let slot = layer.inputs.keys.min(), layer.filters.indices.contains(slot) {
-            // A replacement installs a surface, not a zero-offset filter.
-            // Ignore later placeholders without renumbering saved operands.
-            let remaining = layer.filters.indices.dropFirst(slot + 1).lazy
-                .filter { layer.inputs[$0] == nil }
-                .map { layer.filters[$0] }
+            let remaining = operationsAfter(slot)
             let finalPair = layer.inputs.count == 1 && remaining.last?.combinesInputsPointwise == true
             let readsContent = finalPair || remaining.contains {
                 switch $0 {
@@ -465,8 +468,7 @@ extension PageReplay {
         for (slot, list) in layer.inputs {
             guard layer.filters.indices.contains(slot) else { throw MVGError.invalidResource }
             // The input slot replaces its placeholder. Only subsequent steps act on this surface.
-            let precise = unclipped && layer.inputs.count == 1
-                && layer.filters.dropFirst(slot + 1).usesPageInputPrecision
+            let precise = unclipped && operationsAfter(slot).usesPageInputPrecision
             inputs[slot] = try raster(list, crop: layer.inputClips == nil ? region : layer.inputClips?.inputs[slot],
                                       pagePrecision: precise)
         }

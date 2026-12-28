@@ -7571,11 +7571,30 @@ extension ComparisonTests {
             """)
     }
 
+    func testSmallReplacementImageTileDiskCoverage() async throws {
+        // The disk comes from an image slot, never from the opaque SourceGraphic.
+        // Swap declaration order without changing the named operands.
+        let ink = "<feImage href='#ink' result='ink'/>"
+        let corner = "<feImage href='#corner' result='corner'/>"
+        for (order, images) in [("first", ink + corner), ("last", corner + ink)] {
+            try await checkTiledDisks("replacement-image-\(order)-tile", [
+                (-8, 8, "feOffset in='disk' dx='-8' dy='8'"),
+                (8, -8, "feOffset in='disk' dx='8' dy='-8'")
+            ], setup: """
+                \(images)
+                <feComposite in="ink" in2="SourceGraphic" operator="in" result="masked"/>
+                <feBlend in="masked" in2="corner" mode="multiply" result="disk"/>
+                """, definitions: "<rect id='corner' width='12' height='12' fill='red'/>", diskAsImage: true)
+        }
+    }
+
     private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)],
-                                 setup: String = "", definitions: String = "") async throws {
+                                 setup: String = "", definitions: String = "", diskAsImage: Bool = false) async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]
         for alpha in [1.0, 0.8] {
             let disk = #"<circle cx="64" cy="48" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
+            let images = diskAsImage ? "<g id='ink'>\(disk)</g>" : ""
+            let sourceGraphic = diskAsImage ? "<rect width='128' height='96' fill='lime'/>" : disk
             let original = try scene("<svg width='128' height='96'>\(disk)</svg>")
             let direct = [try system(original, 128, 96),
                           try await compare(original, label: "tile-source-\(alpha)")]
@@ -7583,13 +7602,13 @@ extension ComparisonTests {
                 let label = "small-\(name)-\(dx)-\(dy)-\(alpha)"
                 let drawing = try scene("""
                 <svg width="128" height="96">
-                  <defs>\(definitions)</defs>
+                  <defs>\(definitions)\(images)</defs>
                   <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="96">
                     \(setup)
                     <\(primitive) x="43" y="27" width="40" height="40" result="cell"/>
                     <feTile in="cell"/>
                   </filter>
-                  <g filter="url(#f)">\(disk)</g>
+                  <g filter="url(#f)">\(sourceGraphic)</g>
                 </svg>
                 """)
                 let metal = try await compare(drawing, label: label, replayRegions: [
