@@ -9180,3 +9180,99 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testShadowDeviceEdgeCompositing() async throws {
+        // Exact half-pixel source coverage. The blue shadow is visible
+        // through the uncovered fraction of the red foreground.
+        for dx in [0, 8] {
+            let drawing = try scene("""
+            <svg width="64" height="48">
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="48"
+                      color-interpolation-filters="sRGB">
+                <feDropShadow dx="\(dx)" dy="0" stdDeviation="0" flood-color="blue" flood-opacity=".5"/>
+              </filter>
+              <rect x="12.5" y="8" width="28" height="32" fill="red" filter="url(#f)"/>
+            </svg>
+            """)
+            let metal = try await compare(drawing, label: "shadow-half-\(dx)", replayRegions: [
+                PixelRegion(x: 10, y: 7, width: 42, height: 35)
+            ])
+            func coverage(_ x: Int) -> Double {
+                max(0, min(40.5, Double(x + 1)) - max(12.5, Double(x)))
+            }
+            var peak = 0
+            for y in 0..<48 {
+                for x in 0..<64 {
+                    let front = (8..<40).contains(y) ? coverage(x) : 0
+                    let back = (8..<40).contains(y) ? coverage(x - dx) * 0.5 * (1 - front) : 0
+                    for (c, v) in [front, 0, back, front + back].enumerated() {
+                        let expected = Int((v * 255).rounded(.toNearestOrEven))
+                        peak = max(peak, abs(Int(metal[4 * (y * 64 + x) + c]) - expected))
+                    }
+                }
+            }
+            print("Shadow edge", dx, Array(metal[4*(64*20+12)..<4*(64*20+13)]))
+            XCTAssertEqual(peak, 0)
+        }
+    }
+}
+
+extension ComparisonTests {
+    func testShadowDeviceDiskCoverage() async throws {
+        // 200-unit resvg disk at 2.5x. Use sRGB primaries so the red
+        // channel measures the foreground and blue the visible shadow.
+        let side = 500
+        let disk = (0..<(side * side)).map { i in
+            diskCoverage(radius: 150, left: abs(Double(i % side) - 249.5) - 0.5,
+                         bottom: abs(Double(i / side) - 249.5) - 0.5)
+        }
+        func blur(_ input: [Double], horizontal: Bool) -> [Double] {
+            // sigma = 15 device pixels. Independent normalized Double kernel.
+            let taps = (-45...45).map { exp(-Double($0 * $0) / 450) }
+            let sum = taps.reduce(0, +)
+            let stride = horizontal ? 1 : side
+            var output = [Double](repeating: 0, count: input.count)
+            for i in input.indices {
+                let coordinate = horizontal ? i % side : i / side
+                guard (45..<(side - 45)).contains(coordinate) else { continue }
+                var value = 0.0
+                for j in taps.indices { value += input[i + (j - 45) * stride] * taps[j] }
+                output[i] = value / sum
+            }
+            return output
+        }
+        let blurred = blur(blur(disk, horizontal: true), horizontal: false)
+        for (sigma, dx, dy) in [(0, 15, 15), (15, 25, 50)] {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="200" height="200"
+                      color-interpolation-filters="sRGB">
+                <feDropShadow dx="\(dx * 2 / 5)" dy="\(dy * 2 / 5)" stdDeviation="\(sigma * 2 / 5)"
+                              flood-color="blue" flood-opacity=".5"/>
+              </filter>
+              <circle cx="100" cy="100" r="60" fill="red" filter="url(#f)"/>
+            </svg>
+            """)
+            let metal = try await compare(drawing, label: "shadow-disk-\(sigma)", replayRegions: [
+                PixelRegion(x: 277, y: 312, width: 155, height: 163)
+            ])
+            let shadow = sigma == 0 ? disk : blurred
+            for pixels in [try system(drawing, side, side), metal] {
+                var peak = SIMD4<Int>.zero
+                for i in disk.indices {
+                    let front = disk[i]
+                    let behind = i % side >= dx && i / side >= dy ? shadow[i - dy * side - dx] : 0
+                    let visible = 0.5 * behind * (1 - front)
+                    let expected = SIMD4(front, 0, visible, front + visible)
+                    for c in 0..<4 {
+                        peak[c] = max(peak[c], abs(Int(pixels[4*i+c]) - Int((255 * expected[c]).rounded())))
+                    }
+                }
+                print("Shadow disk peak", sigma, peak)
+                XCTAssertLessThanOrEqual(peak.max(), Int(ceil(255.0 * sqrt(2.0) / 16)))
+                XCTAssertEqual(peak.y, 0)
+            }
+        }
+    }
+}

@@ -332,6 +332,14 @@ extension RasterPlan {
         var preciseInputs = Set<Int>()
         for index in layer.filters.indices.reversed() where layer.filterInputs[index] == nil {
             switch layer.filters[index] {
+            // A shadow composites the saved foreground over a tinted
+            // copy of its own alpha. Rounding either operand to bytes
+            // before source-over changes fractional edge coverage.
+            case .blend(let foreground, _, _, true):
+                preciseInputs.insert(foreground)
+                preciseInputs.insert(index - 1)
+            case .matrix, .gaussian:
+                if preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
                 preciseInputs.insert(index - 1)
             case .composite(let pass, _):
@@ -508,7 +516,8 @@ extension RasterPlan {
                 try step(&self, params)
             case .matrix(let values, let linear, let clamp):
                 guard values.count == 20 else { throw MVGError.invalidGeometry }
-                try step(&self, [wide && !clamp ? 7 : 2, transfer(linear)] + values.map(Float.init))
+                try step(&self, [wide && !clamp ? 7 : 2, transfer(linear)] + values.map(Float.init),
+                         preciseOutput: preciseInputs.contains(index))
             case .flood(let area, let color):
                 let box = pixelBounds(area)
                 let c = wide ? try InputConversion.linear(color) : color
@@ -549,7 +558,8 @@ extension RasterPlan {
                 guard results.indices.contains(i), blend != .clip else { throw MVGError.unsupportedFeature }
                 let backdrop = savedIsFront ? output : results[i]
                 if savedIsFront { output = results[i] }
-                try step(&self, [3, Float(blend.rawValue), transfer(linear)], other: backdrop)
+                try step(&self, [3, Float(blend.rawValue), transfer(linear)], other: backdrop,
+                         preciseOutput: preciseInputs.contains(index))
             case .morphology(let x, let y, let dilate, let linear):
                 let radii = [floor(x * layer.scale.x), floor(y * layer.scale.y)]
                 let sizes = [rect.width, rect.height]
@@ -596,7 +606,8 @@ extension RasterPlan {
                         let params: [Float] = [4, Float(axis), Float(weights.count - 1), restoreColor]
                         // The preceding box pass consumed its RGBA32Float
                         // residual. This axis only reads the box output.
-                        try step(&self, params + weights, intermediate: !last,
+                        try step(&self, params + weights, preciseOutput: last && preciseInputs.contains(index),
+                                 intermediate: !last,
                                  reusing: last ? residual : nil)
                         if !last { directIntermediate = output }
                     case .summedBoxes(let boxes):
@@ -615,7 +626,8 @@ extension RasterPlan {
                         // intermediate. The box pass reads only the prefixes,
                         // and this temporary was never saved as a filter result.
                         try step(&self, params + boxes.flatMap { [Float($0.radius), $0.weight] },
-                                 other: residual, intermediate: !last,
+                                 other: residual, preciseOutput: last && preciseInputs.contains(index),
+                                 intermediate: !last,
                                  reusing: residual == nil ? nil : directIntermediate)
                     }
                 }
