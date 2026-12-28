@@ -4885,6 +4885,78 @@ final class ProgramTests: XCTestCase {
                        extraObjects: [group(mask), overlap])
     }
 
+    @MainActor func testGouraudMeshShading() async throws {
+        let lattice = "0000FF0000FF0000FF0000FF0000FFFFFFFFFFFF"
+        let free = "0824127E"
+        let reuseFirst = "240812BE"
+        func mesh(_ hex: String, rotation: Int = 0, extra: String = "", content: String = "/S sh",
+                  text: Bool = false, gray: Bool = false) throws -> Data {
+            let grid = hex == lattice
+            let spec = grid ? "/ShadingType 5 /VerticesPerRow 2 /BitsPerCoordinate 8 /BitsPerComponent 8"
+                            : "/ShadingType 4 /BitsPerFlag 2 /BitsPerCoordinate 1 /BitsPerComponent 1"
+            let color = gray ? "/DeviceGray /Decode [16 80 20 60 0 1]" :
+                               "/DeviceRGB /Decode [16 80 20 60 0 1 0 1 0 1]"
+            let font = text ? try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")) : Data()
+            return fixture(content + (text ? " BT /F 10 Tf 18 60 Td (AB) Tj ET" : ""), rotation: rotation,
+                annotation: "/Resources << /Shading << /S 10 0 R >> /Font << /F 6 0 R >> >>", font: font, extraObjects: [
+                    """
+                    << \(spec) /ColorSpace \(color) \(extra) /Length \(hex.utf8.count + 1) /Filter /ASCIIHexDecode >>
+                    stream
+                    \(hex)>
+                    endstream
+                    """
+                ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for angle in [0, 90, 180, 270] {
+            let command = "q 20 20 50 35 re W n 1 .1 -.1 1 4 -2 cm /S sh Q"
+            let expected = try await pixels(mesh(lattice, rotation: angle, content: command))
+            for variant in [free, reuseFirst] {
+                let actual = try await pixels(mesh(variant, rotation: angle, content: command))
+                XCTAssertEqual(actual, expected)
+            }
+        }
+        func rgb(_ image: Data, _ x: Int, _ y: Int) -> [UInt8] {
+            let i = ((70 - y) * 3 * 240 + (x - 8) * 3) * 4
+            return [image[i + 2], image[i + 1], image[i]]
+        }
+        let original = try await pixels(mesh(free))
+        for (x,y,expected) in [(32,30,[128,64,64]), (64,50,[128,191,191]), (48,40,[0,128,128])] {
+            for (actual, target) in zip(rgb(original, x, y), expected) {
+                XCTAssertEqual(Int(actual), target, accuracy: 3)
+            }
+        }
+        let clipped = try await pixels(mesh(free, extra: "/BBox [24 28 56 44]"))
+        XCTAssertEqual(rgb(clipped, 32, 30), rgb(original, 32, 30))
+        XCTAssertEqual(rgb(clipped, 64, 50), [255,255,255])
+        let gray = try await pixels(mesh("00281878", gray: true))
+        XCTAssertEqual(rgb(gray, 48, 40), [255,255,255])
+        XCTAssertLessThan(rgb(gray, 18, 22)[0], 30)
+        let editor = try PDFEditingDocument(data: mesh(lattice, text: true))
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(try XCTUnwrap(runs.first), "BA")])
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        let edited = try await pixels(saved)
+        XCTAssertEqual(rgb(edited, 32, 30), rgb(original, 32, 30))
+        let clean = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 40, y: 30, width: 12, height: 20)]], style: .erase).data
+        let reopened = try await pixels(clean)
+        XCTAssertEqual(rgb(reopened, 48, 40), [255,255,255])
+        XCTAssertLessThan(rgb(reopened, 32, 30)[1], 75)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            for (name, data) in [("free", try mesh(free)), ("edited", saved), ("erased", clean)] {
+                try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mesh-\(name).pdf"))
+            }
+        }
+        for invalid in ["0824", "08241200", "4824127E", "082412FE"] {
+            XCTAssertThrowsError(try program(mesh(invalid)))
+        }
+    }
+
     @MainActor func testShadingFunctionArrays() async throws {
         func exponential(_ a: String, _ b: String) -> String {
             "<< /FunctionType 2 /Domain [0 1] /C0 [\(a)] /C1 [\(b)] /N 1 >>"

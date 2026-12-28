@@ -117,6 +117,8 @@ final class Interpreter {
     var state = State()
     var pageRect = CGRect.zero
     var shadingStops = 0
+    var meshVertices = 0
+    var meshPixelBudget = 64 << 20
     var calculatorBudget = 8 << 20
     var needsBackdrop = false
     var masks = [PDFSoftMask]()
@@ -673,8 +675,11 @@ final class Interpreter {
                     try arity(1)
                     guard !inside else { throw PDFUnsupported("shading in text") }
                     let table = try require(dict(require(resources), "Shading"))
-                    let fields = try require(dict(table, args[0].key()), "shading resource")
-                    if !reading { try shade(fields, resources: resources) }
+                    let key = try args[0].key()
+                    let source = stream(table, key)
+                    let fields = try require(dict(table, key) ?? source.flatMap { CGPDFStreamGetDictionary($0) },
+                                             "shading resource")
+                    if !reading { try shade(fields, source: source, resources: resources) }
                 case "ID", "EI", "d0", "d1":
                     // Known operators cannot be discarded inside a compatibility section.
                     throw PDFUnsupported("unsupported operator")

@@ -6,9 +6,9 @@ import GraphicsCoreCG
 extension Interpreter {
     /// Keep coordinates in shading space so a nonuniform cm turns circles
     /// into ellipses and transforms the normal of an axial ramp correctly.
-    func shade(_ fields: Dict, resources: Dict?) throws {
+    func shade(_ fields: Dict, source: Stream?, resources: Dict?) throws {
         let type = try integer(fields, "ShadingType")
-        guard type == 2 || type == 3, case .solid(let fill) = state.fill else {
+        guard (2...5).contains(type), case .solid(let fill) = state.fill else {
             throw PDFUnsupported("shading type")
         }
         let space: PaintSpace
@@ -22,6 +22,11 @@ extension Interpreter {
                   let kind, strcmp(kind, "ICCBased") == 0, CGPDFArrayGetStream(array, 1, &profile),
                   let profile else { throw PDFUnsupported("shading color space") }
             space = .profile(try iccProfile(profile))
+        }
+        if type == 4 || type == 5 {
+            try meshShading(require(source, "mesh stream"), fields: fields, type: type, space: space,
+                            opacity: fill.components.w)
+            return
         }
         let coords = try numbers(list(fields, "Coords"), type == 2 ? 4 : 6)
         let domain = try has(fields, "Domain") ? numbers(list(fields, "Domain"), 2) : [0, 1]
