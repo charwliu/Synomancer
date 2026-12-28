@@ -397,20 +397,37 @@ final class ProgramTests: XCTestCase {
     #if os(macOS)
     @MainActor func testNamedToUnicodeBaseAndLocalOverrides() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
-        func sample(_ fields: String, _ prefix: String, _ codes: String) -> Data {
+        func sample(_ fields: String, _ prefix: String, _ codes: String, viaState: Bool = false) -> Data {
             let body = prefix + "3 beginbfchar <0022> <0042> <0023> <0041> <0025> <0041> endbfchar"
-            return fixture("BT /T 10 Tf 16 35 Td <\(codes)> Tj ET",
-                               annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: [
+            let binding = viaState ? "/T gs" : "/T 10 Tf"
+            let states = viaState ? "/ExtGState << /T 12 0 R /Shared 12 0 R >>" : ""
+            return fixture("BT \(binding) 16 35 Td <\(codes)> Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> \(states) >>", font: font, extraObjects: [
                 """
                 << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /Identity-H /ToUnicode 11 0 R
                 /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 600
                 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
                 /FontDescriptor << /FontFile2 7 0 R >> >>] >>
                 """,
-                "<< /Length \(body.utf8.count) \(fields) >>\nstream\n\(body)\nendstream"
+                "<< /Length \(body.utf8.count) \(fields) >>\nstream\n\(body)\nendstream",
+                "<< /Type /ExtGState /Font 13 0 R /ca 0.75 /LW 2 >>",
+                "[10 0 R 10]"
             ])
         }
         let named = "/Adobe-GB1-UCS2 usecmap "
+        let viaState = sample("", named, "002200230024", viaState: true)
+        let direct = sample("", named, "002200230024")
+        XCTAssertEqual(try program(viaState).glyphs.map(\.transform), try program(direct).glyphs.map(\.transform))
+        let editor = try PDFEditingDocument(data: viaState)
+        let stateRuns = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(stateRuns.first), text: "CAB")
+        let edited = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: edited).text(1).text, "CAB")
+        XCTAssertEqual(try program(edited).glyphs.map { $0.id.value }, [36, 35, 34])
+        _ = try await PDFMetalDocument(data: edited).pageImage(page: 1, width: 320)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try edited.write(to: URL(fileURLWithPath: dir).appendingPathComponent("graphics-state-font.pdf"))
+        }
         let conflict = try PDFEditingDocument(data: sample("", named, "0022002300240025"))
         let ambiguous = try await conflict.bodyRuns(page: 1)
         do {
@@ -4812,6 +4829,36 @@ final class ProgramTests: XCTestCase {
         }
         XCTAssertThrowsError(try program(transparencyPage("/Half gs /Layer Do", group: "/I false",
             state: "/ca .5 /BM /Multiply", form: "/Half gs 0 0 10 10 re f")))
+    }
+
+    @MainActor func testExtendedStrokeStateAndRestore() async throws {
+        func sample(_ settings: String, _ content: String = "/Pen gs") -> Data {
+            fixture(content, annotation: """
+                /Resources << /ExtGState << /Pen << /Type /ExtGState \(settings) >> /Alpha << /CA .65 >> >> >>
+                """)
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for width in [0, 3] {
+            let settings = "/LW \(width) /LC 1 /LJ 2 /ML 4 /D [[4 2 1] 1.5] /RI /Perceptual /FL 2 /CA .65 /SA false"
+            func content(_ pen: String) -> String {
+                "q 1 .2 0 .8 0 0 cm \(pen) 14 25 m 35 57 l 58 27 l S Q 12 16 m 73 16 l S"
+            }
+            let direct = content("\(width) w 1 J 2 j 4 M [4 2 1] 1.5 d /Perceptual ri 2 i /Alpha gs")
+            let data = sample(settings, content("/Pen gs"))
+            let actual = try await pixels(data), reference = try await pixels(sample("", direct))
+            XCTAssertEqual(actual, reference)
+            XCTAssertGreaterThan(actual.filter { $0 < 180 }.count, 100)
+            let copy = try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 70, y: 56, width: 4, height: 5)]], style: .erase)
+            _ = try await pixels(copy.data)
+        }
+        for bad in ["/LW -1", "/LC 1.5", "/LJ 3", "/ML 0", "/D [[0 0] 0]", "/D [[1 -1] 0]",
+                    "/D [1 0]", "/D [[]]", "/FL 101", "/RI 1", "/SA true", "/Font [1 10]", "/Unknown 1"] {
+            XCTAssertThrowsError(try program(sample(bad)), bad)
+        }
     }
 
     func testPaintSpacesAndGraphicsState() throws {

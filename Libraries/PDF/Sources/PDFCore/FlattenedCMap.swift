@@ -15,23 +15,44 @@ extension PDFObjectStore {
             ancestor = try dictionary(parent)
         }
         let resources = try dictionary(require(ancestor["Resources"]))
-        let fonts = try dictionary(require(resources["Font"]))
-        var replacements = [String: Data]()
-        for run in selected where replacements[run.resource] == nil {
-            let fields = try dictionary(require(fonts[run.resource]))
-            var patch = [String: Data]()
-            if run.font.cidEncoding?.inherited == true {
-                patch["Encoding"] = try standaloneMap(run.font, unicode: false)
+        // A Tf resource and a gs resource may have the same name. Patch
+        // each namespace independently, copying only the selected bindings.
+        var updates = [String: Data]()
+        for (kind, group) in Dictionary(grouping: selected, by: { $0.resource.kind }) {
+            let entries = try dictionary(require(resources[kind.rawValue]))
+            var replacements = [String: Data]()
+            for run in group where replacements[run.resource.name] == nil {
+                let key = run.resource.name
+                let entry = try dictionary(require(entries[key]))
+                let fields: PDFDictionary
+                var size: Data?
+                if kind == .graphicsState {
+                    let pair = try require(resolve(require(entry["Font"])).array)
+                    guard pair.count == 2 else { throw PDFUnsupported("graphics state font") }
+                    fields = try dictionary(pair[0])
+                    size = pair[1].raw
+                } else {
+                    fields = entry
+                }
+                var patch = [String: Data]()
+                if run.font.cidEncoding?.inherited == true {
+                    patch["Encoding"] = try standaloneMap(run.font, unicode: false)
+                }
+                if run.font.inheritedUnicode {
+                    patch["ToUnicode"] = try standaloneMap(run.font, unicode: true)
+                }
+                let ref = try allocate()
+                try replace(ref, with: Self.encode(fields, replacing: patch))
+                if let size {
+                    let pair = Data("[\(ref.token) ".utf8) + size + Data("]".utf8)
+                    replacements[key] = try Self.encode(entry, replacing: ["Font": pair])
+                } else {
+                    replacements[key] = Data(ref.token.utf8)
+                }
             }
-            if run.font.inheritedUnicode {
-                patch["ToUnicode"] = try standaloneMap(run.font, unicode: true)
-            }
-            let ref = try allocate()
-            try replace(ref, with: Self.encode(fields, replacing: patch))
-            replacements[run.resource] = Data(ref.token.utf8)
+            updates[kind.rawValue] = try Self.encode(entries, replacing: replacements)
         }
-        let updated = try Self.encode(fonts, replacing: replacements)
-        return ["Resources": try Self.encode(resources, replacing: ["Font": updated])]
+        return ["Resources": try Self.encode(resources, replacing: updates)]
     }
 
     private func standaloneMap(_ font: PageFont, unicode: Bool) throws -> Data {

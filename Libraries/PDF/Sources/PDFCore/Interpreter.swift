@@ -3,6 +3,12 @@ import Foundation
 import GraphicsCore
 import GraphicsCoreCG
 
+struct FontResource {
+    enum Kind: String { case font = "Font", graphicsState = "ExtGState" }
+    let kind: Kind
+    let name: String
+}
+
 struct State {
     var ctm = CGAffineTransform.identity
     var intent = CGColorRenderingIntent.relativeColorimetric
@@ -11,11 +17,70 @@ struct State {
     var stroke = Brush.solid(try! SRGBA(0, 0, 0))
     var softMask: Int?
     var blend = PDFPaintBlend.normal
-    mutating func alpha(_ d: Dict) throws {
-        // Quartz includes the optional type name when encoding translucent fills.
-        // Only this exact name is metadata. Unknown state entries still fail.
+    mutating func lineParameter(_ key: String, _ value: Double) throws {
+        switch key {
+        case "LW":
+            guard value >= 0 else { throw PDFUnsupported("negative stroke width") }
+            width = value
+        case "ML":
+            guard value >= 1 else { throw PDFUnsupported("miter limit") }
+            miter = value
+        case "LC", "LJ":
+            guard let n = Int(exactly: value), (0...2).contains(n) else { throw PDFUnsupported("cap/join") }
+            if key == "LC" { cap = [.butt, .round, .square][n] }
+            else { join = [.miter, .round, .bevel][n] }
+        case "FL":
+            guard (0...100).contains(value) else { throw PDFUnsupported("flatness") }
+        default: throw PDFUnsupported("line parameter")
+        }
+    }
+
+    mutating func setDash(_ values: [Double], phase: Double) throws {
+        guard values.allSatisfy({ $0 >= 0 }), values.isEmpty || values.contains(where: { $0 > 0 }) else {
+            throw PDFUnsupported("dash pattern")
+        }
+        dash = values
+        self.phase = phase
+    }
+
+    mutating func applyGraphicsState(_ d: Dict) throws -> (Dict, Double)? {
         var keys = name(d, "Type") == "ExtGState" ? 1 : 0
         keys += try transparency(d)
+        for key in ["LW", "LC", "LJ", "ML", "FL"] where has(d, key) {
+            var n: CGFloat = 0
+            guard CGPDFDictionaryGetNumber(d, key, &n), abs(n) < 1e8 else { throw PDFUnsupported(key) }
+            try lineParameter(key, n)
+            keys += 1
+        }
+        if has(d, "D") {
+            let pair = try require(list(d, "D"), "dash array")
+            var lengths: List?
+            guard CGPDFArrayGetCount(pair) == 2, CGPDFArrayGetArray(pair, 0, &lengths),
+                  let lengths, CGPDFArrayGetCount(lengths) <= 65536 else { throw PDFUnsupported("dash array") }
+            try setDash(numbers(lengths, CGPDFArrayGetCount(lengths)), phase: number(pair, 1))
+            keys += 1
+        }
+        if has(d, "RI") {
+            intent = renderingIntent(try require(name(d, "RI"), "rendering intent"))
+            keys += 1
+        }
+        if has(d, "SA") {
+            var enabled: CGPDFBoolean = 0
+            guard CGPDFDictionaryGetBoolean(d, "SA", &enabled), enabled == 0 else {
+                throw PDFUnsupported("automatic stroke adjustment")
+            }
+            keys += 1
+        }
+        var selected: (Dict, Double)?
+        if has(d, "Font") {
+            let pair = try require(list(d, "Font"), "graphics state font")
+            var font: Dict?
+            guard CGPDFArrayGetCount(pair) == 2, CGPDFArrayGetDictionary(pair, 0, &font), let font else {
+                throw PDFUnsupported("graphics state font")
+            }
+            selected = (font, try number(pair, 1))
+            keys += 1
+        }
         for key in ["CA", "ca"] where has(d, key) {
             var alpha: CGFloat = 0
             guard CGPDFDictionaryGetNumber(d, key, &alpha), case .solid(let color) = key == "CA" ? stroke : fill else {
@@ -27,11 +92,12 @@ struct State {
             keys += 1
         }
         guard CGPDFDictionaryGetCount(d) == keys else { throw PDFUnsupported("ExtGState") }
+        return selected
     }
     var width = 1.0, miter = 10.0, dash = [Double](), phase = 0.0
     var cap = LineCap.butt, join = LineJoin.miter
     var font: PageFont?
-    var fontResource = ""
+    var fontResource = FontResource(kind: .font, name: "")
     var size = 0.0, spacing = 0.0, word = 0.0, horizontal = 1.0, rise = 0.0, leading = 0.0
     var textMode = 0
     var paintsText: Bool { textMode & 3 != 3 }
@@ -96,6 +162,20 @@ final class Interpreter {
         try data.withUnsafeBytes { bytes in
             try interpret(bytes, resources, depth: depth, formStream: formStream)
         }
+    }
+
+    private func selectFont(_ d: Dict, size: Double, resource: FontResource) throws {
+        if fonts[d] == nil {
+            guard fonts.count < 64 else { throw PDFUnsupported("font budget") }
+            let loaded = try cache.load(d, page: page)
+            if reading { try loaded.loadUnicode(d) }
+            fontBytes += loaded.byteCount
+            guard fontBytes <= 64 << 20 else { throw PDFUnsupported("font byte budget") }
+            fonts[d] = loaded
+        }
+        state.font = fonts[d]
+        state.fontResource = resource
+        state.size = size
     }
 
     private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: Dict?, depth: Int, formStream: Stream?) throws {
@@ -357,7 +437,7 @@ final class Interpreter {
                     }
                 case "i":
                     // Flatness is a device hint. MVG chooses its own curve subdivision.
-                    guard try (0...100).contains(one()) else { throw PDFUnsupported("flatness") }
+                    try state.lineParameter("FL", one())
                 case "q":
                     try arity(0)
                     guard stack.count < 128 else { throw PDFUnsupported("stack depth") }
@@ -368,30 +448,25 @@ final class Interpreter {
                     state = try require(stack.popLast(), "unbalanced Q")
                     commands.append(.restore)
                 case "cm": state.ctm = try matrix(nums(6)).concatenating(state.ctm)
-                case "w":
-                    state.width = try one()
-                    guard state.width >= 0 else { throw PDFUnsupported("negative stroke width") }
-                case "M": state.miter = try one()
-                case "J", "j":
-                    guard let n = try Int(exactly: one()), (0...2).contains(n) else { throw PDFUnsupported("cap/join") }
-                    if op == "J" {
-                        state.cap = [LineCap.butt, .round, .square][n]
-                    } else {
-                        state.join = [LineJoin.miter, .round, .bevel][n]
-                    }
+                case "w": try state.lineParameter("LW", one())
+                case "M": try state.lineParameter("ML", one())
+                case "J": try state.lineParameter("LC", one())
+                case "j": try state.lineParameter("LJ", one())
                 case "d":
                     try arity(2)
                     guard case .array(let a) = args[0] else { throw PDFUnsupported("dash") }
-                    state.dash = try a.map { try $0.scalar() }
-                    state.phase = try args[1].scalar()
+                    try state.setDash(a.map { try $0.scalar() }, phase: args[1].scalar())
                 case "ri":
                     try arity(1)
                     state.intent = renderingIntent(try args[0].key())
                 case "gs":
                     try arity(1)
                     let states = try require(dict(require(resources), "ExtGState"))
-                    let fields = try require(dict(states, args[0].key()))
-                    try state.alpha(fields)
+                    let resource = try args[0].key()
+                    let fields = try require(dict(states, resource))
+                    if let (font, size) = try state.applyGraphicsState(fields) {
+                        try selectFont(font, size: size, resource: FontResource(kind: .graphicsState, name: resource))
+                    }
                     if has(fields, "SMask") {
                         let mask = try softMask(fields, resources, depth)
                         state.softMask = mask
@@ -471,17 +546,7 @@ final class Interpreter {
                     try arity(2)
                     let resource = try args[0].key()
                     let d = try require(dict(require(dict(require(resources), "Font")), resource), "font resource")
-                    if fonts[d] == nil {
-                        guard fonts.count < 64 else { throw PDFUnsupported("font budget") }
-                        let loaded = try cache.load(d, page: page)
-                        if reading { try loaded.loadUnicode(d) }
-                        fontBytes += loaded.byteCount
-                        guard fontBytes <= 64 << 20 else { throw PDFUnsupported("font byte budget") }
-                        fonts[d] = loaded
-                    }
-                    state.font = fonts[d]
-                    state.fontResource = resource
-                    state.size = try args[1].scalar()
+                    try selectFont(d, size: args[1].scalar(), resource: FontResource(kind: .font, name: resource))
                 case "Tc": state.spacing = try one()
                 case "Tw": state.word = try one()
                 case "Tz": state.horizontal = try one() / 100

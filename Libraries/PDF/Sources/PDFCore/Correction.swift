@@ -23,7 +23,7 @@ final class CorrectionIndex {
     struct Run {
         let bytes: Range<Int>
         let start: Int
-        let resource: String
+        let resource: FontResource
         let font: PageFont
         let operand: Operand
         let codes: [Int]
@@ -33,7 +33,7 @@ final class CorrectionIndex {
     var runs = [Run]()
     var source = Data()
 
-    func record(_ operand: Operand, resource: String, font: PageFont, bytes: Range<Int>, start: Int,
+    func record(_ operand: Operand, resource: FontResource, font: PageFont, bytes: Range<Int>, start: Int,
                 size: CGFloat, spacing: CGFloat, word: CGFloat, horizontal: CGFloat) {
         let items: [Operand]
         if case .array(let parts) = operand { items = parts } else { items = [operand] }

@@ -115,6 +115,15 @@ for filename in ("hairline-redacted.pdf", "hairline-cut-black.pdf", "hairline-cu
         raise SystemExit(f"Unexpected intermediate revision in {filename}")
 print("Verified single-revision hairline redaction")
 
+state_font = Path(sys.argv[1]) / "graphics-state-font.pdf"
+objects = json.loads(subprocess.check_output(["qpdf", "--json", str(state_font)]))["qpdf"][1]
+resources = objects["obj:3 0 R"]["value"]["/Resources"]
+states = resources["/ExtGState"]
+assert resources["/Font"]["/T"] == "10 0 R" and states["/Shared"] == "12 0 R"
+assert states["/T"]["/Font"][0] != "10 0 R" and states["/T"]["/Font"][1] == 10
+assert states["/T"]["/ca"] == 0.75 and states["/T"]["/LW"] == 2
+print("Verified independent ExtGState font replacement and preservation of shared resources")
+
 expert = Path(sys.argv[1]) / "expert-type1c.pdf"
 program = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(expert)])
 assert len(program) == 76 and program[22:24] == bytes([140, 16])
@@ -133,6 +142,7 @@ if shutil.which("pdftotext"):
     extracted = subprocess.check_output(["pdftotext", str(sample), "-"]).strip()
     if extracted != b"CBA":
         raise SystemExit(f"Poppler inherited CMap extraction failed: {extracted!r}")
+    assert subprocess.check_output(["pdftotext", str(state_font), "-"]).strip() == b"CAB"
     named = Path(sys.argv[1]) / "named-unicode-base.pdf"
     assert subprocess.check_output(["pdftotext", str(named), "-"]).strip() == b"CAB"
     print("Verified inherited and named ToUnicode CMap extraction with Poppler")
