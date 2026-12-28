@@ -86,7 +86,7 @@ final class PageReplay {
     var groupHasBitmap = false
     var isPatternTile = false
     var isCoverageInput = false
-    var isPage = false
+    var usesPageFillPrecision = false
     var scene: Scene
     var textures: [RasterSource] = []
     var patternSlots: [PatternRasterKey: Int] = [:]
@@ -263,7 +263,7 @@ final class PageReplay {
                 try paint(shape, brush: brush, rule: rule, stroke: stroke, state: state,
                           matrix: transform.compose(state.transform).checked(), plan: plan,
                           patternFill: isPatternTile && !state.outlinedStroke,
-                          pageFill: isPage && !state.outlinedStroke)
+                          pageFill: usesPageFillPrecision && !state.outlinedStroke)
             case .image(let id, let rect, let state):
                 let matrix = try transform.compose(state.transform).checked()
                 guard rect.applying(matrix).intersects(canvas) else { continue }

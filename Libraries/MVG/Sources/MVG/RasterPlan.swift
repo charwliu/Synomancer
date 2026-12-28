@@ -158,7 +158,7 @@ struct RasterPlan: Sendable {
             let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas),
                                     wide: wide, atlas: atlas,
                                     patternFallbackBudget: patternFallbackBudget)
-            replay.isPage = true
+            replay.usesPageFillPrecision = true
             try replay.record(page)
             if directText, !wide, part == sample,
                let pass = DirectText(replay.scene, sources: replay.textures, width: part.width, height: part.height) {
@@ -317,12 +317,7 @@ extension RasterPlan {
         // Storage precision is independent of the color space. Keep the
         // encoded sRGB values and use the float offset sampler.
         let floatOffset = preserveCoverage && layer.clip == nil && layer.mask == nil &&
-            !layer.filters.isEmpty && layer.filters.allSatisfy {
-                switch $0 {
-                case .offset, .reference: return true
-                default: return false
-                }
-            }
+            layer.filters.isOffsetChain
         let rect = PixelRect(x: 0, y: 0, width: layer.width, height: layer.height)
         func raster(_ input: LayerRaster, _ plan: inout RasterPlan, biased: Bool = false) throws -> Int {
             let id = plan.surfaces.count

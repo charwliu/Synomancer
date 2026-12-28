@@ -7104,7 +7104,31 @@ extension ComparisonTests {
         }
     }
 
-    private func checkSmallDisk(_ drawing: SVGScene, label: String, alpha: Double) async throws {
+    func testSmallOffsetDiskCoverage() async throws {
+        // Integer translations move the samples without changing their area.
+        for alpha in [1.0, 0.8] {
+            var direct = [UInt8]()
+            for steps in 0...2 {
+                let filter = steps == 0 ? "" : "filter='url(#shift)'"
+                let circle = "<circle cx='\(32 - 5 * steps)' cy='\(32 + 3 * steps)' r='15' fill='#39d' fill-opacity='\(alpha)' \(filter)/>"
+                let drawing = try scene("""
+                <svg width="64" height="64">
+                  <filter id="shift" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                    <feOffset dx="5" dy="-3"/>
+                  </filter>
+                  \(steps == 2 ? "<g filter='url(#shift)'>\(circle)</g>" : circle)
+                </svg>
+                """)
+                let label = "small-offset-\(steps)-\(alpha)"
+                let pixels = try await checkSmallDisk(drawing, label: label, alpha: alpha)
+                if steps == 0 { direct = pixels }
+                else { XCTAssertTrue(pixels == direct, label) }
+            }
+        }
+    }
+
+    @discardableResult
+    private func checkSmallDisk(_ drawing: SVGScene, label: String, alpha: Double) async throws -> [UInt8] {
         let metal = try await compare(drawing, label: label, replayRegions: [
             PixelRegion(x: 13, y: 21, width: 26, height: 29)
         ])
@@ -7126,6 +7150,7 @@ extension ComparisonTests {
                 XCTAssertLessThanOrEqual(peak[c], Int(ceil(rgba[c] * alpha * sqrt(2.0) / 16)), label)
             }
         }
+        return metal
     }
 
     func testLargeCircularClipCoverage() async throws {

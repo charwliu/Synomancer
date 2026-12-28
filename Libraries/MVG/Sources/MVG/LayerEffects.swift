@@ -157,6 +157,17 @@ package enum LayerFilter: Sendable {
     case blend(Int, Blend, linear: Bool, savedIsFront: Bool)
 }
 
+extension Array where Element == LayerFilter {
+    var isOffsetChain: Bool {
+        !isEmpty && allSatisfy {
+            switch $0 {
+            case .offset, .reference: return true
+            default: return false
+            }
+        }
+    }
+}
+
 package struct LayerInputClips: Sendable {
     let source: Rect2D?
     let inputs: [Int: Rect2D]
@@ -333,11 +344,20 @@ extension PageReplay {
         let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                   textAntialiasing: options.textAntialiasing)
+        // Translating an image must not change how its source disk is tessellated.
+        // An initial feImage replaces the source and leaves a zero-offset
+        // placeholder. Only opt in when the chain actually moves its input.
+        let translatesSource = layer.inputs.isEmpty && layer.clip == nil && layer.mask == nil
+            && layer.filters.isOffsetChain && layer.filters.contains {
+                guard case .offset(let dx, let dy, _) = $0 else { return false }
+                return dx != 0 || dy != 0
+            }
         func raster(_ list: DisplayList, crop: Rect2D?, isCoverage: Bool = false) throws -> LayerRaster {
             guard let child = plan.children[list.id] else { throw MVGError.invalidResource }
             let replay = PageReplay(options: local, wide: wide, atlas: atlasCache,
                                     patternFallbackBudget: patternFallbackBudget)
             replay.isCoverageInput = isCoverage
+            replay.usesPageFillPrecision = translatesSource
             if let crop, crop != list.bounds {
                 let path = try RecordedPath(crop.mvgPath).vectorPath(toPixels, canvas: replay.canvas)
                 replay.scene.beginClip(path)
