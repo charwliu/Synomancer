@@ -114,8 +114,14 @@ if shutil.which("pdftotext"):
     if extracted != b"CBA":
         raise SystemExit(f"Poppler inherited CMap extraction failed: {extracted!r}")
     print("Verified inherited CMap extraction with Poppler")
+    for filename in ("opentype-cff.pdf", "type1c.pdf"):
+        path = Path(sys.argv[1]) / filename
+        text = subprocess.check_output(["pdftotext", str(path), "-"]).strip()
+        if text != b"ABC":
+            raise SystemExit(f"Poppler extraction failed for {filename}: {text!r}")
+    print("Verified edited Type1C and OpenType CFF text with Poppler")
 else:
-    print("Skipped Poppler CMap extraction (pdftotext unavailable)")
+    print("Skipped Poppler CMap and CFF extraction (pdftotext unavailable)")
 
 def page_order(path):
     data = subprocess.check_output(["qpdf", "--json", "--json-key=pages", str(path)])

@@ -290,8 +290,8 @@ struct Encoding
   {
     switch (table_format ())
     {
-    case 0: hb_barrier (); return StructAfter<CFF1SuppEncData> (u.format0.codes[u.format0.nCodes ()-1]);
-    case 1: hb_barrier (); return StructAfter<CFF1SuppEncData> (u.format1.ranges[u.format1.nRanges ()-1]);
+    case 0: hb_barrier (); return StructAfter<CFF1SuppEncData> (u.format0.codes);
+    case 1: hb_barrier (); return StructAfter<CFF1SuppEncData> (u.format1.ranges);
     default:return Null (CFF1SuppEncData);
     }
   }

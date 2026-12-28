@@ -25,6 +25,9 @@ final class PageFont {
     var outlineBytes = 0
     let byteCount: Int
     private var standardEncoding = false
+    private var builtInGlyphs = [Int: UInt32]()
+    private var builtInText = [Int: String]()
+    private var simpleNames: SimpleGlyphNames?
     private var mappedOnly = false
     var instance: SIMD2<UInt64> {
         guard let source else { return .zero }
@@ -32,6 +35,8 @@ final class PageFont {
     }
 
     func decodedCharacter(_ code: Int) -> String? {
+        if let custom = simpleNames?.differences[code] { return SimpleGlyphNames.text(custom) }
+        if let text = builtInText[code] { return text }
         guard !mappedOnly, let byte = UInt8(exactly: code) else { return nil }
         if standardEncoding {
             switch code {
@@ -52,14 +57,19 @@ final class PageFont {
         232:"Ł",233:"Ø",234:"Œ",235:"º",241:"æ",245:"ı",248:"ł",249:"ø",250:"œ",251:"ß"
     ]
 
-    init(_ root: Dict) throws {
+    var hasNamedOutlines: Bool { simpleNames != nil }
+
+    init(_ root: Dict, metricsOnly: Bool = false) throws {
         let subtype = name(root, "Subtype")
         simple = subtype == "TrueType" || subtype == "Type1"
         // Embedded Type 1 fonts can provide all the text metrics and
         // mappings without a drawable outline. Never guess a custom encoding.
         let mappedType1 = subtype == "Type1" && has(root, "Widths") && stream(root, "ToUnicode") != nil
             && dict(root, "FontDescriptor").map { has($0, "FontFile") || has($0, "FontFile3") } == true
-        if subtype == "Type1", !mappedType1 {
+        let file3 = dict(root, "FontDescriptor").flatMap { stream($0, "FontFile3") }
+        let format = file3.flatMap { CGPDFStreamGetDictionary($0) }.flatMap { name($0, "Subtype") }
+        let compact = !metricsOnly && subtype == "Type1" && (format == "Type1C" || format == "OpenType")
+        if subtype == "Type1", !mappedType1, !compact {
             let base = try require(name(root, "BaseFont"))
             let descriptor = dict(root, "FontDescriptor")
             readingFace = ReadingFace(base, descriptor: descriptor)
@@ -100,7 +110,10 @@ final class PageFont {
         let font: Dict
         if simple {
             font = root
-            switch name(root, "Encoding") {
+            if compact { simpleNames = try SimpleGlyphNames(root) }
+            switch simpleNames?.base ?? name(root, "Encoding") {
+            case "StandardEncoding" where compact: standardEncoding = true
+            case nil where compact: standardEncoding = true
             case "MacRomanEncoding": encoding = .macOSRoman
             case "WinAnsiEncoding": break
             default:
@@ -172,7 +185,7 @@ final class PageFont {
                 capHeight: nil, xHeight: nil)
         }
         let mappingCost = (cidEncoding?.cids.count ?? 0) * 40 + (verticalMetrics?.cost ?? 0)
-        if mappedType1 {
+        if mappedType1 && !compact {
             source = nil
             darkened = nil
             darkFace = nil
@@ -193,11 +206,21 @@ final class PageFont {
             return
         }
         let bytes: Data
-        if name(font, "Subtype") == "CIDFontType0", let s = stream(descriptor, "FontFile3"),
-            let d = CGPDFStreamGetDictionary(s), name(d, "Subtype") == "CIDFontType0C"
-        {
-            var cff = CIDFont(data: try decoded(s))
-            (bytes, cffIDs) = try cff.unpack()
+        if compact || name(font, "Subtype") == "CIDFontType0" {
+            let file = try require(stream(descriptor, "FontFile3"), "embedded CFF")
+            let fields = try require(CGPDFStreamGetDictionary(file))
+            let type = name(fields, "Subtype")
+            guard type == "OpenType" || type == (simple ? "Type1C" : "CIDFontType0C") else {
+                throw PDFUnsupported("CFF stream subtype")
+            }
+            let data = try decoded(file)
+            let container = type == "OpenType" ? data : nil
+            var cff = try CIDFont(data: container.map(CIDFont.openTypeTable) ?? data)
+            (bytes, cffIDs) = try cff.unpack(simple: simple, container: container)
+            if simple, simpleNames?.base == nil, cff.encoding != 0 {
+                if cff.encoding > 1 { builtInGlyphs = try cff.customEncoding() }
+                mappedOnly = true
+            }
         } else {
             guard simple || name(font, "Subtype") == "CIDFontType2" else { throw PDFUnsupported("CID font format") }
             if let openType = stream(descriptor, "FontFile3"), let fields = CGPDFStreamGetDictionary(openType),
@@ -225,6 +248,9 @@ final class PageFont {
         darkFace = darkened?.fonts.first
         let face = try require(fonts.fonts.first, "embedded face")
         source = (fonts, face)
+        for (code, gid) in builtInGlyphs {
+            builtInText[code] = fonts.embeddedGlyphName(face, index: gid).flatMap(SimpleGlyphNames.text)
+        }
         if let native = try? fonts.face(face) {
             metrics = native.metrics
         } else {
@@ -242,12 +268,7 @@ final class PageFont {
             batch.entries[slot].uses += 1
             return (batch.entries[slot].glyph, nil)
         }
-        var scalar: Unicode.Scalar?
-        if simple {
-            guard widths[code] != nil else { throw PDFUnsupported("missing width") }
-            scalar = try require(
-                decodedCharacter(code)?.unicodeScalars.first, "encoding")
-        }
+        if simple, widths[code] == nil { throw PDFUnsupported("missing width") }
         let index: Int
         if let cidMap {
             let offset = code * 2
@@ -259,7 +280,19 @@ final class PageFont {
             index = code
         }
         let (fonts, face) = try require(self.source, "missing glyph outlines")
-        let glyph = try fonts.embeddedGlyph(face, scalar: scalar, index: UInt32(index))
+        let glyph: GlyphID
+        if let gid = builtInGlyphs[code], simpleNames?.differences[code] == nil {
+            glyph = try fonts.embeddedGlyph(face, scalar: nil, index: gid)
+        } else if let simpleNames {
+            let label = simpleNames.differences[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph)
+            guard let label, let named = try? fonts.embeddedGlyph(face, name: label) else {
+                throw PDFUnsupported("CFF glyph name")
+            }
+            glyph = named
+        } else {
+            let scalar = simple ? try require(decodedCharacter(code)?.unicodeScalars.first, "encoding") : nil
+            glyph = try fonts.embeddedGlyph(face, scalar: scalar, index: UInt32(index))
+        }
         if let batch {
             batch.slots[key] = batch.entries.count
             batch.entries.append(.init(key: key, glyph: glyph))
@@ -356,7 +389,18 @@ final class OutlineBatch {
             recency.append(d)
             return entry.0
         }
-        let entry = try PageFont(d)
+        let entry: PageFont
+        do {
+            entry = try PageFont(d)
+        } catch {
+            // An unsupported embedded outline must not hide a valid OCR layer.
+            // A metrics-only face still rejects every visible drawing operation.
+            try Task.checkCancellation()
+            guard name(d, "Subtype") == "Type1", stream(d, "ToUnicode") != nil,
+                  has(d, "Widths"), let descriptor = dict(d, "FontDescriptor"),
+                  stream(descriptor, "FontFile3") != nil else { throw error }
+            entry = try PageFont(d, metricsOnly: true)
+        }
         // Small embedded subsets should not flush the book's body fonts.
         // Evict only the oldest faces needed to admit this one.
         if entry.byteCount <= 16 << 20 {

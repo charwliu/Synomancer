@@ -144,7 +144,7 @@ final class Interpreter {
                                 ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible, vertical: metric))
                             continue
                         }
-                        if font.source == nil {
+                        if font.source == nil || (!state.visible && font.hasNamedOutlines) {
                             guard !state.visible else { throw PDFUnsupported("visible text requires glyph outlines") }
                             glyphs.append(PageGlyph(code: code & 65535, id: GlyphID(UInt32(font.cidEncoding?.cids[code] ?? code)), transform: t, visible: false))
                             continue

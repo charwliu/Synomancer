@@ -10,7 +10,7 @@ import XCTest
 
 func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
-    openType: Bool = false, mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
+    openType: Bool = false, type1C: Bool = false, mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
     secondAnnotation: String = "",
     catalog: String = "", baseFont: String? = nil, ocr: Bool = false, continuation: String? = nil, extraObjects: [String] = [],
     pageBoxes: String = "/MediaBox [0 0 96 80] /CropBox [8 10 88 70]"
@@ -29,7 +29,7 @@ func fixture(
         cid
         ? "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /Subtype /CIDFontType2 /DW 600 /FontDescriptor << /FontFile2 7 0 R >> >>] >>"
         : "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 66 /Widths [600 650] /FontDescriptor << /FontFile2 7 0 R >> >>",
-        stream(encoded, openType ? "/Subtype /OpenType /Filter /ASCIIHexDecode" : "/Filter /ASCIIHexDecode"),
+        stream(encoded, type1C ? "/Subtype /Type1C /Filter /ASCIIHexDecode" : openType ? "/Subtype /OpenType /Filter /ASCIIHexDecode" : "/Filter /ASCIIHexDecode"),
         stream(
             rgb ? "123456ABCDEF>" : "00FF>",
             "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /\(rgb ? "DeviceRGB" : "DeviceGray") /BitsPerComponent 8 /Filter /ASCIIHexDecode \(mask)"
@@ -507,6 +507,132 @@ final class ProgramTests: XCTestCase {
                         "/W2 [36 [-1000 0 0] 36 37 -1000 500 880]"] {
             XCTAssertThrowsError(try program(sample("/Identity-V", "44 62 Td <0024> Tj", geometry: invalid)))
         }
+    }
+
+    @MainActor func testOpenTypeSparseCIDOutlinesOnSamples() async throws {
+        guard let source = ProcessInfo.processInfo.environment["PDF_PRINT_SAMPLES"] else {
+            throw XCTSkip("PDF_PRINT_SAMPLES not set")
+        }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
+            includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }
+        var tested = 0
+        for file in files {
+            let doc = try XCTUnwrap(CGPDFDocument(file as CFURL))
+            let page = try XCTUnwrap(doc.page(at: 1)?.dictionary)
+            guard let resources = dict(page, "Resources"), let fonts = dict(resources, "Font") else { continue }
+            var subsets = [CGPDFStreamRef]()
+            CGPDFDictionaryApplyBlock(fonts, { _, raw, _ in
+                var font: CGPDFDictionaryRef?, cid: CGPDFDictionaryRef?
+                if CGPDFObjectGetValue(raw, .dictionary, &font), let font,
+                   let array = list(font, "DescendantFonts"), CGPDFArrayGetDictionary(array, 0, &cid), let cid,
+                   let descriptor = dict(cid, "FontDescriptor"), let file = stream(descriptor, "FontFile3"),
+                   let fields = CGPDFStreamGetDictionary(file), PDFCore.name(fields, "Subtype") == "CIDFontType0C" {
+                    subsets.append(file)
+                }
+                return true
+            }, nil)
+            defer { withExtendedLifetime(doc) {} }
+            for subset in subsets {
+                var cff = try CIDFont(data: decoded(subset))
+                let (otf, map) = try cff.unpack()
+                guard let entry = map?.filter({ $0.key != $0.value && $0.value != 0 }).min(by: { $0.key < $1.key }) else { continue }
+                let code = String(format: "%04X", entry.key)
+                let data = fixture("BT /T 20 Tf 12 42 Td <\(code)> Tj ET",
+                    annotation: "/Resources << /Font << /T 10 0 R >> >>", font: otf, openType: true, extraObjects: [
+                        """
+                        << /Type /Font /Subtype /Type0 /BaseFont /Subset /Encoding /Identity-H
+                        /DescendantFonts [<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Subset /DW 1000
+                        /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                        /FontDescriptor << /Ascent 900 /Descent -100 /FontFile3 7 0 R >> >>] >>
+                        """
+                    ])
+                XCTAssertEqual(try program(data).glyphs.first?.id.value, UInt32(entry.value))
+                _ = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+                tested += 1
+                break
+            }
+        }
+        XCTAssertGreaterThan(tested, 0)
+        print("Verified OpenType sparse CID mapping on \(tested) sample subsets")
+    }
+
+    @MainActor func testEmbeddedCFFNamesAndOpenTypeRoundTrip() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let path = root.appendingPathComponent("Applications/Synomancer/Reader/ReaderMathFonts.bundle/cmunrm.otf")
+        let otf = try Data(contentsOf: path)
+        let raw = try CIDFont.openTypeTable(otf)
+        XCTAssertThrowsError(try CIDFont.openTypeTable(Data(otf.prefix(24))))
+        XCTAssertThrowsError(try CIDFont.openTypeTable(Data(otf.prefix(6400))))
+        var truncated = CIDFont(data: Data(raw.prefix(30000)))
+        XCTAssertThrowsError(try truncated.unpack(simple: true))
+        var wrongType = CIDFont(data: raw)
+        XCTAssertThrowsError(try wrongType.unpack())
+
+        func sample(_ wrapped: Bool, encoding: String, custom: Data? = nil) -> Data {
+            let field = encoding.isEmpty ? "" : "/Encoding \(encoding)"
+            return fixture("BT /T 20 Tf 12 42 Td (ABC) Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>",
+                font: custom ?? (wrapped ? otf : raw), openType: wrapped, type1C: !wrapped, extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type1 /BaseFont /CMUSerif-Roman \(field)
+                    /FirstChar 65 /LastChar 67 /Widths [750 750 750]
+                    /FontDescriptor << /Type /FontDescriptor /FontName /CMUSerif-Roman
+                    /Flags 32 /FontBBox [-1000 -500 2000 1200] /ItalicAngle 0 /Ascent 900 /Descent -200
+                    /CapHeight 690 /StemV 80 /FontFile3 7 0 R >> >>
+                    """
+                ])
+        }
+        var reference: Data?
+        for wrapped in [false, true] {
+            let original = sample(wrapped, encoding: "/WinAnsiEncoding")
+            let regular = try program(original)
+            XCTAssertEqual(regular.glyphs.map { $0.id.value }, [34, 35, 36])
+            let data = sample(wrapped, encoding: "<< /BaseEncoding /WinAnsiEncoding /Differences [65 /B /A] >>")
+            let parsed = try program(data)
+            XCTAssertEqual(parsed.glyphs.map { $0.id.value }, [35, 34, 36])
+            XCTAssertEqual(parsed.glyphs.map(\.transform), regular.glyphs.map(\.transform))
+            let reader = try PDFReadingSnapshot(data: data)
+            XCTAssertEqual(try reader.text(1).text, "BAC")
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "ABC")
+            let saved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "ABC")
+            XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [34, 35, 36])
+            let image = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 320)
+            let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+            XCTAssertGreaterThan(pixels.filter { $0 < 128 }.count, 200)
+            if let reference { XCTAssertEqual(pixels, reference) } else { reference = pixels }
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let filename = wrapped ? "opentype-cff.pdf" : "type1c.pdf"
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent(filename))
+            }
+        }
+        // The bundled CFF encodes its default Encoding offset as a long DICT integer.
+        let operand = try XCTUnwrap(raw.prefix(100).range(of: Data([29, 0, 0, 0, 0, 16])))
+        var custom = raw
+        for i in 0..<4 { custom[operand.lowerBound + 1 + i] = UInt8(truncatingIfNeeded: raw.count >> (24 - i * 8)) }
+        let tables: [[UInt8]] = [
+            [1, 4, 1, 32, 66, 0, 65, 0, 67, 0],
+            [0, 36] + Array(UInt8(1)...33) + [66, 65, 67],
+            [128, 0, 3, 65, 0, 35, 66, 0, 34, 67, 0, 36],
+            [129, 0, 3, 65, 0, 35, 66, 0, 34, 67, 0, 36]
+        ]
+        for table in tables {
+            let coded = sample(false, encoding: "", custom: custom + Data(table))
+            XCTAssertEqual(try program(coded).glyphs.map { $0.id.value }, [35, 34, 36])
+            XCTAssertEqual(try PDFReadingSnapshot(data: coded).text(1).text, "BAC", "Encoding header \(table[0])")
+            let image = try await PDFMetalDocument(data: coded).pageImage(page: 1, width: 320)
+            let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+            XCTAssertGreaterThan(pixels.filter { $0 < 128 }.count, 200)
+        }
+        XCTAssertThrowsError(try program(sample(false, encoding: "", custom: custom + Data([1, 1, 254, 2]))))
+        XCTAssertThrowsError(try program(sample(false, encoding: "<< /Differences [65 /UnknownGlyph] >>")))
+        XCTAssertThrowsError(try program(sample(true, encoding: "<< /Differences [255 /B /C] >>")))
+        XCTAssertEqual(SimpleGlyphNames.glyph("€"), "Euro")
+        XCTAssertEqual(SimpleGlyphNames.text("caron"), "ˇ")
+        XCTAssertEqual(SimpleGlyphNames.text("uni4E2D"), "中")
     }
 
     @MainActor func testMixedCIDEncodingAndOpenTypeRoundTrip() async throws {
@@ -1016,6 +1142,24 @@ final class ProgramTests: XCTestCase {
         _ = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 80, height: 60))
         let visible = content.replacingOccurrences(of: "3 Tr", with: "0 Tr")
         XCTAssertThrowsError(try program(fixture(visible, ocr: true)))
+    }
+
+    func testCFFMissingOutlinesPreserveInvisibleTextOnly() throws {
+        let map = "1 beginbfchar <41> <4E2D> endbfchar"
+        func sample(_ mode: Int) -> Data {
+            fixture("BT /T 12 Tf 12 42 Td \(mode) Tr (A) Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: Data([1, 0]), type1C: true,
+                extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type1 /BaseFont /Broken /FirstChar 65 /LastChar 65 /Widths [1000]
+                    /FontDescriptor << /Ascent 900 /Descent -100 /FontFile3 7 0 R >> /ToUnicode 11 0 R >>
+                    """,
+                    "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream"
+                ])
+        }
+        XCTAssertEqual(try PDFReadingSnapshot(data: sample(3)).text(1).text, "中")
+        XCTAssertTrue(try program(sample(3)).commands.isEmpty)
+        XCTAssertThrowsError(try program(sample(0)))
     }
 
     func testEmbeddedType1CustomEncodingUsesUnicodeAndWidths() throws {

@@ -5,6 +5,9 @@ import Foundation
 struct CIDFont {
     let data: Data
     var offset = 0
+    private(set) var encoding = 0
+    private var charset = 0
+    private var glyphCount = 0
     mutating func read(_ length: Int = 1) throws -> Int {
         guard offset >= 0, offset <= data.count - length, (1...4).contains(length) else {
             throw PDFUnsupported("CFF offset")
@@ -23,14 +26,38 @@ struct CIDFont {
         defer { offset += length }
         return offset..<(offset + length)
     }
-    mutating func unpack() throws -> (Data, [UInt16: UInt16]) {
+    /// Preserve the original OpenType metrics and cmap. Parse the CFF charset
+    /// separately since a PDF CID is not necessarily a glyph index.
+    static func openTypeTable(_ bytes: Data) throws -> Data {
+        var file = CIDFont(data: bytes)
+        guard try file.read(4) == 0x4f54_544f else { throw PDFUnsupported("OpenType CFF signature") }
+        let count = try file.read(2)
+        let start = 12 + count * 16
+        guard (1...4096).contains(count), start <= bytes.count else { throw PDFUnsupported("OpenType table count") }
+        var table: Range<Int>?
+        for i in 0..<count {
+            file.offset = 12 + i * 16
+            guard try file.read(4) == 0x4346_4620 else { continue }
+            file.offset += 4
+            let offset = try file.read(4)
+            let length = try file.read(4)
+            guard table == nil, offset >= start, length > 0, offset <= bytes.count - length else {
+                throw PDFUnsupported("OpenType CFF table")
+            }
+            table = offset..<(offset + length)
+        }
+        return bytes.subdata(in: try require(table, "missing CFF table"))
+    }
+
+    mutating func unpack(simple: Bool = false, container: Data? = nil) throws -> (Data, [UInt16: UInt16]?) {
         guard try read() == 1 else { throw PDFUnsupported("CFF version") }
         offset = 2
         offset = try read()
         _ = try singleIndex()
         let top = try singleIndex()
         offset = top.lowerBound
-        var charset = 0
+        charset = 0
+        encoding = 0
         var strings = 0
         var value = 0
         var cid = false
@@ -51,15 +78,34 @@ struct CIDFont {
             case 12:
                 let op = try read()
                 if op == 30 { cid = true }
-                if op == 7 { throw PDFUnsupported("custom CFF FontMatrix") }
+                if op == 7 && container == nil { throw PDFUnsupported("custom CFF FontMatrix") }
             case 15: charset = value
+            case 16: encoding = value
             case 17: strings = value
             default: value = 0
             }
         }
-        guard cid, charset > 2, strings > 0 else { throw PDFUnsupported("CFF charset") }
+        guard cid != simple, strings > 0, offset == top.upperBound else { throw PDFUnsupported("CFF font type") }
         offset = strings
         let count = try read(2)
+        guard count > 0 else { throw PDFUnsupported("empty CFF CharStrings") }
+        let size = try read()
+        guard (1...4).contains(size), offset + (count + 1) * size <= data.count,
+              try read(size) == 1 else { throw PDFUnsupported("CFF CharStrings offsets") }
+        offset += (count - 1) * size
+        let end = try read(size)
+        guard end > 1, end - 1 <= data.count - offset else { throw PDFUnsupported("CFF CharStrings length") }
+        glyphCount = count
+        let map = simple ? nil : try charsetMap()
+        if let container { return (container, map) }
+        return (wrap(count), map)
+    }
+
+    // The same charset structure stores SIDs for a name-keyed font and CIDs
+    // for a CID-keyed font. Supplemental encoding records reference SIDs.
+    private mutating func charsetMap() throws -> [UInt16: UInt16] {
+        let count = glyphCount
+        guard charset > 2 else { throw PDFUnsupported("CFF charset") }
         offset = charset
         let format = try read()
         guard format <= 2, count > 0 else { throw PDFUnsupported("CFF range") }
@@ -74,6 +120,45 @@ struct CIDFont {
                 map[UInt16(code)] = UInt16(map.count)
             }
         }
+        return map
+    }
+
+    mutating func customEncoding() throws -> [Int: UInt32] {
+        guard encoding > 1, glyphCount > 0 else { throw PDFUnsupported("CFF predefined encoding") }
+        offset = encoding
+        let header = try read()
+        let format = header & 127
+        guard format <= 1 else { throw PDFUnsupported("CFF encoding format") }
+        var result = [Int: UInt32]()
+        var glyph = 1
+        for _ in 0..<(try read()) {
+            let first = try read()
+            let last = format == 0 ? first : try first + read()
+            guard last <= 255, glyph + last - first < glyphCount else { throw PDFUnsupported("CFF encoding range") }
+            for code in first...last {
+                guard result[code] == nil else { throw PDFUnsupported("duplicate CFF code") }
+                result[code] = UInt32(glyph)
+                glyph += 1
+            }
+        }
+        if header & 128 != 0 {
+            let cursor = offset
+            let ids = charset == 0 ? nil : try charsetMap()
+            offset = cursor
+            for _ in 0..<(try read()) {
+                let code = try read()
+                let sid = UInt16(try read(2))
+                let gid = try ids.map { try require($0[sid], "CFF supplemental SID") } ?? sid
+                guard result[code] == nil, gid > 0, gid < glyphCount else {
+                    throw PDFUnsupported("CFF encoding supplement")
+                }
+                result[code] = UInt32(gid)
+            }
+        }
+        return result
+    }
+
+    private func wrap(_ count: Int) -> Data {
         var out = Data(repeating: 0, count: 60)
         func put(_ pos: Int, _ n: Int, _ size: Int = 4) {
             for j in 0..<size { out[pos + j] = UInt8(truncatingIfNeeded: n >> ((size - j - 1) * 8)) }
@@ -101,6 +186,6 @@ struct CIDFont {
         table(2, 0x6d61_7870, Data(repeating: 0, count: 6))
         put(maxp, 0x5000)
         put(maxp + 4, count, 2)
-        return (out, map)
+        return out
     }
 }
