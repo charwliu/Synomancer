@@ -77,6 +77,19 @@ for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognit
         exit 1
     fi
 done
+# A clean main executable must not hide a system dependency in a nested service.
+audit="$out/Host Audit.app"
+mkdir -p "$audit/Contents/MacOS" "$audit/Contents/XPCServices/Reader.xpc/Contents/MacOS"
+printf '%s\n' '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Reader</string></dict></plist>' >"$audit/Contents/Info.plist"
+cp "$bin/PDFAPIClient" "$audit/Contents/MacOS/Reader"
+bash Tests/check-pdf-host.sh "$audit"
+cp "$bin/PDFKitReference" "$audit/Contents/XPCServices/Reader.xpc/Contents/MacOS/Worker"
+if bash Tests/check-pdf-host.sh "$audit" >"$out/nested-audit.log" 2>&1; then
+    echo "Missed nested PDFKit dependency" >&2
+    exit 1
+fi
+grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.xpc/Contents/MacOS/Worker'
+echo "Verified rejection of a nested PDFKit dependency"
 mkdir "$out/reference"
 "$bin/PDFKitReference" "$out/reference/system.pdf" >"$out/reference/system.txt"
 "$bin/PDFAPIClient" "$out/client.pdf" >"$out/reference/client.txt"

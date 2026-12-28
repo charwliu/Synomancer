@@ -135,7 +135,7 @@ SwiftPM 的 `PDF` 产品保留页码、侧栏布局、目录读取和绘制调�
 
 ## 验证
 
-构建后执行 `bash Tests/check-pdf-host.sh path/to/Synomancer.app`。脚本检查主程序、调试动态库和内嵌框架的直接链接与未解析符号，发现系统 PDFKit 依赖时退出失败。该检查不涵盖系统框架内部依赖、动态加载和运行时交互。
+构建后执行 `bash Tests/check-pdf-host.sh path/to/Synomancer.app`。脚本递归扫描应用包内所有 Mach-O 文件的各个架构，包括主程序、调试动态库、内嵌框架、辅助进程、扩展和 XPC 服务，检查直接链接与未解析符号。可在应用路径之后传入对应应用目标的一个或多个 `Synomancer.SwiftFileList`。脚本会按 Xcode 的编译清单核对独立阅读器入口，并在发现 PDFKit 导入时退出失败。请使用与产物对应的构建目录，保留 Xcode 生成的 Swift 源文件。该检查不涵盖系统框架内部依赖、动态加载和运行时交互。
 
 在 macOS 项目根目录执行 `bash Tests/run-pdf-core.sh`，用仅包含 PDF 和 GraphicsCore 两个包的客户端验证选区、搜索、批注和目录保存重开。执行 `bash Tests/run-pdf-independent.sh` 可继续验证渲染器和样书。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。目录与链接使用独立模块写入，再由两个客户端分别检查层级、跳转坐标及网址。本机系统 PDFKit 在测试文件中未保存新建目录，未将系统写入目录列为通过项。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。
 

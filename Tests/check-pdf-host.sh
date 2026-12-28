@@ -1,31 +1,69 @@
 #!/usr/bin/env bash
-# Audit the linked app, including product frameworks and any Xcode debug dylib.
+# Audit every architecture and nested executable in the delivered product.
 set -euo pipefail
-app=${1:?Pass the path to a built Synomancer.app}
-if [[ -f "$app/Contents/Info.plist" ]]; then
-    root="$app/Contents"
-    bin="$root/MacOS"
-else
-    root="$app"
-    bin="$root"
-fi
-name=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$root/Info.plist")
-inspect() {
-    local file=$1 links symbols
-    links=$(xcrun otool -L "$file")
-    symbols=$(xcrun nm -u "$file")
-    if grep -E 'PDFKit[./]|OBJC_(META)?CLASS_\$_PDF(Document|Page|View|Selection|Annotation|Outline|Destination|Action|ThumbnailView)' <<<"$links $symbols"; then
-        echo "Unexpected PDFKit reference in $file" >&2
-        exit 1
-    fi
-    echo "Checked $file"
-}
-inspect "$bin/$name"
-shopt -s nullglob
-for file in "$bin"/*.debug.dylib "$root"/Frameworks/*.dylib; do
-    inspect "$file"
-done
-for framework in "$root"/Frameworks/*.framework; do
-    file=$(basename "$framework" .framework)
-    inspect "$framework/$file"
-done
+app=${1:?Pass Synomancer.app and optionally its Xcode SwiftFileList}
+shift
+python3 - "$app" "$@" <<'PY'
+import os
+import plistlib
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+app = Path(sys.argv[1]).resolve(strict=True)
+mac = (app / "Contents/Info.plist").is_file()
+root = app / "Contents" if mac else app
+with (root / "Info.plist").open("rb") as stream:
+    name = plistlib.load(stream)["CFBundleExecutable"]
+main = (root / "MacOS" if mac else root) / name
+
+# Both byte orders of 32/64-bit Mach-O and universal binaries. Inspect actual
+# files instead of guessing from suffixes, locations or execute permissions.
+magic = {bytes.fromhex(word) for word in ("feedface", "feedfacf", "cafebabe", "cafebabf")}
+magic.update({word[::-1] for word in magic})
+forbidden = re.compile(rb"PDFKit[./]|OBJC_(?:META)?CLASS_\$_PDF(?:Document|Page|View|Selection|Annotation|Outline|Destination|Action|ThumbnailView|Border)")
+otool, nm = (subprocess.check_output(["xcrun", "--find", tool], text=True).strip() for tool in ("otool", "nm"))
+
+def fail(error):
+    raise error
+
+checked = set()
+for directory, _, files in os.walk(root, onerror=fail):
+    for filename in sorted(files):
+        path = Path(directory) / filename
+        if path.is_symlink() or not path.is_file():
+            continue
+        with path.open("rb") as stream:
+            if stream.read(4) not in magic:
+                continue
+        for tool, flag in ((otool, "-L"), (nm, "-u")):
+            output = subprocess.check_output([tool, "-arch", "all", flag, str(path)])
+            for line in output.splitlines():
+                if not line.startswith(os.fsencode(path)) and forbidden.search(line):
+                    sys.exit(f"Unexpected PDFKit reference in {path}: {line.decode(errors='replace')}")
+        print(f"Checked {path}")
+        checked.add(path)
+if main not in checked:
+    sys.exit(f"Missing Mach-O application executable: {main}")
+
+# Standalone comparison sources intentionally import PDFKit. Inspect only
+# files selected by Xcode for this application target.
+for filelist in sys.argv[2:]:
+    sources = []
+    for line in Path(filelist).read_text().splitlines():
+        if line.strip():
+            filename, = shlex.split(line)
+            sources.append(Path(filename))
+    viewer = False
+    for path in sources:
+        source = path.read_text()
+        if re.search(r"\bimport\s+(?:(?:class|struct|enum|protocol|func|var|let|typealias)\s+)?PDFKit\b", source):
+            sys.exit(f"Unexpected PDFKit import in {path}")
+        if path.name == "ReaderBookView.swift" and re.search(r"\bPDFViewer\s*\(", source):
+            viewer = True
+    if not viewer:
+        sys.exit(f"Independent reader entry point missing in {filelist}")
+    print(f"Checked {len(sources)} host sources in {filelist}")
+PY
