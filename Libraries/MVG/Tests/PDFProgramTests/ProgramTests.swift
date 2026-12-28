@@ -4108,9 +4108,75 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testPDFPenHairlinesAndDashes() async throws {
+        let data = fixture("q 2 0 0 1 0 0 cm 0 w 8 30 m 32 30 l S [4 3] 0 d 8 45 m 32 45 l S Q")
+        let copy = try PDFRedactedCopy(source: data, pageCount: 1,
+            regions: [1: [CGRect(x: 72, y: 58, width: 5, height: 5)]], style: .blackout, resolution: .native)
+        for source in [data, copy.data] {
+            let document = try PDFMetalDocument(data: source)
+            for scale in [1, 2, 4] {
+                let tile = try await document.render(page: 1, pixels: CGSize(width: 80 * scale, height: 60 * scale))
+                func coverage(_ x: Int, _ y: Int) -> Double {
+                    var pixels = [UInt8](repeating: 0, count: 4 * 10)
+                    tile.texture.getBytes(&pixels, bytesPerRow: 4,
+                        from: MTLRegionMake2D((x - 8) * scale, (70 - y) * scale - 5, 1, 10), mipmapLevel: 0)
+                    return stride(from: 0, to: pixels.count, by: 4).reduce(0.0) { $0 + Double(255 - pixels[$1]) / 255 }
+                }
+                XCTAssertEqual(coverage(20, 30), 1, accuracy: 0.01, "solid at \(scale)x")
+                XCTAssertEqual(coverage(20, 45), 1, accuracy: 0.01, "dash at \(scale)x")
+                XCTAssertEqual(coverage(26, 45), 0)
+                XCTAssertEqual(coverage(32, 45), 1, accuracy: 0.01)
+            }
+        }
+        XCTAssertThrowsError(try PDFRedactedCopy(source: data, pageCount: 1,
+            regions: [1: [CGRect(x: 30, y: 29, width: 5, height: 2)]], style: .blackout, resolution: .native))
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("hairline-redacted.pdf"))
+        }
+    }
+
+    @MainActor func testPDFPenAffinePathsAndText() async throws {
+        func image(_ data: Data) async throws -> Data {
+            let bitmap = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(bitmap.dataProvider?.data) as Data
+        }
+        for angle in [0, 90, 180, 270] {
+            let source = fixture("2 0 0 1 0 0 cm 2 w 10 20 m 10 50 l S 14 30 m 35 30 l S", rotation: angle)
+            let expected = fixture("18 20 4 30 re f 28 29 42 2 re f", rotation: angle)
+            let actual = try await image(source)
+            let reference = try await image(expected)
+            XCTAssertEqual(actual, reference, "angle \(angle)")
+        }
+        let skewed = fixture("1 0 .5 1 0 0 cm 2 w 10 20 m 10 50 l S")
+        let skewedImage = try await image(skewed)
+        let reference = try await image(fixture("19 20 m 21 20 l 36 50 l 34 50 l h f"))
+        XCTAssertEqual(skewedImage, reference)
+        let data = try textModeFixture("2 0 0 1 0 0 cm 2 w BT /T 20 Tf 1 Tr 12 42 Td (BB) Tj ET")
+        let tile = try await PDFMetalDocument(data: data).render(page: 1, pixels: CGSize(width: 320, height: 240))
+        func black(_ x: Int, _ y: Int) -> Bool {
+            var bytes = [UInt8](repeating: 0, count: 4)
+            tile.texture.getBytes(&bytes, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+            return bytes[0] == 0
+        }
+        XCTAssertEqual((55...90).filter { black($0, 80) }.count, 16)
+        XCTAssertEqual((40...75).filter { black(100, $0) }.count, 8)
+        let copy = try PDFRedactedCopy(source: data, pageCount: 1,
+            regions: [1: [CGRect(x: 24.2, y: 47, width: 0.3, height: 1)]], style: .blackout, resolution: .native)
+        let rebuilt = try program(copy.data)
+        XCTAssertTrue(rebuilt.glyphs.isEmpty)
+        XCTAssertTrue(rebuilt.resources.images.isEmpty)
+        let output = try await image(copy.data)
+        let expected = try await image(try textModeFixture(
+            "2 0 0 1 0 0 cm 2 w BT /T 20 Tf 1 Tr 24 42 Td (B) Tj ET 12.095 46.99 .16 1.02 re f"))
+        XCTAssertEqual(output, expected)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("affine-stroke-redacted.pdf"))
+        }
+    }
+
     func testStrictRejection() {
         for content in [
-            "Q", "q", "BT", "1 2 m 0 0 0 0 0 0 cm", "0 w 0 0 m 1 1 l S", "1 2 3 rg", "0 Tr xx", "0 0 1 1 re f mystery",
+            "Q", "q", "BT", "1 2 m 0 0 0 0 0 0 cm", "-1 w 0 0 m 1 1 l S", "1 2 3 rg", "0 Tr xx", "0 0 1 1 re f mystery",
             "/Fm Do", "BI", "<0", "[2", "/A gs 8 Tr", "-1 Tr", "2.5 Tr", String(repeating: "q ", count: 129),
         ] {
             XCTAssertThrowsError(try program(fixture(content, form: "/Fm Do")), content)

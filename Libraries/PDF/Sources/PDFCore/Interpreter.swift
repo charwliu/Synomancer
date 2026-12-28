@@ -227,9 +227,10 @@ final class Interpreter {
                     font: face, fontSize: 1, glyphs: ink, orientation: vertical ? .verticalRightToLeft : .horizontal,
                     runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
                 let stroke = state.strokesText
+                let pen = stroke ? try strokeStyle() : nil
                 let paint = try Paint(fill: state.textMode & 3 == 1 ? nil : state.fill,
-                                      stroke: stroke ? state.stroke : nil, style: stroke ? strokeStyle() : nil)
-                try appendPaint(.text(run, paint))
+                                      stroke: stroke ? state.stroke : nil, style: pen?.style)
+                try appendDrawing(.text(run, paint), space: pen?.space)
             }
         }
         func arity(_ n: Int) throws {
@@ -303,7 +304,9 @@ final class Interpreter {
                     state = try require(stack.popLast(), "unbalanced Q")
                     commands.append(.restore)
                 case "cm": state.ctm = try matrix(nums(6)).concatenating(state.ctm)
-                case "w": state.width = try one()
+                case "w":
+                    state.width = try one()
+                    guard state.width >= 0 else { throw PDFUnsupported("negative stroke width") }
                 case "M": state.miter = try one()
                 case "J", "j":
                     guard let n = try Int(exactly: one()), (0...2).contains(n) else { throw PDFUnsupported("cap/join") }
@@ -373,13 +376,11 @@ final class Interpreter {
                     if op != "n" && !elements.isEmpty {
                         let stroke = !op.lowercased().hasPrefix("f")
                         let fill = op.lowercased() != "s"
-                        let style = stroke ? try strokeStyle() : nil
-                        try appendPaint(
-                            .path(
-                                elements,
-                                try Paint(
-                                    fill: fill ? state.fill : nil, rule: op.hasSuffix("*") ? .evenOdd : .nonZero,
-                                    stroke: stroke ? state.stroke : nil, style: style)))
+                        let pen = stroke ? try strokeStyle() : nil
+                        let paint = try Paint(fill: fill ? state.fill : nil,
+                                              rule: op.hasSuffix("*") ? .evenOdd : .nonZero,
+                                              stroke: stroke ? state.stroke : nil, style: pen?.style)
+                        try appendDrawing(.path(elements, paint), space: pen?.space)
                     }
                     if let clip { commands.append(.clip(elements, clip)) }
                     path = CGMutablePath()
@@ -537,14 +538,26 @@ final class Interpreter {
         }
     }
 
-    func strokeStyle() throws -> StrokeStyle {
+    private func appendDrawing(_ command: PageCommand, space: PDFStrokeSpace?) throws {
+        try appendPaint(space.map { .transformedStroke(command, $0) } ?? command)
+    }
+
+    private func strokeStyle() throws -> (style: StrokeStyle, space: PDFStrokeSpace?) {
         let t = state.ctm
         let scale = hypot(t.a, t.b)
-        guard abs(hypot(t.c, t.d) - scale) < 1e-7 * scale, abs(t.a * t.c + t.b * t.d) < 1e-7 * scale * scale,
-            state.width > 0
-        else { throw PDFUnsupported("hairline or nonuniform stroke") }
-        return try StrokeStyle(
-            width: scale * state.width, join: state.join, startCap: state.cap, endCap: state.cap,
-            miterLimit: state.miter, dash: state.dash.map { $0 * scale }, phase: state.phase * scale)
+        let uniform = abs(hypot(t.c, t.d) - scale) < 1e-7 * scale
+            && abs(t.a * t.c + t.b * t.d) < 1e-7 * scale * scale
+        let hairline = state.width == 0
+        let resolved = uniform && !hairline
+        let factor = resolved ? scale : 1
+        let style = try StrokeStyle(
+            width: hairline ? 1 : state.width * factor, join: state.join, startCap: state.cap, endCap: state.cap,
+            miterLimit: state.miter, dash: state.dash.map { $0 * factor }, phase: state.phase * factor)
+        if resolved { return (style, nil) }
+        // Translation has already been applied to the centerline. Keeping
+        // only the linear part also avoids cancellation at large origins.
+        let linear = Affine2D(a: t.a, b: t.b, c: t.c, d: t.d, tx: 0, ty: 0)
+        _ = try Geometry64.inverse(linear)
+        return (style, PDFStrokeSpace(userToPage: linear, hairline: hairline))
     }
 }

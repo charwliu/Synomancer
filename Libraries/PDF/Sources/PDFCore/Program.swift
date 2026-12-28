@@ -32,7 +32,21 @@ public struct PageGeometry: Sendable {
 
 @_spi(PDFRendering) public enum AnnotationMode: Sendable { case screen, omitted, print }
 
+/// The centerline is already in page space. Dash lengths and nonzero
+/// widths belong to the user space at the instant the stroke is painted.
+public struct PDFStrokeSpace: Sendable {
+    public let userToPage: Affine2D
+    public let hairline: Bool
+}
+
 public enum PageCommand: Sendable {
+    indirect case transformedStroke(PageCommand, PDFStrokeSpace)
+
+    public var drawing: (command: PageCommand, space: PDFStrokeSpace?) {
+        if case .transformedStroke(let command, let space) = self { return (command, space) }
+        return (self, nil)
+    }
+
     case save, restore
     case beginSoftMask(Int), endSoftMask
     case beginTransparency(Double, PDFPaintBlend), endTransparency

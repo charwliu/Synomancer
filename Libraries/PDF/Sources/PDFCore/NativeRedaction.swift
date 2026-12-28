@@ -6,7 +6,8 @@ import GraphicsCoreCG
 extension PageProgram {
     /// Rebuild from resolved paint operations. Never copy source streams, fonts,
     /// text strings, form resources or an image's original compressed bytes.
-    func writeRedacted(to output: CGContext, masks: [CGRect], style: PDFRedactedCopy.Style) throws {
+    func writeRedacted(to output: CGContext, masks: [CGRect], style: PDFRedactedCopy.Style) throws -> Int {
+        var hairlines = 0
         let paper = CGRect(origin: .zero, size: geometry.size)
         var clips = [[paper]]
         var budget = 20_000_000
@@ -82,42 +83,86 @@ extension PageProgram {
                                            tx: glyph.position.x, ty: glyph.position.y)
             return try require(GraphicsCG.path(outline).copy(using: &matrix))
         }
-        func strokePath(_ path: CGPath, _ pen: StrokeStyle) throws -> CGPath {
+        func strokePath(_ path: CGPath, _ pen: StrokeStyle, _ space: PDFStrokeSpace?) throws -> CGPath {
             guard pen.startCap == pen.endCap else { throw PDFUnsupported("asymmetric stroke") }
-            let dashed = pen.dash.isEmpty ? path : path.copy(
+            var forward = try space.map { try GraphicsCG.transform($0.userToPage) } ?? .identity
+            var inverse = forward.inverted()
+            let local = try require(path.copy(using: &inverse))
+            let dashed = pen.dash.isEmpty ? local : local.copy(
                 dashingWithPhase: pen.phase, lengths: pen.dash.map { CGFloat($0) })
-            return dashed.copy(strokingWithWidth: pen.width,
+            // For a hairline this outline is used only for conservative hit
+            // testing. The output PDF retains a device-dependent zero width.
+            let hairline = space?.hairline == true
+            let center = hairline ? try require(dashed.copy(using: &forward)) : dashed
+            let stroke = center.copy(strokingWithWidth: pen.width,
                 lineCap: pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt,
                 lineJoin: pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel,
                 miterLimit: pen.miterLimit)
+            return try hairline || space == nil ? stroke : require(stroke.copy(using: &forward))
         }
-        func glyphPaths(_ glyph: PositionedGlyph, _ run: GlyphRun, _ paint: Paint) throws -> (CGPath, CGPath?, CGRect) {
+        func hairline(_ path: CGPath, _ paint: Paint, _ space: PDFStrokeSpace) throws {
+            guard case .solid(let color) = paint.stroke, let pen = paint.style else {
+                throw PDFUnsupported("hairline paint")
+            }
+            let forward = try GraphicsCG.transform(space.userToPage)
+            var inverse = forward.inverted()
+            output.saveGState()
+            defer { output.restoreGState() }
+            output.concatenate(forward)
+            output.setStrokeColor(try GraphicsCG.color(color))
+            // CGContext omits zero-width strokes from PDF output. All
+            // other strokes in this writer are fills, so the sanitized
+            // stream can restore hairline widths before publication.
+            output.setLineWidth(1)
+            hairlines += 1
+            output.setLineCap(pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt)
+            output.setLineJoin(pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel)
+            output.setMiterLimit(pen.miterLimit)
+            output.setLineDash(phase: pen.phase, lengths: pen.dash.map { CGFloat($0) })
+            output.addPath(try require(path.copy(using: &inverse)))
+            output.strokePath()
+        }
+        func glyphPaths(_ glyph: PositionedGlyph, _ run: GlyphRun, _ paint: Paint,
+                        _ space: PDFStrokeSpace?) throws -> (CGPath, CGPath?, CGRect) {
             let path = try outlinePath(glyph, in: run)
-            let stroke = try paint.style.map { try strokePath(path, $0) }
+            let stroke = try paint.style.map { try strokePath(path, $0, space) }
             return (path, stroke, path.boundingBoxOfPath.union(stroke?.boundingBoxOfPath ?? .null))
         }
-        func paintCommand(_ command: PageCommand, in clip: CGRect) throws {
+        func paintCommand(_ item: PageCommand, in clip: CGRect) throws {
+            let (command, space) = item.drawing
             switch command {
+            case .transformedStroke: throw PDFUnsupported("nested stroke space")
             case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
             case .save, .restore, .clip, .beginTransparency, .endTransparency: throw PDFUnsupported("unexpected clipping state")
             case .path(let elements, let paint):
                 let path = try GraphicsCG.path(elements)
                 if let brush = paint.fill { try emit(path, brush: brush, rule: paint.rule, clip: clip) }
                 if let brush = paint.stroke, let pen = paint.style {
-                    let stroke = try strokePath(path, pen)
-                    try emit(stroke, brush: brush, rule: .nonZero, clip: clip)
+                    let stroke = try strokePath(path, pen, space)
+                    if let space, space.hairline {
+                        let bounds = stroke.boundingBoxOfPath.union(path.boundingBoxOfPath)
+                        guard clip.intersects(bounds) else { return }
+                        let cuts = try hits(bounds)
+                        if cuts.contains(where: { $0.contains(bounds) }) { return }
+                        guard cuts.isEmpty, clip.contains(bounds) else { throw PDFUnsupported("partially cut hairline") }
+                        try hairline(path, paint, space)
+                    } else {
+                        try emit(stroke, brush: brush, rule: .nonZero, clip: clip)
+                    }
                 }
             case .text(let run, let paint):
                 for glyph in run.glyphs {
                     // A hit on either component removes the complete glyph.
-                    let (path, stroke, bounds) = try glyphPaths(glyph, run, paint)
+                    let (path, stroke, bounds) = try glyphPaths(glyph, run, paint, space)
                     guard clip.intersects(bounds), try hits(bounds).isEmpty else { continue }
                     guard clip.contains(bounds) else { throw PDFUnsupported("partially clipped glyph") }
                     if let brush = paint.fill {
                         try fill(brush)
                         draw(path, rule: paint.rule)
                     }
-                    if let stroke {
+                    if let space, space.hairline {
+                        try hairline(path, paint, space)
+                    } else if let stroke {
                         try fill(paint.stroke)
                         draw(stroke, rule: .nonZero)
                     }
@@ -192,12 +237,14 @@ extension PageProgram {
                 // Use the actual painted geometry, not a possibly inaccurate FontBBox.
                 var bounds = CGRect.null
                 for item in commands[index..<end] {
-                    switch item {
+                    let (drawing, space) = item.drawing
+                    switch drawing {
+                    case .transformedStroke: throw PDFUnsupported("nested stroke space")
                     case .path(let elements, let paint):
-                        var box = try GraphicsCG.path(elements).boundingBoxOfPath
+                        let path = try GraphicsCG.path(elements)
+                        var box = path.boundingBoxOfPath
                         if let pen = paint.style {
-                            let pad = pen.width * max(1, pen.miterLimit)
-                            box = box.insetBy(dx: -pad, dy: -pad)
+                            box = try box.union(strokePath(path, pen, space).boundingBoxOfPath)
                         }
                         bounds = bounds.union(box)
                     case .image(_, let transform, _):
@@ -205,7 +252,7 @@ extension PageProgram {
                             .applying(GraphicsCG.transform(transform)))
                     case .text(let run, let paint):
                         for glyph in run.glyphs {
-                            bounds = try bounds.union(glyphPaths(glyph, run, paint).2)
+                            bounds = try bounds.union(glyphPaths(glyph, run, paint, space).2)
                         }
                     case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
                     case .save, .restore, .clip, .beginTransparency, .endTransparency: break
@@ -275,5 +322,6 @@ extension PageProgram {
         guard clips.count == 1, openLayers == 0 else { throw PDFUnsupported("unbalanced redaction stack") }
         output.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
         if !masks.isEmpty { output.fill(masks) }
+        return hairlines
     }
 }

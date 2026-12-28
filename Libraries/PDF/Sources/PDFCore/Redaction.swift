@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFCatalogCore
+import PDFObjectStore
 
 /// A new document with no source objects or text layer. Page numbers start at one. Both input rectangles
 /// and output masks are in their respective PDF files' bottom-left user spaces.
@@ -49,6 +50,7 @@ public struct PDFRedactedCopy: Sendable {
         var closed = false
         defer { if !closed { output.closePDF() } }
         let cache = PageFontCache()
+        var hairlines = [Int: Int]()
         var applied = [Int: [CGRect]]()
         for number in 1...pageCount {
             try Task.checkCancellation()
@@ -72,7 +74,8 @@ public struct PDFRedactedCopy: Sendable {
                         output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
                         defer { output.endPDFPage() }
                         output.concatenate(flip)
-                        try program.writeRedacted(to: output, masks: masks, style: style)
+                        let count = try program.writeRedacted(to: output, masks: masks, style: style)
+                        if count > 0 { hairlines[number] = count }
                     } catch let error as PDFUnsupported {
                         throw PDFUnsupported("Native redaction failed on page \(number). \(error)")
                     }
@@ -144,11 +147,53 @@ public struct PDFRedactedCopy: Sendable {
         output.closePDF()
         closed = true
         try Task.checkCancellation()
-        let bytes = buffer as Data
+        let bytes = try Self.restoreHairlines(buffer as Data, counts: hairlines)
         guard bytes.count <= 512 << 20, try PDFEditingDocument.open(bytes).numberOfPages == pageCount else {
             throw PDFUnsupported("redaction verification")
         }
         data = bytes
         masks = applied
+    }
+
+    /// Only inspect streams produced by writeRedacted. The original PDF
+    /// and its resources never enter the replacement or compaction step.
+    private static func restoreHairlines(_ sanitized: Data, counts: [Int: Int]) throws -> Data {
+        guard !counts.isEmpty else { return sanitized }
+        let document = try PDFEditingDocument.open(sanitized)
+        let store = try PDFObjectStore(sanitized)
+        for number in counts.keys.sorted() {
+            try Task.checkCancellation()
+            guard store.pages.indices.contains(number - 1),
+                  let page = document.page(at: number), let fields = page.dictionary,
+                  let contents = stream(fields, "Contents"),
+                  let ref = try store.object(store.pages[number - 1]).dictionary?["Contents"]?.reference else {
+                throw PDFUnsupported("hairline page stream")
+            }
+            let input = try decoded(contents)
+            var result = Data("0 w\n".utf8)
+            var start = 0, strokes = 0
+            try input.withUnsafeBytes { raw in
+                var lexer = Lexer(data: raw)
+                while let token = try lexer.next() {
+                    guard case .op(let op) = token else { continue }
+                    switch op {
+                    case "S", "s": strokes += 1
+                    case "w":
+                        result.append(input[start..<lexer.i])
+                        result.append(Data(" 0 w ".utf8))
+                        start = lexer.i
+                    case "BI", "B", "B*", "b", "b*": throw PDFUnsupported("unexpected hairline output")
+                    default: break
+                    }
+                }
+            }
+            guard strokes == counts[number] else { throw PDFUnsupported("hairline stroke count") }
+            result.append(input[start...])
+            var body = Data("<< /Length \(result.count) >>\nstream\n".utf8)
+            body.append(result)
+            body.append(Data("\nendstream".utf8))
+            try store.replace(ref, with: body)
+        }
+        return try PDFObjectStore(store.export()).mergedCopy()
     }
 }

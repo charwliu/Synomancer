@@ -108,6 +108,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+hairline = Path(sys.argv[1]) / "hairline-redacted.pdf"
+trailer = subprocess.check_output(["qpdf", "--show-object=trailer", str(hairline)])
+if b"/Prev" in trailer or hairline.read_bytes().count(b"%%EOF") != 1:
+    raise SystemExit("Unexpected intermediate revision in redacted hairline copy")
+print("Verified single-revision hairline redaction")
+
 cff2_files = [Path(sys.argv[1]) / f"cff2-{kind}.pdf" for kind in ("Type1", "CIDFontType0", "CIDFontType2")]
 original = Path("Tests/Fixtures/PDFVariableCFF2.otf").read_bytes()
 for path in cff2_files:

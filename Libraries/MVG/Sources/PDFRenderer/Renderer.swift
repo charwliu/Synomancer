@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import Metal
 import os
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 import GraphicsCoreCG
 @_spi(PDFReplay) @_spi(PDFImage) import MVG
 @_exported import PDFCore
@@ -246,7 +246,7 @@ public actor PDFMetalDocument {
             case .clip:
                 closeClips()
                 clips.append(item)
-            case .path, .text, .image:
+            case .path, .text, .image, .transformedStroke:
                 if !applied, !clips.isEmpty {
                     result.append(.save)
                     for clip in clips {
@@ -298,8 +298,32 @@ public actor PDFMetalDocument {
         let rect = CGRect(origin: .zero, size: program.geometry.size)
         var recorder = root
         var stack = [(MVGRecorder, Int)]()
-        for command in try orderedClips(commands) {
+        func draw(_ path: [PathElement2D], _ paint: GraphicsCore.Paint, _ space: PDFStrokeSpace?) throws {
+            guard let space else { return try recorder.draw(path: path, paint: paint) }
+            let toUser = try space.userToPage.inverted()
+            guard space.hairline else {
+                return try recorder.draw(path: path, paint: paint, userToPen: toUser)
+            }
+            guard let style = paint.style else { throw PDFUnsupported("missing hairline style") }
+            let device = Affine2D(scaleX: pixels.width / rect.width, y: pixels.height / rect.height)
+            if style.dash.isEmpty {
+                return try recorder.draw(path: path, paint: paint, userToPen: device)
+            }
+            // Dashes are measured before device scaling. Only the final
+            // hairline width and cap geometry are defined in device pixels.
+            if let fill = paint.fill {
+                try recorder.draw(path: path, paint: Paint(fill: fill, rule: paint.rule))
+            }
+            let dashed = try style.dashedPath(path.transformed(by: toUser)).transformed(by: space.userToPage)
+            guard !dashed.isEmpty else { return }
+            let solid = try GraphicsCore.StrokeStyle(width: 1, join: style.join, startCap: style.startCap,
+                                        endCap: style.endCap, miterLimit: style.miterLimit)
+            try recorder.draw(path: dashed, paint: Paint(fill: nil, stroke: paint.stroke, style: solid), userToPen: device)
+        }
+        for item in try orderedClips(commands) {
+            let (command, space) = item.drawing
             switch command {
+            case .transformedStroke: throw PDFUnsupported("nested stroke space")
             case .beginSoftMask(let id):
                 guard masks.indices.contains(id) else { throw PDFUnsupported("soft mask reference") }
                 stack.append((recorder, id))
@@ -325,7 +349,7 @@ public actor PDFMetalDocument {
             case .save: try recorder.save()
             case .restore: try recorder.restore()
             case .clip(let path, let rule): try recorder.clip(path, rule: rule)
-            case .path(let path, let paint): try recorder.draw(path: path, paint: paint)
+            case .path(let path, let paint): try draw(path, paint, space)
             case .text(let run, let paint):
                 guard let fonts = program.resources.fonts else { throw PDFUnsupported("page fonts") }
                 // A magnified glyph may exceed the 1024-pixel atlas slot.
@@ -341,7 +365,7 @@ public actor PDFMetalDocument {
                     var path = CGMutablePath()
                     func flush() throws {
                         guard !path.isEmpty else { return }
-                        try recorder.draw(path: GraphicsCG.path(path), paint: paint)
+                        try draw(GraphicsCG.path(path), paint, space)
                         path = CGMutablePath()
                     }
                     for glyph in run.glyphs {
