@@ -28,6 +28,8 @@ public protocol LayoutPublication: ChapterResources {
     var language: String? { get }
     /// @brief 出版物声明的阅读方向（如 `"ltr"`、`"rtl"`）；未声明时为 `nil`。
     var readingDirection: String? { get }
+    /// @brief 出版物声明的封面文档与图像引用。
+    var coverReferences: [EBookReference] { get }
 
     /**
      * @brief 判断指定资源引用是否指向 SVG 图像。
@@ -80,6 +82,8 @@ public protocol LayoutPublication: ChapterResources {
 }
 
 public extension LayoutPublication {
+    var coverReferences: [EBookReference] { [] }
+
     /**
      * @brief 默认实现：不启用旧版整页图像检测，恒返回 `nil`。
      *

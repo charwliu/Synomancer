@@ -546,3 +546,50 @@ a blank or previous frame. One inactive-window replay stayed at the contents.
 Bringing the QA window forward and waiting for the destination confirmed
 the jump. Hover captures show red text and unchanged gray numbering.
 These are reader-window input checks, not physical mouse latency tests.
+
+## PBRT fourth edition, cover and direct chapter jumps (macOS)
+
+Used the unmodified original in Apple Books and the native HB + Metal
+reader. The previous two-column run showed a cover paired with the
+title, then an empty leading leaf on a direct section 1.1 jump.
+Two independent issues affected the spread. Joining the declared cover
+changed the parity of subsequent leaves. A link into a chapter that
+began on a trailing leaf could also install that leaf in isolation.
+
+In Apple Books at 1728 × 1084, the inline contents appeared opposite
+About the Authors. Clicking 1.1 reached Introduction and 1.1 on the
+left. Going back showed the end of the preface on the left and the
+illustrated Chapter One opener on the right. The supplied iPad reference
+pairs that opener with Introduction. Different pagination can produce
+either pairing. Compare the reading order and occupied leaves across
+apps, not absolute page numbers.
+
+The isolated macOS reader window used generated AppKit events, instant
+turns and ScreenCaptureKit captures at 2×. The cover appeared alone and
+centered. The first contents spread paired spine items 5 and 6. A
+forward turn and return restored that pairing. Indices below are zero-based.
+
+| Content size | Target | Settled spread | Next spread | Previous spread from target |
+| --- | --- | --- | --- | --- |
+| 1440 × 900 | Chapter 01 and 1.1 | 9 page 0, Introduction and illustration | 9 page 1 | 7 page 5 with 8 |
+| 1280 × 900 | 1.1 and direct section 9 | 8 with 9 page 0, opener and Introduction | 9 page 1 | 7 page 5 |
+
+For each row, the captured target PNG matched both the forward/back
+and back/forward returns byte for byte within the same run. The 1.1
+link resolved to chapter001.xhtml#h1-9 at UTF-16 offset 1348. One early
+untraced replay landed on the next spread and another missed the link.
+Two instrumented 1440-wide runs, including a repeat at the original
+coordinates, confirmed the fragment and page 0. The cause of the early
+replay discrepancy was not established.
+
+Six focused EBook tests passed with the original EPUB fixture enabled.
+The new cover test resolves a title before opening its cover, checks
+both document and image references, and retains ordinary illustration
+pairing. No book assets or screenshots are distributed.
+
+ReaderLibraryTests --ebook-containers passed, including a bookmark jump
+to the second leaf, logical progress, both footer numbers and the next
+turn. The isolated unoptimized test copy qualified an unrelated ambiguous
+PDFWidgetCellState as PDFKit.PDFWidgetCellState and reused its compiled
+modules. The production Release build used the normal signing settings
+and no test instrumentation.

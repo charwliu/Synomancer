@@ -29,6 +29,7 @@ private struct LayoutBook: ChapterFlowPublication {
     var chapterStyles: any ChapterStyleSupport.Type { TestStyles.self }
 
     let images: [String: Data]
+    var coverReferences: [EBookReference] = []
     var testFonts: [String: Data] = [:]
 
     init(_ bodies: [String], fixed: CGSize? = nil, standalone: Bool = false, images: [String: Data] = [:]) throws {
@@ -786,6 +787,24 @@ extension LayoutTests {
                                                 appearance: .init(columns: .double))
         return try EBookLayout.paginatedSection(package: book, chapter: book.chapter(at: index),
                                                 configuration: config, imageDimensions: [:])
+    }
+
+    func testDeclaredCoverOwnsSpreadWithoutChangingLaterChapterFlow() throws {
+        let image = Data(#"<svg xmlns="http://www.w3.org/2000/svg" width="120" height="180"/>"#.utf8)
+        let bodies = ["<p><img src='front.svg'/></p>", "<p>Title</p>", "<p>Author</p>"]
+        for path in ["0", "front.svg"] {
+            var book = try LayoutBook(bodies, images: ["front.svg": image])
+            book.coverReferences = [.init(path: path)]
+            // Resolve the title first, like a direct jump with a cold opening cache.
+            let title = try spreadSection(book, 1)
+            XCTAssertNil(title.openingLeaf)
+            XCTAssertEqual(title.followingContinuation?.layout.chapter.spineIndex, 2)
+            let cover = try spreadSection(book, 0)
+            XCTAssertNil(cover.followingContinuation)
+            XCTAssertEqual(cover.positionPageCenters(onPage: 0).count, 1)
+        }
+        let ordinary = try LayoutBook(bodies, images: ["front.svg": image])
+        XCTAssertEqual(try spreadSection(ordinary, 0).followingContinuation?.layout.chapter.spineIndex, 1)
     }
 
     func testVerticalChapterOpeningBoundaries() throws {

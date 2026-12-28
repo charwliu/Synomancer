@@ -690,7 +690,7 @@ final class EBookSession: ReaderReflowSession {
     }
 
     private func rebuild(openingBook: Bool = false) {
-        guard let package, let chapter, let address, viewport.width > 0, viewport.height > 0 else { return }
+        guard let package, let chapter = readingChapter, let address, viewport.width > 0, viewport.height > 0 else { return }
         companionTask?.cancel()
         if let openingTask {
             openingTask.cancel()
@@ -929,7 +929,30 @@ final class EBookSession: ReaderReflowSession {
         }
     }
 
-    private func install(_ layout: EBookLayout, spread: EBookFixedSpread?, at address: Address, turnRight: Bool? = nil) {
+    // A direct link can focus the second leaf of a spread owned by a different
+    // spine item. Keep the logical address for history and restoration, but use
+    // the same physical layout and turn boundaries as sequential navigation.
+    private var readingChapter: EBookChapter? {
+        if let next = visibleContinuation, next.layout.chapter.spineIndex == address?.section {
+            return next.layout.chapter
+        }
+        return chapter
+    }
+
+    private func openingHost(for target: EBookLayout, at address: Address) -> EBookLayout? {
+        guard let frame = target.openingLeaf, target.pageIndex(forLogicalOffset: address.offset) == 0,
+              let package, let flow = package as? any ChapterFlowPublication,
+              let opening = flow.chapterOpenings.opening(for: target.chapter, in: flow, configuration: target.configuration),
+              let source = try? retainedChapter(for: opening.host) ?? package.chapter(at: opening.host),
+              let (host, _) = try? layout(for: source, package: package, plan: nil),
+              host.configuration == target.configuration, let next = host.followingContinuation,
+              next.frame == frame, next.layout.chapter.spineIndex == address.section,
+              next.layout.pageIndex(forLogicalOffset: address.offset) == 0 else { return nil }
+        return host
+    }
+
+    private func install(_ target: EBookLayout, spread: EBookFixedSpread?, at address: Address, turnRight: Bool? = nil) {
+        let layout = openingHost(for: target, at: address) ?? target
         let changedChapter = chapter?.spineIndex != layout.chapter.spineIndex
         if changedChapter {
             showingVirtualCover = false
@@ -956,7 +979,9 @@ final class EBookSession: ReaderReflowSession {
         // Resolving offset zero with downstream affinity skips that page.
         let retainFirstLeaf = ready && !changedChapter && pageIndex == 0 && address.offset == 0
             && address.section == continuousSpine?.linear.first && !address.pointsToText
-        if ((!ready && opensAtPhysicalStart) || retainFirstLeaf), layout.openingLeaf == nil {
+        if layout !== target {
+            pageIndex = layout.pages.count - 1
+        } else if ((!ready && opensAtPhysicalStart) || retainFirstLeaf), layout.openingLeaf == nil {
             pageIndex = 0
         } else {
             pageIndex = layout.pageIndex(forLogicalOffset: address.offset) ?? 0
@@ -1571,7 +1596,7 @@ final class EBookSession: ReaderReflowSession {
     }
 
     private func neighbor(forward advance: Bool) -> Int? {
-        guard let package, let section = address?.section else { return nil }
+        guard let package, let section = layout?.chapter.spineIndex else { return nil }
         let sections = fixedSpread?.plan.sections ?? [section]
         let index = (advance ? sections.last : sections.first) ?? section
         if advance {
@@ -1734,8 +1759,9 @@ final class EBookSession: ReaderReflowSession {
 
     private func rememberJumpOrigin() {
         guard pendingJumpOrigin == nil, let address, let layout else { return }
-        pendingJumpOrigin = JumpOrigin(address: address, layout: layout, spread: fixedSpread,
-                                       configuration: layoutConfiguration, pageIndex: pageIndex,
+        let focused = layout.chapter.spineIndex == address.section ? layout : visibleContinuation?.layout ?? layout
+        pendingJumpOrigin = JumpOrigin(address: address, layout: focused, spread: fixedSpread,
+                                       configuration: layoutConfiguration, pageIndex: focused === layout ? pageIndex : 0,
                                        zoomFocus: zoomFocus, continuousAtEnd: continuousAtEnd)
     }
 
@@ -1756,7 +1782,7 @@ final class EBookSession: ReaderReflowSession {
         zoomFocus = sameLayout ? origin.zoomFocus : nil
         install(layout, spread: spread, at: origin.address)
         if restored == nil {
-            pageIndex = origin.pageIndex
+            if self.layout === origin.layout { pageIndex = origin.pageIndex }
             continuousAtEnd = origin.continuousAtEnd
         }
         publish(reading: false, notifyingLocation: false)
@@ -1853,7 +1879,7 @@ final class EBookSession: ReaderReflowSession {
         if fixed {
             slots = fixedFooterPages(for: address.section)
         } else {
-            guard let chapter = indexedPages[address.section],
+            guard let chapter = indexedPages[layout.chapter.spineIndex],
                   chapter.chapter.pageLeaves.indices.contains(pageIndex) else { return footer }
             let centers = layout.positionPageCenters(onPage: pageIndex)
             let numbers = chapter.chapter.pageLeaves[pageIndex].map { chapter.firstPage + $0 }
@@ -2169,7 +2195,7 @@ final class EBookSession: ReaderReflowSession {
     }
 
     var chapterNavigation: (hasPrevious: Bool, hasNext: Bool)? {
-        guard let index = chapterSectionIndex, let address, let chapter else { return nil }
+        guard let index = chapterSectionIndex, let address, let chapter = readingChapter else { return nil }
         let section = chapterSections[index]
         if section != address.section {
             return (index > 0 || (sectionTitleEntries[section]?.count ?? 0) > 1, index + 1 < chapterSections.count)
@@ -2648,7 +2674,7 @@ final class EBookSession: ReaderReflowSession {
     @discardableResult
     private func publish(reading: Bool, notifyingLocation: Bool = true, fixedViewport: CGRect? = nil) -> ReaderLocation? {
         if reading { pendingJumpOrigin = nil }
-        guard let address, let package, let chapter, let layout else { return nil }
+        guard let address, let package, let chapter = readingChapter, let layout else { return nil }
         let point = fixedPagePoint
         func currentEntry(_ entries: [Entry]) -> ReaderReflowOutlineItem? {
             point.flatMap { fixedNavigationEntry(entries, layout: layout, focus: $0) }
@@ -3010,7 +3036,9 @@ final class EBookSession: ReaderReflowSession {
 
     private func confirmPositionRestoration() {
         guard let restore = pendingRestoration, address == restore.address, let exposure = pageExposure,
-              exposure.presentation == presentation, let layout else { return }
+              exposure.presentation == presentation, let primary = layout else { return }
+        let layout = primary.chapter.spineIndex == restore.address.section ? primary : visibleContinuation?.layout ?? primary
+        let pageIndex = layout === primary ? self.pageIndex : 0
         let visible: Bool?
         if let text = restore.text {
             visible = layout.searchTargetVisibility(text.geometryTarget, onPage: pageIndex, in: exposure.visible.bookRect,
@@ -3877,7 +3905,7 @@ final class EBookSession: ReaderReflowSession {
     }
 
     func aiCurrentText() -> ReaderAICurrentText? {
-        guard ready, let chapter, let address, let package, chapter.spineIndex == address.section,
+        guard ready, let chapter = readingChapter, let address, let package, chapter.spineIndex == address.section,
               chapter.text.length > 0, package.spine.indices.contains(address.section) else { return nil }
         let offset = min(address.offset, chapter.text.length - 1)
         var lower = 0

@@ -18655,6 +18655,19 @@ struct ReaderLibraryTests {
         precondition(session.ebookFooter?.pages.map(\.number) == [1, 2])
         let retry = try await session.previewPageTurn(right: true)
         precondition(retry?.index == 1 && session.commitPageTurn(retry!))
+        #if os(macOS)
+        let beforeJump = session.presentation
+        let jump = Task { await session.goToAnchor(location, recordsReading: true) }
+        for _ in 0..<200 where session.presentation == beforeJump { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(session.presentation != beforeJump && session.layout === host)
+        precondition(session.visibleContinuation?.layout.chapter.spineIndex == 1 && session.showsBookmark(location))
+        precondition(session.ebookFooter?.pages.map(\.number) == [1, 2] && !session.canGoToPreviousPage)
+        session.showReadingViewport(spread, for: session.presentation)
+        let confirmed = await jump.value
+        precondition(confirmed?.resource == location.resource && session.progress?.sectionIndex == 1)
+        let afterJump = try expect(await session.previewPageTurn(right: true))
+        precondition(afterJump.index == 1 && session.commitPageTurn(afterJump))
+        #endif
         let previous = session.presentation
         session.jumpToEbookPage(1)
         for _ in 0..<150 where session.presentation == previous {

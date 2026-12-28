@@ -1120,7 +1120,23 @@ public final class EBookLayout {
         }
         let typography = try EBookTypography(chapter: chapter, stylesheet: css, appearance: appearance, publication: package)
         writingMode = typography.writingMode
-        let bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
+        var bounds = Self.columnBounds(configuration, rightToLeft: package.readingDirection == "rtl")
+        // A declared image-only cover owns its spread. Keep the publication's
+        // two-column configuration for the opening cache and subsequent pages.
+        let soloCover = bounds.count == 2 && !chapter.isFixedPage && chapter.text.length == 0
+            && chapter.spineIndex == package.spine.firstIndex(where: \.isLinear)
+            && package.coverReferences.contains { reference in
+                reference.path == chapter.reference.path || chapter.elements.contains { $0.image?.path == reference.path }
+            }
+        if soloCover {
+            var frame = bounds[0].union(bounds[1])
+            if let image = chapter.standaloneIllustration?.image,
+               case .measured(let natural) = imageDimensions[image], natural.width > 0, natural.height > 0 {
+                let width = min(frame.width, frame.height * natural.width / natural.height)
+                frame = frame.insetBy(dx: (frame.width - width) / 2, dy: 0)
+            }
+            bounds = [frame]
+        }
         let spanningSize = !chapter.fixedMarkup && writingMode == .horizontal && bounds.count == 2 ? bounds[0].union(bounds[1]).size : nil
         if let reference = chapter.imagePage {
             fixedAuthorSize = try Self.imageSize(reference, in: package)
@@ -1219,7 +1235,7 @@ public final class EBookLayout {
                 lower = upper
             }
             var rendered = prefix + fragments
-            if paged, !layoutText.endsWithPageBreak, let index = rendered.indices.last,
+            if paged, !soloCover, !layoutText.endsWithPageBreak, let index = rendered.indices.last,
                openingLeaf == nil || index > 0 {
                 if writingMode == .horizontal {
                     Self.appendFollowingIllustration(to: &rendered[index], after: chapter, in: package,
