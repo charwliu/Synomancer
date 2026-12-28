@@ -148,9 +148,18 @@ struct Encoding {
                     .rawValue << 24 | UInt32(Float16(stroke.miterLimit).bitPattern)
             } else if draw.path.patternFill {
                 flags |= 0x0001_0000 // STYLE_FLAGS_PATTERN_FILL
-            } else if case .paint(.solid(let color)) = draw.operation, color.value.w == 1,
-                      translucentDepth == nil, draw.path.isLargeOval(transform: t) {
-                flags |= 0x0002_0000 // STYLE_FLAGS_OVAL_FILL
+            } else if translucentDepth == nil {
+                switch draw.operation {
+                case .paint(.solid(let color)) where color.value.w == 1:
+                    if draw.path.isLargeOval(transform: t) || draw.path.hasShallowArcs(transform: t) {
+                        flags |= 0x0002_0000 // STYLE_FLAGS_OVAL_FILL
+                    }
+                case .clip(.clip, 1):
+                    if draw.path.isLargeOval(transform: t) {
+                        flags |= 0x0002_0000 // STYLE_FLAGS_OVAL_FILL
+                    }
+                default: break
+                }
             }
             let width = (draw.stroke?.width ?? 0).bitPattern
             if styles.isEmpty || styles[styles.count - 2] != flags || styles.last != width {
@@ -455,5 +464,42 @@ private extension VectorPath {
             from = end
         }
         return from == start
+    }
+
+    // A disk intersected with straight edges can also arrive as an
+    // explicit outline. Refine its short sweeps along with the disk.
+    func hasShallowArcs(transform t: Transform) -> Bool {
+        // Bound the extra scan to simple outlines, even for line-only maps.
+        guard commands.count <= 16, case .move(let start) = commands.first,
+              case .close = commands.last else { return false }
+        func vector(_ v: Point) -> Point { t.x * v.x + t.y * v.y }
+        var from = start
+        var found = false
+        for command in commands.dropFirst().dropLast() {
+            switch command {
+            case .line(let end): from = end
+            case .cubic(let a, let b, let end):
+                let chord = vector(end - from)
+                let c2 = (chord * chord).sum()
+                guard c2 >= 32 * 32 else { return false }
+                let u = vector(a - from), v = vector(end - b)
+                // For sweep θ, h/c = 2/(3(1+cos(θ/2))). Both handles
+                // project equally and their transverse components cancel.
+                let sum = u + v
+                let projection = (sum * chord).sum() / c2
+                // Limit this hint to sweeps up to 60 degrees.
+                guard projection >= 4 * cos(Float.pi / 6) / (3 * (1 + cos(Float.pi / 6))),
+                      projection < 2.0 / 3,
+                      abs(sum.x * chord.y - sum.y * chord.x) <= 1e-4 * c2 else { return false }
+                let h = (4.0 / 3 - projection) * 0.5
+                let h2 = h * h * c2
+                guard abs((u * u).sum() - h2) <= 1e-4 * c2,
+                      abs((v * v).sum() - h2) <= 1e-4 * c2 else { return false }
+                found = true
+                from = end
+            default: return false
+            }
+        }
+        return found
     }
 }

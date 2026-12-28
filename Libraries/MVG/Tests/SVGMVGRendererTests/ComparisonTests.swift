@@ -6701,6 +6701,47 @@ extension ComparisonTests {
         return a - left + integral(b) - integral(a) - bottom * (b - a)
     }
 
+    func testLargeCircularClipCoverage() async throws {
+        // For the viewport disk, the intersections with the square have
+        // offsets 150 and 200 from its center (a 3:4:5 triangle).
+        let cases = [
+            (50, 200, #"<rect x="50" y="50" width="400" height="400" clip-path="circle()"/>"#),
+            (75, 175, #"<rect x="75" y="75" width="350" height="350" clip-path="circle() stroke-box"/>"#),
+            (50, 250, #"<rect x="50" y="50" width="400" height="400" clip-path="circle() view-box"/>"#),
+            (50, 250, """
+            <path d="M100 50H400A250 250 0 0 1 450 100V400A250 250 0 0 1 400 450
+                     H100A250 250 0 0 1 50 400V100A250 250 0 0 1 100 50Z"/>
+            """)
+        ]
+        for (index, item) in cases.enumerated() {
+            let (inset, radius, shape) = item
+            let drawing = try scene("""
+            <svg width="500" height="500" fill="#39d">\(shape)</svg>
+            """)
+            let metal = try await compare(drawing, label: "disk-clip-\(index)", replayRegions: [
+                PixelRegion(x: 319, y: 57, width: 113, height: 92)
+            ])
+            for pixels in [try system(drawing, 500, 500), metal] {
+                var peak = [Int](repeating: 0, count: 4)
+                for y in inset..<(500 - inset) {
+                    for x in inset..<(500 - inset) {
+                        let area = diskCoverage(radius: Double(radius),
+                                                left: abs(Double(x) - 249.5) - 0.5,
+                                                bottom: abs(Double(y) - 249.5) - 0.5)
+                        let i = 4 * (500 * y + x)
+                        for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                            peak[c] = max(peak[c], abs(Int(pixels[i+c]) - Int((area * value).rounded())))
+                        }
+                    }
+                }
+                print("disk clip peak", index, peak)
+                for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                    XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 16)), "channel \(c)")
+                }
+            }
+        }
+    }
+
     func testLargeEllipticalFillCoverage() async throws {
         // shapes/ellipse/simple-case.svg without the red underlay or frame.
         let drawing = try scene("""
