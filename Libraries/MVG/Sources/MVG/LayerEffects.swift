@@ -432,10 +432,14 @@ extension PageReplay {
         // Displacement, blending and compositing can read retained content before
         // a later offset or tile consumes the combined result.
         let preciseContent: Bool
-        if unclipped, layer.inputs.count == 1, let slot = layer.inputs.keys.first,
-           layer.filters.indices.contains(slot) {
-            let remaining = layer.filters.dropFirst(slot + 1)
-            let readsContent = remaining.last?.combinesInputsPointwise == true || remaining.contains {
+        if unclipped, let slot = layer.inputs.keys.min(), layer.filters.indices.contains(slot) {
+            // A replacement installs a surface, not a zero-offset filter.
+            // Ignore later placeholders without renumbering saved operands.
+            let remaining = layer.filters.indices.dropFirst(slot + 1).lazy
+                .filter { layer.inputs[$0] == nil }
+                .map { layer.filters[$0] }
+            let finalPair = layer.inputs.count == 1 && remaining.last?.combinesInputsPointwise == true
+            let readsContent = finalPair || remaining.contains {
                 switch $0 {
                 // A blend reads its saved operand by index. The current
                 // operand can also be restored by a preceding reference.

@@ -7554,6 +7554,23 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallMultipleImageTileDiskCoverage() async throws {
+        // Two independent image slots. Only the opaque image overlaps the
+        // tile footprint, and "in" uses its alpha without changing the ink.
+        try await checkTiledDisks("multiple-image-tile", [
+            (-8, 8, "feOffset in='disk' dx='-8' dy='8'"),
+            (8, -8, "feOffset in='disk' dx='8' dy='-8'")
+        ], setup: """
+            <feImage href="#opaque" result="matte"/>
+            <feImage href="#corner" result="corner"/>
+            <feComposite in="SourceGraphic" in2="matte" operator="in" result="masked"/>
+            <feBlend in="masked" in2="corner" mode="multiply" result="disk"/>
+            """, definitions: """
+            <rect id="opaque" width="128" height="96" fill="lime"/>
+            <rect id="corner" width="12" height="12" fill="red"/>
+            """)
+    }
+
     private func checkTiledDisks(_ name: String, _ cases: [(Int, Int, String)],
                                  setup: String = "", definitions: String = "") async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]
