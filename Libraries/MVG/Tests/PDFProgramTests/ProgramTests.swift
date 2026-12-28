@@ -92,6 +92,54 @@ final class ProgramTests: XCTestCase {
             }
         }
 
+        @MainActor func testSparseCBDTStrikesOnMetal() async throws {
+            for index in 1...5 { try await checkBitmapGlyphs("-cbdt\(index)") }
+        }
+
+        // At 8 and 32 ppem only the preceding glyph has a bitmap. At
+        // 16 ppem A has an image whose metrics differ from its glyf outline.
+        private func installCBDT(_ font: inout Data, end: Int, index: Int, png: Data) {
+            func word(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).bigEndian) { Data($0) } }
+            func half(_ n: Int) -> Data { word(n).suffix(2) }
+            let big = Data([16, 16, 0, 16, 16, 0, 0, 16])
+            let format = [0, 17, 19, 18, 17, 19][index]
+            var bitmap = word(0x30000)
+            var location = word(0x30000) + word(3)
+            var subtables = Data()
+            for size in [8, 16, 32] {
+                let gid = size == 16 ? 36 : 35
+                var image = Data(big.prefix(format == 17 ? 5 : format == 18 ? 8 : 0))
+                image += word(png.count) + png
+                var sub = half(gid) + half(gid) + word(8)
+                sub += half(index) + half(format) + word(bitmap.count)
+                switch index {
+                case 1: sub += word(0) + word(image.count)
+                case 2: sub += word(image.count) + big
+                case 3: sub += half(0) + half(image.count)
+                case 4:
+                    sub += word(1) + half(gid) + half(0)
+                    sub += half(0xffff) + half(image.count)
+                default:
+                    sub += word(image.count) + big + word(1)
+                    sub += half(gid) + half(0)
+                }
+                location += word(8 + 3 * 48 + subtables.count) + word(sub.count)
+                location += word(1) + word(0) + Data(repeating: 0, count: 24)
+                location += half(gid) + half(gid) + Data([UInt8(size), UInt8(size), 32, 1])
+                subtables += sub
+                bitmap += image
+            }
+            location += subtables
+            var records = stride(from: 12, to: end, by: 16).map { Data(font[$0..<($0 + 16)]) }
+            records.removeAll { ["DSIG", "LTSH"].contains(String(decoding: $0.prefix(4), as: UTF8.self)) }
+            for (name, table) in [("CBDT", bitmap), ("CBLC", location)] {
+                while font.count % 4 != 0 { font.append(0) }
+                records.append(Data(name.utf8) + word(0) + word(font.count) + word(table.count))
+                font += table
+            }
+            font.replaceSubrange(12..<end, with: records.sorted { $0.lexicographicallyPrecedes($1) }.joined())
+        }
+
         @MainActor private func checkBitmapGlyphs(_ kind: String) async throws {
             // Replace the test font's signature table with a red 16-pixel strike for A.
             var font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
@@ -118,49 +166,68 @@ final class ProgramTests: XCTestCase {
             let tag = kind == "-jpeg" ? "jpg " : kind == "-tiff" ? "tiff" : "png "
             let raster = tag == "tiff" ? tiff : tag == "jpg " ? jpeg : png
             let first = tag == "tiff" ? 35 : 36
-            var sbix = Data([0,1,0,1, 0,0,0,1, 0,0,0,12, 0,16,0,72])
-            for i in 0...count {
-                let offset = (i <= first ? 0 : 8 + raster.count) + (first == 35 && i > 36 ? 10 : 0)
-                sbix += word(4 + 4 * (count + 1) + offset)
+            if kind.hasPrefix("-cbdt") {
+                installCBDT(&font, end: end, index: try XCTUnwrap(kind.last?.wholeNumberValue), png: png)
+            } else {
+                var sbix = Data([0,1,0,1, 0,0,0,1, 0,0,0,12, 0,16,0,72])
+                for i in 0...count {
+                    let offset = (i <= first ? 0 : 8 + raster.count) + (first == 35 && i > 36 ? 10 : 0)
+                    sbix += word(4 + 4 * (count + 1) + offset)
+                }
+                sbix += word(0) + Array(tag.utf8)
+                sbix += raster
+                if first == 35 { sbix += word(0) + Array("dupe".utf8) + [0, 35] }
+                if first == 36 {
+                    // At 12 and 32 ppem only C exists. A must use the 16 ppem
+                    // record even when the font's largest strike has no A.
+                    let middle = Data(sbix.dropFirst(12))
+                    var sparse = middle
+                    sparse[1] = 12
+                    let slot = 4 + 4 * 37
+                    let base = word(4 + 4 * (count + 1))
+                    sparse.replaceSubrange(slot..<(slot + 8), with: base + base)
+                    sbix = Data([0,1,0,1, 0,0,0,3, 0,0,0,20])
+                    sbix += word(20 + sparse.count)
+                    sbix += word(20 + sparse.count + middle.count)
+                    sbix += sparse + middle
+                    sparse[1] = 32
+                    sbix += sparse
+                }
+                if first == 35 {
+                    // Two additional sizes. At 2 ppem the duplicate references itself.
+                    let large = Data(sbix.dropFirst(12))
+                    var small = large
+                    small[1] = 8
+                    let origin = 4 + 4 * (count + 1)
+                    small.replaceSubrange(origin..<(origin + 4), with: [255, 254, 0, 1])
+                    var cycle = small
+                    cycle[1] = 2
+                    cycle[cycle.count - 1] = 36
+                    sbix = Data([0,1,0,1, 0,0,0,3, 0,0,0,20])
+                    sbix += word(20 + cycle.count)
+                    sbix += word(20 + cycle.count + small.count)
+                    sbix += cycle + small + large
+                }
+                XCTAssertEqual(read(12, 4), 0x44534947)
+                let record = Array("sbix".utf8) + word(0) + word(font.count) + word(sbix.count)
+                font.replaceSubrange(12..<end, with: font[28..<end] + Data(record))
+                font += sbix
             }
-            sbix += word(0) + Array(tag.utf8)
-            sbix += raster
-            if first == 35 { sbix += word(0) + Array("dupe".utf8) + [0, 35] }
-            if first == 36 {
-                // At 12 and 32 ppem only C exists. A must use the 16 ppem
-                // record even when the font's largest strike has no A.
-                let middle = Data(sbix.dropFirst(12))
-                var sparse = middle
-                sparse[1] = 12
-                let slot = 4 + 4 * 37
-                let base = word(4 + 4 * (count + 1))
-                sparse.replaceSubrange(slot..<(slot + 8), with: base + base)
-                sbix = Data([0,1,0,1, 0,0,0,3, 0,0,0,20])
-                sbix += word(20 + sparse.count)
-                sbix += word(20 + sparse.count + middle.count)
-                sbix += sparse + middle
-                sparse[1] = 32
-                sbix += sparse
+            if kind == "-cbdt1" {
+                let directory = try XCTUnwrap(tables.first { read($0, 4) == 0x43424454 })
+                let record = read(directory + 8, 4) + 4 + 9 + png.count
+                var adjusted = font
+                adjusted[record + 2] = 254
+                adjusted[record + 3] = 14
+                let parsed = try program(fixture("BT /F 16 Tf (A) Tj ET", font: adjusted))
+                let resources = try XCTUnwrap(parsed.resources.fonts)
+                let image = try resources.bitmap(XCTUnwrap(parsed.glyphs.first).id,
+                                                 in: XCTUnwrap(resources.fonts.first), pixelsPerEm: 16)
+                XCTAssertEqual(image.emBounds.origin.x, -0.125)
+                XCTAssertEqual(image.emBounds.origin.y, -0.875)
+                adjusted[record + 5] = 255 // PNG length extends past the selected record.
+                XCTAssertThrowsError(try program(fixture("BT /F 16 Tf (A) Tj ET", font: adjusted)))
             }
-            if first == 35 {
-                // Two additional sizes. At 2 ppem the duplicate references itself.
-                let large = Data(sbix.dropFirst(12))
-                var small = large
-                small[1] = 8
-                let origin = 4 + 4 * (count + 1)
-                small.replaceSubrange(origin..<(origin + 4), with: [255, 254, 0, 1])
-                var cycle = small
-                cycle[1] = 2
-                cycle[cycle.count - 1] = 36
-                sbix = Data([0,1,0,1, 0,0,0,3, 0,0,0,20])
-                sbix += word(20 + cycle.count)
-                sbix += word(20 + cycle.count + small.count)
-                sbix += cycle + small + large
-            }
-            XCTAssertEqual(read(12, 4), 0x44534947)
-            let record = Array("sbix".utf8) + word(0) + word(font.count) + word(sbix.count)
-            font.replaceSubrange(12..<end, with: font[28..<end] + Data(record))
-            font += sbix
             for cid in [false, true] {
                 let text = cid ? "<00240025>" : "(AB)"
                 let data = fixture("BT /F 16 Tf 20 30 Td \(text) Tj ET", font: font, cid: cid)
@@ -171,6 +238,8 @@ final class ProgramTests: XCTestCase {
                 XCTAssertNotNil(try fonts.outline(parsed.glyphs[1].id, in: face))
                 let image = try fonts.bitmap(parsed.glyphs[0].id, in: face, pixelsPerEm: 16)
                 XCTAssertEqual(image.width, 16)
+                XCTAssertEqual(image.emBounds.size.width, 1)
+                XCTAssertEqual(image.emBounds.origin.y, -1)
                 if first == 36 {
                     for size in [10.0, 12, 24, 32, 48] {
                         let fallback = try fonts.bitmap(parsed.glyphs[0].id, in: face, pixelsPerEm: size)
