@@ -7451,6 +7451,64 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallMorphologyDiskCoverage() async throws {
+        let ink: SIMD4<Double> = [51, 153, 221, 255]
+        for alpha in [1.0, 0.8] {
+            let disk = #"<circle cx="32" cy="32" r="15" fill='#39d' fill-opacity="\#(alpha)"/>"#
+            let original = try scene("<svg width='64' height='64'>\(disk)</svg>")
+            let direct = [try system(original, 64, 64),
+                          try await checkSmallDisk(original, label: "morphology-source-\(alpha)", alpha: alpha)]
+            for (rx, ry) in [(10, 0), (0, 10), (3, 5)] {
+                for op in ["erode", "dilate"] {
+                    let label = "small-morphology-\(op)-\(rx)-\(ry)-\(alpha)"
+                    let drawing = try scene("""
+                    <svg width="64" height="64">
+                      <filter id="m" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                        <feMorphology operator="\(op)" radius="\(rx) \(ry)" color-interpolation-filters="sRGB"/>
+                      </filter>
+                      <g filter="url(#m)">\(disk)</g>
+                    </svg>
+                    """)
+                    let metal = try await compare(drawing, label: label, replayRegions: [
+                        PixelRegion(x: 5, y: 11, width: 37, height: 34)
+                    ])
+                    for (pixels, source) in zip([try system(drawing, 64, 64), metal], direct) {
+                        var peak = [Int](repeating: 0, count: 4)
+                        var changes = 0
+                        for y in 0..<64 {
+                            for x in 0..<64 {
+                                // Disk coverage decreases with distance on either axis.
+                                func edge(_ i: Int, _ r: Int) -> Double {
+                                    let distance = abs(Double(i) - 31.5) - 0.5
+                                    return op == "erode" ? distance + Double(r) : max(0, distance - Double(r))
+                                }
+                                let area = diskCoverage(radius: 15, left: edge(x, rx), bottom: edge(y, ry))
+                                for c in ink.indices {
+                                    var extreme = op == "erode" ? 255 : 0
+                                    for j in (y - ry)...(y + ry) {
+                                        for i in (x - rx)...(x + rx) {
+                                            let sample = (0..<64).contains(i) && (0..<64).contains(j)
+                                                ? Int(source[(j * 64 + i) * 4 + c]) : 0
+                                            extreme = op == "erode" ? min(extreme, sample) : max(extreme, sample)
+                                        }
+                                    }
+                                    let value = Int(pixels[(y * 64 + x) * 4 + c])
+                                    if value != extreme { changes += 1 }
+                                    peak[c] = max(peak[c], abs(value - Int((ink[c] * alpha * area).rounded())))
+                                }
+                            }
+                        }
+                        print(label, "peak", peak, "changes", changes)
+                        XCTAssertEqual(changes, 0, label)
+                        for c in ink.indices {
+                            XCTAssertLessThanOrEqual(peak[c], Int(ceil(ink[c] * alpha * sqrt(2.0) / 16)), label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @discardableResult
     private func checkSmallDisk(_ drawing: SVGScene, label: String, alpha: Double,
                                 rgba: SIMD4<Double> = [51, 153, 221, 255]) async throws -> [UInt8] {

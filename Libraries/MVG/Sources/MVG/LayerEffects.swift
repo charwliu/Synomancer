@@ -183,7 +183,7 @@ package enum LayerFilter: Sendable {
 }
 
 extension Collection where Element == LayerFilter {
-    fileprivate var preservesSourceGeometry: Bool {
+    fileprivate var usesPageInputPrecision: Bool {
         guard !isEmpty else { return false }
         if isOffsetChain {
             return contains {
@@ -194,6 +194,9 @@ extension Collection where Element == LayerFilter {
         return allSatisfy {
             switch $0 {
             case .matrix, .componentTransfer, .reference: return true
+            // Min/max selects existing sample values. A coarse source edge
+            // can propagate to an entire row or column of the output.
+            case .morphology: return true
             case .composite(let pass, _) where pass.scaledInput != nil: return true
             case .offset(let dx, let dy, _, let passthrough): return passthrough || dx != 0 || dy != 0
             default: return $0.combinesInputsPointwise
@@ -387,7 +390,7 @@ extension PageReplay {
         let local = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
                                   antialiasing: options.antialiasing, textRasterization: options.textRasterization,
                                   textAntialiasing: options.textAntialiasing)
-        // Pointwise color filters and translations preserve source geometry.
+        // Select the source raster precision independently of the sampling border.
         // A leading feImage can leave a zero-offset placeholder, so keep the
         // distinction between replacement inputs and source aliases.
         let unclipped = layer.clip == nil && layer.mask == nil
@@ -413,10 +416,10 @@ extension PageReplay {
         let preciseContent: Bool
         if unclipped, layer.inputs.count == 1, let slot = layer.inputs.keys.first,
            layer.filters.indices.contains(slot), layer.filters.last?.combinesInputsPointwise == true {
-            preciseContent = layer.filters.prefix(slot).preservesSourceGeometry
-                && layer.filters.dropFirst(slot + 1).preservesSourceGeometry
+            preciseContent = layer.filters.prefix(slot).usesPageInputPrecision
+                && layer.filters.dropFirst(slot + 1).usesPageInputPrecision
         } else {
-            preciseContent = unclipped && layer.inputs.isEmpty && layer.filters.preservesSourceGeometry
+            preciseContent = unclipped && layer.inputs.isEmpty && layer.filters.usesPageInputPrecision
         }
         let content = try raster(layer.content, crop: layer.inputClips == nil ? region : layer.inputClips?.source,
                                  pagePrecision: preciseContent)
@@ -427,7 +430,7 @@ extension PageReplay {
             guard layer.filters.indices.contains(slot) else { throw MVGError.invalidResource }
             // The input slot replaces its placeholder. Only subsequent steps act on this surface.
             let precise = unclipped && layer.inputs.count == 1
-                && layer.filters.dropFirst(slot + 1).preservesSourceGeometry
+                && layer.filters.dropFirst(slot + 1).usesPageInputPrecision
             inputs[slot] = try raster(list, crop: layer.inputClips == nil ? region : layer.inputClips?.inputs[slot],
                                       pagePrecision: precise)
         }
