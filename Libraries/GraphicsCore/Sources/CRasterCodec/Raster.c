@@ -143,6 +143,20 @@ static int gif_frames(const uint8_t *p, size_t n, int index, int *duration, uint
     return 0;
 }
 
+static void dispose_gif(stbi__gif *gif) {
+    // Disposal 3 restores the saved pre-frame canvas. Disposal 2 clears
+    // the whole frame rectangle, including its transparent pixels.
+    if (((gif->eflags >> 2) & 7) == 2) {
+        for (int y = gif->start_y; y < gif->max_y; y += gif->line_size)
+            memset(gif->out + y + gif->start_x, 0, gif->max_x - gif->start_x);
+        gif->eflags = 0;
+    }
+    if (gif->transparent >= 0) gif->pal[gif->transparent][3] = 255;
+    gif->transparent = -1;
+    gif->eflags &= 0x1c;
+    gif->delay = 0;
+}
+
 static void decode_gif(GCRaster *r, const uint8_t *p, size_t n, int maximum, int index) {
     stbi__context context;
     stbi__start_mem(&context, p, (int)n);
@@ -154,16 +168,7 @@ static void decode_gif(GCRaster *r, const uint8_t *p, size_t n, int maximum, int
             gc_finish(r, canvas, maximum);
             break;
         }
-        // Disposal 3 restores the saved pre-frame canvas. Disposal 2 clears
-        // the whole frame rectangle, including its transparent pixels.
-        if (((gif.eflags >> 2) & 7) == 2) {
-            for (int y = gif.start_y; y < gif.max_y; y += gif.line_size)
-                memset(canvas + y + gif.start_x, 0, gif.max_x - gif.start_x);
-            gif.eflags = 0;
-        }
-        if (gif.transparent >= 0) gif.pal[gif.transparent][3] = 255;
-        gif.transparent = -1;
-        gif.eflags &= 0x1c;
+        dispose_gif(&gif);
     }
     free(gif.out);
     free(gif.history);
@@ -172,7 +177,7 @@ static void decode_gif(GCRaster *r, const uint8_t *p, size_t n, int maximum, int
 
 void gc_release_raster(uint8_t *pixels) { free(pixels); }
 
-GCRaster gc_decode_raster(const uint8_t *p, size_t n, int maximum, int index) {
+static GCRaster decode(const uint8_t *p, size_t n, int maximum, int index, GCAPNG **stream) {
     GCRaster r = {0};
     if (!p || index < 0 || index >= GCMaxFrames || n < 12 || n > 48 * 1024 * 1024 || maximum < 0) return r;
     if (!memcmp(p, "II", 2) || !memcmp(p, "MM", 2)) return gc_tiff(p, n, maximum, index);
@@ -190,7 +195,7 @@ GCRaster gc_decode_raster(const uint8_t *p, size_t n, int maximum, int index) {
     else return r;
     r.width = r.orientation >= 5 ? h : w;
     r.height = r.orientation >= 5 ? w : h;
-    if (p[0] == 137 && gc_apng(&r, p, n, maximum, index)) return r;
+    if (p[0] == 137 && gc_apng(&r, p, n, maximum, index, stream)) return r;
     if (p[0] == 'G') r.plays = 1;
     r.frameCount = p[0] == 'G' ? gif_frames(p, n, index, &r.durationMS, &r.plays) : 1;
     if (index >= r.frameCount) return (GCRaster){0};
@@ -256,4 +261,94 @@ uint8_t *gc_png_rectangle(const uint8_t *p, size_t n, int w, int h) {
         return NULL;
     }
     return raw;
+}
+
+GCRaster gc_decode_raster(const uint8_t *p, size_t n, int maximum, int index) {
+    return decode(p, n, maximum, index, NULL);
+}
+
+struct GCAnimation {
+    GCRaster info;
+    uint8_t *source;
+    int maximum, index, timestamp;
+    GCAPNG *png;
+    WebPAnimDecoder *web;
+    WebPIterator iterator;
+    stbi__context context;
+    stbi__gif gif;
+};
+
+void gc_animation_destroy(GCAnimation *s) {
+    if (!s) return;
+    gc_apng_destroy(s->png);
+    if (s->web) {
+        WebPDemuxReleaseIterator(&s->iterator);
+        WebPAnimDecoderDelete(s->web);
+    }
+    free(s->gif.out);
+    free(s->gif.history);
+    free(s->gif.background);
+    free(s->source);
+    free(s);
+}
+
+GCAnimation *gc_animation_create(const uint8_t *p, size_t n, int maximum) {
+    if (!p || n < 12 || n > 48 * 1024 * 1024 || maximum <= 0 ||
+        (p[0] != 'G' && p[0] != 137 && memcmp(p, "RIFF", 4))) return NULL;
+    GCAnimation *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    s->source = malloc(n);
+    if (!s->source) goto fail;
+    memcpy(s->source, p, n);
+    s->maximum = maximum;
+    s->info = decode(s->source, n, 0, 0, &s->png);
+    if (!s->info.mime || s->info.frameCount < 2) goto fail;
+    if (p[0] == 'G') stbi__start_mem(&s->context, s->source, (int)n);
+    else if (!s->png) {
+        WebPData data = {s->source, n};
+        s->web = WebPAnimDecoderNew(&data, NULL);
+        if (!s->web || !WebPDemuxGetFrame(WebPAnimDecoderGetDemuxer(s->web), 1, &s->iterator)) goto fail;
+    }
+    return s;
+fail:
+    gc_animation_destroy(s);
+    return NULL;
+}
+
+static void web_next(GCAnimation *s, GCRaster *r) {
+    if (s->index && !WebPDemuxNextFrame(&s->iterator)) return;
+    r->durationMS = s->iterator.duration;
+    if (r->durationMS > INT32_MAX - s->timestamp) return;
+    uint8_t *raw;
+    if (!WebPAnimDecoderGetNext(s->web, &raw, &s->timestamp)) return;
+    WebPChunkIterator chunk;
+    if (WebPDemuxGetChunk(WebPAnimDecoderGetDemuxer(s->web), "ICCP", 1, &chunk)) {
+        size_t count = (size_t)r->width * r->height;
+        uint8_t *copy = malloc(count * 4);
+        if (copy) {
+            memcpy(copy, raw, count * 4);
+            gc_apply_profile(copy, count, chunk.chunk.bytes, chunk.chunk.size);
+            gc_finish(r, copy, s->maximum);
+            free(copy);
+        }
+        WebPDemuxReleaseChunkIterator(&chunk);
+    } else gc_finish(r, raw, s->maximum);
+}
+
+GCRaster gc_animation_next(GCAnimation *s) {
+    if (!s || s->index >= s->info.frameCount) return (GCRaster){0};
+    GCRaster r = s->info;
+    if (s->png) gc_apng_next(s->png, &r, s->index, s->maximum);
+    else if (s->web) web_next(s, &r);
+    else {
+        stbi__gif *g = &s->gif;
+        uint8_t *canvas = stbi__gif_load_next(&s->context, g, NULL, 4, g->background);
+        if (canvas && canvas == g->out) {
+            r.durationMS = g->delay;
+            gc_finish(&r, canvas, s->maximum);
+            dispose_gif(g);
+        }
+    }
+    s->index = r.pixels ? s->index + 1 : s->info.frameCount;
+    return r;
 }

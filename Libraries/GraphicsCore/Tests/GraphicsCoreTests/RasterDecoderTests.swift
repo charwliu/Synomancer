@@ -1,4 +1,5 @@
 import XCTest
+import class GraphicsCore.RasterAnimationDecoder
 import enum GraphicsCore.RasterDecoder
 
 final class RasterDecoderTests: XCTestCase {
@@ -136,6 +137,16 @@ final class RasterDecoderTests: XCTestCase {
             XCTAssertEqual(Array(try XCTUnwrap(second.pixels).bytes), [0, 0, 255, 255])
             XCTAssertNil(RasterDecoder.decode(data, frameIndex: 2))
             XCTAssertNil(RasterDecoder.decode(data, frameIndex: -1))
+            let cursor = try XCTUnwrap(RasterAnimationDecoder(data, maxSize: 1))
+            let poster = try XCTUnwrap(cursor.next())
+            let next = try XCTUnwrap(cursor.next())
+            XCTAssertEqual(poster.durationMilliseconds, 70)
+            XCTAssertEqual(next.durationMilliseconds, 130)
+            XCTAssertEqual(next.pixels?.bytes, second.pixels?.bytes)
+            XCTAssertEqual(try XCTUnwrap(poster.pixels).bytes, Data([255, 0, 0, 255]))
+            XCTAssertNil(cursor.next())
+            XCTAssertNil(cursor.next())
+            XCTAssertNil(RasterAnimationDecoder(data, maxSize: 0))
         }
     }
 
@@ -227,11 +238,17 @@ final class RasterDecoderTests: XCTestCase {
             [255, 0, 0, 255, 0, 255, 0, 255],
             [0, 0, 255, 255, 0, 0, 0, 0]
         ]
+        let cursor = try XCTUnwrap(RasterAnimationDecoder(data, maxSize: 2))
+        for pixels in expected {
+            XCTAssertEqual(Array(try XCTUnwrap(cursor.next()?.pixels).bytes), pixels)
+        }
+        XCTAssertNil(cursor.next())
         for i in expected.indices.reversed() {
             let pixels = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 2, frameIndex: i)?.pixels)
             XCTAssertEqual(Array(pixels.bytes), expected[i])
         }
         data[data.count - 18] ^= 1
+        XCTAssertNil(RasterAnimationDecoder(data, maxSize: 2))
         XCTAssertNil(RasterDecoder.decode(data, maxSize: 2, frameIndex: 3))
     }
 }

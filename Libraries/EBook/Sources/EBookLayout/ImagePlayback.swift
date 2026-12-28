@@ -7,6 +7,7 @@ import os
 final class BookRasterAsset: Sendable {
     let poster: RasterPixels
     let source: Data?
+    let cursorCost: Int
     let count: Int
     let plays: Int
     let delay: Duration
@@ -16,6 +17,9 @@ final class BookRasterAsset: Sendable {
                                                maxSize: request.maxSize), let pixels = input.pixels else { return nil }
         poster = request.removesWhite ? EBookLayout.withTransparentWhiteBackground(pixels) : pixels
         source = input.animationPlays == nil ? nil : bytes
+        // Reserve compressed input, PNG scratch and full-resolution codec canvases
+        // even when the displayed poster was downsampled.
+        cursorCost = bytes.count * 2 + Int(input.size.width * input.size.height) * 9
         count = input.frameCount
         plays = input.animationPlays ?? 1
         delay = Self.delay(input.durationMilliseconds)
@@ -37,6 +41,7 @@ public final class EBookImagePlayback: Sendable {
         let asset: BookRasterAsset
         var pixels: RasterPixels
         var deadline: ContinuousClock.Instant?
+        var decoder: RasterAnimationDecoder?
         var index = 0
         var completed = 0
     }
@@ -70,7 +75,7 @@ public final class EBookImagePlayback: Sendable {
         guard asset.source != nil else { return asset.poster }
         let image = state.withLock { state in
             if let track = state.tracks[request] { return track.pixels }
-            let cost = asset.cost + asset.poster.bytes.count
+            let cost = asset.cost + asset.poster.bytes.count + asset.cursorCost
             guard state.bytes + cost <= 192 << 20 else { return asset.poster }
             state.bytes += cost
             state.tracks[request] = Track(asset: asset, pixels: asset.poster, deadline: .now + asset.delay)
@@ -102,6 +107,7 @@ public final class EBookImagePlayback: Sendable {
                 let index = (track.index + 1) % asset.count
                 let delay: Duration
                 if index == 0 {
+                    track.decoder = nil
                     track.completed += 1
                     if asset.plays > 0 && track.completed >= asset.plays {
                         track.deadline = nil
@@ -110,15 +116,20 @@ public final class EBookImagePlayback: Sendable {
                     }
                     track.pixels = asset.poster
                     delay = asset.delay
-                } else if let bytes = asset.source,
-                          let next = RasterDecoder.decode(bytes, maxSize: key.maxSize, frameIndex: index),
-                          let pixels = next.pixels {
+                } else {
+                    if index == 1, let bytes = asset.source {
+                        track.decoder = RasterAnimationDecoder(bytes, maxSize: key.maxSize)
+                        // The book cache already supplied the visible poster.
+                        _ = track.decoder?.next()
+                    }
+                    guard let next = track.decoder?.next(), let pixels = next.pixels else {
+                        track.decoder = nil
+                        track.deadline = nil
+                        updates[key] = track
+                        continue
+                    }
                     track.pixels = key.removesWhite ? EBookLayout.withTransparentWhiteBackground(pixels) : pixels
                     delay = BookRasterAsset.delay(next.durationMilliseconds)
-                } else {
-                    track.deadline = nil
-                    updates[key] = track
-                    continue
                 }
                 track.index = index
                 track.deadline = max(due, .now) + delay

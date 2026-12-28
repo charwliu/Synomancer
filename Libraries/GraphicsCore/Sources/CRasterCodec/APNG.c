@@ -50,49 +50,95 @@ static void over(uint8_t *dst, const uint8_t *src) {
     dst[3] = (a + b + 127) / 255;
 }
 
-static void compose(GCRaster *r, const uint8_t *p, size_t n, const Frame *frames, int index, int maximum) {
-    uint8_t *canvas = calloc((size_t)r->width * r->height, 4);
-    // The reconstructed file only copies a subset of input chunks, and
-    // fdAT shrinks by four bytes. Reuse the same bounded scratch allocation.
-    uint8_t *png = malloc(n);
-    if (!canvas || !png) goto done;
-    memcpy(png, p, 33);
-    size_t prefix = 33;
+struct GCAPNG {
+    const uint8_t *source;
+    size_t length, prefix;
+    Frame *frames;
+    uint8_t *canvas, *png;
+};
+
+void gc_apng_destroy(GCAPNG *s) {
+    if (!s) return;
+    free(s->frames);
+    free(s->canvas);
+    free(s->png);
+    free(s);
+}
+
+static GCAPNG *open_stream(const GCRaster *r, const uint8_t *p, size_t n, Frame *frames) {
+    GCAPNG *s = calloc(1, sizeof(*s));
+    if (!s) return NULL;
+    s->canvas = calloc((size_t)r->width * r->height, 4);
+    s->png = malloc(n);
+    if (!s->canvas || !s->png) {
+        gc_apng_destroy(s);
+        return NULL;
+    }
+    s->source = p;
+    s->length = n;
+    s->frames = frames;
+    s->prefix = 33;
+    memcpy(s->png, p, 33);
     for (size_t i = 33; i + 12 <= n; i += 12 + read32(p + i)) {
         const uint8_t *tag = p + i + 4;
         if (!memcmp(tag, "IDAT", 4)) break;
         if (!memcmp(tag, "PLTE", 4) || !memcmp(tag, "tRNS", 4)) {
             size_t length = 12 + read32(p + i);
-            memcpy(png + prefix, p + i, length);
-            prefix += length;
+            memcpy(s->png + s->prefix, p + i, length);
+            s->prefix += length;
         }
     }
-    for (int i = 0; i <= index; ++i) {
-        const Frame *f = frames + i;
-        // A previous-disposal frame has no effect on any later canvas.
-        if (i < index && f->dispose == 2) continue;
-        bool clear = i < index && f->dispose == 1;
-        uint8_t *raw = clear ? NULL : rectangle(p, png, prefix, f);
-        if (!clear && !raw) goto done;
+    return s;
+}
+
+// The retained canvas is always in source color space, after disposal.
+// A PREVIOUS frame is displayed on a copy and never mutates that canvas.
+static bool advance(GCAPNG *s, GCRaster *r, int index, int maximum) {
+    const Frame *f = s->frames + index;
+    if (!maximum && f->dispose == 2) return true;
+    size_t bytes = (size_t)r->width * r->height * 4;
+    uint8_t *display = s->canvas;
+    if (maximum || !f->dispose) {
+        uint8_t *raw = rectangle(s->source, s->png, s->prefix, f);
+        if (!raw) return false;
+        if (f->dispose == 2) {
+            display = malloc(bytes);
+            if (!display) { free(raw); return false; }
+            memcpy(display, s->canvas, bytes);
+        }
         for (unsigned y = 0; y < f->h; ++y) {
-            uint8_t *dst = canvas + 4 * ((y + f->y) * r->width + f->x);
-            if (clear) memset(dst, 0, 4 * f->w);
-            else if (!f->blend) memcpy(dst, raw + 4 * y * f->w, 4 * f->w);
+            uint8_t *dst = display + 4 * ((y + f->y) * r->width + f->x);
+            if (!f->blend) memcpy(dst, raw + 4 * y * f->w, 4 * f->w);
             else for (unsigned x = 0; x < f->w; ++x)
                 over(dst + 4 * x, raw + 4 * (y * f->w + x));
         }
         free(raw);
     }
-    gc_png_profile(canvas, r->width * r->height, p, n);
-    gc_finish(r, canvas, maximum);
-done:
-    free(png);
-    free(canvas);
+    if (maximum) {
+        if (display == s->canvas) {
+            display = malloc(bytes);
+            if (!display) return false;
+            memcpy(display, s->canvas, bytes);
+        }
+        gc_png_profile(display, bytes / 4, s->source, s->length);
+        r->durationMS = f->delay;
+        gc_finish(r, display, maximum);
+        free(display);
+    }
+    if (f->dispose == 1) {
+        for (unsigned y = 0; y < f->h; ++y)
+            memset(s->canvas + 4 * ((y + f->y) * r->width + f->x), 0, 4 * f->w);
+    }
+    return true;
+}
+
+void gc_apng_next(GCAPNG *s, GCRaster *r, int index, int maximum) {
+    advance(s, r, index, maximum);
 }
 
 // Return false only for an ordinary PNG. Never silently decode a broken
 // animation as its unrelated default image.
-bool gc_apng(GCRaster *r, const uint8_t *p, size_t n, int maximum, int index) {
+bool gc_apng(GCRaster *r, const uint8_t *p, size_t n, int maximum, int index, GCAPNG **stream) {
     if (n < 33 || read32(p + 8) != 13) return false;
     Frame *frames = NULL;
     unsigned count = 0, seen = 0, sequence = 0;
@@ -149,8 +195,17 @@ bool gc_apng(GCRaster *r, const uint8_t *p, size_t n, int maximum, int index) {
     if (!ended) goto invalid;
     r->frameCount = count;
     r->durationMS = frames[index].delay;
-    if (maximum && (uint64_t)r->width * r->height * (index + 1) <= GCMaxWork)
-        compose(r, p, n, frames, index, maximum);
+    if (stream || (maximum && (uint64_t)r->width * r->height * (index + 1) <= GCMaxWork)) {
+        GCAPNG *s = open_stream(r, p, n, frames);
+        if (!s) goto invalid;
+        if (stream) *stream = s;
+        else {
+            for (int i = 0; i <= index; ++i)
+                if (!advance(s, r, i, i == index ? maximum : 0)) break;
+            gc_apng_destroy(s);
+        }
+        return true;
+    }
     free(frames);
     return true;
 invalid:

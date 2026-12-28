@@ -1302,11 +1302,62 @@ extension LayoutTests {
                 XCTAssertTrue((try rgba(poster) == merged) == index.isMultiple(of: 2))
                 assertFixedPixels(try rgba(native), merged, label: "large animated \(format) \(index)")
             }
+            // A separate uninterrupted pass keeps full-page pixel comparisons
+            // out of the playback clock. Include the return to the poster.
+            let live = EBookImagePlayback()
+            let page = try live.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }
+            _ = try await window.display(.page(page))
+            let plan = try window.animation(.page(page), player: live)
+            let began = CACurrentMediaTime()
+            var previous = began
+            var intervals = [Double]()
+            for index in 1...120 {
+                let advanced = try await live.advance()
+                XCTAssertTrue(advanced)
+                let start = CACurrentMediaTime()
+                let updates = try await plan.draw()
+                let tile = try XCTUnwrap(updates.first)
+                let bitmap = try tile.image.systemImage()
+                let shown = CACurrentMediaTime()
+                intervals.append((shown - previous) * 1000)
+                previous = shown
+                let reference = try live.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }
+                let beforeSystem = CACurrentMediaTime()
+                let native = try system.render(reference)
+                let end = CACurrentMediaTime()
+                // Check a single interior pixel on both paths at every deadline.
+                let x = bitmap.width / 2, y = bitmap.height / 2
+                let sample = try XCTUnwrap(bitmap.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)))
+                let other = try XCTUnwrap(native.cropping(to: CGRect(x: tile.x + x, y: tile.y + y, width: 1, height: 1)))
+                let expected: [UInt8] = index.isMultiple(of: 2) ? [255, 0, 0, 255] : [0, 0, 255, 255]
+                XCTAssertEqual(try rgba(sample), expected)
+                XCTAssertEqual(try rgba(other), expected)
+                print("Live draw \(format) frame=\(index) tile=\((shown - start) * 1000) system=\((end - beforeSystem) * 1000)")
+            }
+            intervals.sort()
+            print("Live pass \(format) seconds=\(previous - began) p95=\(intervals[113]) max=\(intervals[119]) missed=\(intervals.filter { $0 >= 140 }.count)")
         }
     }
 
     func testAnimatedLargeSequence() throws {
         for (format, data) in try largeAnimations() {
+            let start = CACurrentMediaTime()
+            let decoder = try XCTUnwrap(RasterAnimationDecoder(data, maxSize: 1024))
+            let setup = (CACurrentMediaTime() - start) * 1000
+            for index in 0..<120 {
+                let before = CACurrentMediaTime()
+                let result = decoder.next()
+                let ms = (CACurrentMediaTime() - before) * 1000
+                let frame = try XCTUnwrap(result)
+                XCTAssertEqual(frame.frameCount, 120)
+                XCTAssertEqual(frame.durationMilliseconds, 70)
+                let pixels = try XCTUnwrap(frame.pixels)
+                let expected: [UInt8] = index.isMultiple(of: 2) ? [255, 0, 0, 255] : [0, 0, 255, 255]
+                XCTAssertEqual(Array(pixels.bytes.prefix(4)), expected)
+                XCTAssertEqual(Array(pixels.bytes.suffix(4)), expected)
+                print("Stream decode \(format) frame=\(index) ms=\(ms) setup=\(setup)")
+            }
+            XCTAssertNil(decoder.next())
             for index in [0, 60, 119] {
                 let start = CACurrentMediaTime()
                 let decoded = RasterDecoder.decode(data, maxSize: 1024, frameIndex: index)
@@ -5313,6 +5364,7 @@ import struct GraphicsCore.Point2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Size2D
 import enum GraphicsCore.RasterDecoder
+import class GraphicsCore.RasterAnimationDecoder
 
 extension CGSize {
     var bookSize: Size2D { .init(width: width, height: height) }

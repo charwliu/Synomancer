@@ -28,6 +28,10 @@ public enum RasterDecoder {
         let raw = bytes.withUnsafeBytes { buffer in
             gc_decode_raster(buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count, Int32(clamping: maxSize ?? 0), index)
         }
+        return unpack(raw, mimeType: mimeType, metadataOnly: maxSize == nil)
+    }
+
+    fileprivate static func unpack(_ raw: GCRaster, mimeType: String?, metadataOnly: Bool) -> RasterInput? {
         let storage = raw.pixels.map { pointer in
             Data(bytesNoCopy: pointer, count: Int(raw.pixelWidth) * Int(raw.pixelHeight) * 4,
                  deallocator: .custom { address, _ in gc_release_raster(address.assumingMemoryBound(to: UInt8.self)) })
@@ -39,10 +43,35 @@ public enum RasterDecoder {
                         durationMilliseconds: Int(raw.durationMS),
                         animationPlays: raw.frameCount > 1 && String(cString: type) != "image/tiff" ? Int(raw.plays) : nil)
         }
-        guard maxSize != nil else { return frame(nil) }
+        guard !metadataOnly else { return frame(nil) }
         guard let storage, !Task.isCancelled else { return nil }
         let width = Int(raw.pixelWidth), height = Int(raw.pixelHeight)
         return frame(RasterPixels(width: width, height: height, bytesPerRow: width * 4,
             bytes: storage))
+    }
+}
+
+/// A single forward pass over a timed GIF, WebP or APNG. Each result owns
+/// independent pixels. Create a new cursor for another pass.
+public final class RasterAnimationDecoder: @unchecked Sendable {
+    // The lock serializes every mutation of the opaque codec state.
+    private let lock = NSLock()
+    private let cursor: OpaquePointer
+
+    public init?(_ data: Data, maxSize: Int) {
+        guard maxSize > 0, !Task.isCancelled, let pointer = data.withUnsafeBytes({ bytes in
+            gc_animation_create(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, Int32(clamping: maxSize))
+        }) else { return nil }
+        cursor = pointer
+    }
+
+    deinit { gc_animation_destroy(cursor) }
+
+    /// Returns nil at end of stream, cancellation or decode failure.
+    public func next() -> RasterInput? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !Task.isCancelled else { return nil }
+        return RasterDecoder.unpack(gc_animation_next(cursor), mimeType: nil, metadataOnly: false)
     }
 }
