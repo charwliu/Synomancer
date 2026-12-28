@@ -6743,28 +6743,36 @@ extension ComparisonTests {
     }
 
     func testLargeEllipticalFillCoverage() async throws {
-        // shapes/ellipse/simple-case.svg without the red underlay or frame.
+        try await checkEllipseCoverage(#"<ellipse cx="90" cy="100" rx="80" ry="60"/>"#,
+                                       cx: 225, cy: 250, ry: 150, label: "large-ellipse")
+        // rx resolves to both radii before each is clamped to half the corresponding side.
+        try await checkEllipseCoverage(#"<rect x="20" y="20" width="160" height="80" rx="200"/>"#,
+                                       cx: 250, cy: 150, ry: 100, label: "clamped-ellipse")
+        try await checkEllipseCoverage(#"<ellipse cx="50%" cy="50%" rx="40%" ry="10%"/>"#,
+                                       cx: 250, cy: 250, ry: 50, label: "flat-ellipse")
+    }
+
+    private func checkEllipseCoverage(_ shape: String, cx: Int, cy: Int, ry: Int, label: String) async throws {
         let drawing = try scene("""
-        <svg width="500" height="500" viewBox="0 0 200 200">
-          <ellipse cx="90" cy="100" rx="80" ry="60" fill="#39d"/>
-        </svg>
+        <svg width="500" height="500" viewBox="0 0 200 200" fill="#39d">\(shape)</svg>
         """)
-        let metal = try await compare(drawing, label: "large-ellipse", replayRegions: [
-            PixelRegion(x: 319, y: 111, width: 105, height: 98)
+        let metal = try await compare(drawing, label: label, replayRegions: [
+            PixelRegion(x: 319, y: cy - ry + 11, width: 105, height: 98)
         ])
+        let radius = Double(ry)
         // Integrate the upper edge of the ellipse over each first-quadrant
         // pixel, splitting off the part completely covered by the ellipse.
-        func edge(_ y: Double) -> Double { 200 * sqrt(max(0, 1 - y * y / 22500)) }
+        func edge(_ y: Double) -> Double { 200 * sqrt(max(0, 1 - y * y / (radius * radius))) }
         func integral(_ x: Double) -> Double {
             let u = x / 200
-            return 15000 * (u * sqrt(max(0, 1 - u * u)) + asin(u))
+            return 100 * radius * (u * sqrt(max(0, 1 - u * u)) + asin(u))
         }
         for (backend, pixels) in [try system(drawing, 500, 500), metal].enumerated() {
             var peak = [Int](repeating: 0, count: 4)
-            for y in 100..<400 {
-                let bottom = abs(Double(y) - 249.5) - 0.5
-                for x in 25..<425 {
-                    let left = abs(Double(x) - 224.5) - 0.5
+            for y in (cy - ry)..<(cy + ry) {
+                let bottom = abs(Double(y) - (Double(cy) - 0.5)) - 0.5
+                for x in (cx - 200)..<(cx + 200) {
+                    let left = abs(Double(x) - (Double(cx) - 0.5)) - 0.5
                     let a = min(left + 1, max(left, edge(bottom + 1)))
                     let b = min(left + 1, max(left, edge(bottom)))
                     let area = a - left + integral(b) - integral(a) - bottom * (b - a)
@@ -6774,7 +6782,7 @@ extension ComparisonTests {
                     }
                 }
             }
-            print("ellipse peak", backend, peak)
+            print(label, "peak", backend, peak)
             for (c, value) in [51.0, 153, 221, 255].enumerated() {
                 XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 16)), "channel \(c)")
             }

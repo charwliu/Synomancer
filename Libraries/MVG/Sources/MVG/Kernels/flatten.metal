@@ -1283,8 +1283,32 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
         float tolerance = (style_flags & STYLE_FLAGS_PATTERN_FILL) ? 0.015625f : 0.25f;
         // Long oval chords need a tighter fit to retain edge coverage.
         if (style_flags & STYLE_FLAGS_OVAL_FILL) tolerance = 0.0078125f;
-        flatten_euler(pts, path_ix, transform, 0.0, pts.p0, pts.p3,
-                      config, bump, lines, bbox, float2(0), tolerance);
+        if ((style_flags & STYLE_FLAGS_ECCENTRIC_OVAL) && seg_type == PATH_TAG_CUBICTO) {
+            // Keep the same subpixel grid when a replay changes the viewport origin.
+            float2 start = transform_apply(transform, pts.p0);
+            float2 origin = floor(start);
+            float2 a = rint((start - origin) * 4096.0f) / 4096.0f;
+            float2 b = rint((transform_apply(transform, pts.p1) - origin) * 4096.0f) / 4096.0f;
+            float2 c = rint((transform_apply(transform, pts.p2) - origin) * 4096.0f) / 4096.0f;
+            float2 d = rint((transform_apply(transform, pts.p3) - origin) * 4096.0f) / 4096.0f;
+            // A cubic's second derivative is bounded by 6m. Equal parameter
+            // intervals therefore have chord error <= 3m/(4n²). Target
+            // 3/32 device pixel within the existing 100-segment limit.
+            float m = max(length(a - 2.0f * b + c), length(b - 2.0f * c + d));
+            uint n = uint(clamp(ceil(sqrt(8.0f * m)), 1.0f, 100.0f));
+            uint first = atomic_fetch_add_explicit(&bump.lines, n, memory_order_relaxed);
+            float2 prev = a + origin;
+            for (uint i = 1; i <= n; ++i) {
+                float t = float(i) / float(n), u = 1.0f - t;
+                float2 p = u * u * (u * a + 3.0f * t * b) + t * t * (3.0f * u * c + t * d);
+                float2 next = origin + rint(p * 4096.0f) / 4096.0f;
+                write_line(first + i - 1u, path_ix, prev, next, config, lines, bbox, true);
+                prev = next;
+            }
+        } else {
+            flatten_euler(pts, path_ix, transform, 0.0, pts.p0, pts.p3,
+                          config, bump, lines, bbox, float2(0), tolerance);
+        }
     }
 
     // 如果边界框有效，则原子性地更新全局边界框

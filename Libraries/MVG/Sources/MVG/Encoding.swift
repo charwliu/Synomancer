@@ -151,13 +151,14 @@ struct Encoding {
             } else if translucentDepth == nil {
                 switch draw.operation {
                 case .paint(.solid(let color)) where color.value.w == 1:
-                    if draw.path.isLargeOval(transform: t) || draw.path.hasShallowArcs(transform: t) {
+                    let oval = draw.path.ovalStyle(transform: t)
+                    if oval != 0 {
+                        flags |= oval
+                    } else if draw.path.hasShallowArcs(transform: t) {
                         flags |= 0x0002_0000 // STYLE_FLAGS_OVAL_FILL
                     }
                 case .clip(.clip, 1):
-                    if draw.path.isLargeOval(transform: t) {
-                        flags |= 0x0002_0000 // STYLE_FLAGS_OVAL_FILL
-                    }
+                    flags |= draw.path.ovalStyle(transform: t, allowEccentric: false)
                 default: break
                 }
             }
@@ -447,23 +448,36 @@ struct Encoding {
 private extension VectorPath {
     // Only refine a complete four-arc contour. A path with independent
     // subpaths or straight edges must keep its existing winding coverage.
-    func isLargeOval(transform: Transform) -> Bool {
+    func ovalStyle(transform: Transform, allowEccentric: Bool = true) -> UInt32 {
         guard commands.count == 6, case .move(let start) = commands[0],
-              case .close = commands[5] else { return false }
+              case .close = commands[5] else { return 0 }
+        func squaredSpan(_ v: Point) -> Float {
+            let span = transform.x * v.x + transform.y * v.y
+            return (span * span).sum()
+        }
+        let minimumChord: Float = 224
+        var longChords = true
         var from = start
         for command in commands[1...4] {
-            guard case .cubic(let a, let b, let end) = command else { return false }
+            guard case .cubic(let a, let b, let end) = command else { return 0 }
             // For a cubic quarter ellipse the endpoint handles sum to
             // 4/3 tan(pi/8) times the chord, even after affine mapping.
             let chord = end - from
             let error = (a - from) + (end - b) - chord * 0.55228475
-            let span = transform.x * chord.x + transform.y * chord.y
-            // Include eccentric ovals whose quarter chords span 14 device tiles.
-            guard (span * span).sum() >= 224 * 224,
-                  (error * error).sum() <= (chord * chord).sum() * 1e-8 else { return false }
+            guard (error * error).sum() <= (chord * chord).sum() * 1e-8 else { return 0 }
+            if squaredSpan(chord) < minimumChord * minimumChord { longChords = false }
             from = end
         }
-        return from == start
+        guard from == start else { return 0 }
+        if longChords { return 0x0002_0000 } // STYLE_FLAGS_OVAL_FILL
+        // A circle's diameter is sqrt(2) times its quarter chord. Check
+        // both opposite vertex pairs so shortening the minor axis cannot
+        // coarsen a long ellipse.
+        guard allowEccentric, case .cubic(_, _, let first) = commands[1],
+              case .cubic(_, _, let second) = commands[2],
+              case .cubic(_, _, let third) = commands[3] else { return 0 }
+        let diameter2 = max(squaredSpan(second - start), squaredSpan(third - first))
+        return diameter2 >= 2 * minimumChord * minimumChord ? 0x0004_0000 : 0 // STYLE_FLAGS_ECCENTRIC_OVAL
     }
 
     // A disk intersected with straight edges can also arrive as an
