@@ -118,6 +118,9 @@ struct AnnotationWriter {
               preserveMetadata: Bool = false) throws -> Data {
         var quadPoints: Data?
         var inkList: Data?
+        let stroke = snapshot?.stroke
+        let border = try stroke?.dictionary
+        var inset: String?
         var bounds = CGRect.null
         func convert(_ p: CGPoint) throws -> CGPoint {
             let q = p.applying(map)
@@ -183,15 +186,24 @@ struct AnnotationWriter {
                 body += "S\n"
             }
             lines += "]"
-            extra = try "/BS << /W \(numberString(width)) >> /InkList " + lines
+            let style = try border ?? "<< /W \(numberString(width)) >>"
+            extra = "/BS " + style + " /InkList " + lines
             if preserveMetadata { inkList = Data(lines.utf8) }
         case .square(let rect, let width, let tint), .ellipse(let rect, let width, let tint):
             guard !rect.isEmpty, !rect.isInfinite, (0.01...100).contains(width) else { throw PDFUnsupported("shape") }
             color = tint
             margin = width
             bounds = rect.applying(map)
+            if stroke != nil {
+                guard bounds.width > width, bounds.height > width else { throw PDFUnsupported("annotation border inset") }
+                bounds = bounds.insetBy(dx: width / 2, dy: width / 2)
+                margin = width / 2
+            }
             body = try "\(numberString(width)) w "
-            extra = try "/BS << /W \(numberString(width)) >> /RD [\(String(repeating: numberString(width) + " ", count: 4))]"
+            let style = try border ?? "<< /W \(numberString(width)) >>"
+            let distances = try "[\(String(repeating: numberString(margin) + " ", count: 4))]"
+            inset = distances
+            extra = "/BS \(style) /RD \(distances)"
             if case .ellipse = action {
                 kind = "Circle"
                 body += try ellipsePath(bounds) + " S"
@@ -294,6 +306,7 @@ struct AnnotationWriter {
         }
         let rgb = try [color.r, color.g, color.b].map { try numberString(CGFloat($0)) }.joined(separator: " ")
         bounds = bounds.insetBy(dx: -margin, dy: -margin)
+        if let stroke, !stroke.dash.isEmpty { body = try stroke.pattern + " 0 d\n" + body }
         if let drawing = snapshot?.drawing {
             if !drawing.ink { extra = drawing.attributes }
             body = drawing.body
@@ -336,7 +349,13 @@ struct AnnotationWriter {
             ]
             if let quadPoints { patch["QuadPoints"] = quadPoints }
             if let inkList { patch["InkList"] = inkList }
-            let updated = try PDFObjectStore.encode(replacing.fields, replacing: patch)
+            var kept = replacing.fields
+            if snapshot.replaceBorder, let border {
+                kept.removeValue(forKey: "Border")
+                patch["BS"] = Data(border.utf8)
+                if let inset { patch["RD"] = Data(inset.utf8) }
+            }
+            let updated = try PDFObjectStore.encode(kept, replacing: patch)
             try store.replace(annotation, with: updated)
             return Data(annotation.token.utf8)
         }

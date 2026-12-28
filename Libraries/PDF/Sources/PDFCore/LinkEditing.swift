@@ -52,7 +52,9 @@ extension PDFReadingLink {
         fields["P"] = page.value.raw
         fields["NM"] = Data("(\(UUID().uuidString))".utf8)
         fields["Rect"] = Data("[\(bounds)]".utf8)
-        fields["Border"] = Data((fields["C"] == nil ? "[0 0 0]" : "[0 0 1]").utf8)
+        if fields["BS"] == nil {
+            fields["Border"] = Data((fields["C"] == nil ? "[0 0 0]" : "[0 0 1]").utf8)
+        }
         fields[key] = Data(target.utf8)
         try store.replace(id, with: PDFObjectStore.encode([:], replacing: fields))
         return Data(id.token.utf8)
@@ -71,7 +73,8 @@ extension PDFObjectStore {
         var patch = changes.fields
         var kept = fields
         if changes.removeContents { kept.removeValue(forKey: "Contents") }
-        if patch["C"] != nil, fields["AP"] != nil {
+        if patch["BS"] != nil { kept.removeValue(forKey: "Border") }
+        if patch["C"] != nil || patch["BS"] != nil, fields["AP"] != nil {
             throw PDFUnsupported("custom link appearance")
         }
         let rect = box.applying(geometry.userToPage.inverted())

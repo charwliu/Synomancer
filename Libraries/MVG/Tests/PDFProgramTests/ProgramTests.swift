@@ -4065,8 +4065,91 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testSwiftBorderEditingAndAppearance() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240,
+                size: CGSize(width: 240, height: 180), annotations: .screen)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for kind: PDFAnnotationSubtype in [.ink, .square, .circle, .link] {
+            let doc = try XCTUnwrap(PDFDocument(data: fixture("")))
+            let mark = PDFAnnotation(bounds: CGRect(x: 16, y: 18, width: 54, height: 38),
+                                     forType: kind, withProperties: nil)
+            if kind == .ink {
+                let line = PDFAnnotationPath()
+                line.move(to: CGPoint(x: 3, y: 18))
+                line.line(to: CGPoint(x: 50, y: 18))
+                mark.add(line)
+            }
+            if kind == .link {
+                XCTAssertNil(mark.border)
+                mark.url = URL(string: "https://example.org")
+            } else {
+                XCTAssertEqual(mark.border?.lineWidth, 1)
+            }
+            mark.color = .blue
+            let border = PDFBorder()
+            border.style = .dashed
+            XCTAssertEqual(border.dashPattern as? [NSNumber], [3, 2])
+            border.lineWidth = 2.5
+            border.dashPattern = [6, 4]
+            mark.border = border
+            doc.page(at: 0)?.addAnnotation(mark)
+            let bytes = try doc.serialized()
+            let dashed = try await pixels(bytes)
+            let reopened = try XCTUnwrap(PDFDocument(data: bytes))
+            let item = try XCTUnwrap(reopened.page(at: 0)?.annotations.first)
+            let loaded = try XCTUnwrap(item.border)
+            XCTAssertEqual(loaded.style, .dashed)
+            XCTAssertEqual(loaded.dashPattern as? [NSNumber], [6, 4])
+            XCTAssertEqual(loaded.lineWidth, 2.5)
+            XCTAssertEqual(try reopened.serialized(), bytes)
+            loaded.style = .solid
+            let solid = try await pixels(reopened.serialized())
+            func coverage(_ data: Data) -> Int {
+                stride(from: 0, to: data.count, by: 4).filter { data[$0 + 2] < 128 }.count
+            }
+            XCTAssertGreaterThan(coverage(dashed), 0)
+            XCTAssertGreaterThan(coverage(solid), coverage(dashed))
+            loaded.lineWidth = 4
+            item.contents = "加粗"
+            let thicker = try reopened.serialized()
+            let wide = try await pixels(thicker)
+            XCTAssertGreaterThan(coverage(wide), coverage(solid))
+            let saved = try XCTUnwrap(PDFDocument(data: thicker))
+            let last = try XCTUnwrap(saved.page(at: 0)?.annotations.first)
+            XCTAssertEqual(last.contents, "加粗")
+            XCTAssertEqual(last.border?.lineWidth, 4)
+            XCTAssertEqual(last.border?.style, .solid)
+            XCTAssertEqual(last.url, mark.url)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let subtype = String(kind.rawValue.dropFirst())
+                try bytes.write(to: URL(fileURLWithPath: dir).appendingPathComponent("swift-border-\(subtype).pdf"))
+            }
+        }
+    }
+
+    @MainActor func testSwiftBorderLegacyAndInvalidValues() throws {
+        let fields = "/Annots [<< /Subtype /Square /Border [0 0 3 [5 2]] /Rect [20 20 60 50] /C [1 0 0] >>]"
+        let doc = try XCTUnwrap(PDFDocument(data: fixture("", annotation: fields)))
+        let mark = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+        let border = try XCTUnwrap(mark.border)
+        XCTAssertEqual(border.lineWidth, 3)
+        XCTAssertEqual(border.dashPattern as? [NSNumber], [5, 2])
+        border.lineWidth = .nan
+        XCTAssertThrowsError(try doc.serialized())
+        border.lineWidth = 2
+        for invalid: [Any] in [[0, 0], [-1, 2], ["3", 2], [1, Double.infinity]] {
+            border.dashPattern = invalid
+            XCTAssertThrowsError(try doc.serialized())
+        }
+        border.dashPattern = [7, 4]
+        let saved = try XCTUnwrap(PDFDocument(data: doc.serialized()))
+        XCTAssertEqual(saved.page(at: 0)?.annotations.first?.border?.dashPattern as? [NSNumber], [7, 4])
+    }
+
     @MainActor func testSwiftInkRejectsUnsafeEdits() throws {
-        for flags in ["/F 128", "/BS << /W 2 /S /D /D [2 1] >>"] {
+        for flags in ["/F 128", "/BS << /W 2 /S /D /D [0 0] >>"] {
             let fields = "/Annots [<< /Type /Annot /Subtype /Ink /Rect [20 20 60 50] /InkList [[22 23 40 42]] \(flags) >>]"
             let doc = try XCTUnwrap(PDFDocument(data: fixture("", annotation: fields)))
             let ink = try XCTUnwrap(doc.page(at: 0)?.annotations.first)

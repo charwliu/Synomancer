@@ -89,6 +89,9 @@ import PDFCore
             let drawing = doc.page(at: 1)!.annotations.first { $0.type == "Ink" }!
             precondition(drawing.contents == "手写笔迹")
             precondition(drawing.paths?.count == 2)
+            let border = drawing.border!
+            precondition(border.lineWidth == 2.5 && border.style == .dashed)
+            precondition((border.dashPattern as? [NSNumber]) == [5, 3])
             precondition(drawing.paths?.first?.bounds == CGRect(x: 3, y: 4, width: 20, height: 8))
             let links = doc.page(at: 1)!.annotations.filter { $0.type == "Link" }
             let web = links.first { $0.url?.absoluteString == "https://example.org/" }!
@@ -397,6 +400,11 @@ import PDFCore
                                         forType: .ink, withProperties: nil)
             drawing.contents = "手写笔迹"
             drawing.color = .blue
+            let border = PDFBorder()
+            border.lineWidth = 2.5
+            border.style = .dashed
+            border.dashPattern = [5, 3]
+            drawing.border = border
             let firstStroke = NSBezierPath()
             firstStroke.move(to: CGPoint(x: 3, y: 4))
             firstStroke.line(to: CGPoint(x: 23, y: 12))

@@ -1,0 +1,108 @@
+import CoreGraphics
+import Foundation
+
+public enum PDFBorderStyle: Int, Sendable {
+    case solid, dashed, beveled, inset, underline
+}
+
+public final class PDFBorder: NSObject, NSCopying {
+    public var lineWidth: CGFloat = 1
+    private var pattern: [Any]?
+    public var style: PDFBorderStyle = .solid {
+        didSet {
+            if style == .dashed, pattern?.isEmpty != false { pattern = [3, 2] }
+        }
+    }
+    public var dashPattern: [Any]? {
+        get { pattern }
+        set {
+            pattern = newValue ?? []
+            style = pattern?.isEmpty == false ? .dashed : .solid
+        }
+    }
+
+    public var borderKeyValues: [AnyHashable: Any] {
+        var values: [AnyHashable: Any] = ["W": lineWidth, "S": style.rawValue]
+        if let pattern { values["D"] = pattern }
+        return values
+    }
+
+    public override init() { super.init() }
+
+    public func copy(with zone: NSZone? = nil) -> Any {
+        let result = PDFBorder()
+        result.lineWidth = lineWidth
+        result.pattern = pattern
+        result.style = style
+        return result
+    }
+
+    func matches(_ other: PDFBorder?) -> Bool {
+        guard let other, lineWidth == other.lineWidth, style == other.style else { return false }
+        return style != .dashed || NSArray(array: pattern ?? []).isEqual(to: other.pattern ?? [])
+    }
+
+    func validated(link: Bool = false) throws -> AnnotationStroke {
+        guard (0.01...100).contains(lineWidth) || (link && lineWidth == 0),
+              style == .solid || style == .dashed else { throw PDFUnsupported("annotation border style or width") }
+        var lengths = [CGFloat]()
+        if style == .dashed {
+            guard let pattern, (1...32).contains(pattern.count) else { throw PDFUnsupported("annotation dash count") }
+            for item in pattern {
+                guard let value = item as? NSNumber, CFGetTypeID(value) != CFBooleanGetTypeID(),
+                      (0.01...10000).contains(value.doubleValue) else { throw PDFUnsupported("annotation dash") }
+                lengths.append(CGFloat(value.doubleValue))
+            }
+        }
+        return AnnotationStroke(width: lineWidth, dash: lengths)
+    }
+
+    static func read(_ item: Dict) throws -> PDFBorder? {
+        let border = PDFBorder()
+        var dash: List?
+        if has(item, "BS") {
+            let fields = try require(dict(item, "BS"))
+            if has(fields, "W"), !CGPDFDictionaryGetNumber(fields, "W", &border.lineWidth) {
+                throw PDFUnsupported("border width")
+            }
+            switch name(fields, "S") ?? "S" {
+            case "S": break
+            case "D":
+                border.dashPattern = [3]
+                if has(fields, "D") { dash = try require(list(fields, "D")) }
+            default: throw PDFUnsupported("border style")
+            }
+        } else if has(item, "Border") {
+            let values = try require(list(item, "Border"))
+            let count = CGPDFArrayGetCount(values)
+            guard (3...4).contains(count), try number(values, 0) == 0, try number(values, 1) == 0 else {
+                throw PDFUnsupported("rounded annotation border")
+            }
+            border.lineWidth = try number(values, 2)
+            if count == 4, !CGPDFArrayGetArray(values, 3, &dash) { throw PDFUnsupported("border dash") }
+        } else { return nil }
+        if let dash {
+            let count = CGPDFArrayGetCount(dash)
+            guard (1...32).contains(count) else { throw PDFUnsupported("border dash count") }
+            border.dashPattern = try numbers(dash, count)
+        }
+        _ = try border.validated(link: name(item, "Subtype") == "Link")
+        return border
+    }
+}
+
+// Keep mutable platform objects out of the Sendable edit transaction.
+struct AnnotationStroke: Sendable {
+    let width: CGFloat
+    let dash: [CGFloat]
+
+    var pattern: String {
+        get throws { try "[" + dash.map(numberString).joined(separator: " ") + "]" }
+    }
+    var dictionary: String {
+        get throws {
+            let style = try dash.isEmpty ? "/S /S" : "/S /D /D " + pattern
+            return try "<< /W \(numberString(width)) \(style) >>"
+        }
+    }
+}
