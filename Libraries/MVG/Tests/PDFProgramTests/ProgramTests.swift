@@ -119,6 +119,55 @@ final class ProgramTests: XCTestCase {
                 XCTAssertNotNil(try fonts.outline(parsed.glyphs[1].id, in: face))
                 let image = try fonts.bitmap(parsed.glyphs[0].id, in: face, pixelsPerEm: 16)
                 XCTAssertEqual(image.width, 16)
+                let outside = CGRect(x: 68, y: 50, width: 2, height: 2)
+                let hit = CGRect(x: 22, y: 36, width: 1, height: 1)
+                func redact(_ source: Data, _ mark: CGRect) throws -> Data {
+                    try PDFRedactedCopy(source: source, pageCount: 1, regions: [1: [mark]], style: .erase).data
+                }
+                func counts(_ source: Data) async throws -> (red: Int, black: Int, blue: Int) {
+                    let page = try await PDFMetalDocument(data: source).pageImage(page: 1, width: 160)
+                    let pixels = try XCTUnwrap(page.dataProvider?.data) as Data
+                    var red = 0, black = 0, blue = 0
+                    for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i + 1] < 80 {
+                        if pixels[i] < 80 && pixels[i + 2] > 180 { red += 1 }
+                        if pixels[i] < 80 && pixels[i + 2] < 80 { black += 1 }
+                        if pixels[i] > 180 && pixels[i + 2] < 80 { blue += 1 }
+                    }
+                    return (red, black, blue)
+                }
+                let kept = try redact(data, outside)
+                let removed = try redact(data, hit)
+                XCTAssertEqual(try program(kept).resources.images.count, 1)
+                XCTAssertTrue(try program(removed).resources.images.isEmpty)
+                let color = try await counts(kept)
+                let neighbor = try await counts(removed)
+                XCTAssertGreaterThan(color.red, 100)
+                XCTAssertEqual(neighbor.red, 0)
+                XCTAssertGreaterThan(neighbor.black, 5)
+                if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    let stem = cid ? "cid" : "simple"
+                    try kept.write(to: URL(fileURLWithPath: dir).appendingPathComponent("strike-\(stem)-kept.pdf"))
+                    try removed.write(to: URL(fileURLWithPath: dir).appendingPathComponent("strike-\(stem)-removed.pdf"))
+                }
+                let a = cid ? "<0024>" : "(A)"
+                for mode in [1, 2, 4, 5, 6, 7] {
+                    let source = fixture("""
+                        q 2 w BT /F 16 Tf \(mode) Tr 20 30 Td \(a) Tj ET
+                        \(mode >= 4 ? "0 0 1 rg 8 10 80 60 re f" : "") Q
+                        """, font: font, cid: cid)
+                    let stroke = [1, 2, 5, 6].contains(mode)
+                    let edge = CGRect(x: 19.2, y: 36, width: 0.25, height: 1)
+                    for page in [source, try redact(source, outside)] {
+                        let ink = try await counts(page)
+                        XCTAssertEqual(ink.blue > 500, mode >= 4)
+                        XCTAssertEqual(ink.red > 500, mode == 2)
+                        XCTAssertEqual(ink.black > 25, stroke)
+                    }
+                    let blank = try redact(source, stroke ? edge : hit)
+                    XCTAssertTrue(try program(blank).resources.images.isEmpty)
+                    let ink = try await counts(blank)
+                    XCTAssertEqual(ink.red + ink.blue + ink.black, 0, "mode \(mode)")
+                }
                 let renderer = try PDFMetalDocument(data: data)
                 for width: CGFloat in [160, 1440] {
                     let rendered = try await renderer.pageImage(page: 1, width: width)

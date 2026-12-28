@@ -345,7 +345,7 @@ extension PageProgram {
                     let retained = CGMutablePath()
                     for glyph in glyphs {
                         let path = try GraphicsCG.path(glyph.path)
-                        var bounds = path.boundingBoxOfPath
+                        var bounds = path.boundingBoxOfPath.union(glyph.bitmapBounds ?? .null)
                         if let pen = glyph.pen {
                             bounds = try bounds.union(strokePath(path, pen, glyph.space).boundingBoxOfPath)
                         }

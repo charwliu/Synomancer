@@ -174,6 +174,22 @@ def page_order(path):
 def decoded(path, ref):
     return subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(path)])
 
+for kind in ("simple", "cid"):
+    for state in ("kept", "removed"):
+        path = Path(sys.argv[1]) / f"strike-{kind}-{state}.pdf"
+        doc = subprocess.check_output(["qpdf", "--json", str(path)])
+        assert all(key not in doc for key in (b'"/Font"', b'"/FontFile2"', b'"/Prev"')), path
+        page, = json.loads(doc)["pages"]
+        tokens = b" ".join(decoded(path, ref) for ref in page["contents"]).split()
+        assert b"BT" not in tokens and b"c" in tokens, path
+        if state == "kept":
+            image, = page["images"]
+            assert (image["width"], image["height"]) == (16, 16)
+            assert decoded(path, image["object"]) == bytes.fromhex("ff0000") * 256
+        else:
+            assert not page["images"] and b'"/Image"' not in doc, path
+print("Verified whole bitmap glyph deletion and retained native RGB strikes")
+
 for suffix in ("4", "5", "6", "7", "image"):
     path = Path(sys.argv[1]) / f"text-clip-{suffix}.pdf"
     doc = subprocess.check_output(["qpdf", "--json", str(path)])

@@ -70,6 +70,7 @@ public struct PageSpan: Sendable {
 }
 
 struct TextClipGlyph: Sendable {
+    let bitmapBounds: CGRect?
     let path: [PathElement2D]
     let pen: StrokeStyle?
     let space: PDFStrokeSpace?

@@ -69,6 +69,7 @@ final class Interpreter {
     var spans = [PageSpan]()
     var spanStreams = [Int: Stream]()
     var images = [ImageResource]()
+    var strikes = [StrikeKey: Strike]()
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [Dict: PageFont]()
     var profiles = [Stream: CGColorSpace]()
@@ -141,6 +142,19 @@ final class Interpreter {
             let toPage = text.concatenating(state.ctm)
             let linear = Affine2D(a: basis.a, b: basis.b, c: basis.c, d: basis.d, tx: 0, ty: 0)
             var ink = [PositionedGlyph]()
+            func flushInk() throws {
+                guard !ink.isEmpty else { return }
+                defer { ink = [] }
+                outlines.faces[face] = FontFace(id: face, metrics: font.metrics)
+                let run = try GlyphRun(
+                    font: face, fontSize: 1, glyphs: ink, orientation: vertical ? .verticalRightToLeft : .horizontal,
+                    runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
+                let stroke = state.strokesText
+                let pen = stroke ? try strokeStyle() : nil
+                let paint = try Paint(fill: state.textMode & 3 == 1 ? nil : state.fill,
+                                      stroke: stroke ? state.stroke : nil, style: pen?.style)
+                try appendDrawing(.text(run, paint), space: pen?.space)
+            }
             for item in items {
                 switch item {
                 case .value(let n):
@@ -186,8 +200,41 @@ final class Interpreter {
                         segments += outline?.count ?? 0
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
                         glyphs.append(PageGlyph(code: code & 65535, id: id, transform: t, visible: visible))
-                        if vector, outline == nil { throw PDFUnsupported("bitmap text stroke or clip") }
-                        if clips, let outline {
+                        var clipOutline = outline
+                        var bitmapBounds: CGRect?
+                        // Screen fills can choose their strike at replay time. For clipping,
+                        // stroking and native export freeze its pixels and geometry together.
+                        let freezeBitmap = outline == nil && (vector || scale == nil) && (visible || clips)
+                        if freezeBitmap {
+                            try flushInk()
+                            let source = try require(font.source)
+                            outlines.faces[face] = FontFace(id: face, metrics: font.metrics)
+                            outlines.strikes[face, default: .init(source: source, glyphs: [])].glyphs.insert(id)
+                            let bitmap = try strike(id, face: face, transform: t, needsContour: vector)
+                            clipOutline = bitmap.contour
+                            segments += clipOutline?.count ?? 0
+                            guard segments <= 1_500_000 else { throw PDFUnsupported("bitmap contour budget") }
+                            let first = commands.count
+                            let placement = bitmap.placement.concatenating(t)
+                            bitmapBounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(placement)
+                            if visible, state.textMode & 3 != 1 {
+                                guard case .solid(let color) = state.fill else { throw PDFUnsupported("bitmap fill") }
+                                try appendPaint(.image(bitmap.image, GraphicsCG.transform(placement), false),
+                                                opacity: color.components.w)
+                            }
+                            if visible, state.strokesText, let contour = bitmap.contour, !contour.isEmpty {
+                                var matrix = t
+                                let path = try require(GraphicsCG.path(contour).copy(using: &matrix))
+                                let pen = try strokeStyle()
+                                let paint = try Paint(fill: nil, stroke: state.stroke, style: pen.style)
+                                try appendDrawing(.path(GraphicsCG.path(path), paint), space: pen.space)
+                            }
+                            // Redact fill and stroke together, including their transparency groups.
+                            if commands.count > first, scale == nil, maskDepth == 0, type3Stencil == nil {
+                                procedureRanges[first] = commands.count
+                            }
+                        }
+                        if clips, let outline = clipOutline {
                             if textClip == nil { textClip = CGMutablePath() }
                             if !outline.isEmpty {
                                 let path = try GraphicsCG.path(outline)
@@ -198,12 +245,13 @@ final class Interpreter {
                                     var transform = t
                                     let glyph = try require(path.copy(using: &transform))
                                     let pen = state.strokesText ? try strokeStyle() : nil
-                                    clipGlyphs.append(TextClipGlyph(path: try GraphicsCG.path(glyph),
+                                    clipGlyphs.append(TextClipGlyph(bitmapBounds: bitmapBounds,
+                                                                    path: try GraphicsCG.path(glyph),
                                                                     pen: pen?.style, space: pen?.space))
                                 }
                             }
                         }
-                        if visible && outline?.isEmpty != true {
+                        if visible && !freezeBitmap && outline?.isEmpty != true {
                             if let outline {
                                 outlines.paths[face, default: [:]][id] = outline
                             } else if batch == nil, let source = font.source {
@@ -233,17 +281,7 @@ final class Interpreter {
                 default: throw PDFUnsupported("TJ item")
                 }
             }
-            if !ink.isEmpty {
-                outlines.faces[face] = FontFace(id: face, metrics: font.metrics)
-                let run = try GlyphRun(
-                    font: face, fontSize: 1, glyphs: ink, orientation: vertical ? .verticalRightToLeft : .horizontal,
-                    runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
-                let stroke = state.strokesText
-                let pen = stroke ? try strokeStyle() : nil
-                let paint = try Paint(fill: state.textMode & 3 == 1 ? nil : state.fill,
-                                      stroke: stroke ? state.stroke : nil, style: pen?.style)
-                try appendDrawing(.text(run, paint), space: pen?.space)
-            }
+            try flushInk()
         }
         func arity(_ n: Int) throws {
             guard args.count == n else { throw PDFUnsupported("operand count") }
