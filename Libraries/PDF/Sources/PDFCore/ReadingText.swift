@@ -38,21 +38,34 @@ struct ReadingGlyph {
     let matrix: CGAffineTransform
 
     init(
-        text: String?, face: ReadingFace, transform t: CGAffineTransform, width: CGFloat, ascent: CGFloat, descent: CGFloat, visible: Bool
+        text: String?, face: ReadingFace, transform t: CGAffineTransform, width: CGFloat, ascent: CGFloat, descent: CGFloat, visible: Bool,
+        vertical: VerticalMetrics.Entry? = nil
     ) throws {
         self.text = text
         style = ReadingStyle(face: face, size: min(4096, max(0.1, hypot(t.c, t.d))))
-        matrix = t
-        start = CGPoint.zero.applying(t)
-        end = CGPoint(x: width, y: 0).applying(t)
         let top = ascent > 0 ? -ascent : -0.8
         let bottom = descent > 0 ? descent : 0.2
         let right = width == 0 ? 0.25 : width
-        quad = PDFTextQuad(
-            topLeft: CGPoint(x: 0, y: top).applying(t),
-            topRight: CGPoint(x: right, y: top).applying(t),
-            bottomRight: CGPoint(x: right, y: bottom).applying(t),
-            bottomLeft: CGPoint(x: 0, y: bottom).applying(t), visible: visible)
+        let tl = CGPoint(x: 0, y: top).applying(t)
+        let tr = CGPoint(x: right, y: top).applying(t)
+        let br = CGPoint(x: right, y: bottom).applying(t)
+        let bl = CGPoint(x: 0, y: bottom).applying(t)
+        if let vertical {
+            // The glyph itself stays upright. Reading order and selection edges follow the column.
+            let direction: CGFloat = vertical.advance > 0 ? -1 : 1
+            matrix = CGAffineTransform(a: 0, b: direction, c: -direction, d: 0,
+                                       tx: vertical.x / 1000, ty: -vertical.y / 1000).concatenating(t)
+            start = CGPoint.zero.applying(matrix)
+            end = CGPoint(x: abs(vertical.advance) / 1000, y: 0).applying(matrix)
+            quad = direction > 0
+                ? PDFTextQuad(topLeft: tr, topRight: br, bottomRight: bl, bottomLeft: tl, visible: visible)
+                : PDFTextQuad(topLeft: bl, topRight: tl, bottomRight: tr, bottomLeft: br, visible: visible)
+        } else {
+            matrix = t
+            start = CGPoint.zero.applying(t)
+            end = CGPoint(x: width, y: 0).applying(t)
+            quad = PDFTextQuad(topLeft: tl, topRight: tr, bottomRight: br, bottomLeft: bl, visible: visible)
+        }
         guard quad.points.allSatisfy({ abs($0.x) <= 1e9 && abs($0.y) <= 1e9 }) else {
             throw PDFUnsupported("text coordinates")
         }

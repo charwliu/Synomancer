@@ -1,13 +1,16 @@
 import Foundation
 
-/// Horizontal embedded CMaps. A one-byte code and a two-byte code with a leading
+/// Embedded CMaps. A one-byte code and a two-byte code with a leading
 /// zero can have different CIDs and Unicode values. Keep length in the lookup key.
 struct CIDEncoding {
     static let single = 1 << 16
     private(set) var cids = [Int: Int]()
     private var lengths = [UInt8](repeating: 0, count: 256)
 
-    init(_ bytes: Data) throws {
+    private(set) var vertical = false
+
+    init(_ bytes: Data, writingMode: Int? = nil) throws {
+        var mode = writingMode
         guard bytes.count <= 4 << 20 else { throw PDFUnsupported("encoding CMap size") }
         try bytes.withUnsafeBytes { raw in
             var lexer = Lexer(data: raw)
@@ -22,7 +25,11 @@ struct CIDEncoding {
                 try Task.checkCancellation()
                 defer { previous = token }
                 if case .name("WMode") = token {
-                    guard case .value(0) = try lexer.next() else { throw PDFUnsupported("vertical CMap") }
+                    guard case .value(let n) = try lexer.next(), let value = Int(exactly: n),
+                          value == 0 || value == 1, mode == nil || value == mode else {
+                        throw PDFUnsupported("CMap writing mode")
+                    }
+                    mode = value
                     continue
                 }
                 guard case .op(let op) = token else { continue }
@@ -62,6 +69,7 @@ struct CIDEncoding {
                 throw PDFUnsupported("encoding outside CMap codespace")
             }
         }
+        vertical = mode == 1
     }
 
     func length(_ first: UInt8) -> Int { Int(lengths[Int(first)]) }
@@ -80,6 +88,14 @@ extension PageFont {
 
     func width(for code: Int) -> Double {
         widths[cidEncoding?.cids[code] ?? code] ?? defaultWidth
+    }
+
+    func verticalMetric(for code: Int) -> VerticalMetrics.Entry? {
+        verticalMetrics?.metric(cidEncoding?.cids[code] ?? code, width: width(for: code))
+    }
+
+    func displacement(for code: Int) -> Double {
+        verticalMetric(for: code)?.advance ?? width(for: code)
     }
 
     func isWordSpace(_ code: Int) -> Bool { simple ? code == 32 : code == CIDEncoding.single + 32 }

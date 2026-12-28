@@ -91,7 +91,7 @@ final class CorrectionIndex {
             let old = run.codes[i]
             if c == run.characters[i] { encoded.append(old); continue }
             guard let new = reverse[c], !ambiguous.contains(c), font.isWordSpace(new) == font.isWordSpace(old),
-                font.width(for: old) == font.width(for: new),
+                font.displacement(for: old) == font.displacement(for: new),
                 let (glyph, _) = try? font.glyph(new, darken: false, batch: nil), glyph.value != 0
             else { throw PDFUnsupported("unavailable or different-width glyph") }
             encoded.append(new)
@@ -179,7 +179,7 @@ extension CorrectionIndex.Run {
     /// Distances are in thousandths of an em, before the horizontal scale.
     private func width(_ code: Int) -> CGFloat {
         let extra = spacing + (font.isWordSpace(code) ? word : 0)
-        return font.width(for: code) + extra * 1000 / size
+        return font.displacement(for: code) + extra * 1000 / size
     }
 
     func replacement(_ value: String, alphabet: ([Character: Int], Set<Character>)) throws -> Data {
@@ -219,6 +219,14 @@ extension CorrectionIndex.Run {
             encoded += font.encodedHex(code)
         }
         let available = original - leading
+        if font.verticalMetrics != nil {
+            // Tz scales the cross-axis in a vertical font. Keep the original size and
+            // compensate unused column length before the following operator.
+            guard advance * available > 0, abs(advance) <= abs(available) + 0.00001 else {
+                throw PDFUnsupported("replacement exceeds vertical run")
+            }
+            return try Data("\n[\(number(-leading)) <\(encoded)> \(number(advance - available))] TJ\n".utf8)
+        }
         guard advance > 0, available > 0 else { throw PDFUnsupported("nonpositive text width") }
         let scale = min(1, available / advance)
         guard scale >= 0.5 else { throw PDFUnsupported("replacement exceeds twice the original width") }

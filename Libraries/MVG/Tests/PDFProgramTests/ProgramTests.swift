@@ -314,12 +314,96 @@ final class ProgramTests: XCTestCase {
                       "\(space) 1 begincidrange <01> <02> 65535 endcidrange",
                       "\(space) 2 begincidchar <01> 3 <01> 4 endcidchar",
                       "\(space) 1 begincodespacerange <0100> <01FF> endcodespacerange 1 begincidchar <01> 1 endcidchar",
-                      "/WMode 1 def \(space) 1 begincidchar <01> 3 endcidchar"] {
+                      "/WMode 2 def \(space) 1 begincidchar <01> 3 endcidchar"] {
             XCTAssertThrowsError(try CIDEncoding(Data(input.utf8)), input)
         }
     }
 
     #if os(macOS)
+    @MainActor func testVerticalCIDOriginsSelectionAndEditing() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        let metrics = "/DW2 [900 -1200] /W2 [36 [-1000 250 800] 37 37 -1100 500 700]"
+        func sample(_ mode: String, _ content: String, geometry: String, rotation: Int = 0) -> Data {
+            let embedded = mode == "11 0 R"
+            let encoding = "begincmap /WMode 1 def 1 begincodespacerange <20> <7F> endcodespacerange 1 begincidrange <41> <43> 36 endcidrange endcmap"
+            let unicode = embedded ? "1 beginbfrange <41> <43> <0041> endbfrange"
+                                   : "1 beginbfrange <0024> <0026> <0041> endbfrange"
+            return fixture("BT /T 10 Tf 80 Tz 1 Tc 1 Ts \(content) ET", rotation: rotation,
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding \(mode) /ToUnicode 12 0 R
+                    /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 600 \(geometry)
+                    /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                    /FontDescriptor << /Type /FontDescriptor /FontName /ArialMT /Flags 4 /FontBBox [-665 -325 2000 1040]
+                    /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 /FontFile2 7 0 R >> >>] >>
+                    """,
+                    "<< /Length \(encoding.utf8.count) >>\nstream\n\(encoding)\nendstream",
+                    "<< /Length \(unicode.utf8.count) >>\nstream\n\(unicode)\nendstream"
+                ])
+        }
+        let control = sample("/Identity-H", "42 54 Td <0024> Tj -2 -9 Td <0025> Tj 1.6 -12 Td <0026> Tj 0.4 -10 Td <0024> Tj", geometry: "")
+        let defaults = try program(sample("/Identity-V", "44 62 Td <00240025> Tj", geometry: ""))
+        XCTAssertEqual(defaults.glyphs[0].transform.tx, 33.6, accuracy: 0.00001)
+        XCTAssertEqual(defaults.glyphs[0].transform.ty, 15.8, accuracy: 0.00001)
+        XCTAssertEqual(defaults.glyphs[1].transform.ty, 24.8, accuracy: 0.00001)
+        let reference = try program(control)
+        let image = try await PDFMetalDocument(data: control).pageImage(page: 1, width: 320)
+        let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+        for mode in ["/Identity-V", "11 0 R"] {
+            let content = mode == "/Identity-V" ? "44 62 Td [<0024> 100 <00250026>] TJ <0024> Tj"
+                                                : "44 62 Td [(A) 100 (BC)] TJ (A) Tj"
+            let data = sample(mode, content, geometry: metrics)
+            let parsed = try program(data)
+            XCTAssertEqual(parsed.glyphs.count, 4)
+            for (got, expected) in zip(parsed.glyphs, reference.glyphs) {
+                XCTAssertEqual(got.id, expected.id)
+                XCTAssertEqual(got.transform.tx, expected.transform.tx, accuracy: 0.00001)
+                XCTAssertEqual(got.transform.ty, expected.transform.ty, accuracy: 0.00001)
+            }
+            let rendered = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            XCTAssertEqual(try XCTUnwrap(rendered.dataProvider?.data) as Data, pixels)
+            for angle in [0, 90, 180, 270] {
+                let rotated = sample(mode, content, geometry: metrics, rotation: angle)
+                let reader = try PDFReadingDocument(data: rotated)
+                let hits = try await reader.find("ABCA")
+                let hit = try XCTUnwrap(hits.first)
+                let pieces = try await reader.selection(from: hit.start, to: hit.end)
+                let quads = pieces.flatMap(\.quads)
+                XCTAssertEqual(quads.count, 4)
+                let geometry = try program(rotated).geometry
+                for (quad, glyph) in zip(quads, reference.glyphs) {
+                    let box = quad.points.map { $0.applying(geometry.userToPage.inverted()) }
+                    XCTAssertEqual(box[0].x, box[1].x, accuracy: 0.00001)
+                    XCTAssertGreaterThan(box[0].y, box[1].y)
+                    XCTAssertEqual(box[3].x, glyph.transform.tx + 8, accuracy: 0.00001)
+                }
+            }
+            let moving = try PDFEditingDocument(data: data)
+            let objects = try await moving.pageObjects(page: 1)
+            XCTAssertEqual(objects.count, 2)
+            try await moving.moveObjects([XCTUnwrap(objects.first)], by: CGSize(width: 5, height: 2))
+            let moved = try program(await moving.data)
+            XCTAssertEqual(moved.glyphs.first?.transform.tx, parsed.glyphs[0].transform.tx + 5)
+            XCTAssertEqual(moved.glyphs.first?.transform.ty, parsed.glyphs[0].transform.ty + 2)
+            XCTAssertEqual(moved.glyphs.last?.transform, parsed.glyphs.last?.transform)
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.replaceBodyText([(run: XCTUnwrap(runs.first), text: "B")])
+            let saved = await editor.data
+            let changed = try program(saved)
+            XCTAssertEqual(changed.glyphs.map { $0.id.value }, [37, 36])
+            XCTAssertEqual(changed.glyphs.last?.transform, parsed.glyphs.last?.transform)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let file = mode == "/Identity-V" ? "vertical-identity.pdf" : "vertical-map.pdf"
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent(file))
+            }
+        }
+        for invalid in ["/DW2 [800]", "/W2 [36 [1 2]]", "/W2 [36 35 -1000 500 880]",
+                        "/W2 [36 [-1000 0 0] 36 37 -1000 500 880]"] {
+            XCTAssertThrowsError(try program(sample("/Identity-V", "44 62 Td <0024> Tj", geometry: invalid)))
+        }
+    }
+
     @MainActor func testMixedCIDEncodingAndOpenTypeRoundTrip() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         let encoding = """

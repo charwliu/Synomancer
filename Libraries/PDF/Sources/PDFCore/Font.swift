@@ -14,6 +14,7 @@ final class PageFont {
     private var cffIDs: [UInt16: UInt16]?
     private var cidMap: Data?
     var cidEncoding: CIDEncoding?
+    var verticalMetrics: VerticalMetrics?
     var unicode: [Int: String]?
     var encoding = String.Encoding.windowsCP1252
     var outlines = [Int: (GlyphID, [PathElement2D])]()
@@ -113,13 +114,19 @@ final class PageFont {
             guard name(root, "Subtype") == "Type0",
                 let a = list(root, "DescendantFonts"), CGPDFArrayGetDictionary(a, 0, &descendant)
             else { throw PDFUnsupported("font subtype or CMap") }
-            if name(root, "Encoding") != "Identity-H" {
-                guard let encoding = stream(root, "Encoding"), let fields = CGPDFStreamGetDictionary(encoding),
-                      !has(fields, "UseCMap"), try !has(fields, "WMode") || integer(fields, "WMode") == 0
-                else { throw PDFUnsupported("font encoding CMap") }
-                cidEncoding = try CIDEncoding(decoded(encoding))
-            }
             font = try require(descendant)
+            switch name(root, "Encoding") {
+            case "Identity-H": break
+            case "Identity-V": verticalMetrics = try VerticalMetrics(font)
+            default:
+                guard let encoding = stream(root, "Encoding"), let fields = CGPDFStreamGetDictionary(encoding),
+                      !has(fields, "UseCMap") else { throw PDFUnsupported("font encoding CMap") }
+                let mode = try has(fields, "WMode") ? integer(fields, "WMode") : nil
+                guard mode == nil || mode == 0 || mode == 1 else { throw PDFUnsupported("CMap writing mode") }
+                let mapping = try CIDEncoding(decoded(encoding), writingMode: mode)
+                cidEncoding = mapping
+                if mapping.vertical { verticalMetrics = try VerticalMetrics(font) }
+            }
             var dw: CGFloat = 1000
             if CGPDFDictionaryGetNumber(font, "DW", &dw) { defaultWidth = dw }
             if let w = list(font, "W") {
@@ -158,11 +165,12 @@ final class PageFont {
                 unitsPerEm: 1000, ascent: max(0, ascent / 1000), descent: max(0, -descent / 1000), leading: 0,
                 capHeight: nil, xHeight: nil)
         }
+        let mappingCost = (cidEncoding?.cids.count ?? 0) * 40 + (verticalMetrics?.cost ?? 0)
         if mappedType1 {
             source = nil
             darkened = nil
             darkFace = nil
-            byteCount = 0
+            byteCount = mappingCost
             metrics = try descriptorMetrics()
             return
         }
@@ -174,7 +182,7 @@ final class PageFont {
             source = nil
             darkened = nil
             darkFace = nil
-            byteCount = 0
+            byteCount = mappingCost
             metrics = try descriptorMetrics()
             return
         }
@@ -203,7 +211,7 @@ final class PageFont {
                 throw PDFUnsupported("CIDToGIDMap")
             }
         }
-        byteCount = bytes.count + (cidMap?.count ?? 0) + (cidEncoding?.cids.count ?? 0) * 40
+        byteCount = bytes.count + (cidMap?.count ?? 0) + mappingCost
         let fonts = try HBFonts(files: [], embedded: [bytes])
         // CID CFF body fonts benefit from symmetric stem darkening.
         // Use a separate face so the original instance and PDF metrics stay intact.

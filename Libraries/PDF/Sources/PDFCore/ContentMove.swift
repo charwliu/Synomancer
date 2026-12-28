@@ -19,6 +19,10 @@ public struct PDFPageObject: Identifiable, Sendable {
 }
 
 final class MovementIndex {
+    struct VerticalPosition {
+        let before, after, line: CGAffineTransform
+    }
+
     struct Item {
         let bytes: Range<Int>
         let glyphs: Range<Int>
@@ -27,6 +31,7 @@ final class MovementIndex {
         let kind: PDFPageObject.Kind
         let advance: CGFloat
         let rise: CGFloat
+        let vertical: VerticalPosition?
 
         // The TJ displacement is scaled by font size. Six decimals can place
         // an integral device coordinate just below a raster phase boundary.
@@ -42,6 +47,18 @@ final class MovementIndex {
             let x = offset.width * inverse.a + offset.height * inverse.c
             let y = offset.width * inverse.b + offset.height * inverse.d
             if case .text = kind {
+                if let vertical {
+                    // Tm changes both text matrices. Restore the original line, then
+                    // use a vertical TJ adjustment to recover the post-show cursor.
+                    func set(_ m: CGAffineTransform) throws -> String {
+                        try [m.a, m.b, m.c, m.d, m.tx, m.ty].map(coordinate).joined(separator: " ") + " Tm"
+                    }
+                    let cursor = vertical.after.concatenating(vertical.line.inverted())
+                    guard abs(cursor.tx) < 0.000001 else { throw PDFUnsupported("mixed-axis text cursor") }
+                    let shifted = vertical.before.translatedBy(x: x, y: y)
+                    let restore = try coordinate(-1000 * cursor.ty / advance)
+                    return try ("\n\(set(shifted))\n", "\n\(set(vertical.line)) [\(restore)] TJ\n")
+                }
                 // TJ advances the current text position without changing the line
                 // matrix. Undo the extra advance and restore the previous rise.
                 let shift = -1000 * x / advance
@@ -55,9 +72,10 @@ final class MovementIndex {
     var items = [Item]()
 
     func add(bytes: Range<Int>, glyphs: Range<Int>, matrix: CGAffineTransform, bounds: CGRect,
-             kind: PDFPageObject.Kind, advance: CGFloat = 0, rise: CGFloat = 0) {
+             kind: PDFPageObject.Kind, advance: CGFloat = 0, rise: CGFloat = 0,
+             vertical: VerticalPosition? = nil) {
         items.append(Item(bytes: bytes, glyphs: glyphs, matrix: matrix, bounds: bounds,
-                          kind: kind, advance: advance, rise: rise))
+                          kind: kind, advance: advance, rise: rise, vertical: vertical))
     }
 }
 

@@ -96,8 +96,9 @@ final class Interpreter {
             )
             .concatenating(text).concatenating(state.ctm)
             let ppem = basis.d * (scale?.height ?? 0)
-            // Hint horizontal body text only. Preserve continuous placement
+            // Hint upright glyphs in either writing mode. Preserve continuous placement
             // for rotations, extreme zoom, and the unscaled semantic program.
+            let vertical = font.verticalMetrics != nil
             let upright = basis.b == 0 && basis.c == 0 && basis.a > 0 && ppem > 0 && ppem <= 64
             let darken = font.darkFace != nil && upright
             // System faces share a scope, embedded subsets each own a distinct scope.
@@ -116,32 +117,35 @@ final class Interpreter {
             var ink = [PositionedGlyph]()
             for item in items {
                 switch item {
-                case .value(let n): text = text.translatedBy(x: -n / 1000 * state.size * state.horizontal, y: 0)
+                case .value(let n):
+                    let shift = -n / 1000 * state.size
+                    text = text.translatedBy(x: vertical ? 0 : shift * state.horizontal, y: vertical ? shift : 0)
                 case .bytes(let bytes):
                     var i = 0
                     while i < bytes.count {
                         let code = try font.nextCode(bytes, at: &i)
                         if glyphCount % 256 == 0 { try Task.checkCancellation() }
+                        let metric = font.verticalMetric(for: code)
                         let t = CGAffineTransform(
-                            a: state.size * state.horizontal, b: 0, c: 0, d: -state.size, tx: 0, ty: state.rise
-                        )
-                        .concatenating(text).concatenating(state.ctm)
+                            a: state.size * state.horizontal, b: 0, c: 0, d: -state.size,
+                            tx: -(metric?.x ?? 0) * state.size * state.horizontal / 1000,
+                            ty: state.rise - (metric?.y ?? 0) * state.size / 1000
+                        ).concatenating(text).concatenating(state.ctm)
                         guard glyphCount < 50000 else { throw PDFUnsupported("glyph budget") }
-
-                        let advance =
-                            font.width(for: code) * state.size / 1000 + state.spacing
-                            + (font.isWordSpace(code) ? state.word : 0)
+                        let advance = (metric?.advance ?? font.width(for: code)) * state.size / 1000
+                            + state.spacing + (font.isWordSpace(code) ? state.word : 0)
+                        let dx = vertical ? 0 : advance * state.horizontal
+                        let dy = vertical ? advance : 0
+                        text = text.translatedBy(x: dx, y: dy)
                         if reading {
                             let width = font.width(for: code) / 1000
                             records.append(try ReadingGlyph(text: font.text(code), face: font.readingFace, transform: t, width: width,
-                                ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible))
-                            text = text.translatedBy(x: advance * state.horizontal, y: 0)
+                                ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible, vertical: metric))
                             continue
                         }
                         if font.source == nil {
                             guard !state.visible else { throw PDFUnsupported("visible text requires glyph outlines") }
                             glyphs.append(PageGlyph(code: code & 65535, id: GlyphID(UInt32(font.cidEncoding?.cids[code] ?? code)), transform: t, visible: false))
-                            text = text.translatedBy(x: advance * state.horizontal, y: 0)
                             continue
                         }
                         let (id, outline) = try font.glyph(code, darken: darken, batch: batch)
@@ -171,10 +175,9 @@ final class Interpreter {
                                 PositionedGlyph(
                                     id: id, position: position,
                                     advance: Point2D(
-                                        x: advance * state.horizontal * toPage.a,
-                                        y: advance * state.horizontal * toPage.b), transform: linear))
+                                        x: dx * toPage.a + dy * toPage.c,
+                                        y: dx * toPage.b + dy * toPage.d), transform: linear))
                         }
-                        text = text.translatedBy(x: advance * state.horizontal, y: 0)
                     }
                 default: throw PDFUnsupported("TJ item")
                 }
@@ -182,7 +185,7 @@ final class Interpreter {
             if !ink.isEmpty {
                 outlines.faces[face] = FontFace(id: face, metrics: font.metrics)
                 let run = try GlyphRun(
-                    font: face, fontSize: 1, glyphs: ink, orientation: .horizontal,
+                    font: face, fontSize: 1, glyphs: ink, orientation: vertical ? .verticalRightToLeft : .horizontal,
                     runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
                 commands.append(.text(run, try Paint(fill: state.fill)))
             }
@@ -213,6 +216,7 @@ final class Interpreter {
                 }
             }
             let firstGlyph = glyphCount
+            let beforeText = text
             let start = operandStart
             operandStart = lexer.i
             ordinal += 1
@@ -454,8 +458,12 @@ final class Interpreter {
                     label += glyph.text ?? "�"
                     for point in glyph.quad.points { bounds = bounds.union(CGRect(origin: point, size: .zero)) }
                 }
+                let vertical = state.font?.verticalMetrics == nil ? nil
+                    : MovementIndex.VerticalPosition(before: beforeText, after: text, line: line)
                 movement.add(bytes: start..<lexer.i, glyphs: range, matrix: text.concatenating(state.ctm),
-                             bounds: bounds, kind: .text(label), advance: state.size * state.horizontal, rise: state.rise)
+                             bounds: bounds, kind: .text(label),
+                             advance: vertical == nil ? state.size * state.horizontal : state.size,
+                             rise: state.rise, vertical: vertical)
             }
             args.removeAll(keepingCapacity: true)
         }
