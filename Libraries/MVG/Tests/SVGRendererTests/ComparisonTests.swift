@@ -6994,6 +6994,56 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallTranslucentMarkerCoverage() async throws {
+        // painting/shape-rendering/path-with-marker.svg. Remove the star's
+        // fill and frame to isolate all five half-pixel marker placements.
+        let drawing = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200">
+          <marker id="m" refX="10" refY="10" markerWidth="20" markerHeight="20">
+            <circle cx="10" cy="10" r="6" fill="#39d" opacity=".8"/>
+          </marker>
+          <path d="M100 15l50 160-130-100 160 0-130 100" fill="none"
+                marker-start="url(#m)" marker-mid="url(#m)" marker-end="url(#m)"
+                shape-rendering="optimizeSpeed"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "small-marker", replayRegions: [
+            PixelRegion(x: 231, y: 19, width: 39, height: 38),
+            PixelRegion(x: 109, y: 417, width: 283, height: 41)
+        ])
+        // Integrate horizontal disk chords independently of cubic flattening.
+        var expected = [UInt8](repeating: 0, count: 500 * 500 * 4)
+        for (cx, row) in [(250, 37), (375, 437), (50, 187), (450, 187), (125, 437)] {
+            for y in (row - 15)...(row + 15) {
+                var coverage = [Double](repeating: 0, count: 30)
+                for sample in 0..<128 {
+                    let dy = Double(y - row) + (Double(sample) + 0.5) / 128 - 0.5
+                    let halfWidth = sqrt(max(0, 225 - dy * dy))
+                    for i in coverage.indices {
+                        let left = Double(i - 15)
+                        coverage[i] += max(0, min(left + 1, halfWidth) - max(left, -halfWidth)) / 128
+                    }
+                }
+                for i in coverage.indices {
+                    let offset = 4 * (500 * y + cx - 15 + i)
+                    for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                        expected[offset + c] = UInt8((value * 0.8 * coverage[i]).rounded())
+                    }
+                }
+            }
+        }
+        for pixels in [try system(drawing, 500, 500), metal] {
+            var peak = [Int](repeating: 0, count: 4)
+            for i in expected.indices {
+                peak[i % 4] = max(peak[i % 4], abs(Int(pixels[i]) - Int(expected[i])))
+            }
+            print("small marker peak", peak)
+            for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * 0.8 * sqrt(2.0) / 16)))
+            }
+        }
+    }
+
     func testLargeCircularClipCoverage() async throws {
         // For the viewport disk, the intersections with the square have
         // offsets 150 and 200 from its center (a 3:4:5 triangle).

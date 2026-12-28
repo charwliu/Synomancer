@@ -301,13 +301,13 @@ extension Planner {
             return children
         }
         let region = try GraphicsCG.rect(group.region)
-        // Keep the device grid for fractional filter extents. Rescaling to a rounded
+        // Keep the device grid for fractional group and filter extents. Rescaling to a rounded
         // bitmap and back would blur even the untouched axis of a one-axis filter.
         var rect = region
         var pixels: CGSize?
         if device.b == 0, device.c == 0, device.a != 0, device.d != 0 {
             let aligned = region.applying(device).integral
-            if !group.filters.isEmpty || group.filterOptions.outputIsCropped { pixels = aligned.size }
+            pixels = aligned.size
             rect = aligned.applying(device.inverted())
         }
         func layerSurface() throws -> CGContext {

@@ -475,6 +475,9 @@ private extension VectorPath {
         // For ordinary page disks, limit the cubic quarter-circle's radial
         // overshoot (~0.000273 R) to 1/32 pixel: chord <= 160, R <= 113.14.
         let pageDisk = usage == .fill && pageFill
+        // Small disks inside opacity groups (including marker instances)
+        // still expose chord error after compositing.
+        let minCircularChord: Float = usage == .translucentGroup ? 16 : 32
         var circularCoverage = usage != .fill || coverageInput || pageDisk
         var from = start
         for command in commands[1...4] {
@@ -487,7 +490,7 @@ private extension VectorPath {
             let span2 = squaredSpan(chord)
             if span2 < minimumChord * minimumChord { longChords = false }
             if circularCoverage {
-                circularCoverage = span2 >= 32 * 32 && (!pageDisk || span2 <= 160 * 160)
+                circularCoverage = span2 >= minCircularChord * minCircularChord && (!pageDisk || span2 <= 160 * 160)
                     && circularHandles(a - from, end - b, transform)
             }
             from = end
