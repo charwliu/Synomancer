@@ -127,7 +127,8 @@ public struct PageProgram: Sendable {
     init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
          annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect]) throws {
         self.geometry = geometry
-        let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts)
+        let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts,
+                                        printing: annotations == .print)
         let d = try require(page.dictionary)
         if annotations != .omitted, has(d, "Annots") {
             try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
@@ -174,7 +175,8 @@ public struct PageProgram: Sendable {
 
     static func interpret(_ page: CGPDFPage, _ geometry: PageGeometry, _ cache: PageFontCache,
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
-                          movement: MovementIndex? = nil, redactionCuts: [CGRect] = []) throws -> Interpreter {
+                          movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
+                          printing: Bool = false) throws -> Interpreter {
         let d = try require(page.dictionary)
         var parent: Dict? = d
         for _ in 0..<64 {
@@ -185,7 +187,7 @@ public struct PageProgram: Sendable {
             cache: cache, page: page,
             scale: pixels.map {
                 CGSize(width: $0.width / geometry.size.width, height: $0.height / geometry.size.height)
-            })
+            }, printing: printing)
         engine.redactionCuts = redactionCuts
         engine.reading = reading
         engine.corrections = corrections

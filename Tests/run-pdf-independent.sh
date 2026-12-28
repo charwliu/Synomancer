@@ -385,6 +385,19 @@ assert widget["/OC"] == hidden and widget["/V"] == "u:Hidden"
 assert layer_object(active["/OC"])["/VE"] == ["/And", shown, ["/Not", hidden]]
 print("Verified saved annotation layer bindings and hidden widget value")
 
+path = Path(sys.argv[1]) / "usage-layers.pdf"
+doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+page, = doc["pages"]
+objects = doc["qpdf"][1]
+layers = layer_object(objects["trailer"]["value"]["/Root"])["/OCProperties"]
+assert [rule["/Event"] for rule in layers["/D"]["/AS"]] == ["/View", "/Print", "/Export"]
+screen, paper, hidden = map(layer_object, layers["/OCGs"])
+assert screen["/Usage"]["/View"]["/ViewState"] == "/ON" and paper["/Usage"]["/Print"]["/PrintState"] == "/ON"
+assert hidden["/Usage"]["/Print"]["/PrintState"] == "/OFF"
+content = b" ".join(decoded(path, ref) for ref in page["contents"])
+assert b"<434142> Tj" in content and b"(XYZ) Tj" in content and b"(HIDE) Tj" in content
+print("Verified saved View and Print rules and original non-view layer streams")
+
 # ActualText alone can make extraction appear correct. Check both the
 # edited code sequence and the expanded parent and child mappings.
 path = Path(sys.argv[1]) / "rectangular-cmap.pdf"

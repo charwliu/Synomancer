@@ -7,10 +7,10 @@ final class OptionalContent {
     private var decisions = [Dict: Bool]()
     private var remaining = 65536
 
-    init(_ page: CGPDFPage) throws {
+    init(_ page: CGPDFPage, printing: Bool) throws {
         guard let catalog = page.document?.catalog, let properties = dict(catalog, "OCProperties"),
               let groups = list(properties, "OCGs"), let config = dict(properties, "D"),
-              !has(config, "AS"), !has(config, "Intent") || name(config, "Intent") == "View"
+              !has(config, "Intent") || name(config, "Intent") == "View"
         else { throw PDFUnsupported("optional content configuration") }
         let base = try has(config, "BaseState") ? require(name(config, "BaseState")) : "ON"
         guard base == "ON" || base == "OFF" else { throw PDFUnsupported("layer base state") }
@@ -27,6 +27,52 @@ final class OptionalContent {
                     throw PDFUnsupported("conflicting layer state")
                 }
                 states[group] = key == "ON"
+            }
+        }
+        if has(config, "AS") {
+            try applyUsage(require(list(config, "AS")), event: printing ? "Print" : "View")
+        }
+    }
+
+    private func applyUsage(_ applications: List, event: String) throws {
+        for rule in try dictionaries(applications) {
+            let trigger = try require(name(rule, "Event"), "layer event")
+            guard ["View", "Print", "Export"].contains(trigger) else { throw PDFUnsupported("layer event") }
+            guard trigger == event else { continue }
+            let categories = try require(list(rule, "Category"), "layer categories")
+            let count = CGPDFArrayGetCount(categories)
+            guard (1...2).contains(count) else { throw PDFUnsupported("layer categories") }
+            var keys = Set<String>()
+            for i in 0..<count {
+                var raw: UnsafePointer<CChar>?
+                guard CGPDFArrayGetName(categories, i, &raw), let raw else { throw PDFUnsupported("layer category") }
+                let key = String(cString: raw)
+                guard (key == "View" || key == "Print"), keys.insert(key).inserted else {
+                    throw PDFUnsupported("layer category")
+                }
+            }
+            let targets: [Dict]
+            if has(rule, "OCGs") {
+                targets = try dictionaries(require(list(rule, "OCGs")))
+            } else {
+                guard states.count <= remaining else { throw PDFUnsupported("layer usage budget") }
+                remaining -= states.count
+                targets = Array(states.keys)
+            }
+            for group in targets {
+                guard states[group] != nil else { throw PDFUnsupported("unknown usage layer") }
+                guard has(group, "Usage") else { continue }
+                let usage = try require(dict(group, "Usage"))
+                var enabled: Bool?
+                for key in keys where has(usage, key) {
+                    let category = try require(dict(usage, key))
+                    let entry = key + "State"
+                    guard has(category, entry) else { continue }
+                    let value = try require(name(category, entry))
+                    guard value == "ON" || value == "OFF" else { throw PDFUnsupported("layer usage state") }
+                    enabled = (enabled ?? true) && value == "ON"
+                }
+                if let enabled { states[group] = enabled }
             }
         }
     }
@@ -106,12 +152,18 @@ final class OptionalContent {
 /// too. A page may contain thousands of annotations sharing one configuration.
 final class PageLayers {
     private let page: CGPDFPage
-    private lazy var configuration = Result { try OptionalContent(page) }
+    private let printing: Bool
+    private(set) var referenced = false
+    private lazy var configuration = Result { try OptionalContent(page, printing: printing) }
 
-    init(_ page: CGPDFPage) { self.page = page }
+    init(_ page: CGPDFPage, printing: Bool = false) {
+        self.page = page
+        self.printing = printing
+    }
 
     func visible(_ item: Dict) throws -> Bool {
-        try configuration.get().visible(item)
+        referenced = true
+        return try configuration.get().visible(item)
     }
 
     func allows(_ item: Dict) throws -> Bool {

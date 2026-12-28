@@ -34,7 +34,12 @@ extension PDFPage {
                 // A malformed or unsupported appearance must not hide the page body.
             }
         }
-        context.drawPDFPage(pageRef)
+        if pageRef.document?.hasOptionalContent == true {
+            // Rendering a raw layered page here could reveal hidden content.
+            if let resolved = try? resolvedQuartzPage(pageRef, annotations: .omitted) { resolved.draw(in: context) }
+        } else {
+            context.drawPDFPage(pageRef)
+        }
     }
 
     // Limit the preview to this page so a pending edit elsewhere cannot affect it.

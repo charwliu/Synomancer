@@ -608,6 +608,151 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    private func usageLayers(_ body: String, rotation: Int = 0, annotations: String = "",
+                             view: String = "/Event /View /Category [/View]", state: String = "ON") -> Data {
+        fixture(body, rotation: rotation, form: "0 0 10 10 re f", annotation: """
+            /Resources << /Font << /F 6 0 R >> /Properties << /Screen 10 0 R /Paper 11 0 R /Never 12 0 R >> >>
+            \(annotations)
+            """, catalog: """
+            /OCProperties << /OCGs [10 0 R 11 0 R 12 0 R] /D << /BaseState /OFF /ON [12 0 R]
+                /AS [<< \(view) >> << /Event /Print /Category [/Print] /OCGs [10 0 R 11 0 R 12 0 R] >>
+                     << /Event /Export /Category [/Export] >>] >> >>
+            """, baseFont: "Courier", extraObjects: [
+                "<< /Type /OCG /Name (Screen) /Usage << /View << /ViewState /\(state) >> /Print << /PrintState /OFF >> >> >>",
+                "<< /Type /OCG /Name (Paper) /Usage << /View << /ViewState /OFF >> /Print << /PrintState /ON >> >> >>",
+                "<< /Type /OCG /Name (Never) /Usage << /View << /ViewState /OFF >> /Print << /PrintState /OFF >> >> >>"
+            ])
+    }
+
+    @MainActor func testLayerUsageViewAndPrintPixels() async throws {
+        let body = """
+            /OC /Screen BDC 14 20 12 12 re f EMC /OC /Paper BDC 35 20 12 12 re f EMC
+            /OC /Never BDC 55 20 12 12 re f EMC
+            """
+        let marks = """
+            /Annots [<< /Subtype /Stamp /Rect [14 40 26 52] /AP << /N 5 0 R >> /F 4 /OC 10 0 R >>
+                     << /Subtype /Stamp /Rect [35 40 47 52] /AP << /N 5 0 R >> /F 4 /OC 11 0 R >>]
+            """
+        func pixels(_ image: CGImage) throws -> Data { try XCTUnwrap(image.dataProvider?.data) as Data }
+        for rotation in [0, 90, 180, 270] {
+            let source = usageLayers(body, rotation: rotation, annotations: marks)
+            let revision = try await ViewerRevision.load(PDFEditingDocument(data: source))
+            let screen = try await ViewerRevision.load(PDFEditingDocument(data:
+                fixture("14 20 12 12 re f 14 40 12 12 re f", rotation: rotation)))
+            let paper = try await ViewerRevision.load(PDFEditingDocument(data:
+                fixture("35 20 12 12 re f 35 40 12 12 re f", rotation: rotation)))
+            for backend in [PDFDrawingBackend.mvg, .quartz] {
+                let width: CGFloat = rotation % 180 == 0 ? 240 : 180
+                let view = try await revision.image(1, width: width, backend: backend)
+                let printImage = try await revision.image(1, width: width, annotations: .print, backend: backend)
+                let expected = try await screen.image(1, width: width, backend: backend)
+                let printed = try await paper.image(1, width: width, backend: backend)
+                XCTAssertEqual(try pixels(view), try pixels(expected), "\(rotation) \(backend) view")
+                XCTAssertEqual(try pixels(printImage), try pixels(printed), "\(rotation) \(backend) print")
+                XCTAssertNotEqual(try pixels(view), try pixels(printImage))
+            }
+            let job = try await capturePrint(revision)
+            let printed = try await PDFMetalDocument(data: job).pageImage(page: 1, width: 240)
+            let expected = try await paper.image(1, width: 240)
+            XCTAssertEqual(try pixels(printed), try pixels(expected))
+            XCTAssertNil(job.range(of: Data("/OCProperties".utf8)))
+            XCTAssertNil(job.range(of: Data("/Subtype /Image".utf8)))
+        }
+    }
+
+    @MainActor func testLayerUsageEditAndReopen() async throws {
+        let data = usageLayers("""
+            BT /F 10 Tf 14 36 Td /OC /Screen BDC (ABC) Tj EMC /OC /Paper BDC (XYZ) Tj EMC
+            /OC /Never BDC (HIDE) Tj EMC ET
+            """, annotations: """
+            /Annots [<< /Subtype /Link /Rect [14 20 40 30] /OC 10 0 R /Border [0 0 0] /Dest [3 0 R /Fit] >>
+                     << /Subtype /Link /Rect [14 40 40 50] /OC 11 0 R /Border [0 0 0] /Dest [3 0 R /Fit] >>]
+            """)
+        let editor = try PDFEditingDocument(data: data)
+        let runs = try await editor.bodyRuns(page: 1)
+        XCTAssertEqual(runs.map(\.text), ["ABC"])
+        try await editor.correct(XCTUnwrap(runs.first), text: "CAB")
+        let saved = await editor.data
+        let doc = try XCTUnwrap(PDFDocument(data: saved))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        XCTAssertEqual(page.annotation(at: CGPoint(x: 16, y: 25))?.type, "Link")
+        XCTAssertNil(page.annotation(at: CGPoint(x: 16, y: 45)))
+        let reader = try PDFReadingDocument(data: saved)
+        let items = try await reader.annotations(1)
+        XCTAssertEqual(items.map(\.id), [0])
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "CAB")
+        let hidden = try await reader.find("XYZ")
+        XCTAssertTrue(hidden.isEmpty)
+        let raw = try XCTUnwrap(page.pageRef)
+        let printProgram = try PageProgram(page: raw, geometry: PageGeometry(raw), cache: PageFontCache(), annotations: .print)
+        XCTAssertEqual(printProgram.glyphs.map(\.code), [88, 89, 90])
+        XCTAssertEqual(printProgram.glyphs.first?.transform.tx ?? 0, 24, accuracy: 1e-8)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("usage-layers.pdf"))
+        }
+    }
+
+    #if os(macOS)
+    func testLayerUsageProtectedBitmapPrint() throws {
+        let source = usageLayers("""
+            /OC /Screen BDC 14 20 12 12 re f EMC /OC /Paper BDC 35 20 12 12 re f EMC
+            /OC /Never BDC 55 20 12 12 re f EMC
+            """, annotations: """
+                /Annots [<< /Subtype /Stamp /Rect [35 40 47 52] /AP << /N 5 0 R >> /F 4 /OC 11 0 R >>]
+                """)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let input = directory.appendingPathComponent("layers.pdf")
+        try source.write(to: input)
+        guard let qpdf = ProcessInfo.processInfo.environment["PATH"]?.split(separator: ":")
+            .map({ String($0) + "/qpdf" }).first(where: FileManager.default.isExecutableFile(atPath:))
+        else { throw XCTSkip("qpdf required to create a protected layer fixture") }
+        for permission in ["low", "none"] {
+            let url = directory.appendingPathComponent(permission + ".pdf")
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: qpdf)
+            process.arguments = ["--encrypt", "user", "owner", "256", "--print=" + permission, "--extract=n",
+                                 "--modify=none", "--", input.path, url.path]
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            let data = try Data(contentsOf: url)
+            let doc = try openReadingSource(data, password: "user")
+            let page = try XCTUnwrap(doc.page(at: 1))
+            XCTAssertTrue(doc.isEncrypted)
+            XCTAssertFalse(doc.allowsCopying)
+            XCTAssertThrowsError(try vectorPrintSource(data))
+            if permission == "none" {
+                XCTAssertThrowsError(try PDFPrintPages.raster(page, dpi: 150) { _ in })
+                continue
+            }
+            let dpi = protectedPrintDPI(data, matching: doc)
+            XCTAssertEqual(dpi, 150)
+            let image = try PDFPrintPages.raster(page, dpi: dpi) { _ in }
+            XCTAssertEqual(image.width, 166)
+            XCTAssertEqual(image.height, 125)
+            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            func sample(_ x: Int, _ y: Int) -> UInt8 {
+                bytes[(70 - y) * image.height / 60 * image.bytesPerRow + (x - 8) * image.width / 80 * 4]
+            }
+            XCTAssertEqual(sample(20, 26), 255)
+            XCTAssertEqual(sample(41, 26), 0)
+            XCTAssertEqual(sample(61, 26), 255)
+            XCTAssertEqual(sample(41, 46), 0)
+        }
+    }
+    #endif
+
+    func testLayerUsageRejectsInvalidRules() throws {
+        let body = "/OC /Screen BDC 14 20 12 12 re f EMC"
+        XCTAssertThrowsError(try program(usageLayers(body, view: "/Event /View /Category [/Zoom]")))
+        XCTAssertThrowsError(try program(usageLayers(body, view: "/Event /View /Category [/View] /OCGs [6 0 R]")))
+        XCTAssertThrowsError(try program(usageLayers(body, state: "Unknown")))
+        let excluded = usageLayers(body, view: "/Event /View /Category [/View] /OCGs [11 0 R]")
+        XCTAssertTrue(try program(excluded).commands.isEmpty)
+    }
+
     func testOptionalContentMembershipAndXObjects() throws {
         let body = "/OC /Both BDC BT /F 10 Tf 14 40 Td (A) Tj ET EMC"
         for (membership, visible) in [

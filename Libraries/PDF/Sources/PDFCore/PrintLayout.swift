@@ -28,7 +28,54 @@ import PDFObjectStore
 @_spi(PDFRendering) public func vectorPrintSource(_ bytes: Data) throws -> Data {
     let document = try PDFEditingDocument.open(bytes)
     guard document.allowsPrinting else { throw PDFUnsupported("printing denied") }
-    return try drawingSource(bytes, document: document, pages: 1...document.numberOfPages, printing: true) ?? bytes
+    let pages = 1...document.numberOfPages
+    let flat = try drawingSource(bytes, document: document, pages: pages, printing: true)
+    guard document.hasOptionalContent else { return flat ?? bytes }
+    // Annotation visibility is already resolved. Preserve native strokes and
+    // text on jobs where no remaining content stream depends on layer state.
+    let source = try flat.map(PDFEditingDocument.open) ?? document
+    let cache = PageFontCache()
+    for number in pages {
+        try Task.checkCancellation()
+        let page = try require(source.page(at: number))
+        let interpreter = try PageProgram.interpret(page, PageGeometry(page), cache, nil, printing: true)
+        if interpreter.layers.referenced {
+            return try PDFRedactedCopy.resolvedLayers(document, pages: pages, annotations: .print)
+        }
+    }
+    return flat ?? bytes
+}
+
+extension CGPDFDocument {
+    var hasOptionalContent: Bool { catalog.map { has($0, "OCProperties") } ?? false }
+}
+
+struct ResolvedQuartzPage {
+    let document: CGPDFDocument
+    let page: CGPDFPage
+    let transform: CGAffineTransform
+
+    func draw(in context: CGContext) {
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.concatenate(transform)
+        context.drawPDFPage(page)
+    }
+}
+
+// Quartz cannot be told which usage event to evaluate. Resolve the layer
+// program first, then map its upright paper back into source user space.
+func resolvedQuartzPage(_ page: CGPDFPage, annotations: AnnotationMode,
+                        displayZoom: CGFloat? = nil) throws -> ResolvedQuartzPage? {
+    guard let document = page.document, document.hasOptionalContent else { return nil }
+    let index = page.pageNumber
+    let bytes = try PDFRedactedCopy.resolvedLayers(document, pages: index...index,
+                                                   annotations: annotations, displayZoom: displayZoom)
+    let resolved = try PDFEditingDocument.open(bytes)
+    let geometry = try PageGeometry(page)
+    let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: geometry.size.height)
+    return try ResolvedQuartzPage(document: resolved, page: require(resolved.page(at: 1)),
+                                  transform: flip.concatenating(geometry.userToPage.inverted()))
 }
 
 /// Draw only the requested page. Visibility flags differ between print and screen.
@@ -37,6 +84,11 @@ import PDFObjectStore
                             in context: CGContext, annotations: AnnotationMode, displayZoom: CGFloat? = nil) throws {
     guard (1...document.numberOfPages).contains(number) else { throw PDFUnsupported("page index") }
     if annotations == .print, !document.allowsPrinting { throw PDFUnsupported("printing denied") }
+    if document.hasOptionalContent, let page = document.page(at: number),
+       let resolved = try resolvedQuartzPage(page, annotations: annotations, displayZoom: displayZoom) {
+        resolved.draw(in: context)
+        return
+    }
     var source = document
     if annotations != .omitted {
         if let flattened = try drawingSource(bytes, document: document, pages: number...number, printing: annotations == .print,
@@ -65,7 +117,7 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
         let viewport = try displayZoom.map { zoom in
             (try PageGeometry(require(document.page(at: n))), zoom)
         }
-        let layers = PageLayers(source)
+        let layers = PageLayers(source, printing: printing)
         var visible = [(Int, AnnotationAppearance)]()
         for i in 0..<count {
             var item: Dict?

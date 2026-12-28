@@ -141,7 +141,7 @@ final class Interpreter {
     var redactionCuts = [CGRect]()
     private var knockoutCutBudget = 20_000_000
     var reading = false
-    lazy var layers = PageLayers(page)
+    let layers: PageLayers
     var suppressedLayers = 0
     var corrections: CorrectionIndex?
     var movement: MovementIndex?
@@ -165,7 +165,8 @@ final class Interpreter {
     let cache: PageFontCache
     let page: CGPDFPage
     let scale: CGSize?
-    init(cache: PageFontCache, page: CGPDFPage, scale: CGSize?) {
+    init(cache: PageFontCache, page: CGPDFPage, scale: CGSize?, printing: Bool = false) {
+        layers = PageLayers(page, printing: printing)
         self.cache = cache
         self.page = page
         self.scale = scale

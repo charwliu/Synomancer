@@ -46,9 +46,17 @@ public enum PDFPrintScalingMode: Int, Sendable {
         context.saveGState()
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: 1, y: -1)
-        context.concatenate(geometry.userToPage)
-        context.clip(to: geometry.userBounds)
-        context.drawPDFPage(page)
+        if document.hasOptionalContent {
+            // Keep protected pages in the permission-limited bitmap. Never
+            // create an unencrypted PDF as an intermediate print source.
+            let program = try PageProgram(page: page, geometry: geometry, cache: PageFontCache(), annotations: .print)
+            var ramps = RedactionRamps()
+            _ = try program.writeRedacted(to: context, masks: [], style: .erase, ramps: &ramps, bitmap: true)
+        } else {
+            context.concatenate(geometry.userToPage)
+            context.clip(to: geometry.userBounds)
+            context.drawPDFPage(page)
+        }
         context.restoreGState()
         try overlay(context)
         return try require(context.makeImage(), "print image")
@@ -70,7 +78,11 @@ public enum PDFPrintScalingMode: Int, Sendable {
             }
             sizes.append(actual)
         }
-        document = source
+        if source.hasOptionalContent {
+            document = try PDFEditingDocument.open(vectorPrintSource(data))
+        } else {
+            document = source
+        }
         protectedDPI = nil
         self.sizes = sizes
     }
@@ -136,11 +148,13 @@ extension PDFDocument {
         guard allowsPrinting, isEncrypted, let page = page(at: index)?.pageRef, let dictionary = page.dictionary else {
             throw PDFUnsupported("printing denied")
         }
+        // Layered pages include their printable appearances in raster(_:dpi:overlay:).
+        if documentRef?.hasOptionalContent == true { return }
         guard has(dictionary, "Annots") else { return }
         let entries = try require(list(dictionary, "Annots"))
         let count = CGPDFArrayGetCount(entries)
         guard count <= 4096 else { throw PDFUnsupported("print annotation count") }
-        let layers = PageLayers(page)
+        let layers = PageLayers(page, printing: true)
         let defaults = documentRef?.catalog.flatMap { dict($0, "AcroForm") }
         for i in 0..<count {
             var entry: Dict?

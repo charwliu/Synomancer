@@ -25,7 +25,7 @@ extension PageProgram {
     /// Rebuild from resolved paint operations. Never copy source streams, fonts,
     /// text strings, form resources or an image's original compressed bytes.
     func writeRedacted(to output: CGContext, masks: [CGRect], style: PDFRedactedCopy.Style,
-                       ramps: inout RedactionRamps) throws -> Int {
+                       ramps: inout RedactionRamps, bitmap: Bool = false) throws -> Int {
         var hairlines = 0
         let paper = CGRect(origin: .zero, size: geometry.size)
         var clips = [RedactionClip(paper)]
@@ -140,7 +140,7 @@ extension PageProgram {
             // CGContext omits zero-width strokes from PDF output. All
             // other strokes in this writer are fills, so the sanitized
             // stream can restore hairline widths before publication.
-            output.setLineWidth(1)
+            output.setLineWidth(bitmap ? 0 : 1)
             hairlines += 1
             output.setLineCap(pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt)
             output.setLineJoin(pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel)
@@ -386,6 +386,7 @@ extension PageProgram {
                             let clean = try ramp.retainingColors(in: visible, rule: .winding, budget: &budget)
                             output.saveGState()
                             defer { output.restoreGState() }
+                            guard !bitmap else { throw PDFUnsupported("bitmap gradient soft mask") }
                             try ramps.install(clean, opacity: region.opacity, on: output, paper: paper)
                             clips.append(next)
                             try replay(index..<end, depth: depth + 1)

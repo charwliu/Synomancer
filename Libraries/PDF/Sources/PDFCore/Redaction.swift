@@ -42,6 +42,22 @@ public struct PDFRedactedCopy: Sendable {
         } else {
             drawing = original
         }
+        try self.init(drawing: drawing, pages: 1...pageCount, regions: regions, style: style,
+                      resolution: resolution, annotations: .omitted, displayZoom: nil)
+    }
+
+    // Temporary, already-resolved vector pages for Quartz. Never substitute
+    // these outlines for the editable document or its searchable text.
+    static func resolvedLayers(_ document: CGPDFDocument, pages: ClosedRange<Int>, annotations: AnnotationMode,
+                               displayZoom: CGFloat? = nil) throws -> Data {
+        guard !document.isEncrypted, pages.lowerBound > 0, pages.upperBound <= document.numberOfPages,
+              annotations != .print || document.allowsPrinting else { throw PDFUnsupported("layer drawing source") }
+        return try Self(drawing: document, pages: pages, regions: [:], style: .erase, resolution: .native,
+                        annotations: annotations, displayZoom: displayZoom).data
+    }
+
+    private init(drawing: CGPDFDocument, pages: ClosedRange<Int>, regions: [Int: [CGRect]], style: Style,
+                 resolution: Resolution, annotations: AnnotationMode, displayZoom: CGFloat?) throws {
         let buffer = NSMutableData()
         guard let consumer = CGDataConsumer(data: buffer),
               let output = CGContext(consumer: consumer, mediaBox: nil, nil) else {
@@ -54,7 +70,7 @@ public struct PDFRedactedCopy: Sendable {
         var hairlines = [Int: Int]()
         var interpolatedPages = [Int]()
         var applied = [Int: [CGRect]]()
-        for number in 1...pageCount {
+        for (offset, number) in pages.enumerated() {
             try Task.checkCancellation()
             try autoreleasepool {
                 let page = try require(drawing.page(at: number))
@@ -71,18 +87,18 @@ public struct PDFRedactedCopy: Sendable {
                     }
                     if !masks.isEmpty { applied[number] = masks.map { $0.applying(flip) } }
                     do {
-                        let program = try PageProgram(page: page, geometry: geometry, cache: cache, annotations: .omitted,
-                                                      redactionCuts: masks)
+                        let program = try PageProgram(page: page, geometry: geometry, cache: cache, annotations: annotations,
+                                                      displayZoom: displayZoom, redactionCuts: masks)
                         let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                         output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
                         defer { output.endPDFPage() }
                         output.concatenate(flip)
                         let count = try program.writeRedacted(to: output, masks: masks, style: style, ramps: &ramps)
-                        if count > 0 { hairlines[number] = count }
+                        if count > 0 { hairlines[offset + 1] = count }
                         if program.commands.contains(where: {
                             if case .image(_, _, false) = $0 { return true }
                             return false
-                        }) { interpolatedPages.append(number) }
+                        }) { interpolatedPages.append(offset + 1) }
                     } catch let error as PDFUnsupported {
                         throw PDFUnsupported("Native redaction failed on page \(number). \(error)")
                     }
@@ -115,6 +131,7 @@ public struct PDFRedactedCopy: Sendable {
                 if !masks.isEmpty { applied[number] = masks }
                 let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                 output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
+                let resolved = try resolvedQuartzPage(page, annotations: .omitted)
                 let side = 2048
                 for y in stride(from: 0, to: height, by: side) {
                     for x in stride(from: 0, to: width, by: side) {
@@ -136,7 +153,7 @@ public struct PDFRedactedCopy: Sendable {
                             bitmap.saveGState()
                             bitmap.concatenate(transform)
                             bitmap.clip(to: geometry.userBounds)
-                            bitmap.drawPDFPage(page)
+                            if let resolved { resolved.draw(in: bitmap) } else { bitmap.drawPDFPage(page) }
                             bitmap.restoreGState()
                             bitmap.setShouldAntialias(false)
                             bitmap.setBlendMode(.copy)
@@ -156,7 +173,7 @@ public struct PDFRedactedCopy: Sendable {
         try Task.checkCancellation()
         let restored = try Self.restoreDrawingOptions(buffer as Data, counts: hairlines, interpolatedPages: interpolatedPages)
         let bytes = try ramps.finalize(restored)
-        guard bytes.count <= 512 << 20, try PDFEditingDocument.open(bytes).numberOfPages == pageCount else {
+        guard bytes.count <= 512 << 20, try PDFEditingDocument.open(bytes).numberOfPages == pages.count else {
             throw PDFUnsupported("redaction verification")
         }
         data = bytes
