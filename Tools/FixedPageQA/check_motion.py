@@ -10,6 +10,7 @@ if "MOTION done" not in text or "MOTION failure" in text:
 if f"MOTION start metal={str(backend == 'metal').lower()} scroll={str(mode == 'scroll').lower()}" not in text:
     sys.exit("Wrong reader configuration")
 active, inactive = ("metal", "native") if backend == "metal" else ("native", "metal")
+turns = 20 if "MOTION rapid=true" in text else 4
 for stage in ("steady", "motion", "settled"):
     lines = [line for line in text.splitlines() if line.startswith(f"MOTION {stage} ")]
     if len(lines) != 1:
@@ -22,17 +23,17 @@ for stage in ("steady", "motion", "settled"):
     if len(counts) != 6 or min(counts) == 0:
         sys.exit(f"Missing animation in {stage}")
     if stage == "motion" and mode == "page":
-        if int(fields["starts"]) != 4:
+        if int(fields["starts"]) != turns:
             sys.exit("Expected one display task per chapter change")
-        if re.findall(r"MOTION turn section=(\d+)", text) != ["1", "0", "1", "0"]:
+        if re.findall(r"MOTION turn section=(\d+)", text) != ["1", "0"] * (turns // 2):
             sys.exit("Did not reach each page-turn destination")
         timing = re.search(r"MOTION transitions live=(\d+) observed=(\d+) discontinuities=(\d+) firstUpdateMS=\[([^]]*)\]", text)
-        if not timing or timing[1] != "4":
-            sys.exit("Expected four live page transitions")
+        if not timing or int(timing[1]) != turns:
+            sys.exit("Expected a live transition for each turn")
         if int(timing[2]) != int(fields[active]) or int(timing[3]):
             sys.exit("Cursor rewind, duplicate, skipped frame or phase mismatch")
         first = [float(x) for x in timing[4].split(",") if x.strip()]
-        if len(first) != 4 or not all(0 < ms <= 140 for ms in first):
+        if len(first) != turns or not all(0 < ms <= 140 for ms in first):
             sys.exit("A chapter missed its first two animation deadlines")
         # The six resources are reused across both chapters. Changing a
         # sheet cannot reset a timeline or skip a visible color transition.
@@ -62,7 +63,7 @@ if backend == "metal":
     if not stages or not all(float(stages[i]) > 0 for i in (3, 4, 5)):
         sys.exit("Missing Metal decode, draw or presentation measurements")
     posters = [float(value) for value in stages[6].split(",") if value.strip()]
-    if mode == "page" and (len(posters) != 4 or int(stages[1]) > 4 or min(posters) <= 0):
+    if mode == "page" and (len(posters) != turns or int(stages[1]) > turns or min(posters) <= 0):
         sys.exit("Invalid handoff or incoming poster timing")
     if mode == "scroll" and (posters or int(stages[1])):
         sys.exit("Unexpected page handoff during scrolling")
@@ -71,7 +72,9 @@ if backend == "metal":
         sys.exit("Missing drawable copy measurements")
     refreshes, pixels, full, initial = map(int, copies.groups())
     # This centered six-flag fixture fits inside one narrow strip per leaf.
-    if refreshes < 180 or not 0 < pixels < full / 2 or not 0 < initial <= 6:
+    # Static sides share the poster. Only the moving center needs a drawable.
+    layers = 1 if mode == "page" else 2
+    if refreshes < 180 or not 0 < pixels < full / 2 or not 0 < initial <= layers:
         sys.exit("Expected persistent drawable layers and localized animation blits")
     storage = re.search(r"MOTION storage pages=(\d+) sharedPages=(\d+) patches=(\d+) sharedPatches=(\d+)", text)
     if not storage:
@@ -79,5 +82,5 @@ if backend == "metal":
     pages, shared_pages, patches, shared_patches = map(int, storage.groups())
     if not pages or not patches or patches != shared_patches:
         sys.exit("Expected shared storage for all animation patches")
-    if pages != shared_pages or (mode == "page" and pages < 5):
+    if pages != shared_pages or (mode == "page" and pages < turns + 1):
         sys.exit("Expected shared base textures for all viewport and page publications")

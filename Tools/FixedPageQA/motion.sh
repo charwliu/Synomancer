@@ -144,11 +144,17 @@ app=.build/DerivedData/iPad/Build/Products/Release-iphoneos/Synomancer.app
 test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = com.synomancer.ebook.motion.qa
 test -f "$app/signals.epub"
 xcrun devicectl device install app --device "$device" "$app"
-for mode in scroll page; do
+pace=normal
+modes=(scroll page)
+if [[ ${EBOOK_RAPID:-0} == 1 ]]; then
+    pace=rapid
+    modes=(page)
+fi
+for mode in "${modes[@]}"; do
     for backend in metal system; do
         log="$base/$mode-$backend.log"
         xcrun devicectl device process launch --device "$device" --console \
-            com.synomancer.ebook.motion.qa "$mode" "$backend" 2>&1 | tee "$log"
+            com.synomancer.ebook.motion.qa "$mode" "$backend" "$pace" 2>&1 | tee "$log"
         python3 Tools/FixedPageQA/check_motion.py "$log" "$mode" "$backend"
     done
 done
@@ -158,7 +164,7 @@ if [[ -n ${fixtures:-} ]]; then
         for backend in metal system; do
             log="$base/$book-$backend.log"
             xcrun devicectl device process launch --device "$device" --console \
-                com.synomancer.ebook.motion.qa "$book" "$backend" 2>&1 | tee "$log"
+                com.synomancer.ebook.motion.qa "$book" "$backend" "$pace" 2>&1 | tee "$log"
             grep -q 'BOOK done' "$log"
         done
         diff <(grep 'BOOK turn' "$base/$book-metal.log" | cut -d ' ' -f 3-4) \

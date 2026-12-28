@@ -741,6 +741,7 @@ final class EBookSession: ReaderReflowSession {
 
     private func install(_ layout: EBookLayout, spread: EBookFixedSpread?, at address: Address, turnRight: Bool? = nil) {
         let changedChapter = chapter?.spineIndex != layout.chapter.spineIndex
+        let advancing = chapter.map { $0.spineIndex <= layout.chapter.spineIndex } ?? true
         pageTurnRight = turnRight
         fixedSpread = spread
         self.layout = layout
@@ -766,7 +767,7 @@ final class EBookSession: ReaderReflowSession {
         updateProgressPagination()
         probeImages(in: layout)
         prefetchIllustrations(around: pageIndex, in: layout)
-        prepareNeighbor(of: layout, forward: true)
+        prepareNeighbor(of: layout, forward: advancing)
     }
 
     private func clearContinuousLayouts() {
@@ -1170,9 +1171,12 @@ final class EBookSession: ReaderReflowSession {
             upcoming = nil
         }
         let settings = current.configuration
+        // At 150 ms per turn two leaves do not cover a cold chapter layout.
+        // Start the same single job earlier, within the three-layout budget.
+        let remaining = forward ? current.pages.count - 1 - pageIndex : pageIndex
         guard settings.appearance.flow == .paginated, !current.chapter.isFixedPage,
               current.pages.count > 1, let package, let loader = chapterLoader,
-              forward ? pageIndex >= current.pages.count - 2 : pageIndex <= 1,
+              remaining < 8,
               let section = neighbor(forward: forward), upcoming?.section != section,
               !recentPageLayouts.contains(where: { $0.chapter.spineIndex == section && $0.configuration == settings })
         else { return }

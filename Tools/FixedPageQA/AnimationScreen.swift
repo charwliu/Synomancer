@@ -162,7 +162,24 @@ extension LayoutTests {
 
 extension LayoutTests {
     @MainActor
-    func testDrawablePartition() {
+    func testDrawablePartition() throws {
+        // Both sides should use the same uncropped buffer. Moving a slice
+        // changes normalized source coordinates, including a nonzero origin.
+        let bitmap = try XCTUnwrap(CGContext(data: nil, width: 512, height: 1024,
+            bitsPerComponent: 8, bytesPerRow: 2048, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let poster = try XCTUnwrap(bitmap.makeImage())
+        let side = CALayer()
+        for rect in [CGRect(x: 12, y: 35, width: 88, height: 600),
+                     CGRect(x: 180, y: 35, width: 232, height: 600),
+                     CGRect(x: 12, y: 229, width: 400, height: 406)] {
+            StaticBand(image: poster, rect: rect, scale: 2).configure(side)
+            XCTAssertTrue(side.contents as AnyObject? === poster)
+            XCTAssertEqual(side.contentsScale, 2)
+            XCTAssertEqual(side.contentsRect, CGRect(x: rect.minX / 512, y: rect.minY / 1024,
+                                                     width: rect.width / 512, height: rect.height / 1024))
+        }
+
         let due = ContinuousClock.now
         let prepared = EBookMetalPlayback.Prepared(patches: [], deadline: due, player: EBookImagePlayback())
         XCTAssertFalse(prepared.imminent(at: due - .milliseconds(33)))

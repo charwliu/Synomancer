@@ -232,9 +232,11 @@ private func footprint() -> Int {
                 try await Task.sleep(for: .milliseconds(400))
             }
         } else {
-            for i in 0..<4 {
+            let rapid = CommandLine.arguments.contains("rapid")
+            print("MOTION rapid=\(rapid)")
+            for i in 0..<(rapid ? 20 : 4) {
                 reader.turnWithArrow(i.isMultiple(of: 2))
-                try await Task.sleep(for: .milliseconds(800))
+                try await Task.sleep(for: .milliseconds(rapid ? 150 : 800))
                 print("MOTION turn section=\(reader.layout?.chapter.spineIndex ?? -1) page=\(reader.pageIndex)")
             }
         }
@@ -406,6 +408,8 @@ private func footprint() -> Int {
             print("BOOK glyphs address=\(address) count=\(sample.count) missing=\(sample.missing)")
         }
         try inspectPage()
+        let rapid = CommandLine.arguments.contains("rapid")
+        print("BOOK rapid=\(rapid)")
         for step in 0..<24 {
             let forward = step < 12
             origin = address
@@ -419,8 +423,8 @@ private func footprint() -> Int {
             MotionCounters.firstDraw.removeAll()
             started = CACurrentMediaTime()
             reader.turnWithArrow(forward)
-            try await Task.sleep(for: .milliseconds(800))
-            // Chapter layout can occupy the main actor past the 800 ms
+            try await Task.sleep(for: .milliseconds(rapid ? 150 : 800))
+            // Chapter layout can occupy the main actor past the requested
             // dwell. Attribute a late presentation to the original command.
             while CACurrentMediaTime() - started < 6 {
                 let ready = metal ? MotionCounters.firstShown != nil : MotionCounters.firstDraw[address] != nil

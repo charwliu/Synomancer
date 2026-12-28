@@ -157,12 +157,39 @@ private struct EBookImageLayers: UIViewRepresentable {
 #if os(iOS)
 import Metal
 
+// Avoid a separate drawable queue on each side of the animated region.
+private struct StaticBand: UIViewRepresentable {
+    let image: CGImage
+    let rect: CGRect
+    let scale: CGFloat
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isOpaque = false
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        configure(view.layer)
+    }
+
+    func configure(_ layer: CALayer) {
+        let crop = rect.applying(CGAffineTransform(scaleX: 1 / CGFloat(image.width),
+                                                  y: 1 / CGFloat(image.height)))
+        if layer.contentsScale != scale { layer.contentsScale = scale }
+        if layer.contentsRect != crop { layer.contentsRect = crop }
+        if layer.contents as AnyObject? !== image { layer.contents = image }
+    }
+}
+
 /// Draw only the part of the viewport belonging to this leaf. Patches already
 /// include paper, clipping and foreground artwork, so copies replace pixels.
 struct EBookTextureSlice: View {
     let frame: EBookMetalFrame
     let patches: [EBookMetalPatch]
     let animated: CGRect?
+    let poster: CGImage?
     let scale: CGFloat
     let viewport: CGRect
     @State private var unavailable = false
@@ -196,9 +223,15 @@ struct EBookTextureSlice: View {
             if !unavailable, frame.texture != nil, patches.allSatisfy({ $0.frame.texture != nil }) {
                 ZStack(alignment: .topLeading) {
                     ForEach(Self.bands(visible, animated: animated), id: \.slot) { band in
-                        EBookDrawable(frame: frame, patches: band.slot == 0 ? patches : [],
-                                      scale: scale, visible: band.rect, leaf: visible) {
-                            unavailable = true
+                        Group {
+                            if band.slot != 0, let poster {
+                                StaticBand(image: poster, rect: band.rect, scale: scale)
+                            } else {
+                                EBookDrawable(frame: frame, patches: band.slot == 0 ? patches : [],
+                                              scale: scale, visible: band.rect, leaf: visible) {
+                                    unavailable = true
+                                }
+                            }
                         }
                         .frame(width: band.rect.width / scale, height: band.rect.height / scale)
                         .offset(x: (band.rect.minX - visible.minX) / scale,

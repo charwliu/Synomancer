@@ -291,7 +291,7 @@ struct EBookReadingSurface: View {
             try Task.checkCancellation()
             let animation = request.animates && player.hasAnimations
                 ? try metalWindow.animation(frame, player: player) : nil
-            let updates = animation.map { EBookLayerUpdates(bounds: $0.pixelBounds?.platformRect) }
+            let updates = animation.map { EBookLayerUpdates(bounds: $0.pixelBounds?.platformRect, raster: raster) }
             published = (request, raster, updates)
             Self.renderLog.debug("MVG generation \(metalWindow.generation) \(String(describing: request.mode))")
             if let updates, let animation {
@@ -2966,7 +2966,18 @@ private struct EBookSelectionHandle: View {
 @MainActor @Observable fileprivate final class EBookLayerUpdates {
     @ObservationIgnored var pending: EBookMetalPlayback.Prepared?
     let bounds: CGRect?
-    init(bounds: CGRect?) { self.bounds = bounds }
+    #if os(iOS)
+    let poster: CGImage?
+    #endif
+
+    init(bounds: CGRect?, raster: EBookMetalFrame) {
+        self.bounds = bounds
+        #if os(iOS)
+        // Both immutable bands share one view of the completed Metal buffer.
+        // Never request a CPU readback for this optimization.
+        poster = raster.isShared ? try? raster.systemImage() : nil
+        #endif
+    }
     var patches = [EBookMetalPatch]()
 }
 
@@ -2995,7 +3006,7 @@ private struct EBookMetalSlice: View {
                 let patches = output.updates?.patches ?? []
                 #if os(iOS)
                 EBookTextureSlice(frame: output.raster, patches: patches, animated: output.updates?.bounds,
-                                  scale: output.scale,
+                                  poster: output.updates?.poster, scale: output.scale,
                                   viewport: CGRect(origin: offset, size: geometry.size))
                 #else
                 if let image = try? output.raster.systemImage() {
