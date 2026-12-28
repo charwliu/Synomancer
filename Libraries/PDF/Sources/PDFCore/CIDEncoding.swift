@@ -21,7 +21,27 @@ struct CIDEncoding {
 
     mutating func markPredefined() { inherited = false }
     var collection: String?
-    var ucs2 = false
+    enum SourceEncoding {
+        case ucs2, utf8, utf16, utf32
+
+        // A vertical variant or an alternate Unicode spelling may share a
+        // CID with another character. Decode the original bytes, not the CID.
+        func text(_ key: Int) -> String? {
+            let value = CIDEncoding.raw(key), width = CIDEncoding.width(key)
+            switch self {
+            case .ucs2, .utf32:
+                guard width == (self == .ucs2 ? 2 : 4), let scalar = Unicode.Scalar(value) else { return nil }
+                return String(scalar)
+            case .utf8, .utf16:
+                let text = withUnsafeBytes(of: UInt32(value).bigEndian) {
+                    String(bytes: $0.suffix(width), encoding: self == .utf8 ? .utf8 : .utf16BigEndian)
+                }
+                guard let text, text.unicodeScalars.count == 1 else { return nil }
+                return text
+            }
+        }
+    }
+    var sourceEncoding: SourceEncoding?
     private(set) var vertical = false
     private(set) var identity = false
     private(set) var inherited = false
@@ -152,7 +172,7 @@ struct CIDEncoding {
                     spaces += base.spaces
                     cids.merge(base.cids) { local, _ in local }
                     collection = base.collection
-                    ucs2 = base.ucs2
+                    sourceEncoding = base.sourceEncoding
                     vertical = base.vertical
                 }
             }

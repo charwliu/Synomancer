@@ -479,6 +479,23 @@ final class ProgramTests: XCTestCase {
                 XCTAssertEqual(map.collection, collection)
                 XCTAssertFalse(map.inherited)
                 XCTAssertGreaterThan(map.cids.count, 5000)
+                if family.contains("-UTF") {
+                    let sample: (String, Int)
+                    switch collection {
+                    case "GB1": sample = ("\u{20087}", 22048)
+                    case "CNS1": sample = ("\u{20021}", 15861)
+                    case "Japan1": sample = ("\u{1b132}", mode == "V" ? 12270 : 12269)
+                    default: sample = ("가", 1086)
+                    }
+                    let encoding: String.Encoding = family.hasSuffix("8") ? .utf8
+                        : family.hasSuffix("16") ? .utf16BigEndian : .utf32BigEndian
+                    let bytes = Array(try XCTUnwrap(sample.0.data(using: encoding)))
+                    var index = 0
+                    let code = try map.nextCode(bytes, at: &index)
+                    XCTAssertEqual(index, bytes.count)
+                    XCTAssertEqual(map.cid(code), sample.1, family)
+                    XCTAssertEqual(map.sourceEncoding?.text(code), sample.0, family)
+                }
             }
             let values = try PredefinedCMap.unicode(collection)
             XCTAssertGreaterThan(values.count, 5000)
@@ -503,23 +520,27 @@ final class ProgramTests: XCTestCase {
     @MainActor func testPredefinedCIDEditingWithoutToUnicode() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         // Synthetic subset maps the two Chinese CIDs to distinct known outlines.
-        var gids = [String](repeating: "0000", count: 4560)
+        var gids = [String](repeating: "0000", count: 22049)
+        gids[22048] = "0026"
         gids[4559] = "0024"
         gids[3795] = "0025"
         let hex = gids.joined() + ">"
-        func sample(_ encoding: String, _ codes: String, override: Bool = false) -> Data {
+        func sample(_ encoding: String, _ codes: String, override: Bool = false, inherited: Bool = false) -> Data {
+            let child = "/UniGB-UTF8-H usecmap 1 begincidchar <f0a08287> 4559 endcidchar"
+            let resource = inherited ? "13 0 R" : "/" + encoding
             let unicode = "1 beginbfrange <4e2d> <4e2d> <0041> endbfrange 1 beginbfchar <6587> <0042> endbfchar"
             return fixture("BT /T 10 Tf 42 54 Td <\(codes)> Tj ET",
                 annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: [
                     """
-                    << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding /\(encoding) \(override ? "/ToUnicode 12 0 R" : "")
+                    << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding \(resource) \(override ? "/ToUnicode 12 0 R" : "")
                     /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 600 /CIDToGIDMap 11 0 R
                     /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 5 >>
                     /FontDescriptor << /Type /FontDescriptor /FontName /ArialMT /Flags 4 /FontBBox [-665 -325 2000 1040]
                     /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 /FontFile2 7 0 R >> >>] >>
                     """,
                     "<< /Filter /ASCIIHexDecode /Length \(hex.utf8.count) >>\nstream\n\(hex)\nendstream",
-                    "<< /Length \(unicode.utf8.count) >>\nstream\n\(unicode)\nendstream"
+                    "<< /Length \(unicode.utf8.count) >>\nstream\n\(unicode)\nendstream",
+                    "<< /Length \(child.utf8.count) >>\nstream\n\(child)\nendstream"
                 ])
         }
         for (key, codes) in [("UniGB-UCS2-H", "4e2d6587"), ("UniGB-UCS2-V", "4e2d6587"),
@@ -538,6 +559,25 @@ final class ProgramTests: XCTestCase {
             _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 160)
             if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
                 try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("named-\(key).pdf"))
+            }
+        }
+        for (key, codes) in [("UniGB-UTF8-H", "f0a08287e69687"), ("UniGB-UTF16-V", "d840dc876587"),
+                             ("UniGB-UTF32-H", "0002008700006587"), ("inherited", "f0a08287e69687")] {
+            let inherited = key == "inherited"
+            let data = sample(key, codes, inherited: inherited)
+            let rareID: UInt32 = inherited ? 36 : 38
+            XCTAssertEqual(try program(data).glyphs.map { $0.id.value }, [rareID, 37], key)
+            let hits = try await PDFReadingDocument(data: data).find("\u{20087}文")
+            XCTAssertEqual(hits.count, 1, key)
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "文\u{20087}")
+            let saved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "文\u{20087}", key)
+            XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [37, rareID], key)
+            _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 160)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("utf-\(key).pdf"))
             }
         }
         let explicit = sample("UniGB-UCS2-H", "4e2d6587", override: true)

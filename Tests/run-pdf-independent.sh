@@ -193,6 +193,28 @@ content = b" ".join(decoded(path, ref) for ref in page["contents"])
 assert b"<FFFFFFFF00020000000041>" in content and b"<814141>" in content
 print("Verified mixed 1-4 byte CMaps and edited TJ source bytes")
 
+# Check the encoded page string and inherited maps independently. The
+# inherited sample deliberately reassigns U+20087 to the CID for U+4E2D.
+for name, codes in (("UniGB-UTF8-H", b"E69687F0A08287"), ("UniGB-UTF16-V", b"6587D840DC87"),
+                    ("UniGB-UTF32-H", b"0000658700020087"), ("inherited", b"E69687F0A08287")):
+    path = Path(sys.argv[1]) / f"utf-{name}.pdf"
+    doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+    page, = doc["pages"]
+    objects = doc["qpdf"][1]
+    font_ref = objects["obj:" + page["object"]]["value"]["/Resources"]["/Font"]["/T"]
+    font = objects["obj:" + font_ref]["value"]
+    content = b" ".join(decoded(path, ref) for ref in page["contents"])
+    assert b"<%s>" % codes in content, name
+    if name == "inherited":
+        assert b"<F0A08287> 4559" in decoded(path, font["/Encoding"]).splitlines()
+        assert b"<F0A08287> <D840DC87>" in decoded(path, font["/ToUnicode"]).splitlines()
+    else:
+        assert font["/Encoding"] == "/" + name and "/ToUnicode" not in font
+        if shutil.which("pdftotext"):
+            text = subprocess.check_output(["pdftotext", "-enc", "UTF-8", str(path), "-"]).strip()
+            assert text == "文𠂇".encode("utf-8"), (name, text)
+print("Verified edited UTF-8, UTF-16, UTF-32 and inherited CMap source bytes")
+
 for kind in ("simple", "cid"):
     for state in ("kept", "removed"):
         path = Path(sys.argv[1]) / f"strike-{kind}-{state}.pdf"

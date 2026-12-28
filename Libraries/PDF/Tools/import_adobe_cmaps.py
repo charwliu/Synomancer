@@ -8,10 +8,10 @@ import zlib
 from pathlib import Path
 
 FAMILIES = {
-    "GB1": ["UniGB-UCS2", "GB-EUC", "GBK-EUC"],
-    "CNS1": ["UniCNS-UCS2", "B5pc", "ETen-B5"],
-    "Japan1": ["UniJIS-UCS2", "90ms-RKSJ"],
-    "Korea1": ["UniKS-UCS2", "KSC-EUC"],
+    "GB1": ["UniGB-UCS2", "UniGB-UTF8", "UniGB-UTF16", "UniGB-UTF32", "GB-EUC", "GBK-EUC"],
+    "CNS1": ["UniCNS-UCS2", "UniCNS-UTF8", "UniCNS-UTF16", "UniCNS-UTF32", "B5pc", "ETen-B5"],
+    "Japan1": ["UniJIS-UCS2", "UniJIS-UTF8", "UniJIS-UTF16", "UniJIS-UTF32", "90ms-RKSJ"],
+    "Korea1": ["UniKS-UCS2", "UniKS-UTF8", "UniKS-UTF16", "UniKS-UTF32", "KSC-EUC"],
 }
 
 

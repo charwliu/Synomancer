@@ -98,9 +98,13 @@ extension PageFont {
             inheritedUnicode = layers.count > 1
             unicode = try UnicodeMap(layers: layers, width: simple ? 1 : cidEncoding == nil ? 2 : 0).values
         } else if let collection = cidCollection {
-            if let encoding = cidEncoding, encoding.ucs2 {
+            if let encoding = cidEncoding, let source = encoding.sourceEncoding {
+                // Flattening an inherited encoding removes its named base.
+                // Persist the source text as well so a reopen cannot mistake
+                // an overridden CID for the character it normally represents.
+                inheritedUnicode = encoding.inherited
                 unicode = encoding.cids.keys.reduce(into: [:]) { result, code in
-                    if code < CIDEncoding.single, let scalar = Unicode.Scalar(code) { result[code] = String(scalar) }
+                    result[code] = source.text(code)
                 }
             } else {
                 let table = try PredefinedCMap.unicode(collection)

@@ -4,9 +4,13 @@ import Foundation
 /// arbitrary name from a document as a filesystem path.
 enum PredefinedCMap {
     static let families = [
+        "UniGB-UTF8": "GB1", "UniGB-UTF16": "GB1", "UniGB-UTF32": "GB1",
         "UniGB-UCS2": "GB1", "GB-EUC": "GB1", "GBK-EUC": "GB1",
+        "UniCNS-UTF8": "CNS1", "UniCNS-UTF16": "CNS1", "UniCNS-UTF32": "CNS1",
         "UniCNS-UCS2": "CNS1", "B5pc": "CNS1", "ETen-B5": "CNS1",
+        "UniJIS-UTF8": "Japan1", "UniJIS-UTF16": "Japan1", "UniJIS-UTF32": "Japan1",
         "UniJIS-UCS2": "Japan1", "90ms-RKSJ": "Japan1",
+        "UniKS-UTF8": "Korea1", "UniKS-UTF16": "Korea1", "UniKS-UTF32": "Korea1",
         "UniKS-UCS2": "Korea1", "KSC-EUC": "Korea1"
     ]
 
@@ -41,7 +45,13 @@ enum PredefinedCMap {
         var map = try CIDEncoding(bytes(key))
         map.markPredefined()
         map.collection = collection
-        map.ucs2 = key.contains("-UCS2-")
+        switch key.split(separator: "-").dropLast().last {
+        case "UCS2": map.sourceEncoding = .ucs2
+        case "UTF8": map.sourceEncoding = .utf8
+        case "UTF16": map.sourceEncoding = .utf16
+        case "UTF32": map.sourceEncoding = .utf32
+        default: break
+        }
         cache.entries.setObject(Entry(encoding: map), forKey: key as NSString, cost: map.cids.count * 48)
         return map
     }
