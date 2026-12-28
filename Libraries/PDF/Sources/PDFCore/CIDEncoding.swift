@@ -1,9 +1,21 @@
 import Foundation
 
-/// Embedded CMaps. A one-byte code and a two-byte code with a leading
-/// zero can have different CIDs and Unicode values. Keep length in the lookup key.
+/// Embedded CMap keys preserve leading zeroes. Keep existing one- and
+/// two-byte keys and tag longer codes above the full UInt32 source value.
 struct CIDEncoding {
     static let single = 1 << 16
+    private static let tags = [0, single, 0, 3 << 32, 4 << 32]
+
+    static func key(_ bytes: [UInt8]) -> Int {
+        tags[bytes.count] + bytes.reduce(0) { $0 * 256 + Int($1) }
+    }
+
+    static func width(_ key: Int) -> Int {
+        key < single ? 2 : key >> 32 == 0 ? 1 : key >> 32
+    }
+
+    static func raw(_ key: Int) -> Int { key - tags[width(key)] }
+
     private(set) var cids = [Int: Int]()
     private var lengths = [UInt8](repeating: 0, count: 256)
 
@@ -20,39 +32,68 @@ struct CIDEncoding {
     }
 
     init(layers: [CMapLayer]) throws {
-        var ranges = Set<Int>()
-        for layer in layers { try apply(layer, ranges: &ranges) }
+        for layer in layers { try apply(layer) }
         inherited = identity || collection != nil || layers.count > 1
-        if identity {
-            spaces = [0...65535]
-        } else if inherited {
-            spaces.removeAll(keepingCapacity: true)
-            for code in ranges.sorted() {
-                if let last = spaces.last, last.upperBound + 1 == code, code != Self.single {
-                    spaces[spaces.count - 1] = last.lowerBound...code
-                } else {
-                    spaces.append(code...code)
-                }
-            }
+        for range in spaces {
+            let offset = Self.width(range.lowerBound) - 1
+            let first = Self.raw(range.lowerBound) >> (8 * offset)
+            let last = Self.raw(range.upperBound) >> (8 * offset)
+            for prefix in first...last { lengths[prefix] |= 1 << offset }
         }
         guard identity || !cids.isEmpty else { throw PDFUnsupported("empty encoding CMap") }
     }
 
-    private mutating func apply(_ layer: CMapLayer, ranges: inout Set<Int>) throws {
+    /// Merge inherited intervals without enumerating the possible codes.
+    /// Project each prefix onto four bytes to detect ambiguous lengths.
+    private mutating func mergeSpaces(_ local: [ClosedRange<Int>]) throws {
+        var previous: Int?
+        for range in local.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let previous, previous >= range.lowerBound { throw PDFUnsupported("overlapping codespace") }
+            previous = range.upperBound
+        }
+        var merged = [ClosedRange<Int>]()
+        for range in (spaces + local).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = merged.last, Self.width(last.lowerBound) == Self.width(range.lowerBound),
+               range.lowerBound <= last.upperBound + 1 {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, range.upperBound)
+            } else {
+                merged.append(range)
+            }
+        }
+        let prefixes = merged.map { range -> ClosedRange<Int> in
+            let shift = 8 * (4 - Self.width(range.lowerBound))
+            return (Self.raw(range.lowerBound) << shift)...(((Self.raw(range.upperBound) + 1) << shift) - 1)
+        }.sorted { $0.lowerBound < $1.lowerBound }
+        for (left, right) in zip(prefixes, prefixes.dropFirst()) where left.overlaps(right) {
+            throw PDFUnsupported("ambiguous CMap codespace")
+        }
+        spaces = merged
+    }
+
+    private func contains(_ code: Int) -> Bool {
+        var left = 0, right = spaces.count
+        while left < right {
+            let mid = (left + right) / 2
+            if spaces[mid].upperBound < code { left = mid + 1 } else { right = mid }
+        }
+        return left < spaces.count && spaces[left].contains(code)
+    }
+
+    private mutating func apply(_ layer: CMapLayer) throws {
         var mode = layer.writingMode
         var baseName = layer.parentName
         let bytes = layer.bytes
         guard bytes.count <= 4 << 20 else { throw PDFUnsupported("encoding CMap size") }
         try bytes.withUnsafeBytes { raw in
             var lexer = Lexer(data: raw)
-            var localRanges = Set<Int>()
+            var localRanges = [ClosedRange<Int>]()
             var localCodes = Set<Int>()
             var usedBase = false
             var previous: Operand?
             func code() throws -> Int {
-                guard case .bytes(let value) = try lexer.next(), (1...2).contains(value.count)
+                guard case .bytes(let value) = try lexer.next(), (1...4).contains(value.count)
                 else { throw PDFUnsupported("encoding CMap code width") }
-                return value.count == 1 ? Self.single + Int(value[0]) : Int(value[0]) * 256 + Int(value[1])
+                return Self.key(value)
             }
             while let token = try lexer.next() {
                 try Task.checkCancellation()
@@ -84,21 +125,15 @@ struct CIDEncoding {
                 for _ in 0..<count {
                     let low = try code()
                     let high = op == "begincidchar" ? low : try code()
-                    guard low <= high, low >> 16 == high >> 16 else { throw PDFUnsupported("encoding CMap range") }
+                    guard low <= high, Self.width(low) == Self.width(high) else { throw PDFUnsupported("encoding CMap range") }
                     if op == "begincodespacerange" {
-                        spaces.append(low...high)
-                        let length: UInt8 = low >= Self.single ? 1 : 2
-                        for key in low...high {
-                            let prefix = length == 1 ? key & 255 : key >> 8
-                            guard lengths[prefix] == 0 || lengths[prefix] == length, localRanges.insert(key).inserted
-                            else { throw PDFUnsupported("ambiguous CMap codespace") }
-                            lengths[prefix] = length
-                        }
+                        localRanges.append(low...high)
                     } else {
                         guard case .value(let n) = try lexer.next(), let start = Int(exactly: n),
                               (0...65535).contains(start), start + high - low <= 65535
                         else { throw PDFUnsupported("encoding CMap CID") }
                         for key in low...high {
+                            guard cids.count < 262_144 || cids[key] != nil else { throw PDFUnsupported("CMap entry limit") }
                             guard localCodes.insert(key).inserted else { throw PDFUnsupported("duplicate CMap code") }
                             cids[key] = start + key - low
                         }
@@ -109,27 +144,21 @@ struct CIDEncoding {
             }
             if let baseName, !layer.hasParentStream {
                 if baseName == "Identity-H" || baseName == "Identity-V" {
-                    guard !lengths.contains(1) else { throw PDFUnsupported("ambiguous identity CMap") }
                     identity = true
-                    lengths = Array(repeating: 2, count: 256)
+                    spaces.append(0...65535)
                     vertical = baseName == "Identity-V"
                 } else {
                     let base = try PredefinedCMap.encoding(baseName)
-                    for i in lengths.indices where base.lengths[i] != 0 {
-                        guard lengths[i] == 0 || lengths[i] == base.lengths[i] else {
-                            throw PDFUnsupported("ambiguous inherited codespace")
-                        }
-                        lengths[i] = base.lengths[i]
-                    }
-                    for space in base.spaces { ranges.formUnion(space) }
+                    spaces += base.spaces
                     cids.merge(base.cids) { local, _ in local }
                     collection = base.collection
                     ucs2 = base.ucs2
                     vertical = base.vertical
                 }
             }
-            ranges.formUnion(localRanges)
-            guard localCodes.allSatisfy({ identity ? $0 < Self.single : ranges.contains($0) }) else {
+            guard cids.count <= 262_144 else { throw PDFUnsupported("CMap entry limit") }
+            try mergeSpaces(localRanges)
+            guard localCodes.allSatisfy(contains) else {
                 throw PDFUnsupported("encoding outside CMap codespace")
             }
         }
@@ -140,18 +169,34 @@ struct CIDEncoding {
         cids[code] ?? (identity && (0...65535).contains(code) ? code : nil)
     }
 
-    func length(_ first: UInt8) -> Int { Int(lengths[Int(first)]) }
+    func length(_ first: UInt8) -> Int {
+        let mask = lengths[Int(first)]
+        return mask.nonzeroBitCount == 1 ? mask.trailingZeroBitCount + 1 : 0
+    }
+
+    func nextCode(_ bytes: [UInt8], at i: inout Int) throws -> Int {
+        let mask = lengths[Int(bytes[i])]
+        var value = 0
+        for offset in 0..<min(4, bytes.count - i) {
+            value = value * 256 + Int(bytes[i + offset])
+            if mask & (1 << offset) == 0 { continue }
+            let code = Self.tags[offset + 1] + value
+            if cid(code) != nil {
+                i += offset + 1
+                return code
+            }
+        }
+        throw PDFUnsupported("truncated or unmapped CMap code")
+    }
 }
 
 extension PageFont {
     func nextCode(_ bytes: [UInt8], at i: inout Int) throws -> Int {
-        let length = simple ? 1 : cidEncoding?.length(bytes[i]) ?? 2
-        guard length > 0, i + length <= bytes.count else { throw PDFUnsupported("CID length") }
-        let value = length == 1 ? Int(bytes[i]) + (simple ? 0 : CIDEncoding.single)
-                                : Int(bytes[i]) * 256 + Int(bytes[i + 1])
-        i += length
-        if let cidEncoding, cidEncoding.cid(value) == nil { throw PDFUnsupported("unmapped CMap code") }
-        return value
+        if let cidEncoding { return try cidEncoding.nextCode(bytes, at: &i) }
+        let length = simple ? 1 : 2
+        guard i + length <= bytes.count else { throw PDFUnsupported("CID length") }
+        defer { i += length }
+        return simple ? Int(bytes[i]) : Int(bytes[i]) * 256 + Int(bytes[i + 1])
     }
 
     func width(for code: Int) -> Double {
@@ -169,6 +214,7 @@ extension PageFont {
     func isWordSpace(_ code: Int) -> Bool { simple ? code == 32 : code == CIDEncoding.single + 32 }
 
     func encodedHex(_ code: Int) -> String {
-        String(format: simple || code >= CIDEncoding.single ? "%02X" : "%04X", code & 65535)
+        let width = simple ? 1 : CIDEncoding.width(code)
+        return String(format: "%0*X", Int32(width * 2), UInt32(CIDEncoding.raw(code)))
     }
 }

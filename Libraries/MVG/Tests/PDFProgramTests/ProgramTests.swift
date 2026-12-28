@@ -357,6 +357,32 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    func testWideCMapSpacesAndInvalidPrefixes() throws {
+        let full = try CIDEncoding(Data("""
+            1 begincodespacerange <00000000> <FFFFFFFF> endcodespacerange
+            2 begincidchar <00000000> 1 <FFFFFFFF> 2 endcidchar
+            """.utf8))
+        XCTAssertEqual(full.spaces.count, 1)
+        XCTAssertEqual(full.cids.count, 2)
+        var i = 0
+        let bytes: [UInt8] = [0, 0, 0, 0, 255, 255, 255, 255]
+        XCTAssertEqual(try full.cid(full.nextCode(bytes, at: &i)), 1)
+        XCTAssertEqual(try full.cid(full.nextCode(bytes, at: &i)), 2)
+        XCTAssertEqual(i, bytes.count)
+        for space in ["<0000> <0000> <00000000> <000000FF>",
+                      "<000000> <000001> <00000100> <00000200>",
+                      "<00000000> <000000FF> <000000FF> <00000100>",
+                      "<0000> <000000> <00000000> <FFFFFFFF>",
+                      "<00000000> <FFFFFFFF> <FFFFFFFFFF> <FFFFFFFFFF>"] {
+            let body = "2 begincodespacerange \(space) endcodespacerange 1 begincidchar <00000000> 1 endcidchar"
+            XCTAssertThrowsError(try CIDEncoding(Data(body.utf8)), space)
+        }
+        for pair in ["<000000> <00000000>", "<00000000> <FFFFFFFF>", "<FFFFFFFF> <00000000>"] {
+            let body = "1 beginbfrange \(pair) <0041> endbfrange"
+            XCTAssertThrowsError(try UnicodeMap(Data(body.utf8), width: 0), pair)
+        }
+    }
+
     func testRejectMalformedCIDEncodings() throws {
         let space = "1 begincodespacerange <00> <7F> endcodespacerange"
         for input in ["1 begincidchar <01> 3 endcidchar", "\(space) 1 begincidchar <FF> 3 endcidchar",
@@ -830,6 +856,59 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(SimpleGlyphNames.glyph("€"), "Euro")
         XCTAssertEqual(SimpleGlyphNames.text("caron"), "ˇ")
         XCTAssertEqual(SimpleGlyphNames.text("uni4E2D"), "中")
+    }
+
+    @MainActor func testWideCIDEncodingAndInheritedUnicodeRoundTrip() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func map(_ body: String, base: String = "") -> String {
+            "<< \(base) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
+        }
+        func sample(_ codes: String) -> Data {
+            fixture("BT /T 10 Tf 12 42 Td \(codes) ET", annotation: "/Resources << /Font << /T 10 0 R >> >>",
+                    font: font, extraObjects: [
+                """
+                << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding 11 0 R /ToUnicode 12 0 R
+                /DescendantFonts [<< /Subtype /CIDFontType2 /DW 600
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                /FontDescriptor << /FontFile2 7 0 R >> >>] >>
+                """,
+                map("1 begincidchar <FFFFFFFF> 41 endcidchar", base: "/UseCMap 13 0 R"),
+                map("1 beginbfchar <FFFFFFFF> <D83DDE00> endbfchar", base: "/UseCMap 14 0 R"),
+                map("""
+                    4 begincodespacerange <41> <41> <8100> <81FF> <000000> <0000FF> <00010000> <00FFFFFF> endcodespacerange
+                    1 begincodespacerange <F0000000> <FFFFFFFF> endcodespacerange
+                    3 begincidchar <41> 36 <8141> 37 <000041> 38 endcidchar
+                    1 begincidrange <0001FFFF> <00020000> 39 endcidrange
+                    """),
+                map("""
+                    3 beginbfchar <41> <0041> <8141> <0042> <000041> <0043> endbfchar
+                    1 beginbfrange <0001FFFF> <00020000> <0044> endbfrange
+                    """)
+            ])
+        }
+        let original = sample("[<418141000041> 50 <0001FFFFFFFFFFFF>] TJ")
+        let page = try program(original)
+        XCTAssertEqual(page.glyphs.map(\.code), [65, 0x8141, 65, 0x1ffff, 0xffffffff])
+        XCTAssertEqual(page.glyphs.map { $0.id.value }, [36, 37, 38, 39, 41])
+        let before = try await PDFReadingDocument(data: original).find("ABCD😀")
+        XCTAssertEqual(before.count, 1)
+        let editor = try PDFEditingDocument(data: original)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "😀ECBA")
+        let saved = await editor.data
+        let changed = try program(saved)
+        XCTAssertEqual(changed.glyphs.map(\.code), [0xffffffff, 0x20000, 65, 0x8141, 65])
+        XCTAssertEqual(changed.glyphs.map { $0.id.value }, [41, 40, 38, 37, 36])
+        XCTAssertEqual(page.glyphs.map(\.transform), changed.glyphs.map(\.transform))
+        let after = try await PDFReadingDocument(data: saved).find("😀ECBA")
+        XCTAssertEqual(after.count, 1)
+        _ = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 160, height: 120))
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("wide-cmap.pdf"))
+        }
+        for codes in ["<0000> Tj", "<FFFFFF> Tj", "<000043> Tj", "[<0001> <FFFF>] TJ"] {
+            XCTAssertThrowsError(try program(sample(codes)))
+        }
     }
 
     @MainActor func testMixedCIDEncodingAndOpenTypeRoundTrip() async throws {

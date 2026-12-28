@@ -193,13 +193,13 @@ final class Interpreter {
                         }
                         if font.source == nil || (state.textMode == 3 && font.hasNamedOutlines) {
                             guard state.textMode == 3 else { throw PDFUnsupported("visible text requires glyph outlines") }
-                            glyphs.append(PageGlyph(code: code & 65535, id: GlyphID(UInt32(font.cidEncoding?.cids[code] ?? code)), transform: t, visible: false))
+                            glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: GlyphID(UInt32(font.cidEncoding?.cids[code] ?? code)), transform: t, visible: false))
                             continue
                         }
                         let (id, outline) = try font.glyph(code, darken: darken, batch: batch)
                         segments += outline?.count ?? 0
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
-                        glyphs.append(PageGlyph(code: code & 65535, id: id, transform: t, visible: visible))
+                        glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: id, transform: t, visible: visible))
                         var clipOutline = outline
                         var bitmapBounds: CGRect?
                         // Screen fills can choose their strike at replay time. For clipping,

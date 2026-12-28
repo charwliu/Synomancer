@@ -174,6 +174,25 @@ def page_order(path):
 def decoded(path, ref):
     return subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(path)])
 
+# Inspect exact source bytes independently of PDFCore's own decoder. A
+# single-byte 41 and three-byte 000041 have distinct glyphs and text.
+path = Path(sys.argv[1]) / "wide-cmap.pdf"
+doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+page, = doc["pages"]
+objects = doc["qpdf"][1]
+font_ref = objects["obj:" + page["object"]]["value"]["/Resources"]["/Font"]["/T"]
+font = objects["obj:" + font_ref]["value"]
+encoding = decoded(path, font["/Encoding"])
+unicode_map = decoded(path, font["/ToUnicode"])
+for code, cid, value in ((b"41", b"36", b"0041"), (b"8141", b"37", b"0042"),
+                         (b"000041", b"38", b"0043"), (b"00020000", b"40", b"0045"),
+                         (b"FFFFFFFF", b"41", b"D83DDE00")):
+    assert b"<%s> %s" % (code, cid) in encoding.splitlines()
+    assert b"<%s> <%s>" % (code, value) in unicode_map.splitlines()
+content = b" ".join(decoded(path, ref) for ref in page["contents"])
+assert b"<FFFFFFFF00020000000041>" in content and b"<814141>" in content
+print("Verified mixed 1-4 byte CMaps and edited TJ source bytes")
+
 for kind in ("simple", "cid"):
     for state in ("kept", "removed"):
         path = Path(sys.argv[1]) / f"strike-{kind}-{state}.pdf"

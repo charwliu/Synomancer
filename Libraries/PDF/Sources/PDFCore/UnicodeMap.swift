@@ -23,14 +23,14 @@ struct UnicodeMap {
         try data.withUnsafeBytes { raw in
             var lexer = Lexer(data: raw)
             func code() throws -> Int {
-                guard case .bytes(let bytes) = try lexer.next(), (width == 0 ? (1...2).contains(bytes.count) : bytes.count == width) else {
+                guard case .bytes(let bytes) = try lexer.next(), (width == 0 ? (1...4).contains(bytes.count) : bytes.count == width) else {
                     throw PDFUnsupported("CMap code width")
                 }
-                let value = bytes.reduce(0) { $0 * 256 + Int($1) }
-                return width == 0 && bytes.count == 1 ? CIDEncoding.single + value : value
+                return width == 0 ? CIDEncoding.key(bytes) : bytes.reduce(0) { $0 * 256 + Int($1) }
             }
             var localCodes = Set<Int>()
             func insert(_ key: Int, _ bytes: [UInt8]) throws {
+                guard values.count < 262_144 || values[key] != nil else { throw PDFUnsupported("ToUnicode entry limit") }
                 budget -= bytes.count
                 guard budget >= 0, !bytes.isEmpty, bytes.count <= 512, bytes.count.isMultiple(of: 2),
                     let value = String(bytes: bytes, encoding: .utf16BigEndian),
@@ -55,7 +55,7 @@ struct UnicodeMap {
                 for _ in 0..<count {
                     let low = try code()
                     let high = op == "beginbfchar" ? low : try code()
-                    guard high >= low, high >> 16 == low >> 16 else { throw PDFUnsupported("reversed CMap range") }
+                    guard high >= low, CIDEncoding.width(high) == CIDEncoding.width(low), high - low <= 65535 else { throw PDFUnsupported("reversed CMap range") }
                     switch try lexer.next() {
                     case .bytes(var bytes):
                         for key in low...high {

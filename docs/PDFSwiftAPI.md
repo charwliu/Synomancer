@@ -34,7 +34,8 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - `PDFSelection(document:)` 创建空选区。用 `add(_:)` 合并同文档选区，重叠和相邻范围合并，间隔保留。支持 `copy()`、`color`、`extend(atStart:)`、`extend(atEnd:)` 和 `extendForLineBoundaries()`。正数可跨页扩选，负数按已选 UTF-16 单元缩选。全文选择使用 `selectionForEntireDocument`。
 - 选区的 `string` 在不同页之间插入换行符，`attributedString` 使用换页符 U+000C，暂未还原字体、字号或颜色属性。
 - 读取文字时，若同一组可见字形连续叠印以模拟粗体，`PDFCore` 按文字、变换矩阵和位置合并重复项。单次匹配最多检查 128 个字形。搜索、复制和选区共用合并后的文本位置，原始绘制指令保持不变。不同位置的同名标签、不可见 OCR 层和 `ActualText` 替代文本保留独立内容。系统 PDFKit 的字符偏移可能不同，跨引擎定位需结合页面坐标核对。
-- Type 0 字体支持 `Identity-H`、`Identity-V` 和嵌入的横排、竖排 CMap。嵌入式映射可用 `begincidchar`、`begincidrange` 描述无歧义的单字节、双字节或混合编码。读取和搜索通过原字符码查询 `ToUnicode`，字宽和字形通过 CID 查询，正文替换会按目标字符码的实际字节数写回。不完整的编码及未映射字符仍会报错。
+- Type 0 字体支持 `Identity-H`、`Identity-V` 和嵌入的横排、竖排 CMap。嵌入式映射可用 `begincidchar`、`begincidrange` 描述无歧义的 1 至 4 字节编码。允许不同码长共用首字节，但较短的完整编码不能是较长编码的前缀。编码空间按区间保存，编码映射和 Unicode 映射各最多 262144 项。读取和搜索通过原字符码查询 `ToUnicode`，字宽和字形通过 CID 查询，正文替换会按目标字符码的实际字节数写回。不完整的编码及未映射字符仍会报错。
+- 三、四字节混合编码写回时保留原始码长和前导零。对于同时包含 `<41>`、`<000041>` 和 `<FFFFFFFF>` 的回归样例，PDFCore 可搜索和编辑，当前测试环境的 PDFKit 无法提取文字，Poppler 只提取了部分文字。
 - 字体编码和 `ToUnicode` 可通过 `/UseCMap` 继承文档内嵌的映射流。先读取父映射，子映射可覆盖同一字符码。字体编码还可用 `Identity-H`、`Identity-V` 和下列预定义编码作为命名基表。未内嵌且未随包提供的其他命名资源无法解析。继承链最多 8 层，解码后的映射流总计最多 4 MiB。循环引用、同层重复映射或基表名称冲突均会报错。单次或批量替换正文时，仅为目标页中参与编辑的字体展开继承映射，其他引用仍保留原字体。
 - PDFCore 随包提供 Adobe 的 `UniGB-UCS2`、`GB-EUC`、`GBK-EUC`、`UniCNS-UCS2`、`B5pc`、`ETen-B5`、`UniJIS-UCS2`、`90ms-RKSJ`、`UniKS-UCS2` 和 `KSC-EUC` 横排与竖排编码（后缀 `-H` 或 `-V`）。支持直接命名及内嵌映射的 `usecmap` 继承。显式 `ToUnicode` 优先。缺少该表时，UCS2 编码按源字符码读取，其他编码可按 Adobe 的 GB1、CNS1、Japan1 和 Korea1 字符集从 CID 查找 Unicode。字体仍须提供可用的字形才能绘制可见正文。资源及版权声明位于 `Libraries/PDF/Sources/PDFCore/CMaps`，可用 `Libraries/PDF/Tools/import_adobe_cmaps.py` 从本地 poppler-data 的 cMap 目录重新打包。
 - 竖排识别 `WMode 1`，按 `DW2`、`W2` 计算每个字形的原点和纵向位移。搜索和选区沿列定位。替换较短的竖排正文会保留后续文字位置，超出原列长度的替换会被拒绝。移动竖排文字对象时，若同一行混排造成游标同时偏离两轴，无法安全恢复行矩阵时会拒绝写入。
