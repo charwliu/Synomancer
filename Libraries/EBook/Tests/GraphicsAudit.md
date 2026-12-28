@@ -89,6 +89,83 @@ These checks do not measure display scanout or iPad process memory.
 | Animated WebP | 3.487 / 3.584 | 2.204 | 2.635 |
 | APNG | 5.444 / 5.590 | 2.257 | 2.676 |
 
+## macOS · Where the Money Is · 2026-12-28
+
+The isolated Release reader used the local EPUB (9781982185169), repacked
+from its unpacked contents with the original OPF, XHTML and assets.
+The package probe used the unpacked files directly. No book is committed.
+
+### HarfBuzz pagination
+
+Run `swift test -c release --filter testMoneyPageTurns` in Libraries/EBook
+with `EBOOK_WHERE_MONEY_IS_FIXTURE` pointing at the unpacked root.
+Set `EBOOK_TRACE_LINES=1` to compare UTF-16 ranges, page numbers, line
+bounds and baselines. Capture stdout separately from XCTest diagnostics.
+The viewport is 900 × 800 points, single column. Times exclude parsing,
+image measurement, snapshot capture and drawing. The first chapter also
+pays for cold font initialization. Each value is the median of three
+fresh processes on the same Mac. Background compiler activity varied.
+
+| Section | Pages | Before ms | After ms |
+| --- | ---: | ---: | ---: |
+| Chapter 1 | 9 | 762.04 | 518.57 |
+| Chapter 3 | 14 | 468.39 | 154.74 |
+| Introduction | 18 | 448.67 | 150.94 |
+| Index | 30 | 357.21 | 258.40 |
+
+All 1,755 lines matched exactly. Line breaking still shapes each candidate
+at its true boundary, including ligatures, tracking and bidirectional runs.
+The probe skips glyph arrays, mappings and caret generation on ordinary
+text and reuses face ranking within one typesetting call. Ruby still
+uses full composition to measure annotation overhang.
+
+### Foreground AppKit window
+
+The QA entry point hosted the reader at 940 × 690 points. It started at
+spine 9, page 0 and called the arrow handler twelve times forward and six
+back. A 90 ms sleep between calls tests repeats. A 360 ms sleep tests
+ordinary slides. A blocking handler also delays the next call. These are
+application measurements, excluding hardware key delivery and scanout.
+
+The previous slide rendered the outgoing and destination pages into
+bitmaps and waited for the animation before committing the destination.
+While busy, the handler consumed subsequent commands. The new command
+path moves the outgoing page over the live reader. The session applies
+the relative turn immediately or queues it at a chapter boundary. A new
+key can end the previous effect. Gesture previews remain separate.
+
+| Mode | Input max ms | Distinct target updates / 18 | Final spine/page |
+| --- | ---: | ---: | --- |
+| Metal slide before | 266.15 | 9 | 9/3 |
+| Metal slide after | 2.66 | 18 | 9/6 |
+| Metal rapid before | 269.38 | 5 | 9/1 |
+| Metal rapid after | 2.00 | 18 | 9/6 |
+| Metal rapid with window capture after | 45.08 | 18 | 9/6 |
+| Metal instant after | 0.25 | 18 | 9/6 |
+| CG rapid before | 271.78 | 5 | 9/1 |
+| CG rapid after | 12.98 | 18 | 9/6 |
+
+Metal updates count target raster publications. CG updates count native
+page draws. AppKit viewport capture still called the native drawing
+code synchronously. Using the existing screen rasterizer for offscreen
+single-page text snapshots reduced the maximum CG input time to 12.98 ms.
+The native path remains available for unsupported layouts.
+
+In rapid Metal paging the image reached the SwiftUI overlay
+in 6.41 ms median and 8.39 ms maximum. Full-window mode includes window
+chrome capture and reached 22.10 / 51.41 ms. Reusing the outgoing Metal
+image avoids synchronous native replay. Keeping the AppKit responder
+while skipping its covered bitmap reduced the median end of the AppKit
+draw callback from 13.35 to 8.47 ms in the rapid test. The combined
+build repeated both Metal rapid routes with 18 updates each, reaching
+2.11 ms and 44.90 ms maximum input time respectively. Ordinary CG slides
+also reached all 18 destinations with a 13.19 ms maximum input time.
+
+Validation covered 36 GraphicsCoreHB tests, 129 EBook tests and the
+20-module dependency audit. The standalone command regression builds
+with `swiftc -O -parse-as-library Applications/Synomancer/Reader/ReaderSlidingPageTurn.swift Applications/Synomancer/Reader/ReaderPageTurnScene.swift Tests/EPUBMacTurnTests.swift -o .build/EPUBMacTurnTests`
+from the repository root. Run `.build/EPUBMacTurnTests` on macOS.
+
 ## iPad Pro M5 · queued turns and streaming animated posters · 2026-12-28
 
 Release on iPadOS 27.3 in landscape. The same isolated QA builds as the

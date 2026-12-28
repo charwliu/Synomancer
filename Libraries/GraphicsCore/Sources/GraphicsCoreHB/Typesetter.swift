@@ -64,6 +64,7 @@ extension HBFonts {
                  paragraph defaults: HBParagraphStyle, flow: PathFlow?, resume: Int?) throws -> [HBLine] {
         guard extent > 0, extent.isFinite else { throw FontError.invalidRun }
         let styled = try StyledInput(input, base: defaultStyle, overrides: spans)
+        let cache = ProbeCache()
         let request = defaultStyle.font
         let source = input.source
         for offset in [input.bounds.lowerBound, input.bounds.upperBound] {
@@ -236,22 +237,26 @@ extension HBFonts {
                     }
                     // Probe only a bounded prefix of the remaining paragraph. Shape actual
                     // line ends so ligatures and joining forms reflect the chosen break.
-                    var low = first + 1, high = edges.count
-                    var result = try measure(low)
-                    while result.advance <= available && low + 1 < high {
-                        let probe = min(high - 1, low + (low - first))
-                        let candidate = try measure(probe)
-                        if candidate.advance > available { high = probe; break }
-                        low = probe
-                        result = candidate
+                    func width(_ last: Int) throws -> Double {
+                        // Ruby may expand its base after shaping.
+                        guard groups.isEmpty else { return try measure(last).advance }
+                        let slice = edges[first]..<edges[last]
+                        let part = try range(start + slice.lowerBound, start + slice.upperBound)
+                        return try probeAdvance(part, styled: styled, order: resolve(slice),
+                                                paragraph: settings, cache: cache)
                     }
-                    while result.advance <= available && low + 1 < high {
-                        let mid = (low + high) / 2
-                        let candidate = try measure(mid)
-                        if candidate.advance <= available {
-                            low = mid
-                            result = candidate
-                        } else { high = mid }
+                    var low = first + 1, high = edges.count
+                    if try width(low) <= available {
+                        while low + 1 < high {
+                            let probe = min(high - 1, low + (low - first))
+                            if try width(probe) > available { high = probe; break }
+                            low = probe
+                        }
+                        while low + 1 < high {
+                            let mid = (low + high) / 2
+                            if try width(mid) <= available { low = mid }
+                            else { high = mid }
+                        }
                     }
                     // Consume overflow spaces at a soft break with the preceding
                     // word, without drawing a separate whitespace-only line.
@@ -261,7 +266,7 @@ extension HBFonts {
                         afterSpaces += 1
                     }
                     var last = low
-                    var inserted: String?
+                    var inserted: ComposedLine?
                     if low < edges.count - 1 && !settings.wrapByCharacter {
                         while last > first {
                             let edge = edges[last]
@@ -270,8 +275,7 @@ extension HBFonts {
                             if let dash = hyphens[edge], !blocked.contains(edge - 1) {
                                 let candidate = try measure(last, hyphen: dash)
                                 if candidate.advance <= available {
-                                    inserted = dash
-                                    result = candidate
+                                    inserted = candidate
                                     break
                                 }
                             }
@@ -283,7 +287,7 @@ extension HBFonts {
                     } else if last == first {
                         last = low
                     }
-                    if last < low && inserted == nil { result = try measure(last) }
+                    var result = try inserted ?? measure(min(last, low))
                     let next = last == edges.count - 1 ? boundary : start + edges[last]
                     let final = last == edges.count - 1
                     if !final, settings.alignment == .justified, result.supplements.isEmpty, result.advance < available,

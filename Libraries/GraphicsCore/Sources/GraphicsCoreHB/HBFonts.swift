@@ -546,10 +546,22 @@ extension HBFonts {
         var script: hb_script_t?
     }
 
-    private func select(_ text: String, style: HBTextStyle, byteStart: Int, unitStart: Int,
-                        order: VisualOrder?, primaryFamilyOnly: Bool, typesetting: Bool,
-                        containsKana: Bool) throws -> [Segment]? {
-        let request = style.font
+    fileprivate struct FacePlan {
+        let primary: OpenTypeFace
+        let requested, localized, fallback: [OpenTypeFace]
+        let named: [FontID: UInt32]
+        let embolden: [FontID: Float]
+        let japanese: Bool
+    }
+
+    // Scoped to a single immutable StyledInput and font collection. Keep only
+    // recent spans so long chapters cannot retain a plan for every style run.
+    final class ProbeCache {
+        fileprivate var plans: [Int: (kana: Bool, plan: FacePlan)] = [:]
+    }
+
+    private func facePlan(for request: FontRequest, primaryFamilyOnly: Bool,
+                          containsKana: Bool) throws -> FacePlan? {
         let familyNames = request.descriptor.families.map { $0.lowercased() }
         let families = primaryFamilyOnly ? familyNames.prefix(1) : familyNames[...]
         let candidates = ordered.filter { face in
@@ -653,6 +665,26 @@ extension HBFonts {
         let japanese = suffix == "jp"
         let localized = CJKFallback.preferredFamilies(suffix: suffix)
             .flatMap { family in fallback.filter { $0.names.contains(family) } }
+        return FacePlan(primary: primary, requested: requested, localized: localized,
+                        fallback: fallback, named: named, embolden: embolden, japanese: japanese)
+    }
+
+    private func select(_ text: String, style: HBTextStyle, byteStart: Int, unitStart: Int,
+                        order: VisualOrder?, primaryFamilyOnly: Bool, typesetting: Bool,
+                        containsKana: Bool, spanStart: Int, cache: ProbeCache?) throws -> [Segment]? {
+        let request = style.font
+        let plan: FacePlan
+        if let entry = cache?.plans[spanStart], entry.kana == containsKana {
+            plan = entry.plan
+        } else {
+            guard let fresh = try facePlan(for: request, primaryFamilyOnly: primaryFamilyOnly,
+                                           containsKana: containsKana) else { return nil }
+            if let cache {
+                if cache.plans.count >= 16 { cache.plans.removeAll(keepingCapacity: true) }
+                cache.plans[spanStart] = (containsKana, fresh)
+            }
+            plan = fresh
+        }
         var segments: [Segment] = []
         var unit = unitStart
         var inherited: hb_script_t?
@@ -668,19 +700,19 @@ extension HBFonts {
                 unit += character.utf16.count
                 continue
             }
-            let requestedFace = requested.first { $0.covers(character) }
+            let requestedFace = plan.requested.first { $0.covers(character) }
             if primaryFamilyOnly && requestedFace == nil { return nil }
             let baseFace = requestedFace
-                ?? (CJKFallback.usesLocalizedFace(character, japanese: japanese)
-                    ? localized.first { $0.covers(character) } : nil)
-                ?? fallback.first { $0.covers(character) }
-                ?? primary
+                ?? (CJKFallback.usesLocalizedFace(character, japanese: plan.japanese)
+                    ? plan.localized.first { $0.covers(character) } : nil)
+                ?? plan.fallback.first { $0.covers(character) }
+                ?? plan.primary
             let face: OpenTypeFace
             if let instance = instances[baseFace.id] {
                 face = instance
             } else {
-                face = try baseFace.instance(for: request, named: named[baseFace.id],
-                                             embolden: embolden[baseFace.id, default: 0])
+                face = try baseFace.instance(for: request, named: plan.named[baseFace.id],
+                                             embolden: plan.embolden[baseFace.id, default: 0])
                 instances[baseFace.id] = face
             }
             if segments.last?.level != level { inherited = nil }
@@ -714,6 +746,25 @@ extension HBFonts {
                  order: VisualOrder? = nil, paragraph: HBParagraphStyle? = nil,
                  expansion: [Int: Double] = [:], insets: [Int: HBInsets] = [:],
                  initialAdvance: Double = 0) throws -> ComposedLine? {
+        try composeRuns(input, styled: styled, primaryFamilyOnly: primaryFamilyOnly, order: order,
+                        paragraph: paragraph, expansion: expansion, insets: insets,
+                        initialAdvance: initialAdvance, probe: nil)?.line
+    }
+
+    // A break probe still shapes the exact candidate, including contextual forms.
+    // Only the winning line needs glyph storage, source mapping and caret stops.
+    func probeAdvance(_ input: GraphicsCore.TextRange, styled: StyledInput, order: VisualOrder,
+                      paragraph: HBParagraphStyle, cache: ProbeCache) throws -> Double {
+        guard let result = try composeRuns(input, styled: styled, primaryFamilyOnly: false, order: order,
+                                           paragraph: paragraph, expansion: [:], insets: [:],
+                                           initialAdvance: 0, probe: cache) else { throw FontError.missingGlyph }
+        return result.advance
+    }
+
+    private func composeRuns(_ input: GraphicsCore.TextRange, styled: StyledInput, primaryFamilyOnly: Bool,
+                             order: VisualOrder?, paragraph: HBParagraphStyle?, expansion: [Int: Double],
+                             insets: [Int: HBInsets], initialAdvance: Double,
+                             probe: ProbeCache?) throws -> (advance: Double, line: ComposedLine?)? {
         let request = styled.base.font
         let source = input.source
         let bounds = try source.convert(input, to: .utf8).bounds
@@ -734,7 +785,8 @@ extension HBFonts {
             guard let items = try select(content, style: span.style, byteStart: byteStart,
                                          unitStart: part.bounds.lowerBound - units.lowerBound,
                                          order: vertical ? nil : order, primaryFamilyOnly: primaryFamilyOnly,
-                                         typesetting: paragraph != nil, containsKana: containsKana) else { return nil }
+                                         typesetting: paragraph != nil, containsKana: containsKana,
+                                         spanStart: span.range.bounds.lowerBound, cache: probe) else { return nil }
             segments += items
         }
         if !vertical { segments.sort { $0.visual < $1.visual } }
@@ -832,10 +884,25 @@ extension HBFonts {
             var count: UInt32 = 0
             guard let info = hb_buffer_get_glyph_infos(buffer, &count),
                   let positions = hb_buffer_get_glyph_positions(buffer, nil), count > 0 else { continue }
+            let scale = request.size / face.scale
+            if probe != nil {
+                var advance = inline()
+                var origin = advance
+                for i in 0..<Int(count) {
+                    let position = positions[i]
+                    advance += (vertical ? -Double(position.y_advance) : Double(position.x_advance)) * scale
+                    if style.tracking != 0, i + 1 == Int(count) || info[i].cluster != info[i + 1].cluster {
+                        advance += max(style.tracking, origin - advance)
+                        origin = advance
+                    }
+                }
+                guard advance.isFinite else { throw FontError.invalidRun }
+                pen = point(advance, cross)
+                continue
+            }
             let starts = Set((0..<Int(count)).map { Int(info[$0].cluster) }).sorted()
             let ends = Dictionary(uniqueKeysWithValues: zip(starts, starts.dropFirst() + [segment.upperBound]))
             var glyphs: [PositionedGlyph] = []
-            let scale = request.size / face.scale
             var index = 0
             while index < Int(count) {
                 let origin = pen
@@ -881,10 +948,12 @@ extension HBFonts {
             runs.append(try GlyphRun(font: face.id, fontSize: request.size, glyphs: glyphs,
                 orientation: request.orientation, runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0)))
         }
+        if probe != nil { return (inline(), nil) }
         let resources = variants.isEmpty ? self : Self(base: self, variants: Array(variants.values))
         let mapping = try TextMapping(runs: runs, coverage: input, clusters: clusters, carets: carets)
-        return try ComposedLine(blob: TextBlob(mapping: mapping, fonts: resources),
-                                fragments: fragments, advance: inline())
+        let line = try ComposedLine(blob: TextBlob(mapping: mapping, fonts: resources),
+                                    fragments: fragments, advance: inline())
+        return (line.advance, line)
     }
 }
 

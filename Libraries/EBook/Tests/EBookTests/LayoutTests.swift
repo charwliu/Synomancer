@@ -4657,6 +4657,47 @@ final class LayoutTests: XCTestCase {
         XCTAssertFalse(layout.visibleText(onPage: 0).contains("•"))
     }
 
+    @MainActor
+    func testMoneyPageTurns() async throws {
+        guard let path = ProcessInfo.processInfo.environment["EBOOK_WHERE_MONEY_IS_FIXTURE"] else {
+            throw XCTSkip("Set EBOOK_WHERE_MONEY_IS_FIXTURE to the unpacked EPUB directory")
+        }
+        let window = EBookMetalWindow()
+        for name in ["ch01", "ch03", "intro", "index"] {
+            let book = FileLayoutBook(source: .directory(URL(fileURLWithPath: path)),
+                                      paths: ["e9781982185169/xhtml/\(name).xhtml"])
+            let start = CACurrentMediaTime()
+            let chapter = try book.chapter(at: 0)
+            let dimensions = try EBookLayout.measureImages(EBookLayout.reflowImages(in: chapter), in: book)
+            let parsed = CACurrentMediaTime()
+            let layout = try EBookLayout(package: book, chapter: chapter,
+                configuration: .init(viewport: .init(width: 900, height: 800),
+                                     appearance: .init(columns: .single)), imageDimensions: dimensions)
+            let ready = CACurrentMediaTime()
+            print("Money \(name) parse=\((parsed-start)*1000) layout=\((ready-parsed)*1000) pages=\(layout.pages.count)")
+            XCTAssertGreaterThan(layout.pages.count, 3)
+            if ProcessInfo.processInfo.environment["EBOOK_TRACE_LINES"] == "1" {
+                for (page, leaf) in layout.pages.enumerated() {
+                    for line in leaf.columns.flatMap(\.lines) {
+                        print("MoneyLine \(name) \(page) \(line.layoutRange) \(line.baseline) \(line.bounds)")
+                    }
+                }
+            }
+            for index in [1, 2, 3, 2, 1] {
+                let turn = CACurrentMediaTime()
+                let page = EBookNativePage(layout: layout, index: index)
+                let snapshot = try XCTUnwrap(EBookTextPageSnapshot(page, pixelsPerPoint: 2))
+                let captured = CACurrentMediaTime()
+                let raster = try await window.displayFrame(.page(snapshot))
+                let drawn = CACurrentMediaTime()
+                let image = try raster.systemImage()
+                let shown = CACurrentMediaTime()
+                XCTAssertEqual(image.width, 1800)
+                print("Money \(name) page=\(index) capture=\((captured-turn)*1000) metal=\((drawn-captured)*1000) image=\((shown-drawn)*1000)")
+            }
+        }
+    }
+
     func testWhereMoneyIndexLeadingPadding() throws {
         try checkWhereMoneyIndexLeadingPadding()
     }

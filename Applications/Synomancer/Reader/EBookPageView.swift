@@ -622,6 +622,21 @@ protocol EBookSelectionHitTarget: AnyObject {
 private struct EBookPlatformPage: NSViewRepresentable {
     let page: EBookPageView
     @Environment(\.readerUsesSharedPaper) private var usesSharedPaper
+    @Environment(\.ebookMetalOutput) private var metal
+
+    // Keep the AppKit responder and its paint acknowledgement. Suppress the
+    // duplicate native draw only after the matching full leaf is displayable.
+    private var covered: Bool {
+        guard page.onPagePainted != nil, page.readingCaret == nil, page.table == nil,
+              page.spreadCompanion == nil, page.viewportCrop == nil, !page.artworkDrawnExternally,
+              let address = page.frameAddress, let metal, metal.origins.count == 1,
+              metal.origins[address] == .zero, page.layout.pages.indices.contains(page.index) else { return false }
+        let size = page.layout.pages[page.index].size.platformSize
+        return CGFloat(metal.raster.width) >= size.width * metal.scale
+            && CGFloat(metal.raster.height) >= size.height * metal.scale
+            && (try? metal.raster.systemImage()) != nil
+    }
+
 
     func makeNSView(context: Context) -> Surface {
         Surface(frame: .zero)
@@ -629,8 +644,10 @@ private struct EBookPlatformPage: NSViewRepresentable {
 
     func updateNSView(_ view: Surface, context: Context) {
         let update = page.updateKind(comparedTo: view.page)
-        let fillsPaper = !page.artworkDrawnExternally && (!usesSharedPaper || page.table != nil)
-        let paperChanged = view.fillsPaper != fillsPaper
+        let covered = self.covered
+        let fillsPaper = !covered && !page.artworkDrawnExternally && (!usesSharedPaper || page.table != nil)
+        let paperChanged = view.fillsPaper != fillsPaper || view.covered != covered
+        view.covered = covered
         view.page = page
         view.fillsPaper = fillsPaper
         if update == .content {
@@ -651,6 +668,7 @@ private struct EBookPlatformPage: NSViewRepresentable {
             }
         }
         var fillsPaper = true
+        var covered = false
         private var anchor: Int?
         private var origin: CGPoint?
         private var selecting = false
@@ -663,7 +681,9 @@ private struct EBookPlatformPage: NSViewRepresentable {
 
         override func draw(_ dirtyRect: NSRect) {
             guard let context = NSGraphicsContext.current?.cgContext else { return }
-            page?.draw(in: context, fillsPaper: fillsPaper)
+            if !covered {
+                page?.draw(in: context, fillsPaper: fillsPaper)
+            }
             if let painted = page?.onPagePainted { DispatchQueue.main.async { painted() } }
         }
 

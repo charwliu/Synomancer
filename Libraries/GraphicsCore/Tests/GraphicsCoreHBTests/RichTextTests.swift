@@ -1,5 +1,5 @@
 import GraphicsCore
-import GraphicsCoreHB
+@_spi(SVGLayout) import GraphicsCoreHB
 import XCTest
 
 final class RichTextTests: XCTestCase {
@@ -19,6 +19,30 @@ final class RichTextTests: XCTestCase {
 
     private func whole(_ text: String) throws -> GraphicsCore.TextRange {
         try TextIndexMap(text).range(0..<text.utf16.count, in: .utf16)
+    }
+
+    func testBreakProbeMatchesShapedAdvance() throws {
+        let fonts = try fonts()
+        for vertical in [false, true] {
+            for tracking in [-0.25, 1.75] {
+                var base = try style(vertical: vertical)
+                base.tracking = tracking
+                var paragraph = HBParagraphStyle()
+                paragraph.wrapByCharacter = true
+                base.paragraph = paragraph
+                let input = try whole("office\tABCDEF")
+                let prefix = try input.source.range(0..<9, in: .utf16)
+                let range = try input.source.range(7..<9, in: .utf16)
+                let spans = [HBSpan(range: range, style: try style(27, vertical: vertical))]
+                let reference = try fonts.shapeLine(prefix, defaultStyle: base, spans: spans)
+                let rows = try fonts.layout(input, defaultStyle: base, spans: spans, extent: reference.advance)
+                XCTAssertEqual(rows.first?.advance, reference.advance)
+                XCTAssertEqual(rows.first?.blob.mapping?.coverage.bounds, prefix.bounds)
+                let narrower = try fonts.layout(input, defaultStyle: base, spans: spans,
+                                                extent: reference.advance.nextDown)
+                XCTAssertLessThan(try XCTUnwrap(narrower.first?.advance), reference.advance)
+            }
+        }
     }
 
     func testStyledGeometryAndSourceUnits() throws {

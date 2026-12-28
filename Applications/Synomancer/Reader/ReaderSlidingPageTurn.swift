@@ -151,10 +151,18 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
         }
 
         func turn(right: Bool) -> Bool {
-            if self.right != nil { return true }
+            if self.right != nil {
+                // A live EPUB turn has already handed navigation to the session.
+                // Finish its visual effect and let the next key through immediately.
+                guard tracksPagePaint, revealingLivePage else { return true }
+                reset()
+                return false
+            }
             guard begin(right: right, command: true) else { return false }
             settle(commit: true)
-            return true
+            // For paged prose the session commits or queues this relative turn
+            // directly. The overlay only slides away the outgoing page.
+            return !revealingLivePage
         }
 
         private func begin(right: Bool, command: Bool = false) -> Bool {
@@ -165,6 +173,11 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
             travel = 0
             guard let image else { return true }
             origin = NSImage(cgImage: image, size: sheet?.bounds.size ?? scene.viewport)
+            if command, tracksPagePaint, !vertical {
+                revealingLivePage = true
+                redraw()
+                return true
+            }
             preparation = Task { [weak self] in
                 guard let self else { return }
                 let next = await destination?(right)

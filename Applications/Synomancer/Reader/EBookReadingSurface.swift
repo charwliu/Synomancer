@@ -2264,10 +2264,42 @@ struct EBookReadingSurface: View {
         let background = paperColor
         let paper = paperBounds.intersection(viewportBounds)
         guard !paper.isEmpty, !paper.isNull else { return nil }
+        #if os(macOS)
+        // A keyboard turn must not synchronously typeset and paint a second
+        // copy of the outgoing page. Only reuse the exact visible static leaf.
+        let outgoing: EBookMetalFrame?
+        if requireWholePage, sheets.count == 1, sheets[0].clip == nil,
+           let output = published, output.updates == nil, output.request.mode == .paged,
+           output.request.sheets.count == 1, output.request.sheets[0].layout === layout,
+           output.request.sheets[0].index == index, output.request == displayRequest(size: viewport) {
+            outgoing = output.raster
+        } else {
+            outgoing = nil
+        }
+        #endif
         return ReaderPageTurnScene(identity: identity, viewport: viewport, paper: paper, paperColor: paperColor,
                                    background: background) { context in
             context.setFillColor(paperColor)
             context.fill(CGRect(origin: canvasOrigin, size: canvas))
+            #if os(macOS)
+            if let outgoing, let image = try? outgoing.systemImage() {
+                let origin = sheets[0].origin
+                context.saveGState()
+                context.translateBy(x: origin.x, y: origin.y + canvas.height)
+                context.scaleBy(x: 1, y: -1)
+                context.draw(image, in: CGRect(origin: .zero, size: canvas))
+                context.restoreGState()
+                return
+            }
+            // Use the screen rasterizer for a single prose leaf. Native
+            // per-glyph replay is expensive in an offscreen bitmap context.
+            if sheets.count == 1, let sheet = sheets.first, sheet.clip == nil,
+               !sheet.page.layout.chapter.isFixedPage,
+               let snapshot = try? EBookTextPageSnapshot(sheet.page, pixelsPerPoint: context.ctm.a),
+               (try? SystemPageRenderer().draw(snapshot, at: sheet.origin, in: context)) != nil {
+                return
+            }
+            #endif
             ReaderPageRenderer.drawPages(sheets, in: context)
         }
     }
