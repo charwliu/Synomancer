@@ -163,6 +163,7 @@ import PDFCore
               index == 1, try PDFReadingSnapshot(data: left).count == 1,
               try PDFReadingSnapshot(data: right).count == 2,
               try Data(contentsOf: file) == source else { throw PDFUnsupported("library command round trip") }
+        try checkContent(file: destination, pageID: inserted, output: output)
         print("Verified queued page edits, navigation and split", file.lastPathComponent)
     }
 }

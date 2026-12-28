@@ -87,6 +87,8 @@ macOS 客户端可以在主线程调用 `document.printOperation(for: info, scal
 
 `ReaderPDFCommands.swift` 定义书库持久化命令和页面操作。`ReaderPDFEditing.organize` 根据稳定页标识解析页码，调用 PDFCore 处理旋转、移动、重排、保留、删除、插入空白页、目录和链接。插入空白页时使用编辑记录的 UUID 作为新页标识，重复标识会导致操作失败。提取与拆分使用 `exportPages`。正文、图片和旧版平移命令的内容已在入队时生成，恢复时直接使用快照，避免重复应用。宿主仍负责文件身份核验、插入外部文档、事务和版本管理。
 
+`ReaderPDFContentWriter.swift` 在书库工作副本上写入正文、图片和组合对象的修改。它使用 PDFCore 读取文字、检查页面与修改权限，通过 BookCompression 解码内联图片。写入前先重开候选数据，检查文字或对象位置，再原子替换工作副本。正文排字仍使用 Core Text。该增量写入器要求传统交叉引用表，保留历史内容，不能用于安全涂黑。旧阅读器的页面对象适配、拖拽预览与系统序列化修复仍在 `ReaderPDFTextLayer.swift` 中。
+
 ## 书库批注回写
 
 独立阅读器从打开时的书库快照生成可编辑副本。保存文件和把批注更新到书库是两步操作。回写前，宿主核对保存文件、书籍版本和批注版本，再由 `ReaderPDFAnnotationChanges` 按原始页标识与批注名称比较记录。页面重排后批注跟随原页，删除整页不会删除书库中的批注。文件中仍有同名条目却无法读取、名称重复或新标识已被占用时，宿主拒绝回写。
@@ -98,3 +100,5 @@ macOS 客户端可以在主线程调用 `document.printOperation(for: info, scal
 在 macOS 项目根目录执行 `bash Tests/run-pdf-core.sh`，用仅包含 PDF 和 GraphicsCore 两个包的客户端验证选区、搜索、批注和目录保存重开。执行 `bash Tests/run-pdf-independent.sh` 可继续验证渲染器和样书。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。目录与链接使用独立模块写入，再由两个客户端分别检查层级、跳转坐标及网址。本机系统 PDFKit 在测试文件中未保存新建目录，未将系统写入目录列为通过项。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。
 
 `Tests/PDFLibraryMarksCheck.swift` 由独立测试脚本编译并检查链接。它使用三本测试书中写入的高亮、便签、墨迹、文本框、椭圆、箭头、折线和多边形，验证导入、编码、保存重开、审阅状态和冲突处理。另从每本样书提取前三页，重放编辑命令，保存后重开并核对重排后的目录与链接目标，再拆分文档。数据库事务及书库重开另由 `Tests/run-reader-library-tests.sh` 的 `--pdf-native-import`、`--pdf-annotation-snapshots` 和 `--pdf-save` 用例验证。
+
+`Tests/PDFContentWriterCheck.swift` 在独立客户端里对三份重排后的副本执行正文插入、中文替换、图片插入、图文组合移动和图片删除。测试重开每个阶段的结果，检查坐标、文字和图片像素尺寸，并验证过期的文字替换和移动请求不会改写文件。测试使用各副本新增的空白页，不代表每种原始页面都支持改写。

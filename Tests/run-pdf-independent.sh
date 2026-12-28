@@ -55,9 +55,15 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
     Applications/Synomancer/Reader/ReaderPDFPrinting.swift Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
     Tests/PDFPrintCheck.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFPrintCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
-    -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/{ReaderBookIdentity,ReaderPDFMarks,ReaderPDFAnnotations,ReaderPDFAnnotationChanges,ReaderFailure,ReaderPDFCommands,ReaderPDFPageObjects}.swift \
+    -module-name BookCompression -emit-module -emit-module-path "$out/BookCompression.swiftmodule" \
+    -emit-library -static Libraries/EBook/Sources/BookCompression/*.swift -o "$out/libBookCompression.a"
+xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
+    -I "$bin" -I "$out" "${flags[@]}" \
+    Applications/Synomancer/Reader/{ReaderBookIdentity,ReaderPDFMarks,ReaderPDFAnnotations,ReaderPDFAnnotationChanges,ReaderFailure,ReaderPDFCommands,ReaderPDFPageObjects}.swift \
+    Applications/Synomancer/Reader/{ReaderPDFBodyText,ReaderPDFContentWriter,ReaderPDFRecognition,ReaderPDFTranslation,ReaderTranslationText}.swift \
     Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
-    Tests/PDFLibraryMarksCheck.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFLibraryMarksCheck"
+    Tests/{PDFLibraryMarksCheck,PDFContentWriterCheck}.swift "$out"/lib{SwiftText,BookCompression}.a \
+    "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFLibraryMarksCheck"
 # One Swift caller compiled against the SDK and the independent module.
 xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
     Tests/PDFAPIClient.swift -o "$bin/PDFKitReference"
