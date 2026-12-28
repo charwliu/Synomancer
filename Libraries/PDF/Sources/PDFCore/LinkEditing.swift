@@ -3,6 +3,14 @@ import Foundation
 import PDFObjectStore
 import PDFCatalogCore
 
+// Apply metadata, geometry and navigation in one replacement of the
+// original annotation. Unchanged fields retain their authored encoding.
+struct PDFLinkPatch: Sendable {
+    var fields = [String: Data]()
+    var removeContents = false
+    var preserveBounds = false
+}
+
 extension PDFReadingLink {
     @_spi(PDFRendering) public static func allowed(_ url: URL) -> Bool {
         ["http", "https"].contains(url.scheme?.lowercased() ?? "")
@@ -30,7 +38,7 @@ extension PDFReadingLink {
     }
 
     func create(in store: PDFObjectStore, on page: PDFObjectReference, box: CGRect,
-                geometry: PageGeometry, landing: CGPoint? = nil, zoom: CGFloat = 0) throws -> Data {
+                geometry: PageGeometry, landing: CGPoint? = nil, zoom: CGFloat = 0, patch: PDFLinkPatch) throws -> Data {
         guard !box.isEmpty, CGRect(origin: .zero, size: geometry.size).contains(box) else {
             throw PDFUnsupported("link rectangle")
         }
@@ -38,11 +46,15 @@ extension PDFReadingLink {
         let bounds = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
         let (key, target) = try destination(in: store, landing: landing, zoom: zoom)
         let id = try store.allocate()
-        let body = """
-            << /Type /Annot /Subtype /Link /P \(page.token) /NM (\(UUID().uuidString))
-            /Rect [\(bounds)] /Border [0 0 0] /\(key) \(target) >>
-            """
-        try store.replace(id, with: Data(body.utf8))
+        var fields = patch.fields
+        fields["Type"] = Data("/Annot".utf8)
+        fields["Subtype"] = Data("/Link".utf8)
+        fields["P"] = page.value.raw
+        fields["NM"] = Data("(\(UUID().uuidString))".utf8)
+        fields["Rect"] = Data("[\(bounds)]".utf8)
+        fields["Border"] = Data((fields["C"] == nil ? "[0 0 0]" : "[0 0 1]").utf8)
+        fields[key] = Data(target.utf8)
+        try store.replace(id, with: PDFObjectStore.encode([:], replacing: fields))
         return Data(id.token.utf8)
     }
 
@@ -55,21 +67,28 @@ extension PDFReadingLink {
 
 extension PDFObjectStore {
     func reshapeLink(_ fields: PDFDictionary, box: CGRect, geometry: PageGeometry,
-                     target: PDFReadingLink?, landing: CGPoint?, zoom: CGFloat = 0) throws -> Data {
-        guard !box.isEmpty, CGRect(origin: .zero, size: geometry.size).contains(box) else {
-            throw PDFUnsupported("link rectangle")
+                     target: PDFReadingLink?, landing: CGPoint?, zoom: CGFloat = 0, changes: PDFLinkPatch) throws -> Data {
+        var patch = changes.fields
+        var kept = fields
+        if changes.removeContents { kept.removeValue(forKey: "Contents") }
+        if patch["C"] != nil, fields["AP"] != nil {
+            throw PDFUnsupported("custom link appearance")
         }
         let rect = box.applying(geometry.userToPage.inverted())
-        let bounds = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
-        var patch = ["Rect": Data("[\(bounds)]".utf8)]
-        var kept = fields
+        if !changes.preserveBounds {
+            guard !box.isEmpty, CGRect(origin: .zero, size: geometry.size).contains(box) else {
+                throw PDFUnsupported("link rectangle")
+            }
+            let bounds = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
+            patch["Rect"] = Data("[\(bounds)]".utf8)
+        }
         if let target {
             let (key, action) = try target.destination(in: self, landing: landing, zoom: zoom)
             kept.removeValue(forKey: "Dest")
             kept.removeValue(forKey: "A")
             patch[key] = Data(action.utf8)
         }
-        if let quads = fields["QuadPoints"] {
+        if !changes.preserveBounds, let quads = fields["QuadPoints"] {
             func coords(_ value: PDFValue, stride: Int) throws -> [CGFloat] {
                 let items = try require(resolve(value).array)
                 guard (stride...32768).contains(items.count), items.count.isMultiple(of: stride) else {

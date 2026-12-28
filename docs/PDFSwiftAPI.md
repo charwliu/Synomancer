@@ -73,7 +73,7 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - 支持新建文本便签、自由文本、矩形、圆形及高亮、下划线、删除线和波浪线。已有可编辑批注支持修改备注、平移和移除，受原文件权限及关联对象限制。平移会同步更新页面坐标中的顶点和笔迹，可同时修改 `contents`。文字标记、无填充的实线矩形和圆形还支持修改 `bounds` 尺寸和 `color`。保存时重建标准外观并保留批注标识、作者、弹窗和回复。移出页面、修改受保护批注或重绘不支持的复杂样式时，序列化失败。需要详细错误时使用 `try document.serialized()`。
 - 新建文字标记时可设置 `PDFAnnotation.quadrilateralPoints`。每组四个 `NSValue` 按左上、右上、左下、右下排列，坐标相对批注矩形左下角。未设置时使用整个矩形。重新打开后可读取和改写各行顶点。仅改变批注矩形大小或位置时相对坐标不变，要改变每行形状需显式设置新顶点。
 - 可通过 `PDFDocument.outlineRoot` 读取或替换目录，用 `PDFOutline` 编辑标题、折叠状态和子节点。移动时先调用 `removeFromParent()`，再调用 `insertChild(_:at:)`。目录根节点作为容器使用。目录项和链接批注支持 `PDFDestination(page:at:)`、`PDFActionGoTo` 和 `PDFActionURL`。目标页须属于当前文档，网址限无凭据的 HTTP 和 HTTPS。
-- `.link` 批注支持新增、调整矩形、更换目标、移除。链接的颜色和备注暂不支持修改。保留未改动的命名目标和适配模式，显式设置新坐标时写入 XYZ 目标。读取时缺省坐标按页面显示原点推算。
+- `.link` 批注支持新增、调整矩形、更换目标、移除。可同时更新链接目标、矩形、颜色和备注，设为 `contents = nil` 可删除备注。新链接默认无边框，显式设置颜色时创建 1 点边框。已有链接保留边框样式和宽度，改色不会显示原本隐藏的边框。只改备注保留原有点击区域和外观，带自定义外观的链接不支持改色。保留未改动的命名目标和适配模式，显式设置新坐标时写入 XYZ 目标。读取时缺省坐标按页面显示原点推算。
 - `PDFDisplayMode` 的四个枚举值与系统一致。SwiftUI 端使用 `PDFViewer.displayMode($mode).displaysAsBook($cover)` 绑定单页、双页、连续滚动及封面选项。默认单页连续滚动。双页模式下前后翻页按页组移动，跳转和编辑仍按物理页定位。
 - 视图层继续使用 SwiftUI 的 `PDFViewer`。当前公开接口尚未覆盖系统的 `PDFView`、缩略图视图、完整表单、委托、通知和所有批注属性。页面重排、正文修改、历史管理等操作由 `PDFEditingDocument` 提供。
 

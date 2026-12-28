@@ -86,7 +86,10 @@ public final class PDFAnnotation {
         }
     }
 
-    public var color: PDFAnnotationColor = .yellow
+    fileprivate var assignedColor = false
+    public var color: PDFAnnotationColor = .yellow {
+        didSet { assignedColor = true }
+    }
     fileprivate let navigation = NavigationAction()
     public var action: PDFAction? {
         get { navigation.action }
@@ -112,11 +115,16 @@ public final class PDFAnnotation {
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
     }
 
-    fileprivate func snapshot(_ number: Int) throws -> PDFSnapshotAnnotation {
-        guard let type, !bounds.isEmpty, !bounds.isInfinite,
-              let space = CGColorSpace(name: CGColorSpace.sRGB),
+    fileprivate func colorComponents() throws -> [CGFloat] {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let components = color.cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components,
               components.count == 4 else { throw PDFUnsupported("annotation bounds or color") }
+        return components
+    }
+
+    fileprivate func snapshot(_ number: Int) throws -> PDFSnapshotAnnotation {
+        guard let type, !bounds.isEmpty, !bounds.isInfinite else { throw PDFUnsupported("annotation bounds") }
+        let components = try colorComponents()
         let ink = PDFInkColor(red: components[0], green: components[1], blue: components[2])
         var alpha = components[3]
         let action: PDFPageEdit
@@ -355,7 +363,9 @@ extension PDFPage {
             }
             mark.contents = PDFCore.string(item, "Contents")
             if let rgb = try? numbers(list(item, "C"), 3) {
-                mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
+                var alpha: CGFloat = 1
+                if kind == "Link" { CGPDFDictionaryGetNumber(item, "CA", &alpha) }
+                mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: alpha)
             }
             if kind == "Link", let document {
                 try mark.navigation.load(reader.target(item), in: document)
@@ -403,10 +413,10 @@ extension PDFPage {
                 let target = try mark.navigation.value(in: require(document))
                 let changed = target != mark.navigation.original
                 let original = mark.original
-                guard mark.contents == original?.contents, mark.color == (original?.color ?? .yellow) else {
-                    throw PDFUnsupported("link appearance or comment")
-                }
-                if !changed, original?.bounds == mark.bounds { continue }
+                let recolor = original.map { mark.color != $0.color } ?? mark.assignedColor
+                let comment = mark.contents != original?.contents
+                let preserveBounds = original?.bounds == mark.bounds
+                if !changed, !comment, !recolor, preserveBounds { continue }
                 let box = mark.bounds.applying(try reader.geometry(index + 1).userToPage)
                 var edit: PDFEdit
                 if let original {
@@ -414,6 +424,20 @@ extension PDFPage {
                                                                         to: changed ? try require(target).link : nil))
                 } else {
                     edit = PDFEdit(page: index + 1, action: .link(in: box, to: try require(target).link))
+                }
+                edit.linkPatch.preserveBounds = preserveBounds
+                if comment {
+                    if let text = mark.contents {
+                        edit.linkPatch.fields["Contents"] = Data(try stringToken(text).utf8)
+                    } else {
+                        edit.linkPatch.removeContents = true
+                    }
+                }
+                if recolor {
+                    let rgba = try mark.colorComponents()
+                    let rgb = try rgba.prefix(3).map(numberString).joined(separator: " ")
+                    edit.linkPatch.fields["C"] = Data("[\(rgb)]".utf8)
+                    edit.linkPatch.fields["CA"] = Data(try numberString(rgba[3]).utf8)
                 }
                 edit.landing = target?.point
                 edit.zoom = target?.zoom ?? 0

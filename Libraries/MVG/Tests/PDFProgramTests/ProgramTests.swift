@@ -4004,6 +4004,75 @@ final class ProgramTests: XCTestCase {
         XCTAssertFalse(tail.contains("/Dest "))
     }
 
+    @MainActor func testSwiftLinkColorAndContentsRoundTrip() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240,
+                size: CGSize(width: 240, height: 180), annotations: .screen)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let source = fixture("0 g 10 12 4 4 re f")
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let link = PDFAnnotation(bounds: CGRect(x: 20, y: 22, width: 30, height: 16), forType: .link, withProperties: nil)
+        link.url = URL(string: "https://example.org/first")
+        link.contents = "打开资料 (1) 🌐"
+        link.color = PDFAnnotationColor(red: 1, green: 0, blue: 0, alpha: 0.5)
+        page.addAnnotation(link)
+        let created = try doc.serialized()
+        let originalPixels = try await pixels(source), red = try await pixels(created)
+        XCTAssertNotEqual(red, originalPixels)
+        let edited = try XCTUnwrap(PDFDocument(data: created))
+        let mark = try XCTUnwrap(edited.page(at: 0)?.annotations.first)
+        XCTAssertEqual(mark.contents, link.contents)
+        XCTAssertEqual(mark.url, link.url)
+        XCTAssertEqual(mark.color.cgColor.alpha, 0.5, accuracy: 0.001)
+        mark.contents = "修改后的备注"
+        mark.color = PDFAnnotationColor(red: 0, green: 0, blue: 1, alpha: 1)
+        mark.bounds = CGRect(x: 23, y: 26, width: 48, height: 22)
+        mark.url = URL(string: "https://example.org/second")
+        let saved = try edited.serialized()
+        let reopened = try XCTUnwrap(PDFDocument(data: saved))
+        let final = try XCTUnwrap(reopened.page(at: 0)?.annotations.first)
+        XCTAssertEqual(final.contents, mark.contents)
+        XCTAssertEqual(final.url, mark.url)
+        XCTAssertEqual(final.bounds, mark.bounds)
+        let blue = try await pixels(saved)
+        XCTAssertNotEqual(blue, red)
+        XCTAssertTrue(stride(from: 0, to: blue.count, by: 4).contains { blue[$0] == 255 && blue[$0 + 2] == 0 })
+        final.contents = nil
+        let cleared = try PDFDocument(data: reopened.serialized())
+        XCTAssertNil(cleared?.page(at: 0)?.annotations.first?.contents)
+        XCTAssertEqual(cleared?.page(at: 0)?.annotations.first?.url, mark.url)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("swift-link-style.pdf"))
+        }
+    }
+
+    @MainActor func testSwiftLinkCommentPreservesAuthoredAppearanceAndDestination() throws {
+        let fields = """
+            /Annots [<< /Type /Annot /Subtype /Link /Rect [15 20 50 40]
+            /QuadPoints [15 20 50 20 50 40 15 40] /Border [0 0 2] /C [1 0 0]
+            /AP << /N 5 0 R >> /Dest [3 0 R /FitH 42] /Contents (old) >>]
+            """
+        let doc = try XCTUnwrap(PDFDocument(data: fixture("", rotation: 90,
+            form: "1 0 0 rg 0 0 10 10 re f", annotation: fields)))
+        let link = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+        link.contents = "保留原外观"
+        let data = try doc.serialized()
+        let saved = try XCTUnwrap(PDFDocument(data: data))
+        XCTAssertEqual(saved.page(at: 0)?.annotations.first?.contents, link.contents)
+        let bytes = String(decoding: data, as: UTF8.self)
+        for field in ["/N 5 0 R", "/FitH 42", "15 20 50 20 50 40 15 40", "/Border [0 0 2]"] {
+            XCTAssertTrue(bytes.components(separatedBy: "startxref").dropFirst().joined().contains(field), field)
+        }
+        link.color = .blue
+        XCTAssertThrowsError(try doc.serialized())
+        let locked = try XCTUnwrap(PDFDocument(data: fixture("", annotation: fields.replacingOccurrences(
+            of: "/Subtype /Link", with: "/Subtype /Link /F 128"))))
+        locked.page(at: 0)?.annotations.first?.contents = "locked"
+        XCTAssertThrowsError(try locked.serialized())
+    }
+
     @MainActor func testJournalLinksPreserveAuthoredViewsAndGeometry() async throws {
         let source = fixture("", rotation: 90, annotation: """
             /Annots [

@@ -59,6 +59,7 @@ public struct PDFEdit: Sendable {
     // A comment and translation must replace the same Annots slot atomically.
     var commentTranslation: CGSize?
     var redraw: PDFSnapshotAnnotation?
+    var linkPatch = PDFLinkPatch()
     var landing: CGPoint?
     var zoom: CGFloat = 0
     public init(page: Int, action: PDFPageEdit) {
@@ -615,7 +616,8 @@ public actor PDFEditingDocument {
                     entries.append(note)
                     entries.append(popup.value.raw)
                 case .link(let box, let link):
-                    entries.append(try link.create(in: store, on: ref, box: box, geometry: PageGeometry(page), landing: edit.landing ?? linkLanding, zoom: edit.zoom))
+                    entries.append(try link.create(in: store, on: ref, box: box, geometry: PageGeometry(page),
+                                                   landing: edit.landing ?? linkLanding, zoom: edit.zoom, patch: edit.linkPatch))
                 case .reshapeLink(let i, _, _), .retarget(let i, _), .comment(let i, _), .remove(let i), .move(let i, _):
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("annotation index")
@@ -660,7 +662,8 @@ public actor PDFEditingDocument {
                         switch edit.action {
                         case .reshapeLink(_, let box, let link):
                             let updated = try store.reshapeLink(annotation, box: box, geometry: PageGeometry(page),
-                                                                target: link, landing: edit.landing ?? linkLanding, zoom: edit.zoom)
+                                                                target: link, landing: edit.landing ?? linkLanding,
+                                                                zoom: edit.zoom, changes: edit.linkPatch)
                             if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
                         case .retarget(_, let link):
                             let updated = try link.updating(annotation, store: store)

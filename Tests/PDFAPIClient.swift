@@ -87,7 +87,10 @@ import PDFCore
             let dest = child.destination ?? (child.action as? PDFActionGoTo)?.destination
             precondition(dest?.page === doc.page(at: 1) && dest?.point == CGPoint(x: 36, y: 80))
             let links = doc.page(at: 1)!.annotations.filter { $0.type == "Link" }
-            precondition(links.contains { $0.url?.absoluteString == "https://example.org/" })
+            let web = links.first { $0.url?.absoluteString == "https://example.org/" }!
+            precondition(web.contents == "外部资料")
+            let tint = web.color.usingColorSpace(.sRGB)!
+            precondition(tint.redComponent > 0.95 && tint.greenComponent < 0.1 && tint.blueComponent < 0.1)
             precondition(links.contains { $0.destination?.page === first && $0.destination?.point == CGPoint(x: 30, y: 90) })
             child.label = "Edited"
             child.destination = PDFDestination(page: first, at: CGPoint(x: 42, y: 67))
@@ -380,6 +383,8 @@ import PDFCore
             doc.outlineRoot = root
             let web = PDFAnnotation(bounds: CGRect(x: 20, y: 30, width: 40, height: 12), forType: .link, withProperties: nil)
             web.action = PDFActionURL(url: URL(string: "https://example.org/")!)
+            web.contents = "外部资料"
+            web.color = NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)
             last.addAnnotation(web)
             let back = PDFAnnotation(bounds: CGRect(x: 20, y: 55, width: 40, height: 12), forType: .link, withProperties: nil)
             back.destination = PDFDestination(page: first, at: CGPoint(x: 30, y: 90))
