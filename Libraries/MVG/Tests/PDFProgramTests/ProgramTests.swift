@@ -1029,6 +1029,85 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    func testImplicitNotDefCodeBoundaries() throws {
+        let map = try CIDEncoding(Data("""
+            4 begincodespacerange <41> <42> <8140> <817F> <820000> <8200FF> <F0000000> <FFFFFFFF> endcodespacerange
+            """.utf8))
+        XCTAssertTrue(map.cids.isEmpty)
+        XCTAssertTrue(map.notDef.isEmpty)
+        var offset = 0
+        let bytes: [UInt8] = [65, 0x81, 65, 0x82, 0, 65, 255, 255, 255, 255]
+        for width in 1...4 {
+            let code = try map.nextCode(bytes, at: &offset)
+            XCTAssertEqual(CIDEncoding.width(code), width)
+            XCTAssertEqual(map.cid(code), 0)
+        }
+        XCTAssertEqual(offset, bytes.count)
+        for bad: [UInt8] in [[0x40], [0x81], [0x81, 0x80], [0x82, 0], [255, 255, 255]] {
+            var start = 0
+            XCTAssertThrowsError(try map.nextCode(bad, at: &start))
+            XCTAssertEqual(start, 0)
+        }
+        XCTAssertThrowsError(try CIDEncoding(Data()))
+    }
+
+    @MainActor func testImplicitNotDefMetricsAndEditing() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func map(_ fields: String, _ body: String) -> String {
+            "<< /Length \(body.utf8.count) \(fields) >>\nstream\n\(body)\nendstream"
+        }
+        func sample(_ vertical: Bool, explicit: Bool, text: String) -> Data {
+            fixture("BT /T 10 Tf 24 58 Td (\(text)) Tj ET", annotation: "/Resources << /Font << /T 10 0 R >> >>",
+                font: font, extraObjects: [
+                """
+                << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding 11 0 R /ToUnicode 12 0 R
+                /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT
+                /W [0 [450] 36 [600 600 600]] /W2 [0 [-750 225 880] 36 38 -900 300 880]
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                /FontDescriptor << /FontFile2 7 0 R >> >>] >>
+                """,
+                map("/UseCMap 13 0 R", "1 beginnotdefchar <44> 38 endnotdefchar"),
+                map("", "1 beginbfrange <41> <44> <0041> endbfrange"),
+                map("/WMode \(vertical ? 1 : 0)", """
+                    1 begincodespacerange <41> <44> endcodespacerange
+                    2 begincidchar <41> 36 <43> 37 endcidchar
+                    \(explicit ? "1 begincidchar <42> 0 endcidchar" : "")
+                    """)
+            ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for vertical in [false, true] {
+            let data = sample(vertical, explicit: false, text: "ABCD")
+            let before = try program(data)
+            XCTAssertEqual(before.glyphs.map { $0.id.value }, [36, 0, 37, 38])
+            let positions = before.glyphs.map { vertical ? $0.transform.ty : $0.transform.tx }
+            XCTAssertEqual(positions[2] - positions[1], vertical ? 7.5 : 4.5, accuracy: 1e-6)
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            XCTAssertEqual(runs.map(\.text), ["ABCD"])
+            try await editor.correct(XCTUnwrap(runs.first), text: "CBAD")
+            let saved = await editor.data
+            let after = try program(saved)
+            XCTAssertEqual(after.glyphs.map { $0.id.value }, [37, 0, 36, 38])
+            XCTAssertEqual(after.glyphs.map(\.transform), before.glyphs.map(\.transform))
+            let reader = try PDFReadingDocument(data: saved)
+            let hits = try await reader.find("CBA")
+            let match = try XCTUnwrap(hits.first)
+            let selection = try await reader.selection(from: match.start, to: match.end)
+            XCTAssertEqual(selection.map(\.text), ["CBA"])
+            let actual = try await pixels(saved)
+            let reference = try await pixels(sample(vertical, explicit: true, text: "CBAD"))
+            XCTAssertEqual(actual, reference)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let filename = vertical ? "cid-zero-v.pdf" : "cid-zero-h.pdf"
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent(filename))
+            }
+        }
+    }
+
     func testNotDefIntervals() throws {
         let wide = try CIDEncoding(Data("""
             1 begincodespacerange <00000000> <FFFFFFFF> endcodespacerange
@@ -2215,7 +2294,10 @@ final class ProgramTests: XCTestCase {
             let protectedRuns = try await protected.bodyRuns(page: 1)
             XCTAssertTrue(protectedRuns.isEmpty)
         }
-        for codes in ["<0000> Tj", "<FFFFFF> Tj", "<000043> Tj", "[<0001> <FFFF>] TJ"] {
+        let sparse = try program(sample("<00004341000041> Tj"))
+        XCTAssertEqual(sparse.glyphs.map(\.code), [0x43, 0x41, 0x41])
+        XCTAssertEqual(sparse.glyphs.map { $0.id.value }, [0, 36, 38])
+        for codes in ["<0000> Tj", "<FFFFFF> Tj", "<010043> Tj", "[<0001> <FFFF>] TJ"] {
             XCTAssertThrowsError(try program(sample(codes)))
         }
     }
@@ -2261,7 +2343,10 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(updated.count, 1)
         _ = try await PDFMetalDocument(data: changed).render(page: 1, pixels: CGSize(width: 160, height: 120))
         XCTAssertThrowsError(try program(sample("<4181> Tj")))
-        XCTAssertThrowsError(try program(sample("<42> Tj")))
+        XCTAssertThrowsError(try program(sample("<80> Tj")))
+        let sparse = try program(sample("<428101> Tj"))
+        XCTAssertEqual(sparse.glyphs.map { $0.id.value }, [0, 37])
+        XCTAssertEqual(sparse.glyphs.map { $0.transform.tx }, [4, 14])
     }
     #endif
 

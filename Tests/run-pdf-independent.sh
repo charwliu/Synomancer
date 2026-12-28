@@ -398,6 +398,19 @@ content = b" ".join(decoded(path, ref) for ref in page["contents"])
 assert b"<434142> Tj" in content and b"(XYZ) Tj" in content and b"(HIDE) Tj" in content
 print("Verified saved View and Print rules and original non-view layer streams")
 
+for direction, mode in (("h", 0), ("v", 1)):
+    path = Path(sys.argv[1]) / f"cid-zero-{direction}.pdf"
+    doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+    page, = doc["pages"]
+    objects = doc["qpdf"][1]
+    resources = layer_object(layer_object(page["object"])["/Resources"])
+    face = layer_object(layer_object(resources["/Font"])["/T"])
+    encoding = decoded(path, face["/Encoding"])
+    assert f"/WMode {mode}".encode() in encoding and b"<41> <44>" in encoding
+    assert b"<44> <44> 38" in encoding and b"<42>" not in encoding
+    assert b"<43424144> Tj" in b" ".join(decoded(path, ref) for ref in page["contents"])
+print("Verified sparse CID zero fallback and explicit notdef overrides after horizontal and vertical edits")
+
 for kind in ("TrueType", "Type1"):
     path = Path(sys.argv[1]) / f"installed-{kind}.pdf"
     doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))

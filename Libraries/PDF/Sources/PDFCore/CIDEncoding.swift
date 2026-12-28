@@ -67,7 +67,7 @@ struct CIDEncoding {
             let last = Self.raw(range.upperBound) >> (8 * offset)
             for prefix in first...last { lengths[prefix] |= 1 << offset }
         }
-        guard identity || !cids.isEmpty || !notDef.isEmpty else { throw PDFUnsupported("empty encoding CMap") }
+        guard !spaces.isEmpty else { throw PDFUnsupported("empty encoding CMap") }
     }
 
     private static func prefix(_ range: ClosedRange<Int>) -> ClosedRange<Int> {
@@ -290,8 +290,10 @@ struct CIDEncoding {
             let mid = (left + right) / 2
             if notDef[mid].range.upperBound < code { left = mid + 1 } else { right = mid }
         }
-        guard left < notDef.count, notDef[left].range.contains(code) else { return nil }
-        return notDef[left].cid
+        if left < notDef.count, notDef[left].range.contains(code) { return notDef[left].cid }
+        // A valid code without an explicit mapping uses the descendant's
+        // CID 0. A partial prefix must still be allowed to consume more bytes.
+        return contains(code) ? 0 : nil
     }
 
     func length(_ first: UInt8) -> Int {
@@ -311,7 +313,7 @@ struct CIDEncoding {
                 return code
             }
         }
-        throw PDFUnsupported("truncated or unmapped CMap code")
+        throw PDFUnsupported("truncated or out-of-space CMap code")
     }
 }
 
