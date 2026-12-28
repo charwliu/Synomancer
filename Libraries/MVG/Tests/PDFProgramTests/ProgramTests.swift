@@ -7754,15 +7754,62 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testExternalKnockoutBackdropUsesOriginalColorAndOpacity() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func cut(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 32, y: 31, width: 2, height: 3)]], style: .blackout).data
+        }
+        for mode in ["Multiply", "Screen", "Difference"] {
+            for alpha in ["1", ".5"] {
+                func sample(_ knockout: Bool) -> Data {
+                    let fields = """
+                        /Resources << /ExtGState << /Outer << /ca \(alpha) >>
+                        /Mix << /BM /\(mode) /ca \(knockout || alpha == "1" ? ".5" : ".25") >> >>
+                        /XObject << /Layer 10 0 R /Image 8 0 R >> >>
+                        """
+                    let first = mode == "Difference" ? "20 0 0 20 0 0 cm /Image Do" : "0 1 0 rg 0 0 20 20 re f"
+                    let ink = """
+                        q \(first) Q
+                        q 10 0 20 20 re W n /Mix gs 1 0 0 rg 0 0 30 20 re f Q
+                        """
+                    let layer = """
+                        << /Type /XObject /Subtype /Form /BBox [0 0 30 20] /Length \(ink.utf8.count)
+                        /Group << /S /Transparency /K true /I false /CS /DeviceRGB >> >>
+                        stream
+                        \(ink)
+                        endstream
+                        """
+                    let front = knockout ? "/Outer gs /Layer Do" :
+                        "q /Outer gs 0 0 10 20 re W n \(first) Q /Mix gs 1 0 0 rg 10 0 20 20 re f"
+                    let background = "0 0 1 rg 8 10 80 60 re f 1 0 0 1 18 25 cm "
+                    return fixture(background + front, annotation: fields, extraObjects: [layer])
+                }
+                let original = sample(true), reference = sample(false)
+                let actual = try await pixels(original), expected = try await pixels(reference)
+                XCTAssertEqual(actual, expected, "\(mode) \(alpha)")
+                let saved = try cut(original)
+                let reopened = try await pixels(saved), control = try await pixels(cut(reference))
+                XCTAssertEqual(reopened, control, "\(mode) \(alpha)")
+                if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("external-\(mode)-\(alpha).pdf"))
+                }
+            }
+        }
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
         for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
         }
-        for state in ["/ca .5 /LW 0", "/CA .5 /LW 0", "/BM /Multiply"] {
+        for state in ["/ca .5 /LW 0", "/CA .5 /LW 0"] {
             let overlap = "0 0 20 20 re f /Half gs 1 0 0 rg 10 0 20 20 re B"
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: "/K true", state: state, form: overlap)))
         }
-        XCTAssertThrowsError(try program(transparencyPage("0 0 30 30 re f /Layer Do",
+        XCTAssertThrowsError(try program(transparencyPage("0 0 30 30 re f /Half gs /Layer Do",
             group: "/K true /I false", state: "/BM /Multiply", form: "/Half gs 0 0 10 10 re f")))
         let masked = fixture("0 0 40 40 re f 20 0 0 20 10 15 cm /Im Do",
                              annotation: "/Group << /S /Transparency /K true >>", mask: "/Mask [0 0] /Interpolate true")

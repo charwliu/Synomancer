@@ -145,12 +145,17 @@ extension Interpreter {
         guard case .solid(let color) = state.fill else { throw PDFUnsupported("group opacity") }
         let opacity = color.components.w
         let blend = state.effectiveBlend
+        // A normal, unmasked invocation can distribute its opacity over
+        // disjoint knockout children and let each see the original backdrop.
+        let external = knockout && !isolated && !state.insideKnockout && !needsBackdrop
+            && state.softMask == nil && blend == .normal
+        state.reserveKnockoutImageOpacity = external && opacity != 1
         let layer = isolated || knockout || state.insideKnockout || state.softMask != nil || opacity != 1 || blend != .normal
         if layer {
             guard !needsBackdrop || blend == .normal else { throw PDFUnsupported("group backdrop blend") }
             commands.append(.beginTransparency(opacity, blend))
             if let mask = state.softMask { commands.append(.beginSoftMask(mask)) }
-            needsBackdrop = !isolated
+            needsBackdrop = !isolated && !external
         }
         // The invocation's opacity and mask apply outside the group.
         let result = TransparencyGroup(layer: layer, masked: state.softMask != nil,
@@ -166,22 +171,24 @@ extension Interpreter {
 
     func endTransparency(_ group: TransparencyGroup?) throws {
         guard let group else { return }
+        var end = PageCommand.endTransparency
         if let start = group.knockoutStart {
-            try resolveKnockout(start: start, layer: start - (group.masked ? 2 : 1))
+            end = try resolveKnockout(start: start, layer: start - (group.masked ? 2 : 1))
         }
         if group.masked { commands.append(.endSoftMask) }
-        if group.layer { commands.append(.endTransparency) }
+        if group.layer { commands.append(end) }
     }
 
     // Normal knockout replaces previous color in proportion to shape,
     // independently of opacity. If all objects share one alpha, draw them
     // opaque and apply that factor once, preserving antialiased edges.
-    private func resolveKnockout(start: Int, layer: Int) throws {
+    private func resolveKnockout(start: Int, layer: Int) throws -> PageCommand {
         let unsupported = PDFUnsupported("unsupported knockout paint")
         var alpha: Double?
         var mixed = false
         var grouped = false
         var groupDepth = 0
+        var externalBlend = false
         func check(_ brush: Brush?) throws {
             guard let brush else { return }
             guard case .solid(let color) = brush else { throw unsupported }
@@ -194,9 +201,8 @@ extension Interpreter {
             case .save, .restore, .clip: break
             case .endTransparency: groupDepth -= 1
             case .beginTransparency(let opacity, let blend):
-                // A nested source-over group can blend its own children.
-                // Its invocation still has to use the knockout backdrop.
-                guard groupDepth > 0 || blend == .normal else { throw unsupported }
+                // Blends deeper in a subgroup use that subgroup's backdrop.
+                if groupDepth == 0, blend != .normal { externalBlend = true }
                 groupDepth += 1
                 grouped = true
                 if opacity != 1 { mixed = true }
@@ -227,12 +233,22 @@ extension Interpreter {
             case .transformedStroke: throw unsupported
             }
         }
+        if externalBlend {
+            guard case .beginTransparency(let opacity, .normal) = commands[layer], layer + 1 == start else {
+                throw unsupported
+            }
+            try resolveKnockoutFills(start: start, externalOpacity: opacity)
+            // Preserve command positions used by text clips and redaction.
+            commands[layer] = .save
+            return .restore
+        }
         // Equal child opacities cannot be hoisted across a source-over
         // subgroup: the overlap there must retain both contributions.
         if mixed || (grouped && (alpha ?? 1) < 1) {
-            return try resolveKnockoutFills(start: start)
+            try resolveKnockoutFills(start: start)
+            return .endTransparency
         }
-        guard let alpha, alpha != 1 else { return }
+        guard let alpha, alpha != 1 else { return .endTransparency }
         guard case .beginTransparency(let opacity, let blend) = commands[layer] else { throw unsupported }
         commands[layer] = .beginTransparency(opacity * alpha, blend)
         func opaque(_ brush: Brush?) throws -> Brush? {
@@ -253,6 +269,7 @@ extension Interpreter {
             }
             commands[i] = space.map { .transformedStroke(result, $0) } ?? result
         }
+        return .endTransparency
     }
 
     // Expand dashes and the pen in the same coordinate system as MVG. A
@@ -344,7 +361,7 @@ extension Interpreter {
     // A translucent fill removes earlier paint even at alpha zero. Collect
     // its clipped shape before walking backwards. Keep command indices stable
     // for editing, mask replay and native redaction.
-    private func resolveKnockoutFills(start: Int) throws {
+    private func resolveKnockoutFills(start: Int, externalOpacity: Double = 1) throws {
         var clip = RedactionClip(pageRect)
         var stack = [RedactionClip]()
         var shapes = [Int: CGPath]()
@@ -377,7 +394,11 @@ extension Interpreter {
                 commands[i] = .path(outline, try Paint(fill: paint.stroke))
             }
             switch commands[i] {
-            case .beginTransparency: groups.append(i)
+            case .beginTransparency(let opacity, let blend):
+                if groups.isEmpty, externalOpacity != 1 {
+                    commands[i] = .beginTransparency(opacity * externalOpacity, blend)
+                }
+                groups.append(i)
             case .endTransparency: _ = try require(groups.popLast(), "knockout group")
             case .beginSoftMask: masked = true
             case .endSoftMask: masked = false
@@ -401,9 +422,14 @@ extension Interpreter {
                 guard paint.stroke == nil, case .solid(let color) = paint.fill else {
                     throw PDFUnsupported("mixed knockout stroke")
                 }
+                if groups.isEmpty, externalOpacity != 1 {
+                    let v = color.components
+                    let scaled = try SRGBA(v.x, v.y, v.z, v.w * externalOpacity)
+                    commands[i] = .path(path, try Paint(fill: .solid(scaled), rule: paint.rule))
+                }
                 // AIS is false. The mask changes opacity only, so even
                 // fully masked parts of the shape erase earlier paint.
-                if !groups.isEmpty || masked || color.components.w < 1 {
+                if externalOpacity != 1 || !groups.isEmpty || masked || color.components.w < 1 {
                     try record(shape(path, paint.rule), at: i)
                 }
             default: throw PDFUnsupported("mixed knockout objects")
@@ -457,7 +483,9 @@ extension Interpreter {
 
     func appendPaint(_ command: PageCommand, opacity: Double = 1) throws {
         let blend = state.effectiveBlend
-        let layer = blend != .normal || opacity != 1
+        var layer = blend != .normal || opacity != 1
+        // Unlike paths, images have no color alpha to scale at group close.
+        if state.reserveKnockoutImageOpacity, case .image = command { layer = true }
         guard !needsBackdrop || blend == .normal else { throw PDFUnsupported("non-isolated backdrop blend") }
         if layer { commands.append(.beginTransparency(opacity, blend)) }
         if let mask = state.softMask { commands.append(.beginSoftMask(mask)) }

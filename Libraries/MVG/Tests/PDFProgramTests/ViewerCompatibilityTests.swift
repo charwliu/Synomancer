@@ -64,7 +64,7 @@ final class ViewerCompatibilityTests: XCTestCase {
                        try XCTUnwrap(reference.dataProvider?.data) as Data)
     }
 
-    func testCompatibilityIsLimitedToOnePage() async throws {
+    private func externalKnockout(groupBlend: Bool) async throws -> ViewerRevision {
         let ink = "/Half gs 1 0 0 rg 0 0 30 20 re f"
         let fields = """
             /Resources << /ExtGState << /Half << /ca .5 /BM /Multiply >> >> /XObject << /Layer 12 0 R >> >>
@@ -76,11 +76,25 @@ final class ViewerCompatibilityTests: XCTestCase {
             \(ink)
             endstream
             """
-        let bytes = fixture("0 g 20 20 20 20 re f 1 0 0 1 30 25 cm /Layer Do", annotation: fields,
+        let invocation = groupBlend ? "/Half gs /Layer Do" : "/Layer Do"
+        let bytes = fixture("0 g 20 20 20 20 re f 1 0 0 1 30 25 cm " + invocation, annotation: fields,
                             second: "1 0 0 rg 20 20 20 20 re f", extraObjects: [layer])
-        let viewer = try await ViewerRevision.open(URL(fileURLWithPath: "/unused"),
+        return try await ViewerRevision.open(URL(fileURLWithPath: "/unused"),
             snapshot: .init(data: bytes, prefix: bytes.count, diskLength: bytes.count, readOnly: true, write: nil),
             password: nil)
+    }
+
+    func testExternalKnockoutBackdropStaysOnMetal() async throws {
+        let viewer = try await externalKnockout(groupBlend: false)
+        let result = try await viewer.displayImage(1, width: 240)
+        XCTAssertEqual(result.backend, .mvg)
+        let pixels = try XCTUnwrap(result.image.dataProvider?.data) as Data
+        let offset = 105 * result.image.bytesPerRow + 81 * 4
+        XCTAssertEqual(Array(pixels[offset..<(offset + 3)]), [0, 0, 0])
+    }
+
+    func testCompatibilityIsLimitedToOnePage() async throws {
+        let viewer = try await externalKnockout(groupBlend: true)
         let expected = try await viewer.displayImage(1, width: 240, backend: .quartz)
         let started = await viewer.renderer.startedMetal
         XCTAssertFalse(started)
