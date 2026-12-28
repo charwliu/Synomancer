@@ -1,0 +1,193 @@
+import CoreGraphics
+import Foundation
+import GraphicsCore
+import GraphicsCoreCG
+
+extension Interpreter {
+    /// Keep coordinates in shading space so a nonuniform cm turns circles
+    /// into ellipses and transforms the normal of an axial ramp correctly.
+    func shade(_ fields: Dict, resources: Dict?) throws {
+        let type = try integer(fields, "ShadingType")
+        guard type == 2 || type == 3, case .solid(let fill) = state.fill else {
+            throw PDFUnsupported("shading type")
+        }
+        let space: PaintSpace
+        if let key = name(fields, "ColorSpace") {
+            space = try paintSpace(key, resources: resources)
+        } else {
+            let array = try require(list(fields, "ColorSpace"))
+            var kind: UnsafePointer<CChar>?
+            var profile: Stream?
+            guard CGPDFArrayGetCount(array) == 2, CGPDFArrayGetName(array, 0, &kind),
+                  let kind, strcmp(kind, "ICCBased") == 0, CGPDFArrayGetStream(array, 1, &profile),
+                  let profile else { throw PDFUnsupported("shading color space") }
+            space = .profile(try iccProfile(profile))
+        }
+        let coords = try numbers(list(fields, "Coords"), type == 2 ? 4 : 6)
+        let domain = try has(fields, "Domain") ? numbers(list(fields, "Domain"), 2) : [0, 1]
+        guard domain == [0, 1] else { throw PDFUnsupported("shading domain") }
+        var before: CGPDFBoolean = 0, after: CGPDFBoolean = 0
+        if has(fields, "Extend") {
+            let flags = try require(list(fields, "Extend"))
+            guard CGPDFArrayGetCount(flags) == 2, CGPDFArrayGetBoolean(flags, 0, &before),
+                  CGPDFArrayGetBoolean(flags, 1, &after) else { throw PDFUnsupported("shading extend") }
+        }
+        let t = state.ctm
+        let determinant = t.a * t.d - t.b * t.c
+        guard determinant.isFinite, abs(determinant) > 1e-12 else { throw PDFUnsupported("shading transform") }
+        var bounds = pageRect.applying(t.inverted())
+        if has(fields, "BBox") {
+            let box = try numbers(list(fields, "BBox"), 4)
+            bounds = bounds.intersection(CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).standardized)
+        }
+        guard !bounds.isEmpty else { return }
+        guard [bounds.minX, bounds.maxX, bounds.minY, bounds.maxY].allSatisfy({ abs($0) < 1e9 }) else {
+            throw PDFUnsupported("shading bounds")
+        }
+        var stops = try shadingColors(fields, space: space, alpha: fill.components.w)
+        let geometry: Gradient.Geometry
+        var path = CGPath(rect: bounds, transform: nil)
+        if type == 2 {
+            let a = Point2D(x: coords[0], y: coords[1]), b = Point2D(x: coords[2], y: coords[3])
+            let length = hypot(b.x - a.x, b.y - a.y)
+            guard length > 0 else { throw PDFUnsupported("zero-length shading") }
+            geometry = .linear(start: a, end: b)
+            if before == 0 || after == 0 {
+                let axis = CGAffineTransform(a: (b.x - a.x) / length, b: (b.y - a.y) / length,
+                                             c: (a.y - b.y) / length, d: (b.x - a.x) / length, tx: a.x, ty: a.y)
+                let box = bounds.applying(axis.inverted())
+                let lo = before == 0 ? max(0, box.minX) : box.minX
+                let hi = after == 0 ? min(length, box.maxX) : box.maxX
+                guard lo < hi else { return }
+                var matrix = axis
+                let strip = CGRect(x: lo, y: box.minY, width: hi - lo, height: box.height)
+                path = path.intersection(CGPath(rect: strip, transform: &matrix))
+            }
+        } else {
+            var start = Point2D(x: coords[0], y: coords[1]), end = Point2D(x: coords[3], y: coords[4])
+            var r0 = coords[2], r1 = coords[5]
+            if r0 > r1 {
+                swap(&start, &end)
+                swap(&r0, &r1)
+                swap(&before, &after)
+                stops = try stops.reversed().map { try ColorStop(offset: 1 - $0.offset, color: $0.color) }
+            }
+            guard r0 >= 0, r1 - r0 > hypot(end.x - start.x, end.y - start.y) else {
+                throw PDFUnsupported("non-nested radial shading")
+            }
+            geometry = .radial(center: end, radius: r1, focus: start, focalRadius: r0)
+            func disk(_ center: Point2D, _ radius: Double) -> CGPath {
+                CGPath(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                         width: 2 * radius, height: 2 * radius), transform: nil)
+            }
+            if after == 0 { path = path.intersection(disk(end, r1)) }
+            if before == 0 && r0 > 0 { path = path.subtracting(disk(start, r0)) }
+        }
+        guard !path.isEmpty else { return }
+        let gradient = Gradient(geometry: geometry, stops: stops, interpolation: .sRGB,
+                                spread: .pad, toUser: try GraphicsCG.transform(t))
+        var matrix = t
+        let elements = try GraphicsCG.path(require(path.copy(using: &matrix)))
+        try appendPaint(.path(elements, Paint(fill: .gradient(gradient))))
+    }
+
+    private func shadingColors(_ fields: Dict, space: PaintSpace, alpha: Double) throws -> [ColorStop] {
+        var stops = [ColorStop]()
+        func stop(_ offset: Double, _ values: [Double]) throws {
+            shadingStops += 1
+            if shadingStops.isMultiple(of: 256) { try Task.checkCancellation() }
+            guard shadingStops <= 262_144, stops.count < 16_384 else { throw PDFUnsupported("shading budget") }
+            guard case .solid(let color) = try space.brush(values, alpha: alpha, intent: state.intent) else {
+                throw PDFUnsupported("shading color")
+            }
+            let value = try ColorValue(color.components, in: .sRGB)
+            if let last = stops.last, last.offset == offset, last.color == value { return }
+            stops.append(try ColorStop(offset: offset, color: value))
+        }
+        func validate(_ fn: Dict) throws {
+            guard try numbers(list(fn, "Domain"), 2) == [0, 1] else { throw PDFUnsupported("function domain") }
+            if has(fn, "Range") {
+                let range = try numbers(list(fn, "Range"), space.count * 2)
+                guard range == (0..<space.count).flatMap({ _ in [0.0, 1.0] }) else { throw PDFUnsupported("function range") }
+            }
+        }
+        func segment(_ fn: Dict, _ lo: Double, _ hi: Double, reversed: Bool = false) throws {
+            try validate(fn)
+            var n: CGFloat = 0
+            guard try integer(fn, "FunctionType") == 2, CGPDFDictionaryGetNumber(fn, "N", &n),
+                  n > 0, n.isFinite else { throw PDFUnsupported("exponential shading function") }
+            let a = try has(fn, "C0") ? numbers(list(fn, "C0"), space.count) : [0.0]
+            let b = try has(fn, "C1") ? numbers(list(fn, "C1"), space.count) : [1.0]
+            guard a.count == space.count, b.count == space.count else { throw PDFUnsupported("function components") }
+            let steps = n == 1 ? 1 : 256
+            for i in 0...steps {
+                let t = Double(i) / Double(steps), u = pow(reversed ? 1 - t : t, n)
+                let color = a.indices.map { a[$0] * (1 - u) + b[$0] * u }
+                try stop(i == steps ? hi : lo + t * (hi - lo), color)
+            }
+        }
+        if let fn = dict(fields, "Function") {
+            if try integer(fn, "FunctionType") == 3 {
+                try validate(fn)
+                let parts = try require(list(fn, "Functions"))
+                let count = CGPDFArrayGetCount(parts)
+                guard (1...256).contains(count) else { throw PDFUnsupported("shading function count") }
+                let bounds = try [0.0] + numbers(list(fn, "Bounds"), count - 1) + [1.0]
+                let encode = try numbers(list(fn, "Encode"), count * 2)
+                for i in 0..<count {
+                    var part: Dict?
+                    let low = encode[i * 2], high = encode[i * 2 + 1]
+                    guard bounds[i] < bounds[i + 1], (low == 0 && high == 1 || low == 1 && high == 0),
+                          CGPDFArrayGetDictionary(parts, i, &part), let part else { throw PDFUnsupported("stitching function") }
+                    try segment(part, bounds[i], bounds[i + 1], reversed: low > high)
+                }
+            } else {
+                try segment(fn, 0, 1)
+            }
+        } else {
+            let data = try require(stream(fields, "Function"))
+            let fn = try require(CGPDFStreamGetDictionary(data))
+            try validate(fn)
+            guard try integer(fn, "FunctionType") == 0, try integer(fn, "BitsPerSample") == 8,
+                  has(fn, "Range"), !has(fn, "Decode"), !has(fn, "Encode"),
+                  try !has(fn, "Order") || integer(fn, "Order") == 1,
+                  let count = Int(exactly: try numbers(list(fn, "Size"), 1)[0]), (2...16384).contains(count)
+            else { throw PDFUnsupported("sampled shading function") }
+            let bytes = try decoded(data)
+            guard bytes.count == count * space.count else { throw PDFUnsupported("shading samples") }
+            for i in 0..<count {
+                let offset = i * space.count
+                try stop(Double(i) / Double(count - 1), (0..<space.count).map { Double(bytes[offset + $0]) / 255 })
+            }
+        }
+        return stops
+    }
+}
+
+extension Gradient {
+    /// The caller has already intersected the painted geometry with the
+    /// retained region. Rebuild the ramp from colors, without source objects.
+    func writeShading(to context: CGContext) throws {
+        let alpha = try require(stops.first).color.channels.w
+        let colors = try stops.map { stop -> CGColor in
+            let v = stop.color.channels
+            guard v.w == alpha else { throw PDFUnsupported("variable shading opacity") }
+            return try GraphicsCG.color(SRGBA(v.x, v.y, v.z))
+        }
+        let space = try require(CGColorSpace(name: CGColorSpace.sRGB))
+        let ramp = try require(CGGradient(colorsSpace: space, colors: colors as CFArray,
+                                          locations: stops.map { CGFloat($0.offset) }))
+        context.concatenate(try GraphicsCG.transform(toUser))
+        context.setAlpha(alpha)
+        let options: CGGradientDrawingOptions = [.drawsBeforeStartLocation, .drawsAfterEndLocation]
+        switch geometry {
+        case .linear(let a, let b):
+            context.drawLinearGradient(ramp, start: CGPoint(x: a.x, y: a.y),
+                                        end: CGPoint(x: b.x, y: b.y), options: options)
+        case .radial(let b, let r1, let a, let r0):
+            context.drawRadialGradient(ramp, startCenter: CGPoint(x: a.x, y: a.y), startRadius: r0,
+                                        endCenter: CGPoint(x: b.x, y: b.y), endRadius: r1, options: options)
+        case .sweep: throw PDFUnsupported("sweep shading")
+        }
+    }
+}

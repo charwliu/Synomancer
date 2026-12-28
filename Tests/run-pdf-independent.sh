@@ -215,6 +215,20 @@ for name, codes in (("UniGB-UTF8-H", b"E69687F0A08287"), ("UniGB-UTF16-V", b"658
             assert text == "文𠂇".encode("utf-8"), (name, text)
 print("Verified edited UTF-8, UTF-16, UTF-32 and inherited CMap source bytes")
 
+for index in (0, 1):
+    path = Path(sys.argv[1]) / f"shading-redacted-{index}.pdf"
+    doc = subprocess.check_output(["qpdf", "--json", str(path)])
+    page, = json.loads(doc)["pages"]
+    tokens = b" ".join(decoded(path, ref) for ref in page["contents"]).split()
+    assert b"sh" in tokens and b"BT" not in tokens and not page["images"]
+    assert all(key not in doc for key in (b'"/Font"', b'"/Prev"', b'"/ToUnicode"'))
+    if shutil.which("pdftotext"):
+        assert not subprocess.check_output(["pdftotext", str(path), "-"]).strip()
+if shutil.which("pdftotext"):
+    path = Path(sys.argv[1]) / "shading-edited.pdf"
+    assert subprocess.check_output(["pdftotext", str(path), "-"]).strip() == b"BA"
+print("Verified vector shadings and removed source text resources")
+
 for kind in ("simple", "cid"):
     for state in ("kept", "removed"):
         path = Path(sys.argv[1]) / f"strike-{kind}-{state}.pdf"

@@ -3998,6 +3998,105 @@ final class ProgramTests: XCTestCase {
                        extraObjects: [group(mask), overlap])
     }
 
+    @MainActor func testShadingReplayEditAndReopen() async throws {
+        let redBlue = "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [0 0 1] >>"
+        let stitched = """
+            << /FunctionType 3 /Domain [0 1] /Bounds [.3] /Encode [0 1 1 0]
+            /Functions [\(redBlue) \(redBlue)] >>
+            """
+        let samples = """
+            << /FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [3] /BitsPerSample 8
+            /Length 19 /Filter /ASCIIHexDecode >>
+            stream
+            FF000000FF000000FF>
+            endstream
+            """
+        let resources = "/Resources << /Shading << /S 10 0 R >> /Font << /F 6 0 R >> >>"
+        func sample(_ spec: String, angle: Int = 0, text: Bool = false, clip: String = "") throws -> Data {
+            let body = "q 15 15 65 50 re W n 1 .1 0 .8 0 4 cm \(clip) /S sh Q"
+            let font = text ? try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")) : Data()
+            return fixture(body + (text ? " BT /F 10 Tf 18 35 Td (AB) Tj ET" : ""), rotation: angle,
+                annotation: resources, font: font, extraObjects: ["<< /ColorSpace /DeviceRGB \(spec) >>", samples])
+        }
+        let linear = "/ShadingType 2 /Coords [20 20 70 60] /Function \(redBlue)"
+        let radial = "/ShadingType 3 /Coords [48 40 5 48 40 25] /Function \(stitched)"
+        let cases = [linear, radial,
+            "/ShadingType 2 /Coords [25 20 58 20] /Extend [true false] /Function 11 0 R",
+            "/ShadingType 3 /Coords [48 40 24 44 38 0] /Extend [true true] /Function \(redBlue)",
+            linear.replacingOccurrences(of: "/N 1", with: "/N 2")]
+        for (index, spec) in cases.enumerated() {
+            for angle in [0, 90, 180, 270] {
+                let data = try sample(spec, angle: angle)
+                let size = try program(data).geometry.size
+                let renderer = try PDFMetalDocument(data: data)
+                let metal = try await renderer.pageImage(page: 1, width: size.width * 3)
+                let quartz = try await renderer.pageImage(page: 1, width: size.width * 3, size: size,
+                                                          annotations: .screen, quartzSource: data)
+                let a = try XCTUnwrap(metal.dataProvider?.data) as Data
+                let b = try XCTUnwrap(quartz.dataProvider?.data) as Data
+                XCTAssertEqual(a.count, b.count)
+                var error = 0, ink = 0
+                for i in a.indices {
+                    error += abs(Int(a[i]) - Int(b[i]))
+                    if a[i] < 128 { ink += 1 }
+                }
+                print("PDF shading", index, angle, "mean error", Double(error) / Double(a.count))
+                XCTAssertGreaterThan(ink, 1000)
+                XCTAssertLessThan(Double(error) / Double(a.count), 2, "case \(index), rotation \(angle)")
+            }
+        }
+        // Quartz paints outside the optional shading BBox on this sample.
+        // Compare the transformed BBox with an equivalent explicit PDF clip.
+        let bounded = try sample(cases[2] + " /BBox [12 15 68 50]")
+        let explicit = try sample(cases[2], clip: "12 15 56 35 re W n")
+        let clipped = try await PDFMetalDocument(data: bounded).pageImage(page: 1, width: 240)
+        let expected = try await PDFMetalDocument(data: explicit).pageImage(page: 1, width: 240)
+        let a = try XCTUnwrap(clipped.dataProvider?.data) as Data
+        let b = try XCTUnwrap(expected.dataProvider?.data) as Data
+        XCTAssertEqual(a[(70 - 53) * 3 * clipped.bytesPerRow + (34 - 8) * 12], 255)
+        XCTAssertLessThan(a[(70 - 35) * 3 * clipped.bytesPerRow + (34 - 8) * 12], 5)
+        XCTAssertLessThan(zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }, a.count)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try bounded.write(to: URL(fileURLWithPath: dir).appendingPathComponent("shading-bbox.pdf"))
+        }
+        let mark = CGRect(x: 38, y: 28, width: 15, height: 15)
+        for (index, spec) in [linear, cases[3]].enumerated() {
+            let source = try sample(spec, text: true)
+            let copy = try PDFRedactedCopy(source: source, pageCount: 1, regions: [1: [mark]], style: .blackout)
+            let clean = try program(copy.data)
+            XCTAssertTrue(clean.glyphs.isEmpty)
+            XCTAssertTrue(clean.resources.images.isEmpty)
+            let image = try await PDFMetalDocument(data: copy.data).pageImage(page: 1, width: 240)
+            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            func rgb(_ x: Int, _ y: Int) -> [UInt8] {
+                let start = (70 - y) * 3 * image.bytesPerRow + (x - 8) * 12
+                return Array(bytes[start..<(start + 3)])
+            }
+            XCTAssertEqual(rgb(45, 35), [0, 0, 0])
+            XCTAssertLessThan(rgb(60, 35)[1], 5)
+            XCTAssertGreaterThan(rgb(60, 35).max() ?? 0, 100)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("shading-redacted-\(index).pdf"))
+            }
+        }
+        XCTAssertThrowsError(try PDFRedactedCopy(source: sample(radial), pageCount: 1,
+            regions: [1: [mark]], style: .erase))
+        let editor = try PDFEditingDocument(data: sample(radial, text: true))
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(try XCTUnwrap(runs.first), "BA")])
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 240)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("shading-edited.pdf"))
+        }
+        for bad in [linear + " /Extend [true]", linear + " /Domain [1 0]",
+                    radial.replacingOccurrences(of: "40 25", with: "40 -1"),
+                    linear.replacingOccurrences(of: "/N 1", with: "/N 0")] {
+            XCTAssertThrowsError(try program(sample(bad)))
+        }
+    }
+
     @MainActor func testSoftMaskGeometryAndOpacity() async throws {
         func image(_ data: Data) async throws -> Data {
             let bitmap = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)

@@ -47,6 +47,8 @@ func matrix(_ v: [Double]) throws -> CGAffineTransform {
 
 final class Interpreter {
     var state = State()
+    var pageRect = CGRect.zero
+    var shadingStops = 0
     var needsBackdrop = false
     var masks = [PDFSoftMask]()
     var maskDepth = 0
@@ -318,7 +320,7 @@ final class Interpreter {
             do {
                 if let stencil = type3Stencil {
                     switch op {
-                    case "cs", "CS", "sc", "SC", "scn", "SCN", "g", "G", "rg", "RG", "k", "K":
+                    case "sh", "cs", "CS", "sc", "SC", "scn", "SCN", "g", "G", "rg", "RG", "k", "K":
                         if stencil { throw PDFUnsupported("color in Type 3 stencil") }
                     default: break
                     }
@@ -554,7 +556,13 @@ final class Interpreter {
                     try arity(0)
                     try inlineStencil(&lexer)
                     operandStart = lexer.i
-                case "ID", "EI", "sh", "d0", "d1":
+                case "sh":
+                    try arity(1)
+                    guard !inside else { throw PDFUnsupported("shading in text") }
+                    let table = try require(dict(require(resources), "Shading"))
+                    let fields = try require(dict(table, args[0].key()), "shading resource")
+                    if !reading { try shade(fields, resources: resources) }
+                case "ID", "EI", "d0", "d1":
                     // Known operators cannot be discarded inside a compatibility section.
                     throw PDFUnsupported("unsupported operator")
                 default:

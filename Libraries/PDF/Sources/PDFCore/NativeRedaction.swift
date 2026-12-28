@@ -22,21 +22,37 @@ extension PageProgram {
             }
             output.setFillColor(try GraphicsCG.color(color))
         }
-        func draw(_ path: CGPath, rule: FillRule) throws {
+        func draw(_ path: CGPath, rule: FillRule, gradient: Gradient? = nil) throws {
             let clip = try require(clips.last)
             let retained = try clip.intersect(path, rule: rule, budget: &budget)
             guard !retained.isEmpty else { return }
             output.addPath(retained)
-            output.fillPath(using: clip.contour == nil && rule == .evenOdd ? .evenOdd : .winding)
+            let fillRule: CGPathFillRule = clip.contour == nil && rule == .evenOdd ? .evenOdd : .winding
+            if let gradient {
+                output.saveGState()
+                defer { output.restoreGState() }
+                output.clip(using: fillRule)
+                try gradient.writeShading(to: output)
+            } else {
+                output.fillPath(using: fillRule)
+            }
         }
         func emit(_ path: CGPath, brush: Brush, rule: FillRule, clip: CGRect) throws {
             let bounds = path.boundingBoxOfPath
             guard clip.intersects(bounds) else { return }
             let cuts = try hits(bounds)
             if cuts.contains(where: { $0.contains(bounds) }) { return }
-            try fill(brush)
+            let gradient: Gradient?
+            if case .gradient(let value) = brush {
+                // Don't carry a hidden table of color samples through a mask.
+                guard value.stops.count == 2 else { throw PDFUnsupported("native multi-stop shading") }
+                gradient = value
+            } else {
+                try fill(brush)
+                gradient = nil
+            }
             if cuts.isEmpty && clip.contains(bounds) {
-                try draw(path, rule: rule)
+                try draw(path, rule: rule, gradient: gradient)
                 return
             }
             // Don't serialize the original path behind a clip or a cover.
@@ -58,12 +74,12 @@ extension PageProgram {
             guard !pieces.isEmpty else { return }
             var rect = CGRect.zero
             if path.isRect(&rect) {
-                if clips.last?.contour == nil {
+                if clips.last?.contour == nil && gradient == nil {
                     output.fill(pieces)
                 } else {
                     let regions = CGMutablePath()
                     regions.addRects(pieces)
-                    try draw(regions, rule: .nonZero)
+                    try draw(regions, rule: .nonZero, gradient: gradient)
                 }
             } else {
                 let parts = CGMutablePath()
@@ -82,7 +98,7 @@ extension PageProgram {
                     }
                     parts.addPath(part)
                 }
-                if !parts.isEmpty { try draw(parts, rule: .evenOdd) }
+                if !parts.isEmpty { try draw(parts, rule: .evenOdd, gradient: gradient) }
             }
         }
         func outlinePath(_ glyph: PositionedGlyph, in run: GlyphRun) throws -> CGPath {

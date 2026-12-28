@@ -153,6 +153,7 @@ public struct PageProgram: Sendable {
         engine.reading = reading
         engine.corrections = corrections
         engine.movement = movement
+        engine.pageRect = CGRect(origin: .zero, size: geometry.size)
         engine.state.ctm = geometry.userToPage
         var content = Data()
         if let array = list(d, "Contents") {
