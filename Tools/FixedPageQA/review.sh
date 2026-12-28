@@ -1,11 +1,19 @@
 #!/bin/bash
 # Usage: EBOOK_REAL_PROFILE_DIR=... bash Tools/FixedPageQA/review.sh <iPad UDID> [--matched|--profile|--prose]
+# Usage: EBOOK_PBRT4_FIXTURE=... bash Tools/FixedPageQA/review.sh <iPad UDID> --pbrt4
 set -euo pipefail
 device=${1:?Specify the iPad UDID}
-books=$(cd "${EBOOK_REAL_PROFILE_DIR:?Supply the directory containing English.epub and Chinese.epub}" && pwd)
+mode=${2:-}
+qa=.build/FixedPageQA
+if [[ "$mode" == --pbrt4 ]]; then
+    qa=.build/PBRTDeviceQA
+    fixture=${EBOOK_PBRT4_FIXTURE:?Supply the fourth edition EPUB}
+    [[ "$fixture" = /* ]] || fixture="$PWD/$fixture"
+else
+    books=$(cd "${EBOOK_REAL_PROFILE_DIR:?Supply the directory containing English.epub and Chinese.epub}" && pwd)
+fi
 cd "$(dirname "$0")/../.."
 src=Tools/FixedPageQA
-qa=.build/FixedPageQA
 project="$qa/FixedPageQA.xcodeproj"
 tests=Libraries/EBook/Tests/EBookTests
 mkdir -p "$project/xcshareddata/xcschemes" "$qa/Fixtures"
@@ -17,10 +25,23 @@ copy_fixture() {
         cp "$books/$1" "$qa/Fixtures/"
     fi
 }
-copy_fixture English.epub
-copy_fixture Chinese.epub
-mode=${2:-}
+if [[ "$mode" != --pbrt4 ]]; then
+    copy_fixture English.epub
+    copy_fixture Chinese.epub
+fi
+cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" Libraries/GraphicsCore/Tests/GraphicsCoreTests/RasterDecoderTests.swift "$src/Review.swift" "$src/Capture.swift" \
+    Applications/Synomancer/Reader/EBookAnimationSurface.swift "$src/AnimationScreen.swift" > "$qa/LayoutTests.swift"
 case "$mode" in
+    --pbrt4)
+        cp "$fixture" "$qa/Fixtures/PBRT4.epub"
+        cat "$tests/ProseFixture.swift" "$src/PBRTReview.swift" > "$qa/Host.swift"
+        xcodebuild -project "$project" -scheme FixedPageQA -configuration Release \
+            -destination generic/platform=iOS -xcconfig "$PWD/Configurations/Signing.local.xcconfig" \
+            ENABLE_TESTABILITY=YES -derivedDataPath "$qa/device-hb-bridge" build
+        xcrun devicectl device install app --device "$device" "$qa/device-hb-bridge/Build/Products/Release-iphoneos/FixedPageQA.app"
+        xcrun devicectl device process launch --terminate-existing --device "$device" com.synomancer.ebook.fixedpage.qa
+        exit 0
+        ;;
     "") testsToRun=(testCaptureBookReview) ;;
     --matched) copy_fixture Bench.otf; testsToRun=(testCaptureMatchedProse) ;;
     --prose) copy_fixture Bench.otf; testsToRun=(testMatchedProseProfile testQuartzPositionedGlyphsWithTransparentCrop) ;;
@@ -33,8 +54,6 @@ case "$mode" in
     *) echo "Unknown mode: $mode" >&2; exit 2 ;;
 esac
 cat "$tests/ProseFixture.swift" "$src/Review.swift" "$src/Live.swift" "$src/Host.swift" > "$qa/Host.swift"
-cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" Libraries/GraphicsCore/Tests/GraphicsCoreTests/RasterDecoderTests.swift "$src/Review.swift" "$src/Capture.swift" \
-    Applications/Synomancer/Reader/EBookAnimationSurface.swift "$src/AnimationScreen.swift" > "$qa/LayoutTests.swift"
 xcodebuild -project "$project" -scheme FixedPageQA -configuration Release \
     -destination generic/platform=iOS -xcconfig "$PWD/Configurations/Signing.local.xcconfig" \
     ENABLE_TESTABILITY=YES -derivedDataPath "$qa/device-hb-bridge" build-for-testing

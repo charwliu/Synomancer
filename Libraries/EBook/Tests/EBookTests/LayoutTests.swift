@@ -4315,6 +4315,40 @@ final class LayoutTests: XCTestCase {
         XCTAssertEqual(tables.map { borderCount($0.fragment, layout: layout) }, [0, 1])
     }
 
+    func testReflowFirstChildTopMargin() throws {
+        for (rule, expected) in [("", 20.0), ("padding-top:4px", 8.0), ("border-top:1px solid", 8.0)] {
+            let book = try LayoutBook(["""
+            <div style="background-color:red;margin-top:8px;height:140px;\(rule)">
+                <p style="margin-top:20px">Heading</p>
+            </div>
+            """])
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                configuration: .init(viewport: .init(width: 450, height: 720), appearance: .init()))
+            let column = try XCTUnwrap(layout.pages.first?.columns.first)
+            let box = try XCTUnwrap(layout.flowBoxFragments(onPage: 0).first)
+            XCTAssertEqual(box.rect.minY - column.bounds.minY, expected, accuracy: 0.1, rule)
+        }
+    }
+
+    func testReflowTableCellPadding() throws {
+        let book = try LayoutBook(["""
+        <style>td {padding: 3px 11px 5px 17px} .flush {padding:0}</style>
+        <table><tr><td>left</td><td class="flush">flush</td></tr>
+        <tr><td style="text-align:right">right</td><td style="padding-left:2pt">points</td></tr></table>
+        """])
+        let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+            configuration: .init(viewport: .init(width: 450, height: 720), appearance: .init()))
+        let tables = layout.pages.flatMap { $0.inlineTables + [$0.table].compactMap { $0 } }
+        let cells = try XCTUnwrap(tables.first).fragment.cells
+        guard cells.count == 4 else { return XCTFail("Expected four cells") }
+        let lines = try cells.map { try XCTUnwrap($0.lines.first) }
+        XCTAssertEqual(lines[0].baseline.x - cells[0].rect.minX, 17, accuracy: 0.1)
+        XCTAssertEqual(lines[0].bounds.minY - cells[0].rect.minY, 3, accuracy: 0.1)
+        XCTAssertEqual(lines[1].baseline.x - cells[1].rect.minX, 0, accuracy: 0.1)
+        XCTAssertEqual(cells[2].rect.maxX - lines[2].bounds.maxX, 11, accuracy: 0.1)
+        XCTAssertEqual(lines[3].baseline.x - cells[3].rect.minX, 8.0 / 3, accuracy: 0.1)
+    }
+
     private func borderCount(_ table: EBookTableLayout.Fragment, layout: EBookLayout) -> Int {
         var count = 0
         layout.tableGridPaints(table, visible: .init(x: 0, y: 0, width: table.width, height: table.height)) {
@@ -4330,11 +4364,13 @@ final class LayoutTests: XCTestCase {
         }
         let book = try FileLayoutBook(source: .archive(Archive(file: URL(fileURLWithPath: path))),
                                       paths: ["OEBPS/part001.xhtml", "OEBPS/chapter001.xhtml"])
-        let config = EBookLayout.Configuration(viewport: .init(width: 846, height: 1180), appearance: .init(columns: .single))
+        // Match the reference's 1692-pixel content width at 2x, excluding reader chrome.
+        let config = EBookLayout.Configuration(viewport: .init(width: 910, height: 1244), appearance: .init(columns: .single))
         let part = try book.chapter(at: 0)
         let opening = try EBookLayout(package: book, chapter: part, configuration: config)
         let box = try XCTUnwrap(opening.flowBoxFragments(onPage: 0).first)
-        XCTAssertEqual(box.rect.height, 600, accuracy: 2)
+        XCTAssertEqual(box.rect.width, 846, accuracy: 0.1)
+        XCTAssertEqual(box.rect.height, 600, accuracy: 0.1)
         let style = try EBookTypography(chapter: part, stylesheet: EBookCSS(chapter: part, publication: book),
                                         appearance: config.appearance, publication: book)
         let title = try XCTUnwrap(Range((part.text.string as NSString).range(of: "CHAPTER ONE"))?.lowerBound)
@@ -4353,12 +4389,17 @@ final class LayoutTests: XCTestCase {
         }).fragment
         let code = table.source.lowerBound
         XCTAssertEqual(borderCount(table, layout: layout), 0)
-        let lines = try XCTUnwrap(table.cells.first).lines
+        let firstCell = try XCTUnwrap(table.cells.first)
+        let lines = firstCell.lines
+        XCTAssertEqual(try XCTUnwrap(lines.first).baseline.x - firstCell.rect.minX, 8.0 / 3, accuracy: 0.1)
         XCTAssertEqual(try XCTUnwrap(lines.last).baseline.x - XCTUnwrap(lines.first).baseline.x, 16 * 4 / 3, accuracy: 0.2)
         #if os(macOS)
         if let output = ProcessInfo.processInfo.environment["EBOOK_PBRT4_PREVIEW"] {
             let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: code))
-            for (name, document, index) in [("part", opening, 0), ("code", layout, page)] {
+            let nested = try XCTUnwrap(layout.pageIndex(forLogicalOffset: source.range(of: "〈Swap").location))
+            var samples = [("opening", opening, 0), ("code", layout, page)]
+            if nested != page { samples.append(("nested", layout, nested)) }
+            for (name, document, index) in samples {
                 let snapshot = try XCTUnwrap(EBookTextPageSnapshot(.init(layout: document, index: index)))
                 let image = try SystemPageRenderer().render(snapshot)
                 let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))

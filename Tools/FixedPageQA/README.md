@@ -12,6 +12,43 @@ EBOOK_REAL_PROFILE_DIR="/path/to/books" bash Tools/FixedPageQA/review.sh "<iPad 
 
 静态对照显示采集耗时，包含 Metal 图像交付，不含图片导出和屏幕显示。比较版本性能时单独运行 `testRealBookWindowProfile`，避免采集过程的编码和磁盘活动影响后续帧。
 
+## 原书章首页、代码与表格
+
+本地准备《Physically Based Rendering》第四版 EPUB。以下模式单独构建 iPad 预览应用，不需要另两本样书或 XCTest 连接。测试副本仅放入忽略的构建目录和本机签名的测试应用，不要提交原书、导出图或设备日志。
+
+```sh
+EBOOK_PBRT4_FIXTURE="/path/to/book.epub" bash Tools/FixedPageQA/review.sh "<iPad UDID>" --pbrt4
+```
+
+等预览出现后滑动翻页，用顶部控件切换 Metal 和 Core Graphics。测试使用原书的 XHTML、外部样式表、嵌入字体和图片。视口为 910 × 1244 逻辑单位，扣除两侧各 32 的页边距后，以 2× 绘制宽 1692 像素的正文。页码随字体和分页变化，测试按表格内容和嵌套代码定位。两处在同一页时只导出一份。
+
+```sh
+xcrun devicectl device copy from --device "<iPad UDID>" \
+  --domain-type appDataContainer --domain-identifier com.synomancer.ebook.fixedpage.qa \
+  --source Library/Caches/PBRTReview --destination "/path/to/new-output-directory"
+```
+
+核对导出的 PNG 和 `metrics.json`。JSON 中尺寸和位置使用逻辑单位，PNG 使用物理像素。配套 macOS 回归可在 `Libraries/EBook` 下运行。
+
+```sh
+EBOOK_PBRT4_FIXTURE="/path/to/book.epub" swift test --scratch-path .build/unified -c release \
+  --filter 'testPBRT4|testReflowFirstChildTopMargin|testReflowTableCellPadding|testReflowBoxAndAuthoredBorders'
+```
+
+### 13 英寸 iPad Pro（M5）原书验证结果
+
+独立 Release 应用运行于真机，导出 1820 × 2488 像素的页面图。参考为用户提供的 Apple Books 第 23 页截图，比较区域为正文，不含书名、页码及系统页边距。原书章首页插图宽 1692 像素、高约 710 像素。浅黄色背景为 `#f2edbd`，修复后高 1200 像素。插图与背景的间距从 12 像素调整至约 23 像素，参考图约 22 像素。标题墨迹更靠近色块上沿，未做字体或书籍专用位置补偿。
+
+代码和表格没有对应的 Apple Books 对照图，依据原书样式及真机输出核验。函数体和内层语句分别多缩进 32、24 个逻辑单位，单元格内代码多缩进 21.33。无边框表格未绘制网格，编号右对齐，单元格内边距 2.67，符合原书的 `2pt`。
+
+| 页面 | Metal 与 Core Graphics 的 RGBA 平均绝对误差（0–255） | 任一通道差值超过 32 的像素占比 |
+| --- | ---: | ---: |
+| 章首页 | 0.150 | 0.000% |
+| 表格和代码 | 0.390 | 0.111% |
+| 嵌套代码 | 0.468 | 0.138% |
+
+数据来自同一版真机应用、同一快照的两份 PNG。XCTest 真机启动时连接中断（退出码 74），上述结果由独立应用取得，不计作真机 XCTest 通过。
+
 ## 中英文纯文字相位对照
 
 用静态 Noto Serif CJK Super OTC 的第 12 号字面（SC Regular）和 Homebrew 的 `hb-subset` 在样书目录生成本地字体子集。

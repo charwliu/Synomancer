@@ -790,33 +790,56 @@ public struct EBookTableLayout {
         self.table = table
         self.axes = axes
         let legacy = table.element.attributes["border"].flatMap { $0.isEmpty ? 1 : EBookBoxBorder.width($0, em: 16) } ?? 0
-        func resolve(_ element: EBookChapter.Element, fallback: Double) -> [EBookBoxBorder.Side: EBookBoxBorder] {
-            let declarations = css.declarations(for: element)
-            let size = element.range.first.flatMap { offset -> Double? in
+        func fontSize(_ element: EBookChapter.Element) -> Double {
+            element.range.first.flatMap { offset -> Double? in
                 let index = layoutRange(offset..<(offset + 1)).lowerBound
                 guard index < text.length else { return nil }
                 return (text.attribute(.ebookHBFont, at: index, effectiveRange: nil) as? EBookHBFont)?.size
-            }
+            } ?? 16
+        }
+        func resolve(_ element: EBookChapter.Element, fallback: Double) -> [EBookBoxBorder.Side: EBookBoxBorder] {
+            let declarations = css.declarations(for: element)
             return EBookBoxBorder.resolve(declarations, fallback: fallback) {
-                (size ?? 16, EBookCSSColor.resolve(declarations["color"]))
+                (fontSize(element), EBookCSSColor.resolve(declarations["color"]))
             }
         }
         borders = resolve(table.element, fallback: legacy)
         let reading = chapter.text.string as NSString
+        // Resolve physical sides once. Track sizing and placement must use the same insets.
         let padding = self.padding
+        let defaults = EBookBoxInsets(top: padding, right: padding, bottom: padding, left: padding)
+        var insets: [[Int]: EBookBoxInsets] = [:]
+        for cell in table.cells {
+            let style = css.declarations(for: cell.element)
+            guard style.keys.contains(where: { $0.hasPrefix("padding-") }) else { continue }
+            let em = fontSize(cell.element)
+            func side(_ name: String) -> Double {
+                guard let value = style["padding-" + name] else { return padding }
+                if value == "initial" || value == "unset" { return 0 }
+                guard let length = EBookCSSMeasurement(value, nonnegative: true) else { return padding }
+                let amount = length.resolve(relative: available, em: em, rem: 18)
+                return amount.isFinite ? min(available, max(0, amount)) : padding
+            }
+            insets[cell.element.path] = EBookBoxInsets(top: side("top"), right: side("right"),
+                                                      bottom: side("bottom"), left: side("left"))
+        }
+        func paddingSize(_ cell: EBookTable.Cell) -> Size2D {
+            let edges = insets[cell.element.path] ?? defaults
+            return axes.transpose(Size2D(width: edges.left + edges.right, height: edges.top + edges.bottom))
+        }
         let x = try Self.columnEdges(for: table, text: text, css: css, available: available, fitColumn: fitColumn,
-                                     vertical: axes.vertical, hb: hb, layoutRange: layoutRange) { _ in 2 * padding }
+                                     vertical: axes.vertical, hb: hb, layoutRange: layoutRange) { paddingSize($0).width }
         let inline = x.last!
         func lines(_ element: EBookChapter.Element, extent: Double, alignment: Double) throws
             -> (lines: [EBookLayout.Line], block: Double) {
             let range = layoutRange(element.range)
             if let hb {
-                return try EBookLayout.hbCell(hb, range: range, extent: extent - 2 * padding,
+                return try EBookLayout.hbCell(hb, range: range, extent: max(1, extent),
                                              mode: axes.mode, alignment: alignment)
             }
             throw PublicationReadError.resourceLimit
         }
-        let caption = try table.caption.map { try lines($0, extent: inline, alignment: 0) }
+        let caption = try table.caption.map { try lines($0, extent: inline - 2 * padding, alignment: 0) }
         captionBlock = caption.map { $0.block > 0 ? $0.block + 2 * padding : 0 } ?? 0
         var measured: [(lines: [EBookLayout.Line], block: Double)] = []
         var tallest: Double = 1
@@ -829,25 +852,28 @@ public struct EBookTableLayout {
             default: cell.header ? 0.5 : 0
             }
             let extent = x[cell.columns.upperBound] - x[cell.column]
-            let content = try lines(cell.element, extent: extent, alignment: alignment)
+            let content = try lines(cell.element, extent: extent - paddingSize(cell).width, alignment: alignment)
             tallest = max(tallest, content.lines.map { axes.vertical ? $0.bounds.width : $0.bounds.height }.max() ?? 0)
             measured.append(content)
         }
-        let rowHeights = [Double](repeating: 2 * padding + 5, count: table.rowCount)
-        let heights = measured.map { $0.block > 0 ? $0.block + 2 * padding : 0 }
+        let rowHeights = [Double](repeating: 5, count: table.rowCount)
+        let heights = zip(table.cells, measured).map { cell, content in
+            max(5, content.block) + paddingSize(cell).height
+        }
         let y = Self.rowEdges(for: table, startingAt: captionBlock, requested: rowHeights, cellHeights: heights)
         rowEdges = Array(y.dropFirst())
         logicalSize = Size2D(width: inline, height: y.last!)
         tallestLine = max(tallest, caption?.lines.map { axes.vertical ? $0.bounds.width : $0.bounds.height }.max() ?? 0)
 
-        func position(_ content: (lines: [EBookLayout.Line], block: Double), in rect: Rect2D) -> [EBookLayout.Line] {
-            let x = axes.mode == .verticalRightToLeft ? rect.maxX - padding - content.block : rect.minX + padding
-            return content.lines.map { $0.translated(x: x, y: rect.minY + padding) }
+        func position(_ content: (lines: [EBookLayout.Line], block: Double), in rect: Rect2D,
+                      edges: EBookBoxInsets) -> [EBookLayout.Line] {
+            let x = axes.mode == .verticalRightToLeft ? rect.maxX - edges.right - content.block : rect.minX + edges.left
+            return content.lines.map { $0.translated(x: x, y: rect.minY + edges.top) }
         }
         var placements: [PlacedCell] = []
         if let source = table.caption, let caption, captionBlock > 0 {
             let rect = axes.physical(Rect2D(x: 0, y: 0, width: inline, height: captionBlock), in: logicalSize, at: .zero)
-            placements.append(PlacedCell(borders: [:], source: source, rect: rect, lines: position(caption, in: rect),
+            placements.append(PlacedCell(borders: [:], source: source, rect: rect, lines: position(caption, in: rect, edges: defaults),
                                          header: false, repeatHeading: false, caption: true, headings: []))
         }
         for (cell, content) in zip(table.cells, measured) {
@@ -857,7 +883,8 @@ public struct EBookTableLayout {
             let headings = table.headings(for: cell).filter { !$0.element.range.isEmpty }
                 .map { reading.substring(with: NSRange($0.element.range)) }
             placements.append(PlacedCell(borders: resolve(cell.element, fallback: legacy > 0 ? 1 : 0),
-                                         source: cell.element, rect: rect, lines: position(content, in: rect),
+                                         source: cell.element, rect: rect,
+                                         lines: position(content, in: rect, edges: insets[cell.element.path] ?? defaults),
                                          header: cell.header, repeatHeading: false, caption: false, headings: headings))
         }
         cells = placements

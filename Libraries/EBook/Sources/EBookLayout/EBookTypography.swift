@@ -465,7 +465,8 @@ public struct EBookTypography {
         let background: RGBColor?
         let borders: [EBookBoxBorder.Side: EBookBoxBorder]
         let padding: EBookBoxInsets
-        let margin: EBookBoxInsets
+        var margin: EBookBoxInsets
+        let collapsesTop: Bool
         let contentHeight: Double
         let left: Double
         let right: Double
@@ -654,8 +655,12 @@ public struct EBookTypography {
                         let height = declarations["height"].flatMap {
                             Self.spacingLength($0, em: style.size, rem: baseSize)
                         } ?? 0
+                        let collapsesTop = padding.top == 0 && widths.top == 0
+                            && (declarations["overflow"] ?? "visible") == "visible"
+                            && (declarations["float"] ?? "none") == "none"
+                            && !["absolute", "fixed"].contains(declarations["position"] ?? "static")
                         flowBoxes[element.path] = .init(background: color, borders: borders,
-                            padding: padding, margin: margin, contentHeight: max(0, min(height, 32768)),
+                            padding: padding, margin: margin, collapsesTop: collapsesTop, contentHeight: max(0, min(height, 32768)),
                             left: inherited.boxLeft + margin.left, right: inherited.boxRight + margin.right)
                         style.boxLeft += margin.left + padding.left + widths.left
                         style.boxRight += margin.right + padding.right + widths.right
@@ -663,7 +668,19 @@ public struct EBookTypography {
                     }
                 } else if boxed, Self.paragraphNames.contains(element.name) || display == "block" {
                     let margin = insets("margin")
-                    if declarations["margin-top"] != nil { style.marginBefore = margin.top }
+                    // With no intervening border, padding or inline content, the first
+                    // in-flow block's positive top margin sits outside the parent's paint.
+                    if margin.top > 0, var box = flowBoxes[parent], box.collapsesTop,
+                       display == "block" || (display == nil && element.isBlock),
+                       !element.range.isEmpty, chapter.element(at: parent)?.range.lowerBound == element.range.lowerBound,
+                       (declarations["clear"] ?? "none") == "none", (declarations["float"] ?? "none") == "none",
+                       !["absolute", "fixed"].contains(declarations["position"] ?? "static") {
+                        box.margin.top = max(box.margin.top, margin.top * textScale)
+                        flowBoxes[parent] = box
+                        style.marginBefore = 0
+                    } else if declarations["margin-top"] != nil {
+                        style.marginBefore = margin.top
+                    }
                     if declarations["margin-bottom"] != nil { style.marginAfter = margin.bottom }
                 }
                 // Block insets participate in paragraph layout even without a painted box.

@@ -5783,6 +5783,7 @@ private struct EBookLayoutText {
                 guard let box = typography.flowBoxes[path] else { preconditionFailure("Missing flow box") }
                 if start > 0, output.mutableString.character(at: start - 1) != 0x0a { output.append(boxLineFeed) }
                 let edge = output.length
+                let minimumEdge = 0.5
                 var height = opening ? box.topSpace : box.bottomSpace
                 // Reserve the unfilled part of a declared content height before the next block.
                 if !opening, box.contentHeight > 0, let lower = boxStarts[path], edge > lower + 2 {
@@ -5793,13 +5794,15 @@ private struct EBookLayoutText {
                     let measure = try typography.hbText(content, chapter: chapter, mode: .horizontal)
                     let rows = try measure.setter(0..<content.length, extent: max(1, maxAttachmentSize.width)).lines
                     let used = rows.last.map { $0.origin.y - $0.ascent } ?? 0
-                    height += max(0, min(box.contentHeight, maxAttachmentSize.height) - used)
+                    // The synthetic opening line already consumes part of an otherwise empty edge.
+                    let extra = max(0, minimumEdge - box.topSpace)
+                    height += max(0, min(box.contentHeight, maxAttachmentSize.height) - used - extra)
                 }
                 // Path-based frames use the run's font size as a minimum line height.
                 // A synthetic box edge should reserve only its own height.
                 let metrics: [NSAttributedString.Key: Any] = box.contentHeight > 0
                     ? [.ebookHBFont: EBookHBFont(families: ["Helvetica"], size: 1)] : [:]
-                output.append(Self.marker(ascent: max(0.5, height), advance: 0, mode: .horizontal,
+                output.append(Self.marker(ascent: max(minimumEdge, height), advance: 0, mode: .horizontal,
                                           layoutOnly: true, attributes: metrics))
                 if edit.sourceOffset == attributed.length || originalText.character(at: edit.sourceOffset) != 0x0a || opening {
                     output.append(boxLineFeed)
