@@ -157,8 +157,9 @@ final class SceneBuilder {
     var nearestImages = Set<ImageID>()
     var embeddedDocuments: [String: SVGDocument] = [:]
     var textReferenceDocuments: [String: SVGDocument] = [:]
-    var outlineDeclarations: [String: [Int]]?
-    var documentFonts: [String: SVGOutlineFont] = [:]
+    var outlineDeclarations: [String: [OutlineDeclaration]]?
+    var documentFonts: [Int: SVGOutlineFont] = [:]
+    var unavailableFonts = Set<Int>()
     var activeExternalDocuments: Set<String> = []
     /// @brief 剩余允许消费的外部及内嵌资源字节预算。
     var encodedRemaining: Int

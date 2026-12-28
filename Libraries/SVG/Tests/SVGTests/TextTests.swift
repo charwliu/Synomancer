@@ -1688,3 +1688,55 @@ extension TextTests {
         XCTAssertEqual(layouts(excluded).first?.text.runs.first?.font, fallback.first?.text.runs.first?.font)
     }
 }
+
+extension TextTests {
+    func testOutlineFaceSelectionAndAnchoredSpacing() throws {
+        let faces = [(400, "normal", 500), (700, "normal", 600), (400, "italic", 700), (700, "italic", 800)]
+        var defs = "", resources = [String: SVGResource]()
+        for (weight, style, width) in faces {
+            let key = "face\(width).svg"
+            defs += """
+            <font-face font-family="Demo" font-weight="\(weight)" font-style="\(style)">
+              <font-face-src><font-face-uri href="\(key)#f"/></font-face-src>
+            </font-face>
+            """
+            let file = """
+            <svg><defs><font id="f" horiz-adv-x="\(width)"><font-face units-per-em="1000"/>
+            <glyph unicode="A" glyph-name="A" d="M0 0V500H400Z"/><hkern g1="A" g2="A" k="50"/>
+            </font></defs></svg>
+            """
+            resources[key] = SVGResource(bytes: Data(file.utf8), revision: "1")
+        }
+        let xml = """
+        <svg width="300" height="200"><defs>\(defs)</defs>
+          <g font-family="Demo" font-size="20" text-anchor="end">
+            <text x="100" y="20">AA</text>
+            <text x="100" y="40" font-weight="600">AA</text>
+            <text x="100" y="60" font-style="italic" font-weight="500">AA</text>
+            <text x="100" y="80" font-style="italic" font-weight="bold" letter-spacing="2">AA</text>
+            <text x="100" y="100" font-weight="bold" kerning="0">AA</text>
+          </g>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
+        let parts = layouts(try doc.scene(resources: resources, text: SVGHarfBuzzProvider()))
+        // Two advances minus 1 unit of kerning, plus the explicit gap if present.
+        let origins = parts.map { $0.text.runs.map { $0.runToUser.tx + $0.glyphs[0].position.x } }
+        XCTAssertEqual(origins, [[81, 90], [77, 88], [73, 86], [67, 84], [76, 88]])
+    }
+
+    func testInlineOutlineGlyphCoordinatesAndWordSpacing() throws {
+        let parts = try layouts(scene("""
+        <defs><font horiz-adv-x="500"><font-face font-family="Inline" units-per-em="1000"/>
+          <glyph unicode="A" d="M0 0V500H400Z"/><glyph unicode=" " horiz-adv-x="250"/>
+        </font></defs>
+        <g font-family="Inline" font-size="20">
+          <text x="20 40 60" y="35">AAA</text>
+          <text x="20" y="65" word-spacing="3">A A</text>
+        </g>
+        """))
+        let origins = parts.map { $0.text.runs.map { $0.runToUser.tx + $0.glyphs[0].position.x } }
+        XCTAssertEqual(origins, [[20], [40], [60], [20, 31.5, 38]])
+        XCTAssertEqual(parts.flatMap { $0.text.runs.flatMap(\.glyphs).map(\.id.value) }, [65, 65, 65, 65, 32, 65])
+    }
+}

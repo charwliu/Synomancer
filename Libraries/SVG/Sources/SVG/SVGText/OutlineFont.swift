@@ -99,12 +99,53 @@ struct SVGOutlineFont: FontResources {
     }
 }
 
+struct OutlineRequest: Hashable {
+    enum Slant { case normal, italic, oblique }
+    let family: String
+    let weight: Double
+    let slant: Slant
+
+    init(_ font: FontRequest) {
+        family = font.descriptor.families.first?.lowercased() ?? ""
+        weight = font.descriptor.weight
+        switch font.style {
+        case .normal: slant = .normal
+        case .italic: slant = .italic
+        case .oblique: slant = .oblique
+        }
+    }
+}
+
+struct OutlineDeclaration {
+    let node: Int
+    let range: ClosedRange<UInt32>
+    let weight: Double
+    let slant: OutlineRequest.Slant
+
+    // Match style before weight. Between 400 and 500 search up to 500
+    // first, then lighter faces, then weights above 500.
+    func rank(for request: OutlineRequest) -> (Int, Int, Double) {
+        let alternative: OutlineRequest.Slant = request.slant == .oblique ? .italic : .oblique
+        let style = slant == request.slant ? 0 : (slant == alternative ? 1 : 2)
+        let target = request.weight
+        let group: Int
+        if target < 400 {
+            group = weight <= target ? 0 : 1
+        } else if target > 500 {
+            group = weight >= target ? 0 : 1
+        } else {
+            group = weight > 500 ? 2 : (weight < target ? 1 : 0)
+        }
+        return (style, group, abs(weight - target))
+    }
+}
+
 private struct DocumentText: SVGTextProvider, SVGTextShaper {
-    let faces: [String: SVGOutlineFont]
+    let faces: [OutlineRequest: SVGOutlineFont]
     let fallback: any SVGTextShaper & Sendable
 
     func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob {
-        if let family = font.descriptor.families.first, let face = faces[family.lowercased()],
+        if let face = faces[OutlineRequest(font)],
            let blob = try face.shape(input, font: font) { return blob }
         return try fallback.shape(input, font: font)
     }
@@ -120,35 +161,86 @@ extension SceneBuilder {
     func documentTextProvider(for parts: [TextPart]) throws -> (any SVGTextProvider)? {
         guard let fallback = text as? (any SVGTextShaper & SVGTextProvider & SVGImageDecoder) else { return text }
         if outlineDeclarations == nil {
-            var declarations = [String: [Int]]()
-            for (id, node) in document.nodes.enumerated() where node.name == "font-face-uri" {
-                guard let parent = node.parent, document.nodes[parent].name == "font-face-src",
-                      let declaration = document.nodes[parent].parent, document.nodes[declaration].name == "font-face",
-                      let family = document.nodes[declaration].attributes["font-family"]?.lowercased() else { continue }
-                declarations[family, default: []].append(id)
+            var declarations = [String: [OutlineDeclaration]]()
+            for node in document.nodes where node.name == "font-face" {
+                let attrs = node.attributes
+                guard let family = attrs["font-family"]?.lowercased(),
+                      let range = Self.scalarRange(attrs["unicode-range"]) else { continue }
+                let weight: Double
+                switch attrs["font-weight"]?.lowercased() {
+                case "bold": weight = 700
+                case nil, "normal", "all": weight = 400
+                case let value?:
+                    guard let number = Double(value), (1...1000).contains(number) else { continue }
+                    weight = number
+                }
+                let slant: OutlineRequest.Slant
+                switch attrs["font-style"]?.lowercased() {
+                case "italic": slant = .italic
+                case "oblique": slant = .oblique
+                case nil, "normal", "all": slant = .normal
+                default: continue
+                }
+                func add(_ id: Int) {
+                    declarations[family, default: []].append(OutlineDeclaration(
+                        node: id, range: range, weight: weight, slant: slant))
+                }
+                if let parent = node.parent, document.nodes[parent].name == "font" {
+                    add(parent)
+                } else {
+                    for src in node.children where document.nodes[src].name == "font-face-src" {
+                        for uri in document.nodes[src].children where document.nodes[uri].name == "font-face-uri" {
+                            add(uri)
+                        }
+                    }
+                }
             }
             outlineDeclarations = declarations
         }
-        for part in parts where outlineDeclarations?.isEmpty == false {
-            guard let family = part.font.descriptor.families.first?.lowercased(),
-                  let ids = outlineDeclarations?.removeValue(forKey: family) else { continue }
-            for id in ids {
-                let node = document.nodes[id]
-                guard let parent = node.parent, let declaration = document.nodes[parent].parent,
-                      let range = Self.scalarRange(document.nodes[declaration].attributes["unicode-range"]),
-                      let href = node.href, let ref = SVGTextReference(href), let file = ref.file else { continue }
-                let key = try SVGDocument.resourceKey(base: document.base(for: id), reference: file)
-                do {
-                    guard let source = try suppliedSVGDocument(key), let index = source.ids[ref.fragment],
-                          let face = try SVGOutlineFont(source, index: index, range: range,
-                                                        scope: fallback.imageScope, budget: self) else { continue }
-                    documentFonts[family] = face
+        guard let declarations = outlineDeclarations, !declarations.isEmpty else { return text }
+        var faces = [OutlineRequest: SVGOutlineFont]()
+        for part in parts {
+            let request = OutlineRequest(part.font)
+            guard faces[request] == nil, let candidates = declarations[request.family] else { continue }
+            try gradients.charge(candidates.count)
+            for candidate in candidates.sorted(by: { $0.rank(for: request) < $1.rank(for: request) }) {
+                let id = candidate.node
+                if unavailableFonts.contains(id) { continue }
+                if let cached = documentFonts[id] {
+                    faces[request] = cached
                     break
-                } catch SVGError.invalidDocument { continue }
+                }
+                guard let face = try outlineFont(candidate, scope: fallback.imageScope) else {
+                    unavailableFonts.insert(id)
+                    continue
+                }
+                documentFonts[id] = face
+                faces[request] = face
+                break
             }
         }
-        guard !documentFonts.isEmpty else { return text }
-        return DocumentText(faces: documentFonts, fallback: fallback)
+        guard !faces.isEmpty else { return text }
+        return DocumentText(faces: faces, fallback: fallback)
+    }
+
+    private func outlineFont(_ declaration: OutlineDeclaration, scope: SIMD2<UInt64>) throws -> SVGOutlineFont? {
+        let id = declaration.node, node = document.nodes[id]
+        if node.name == "font" {
+            return try SVGOutlineFont(document, index: id, range: declaration.range, scope: scope, budget: self)
+        }
+        guard let href = node.href, let ref = SVGTextReference(href) else { return nil }
+        let source: SVGDocument
+        if let file = ref.file {
+            let key = try SVGDocument.resourceKey(base: document.base(for: id), reference: file)
+            do {
+                guard let supplied = try suppliedSVGDocument(key) else { return nil }
+                source = supplied
+            } catch SVGError.invalidDocument { return nil }
+        } else {
+            source = document
+        }
+        guard let index = source.ids[ref.fragment] else { return nil }
+        return try SVGOutlineFont(source, index: index, range: declaration.range, scope: scope, budget: self)
     }
 
     private static func scalarRange(_ value: String?) -> ClosedRange<UInt32>? {
