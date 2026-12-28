@@ -625,7 +625,7 @@ final class ProgramTests: XCTestCase {
     }
 
     private func usageLayers(_ body: String, rotation: Int = 0, annotations: String = "",
-                             view: String = "/Event /View /Category [/View]", state: String = "ON") -> Data {
+                             view: String = "/Event /View /Category [/View] /OCGs [10 0 R 11 0 R 12 0 R]", state: String = "ON") -> Data {
         fixture(body, rotation: rotation, form: "0 0 10 10 re f", annotation: """
             /Resources << /Font << /F 6 0 R >> /Properties << /Screen 10 0 R /Paper 11 0 R /Never 12 0 R >> >>
             \(annotations)
@@ -760,9 +760,82 @@ final class ProgramTests: XCTestCase {
     }
     #endif
 
+    private func zoomLayers(_ range: String = "/max 2") -> Data {
+        fixture("""
+            /OC /Small BDC BT /F 10 Tf 14 40 Td (LOW) Tj ET EMC
+            /OC /Big BDC BT /F 10 Tf 35 40 Td (HIGH) Tj ET EMC
+            /OC /Never BDC BT /F 10 Tf 55 40 Td (NEVER) Tj ET EMC
+            """, form: "0 0 10 10 re f", annotation: """
+            /Resources << /Font << /F 6 0 R >> /Properties << /Small 10 0 R /Big 11 0 R /Never 12 0 R >> >>
+            /Annots [<< /Subtype /Stamp /Rect [14 20 26 32] /AP << /N 5 0 R >> /F 4 /OC 10 0 R >>
+                     << /Subtype /Stamp /Rect [35 20 47 32] /AP << /N 5 0 R >> /F 4 /OC 11 0 R >>
+                     << /Subtype /Stamp /Rect [55 20 67 32] /AP << /N 5 0 R >> /F 4 /OC 12 0 R >>]
+            """, catalog: """
+            /OCProperties << /OCGs [10 0 R 11 0 R 12 0 R] /D << /AS [
+                << /Event /View /Category [/View] /OCGs [12 0 R] >>
+                << /Event /View /Category [/Zoom] /OCGs [10 0 R 11 0 R 12 0 R] >>
+                << /Event /Print /Category [/Print] /OCGs [10 0 R 11 0 R 12 0 R] >>] >> >>
+            """, baseFont: "Courier", extraObjects: [
+                "<< /Type /OCG /Name (Small) /Usage << /Zoom << \(range) >> /Print << /PrintState /ON >> >> >>",
+                "<< /Type /OCG /Name (Big) /Usage << /Zoom << /min 2 >> /Print << /PrintState /OFF >> >> >>",
+                "<< /Type /OCG /Name (Never) /Usage << /View << /ViewState /OFF >> /Zoom << /min 0 >> /Print << /PrintState /OFF >> >> >>"
+            ])
+    }
+
+    @MainActor func testZoomLayerAnnotationPixels() async throws {
+        let revision = try await ViewerRevision.load(PDFEditingDocument(data: zoomLayers()))
+        for backend in [PDFDrawingBackend.mvg, .quartz] {
+            for (scale, printing) in [(4, false), (2, false), (4, false), (2, true)] {
+                let image = try await revision.image(1, width: 320, annotations: printing ? .print : .screen,
+                                                     backend: backend, displayScale: CGFloat(scale))
+                let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+                let pixels = [20, 41, 61].map { bytes[44 * 4 * image.bytesPerRow + ($0 - 8) * 16] }
+                XCTAssertEqual(pixels, printing || scale == 4 ? [0, 255, 255] : [255, 0, 255], "\(backend) \(scale)")
+            }
+        }
+    }
+
+    @MainActor func testZoomLayerEditAndReopen() async throws {
+        let editor = try PDFEditingDocument(data: zoomLayers())
+        let runs = try await editor.bodyRuns(page: 1)
+        XCTAssertEqual(runs.map(\.text), ["LOW"])
+        try await editor.correct(XCTUnwrap(runs.first), text: "OWL")
+        let saved = await editor.data
+        let reader = try PDFReadingDocument(data: saved)
+        XCTAssertTrue(reader.usesZoomLayers)
+        for width: CGFloat in [159.99, 160, 240, 80] {
+            let page = try await reader.text(1, displayWidth: width)
+            let items = try await reader.annotations(1, displayWidth: width)
+            XCTAssertEqual(page.text, width < 160 ? "OWL" : "HIGH")
+            XCTAssertEqual(items.map(\.id), width < 160 ? [0] : [1])
+        }
+        let matches = try await reader.find("HIGH", displayWidth: 160)
+        let high = try XCTUnwrap(matches.first)
+        let word = try await reader.word(at: high.start)
+        let selection = try await reader.selection(from: high.start, to: high.end)
+        XCTAssertEqual(word?.text, "HIGH")
+        XCTAssertEqual(selection.map(\.text), ["HIGH"])
+        let low = try await reader.find("OWL", displayWidth: 80)
+        let start = try XCTUnwrap(low.first?.start)
+        do {
+            _ = try await reader.selection(from: start, to: high.end)
+            XCTFail("Accepted positions from different zoom levels")
+        } catch is PDFUnsupported {}
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("zoom-layers.pdf"))
+        }
+    }
+
+    func testZoomLayerInvalidRanges() throws {
+        for range in ["/min -1", "/max /Invalid", "/min 3 /max 2"] {
+            XCTAssertThrowsError(try program(zoomLayers(range)))
+        }
+    }
+
     func testLayerUsageRejectsInvalidRules() throws {
         let body = "/OC /Screen BDC 14 20 12 12 re f EMC"
-        XCTAssertThrowsError(try program(usageLayers(body, view: "/Event /View /Category [/Zoom]")))
+        XCTAssertTrue(try program(usageLayers(body, view: "/Event /View /Category [/View]")).commands.isEmpty)
+        XCTAssertThrowsError(try program(usageLayers(body, view: "/Event /View /Category [/Unknown] /OCGs [10 0 R]")))
         XCTAssertThrowsError(try program(usageLayers(body, view: "/Event /View /Category [/View] /OCGs [6 0 R]")))
         XCTAssertThrowsError(try program(usageLayers(body, state: "Unknown")))
         let excluded = usageLayers(body, view: "/Event /View /Category [/View] /OCGs [11 0 R]")

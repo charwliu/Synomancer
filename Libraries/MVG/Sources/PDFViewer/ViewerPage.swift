@@ -98,6 +98,7 @@ struct ViewerPage: View {
         let backend: PDFDrawingBackend
         let id: UUID
         let width: CGFloat
+        let scale: CGFloat
     }
     var body: some View {
         ZStack {
@@ -264,9 +265,12 @@ struct ViewerPage: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Page \(page)"))
         .accessibilityValue(Text(text?.text ?? ""))
-        .task(id: Key(backend: backend, id: revision.id, width: width * displayScale)) {
+        .task(id: Key(backend: backend, id: revision.id, width: width, scale: displayScale)) {
             error = nil
-            if text?.size != revision.sizes[page - 1] { text = nil }
+            if revision.reader.usesZoomLayers {
+                annotations = []
+                text = nil
+            } else if text?.size != revision.sizes[page - 1] { text = nil }
             do {
                 let rendered = try await revision.displayImage(page, width: width * displayScale, displayScale: displayScale, backend: backend).image
                 try Task.checkCancellation()
@@ -276,8 +280,8 @@ struct ViewerPage: View {
                 self.error = String(describing: error)
                 image = nil
             }
-            let items = try? await revision.reader.annotations(page)
-            let pageText = try? await revision.reader.text(page)
+            let items = try? await revision.reader.annotations(page, displayWidth: width)
+            let pageText = try? await revision.reader.text(page, displayWidth: width)
             if !Task.isCancelled {
                 text = pageText
                 annotations = items ?? []

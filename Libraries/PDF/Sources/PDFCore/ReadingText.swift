@@ -161,6 +161,7 @@ public struct PDFReadingPage: Sendable {
     public let clusters: [PDFTextCluster]
     public let unmapped: Int
     let identity: UUID
+    let displayWidth: CGFloat?
     private let overprints: [Range<Int>]
     let styles: [ReadingStyleRun]
     /// Authored order, expressed in UTF-16 offsets into the unchanged page string.
@@ -175,7 +176,9 @@ public struct PDFReadingPage: Sendable {
         return overprints.contains { $0.contains(position) }
     }
 
-    init(number: Int, size: CGSize, identity: UUID, records: [ReadingGlyph], spans: [PageSpan], order: ReadingStructure.Order?) throws {
+    init(number: Int, size: CGSize, identity: UUID, records: [ReadingGlyph], spans: [PageSpan], order: ReadingStructure.Order?,
+         displayWidth: CGFloat? = nil) throws {
+        self.displayWidth = displayWidth
         self.number = number
         self.size = size
         self.identity = identity
@@ -264,7 +267,7 @@ public struct PDFReadingPage: Sendable {
                 let d = quad.distance(to: point)
                 if d <= best {
                     best = d
-                    match = PDFTextPosition(identity: identity, page: number, offset: cluster.utf8.lowerBound)
+                    match = PDFTextPosition(identity: identity, page: number, offset: cluster.utf8.lowerBound, displayWidth: displayWidth)
                 }
             }
         }
@@ -287,6 +290,7 @@ public struct PDFReadingPage: Sendable {
 public struct PDFTextPosition: Sendable, Equatable {
     let identity: UUID
     public let page, offset: Int
+    var displayWidth: CGFloat?
 }
 
 public struct PDFTextFragment: Sendable {

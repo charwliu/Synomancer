@@ -7,7 +7,7 @@ final class OptionalContent {
     private var decisions = [Dict: Bool]()
     private var remaining = 65536
 
-    init(_ page: CGPDFPage, printing: Bool) throws {
+    init(_ page: CGPDFPage, printing: Bool, zoom: CGFloat) throws {
         guard let catalog = page.document?.catalog, let properties = dict(catalog, "OCProperties"),
               let groups = list(properties, "OCGs"), let config = dict(properties, "D"),
               !has(config, "Intent") || name(config, "Intent") == "View"
@@ -30,35 +30,61 @@ final class OptionalContent {
             }
         }
         if has(config, "AS") {
-            try applyUsage(require(list(config, "AS")), event: printing ? "Print" : "View")
+            try applyUsage(require(list(config, "AS")), event: printing ? "Print" : "View", zoom: zoom)
         }
     }
 
-    private func applyUsage(_ applications: List, event: String) throws {
+    static func usesZoom(_ document: CGPDFDocument) -> Bool {
+        guard let catalog = document.catalog, let properties = dict(catalog, "OCProperties"),
+              let config = dict(properties, "D"), let rules = list(config, "AS") else { return false }
+        for i in 0..<min(CGPDFArrayGetCount(rules), 4096) {
+            var rule: Dict?
+            guard CGPDFArrayGetDictionary(rules, i, &rule), let rule, name(rule, "Event") == "View",
+                  let keys = list(rule, "Category") else { continue }
+            for j in 0..<min(CGPDFArrayGetCount(keys), 3) {
+                var key: UnsafePointer<CChar>?
+                if CGPDFArrayGetName(keys, j, &key), let key, String(cString: key) == "Zoom" { return true }
+            }
+        }
+        return false
+    }
+
+    private func matchesZoom(_ category: Dict, zoom: CGFloat) throws -> Bool {
+        func bound(_ key: String, default fallback: CGFloat) throws -> CGFloat {
+            guard has(category, key) else { return fallback }
+            var value: CGFloat = 0
+            guard CGPDFDictionaryGetNumber(category, key, &value), value.isFinite, value >= 0 else {
+                throw PDFUnsupported("layer zoom bound")
+            }
+            return value
+        }
+        let lower = try bound("min", default: 0)
+        let upper = try bound("max", default: .infinity)
+        guard zoom.isFinite, zoom > 0, lower < upper else { throw PDFUnsupported("layer zoom range") }
+        return zoom >= lower && zoom < upper
+    }
+
+    private func applyUsage(_ applications: List, event: String, zoom: CGFloat) throws {
+        var recommendations = [Dict: Bool]()
         for rule in try dictionaries(applications) {
             let trigger = try require(name(rule, "Event"), "layer event")
             guard ["View", "Print", "Export"].contains(trigger) else { throw PDFUnsupported("layer event") }
             guard trigger == event else { continue }
             let categories = try require(list(rule, "Category"), "layer categories")
             let count = CGPDFArrayGetCount(categories)
-            guard (1...2).contains(count) else { throw PDFUnsupported("layer categories") }
+            guard (1...3).contains(count) else { throw PDFUnsupported("layer categories") }
             var keys = Set<String>()
             for i in 0..<count {
                 var raw: UnsafePointer<CChar>?
                 guard CGPDFArrayGetName(categories, i, &raw), let raw else { throw PDFUnsupported("layer category") }
                 let key = String(cString: raw)
-                guard (key == "View" || key == "Print"), keys.insert(key).inserted else {
+                guard ["View", "Print", "Zoom"].contains(key), keys.insert(key).inserted else {
                     throw PDFUnsupported("layer category")
                 }
             }
-            let targets: [Dict]
-            if has(rule, "OCGs") {
-                targets = try dictionaries(require(list(rule, "OCGs")))
-            } else {
-                guard states.count <= remaining else { throw PDFUnsupported("layer usage budget") }
-                remaining -= states.count
-                targets = Array(states.keys)
-            }
+            // ISO 32000-1, table 103: an omitted target list affects no groups.
+            guard has(rule, "OCGs") else { continue }
+            let targets = try dictionaries(require(list(rule, "OCGs")))
             for group in targets {
                 guard states[group] != nil else { throw PDFUnsupported("unknown usage layer") }
                 guard has(group, "Usage") else { continue }
@@ -66,15 +92,21 @@ final class OptionalContent {
                 var enabled: Bool?
                 for key in keys where has(usage, key) {
                     let category = try require(dict(usage, key))
+                    if key == "Zoom" {
+                        let matches = try matchesZoom(category, zoom: zoom)
+                        enabled = (enabled ?? true) && matches
+                        continue
+                    }
                     let entry = key + "State"
                     guard has(category, entry) else { continue }
                     let value = try require(name(category, entry))
                     guard value == "ON" || value == "OFF" else { throw PDFUnsupported("layer usage state") }
                     enabled = (enabled ?? true) && value == "ON"
                 }
-                if let enabled { states[group] = enabled }
+                if let enabled { recommendations[group] = (recommendations[group] ?? true) && enabled }
             }
         }
+        for (group, enabled) in recommendations { states[group] = enabled }
     }
 
     private func dictionaries(_ array: List) throws -> [Dict] {
@@ -153,10 +185,12 @@ final class OptionalContent {
 final class PageLayers {
     private let page: CGPDFPage
     private let printing: Bool
+    private let zoom: CGFloat
     private(set) var referenced = false
-    private lazy var configuration = Result { try OptionalContent(page, printing: printing) }
+    private lazy var configuration = Result { try OptionalContent(page, printing: printing, zoom: zoom) }
 
-    init(_ page: CGPDFPage, printing: Bool = false) {
+    init(_ page: CGPDFPage, printing: Bool = false, displayZoom: CGFloat? = nil) {
+        zoom = printing ? 1 : displayZoom ?? 1
         self.page = page
         self.printing = printing
     }

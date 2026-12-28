@@ -462,7 +462,7 @@ extension PDFMetalDocument {
         let pixels = CGSize(width: w, height: h)
         return try await pageRegion(page: number, size: size, pixels: pixels,
             region: CGRect(origin: .zero, size: pixels), annotations: annotations, quartzSource: quartzSource,
-            displayZoom: displayScale.map { width / size.width / $0 })
+            displayZoom: displayScale.map { width / $0 / size.width })
     }
 
     package func pageRegion(page number: Int, size: CGSize, pixels full: CGSize, region: CGRect,

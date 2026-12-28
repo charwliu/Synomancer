@@ -1069,6 +1069,9 @@ private struct ViewerScroll: Equatable {
                     zoom = scale
                     model.navigate(to: page, point: point)
                 }
+                .onChange(of: revision.reader.usesZoomLayers ? CGFloat(width) : nil, initial: true) { _, value in
+                    model.updateLayerWidth(value, query: query)
+                }
                 .task(id: command) { await restore(command, revision: revision, scroll: scroll) }
                 .highPriorityGesture(selectionGesture(revision), including: tool == .select ? .gesture : .subviews)
             }
@@ -1092,8 +1095,8 @@ private struct ViewerScroll: Equatable {
             model.dragTask?.cancel()
             model.dragTask = Task {
                 do {
-                    let first = try await revision.reader.text(a.0)
-                    let last = try await revision.reader.text(b.0)
+                    let first = try await revision.reader.text(a.0, displayWidth: model.layerWidth)
+                    let last = try await revision.reader.text(b.0, displayWidth: model.layerWidth)
                     try Task.checkCancellation()
                     guard let start = first.position(at: a.1, tolerance: 15),
                         let end = last.position(at: b.1, tolerance: 30)
@@ -1366,9 +1369,13 @@ private struct ViewerAnnotations: View {
             }
             Button("Close") { dismiss() }
         }.padding().frame(minWidth: 280, minHeight: 250)
-            .task {
-                do { items = try await revision.reader.annotations(page) } catch {
-                    model.error = String(describing: error)
+            .task(id: model.layerWidth) {
+                items = []
+                do {
+                    let visible = try await revision.reader.annotations(page, displayWidth: model.layerWidth)
+                    if !Task.isCancelled { items = visible }
+                } catch {
+                    if !Task.isCancelled { model.error = String(describing: error) }
                 }
             }
     }

@@ -165,8 +165,8 @@ final class Interpreter {
     let cache: PageFontCache
     let page: CGPDFPage
     let scale: CGSize?
-    init(cache: PageFontCache, page: CGPDFPage, scale: CGSize?, printing: Bool = false) {
-        layers = PageLayers(page, printing: printing)
+    init(cache: PageFontCache, page: CGPDFPage, scale: CGSize?, printing: Bool = false, displayZoom: CGFloat? = nil) {
+        layers = PageLayers(page, printing: printing, displayZoom: displayZoom)
         self.cache = cache
         self.page = page
         self.scale = scale

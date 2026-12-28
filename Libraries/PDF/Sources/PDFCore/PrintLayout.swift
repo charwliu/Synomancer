@@ -117,7 +117,7 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
         let viewport = try displayZoom.map { zoom in
             (try PageGeometry(require(document.page(at: n))), zoom)
         }
-        let layers = PageLayers(source, printing: printing)
+        let layers = PageLayers(source, printing: printing, displayZoom: displayZoom)
         var visible = [(Int, AnnotationAppearance)]()
         for i in 0..<count {
             var item: Dict?

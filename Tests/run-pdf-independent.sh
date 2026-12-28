@@ -398,6 +398,18 @@ content = b" ".join(decoded(path, ref) for ref in page["contents"])
 assert b"<434142> Tj" in content and b"(XYZ) Tj" in content and b"(HIDE) Tj" in content
 print("Verified saved View and Print rules and original non-view layer streams")
 
+path = Path(sys.argv[1]) / "zoom-layers.pdf"
+doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+page, = doc["pages"]
+objects = doc["qpdf"][1]
+layers = layer_object(objects["trailer"]["value"]["/Root"])["/OCProperties"]
+small, big, hidden = map(layer_object, layers["/OCGs"])
+assert small["/Usage"]["/Zoom"]["/max"] == big["/Usage"]["/Zoom"]["/min"] == 2
+assert [layer_object(a)["/OC"] for a in layer_object(layer_object(page["object"])["/Annots"])] == layers["/OCGs"]
+content = b" ".join(decoded(path, ref) for ref in page["contents"])
+assert b"<4F574C> Tj" in content and b"(HIGH) Tj" in content and b"(NEVER) Tj" in content
+print("Verified saved zoom thresholds, annotation layers and hidden text")
+
 # A hidden glyph must constrain subsequent paint without contributing
 # text. Redacting one point in that outline removes the entire silhouette.
 for suffix, ink in (("print", 0), ("erased", 255)):

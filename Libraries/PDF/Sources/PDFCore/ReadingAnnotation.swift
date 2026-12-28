@@ -276,12 +276,16 @@ extension PDFReadingSnapshot {
 
 extension PDFReadingDocument {
     public func annotations(_ number: Int) throws -> [PDFReadingAnnotation] {
+        try annotations(number, displayWidth: nil)
+    }
+
+    @_spi(PDFRendering) public func annotations(_ number: Int, displayWidth: CGFloat?) throws -> [PDFReadingAnnotation] {
         let page = try source(number)
         let geometry = try PageGeometry(page)
         guard let pageDict = page.dictionary, let annotations = list(pageDict, "Annots") else { return [] }
         let count = CGPDFArrayGetCount(annotations)
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
-        let layers = PageLayers(page)
+        let layers = PageLayers(page, displayZoom: displayWidth.map { $0 / geometry.size.width })
         var indices = [Dict: Int]()
         for index in 0..<count {
             var entry: Dict?

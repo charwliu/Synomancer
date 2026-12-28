@@ -130,7 +130,7 @@ public struct PageProgram: Sendable {
         let d = try require(page.dictionary)
         let hasAnnotations = annotations != .omitted && has(d, "Annots")
         let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts,
-                                        printing: annotations == .print, isolateBody: hasAnnotations)
+                                        printing: annotations == .print, isolateBody: hasAnnotations, displayZoom: displayZoom)
         if hasAnnotations {
             try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
                                    defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
@@ -177,7 +177,7 @@ public struct PageProgram: Sendable {
     static func interpret(_ page: CGPDFPage, _ geometry: PageGeometry, _ cache: PageFontCache,
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
                           movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
-                          printing: Bool = false, isolateBody: Bool = false) throws -> Interpreter {
+                          printing: Bool = false, isolateBody: Bool = false, displayZoom: CGFloat? = nil) throws -> Interpreter {
         let d = try require(page.dictionary)
         var parent: Dict? = d
         for _ in 0..<64 {
@@ -188,7 +188,7 @@ public struct PageProgram: Sendable {
             cache: cache, page: page,
             scale: pixels.map {
                 CGSize(width: $0.width / geometry.size.width, height: $0.height / geometry.size.height)
-            }, printing: printing)
+            }, printing: printing, displayZoom: displayZoom)
         engine.redactionCuts = redactionCuts
         engine.reading = reading
         engine.corrections = corrections

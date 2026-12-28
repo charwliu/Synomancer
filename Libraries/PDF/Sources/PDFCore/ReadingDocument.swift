@@ -30,6 +30,7 @@ public final class PDFReadingSnapshot {
     var pageNumbers: [Dict: Int]?
     private lazy var structure = ReadingStructure(document)
     private var recent = [PDFReadingPage]()
+    fileprivate let usesZoom: Bool
 
     public let isEncrypted: Bool
     public let allowsPrinting: Bool
@@ -41,6 +42,7 @@ public final class PDFReadingSnapshot {
         allowsPrinting = source.allowsPrinting
         allowsCopying = source.allowsCopying
         document = source
+        usesZoom = OptionalContent.usesZoom(source)
         count = source.numberOfPages
     }
 
@@ -53,17 +55,22 @@ public final class PDFReadingSnapshot {
 
     public func geometry(_ number: Int) throws -> PageGeometry { try PageGeometry(source(number)) }
 
-    public func text(_ number: Int) throws -> PDFReadingPage {
+    public func text(_ number: Int) throws -> PDFReadingPage { try text(number, displayWidth: nil) }
+
+    fileprivate func text(_ number: Int, displayWidth width: CGFloat?) throws -> PDFReadingPage {
         try Task.checkCancellation()
+        let displayWidth = usesZoom ? width : nil
+        if let displayWidth, !displayWidth.isFinite || displayWidth <= 0 { throw PDFUnsupported("layer display width") }
         guard document.allowsCopying else { throw PDFUnsupported("copy denied") }
-        if let page = recent.first(where: { $0.number == number }) { return page }
+        if let page = recent.first(where: { $0.number == number && $0.displayWidth == displayWidth }) { return page }
         let page = try source(number)
         let geometry = try PageGeometry(page)
         let index = try autoreleasepool {
-            let engine = try PageProgram.interpret(page, geometry, cache, nil, reading: true)
+            let engine = try PageProgram.interpret(page, geometry, cache, nil, reading: true,
+                                                   displayZoom: displayWidth.map { $0 / geometry.size.width })
             return try PDFReadingPage(
                 number: number, size: geometry.size, identity: identity,
-                records: engine.records, spans: engine.spans, order: structure.order(page, engine))
+                records: engine.records, spans: engine.spans, order: structure.order(page, engine), displayWidth: displayWidth)
         }
         try Task.checkCancellation()
         if recent.count == 4 { recent.removeFirst() }
@@ -80,12 +87,14 @@ public actor PDFReadingDocument {
     let snapshot: PDFReadingSnapshot
     private var identity: UUID { snapshot.identity }
 
+    @_spi(PDFRendering) public nonisolated let usesZoomLayers: Bool
     public nonisolated let isEncrypted: Bool
     public nonisolated let allowsPrinting: Bool
     public nonisolated let allowsCopying: Bool
 
     public init(data: Data, password: String? = nil) throws {
         let snapshot = try PDFReadingSnapshot(data: data, password: password)
+        usesZoomLayers = snapshot.usesZoom
         isEncrypted = snapshot.isEncrypted
         allowsPrinting = snapshot.allowsPrinting
         allowsCopying = snapshot.allowsCopying
@@ -98,6 +107,10 @@ public actor PDFReadingDocument {
     public func geometry(_ number: Int) throws -> PageGeometry { try snapshot.geometry(number) }
     public func text(_ number: Int) throws -> PDFReadingPage { try snapshot.text(number) }
 
+    @_spi(PDFRendering) public func text(_ number: Int, displayWidth: CGFloat?) throws -> PDFReadingPage {
+        try snapshot.text(number, displayWidth: displayWidth)
+    }
+
     /// Invalid optional numbering must not prevent reading the document.
     public func pageLabels() -> [String] {
         (try? PDFPageLabels.display(in: document)) ?? []
@@ -105,13 +118,14 @@ public actor PDFReadingDocument {
 
     public func selection(from a: PDFTextPosition, to b: PDFTextPosition) throws -> [PDFTextFragment] {
         guard a.identity == identity, b.identity == identity else { throw PDFUnsupported("foreign text position") }
+        guard a.displayWidth == b.displayWidth else { throw PDFUnsupported("mixed layer views") }
         guard abs(a.page - b.page) <= 4096 else { throw PDFUnsupported("selection page limit") }
         let (first, last) = (a.page, a.offset) <= (b.page, b.offset) ? (a, b) : (b, a)
         var result = [PDFTextFragment]()
         var budget = 250_000
         var bytesLeft = 16 << 20
         for number in first.page...last.page {
-            let page = try text(number)
+            let page = try text(number, displayWidth: first.displayWidth)
             let start = number == first.page ? first.offset : 0
             let end = number == last.page ? last.offset + 1 : page.text.utf8.count
             if let item = page.fragment(start..<end) {
@@ -135,6 +149,13 @@ public actor PDFReadingDocument {
         _ query: String, caseSensitive: Bool = false, ignoreSpaces: Bool = false,
         limit: Int = 500
     ) throws -> [PDFTextMatch] {
+        try find(query, caseSensitive: caseSensitive, ignoreSpaces: ignoreSpaces, limit: limit, displayWidth: nil)
+    }
+
+    @_spi(PDFRendering) public func find(
+        _ query: String, caseSensitive: Bool = false, ignoreSpaces: Bool = false,
+        limit: Int = 500, displayWidth: CGFloat?
+    ) throws -> [PDFTextMatch] {
         func fold(_ c: Character) -> String {
             if c.isNewline || (ignoreSpaces && c.isWhitespace) { return "" }
             let s = String(c).precomposedStringWithCompatibilityMapping
@@ -155,7 +176,7 @@ public actor PDFReadingDocument {
         var cursor = 0
         j = 0
         for number in 1...count {
-            let page = try text(number)
+            let page = try text(number, displayWidth: displayWidth)
             if page.clusters.isEmpty {
                 j = 0
                 continue
@@ -166,7 +187,8 @@ public actor PDFReadingDocument {
                 while index < page.clusters.count && page.clusters[index].utf8.upperBound <= offset { index += 1 }
                 guard index < page.clusters.count else { break }
                 let position = PDFTextPosition(
-                    identity: identity, page: number, offset: page.clusters[index].utf8.lowerBound)
+                    identity: identity, page: number, offset: page.clusters[index].utf8.lowerBound,
+                    displayWidth: page.displayWidth)
                 for character in fold(page.text[i]) {
                     window[cursor] = position
                     cursor = (cursor + 1) % needle.count
@@ -193,7 +215,7 @@ public struct PDFTextMatch: Equatable, Sendable {
 extension PDFReadingSnapshot {
     public func word(at position: PDFTextPosition) throws -> PDFTextFragment? {
         guard position.identity == identity else { throw PDFUnsupported("foreign text position") }
-        let page = try text(position.page)
+        let page = try text(position.page, displayWidth: position.displayWidth)
         let bytes = page.text.utf8
         let index = bytes.index(bytes.startIndex, offsetBy: position.offset)
         var range = position.offset..<(position.offset + 1)

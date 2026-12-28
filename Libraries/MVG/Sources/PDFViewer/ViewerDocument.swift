@@ -203,6 +203,18 @@ struct ViewerRevision: Sendable {
     var hitIndex = 0
     var operation = false
     var searching = false
+    private(set) var layerWidth: CGFloat?
+
+    func updateLayerWidth(_ width: CGFloat?, query: String) {
+        guard width != layerWidth else { return }
+        let refresh = searching || !hits.isEmpty
+        cancel()
+        layerWidth = width
+        hits = []
+        selection = []
+        if refresh, !query.isEmpty { search(query) }
+    }
+
     var dirty = false
     private var baseline: Data?
     private var writer: PDFViewerFileAccess.Writer?
@@ -474,7 +486,7 @@ struct ViewerRevision: Sendable {
         searching = true
         searchTask = Task {
             do {
-                let matches = try await current.reader.find(query, ignoreSpaces: true)
+                let matches = try await current.reader.find(query, ignoreSpaces: true, displayWidth: layerWidth)
                 try Task.checkCancellation()
                 hits = matches
                 searching = false
