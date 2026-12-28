@@ -1,7 +1,7 @@
 import Foundation
 import Metal
 import PDFKit
-import PDFMVGRenderer
+import PDFRenderer
 
 @main struct Bench {
     static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }

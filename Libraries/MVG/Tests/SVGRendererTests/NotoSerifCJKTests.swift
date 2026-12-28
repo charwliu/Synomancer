@@ -5,7 +5,7 @@ import GraphicsCoreHB
 import Metal
 import MVG
 import SVG
-import SVGMVGRenderer
+import SVGRenderer
 import SVGSystemRenderer
 import XCTest
 

@@ -6,7 +6,7 @@ import Metal
 import MVG
 @_spi(Testing) import SVG
 import SVGSystemRenderer
-import SVGMVGRenderer
+import SVGRenderer
 import XCTest
 
 /// External fixtures only. Tests/run-resvg.py pins, validates and selects the inputs.

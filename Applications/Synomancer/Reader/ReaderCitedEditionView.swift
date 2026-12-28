@@ -1,4 +1,4 @@
-import PDFMVGRenderer
+import PDFRenderer
 import SwiftUI
 
 struct ReaderCitedEditionPresentation: Identifiable {

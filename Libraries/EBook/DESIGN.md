@@ -26,7 +26,7 @@
 | EBookLayout | GraphicsCore、GraphicsCoreCG、GraphicsCoreHB、CSS、SVG、SwiftMathCore | 提供百分比基准、字体服务、书页及内嵌视口。保留分栏、表格冲突、分页和原文定位。保存 [SVGScene](../SVG/DESIGN.md) 及节点到出版物的映射 |
 | EBookRenderer | EBook | 协调整组页面请求和取消，不导入具体后端 |
 | EBookSystemRenderer | EBook、EBookRenderer、MathSystemRenderer、SVGHBRenderer、GraphicsCore、GraphicsCoreCG、GraphicsCoreHB | 按片段次序同步绘制，共用平台转换，保持上下文所有权 |
-| EBookMVGRenderer | EBook、EBookRenderer、MathMVGRenderer、SVG、GraphicsCore、MVG、SVGMVGRenderer | 将相同场景交给 MVG 录制，禁止重新解析或重新塑形 |
+| EBookMVGRenderer | EBook、EBookRenderer、MathMVGRenderer、SVG、GraphicsCore、MVG、SVGRenderer | 将相同场景交给 MVG 录制，禁止重新解析或重新塑形 |
 
 PublicationCore 与格式解码器不导入绘制后端。EBookRenderer 协调整组绘制。排版通过 GraphicsCoreHB 读取字形和度量，平台几何转换通过 GraphicsCoreCG 完成。场景不得反向持有会话、书包或排版器。
 
@@ -227,7 +227,7 @@ import EBook
 import EBookRenderer
 import GraphicsCore
 import MVG
-import SVGMVGRenderer
+import SVGRenderer
 import MathMVGRenderer
 
 public struct VectorBackend: SpreadBackend {

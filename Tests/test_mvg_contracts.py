@@ -52,13 +52,13 @@ class MVGContractTests(unittest.TestCase):
             compare("MVG", expected, read_graph(self.root, "MVG"))
 
     def test_missing_and_unreviewed_extension(self):
-        self.write("SVGMVGRenderer", "record", "func record()")
-        before = read_graph(self.root, "SVGMVGRenderer")
-        self.write("SVGMVGRenderer@MVG", "svgPath", "var svgPath: String { get }")
-        after = read_graph(self.root, "SVGMVGRenderer")
+        self.write("SVGRenderer", "record", "func record()")
+        before = read_graph(self.root, "SVGRenderer")
+        self.write("SVGRenderer@MVG", "svgPath", "var svgPath: String { get }")
+        after = read_graph(self.root, "SVGRenderer")
         for wanted, found in [(before, after), (after, before)]:
             with self.assertRaisesRegex(ValueError, "svgPath"):
-                compare("SVGMVGRenderer", wanted, found)
+                compare("SVGRenderer", wanted, found)
 
     def test_protocol_drift(self):
         expected = read_graph(self.root, "MVG")

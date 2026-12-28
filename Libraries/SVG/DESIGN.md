@@ -174,9 +174,9 @@ try SVGSystemRenderer.draw(scene, in: context)
 
 ## Metal 录制
 
-MVG 客户端使用[单页适配器](../MVG/Sources/SVGMVGRenderer/SVGMVGDocument.swift)。XML、路径、层叠和布局由 SVG 统一处理。同一文档可为不同视口构建场景。只有启用适配器的客户端需要导入 SVGMVGRenderer。SVG 核心及系统产品不引入 Metal。
+MVG 客户端使用[单页适配器](../MVG/Sources/SVGRenderer/SVGMVGDocument.swift)。XML、路径、层叠和布局由 SVG 统一处理。同一文档可为不同视口构建场景。只有启用适配器的客户端需要导入 SVGRenderer。SVG 核心及系统产品不引入 Metal。
 
-[SVGMVGRenderer](../MVG/DESIGN.md) 在 MVG 包提供。使用 SVGRecorder.record(scene) 录制相同的不可变场景，随后通过 MVGRenderer 提交整页或局部请求。系统端和 Metal 端分别执行绘制，测试不启用回退。
+[SVGRenderer](../MVG/DESIGN.md) 在 MVG 包提供。使用 SVGRecorder.record(scene) 录制相同的不可变场景，随后通过 MVGRenderer 提交整页或局部请求。系统端和 Metal 端分别执行绘制，测试不启用回退。
 
 局部重放以最终输出裁切为界。滤镜需要的输入可能在裁切外，须先按效果依赖扩大取样，再截取结果。透明组内两个重叠图形先合成一次，组透明度只施加到合成结果。无法安全裁剪的组保留完整依赖。遇到不支持的命令时丢弃未完成的录制，宿主只可对完整对象选择替代路径，避免透明边缘被重复覆盖。
 
@@ -325,7 +325,7 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 
 - 重绘用例需要在 `PATH` 安装指定版本的 resvg，或用 `--resvg /path/to/resvg` 指定可执行文件。参考图生成在当次运行目录的 `redraw/`，报告标注 `redrawVersion`、`redrawCount` 和逐例 `referenceKind`。版本不符、生成失败或输出尺寸不符直接中止。171 例的独立等价对照及实际 Alpha 采样继续验收。白底与参考图 Alpha 的历史断言用于仍读取随附 PNG 的用例。
 - 素材保存在 `.build/resvg-test-suite`，不加入应用或包资源。保留上游 MIT 许可和各字体随附许可。已存在的副本须匹配固定提交，测试、资源和字体目录不得有本地改动。只把上游 resources 目录交给只读资源表，保留相对基址和生产解析限制。字体仅尝试在测试进程注册，结束时撤销本次注册。
-- [对照测试](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)用默认文档视口构建一次场景，映射到参考 PNG 尺寸。系统和 Metal 分别对照 sRGB 预乘 RGBA8，逐通道平均绝对差小于 3，且任一通道差超过 32 的像素占比小于 5.5% 才计为匹配。超差样本另报 `meanOnWhite` 和 `outliersOnWhite`，将两图的预乘颜色加上 255 减去各自的 alpha，合成后 alpha 均为 255。此诊断不改变原始判定。该阈值用于筛查，细线、文字和命中仍需专门断言。
+- [对照测试](../MVG/Tests/SVGRendererTests/ResvgSuiteTests.swift)用默认文档视口构建一次场景，映射到参考 PNG 尺寸。系统和 Metal 分别对照 sRGB 预乘 RGBA8，逐通道平均绝对差小于 3，且任一通道差超过 32 的像素占比小于 5.5% 才计为匹配。超差样本另报 `meanOnWhite` 和 `outliersOnWhite`，将两图的预乘颜色加上 255 减去各自的 alpha，合成后 alpha 均为 255。此诊断不改变原始判定。该阈值用于筛查，细线、文字和命中仍需专门断言。
 - `--prefix` 按 tests 下的相对路径选择单例或目录。严格模式遇到预期之外的像素结果或渲染失败即失败。上例透明渐变亮度蒙版已纳入严格回归。`--survey` 仅调查，默认覆盖全集。每次在独立的 `.build/resvg-*/` 下输出 run.log 和 report.json。报告含实际样本、两后端状态、按类别汇总的系统/Metal 状态对、像素指标、错误和未注册字体。`textBackend` 和 `fontProfile` 标识本次配置，逐项 `status` 保留原始像素判定，`expectedStatus` 与 `acceptance` 单独记录验收结果。样本缺失、重复、构建失败或测试中断均不能算作完整调查。
 - 调查包含 `filters/feGaussianBlur/huge-stdDeviation.svg` 时，两个后端的结果另报 `alphaSamples`。该用例用独立离散高斯计算验证 Alpha 和滤镜区域外的透明度。PNG 比较仍按原阈值单独给出判定。
 - 参考图按 PNG 原始调色板和 tRNS 透明度核验。部分 ImageIO 版本将已预乘的 RGBA8 缓冲区标为直通 alpha，直接绘制会再次预乘。仅当索引图的半透明像素与预乘调色板吻合且与原始值不符时，按预乘格式解释同一缓冲区。检测独立于被测渲染器，原始文件、预期颜色和比较阈值均不变。独立 1×1 样本检查绿色 128、透明度 128 最终读取为绿色 64。
@@ -365,7 +365,7 @@ python3 Tests/run-resvg.py --prefix masking/mask/simple-case.svg
 
 96 个重绘超差用例中，52 例通过严格集中的独立等价断言，另 44 例用显式几何、光照参数或像素参考补充复测，均通过。补充复测组合 macOS 与 iPad 模拟器、Core Text 与 HarfBuzz、系统与 Metal。表中「均差最高」取每例八组独立对照中最大的平均 RGBA 通道误差，单位为 8 位通道值（0–255）。光照与旧式竖排列基线仍存在兼容性差异，独立断言核对表中注明的几何或绘制行为。
 
-原始参考图判定仍使用既有预乘 RGBA8 阈值，平均通道绝对差须小于 3，通道差超过 32 的像素占比须小于 5.5%。独立对照沿用各自的等价、数值与 Alpha 断言。通过独立对照的用例仍在原始参考图报告中记为超差。[对照实现](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) · [重绘清单](../../Tests/resvg-redraw-cases.json)
+原始参考图判定仍使用既有预乘 RGBA8 阈值，平均通道绝对差须小于 3，通道差超过 32 的像素占比须小于 5.5%。独立对照沿用各自的等价、数值与 Alpha 断言。通过独立对照的用例仍在原始参考图报告中记为超差。[对照实现](../MVG/Tests/SVGRendererTests/ResvgSuiteTests.swift) · [重绘清单](../../Tests/resvg-redraw-cases.json)
 
 <details>
 <summary>滤镜输入（24 例）</summary>
@@ -595,7 +595,7 @@ resvg 忽略圆形裁剪造成的超差。[默认参考盒与回归验证](#mvg-
 
 `huge-stdDeviation.svg` 在 500 × 500 的参考图倍率下使用标准差 2,500 设备像素。完整高斯核按三倍标准差截断并归一化，区域外按透明黑计入。基于 400 × 400 像素实色矩形，离散高斯在中心的理论 Alpha 约为 1/255，原参考图中心为 197/255。两端的系统和 Metal 路径均进入绘制，平均 RGBA 通道差分别约为 57.535 和 57.537，仍保留为调查差异。原图及严格阈值保持原样。[Filter Effects Level 1 高斯模糊](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement)
 
-[专项像素测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)用独立的离散高斯求和核验混合半径、双轴宽核、半透明输入、两种插值空间和原语子区域。Metal 局部重放与整页裁切逐字节比较。
+[专项像素测试](../MVG/Tests/SVGRendererTests/SVGTests.swift)用独立的离散高斯求和核验混合半径、双轴宽核、半透明输入、两种插值空间和原语子区域。Metal 局部重放与整页裁切逐字节比较。
 
 #### MVG 第四十六阶段参考图溯源
 
@@ -1808,8 +1808,8 @@ HarfBuzz 的地区回退同时识别 Noto CJK 命名和独立地区命名，例�
 resvg 0.51.0 重绘时，圆周会出现舍入相关的填色，另以 librsvg 透明结果和显式外框验证。
 修复后 99 个用例中有 62 例双后端匹配重绘或外框对照，另外 6 例匹配画刷输入对照。余下
 31 例至少一个后端仍有差异，按表中分组继续核查。固定图的非文字差异并集从 99 例降至 96 例。
-[像素采样测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)
-[固定套件对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)
+[像素采样测试](../MVG/Tests/SVGRendererTests/SVGTests.swift)
+[固定套件对照](../MVG/Tests/SVGRendererTests/ResvgSuiteTests.swift)
 
 #### MVG 第九十七阶段无效引用、循环引用与绘制回退
 
@@ -1864,7 +1864,7 @@ resvg 0.51.0 重绘时，圆周会出现舍入相关的填色，另以 librsvg �
 样式表宽度、内联 `em` 高度和竖排 `vi`、`vb` 同时放入一个 SVG，并与显式坐标对照。另核对
 宿主视口、百分比零宽，以及根属性中的 `em`、`vi` 和 `vb` 尺寸。根 `vi`、`vb` 使用初始
 尺寸提示求值一次，子元素再使用已建立的视口。
-[长度对照与根尺寸测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)
+[长度对照与根尺寸测试](../MVG/Tests/SVGRendererTests/SVGTests.swift)
 
 #### MVG 第九十九阶段裁剪、滤镜和实例的坐标映射
 
@@ -2079,7 +2079,7 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 | `invalid-patternTransform.svg` | 零矩阵把图案单元压缩成一点。独立对照只绘制圆角矩形的原有描边和外框。系统与 Metal 均逐字节匹配。librsvg 2.63.5 的原样重绘也逐字节匹配由它绘制的对照。resvg 0.51.0 的原样重绘与它绘制的 `overflow=visible.svg` 字节相同，都保留了棋盘图案。 |
 | `overflow=visible.svg` | 两个 10 × 10 色块都在 20 × 20 单元内。显式铺设色块，再按圆角目标裁剪。相对对照，系统绘制的平均每通道误差为 0.001278，最大通道差超过 32 的像素有 2 个。Metal 逐字节匹配。两个参考实现分别重绘原样和对照，两张图各自逐字节相同。 |
 
-[双后端专项测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)另用行列式为零的非零
+[双后端专项测试](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)另用行列式为零的非零
 矩阵检查模板继承、无备用色时的描边、半透明备用色和可逆反射覆盖继承值。跨单元测试使用
 非零平铺原点，核对溢出色块在相邻单元和目标边缘处的几何交集。SVG 2 对显式
 `overflow="visible"` 时单元外内容的呈现未作定义。本实现对单元外内容采用裁剪。
@@ -2104,7 +2104,7 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 | `two-exact-urls.svg` | 用一条滤镜中的两个显式高斯模糊基元对照重复 URL。滤镜区域由原对象框的 10% 外扩得到 `[4,196]²`。两个后端均逐字节匹配。固定图为 UB 占位图。 |
 | `url-and-grayscale.svg` | 对纯色 `seagreen` 先按 CSS 的 sRGB 权重求灰度 115.4738，再模糊得到相同覆盖率的对照。固定图中心为 122，librsvg 2.63.5 重绘为 122，resvg 0.51.0 重绘为 115。系统与 Metal 相对独立对照的平均通道误差为 0.091248 和 0.099144。 |
 
-[卷积像素对照](../MVG/Tests/SVGMVGRendererTests/ConvolutionReference.swift)使用固定输入的
+[卷积像素对照](../MVG/Tests/SVGRendererTests/ConvolutionReference.swift)使用固定输入的
 坐标和色值计算预期 RGBA。外框单独绘制。卷积用例的平均通道误差最多为 0.14725。
 17 个对照均无最大通道差超过 32 的像素。严格集同时核对固定参考图判定和独立对照。
 
@@ -2129,8 +2129,8 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 | `feTurbulence/stitchTiles=stitch.svg` | 120 用户单位的原语子区域将 0.03 调整到每 30 单位一个周期，横向和纵向各四个周期。根据 SVG 的种子递推与排列预先推导 4 × 4 格点的 RGBA 梯度，在 500 × 500 输出的像素中心计算拼接噪声。系统和 Metal 的平均通道误差分别为 0.000009 和 0.000006。 |
 | `filter/on-the-root-svg.svg` | 将同一模糊显式应用到包含主体矩形和外框的组，滤镜范围取 `[-18.8, 218.8]²`。两个后端均逐字节匹配。独立 Alpha 采样显示外框中心、主体上边界外一像素及主体中心分别为 25、122 和 255。 |
 
-[数值对照](../MVG/Tests/SVGMVGRendererTests/ResvgPixelReference.swift)覆盖蒙版、饱和度和拼接噪声。
-[扩大蒙版专项用例](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)比较整页和 Metal 局部重放。
+[数值对照](../MVG/Tests/SVGRendererTests/ResvgPixelReference.swift)覆盖蒙版、饱和度和拼接噪声。
+[扩大蒙版专项用例](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)比较整页和 Metal 局部重放。
 [SVG 1.1 背景输入](https://www.w3.org/TR/SVG11/filters.html#AccessingBackgroundImage) ·
 [CSS Masking 1 蒙版像素](https://www.w3.org/TR/css-masking-1/#MaskValues) ·
 [Filter Effects 1 色彩矩阵](https://www.w3.org/TR/filter-effects-1/#feColorMatrixElement) ·
@@ -2154,7 +2154,7 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 | `mask/recursive-on-child.svg` | 沿每条活动引用链截断重复引用，两个矩形各保留两层蒙版。灰度渐变的蒙版系数为 `g(t) = t × (1 − t)`。按 `g(tx)²` 计算，两矩形的横向中点 Alpha 均为 16，中间空隙为 0。 |
 | `mask/recursive-on-self.svg` | 第二层蒙版旋转 90°，其 Alpha 按 `g(tx) × g(ty)` 计算。中心以及分别沿水平方向和垂直方向偏移后的样点为 16、8、8，固定图为 64、64、33。 |
 
-[整图对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
+[整图对照](../MVG/Tests/SVGRendererTests/ResvgSuiteTests.swift) ·
 [Alpha 验收](../../Tests/run-resvg.py) ·
 [CSS Masking 1 旧式 clip](https://www.w3.org/TR/css-masking-1/#clip-property) ·
 [SVG 1.1 视口建立规则](https://www.w3.org/TR/SVG11/coords.html#EstablishingANewViewport) ·
@@ -2180,8 +2180,8 @@ Alpha 序列每 10 像素重复。按 1.5 用户单位换算，每个单元宽 3
 40 × 20、`viewBox` 为 20 × 20 的专项用例用显式矩形验证默认 `meet` 和 `none`。
 SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
 
-[结构整图对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
-[嵌入图片双后端测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[结构整图对照](../MVG/Tests/SVGRendererTests/ResvgSuiteTests.swift) ·
+[嵌入图片双后端测试](../MVG/Tests/SVGRendererTests/ComparisonTests.swift) ·
 [SVG 2 图片尺寸与宽高比](https://www.w3.org/TR/SVG2/embedded.html#ImageElement) ·
 [SVG 2 ID 处理](https://www.w3.org/TR/SVG2/struct.html#IDAttribute) ·
 [CSS Syntax URL 标记](https://www.w3.org/TR/css-syntax-3/#consume-url-token)
@@ -2204,8 +2204,8 @@ SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
 10 且 `ex` 按无字形度量时的半字号回退，嵌套视口的显式对照为 `(17, 12, 34, 22)`。
 像素与命中测试同时核对内层百分比、根 `viewBox` 缩放和裁剪边界。
 
-[视口长度像素与命中测试](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift) ·
-[包围盒长度整图对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
+[视口长度像素与命中测试](../MVG/Tests/SVGRendererTests/SVGTests.swift) ·
+[包围盒长度整图对照](../MVG/Tests/SVGRendererTests/ResvgSuiteTests.swift) ·
 [SVG 2 视口单位](https://www.w3.org/TR/SVG2/coords.html#Units) ·
 [CSS 字体相对长度](https://www.w3.org/TR/css-values-4/#font-relative-lengths) ·
 [滤镜原语子区域](https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveSubRegion)
@@ -2235,8 +2235,8 @@ SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
 系统后端的相邻 Alpha 为 194、66，Metal 为 192、64。去掉对齐后的二次取整后，
 两端均为 255、0，并与独立裁剪逐字节一致。
 
-[子区域整图对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
-[模糊输入的像素回归](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift) ·
+[子区域整图对照](../MVG/Tests/SVGRendererTests/ResvgSuiteTests.swift) ·
+[模糊输入的像素回归](../MVG/Tests/SVGRendererTests/SVGTests.swift) ·
 [Filter Effects 1 原语子区域](https://www.w3.org/TR/filter-effects-1/#FilterPrimitiveSubRegion)
 
 #### MVG 第一百一十六阶段非文字像素对照
@@ -2253,7 +2253,7 @@ SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
 用未截断的连续高斯积分交叉核对，滤镜内的 Alpha 为 1.027 至 1.037（以 255 为满值），
 量化后的 RGBA 与离散核逐字节一致。
 
-[整图数值对照](../MVG/Tests/SVGMVGRendererTests/ResvgPixelReference.swift) ·
+[整图数值对照](../MVG/Tests/SVGRendererTests/ResvgPixelReference.swift) ·
 [Alpha 与固定图验收](../../Tests/run-resvg.py) ·
 [Filter Effects 1 高斯模糊](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement) ·
 [CSS Color 4 rgb()](https://www.w3.org/TR/css-color-4/#rgb-functions)
@@ -2275,7 +2275,7 @@ SVG 独立绘制时仍按自身根节点的 `preserveAspectRatio` 处理。
 编号为 3405、5975、5442、7063、7954、3338，每字推进 1,000 字体单位。补充字体的
 对照从调用方提供的字体文件生成。两种配置都执行原 PNG 比较及独立整图验收。
 
-[字面与独立轮廓测试](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
+[字面与独立轮廓测试](../MVG/Tests/SVGRendererTests/ResvgSuiteTests.swift) ·
 [回归用例配置](../../Tests/run-resvg.py)
 
 #### MVG 第一百一十八阶段固定图差异复核与平铺后偏移
@@ -2300,7 +2300,7 @@ Alpha 为 0 和 255，预期均为 128。共享场景仅为最后一次实际平
 采样对齐标记，之后的偏移按原向量插值。修复后的左右 Alpha 与独立对照相差至多 1，
 整图单通道误差也至多为 1。Metal 局部重放用整图裁切验收。
 
-[平铺与偏移回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[平铺与偏移回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift) ·
 [Filter Effects 1 偏移](https://www.w3.org/TR/filter-effects-1/#feOffsetElement) ·
 [Filter Effects 1 平铺](https://www.w3.org/TR/filter-effects-1/#feTileElement)
 
@@ -2327,7 +2327,7 @@ Alpha 为 0 和 255，预期均为 128。共享场景仅为最后一次实际平
 按参考框求值，视口单位按文档视口求值。专项测试以两个矩形的显式位置核对整图、命中测试
 和 Metal 局部重放。修复前两后端都未命中预期位置，修复后像素与显式位置逐字节一致。
 
-[长度与回退专项测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[长度与回退专项测试](../MVG/Tests/SVGRendererTests/ComparisonTests.swift) ·
 [CSS 视口相对长度](https://www.w3.org/TR/css-values-4/#viewport-relative-lengths) ·
 [CSS 变换原点](https://www.w3.org/TR/css-transforms-1/#transform-origin-property)
 
@@ -2362,7 +2362,7 @@ Alpha 为 0 和 255，预期均为 128。共享场景仅为最后一次实际平
 macOS 和 iPad 模拟器的 Core Text、HarfBuzz 各配置均通过 42 个滤镜及 8 个其他
 独立整图对照。57 例的原样重绘结果与第 119 阶段逐例一致。固定 PNG 回归见 MVG 设计。
 
-[背景作用域回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[背景作用域回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift) ·
 [SVG 1.1 背景输入](https://www.w3.org/TR/SVG11/filters.html#AccessingBackgroundImage) ·
 [CSS 值与单位](https://www.w3.org/TR/css-values-4/)
 
@@ -2387,8 +2387,8 @@ HarfBuzz 对照使用 Noto Sans 每千单位 536 的 x 高度，Core Text 对照
 按祖先层级嵌套合成并在退出元素时执行一次滤镜。隐藏字形仍参与对象包围盒计算。
 双后端以显式偏移图形组验证相关片段进入滤镜、后续兄弟文字不受影响，并检查 Metal 局部重放。
 
-[文字滤镜回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
-[7 例固定套件对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift) ·
+[文字滤镜回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift) ·
+[7 例固定套件对照](../MVG/Tests/SVGRendererTests/ResvgSuiteTests.swift) ·
 [SVG 2 文字绘制](https://www.w3.org/TR/SVG2/text.html#TextElement) ·
 [CSS Writing Modes 旧式值](https://www.w3.org/TR/css-writing-modes-3/)
 
@@ -2418,7 +2418,7 @@ SHA-256 均为 `131f32bfb5bcdb78b9e97021ee94fa0f6c5cb4564254a15bc02add2cedb168e2
 
 [滤镜画刷输入与无限域](https://www.w3.org/TR/filter-effects-1/#element-attrdef-filter-primitive-in) ·
 [高斯模糊](https://www.w3.org/TR/filter-effects-1/#feGaussianBlurElement) ·
-[画刷模糊回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[画刷模糊回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百二十三阶段多原语画刷模糊与命名结果
 
@@ -2438,7 +2438,7 @@ SHA-256 均为 `131f32bfb5bcdb78b9e97021ee94fa0f6c5cb4564254a15bc02add2cedb168e2
 | 精确离屏预算 | `300 × 200` 父滤镜只为 `8 × 10` 原语扩展出 `132 × 134` 的采样面。命名引用复用已裁切的结果。正好达到预算能绘制，少一个字节时拒绝构建。 |
 
 [滤镜原语子区域](https://www.w3.org/TR/filter-effects-1/#filter-primitive-subregion) ·
-[多原语双后端对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[多原语双后端对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift) ·
 [采样面与预算回归](Tests/SVGTests/EffectTests.swift)
 
 #### MVG 第一百二十四阶段非等比采样与分数像素边界
@@ -2462,7 +2462,7 @@ Quartz 的位图图案路径另有采样差异。在 macOS 上，将同一条纹
 无滤镜的图案在该处仍为不透明。独立卷积回归使用相邻矩形，以单独测量模糊核和裁切覆盖率。
 [叠绘图案修复](#mvg-第一百二十五阶段叠绘图案与高斯模糊)
 
-[分数像素与采样对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[分数像素与采样对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百二十五阶段叠绘图案与高斯模糊
 
@@ -2478,7 +2478,7 @@ Quartz 的位图图案路径另有采样差异。在 macOS 上，将同一条纹
 独立对照以不透明蓝色基底和绿色覆盖层形成周期为 8 个设备像素的条纹。普通源图模糊与
 多原语画刷模糊都用离散高斯卷积和显式矩形覆盖率核对整图。复现位置的内部 Alpha 从 251
 恢复到 255。Metal 对各场景的两个局部区域逐字节核对整图裁切。
-[叠绘图案像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[叠绘图案像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百二十六阶段分数像素图案与稠密平铺
 
@@ -2495,7 +2495,7 @@ Quartz 的位图图案路径另有采样差异。在 macOS 上，将同一条纹
 稠密镜像。诊断中的分数周期和镜像最低 Alpha 分别为 177 和 178，修复后均为 255。
 稠密用例恢复了 5 个设备像素的重复周期。另以对齐的镜像图案验证系统与 Metal 的颜色、
 Alpha 和局部重放。
-[图案像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[图案像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 Mac 专项检查中，Metal 逐图块矢量重放在这些分数像素图案上仍会出现透明接缝，稠密
 镜像达到录制的图块预算上限。两端的 Metal 回归使用对齐镜像的独立对照及 resvg 全量集。
@@ -2516,7 +2516,7 @@ MVG 将原先逐图块展开的图案录制为目标路径、填充规则、图�
 41 万块的微型平铺均只录制一条图案填充命令。GPU 图块尺寸和整页工作资源仍按既有
 MVG 预算检查。单个图块超过可分配纹理尺寸时，Metal 按可见范围做有界矢量重放。
 宽度为 20,000 的图块用整图和局部像素对照验证了这条路径。
-[Metal 图案像素与预算回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[Metal 图案像素与预算回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百二十八阶段仿射图案与超大图块裁剪
 
@@ -2531,7 +2531,7 @@ GPU 工作前拒绝请求。
 
 验证覆盖恰好满足矢量命令预算、少一条命令、嵌套图案计费及不足的 GPU 预算。旋转并非等比
 缩放的超大图块在系统与 Metal 后端都有独立像素对照，Metal 局部重放同时与整图裁切核对。
-[仿射采样和超大图块回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[仿射采样和超大图块回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百二十九阶段嵌套图案与裁剪预算
 
@@ -2545,7 +2545,7 @@ GPU 工作前拒绝请求。
 独立像素对照由两层图案的条纹周期、裁剪并集和偶奇孔洞计算预乘 RGBA，核对半透明整图
 和三块局部区域。预算测试覆盖嵌套裁剪栈、裁剪恢复、局部请求和离屏裁剪与直接绘制的
 累计计费，验证预算刚好够用时能重放，少一条命令时会拒绝。
-[嵌套图案像素与预算回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[嵌套图案像素与预算回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百三十阶段蒙版与滤镜的离屏采样
 
@@ -2562,7 +2562,7 @@ Metal 先用当前输出范围、裁剪栈和父图块边界判断离屏图层�
 引用内置 `FillPaint` 的滤镜将 8 行输出的采样范围扩展至 18 行。整图和两行高的局部
 请求都按 40 条命令计费，39 条时拒绝。被两层互不相交的裁剪完全遮住的同类滤镜消耗
 零张离屏表面和零条回退命令。
-[蒙版、滤镜与预算回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[蒙版、滤镜与预算回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百三十一阶段仿射蒙版的局部离屏采样
 
@@ -2575,7 +2575,7 @@ Metal 先用当前输出范围、裁剪栈和父图块边界判断离屏图层�
 Metal 像素中心的线性插值生成参考图。测试覆盖直角旋转、斜向旋转和斜切。20,000
 像素宽的蒙版在 14 × 13 的局部请求中分别分配 16 × 17、21 × 22 和 27 × 19 的离屏
 表面，消耗 16、21 和 14 条回退命令。预算各少一条时拒绝。
-[仿射蒙版像素与预算回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[仿射蒙版像素与预算回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百三十二阶段仿射蒙版叠加滤镜的扩展采样
 
@@ -2592,7 +2592,7 @@ Quartz 插值，Metal 按输出像素中心计算插值。20,000 像素宽的图
 请求中，旋转和斜切的 `FillPaint` 模糊分别使用 21 × 28、27 × 25 的离屏表面，累计
 35、31 条回退命令。高斯模糊接偏移使用 21 × 36、27 × 35 的表面，累计 30、23 条
 命令。四种情况在预算各少一条时拒绝。
-[滤镜和蒙版像素与预算回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[滤镜和蒙版像素与预算回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百三十三阶段仿射蒙版的大半径高斯采样
 
@@ -2609,7 +2609,7 @@ Quartz 插值，Metal 按输出像素中心计算插值。20,000 像素宽的图
 27 × 138 的旋转、斜切离屏表面，两者均计 78 条回退命令。标准差为 320 时分别使用
 21 × 128 和 27 × 160 的表面，均计 87 条命令。12 处局部对照中，7 处逐字节一致，
 其余 5 处仅在 8 位通道的半级舍入点相差 1。
-[盒式高斯的独立像素与预算回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[盒式高斯的独立像素与预算回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百三十四阶段仿射盒式高斯的像素舍入
 
@@ -2624,7 +2624,7 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 独立对照先计算盒式核的各分带系数和蒙版纹素，再分别使用 Quartz 插值和 Metal 的
 固定步长插值。定向测试要求旋转与斜切的全部局部区域与整图裁切逐字节一致，继续核查
 盒式参数、离屏尺寸和预算边界。
-[舍入与独立像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[舍入与独立像素回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百三十五阶段宽色域浮点仿射盒式高斯
 
@@ -2639,7 +2639,7 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 输出还独立计算色彩矩阵、传递函数和预乘。两种模糊范围、两种仿射变换及两种色彩空间
 形成 8 个整图和 24 个局部区域。测试分别核对半精度通道逐位一致性、独立像素误差
 及扩展线性 sRGB 对负分量的保留。
-[浮点输出与局部重放回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[浮点输出与局部重放回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百三十六阶段宽色域双轴盒式高斯
 
@@ -2651,7 +2651,7 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 渲染计划检查两轴都使用累计盒式核，整图和局部的盒式参数一致。横向求和完成后，纵向
 扫描覆写同一个残差表面。两种变换均使用 Metal 纹理分配估算验证预算边界，在计算预算
 下完成渲染，并在少 1 字节时于分配前拒绝。
-[双轴盒式高斯浮点回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[双轴盒式高斯浮点回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百三十七阶段宽色域双轴混合高斯
 
@@ -2664,7 +2664,7 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 测试检查每种轴顺序的直接卷积、补偿前缀扫描和盒式求和，以及整图和局部的核参数。
 直接卷积的输出与盒式残差使用各自的表面。旋转和斜切的两种轴顺序均以估算预算和
 少 1 字节的实际提交验证表面计费。
-[宽色域混合卷积回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[宽色域混合卷积回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百三十八阶段混合高斯中间表面复用
 
@@ -2673,7 +2673,7 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 目标分离。测试同时检查复用后该用例的六张离屏表面和少 1 字节时的预算拒绝。
 
 旋转和斜切沿用双轴独立权重与两种色彩空间的像素参考，逐位比较局部重放与整图裁切。
-[表面复用与像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[表面复用与像素回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百三十九阶段混合高斯残差表面复用
 
@@ -2683,7 +2683,7 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 
 沿用双轴独立卷积权重、扩展线性 sRGB 和 Display P3 像素参考，逐位比较局部重放和
 整图裁切。两种轴顺序均参与回归。
-[混合高斯预算和像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[混合高斯预算和像素回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百四十阶段双轴盒式滤波前缀表面复用
 
@@ -2692,7 +2692,7 @@ Metal 对使用累计盒式高斯的 8 位仿射蒙版图层，在边界钳制�
 精确预算及少 1 字节的拒绝边界。独立像素对照覆盖扩展线性 sRGB 和 Display P3，
 逐位比较局部重放和整图裁切。普通盒式扫描也检查共享前缀，并以独立高斯覆盖率及
 整图裁切核查普通输出。
-[前缀复用与预算回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[前缀复用与预算回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百四十一阶段闭合路径填充与图片最近邻采样
 
@@ -2705,7 +2705,7 @@ Quartz 路径适配显式插入该起点，保留原闭合命令。回归用相�
 非整数倍映射到该网格。原非整数用例的三个边界 Alpha 为 192、255、0，按最近邻
 采样应为 255、64、32。普通 `image` 和滤镜 `feImage` 均检查 Alpha 样点、整图 RGBA
 以及 Metal 局部重放与整图裁切的一致性。
-[几何和 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[几何和 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百四十二阶段 SVG 图片采样模式的样式继承
 
@@ -2718,7 +2718,7 @@ Quartz 路径适配显式插入该起点，保留原闭合命令。回归用相�
 `optimizeSpeed` 产生相同的错误插值。两个 Alpha 样点在系统后端为 224 和 48，
 在 Metal 后端为 226 和 51，独立参考为 255 和 96。修复后，两类图像的三种声明方式
 均与独立参考逐字节一致。专项回归还覆盖无效声明、优先级及 `use` 中的 `initial`。
-[像素和样式回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) ·
+[像素和样式回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift) ·
 [SVG 图片绘制提示](https://www.w3.org/TR/SVG11/painting.html#ImageRenderingProperty)
 
 #### MVG 第一百四十三阶段 SVG crisp-edges 位图采样
@@ -2731,7 +2731,7 @@ Quartz 路径适配显式插入该起点，保留原闭合命令。回归用相�
 普通图片和 `feImage` 各覆盖表现属性、内联声明、继承和镜像。修复前系统后端的两个
 边界 Alpha 为 224 和 48，Metal 为 226 和 51，参考值为 255 和 96。专项测试同时
 检查整图 RGBA、Alpha、Metal 局部重放，以及同一图片在不同采样模式下的 `use` 实例。
-[纹素与实例对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[纹素与实例对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 resvg 0.51.0 原样重绘与六个 CSS 声明及镜像对照的预乘 RGBA 一致。两个表现属性用例
 各有 478 个像素与独立参考不同，预乘 RGBA 与省略表现属性的重绘逐字节一致。SVG 2 将
@@ -2750,7 +2750,7 @@ resvg 0.51.0 原样重绘与六个 CSS 声明及镜像对照的预乘 RGBA 一�
 Metal 16、64。修复后 Metal 为 64、128，系统后端为 63、127。回归覆盖首个图像输入、
 后续图像输入、内缩原语区域与命名结果复用，并以整图裁切验收 Metal 局部重放。
 resvg 0.51.0 在五组探针中把分数裁剪边缘重绘为全透明或全不透明，边界以独立覆盖率验收。
-[分数像素覆盖率回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[分数像素覆盖率回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百四十五阶段 feComposite 分数像素输出覆盖率
 
@@ -2765,7 +2765,7 @@ resvg 0.51.0 在五组探针中把分数裁剪边缘重绘为全透明或全不�
 零半径模糊和 Metal 局部重放。resvg 0.51.0 在这组探针上以整数像素表示子区域的边界，
 分数边界沿用独立面积参考。
 [合成公式](https://www.w3.org/TR/filter-effects-1/#feCompositeElement) ·
-[覆盖率回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[覆盖率回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百四十六阶段 feFlood 分数像素输出覆盖率
 
@@ -2781,7 +2781,7 @@ resvg 0.51.0 在五组探针中把分数裁剪边缘重绘为全透明或全不�
 首个 `feFlood` 的半像素边缘 Alpha 在系统后端为 31，在 Metal 为 64，独立参考为 128。
 回归覆盖显式和默认子区域、偏移、后续填色、命名结果、零半径模糊、元素不透明度，
 以及 Metal 局部重放与整图裁切。
-[覆盖率回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[覆盖率回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百四十七阶段滤镜原语输出裁剪
 
@@ -2798,7 +2798,7 @@ resvg 0.51.0 重绘的比较阈值。沿这条子区域路径构造的新对照�
 最终预乘 RGBA 由目标矩形与像素的交集面积决定。修复前两个后端在半像素边缘的 Alpha
 均为 64，参考为 128。六组测试包括单轴模糊、显式零模糊裁剪、偏移、颜色矩阵、命名
 结果透传和重新生成覆盖率，并核对 Metal 局部重放与整图裁切。
-[独立像素回归](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立像素回归](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百四十八阶段 feMerge 输出裁剪
 
@@ -2814,7 +2814,7 @@ resvg 0.51.0 重绘的比较阈值。沿这条子区域路径构造的新对照�
 滤镜边界的样点中，单分支、双分支和经命名透传的三分支在修复前均少了一半覆盖率，
 Alpha 分别为 32、40 和 52，独立参考为 64、80 和 104。对照另覆盖隐式合并区域、
 空合并、后续原语重新生成覆盖率，以及 Metal 局部重放和整图裁切的一致性。
-[独立 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百四十九阶段 feConvolveMatrix 输出裁剪
 
@@ -2831,7 +2831,7 @@ Alpha 分别为 32、40 和 52，独立参考为 64、80 和 104。对照另覆�
 修复前，两个后端在半像素边缘的 Alpha 均为 64，独立参考为 128。六组对照覆盖有效核、
 保留 Alpha、无效核回退、命名结果与零半径模糊、隐式区域和后续原语重新生成覆盖率，
 并核对 Metal 局部重放与整图裁切。
-[独立卷积 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立卷积 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百五十阶段光照输出裁剪
 
@@ -2847,7 +2847,7 @@ Alpha 分别为 32、40 和 52，独立参考为 64、80 和 104。对照另覆�
 预乘 RGB 和 Alpha 均为 0.5。用显式矩形与像素的交集计算输出。复现位置的漫反射
 Alpha 为 64，参考为 128。镜面反射的 Alpha 为 32，参考为 64。六组对照还覆盖命名
 结果与零半径模糊、隐式区域、无效指数、后续新覆盖率和 Metal 局部重放。
-[独立光照 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立光照 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百五十一阶段 feTurbulence 输出裁剪
 
@@ -2863,7 +2863,7 @@ Alpha 为 64，参考为 128。镜面反射的 Alpha 为 32，参考为 64。六
 再求预乘 RGBA。修复前，共用半像素边界的 Alpha 为 32，参考为 64。非恒定拼接噪声
 复用独立的四周期格点，在每个像素与子区域交集的中心取样，再乘交集面积。系统和 Metal
 分别以该参考核对整图，Metal 另核对跨边界的局部重放。
-[独立 Alpha 与拼接噪声对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立 Alpha 与拼接噪声对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百五十二阶段 feTile 输出裁剪
 
@@ -2879,7 +2879,7 @@ Alpha 为 64，参考为 128。镜面反射的 Alpha 为 32，参考为 64。六
 向下偏移一行，保留每周期后三行的 0.5 不透明度。半像素边缘的 Alpha 从 32 恢复至
 参考值 64。六组对照覆盖显式区域、默认区域、命名透传、原样传递、空区域及后续新覆盖率，
 并核对 Metal 局部重放与整图裁切。
-[独立平铺与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立平铺与 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百五十三阶段 零半径高斯模糊保留子区域覆盖率
 
@@ -2896,7 +2896,7 @@ resvg 0.51.0 全集重绘分别有 98 和 97 个差异，其中背景输入和�
 独立对照用半透明白色乘以矩形与像素的交集面积。相同区域和包含区域的半像素边缘
 从 Alpha 32 恢复到 64。通过命名结果连续透传时，从 16 恢复到 64。对照也检查
 更窄子区域、未裁剪输入、后续新覆盖率、画刷滤镜链末端的 `feMerge` 和 Metal 局部重放。
-[独立 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百五十四阶段 零半径形态滤镜保留子区域覆盖率
 
@@ -2911,7 +2911,7 @@ resvg 0.51.0 全集重绘分别有 98 和 97 个差异，其中背景输入和�
 独立对照按矩形与像素的交集计算半透明白色的预乘 RGBA。相同和包含区域的半像素边缘
 从 Alpha 32 恢复到 64。命名结果连续透传时，从 16 恢复到 64。对照同时检查更窄子区域、
 未裁剪输入、两个方向的单轴膨胀及 Metal 局部重放。
-[独立 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百五十五阶段 颜色矩阵保留输入覆盖率
 
@@ -2927,7 +2927,7 @@ resvg 0.51.0 全集重绘分别有 98 和 97 个差异，其中背景输入和�
 独立 RGBA 对照以像素和矩形的交集计算半透明绿色，覆盖相同、包含及默认子区域、
 命名结果传给零半径高斯模糊、更窄裁剪、未裁剪输入和由 Alpha 偏置生成的新覆盖率。
 同组对照检查 Metal 局部重放与整图裁切。
-[独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百五十六阶段 分量传递保留输入覆盖率
 
@@ -2942,7 +2942,7 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 
 九组独立 RGBA 对照覆盖相同、包含及默认子区域、命名结果、插值表、更窄裁剪、
 未裁剪输入、新 Alpha 和离散 Alpha，并检查 Metal 局部重放是否与整图裁切一致。
-[独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百五十七阶段 零位移保留输入覆盖率
 
@@ -2958,7 +2958,7 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 
 八组独立 RGBA 对照覆盖相同和包含区域、命名结果、必要裁剪、显式位移、零位移后的非零位移，
 以及继承 `feFlood` 子区域的位移链，并检查 Metal 局部重放与整图裁切。
-[独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立几何与 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百五十八阶段 feMerge 保留各分支的输入覆盖率
 
@@ -2973,7 +2973,7 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 
 七组独立 RGBA 对照分别计算各分支与像素的交集，再按源上公式求合并 Alpha。
 对照也覆盖更窄裁剪、夹有未裁剪输入的分支、后续生成新覆盖率，以及 Metal 局部重放。
-[独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立几何与 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百五十九阶段 feComposite 保留输入覆盖率
 
@@ -2990,7 +2990,7 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 
 十三组独立 RGBA 对照按像素和输入矩形的交集计算输入 Alpha，再应用各算子的合成公式。
 对照覆盖保留输入覆盖率、更窄裁剪、未裁剪输入、常数 Alpha 和 Metal 局部重放。
-[独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立几何与 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百六十阶段 feBlend 保留输入覆盖率
 
@@ -3005,7 +3005,7 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 
 八组独立 RGBA 对照从像素与矩形的交集出发，用普通混合、正片叠底及滤色公式计算预乘颜色
 与 Alpha。对照还覆盖前景背景顺序、任一输入未裁剪、后续原语生成新的覆盖率和 Metal 局部重放。
-[独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立几何与 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百六十一阶段 feDropShadow 保留输入覆盖率
 
@@ -3021,7 +3021,7 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 八组独立 RGBA 对照由像素和矩形的交集计算前景及阴影 Alpha，再按源上公式得到预乘颜色。
 另外用一维离散高斯验证可见模糊，覆盖显式和默认子区域、命名结果、透明投影、必要裁剪、
 未裁剪输入及非零位移。Metal 局部重放与整图裁切逐一对照。
-[独立几何与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立几何与 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百六十二阶段 feConvolveMatrix 保留输入覆盖率
 
@@ -3037,7 +3037,7 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 八组独立 RGBA 对照用矩形与每个像素的交集计算 Alpha，再用卷积系数推导预乘颜色。
 其中一组用 `preserveAlpha` 保留原始 Alpha 并降低颜色通道值。对照还覆盖归一化单位权重、
 默认和显式子区域、命名输入与结果、分数采样步长、无效核、未裁剪输入以及偏置生成的新覆盖率。
-[独立卷积 RGBA 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立卷积 RGBA 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百六十三阶段 feMorphology 腐蚀保留输入覆盖率
 
@@ -3054,7 +3054,7 @@ Alpha 的函数、更窄子区域及尚未裁剪的输入继续使用原有裁�
 八组独立 RGBA 与 Alpha 对照先按腐蚀窗口收缩矩形，再用矩形和每个像素的交集推导
 预乘通道值。对照覆盖两种单轴腐蚀、双轴腐蚀、默认和显式子区域、命名结果与零半径
 模糊透传、较窄子区域、未裁剪输入，以及膨胀后的新边界。
-[形态滤镜的独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[形态滤镜的独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百六十四阶段 Alpha 变换与位移图
 
@@ -3073,7 +3073,7 @@ Alpha 的矩阵和传递函数继续裁剪自己的输出。独立对照中，�
 固定测试集的 `feDisplacementMap/simple-case.svg` 只有边框。实际位移由独立像素用例验证，
 覆盖直通地图、分数位移、分数子区域、包围盒单位、linearRGB、透明地图像素、SourceAlpha、
 默认输入和选择器、零位移及非法参数。保留原固定 PNG 和像素阈值。
-[独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立 RGBA 与 Alpha 对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百六十五阶段 Alpha 滤镜的子区域交集
 
@@ -3089,7 +3089,7 @@ Alpha 的矩阵和传递函数继续裁剪自己的输出。独立对照中，�
 
 十组独立 RGBA 与 Alpha 对照覆盖共边、同像素内缩、部分重叠、连续命名裁剪和同像素内
 相接的空交集。参考值由显式矩形交集、各像素面积和 Alpha 系数计算。
-[独立子区域交集对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立子区域交集对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百六十六阶段 单输入滤镜的子区域交集
 
@@ -3105,7 +3105,7 @@ resvg 0.51.0 重绘。`feDisplacementMap` 的套件样本只有边框。额外�
 
 十组独立 RGBA 与 Alpha 对照覆盖共边、部分重叠、同像素内相接的空交集、命名结果链、
 常数生成 Alpha 和两路输入。两端沿用原参考图和像素阈值。
-[独立单输入滤镜交集对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[独立单输入滤镜交集对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百六十七阶段 零位移与零半径的裁剪交集
 
@@ -3123,7 +3123,7 @@ resvg 0.51.0 重绘。`feDisplacementMap` 的套件样本只有边框。额外�
 
 十五组独立 RGBA 与 Alpha 对照覆盖共边、同像素内缩、同像素内相接的空交集、命名结果链，
 以及在输入裁剪范围未知时必须应用的子区域裁剪。
-[零位移与零半径的独立交集对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[零位移与零半径的独立交集对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百六十八阶段 投影的子区域交集
 
@@ -3138,7 +3138,7 @@ resvg 0.51.0 重绘。`feDisplacementMap` 的套件样本只有边框。额外�
 
 七组独立 RGBA 与 Alpha 对照使用矩形面积、前景与投影颜色和源上合成公式计算参考值，
 覆盖共边、同像素内缩、空交集、透明投影、命名结果及可见位移扩展。
-[投影子区域的独立像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[投影子区域的独立像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百六十九阶段 统一竖排列基线
 
@@ -3151,7 +3151,7 @@ resvg 0.51.0 重绘。`feDisplacementMap` 的套件样本只有边框。额外�
 锚点、跨片段 `dx` 和 `spacingAndGlyphs`。另一组对照用固定字体度量和明确坐标，
 验证三种写法都能正确排布直立汉字、旋转拉丁字和后续字形，并核对三段下划线的端点。
 [SVG 独立几何测试](Tests/SVGTests/TextTests.swift) ·
-[双后端参考图与坐标对照](../MVG/Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)
+[双后端参考图与坐标对照](../MVG/Tests/SVGRendererTests/ResvgSuiteTests.swift)
 
 `text/lengthAdjust/vertical.svg` 及 `text/writing-mode/` 下的 `inheritance.svg`、
 `tb.svg`、`tb-rl.svg`、`tb-with-alignment.svg` 和 `tb-with-dx-on-second-tspan.svg`
@@ -3174,7 +3174,7 @@ resvg 0.51.0 将原用例的 `direction` 改为 `ltr` 后仍输出逐字节相�
 `y` 仍启动新块，闭合路径的可见弧段仍使用片段自己的锚点。独立回归覆盖
 `tb`、`tb-rl`、`vertical-rl`、`vertical-lr` 的几何和使用显式位置的双后端像素对照。
 [SVG 几何测试](Tests/SVGTests/TextTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百七十一阶段 文字视口单位与嵌套视口
 
@@ -3191,7 +3191,7 @@ resvg 0.51.0 将原用例的 `direction` 改为 `ltr` 后仍输出逐字节相�
 80 单位长的路径上，`calc(50% + 5vi)` 对应横排偏移 60、竖排偏移 52。双后端像素
 对照在同一嵌套视口绘制矩形、竖排文字及路径文字，与写明这些数值的 SVG 比较。
 [独立几何测试](Tests/SVGTests/TextTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百七十二阶段 异心收缩径向渐变
 
@@ -3209,7 +3209,7 @@ SVG 场景为异心的 `pad` 渐变保留两个作者圆，系统与 Metal 分�
 与公式相差不超过 1 个通道值，两后端的端色和无解区域 Alpha 精确匹配。另一组对照
 将中点硬色标化为显式圆盘，核对边界两侧的纯色像素。用相同临时样本检查 librsvg
 和 resvg 0.51.0，选定的中心线探针与解析结果一致。
-[径向渐变像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[径向渐变像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百七十三阶段 圆形裁剪的默认参考盒
 
@@ -3226,7 +3226,7 @@ SVG 图形的 `circle()` 默认参考 `border-box`，其使用值为 `stroke-box
 建立两个裁剪圆，核对系统与 Metal 的逐字节输出。省略参考盒时，`(60, 23)` 为不透明
 蓝色。显式使用填充框时，该像素透明。
 [几何与命中测试](Tests/SVGTests/EffectTests.swift) ·
-[双后端像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[双后端像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百七十四阶段 光照默认法线与垂直远光源
 
@@ -3250,7 +3250,7 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 写入 28 的灰度及 Alpha。
 共享场景在垂直角度写入精确的 `(0, 0, ±1)`。向下时半角向量为零，镜面输出透明。
 向上的法线响应和与垂直角度等价的整周旋转也纳入像素对照。
-[光照解析像素对照](../MVG/Tests/SVGMVGRendererTests/SVGTests.swift)
+[光照解析像素对照](../MVG/Tests/SVGRendererTests/SVGTests.swift)
 
 #### MVG 第一百七十五阶段 圆形裁剪的单线段描边框
 
@@ -3268,7 +3268,7 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 用斜率 3:4 的线段核对三种线帽对应的裁剪圆直径 52、56 和 64。另用显式 SVG 圆比较
 水平线、斜线和零长度方端线段的整图像素，并核对水平线内外的 Alpha。
 [线帽几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百七十六阶段 非缩放单线段的圆形裁剪
 
@@ -3286,7 +3286,7 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 像素对照以显式圆比较非等比缩放、斜切、镜像和零长度方端路径的整图输出，并检查
 水平线的外侧采样点变为透明、中心保持不透明。
 [线帽几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百七十七阶段 非缩放圆与椭圆的圆形裁剪
 
@@ -3305,7 +3305,7 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 逐字节比较非等比缩放、斜切和镜像样本，并检查 `(92,100)` 透明、相邻描边采样点
 `(85,100)` 不透明。
 [圆与椭圆几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百七十八阶段 非缩放矩形的圆形裁剪
 
@@ -3324,7 +3324,7 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 [SVG 2 描边包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
 
 [矩形几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百七十九阶段 独立线段子路径的圆形裁剪
 
@@ -3340,7 +3340,7 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 [SVG 2 描边包围盒](https://www.w3.org/TR/SVG2/coords.html#BoundingBoxes)
 
 [独立线段几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百八十阶段 容器与 use 的圆形裁剪
 
@@ -3356,7 +3356,7 @@ macOS 与 iPad 模拟器的系统和 Metal 后端均匹配这 16 张原固定 PN
 两种描边盒场景均使用手写显式裁剪圆进行整图 RGBA 对照，并在圆内和圆外分别检查
 Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端均为 Alpha 0。
 [容器几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百八十一阶段 仿射后代线段的圆形裁剪
 
@@ -3372,7 +3372,7 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 系统与 Metal 的独立对照使用显式裁剪圆比较整图 RGBA，并核对两个圆外样点的 Alpha
 从 255 变为 0、圆心保持 255。几何测试还检查嵌套 `<use>` 的局部裁剪仍使用自己的参考框。
 [仿射后代几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百八十二阶段 仿射后代圆与椭圆的圆形裁剪
 
@@ -3387,7 +3387,7 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 半径分别为 33、35、16.8。系统与 Metal 对照各自用显式裁剪圆核对整图 RGBA，三个
 圆外样点的 Alpha 由 255 变为 0，圆内样点保持 255。
 [圆与椭圆几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百八十三阶段 仿射后代圆角矩形的圆形裁剪
 
@@ -3403,7 +3403,7 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 修复前半径分别为 33、35、20。在系统与 Metal 后端分别使用显式裁剪圆核对整图 RGBA，
 三个圆外样点的 Alpha 由 255 变为 0，圆内样点保持 255。
 [圆角矩形几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百八十四阶段 仿射后代直角矩形的描边连接与圆形裁剪
 
@@ -3420,7 +3420,7 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 描边的半径为 `26 + 2 × sqrt(5)`。系统与 Metal 各自用显式裁剪圆比对整图 RGBA，核查
 圆外 Alpha 为 0，同时保留完整尖角的可见样点。
 [直角矩形连接几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百八十五阶段 仿射后代折线与多边形的圆形裁剪
 
@@ -3435,7 +3435,7 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 闭合点和方端样式，半径为 `14.5 + 7.5 / sqrt(13)`。系统与 Metal 分别用显式裁剪圆
 对照整图 RGBA，并核对圆外样点的 Alpha 从 255 降到 0，圆内样点保持 255。
 [折线与多边形几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百八十六阶段 仿射后代贝塞尔路径的圆形裁剪
 
@@ -3458,7 +3458,7 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 尖角裁切将右缘限制在 `12 + 5 * 1.125`，对应的理论半径为 20.3125。两个后端各自
 用显式裁剪圆核对整图 RGBA，圆内样点保持不透明，圆外样点完全透明。
 [贝塞尔描边几何测试](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百八十七阶段 仿射后代贝塞尔路径的圆弧连接
 
@@ -3475,7 +3475,7 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 升阶成三次曲线并旋转 90° 后，参考盒的两轴交换。两端分别核对显式裁剪圆与自动参考盒
 的整图 RGBA，检查接头内和圆外样点的 Alpha。
 [独立几何](Tests/SVGTests/EffectTests.swift) ·
-[双后端像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[双后端像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百八十八阶段 仿射贝塞尔路径的独立零长度子路径
 
@@ -3493,7 +3493,7 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 27、32、34。镜像斜切下的非缩放方端上界为 65，直径为 32。显式裁剪圆用于逐字节
 对照整图 RGBA，并分别核对曲线内部、圆外曲线和独立点中心的 Alpha。
 [子路径几何对照](Tests/SVGTests/EffectTests.swift) ·
-[系统与 Metal 像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[系统与 Metal 像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百八十九阶段 旋转方端局部重放
 
@@ -3506,7 +3506,7 @@ Alpha 255 和 0。修复前，两个应保留的像素在系统和 Metal 后端�
 系统与 Metal 各自保留组合路径对显式裁剪圆的整图逐字节验证。Quartz 单独填充
 多边形与组合轮廓在第 53、57 行各有一个边缘像素相差 1 LSB，独立多边形的
 逐字节断言用于 Metal。局部重放覆盖居中、横移、纵移和双轴非对齐四个窗口。
-[旋转方端与显式多边形对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[旋转方端与显式多边形对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百九十阶段 Quartz 独立方端覆盖率
 
@@ -3522,7 +3522,7 @@ GraphicsCoreCG 的 Rendering SPI 可分别返回描边主体与独立方端。Qu
 主体相交、无法判断或使用渐变，按原有非零绕数规则一次绘制，画刷范围覆盖两部分。
 Metal 继续使用合并轮廓。
 
-[独立像素测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) 分别在有无裁剪时
+[独立像素测试](../MVG/Tests/SVGRendererTests/ComparisonTests.swift) 分别在有无裁剪时
 按行比较方端与显式四边形，并核对两处解析覆盖率。半透明描边另测完全重叠和
 相隔 1/4 像素的轮廓，防止同一像素被多次混合。
 
@@ -3542,7 +3542,7 @@ Metal 继续使用合并轮廓。
 由端帽与斜接外顶点求得横向范围 `[42.6,85.4]`、纵向范围 `[23.8,90.6]`，
 对应圆心 `(64,57.2)`、半径 21.4。双子路径另以独立端点验证直径 22。
 [参考盒几何](Tests/SVGTests/EffectTests.swift) ·
-[显式圆与同顶点图元像素对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[显式圆与同顶点图元像素对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 
 #### MVG 第一百九十二阶段 旋转折线与等价路径的逐像素重放
 
@@ -3966,7 +3966,7 @@ RGBA，并分别检查三个区域的 Alpha 和命中。
 
 ### Metal 对照记录
 
-在 macOS 和 iPad Pro 模拟器的 Metal 路径上，[测试](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift) 得到以下每通道平均绝对误差（0–255，非逐位相同）。采样区域、容差和明确拒绝的特效见 MVG 设计。
+在 macOS 和 iPad Pro 模拟器的 Metal 路径上，[测试](../MVG/Tests/SVGRendererTests/ComparisonTests.swift) 得到以下每通道平均绝对误差（0–255，非逐位相同）。采样区域、容差和明确拒绝的特效见 MVG 设计。
 
 | 样本 | 整页对系统 | 局部对系统 | 局部对 Metal 整页 |
 | --- | ---: | ---: | ---: |
@@ -3987,7 +3987,7 @@ RGBA，并分别检查三个区域的 Alpha 和命中。
 
 ### 入口与书内接入
 
-- 嵌套 slice 与波浪下划线在[共享场景对照](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)中的整页与局部平均误差分别为 0.112、0.110，Metal 局部与整页一致。
+- 嵌套 slice 与波浪下划线在[共享场景对照](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)中的整页与局部平均误差分别为 0.112、0.110，Metal 局部与整页一致。
 
 MVG 单页适配和 EBook 书内场景接入已完成。书内可重放的范围见[出版物接入](#出版物接入)，独立 SVG 的像素对照不覆盖整本书的分页和交互。
 
@@ -4006,7 +4006,7 @@ OpenType 轴。SVG 的 `font-weight`、`font-stretch` 和 `font-style` 可通过
 范围的值会限制到轴端点。不支持该轴的回退字体继续使用自身字面。
 SVG 的 `font-family` 候选项可以使用命名实例的 PostScript 名称，按候选顺序查找。
 塑形、度量和绘制使用保存在 `TextBlob` 中的同一个字体实例。
-[可变字体专项](../MVG/Tests/SVGMVGRendererTests/ComparisonTests.swift)
+[可变字体专项](../MVG/Tests/SVGRendererTests/ComparisonTests.swift)
 检查轴坐标、命名实例、度量和轮廓，并对照系统与 Metal 的整页及局部绘制。
 旧式竖排的侧转文字使用 OpenType x-height，使用 SVG 基线定位逻辑。
 `SVGHarfBuzzProvider()` 使用共享字体目录，`init(fontFiles:genericFamilies:)` 使用独立资源域。

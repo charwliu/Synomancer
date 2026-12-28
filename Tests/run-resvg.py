@@ -1227,7 +1227,7 @@ def main():
         cmd = ["xcodebuild", "-scheme", "MVG-Package", "-configuration", "Release", "ENABLE_TESTABILITY=YES",
                "-destination", f"platform=iOS Simulator,id={args.ipad}",
                "-derivedDataPath", str(BUILD / "DerivedData/MVGResvg"), "-jobs", "6", "test",
-               "-only-testing:SVGMVGRendererTests/ResvgSuiteTests"]
+               "-only-testing:SVGRendererTests/ResvgSuiteTests"]
     else:
         cmd = ["swift", "test", "--scratch-path", str(BUILD / "MVGResvg"), "-c", "release",
                "--filter", "ResvgSuiteTests"]

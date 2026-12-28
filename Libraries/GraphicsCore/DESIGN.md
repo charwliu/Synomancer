@@ -111,7 +111,7 @@ PostScript 名称，或按请求的字体族顺序查找实例的子族名称。
 | GraphicsCore | 无 | 颜色、几何、绘制样式、字体与已定位文字 |
 | [CSS](../CSS/DESIGN.md) | GraphicsCore | CSS 语法、值、层叠 |
 | [SVG](../SVG/DESIGN.md) | GraphicsCore、CSS | 静态场景、HarfBuzz 塑形、系统绘制 |
-| [MVG](../MVG/DESIGN.md) | GraphicsCore、SVG | 仅 SVGMVGRenderer 依赖 SVG，核心使用共享值和 GraphicsCoreHB |
+| [MVG](../MVG/DESIGN.md) | GraphicsCore、SVG、PDF | SVGRenderer 依赖 SVG，PDFRenderer 依赖 PDFCore，PDFViewer 提供阅读界面。核心只依赖 GraphicsCore 和 GraphicsCoreHB |
 | [SwiftMath](../SwiftMath/DESIGN.md) | GraphicsCore、可选 MVG | 数学语法、布局与绘制 |
 | [SwiftMarkdown](../SwiftMarkdown/DESIGN.md) | GraphicsCore、SwiftMath、可选 MVG | 源码编辑与预览 |
 | [PDF](../PDF/DESIGN.md) | GraphicsCore | 固定页、原生交互和独立 Metal 呈现 |

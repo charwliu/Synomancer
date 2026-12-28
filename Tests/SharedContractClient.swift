@@ -70,7 +70,7 @@ import SwiftMarkdown
 import MarkdownRenderer
 import MarkdownSystemRenderer
 import PDF
-import PDFRenderer
+import PDFFrameRendering
 import PDFKitInteraction
 import PDFKit
 
@@ -139,7 +139,7 @@ func markdownVector(_ renderer: MVGRenderer, box: MathBox) throws -> any Markdow
 }
 
 import MVG
-import SVGMVGRenderer
+import SVGRenderer
 import EBookMVGRenderer
 
 func gradientSample(_ geometry: GraphicsCore.Gradient.Geometry, stops: [ColorStop],

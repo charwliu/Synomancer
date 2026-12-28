@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
-@testable import PDFMVGRenderer
+@testable import PDFRenderer
+@testable import PDFViewer
 @testable @_spi(PDFRendering) import PDFCore
 import XCTest
 

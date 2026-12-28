@@ -82,7 +82,7 @@ public actor PDFMetalDocument {
         startup = Self.acquireDriver()
     }
 
-    init(viewerData: Data, password: String?) throws {
+    package init(viewerData: Data, password: String?) throws {
         document = try openReadingSource(viewerData, password: password)
     }
 
@@ -225,3 +225,51 @@ public actor PDFMetalDocument {
 }
 
 public typealias PDFReplayTile = RenderedTile
+
+extension PDFMetalDocument {
+    package func pageImage(page number: Int, width: CGFloat, size: CGSize, annotations: AnnotationMode,
+                   quartzSource: Data? = nil) async throws -> CGImage {
+        try Task.checkCancellation()
+        guard width.isFinite, width > 0 else { throw PDFUnsupported("image width") }
+        let scale = min(
+            width / size.width, sqrt(12_000_000 / (size.width * size.height)), 8192 / max(size.width, size.height))
+        let rounding: FloatingPointRoundingRule = annotations == .print ? .down : .up
+        let w = max(1, Int((size.width * scale).rounded(rounding)))
+        let h = max(1, Int((size.height * scale).rounded(rounding)))
+        if let quartzSource {
+            guard let page = document.page(at: number), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                          space: rgb, bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue |
+                                              CGImageAlphaInfo.premultipliedFirst.rawValue) else {
+                throw PDFUnsupported("Quartz bitmap")
+            }
+            context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            context.translateBy(x: 0, y: CGFloat(h))
+            context.scaleBy(x: CGFloat(w) / size.width, y: -CGFloat(h) / size.height)
+            context.concatenate(try PageGeometry(page).userToPage)
+            try drawQuartzPage(number, bytes: quartzSource, document: document, in: context, annotations: annotations)
+            try Task.checkCancellation()
+            guard let image = context.makeImage() else { throw PDFUnsupported("Quartz pixels") }
+            return image
+        }
+        let tile = try await render(page: number, pixels: CGSize(width: w, height: h),
+                                             annotations: annotations)
+        try Task.checkCancellation()
+        var pixels = Data(count: w * h * 4)
+        pixels.withUnsafeMutableBytes { raw in
+            tile.texture.getBytes(
+                raw.baseAddress!, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+        }
+        guard let provider = CGDataProvider(data: pixels as CFData), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+            let image = CGImage(
+                width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                space: rgb,
+                bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)],
+                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else {
+            throw PDFUnsupported("display pixels")
+        }
+        return image
+    }
+}

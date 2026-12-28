@@ -7,18 +7,33 @@ let package = Package(
     products: [
         .library(name: "MVGCG", targets: ["MVGCG"]),
         .library(name: "MVG", targets: ["MVG"]),
-        .library(name: "SVGMVGRenderer", targets: ["SVGMVGRenderer"])
+        .library(name: "PDFRenderer", targets: ["PDFRenderer"]),
+        .library(name: "PDFViewer", targets: ["PDFViewer"]),
+        .library(name: "SVGRenderer", targets: ["SVGRenderer"])
     ],
-    dependencies: [.package(path: "../SVG"), .package(path: "../GraphicsCore")],
+    dependencies: [.package(path: "../PDF"), .package(path: "../SVG"), .package(path: "../GraphicsCore")],
     targets: [
         .target(name: "MVGCG", dependencies: ["MVG"]),
         .target(name: "MVG", dependencies: [
             "GraphicsCore",
             .product(name: "GraphicsCoreHB", package: "GraphicsCore")
         ], resources: [.copy("Kernels")]),
-        .target(name: "SVGMVGRenderer", dependencies: ["MVG", "SVG", "GraphicsCore", .product(name: "SVGHBText", package: "SVG")]),
-        .testTarget(name: "SVGMVGRendererTests", dependencies: [
-            "SVGMVGRenderer", "MVGCG", "MVG", "SVG", "GraphicsCore",
+        .target(name: "PDFRenderer", dependencies: [
+            "MVG", "GraphicsCore", .product(name: "GraphicsCoreCG", package: "GraphicsCore"),
+            .product(name: "PDFCore", package: "PDF")
+        ]),
+        .target(name: "PDFViewer", dependencies: ["PDFRenderer", .product(name: "PDFCore", package: "PDF")]),
+        .executableTarget(name: "PDFReadingCheck", dependencies: [
+            .product(name: "PDFCore", package: "PDF"), .product(name: "PDFCatalogCore", package: "PDF")
+        ]),
+        .executableTarget(name: "PDFBench", dependencies: ["PDFRenderer"]),
+        .testTarget(name: "PDFProgramTests", dependencies: [
+            "PDFRenderer", "PDFViewer", .product(name: "PDFCore", package: "PDF"),
+            .product(name: "PDFCatalogCore", package: "PDF")
+        ]),
+        .target(name: "SVGRenderer", dependencies: ["MVG", "SVG", "GraphicsCore", .product(name: "SVGHBText", package: "SVG")]),
+        .testTarget(name: "SVGRendererTests", dependencies: [
+            "SVGRenderer", "MVGCG", "MVG", "SVG", "GraphicsCore",
             .product(name: "GraphicsCoreHB", package: "GraphicsCore"),
             .product(name: "SVGSystemRenderer", package: "SVG")
         ], resources: [.copy("Fixtures")]),

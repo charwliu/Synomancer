@@ -13,10 +13,12 @@ MVG 将已经排版的图形和文字录成可重放的页面。一次录制可�
 | [GraphicsCore](../GraphicsCore/DESIGN.md) | 双精度几何、颜色、画刷、描边、字体与资源作用域、文本映射 | 不可变值、字体租约和已定位字形 |
 | GraphicsCoreCG、GraphicsCoreHB | 平台几何转换及字体、塑形服务 | 在适配边界完成坐标转换。原生排版对象不跨设备重放 |
 | [MVG](Package.swift) | 录制、编译、空间查询、设备准备、提交与资源回收 | 自定义图形只需要核心产品。核心不解析文档或样式表 |
-| [SVGMVGRenderer](Sources/SVGMVGRenderer/SVGRecorder.swift) | 将 SVG 场景、定义和资源转换为子列表 | 单向依赖 SVG、SVGHBRenderer、GraphicsCore 和 MVG，系统渲染器只参与对照测试 |
+| [SVGRenderer](Sources/SVGRenderer/SVGRecorder.swift) | 将 SVG 场景、定义和资源转换为子列表 | 单向依赖 SVG、SVGHBRenderer、GraphicsCore 和 MVG，系统渲染器只参与对照测试 |
+| [PDFRenderer](Sources/PDFRenderer/Renderer.swift) | 将 PDFCore 页面命令录入 MVG 并重放 | 依赖 PDFCore、GraphicsCore、GraphicsCoreCG 和 MVG，无需 SwiftUI 阅读器 |
+| [PDFViewer](Sources/PDFViewer/PDFViewer.swift) | 提供 SwiftUI 阅读、批注和编辑界面 | 使用 PDFCore 和 PDFRenderer |
 | 宿主 | 资源授权、样式求值、分页、交互、窗口调度和最终呈现 | 持有内容代次、可见范围和设备，决定何时替换旧帧 |
 
-[CSS](../CSS/DESIGN.md) 提供求值结果。[SVG](../SVG/DESIGN.md) 负责 XML、样式继承、定义、视口和文本定位。[EBook](../EBook/DESIGN.md) 持有页界与原文位置。[PDF](../PDF/DESIGN.md) 的 Metal 呈现有自己的调度与资源管理，不能把它的性能结果算作 MVG 的验收结果。
+[CSS](../CSS/DESIGN.md) 提供求值结果。[SVG](../SVG/DESIGN.md) 负责 XML、样式继承、定义、视口和文本定位。[EBook](../EBook/DESIGN.md) 持有页界与原文位置。[PDF](../PDF/DESIGN.md) 的独立 Metal 对照路径与 PDFRenderer 分别验收。
 
 ### 数据流与所有权
 
@@ -414,7 +416,7 @@ MVGBudget 分别限制 CPU 字节、GPU 字节与在途数。所有值为正。�
 
 SVGRecorder.record 从已求值的 SVGScene 生成独立 DisplayList。先验证引用、定义、资源与效果支持范围，再在临时列表中录制。任何子树失败都丢弃本次结果。适配器不重新解析 XML、不重新匹配 CSS，也不把文字交回系统塑形。宿主可以将成功的列表放入页面多次。
 
-1. [SVG 录制](Sources/SVGMVGRenderer/SVGRecorder.swift) 直接使用场景的资源表、图片和字体标识。子列表按直接引用封存，沿用宿主作用域。保留逐字位置、局部变换和运行矩阵。彩色位图由字体租约按目标倍率提供。
+1. [SVG 录制](Sources/SVGRenderer/SVGRecorder.swift) 直接使用场景的资源表、图片和字体标识。子列表按直接引用封存，沿用宿主作用域。保留逐字位置、局部变换和运行矩阵。彩色位图由字体租约按目标倍率提供。
 2. [画刷转换](Sources/MVG/Ink.swift) 对齐画笔与画刷空间。支持线性、双圆径向和锥形渐变。保留场景指定的色标空间、插值空间、重复、反射和边缘延伸。径向渐变保留焦点、内半径和圆锥外透明区域。变换可包含斜切和非等比缩放。
 3. 图案按定义坐标、平铺范围和目标裁剪展开。无效果的单路径裁剪直接进入裁剪栈。复杂裁剪按并集求覆盖，不能把并集误写为多次连续取交。
 4. [离屏合成](Sources/MVG/LayerEffects.swift) 分开录制内容、裁剪与蒙版。[效果内核](Sources/MVG/Kernels/layer_effect.metal) 按依赖顺序执行双轴高斯模糊、偏移、非预乘颜色矩阵及局部填色和引用已有结果的七种滤镜混合。随后应用裁剪并集、Alpha 或亮度蒙版，最后应用组透明度。相交的效果组需要保留完整输入，不能先截掉瓦片外的滤镜源。
@@ -458,7 +460,7 @@ SVGRecorder.record 从已求值的 SVGScene 生成独立 DisplayList。先验证
 ### 验证入口
 
 - [整页](Tests/MVGTests/WholePageTests.swift)、[瓦片](Tests/MVGTests/TileTests.swift)、[多样本](Tests/MVGTests/MSAATests.swift)、[文字](Tests/MVGTests/HarfBuzzTests.swift)、[CSS](Tests/MVGTests/CSSDrawingTests.swift)和[提交](Tests/MVGTests/SubmissionTests.swift)分别验证录制、重放和资源生命周期。
-- [SVG 对照](Tests/SVGMVGRendererTests/ComparisonTests.swift)、[场景](Tests/SVGMVGRendererTests/SVGTests.swift)和[路径](Tests/SVGMVGRendererTests/SVGPathTests.swift)验证系统与 Metal 输出。外部 tiger.svg 由宿主提供，缺少时显式记录跳过。
+- [SVG 对照](Tests/SVGRendererTests/ComparisonTests.swift)、[场景](Tests/SVGRendererTests/SVGTests.swift)和[路径](Tests/SVGRendererTests/SVGPathTests.swift)验证系统与 Metal 输出。外部 tiger.svg 由宿主提供，缺少时显式记录跳过。
 - [resvg 上游参考图](../SVG/DESIGN.md#resvg-参考图对照)分开核对系统和 Metal 输出。用 `python3 Tests/run-resvg.py --survey --prefix masking/` 调查蒙版与裁剪，去掉 `--survey` 后对选定范围严格断言。
 - 在包目录运行下列命令。模拟器样本应随测试资源提供或通过可访问的测试路径传入。九包脚本在仓库根目录运行，检查接口指纹、依赖和客户端边界，不能代替 Metal 像素测试。
 
@@ -779,10 +781,10 @@ public struct CSSTextDecoration: Sendable {
 
 ```
 
-### SVGMVGRenderer
+### SVGRenderer
 
 ```swift
-// Module: SVGMVGRenderer
+// Module: SVGRenderer
 import SVGHBRenderer
 import GraphicsCore
 import SVG
@@ -819,7 +821,7 @@ extension VectorPath {
 | 6 · 图片与画刷输入 | 已接入 | 八种图片方向、四种像素格式、RGB 色域转换、预乘渐变插值与像素中心采样 |
 | 7 · 广色域与高精度 | 已接入 | 扩展线性浮点合成、Display P3 与线性 sRGB 半精度输出，覆盖图片、画刷、文字、组、特效和预算 |
 | 8 · 渐变硬边与窄色段 | 已接入 | 双端点快速路径、非均匀色标表、同位置硬边、像素中心、同心圆与扫描角、重复背景和资源计费 |
-| 9 · 接口一致性 | 已接入 | 双 SDK 对照 MVG、SVGMVGRenderer 的主图与跨模块扩展图，实际 SwiftPM 客户端验证文档、列表身份和提交隔离，macOS 与 iPad 模拟器分别运行包测试 |
+| 9 · 接口一致性 | 已接入 | 双 SDK 对照 MVG、SVGRenderer 的主图与跨模块扩展图，实际 SwiftPM 客户端验证文档、列表身份和提交隔离，macOS 与 iPad 模拟器分别运行包测试 |
 | 10 · 渐变边界与成本 | 已接入 | Double 色标残差、重复与反射、异心收缩双圆、工作空间端点插值、ICC 转换复用及分块对照 |
 | 11 · 文字与描边 | 已接入 | 文字图案相位、单通道蒙版、位图覆盖边界描边、独立端帽、失败回滚与瓦片对照 |
 | 12 · 大型 SVG | 已接入 | 路径数值解析、同级样式复用、索引中位分区、直接编码、单项准备缓存与巴黎地图对照 |
@@ -847,7 +849,7 @@ extension VectorPath {
 | 工作 | 已验证范围 | 尚需区分 |
 | --- | --- | --- |
 | SVG 第六阶段 | 共享场景录制、虚线、复杂裁剪、蒙版、滤镜与特殊渐变的整页及局部 Metal 对照 | 只承诺有对照样本和明确支持的效果，不能推断任意滤镜均可用 |
-| SVG 第七阶段 | [单页适配](Sources/SVGMVGRenderer/SVGMVGDocument.swift) 在构造时录制一次，重复取页复用列表。独立路径属性复用 SVG 的有界扫描器。补齐嵌套视口与文字装饰 | 文档解析属于 SVG 包。宿主更新视口或资源后重新构建对应场景 |
+| SVG 第七阶段 | [单页适配](Sources/SVGRenderer/SVGMVGDocument.swift) 在构造时录制一次，重复取页复用列表。独立路径属性复用 SVG 的有界扫描器。补齐嵌套视口与文字装饰 | 文档解析属于 SVG 包。宿主更新视口或资源后重新构建对应场景 |
 | SVG 第八阶段 | EBook 系统绘制接入共享场景，保留书内交互与文字定位 | 电子书整页通过 MVG 提交和宿主持续呈现需独立验收 |
 
 核心迁移第一阶段在 macOS 和 iPad 模拟器各通过 58 项核心与 30 项 SVG 适配测试，包含外部虎图、双精度路径、奇偶裁剪和单位变换数组复用。独立资源测试与九包契约验证通过。上述记录不包含真机持续帧率与内存验收。
@@ -858,7 +860,7 @@ extension VectorPath {
 
 核心迁移第四阶段在 macOS 和 iPad 模拟器各通过 72 项核心与 30 项 SVG 适配测试。新增[文字和图层对照](Tests/MVGTests/WholePageTests.swift)覆盖带映射的连字与组合符、绝对位置和逐字形变换、填描失败回滚、六种组混合、嵌套透明度与亮度蒙版、带行填充的 alpha8 以及局部与整页像素一致性。包外调用测试使用 MVGContext 录制文字、图片、图层与子列表。
 
-核心迁移第五阶段在 macOS 和 iPad 模拟器各通过 82 项核心与 30 项 SVG 适配测试。[提交测试](Tests/MVGTests/SubmissionTests.swift) 使用三路并发共享一份 32 × 32 的准备结果，CPU 预算 8 MiB、GPU 预算 32 MiB、在途上限 3，共提交 1,000 次，每 17 次尝试取消一次。两端排空和清理后，CPU、GPU 计费及在途数均为零。另测多等待者、纹理独立持有、外部目标重试、颜色转换、预算拒绝与蒙版命令编号。[SVG 对照](Tests/SVGMVGRendererTests/ComparisonTests.swift) 通过公开接口比较整页与局部结果，含外部虎图。上述结果不涵盖真机持续帧率。
+核心迁移第五阶段在 macOS 和 iPad 模拟器各通过 82 项核心与 30 项 SVG 适配测试。[提交测试](Tests/MVGTests/SubmissionTests.swift) 使用三路并发共享一份 32 × 32 的准备结果，CPU 预算 8 MiB、GPU 预算 32 MiB、在途上限 3，共提交 1,000 次，每 17 次尝试取消一次。两端排空和清理后，CPU、GPU 计费及在途数均为零。另测多等待者、纹理独立持有、外部目标重试、颜色转换、预算拒绝与蒙版命令编号。[SVG 对照](Tests/SVGRendererTests/ComparisonTests.swift) 通过公开接口比较整页与局部结果，含外部虎图。上述结果不涵盖真机持续帧率。
 
 核心迁移第六阶段在 arm64 macOS 和 iPad Pro 13 英寸（M5）模拟器的 Debug 构建各通过 89 项核心与 30 项 SVG 测试，无失败或跳过。[输入测试](Tests/MVGTests/InputColorTests.swift)覆盖非方形像素排列、旋转图案局部相位、奇数行跨度、非法半精度、图片与实色对照、透明色标、P3 与 ICC 渐变。外部虎图通过。64 × 32 图案与图片样本在两端相对系统绘制的整页及局部平均通道误差分别为 0.234375 和 0.46875，超差像素占比与局部拼接误差均为零。未测真机持续呈现。
 
@@ -895,7 +897,7 @@ macOS arm64 和 iPad Pro 13 英寸（M5）模拟器各通过 107 项核心和 30
 
 [文字与端帽回归](Tests/MVGTests/WholePageTests.swift)检查跨字形图案相位、多运行填描顺序、透明度、彩色字形保色、非等比画刷下的描边宽度、孔洞与斜角孤岛、虚线端帽、局部重放、字体租约释放及失败回滚。macOS 和 iPad Pro 13 英寸（M5）模拟器各通过 113 项 MVG 核心、31 项适配器及 55 项 SVG 包测试。
 
-[巴黎地图测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)读取环境变量 `MVG_PARIS` 指定的外部 `paris-30k.svg`，可用 `MVG_PARIS_PNG` 指定整图输出路径。原图 19,311,813 字节，50,690 条路径，地图标注也是路径。显式指定 24 MiB 输入、25 万次访问及 200 万个路径元素，使用默认 MVG 预算。按 1096 × 1060 整图及中心 548 × 530 瓦片分别对照系统绘制。整图每通道平均绝对差约 0.604（满值 255），任一通道差超过 32 的像素占 0.172%，瓦片与整图对应区域的平均差低于 0.001。
+[巴黎地图测试](Tests/SVGRendererTests/ComparisonTests.swift)读取环境变量 `MVG_PARIS` 指定的外部 `paris-30k.svg`，可用 `MVG_PARIS_PNG` 指定整图输出路径。原图 19,311,813 字节，50,690 条路径，地图标注也是路径。显式指定 24 MiB 输入、25 万次访问及 200 万个路径元素，使用默认 MVG 预算。按 1096 × 1060 整图及中心 548 × 530 瓦片分别对照系统绘制。整图每通道平均绝对差约 0.604（满值 255），任一通道差超过 32 的像素占 0.172%，瓦片与整图对应区域的平均差低于 0.001。
 
 Release 分开运行，单位为毫秒。解析、场景构建、录制、编译和首次准备及提交各测一次，后两种复用方式各取 10 次中位数。计时不含文件读取、像素读回、PNG 写入和屏幕合成。两端均运行在同一台 M4 Max 上，模拟器不能代表 iPad 真机。
 
@@ -946,17 +948,17 @@ Release 分开运行，单位为毫秒。解析、场景构建、录制、编译
 
 整图点流有效数据均为 9,051,584 字节。实际预留容量随分配器变化，三轮 Mac 和模拟器分别为 9,830,368 与 9,306,080 字节。降低容量余量后首次准备时间有所增加。两端均通过系统绘制和中心瓦片对照，Mac 三轮整图相对第十二阶段首轮 PNG 的最大通道差为 1/255。
 
-[巴黎地图测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)另用独立渲染器共享同一编译结果，并发请求三个 548 × 530 区域，左上角分别位于 (0, 0)、(32, 32)、(64, 64)。限制 CPU 96 MiB、GPU 512 MiB、在途 3。六轮均在请求完成并清理后回到零计费、零在途。此项覆盖多视口请求，不测系统窗口合成或真机显示。
+[巴黎地图测试](Tests/SVGRendererTests/ComparisonTests.swift)另用独立渲染器共享同一编译结果，并发请求三个 548 × 530 区域，左上角分别位于 (0, 0)、(32, 32)、(64, 64)。限制 CPU 96 MiB、GPU 512 MiB、在途 3。六轮均在请求完成并清理后回到零计费、零在途。此项覆盖多视口请求，不测系统窗口合成或真机显示。
 
 [编码测试](Tests/MVGTests/RenderingTests.swift)覆盖 1,024 个不同色带的两种精度、分段插值扩展及十万段轮廓，利用非法尾部检查预算拒绝早于遍历完成。[广色域测试](Tests/MVGTests/WideColorTests.swift)在 1 MiB CPU 预算下拒绝 512 个不同的浮点渐变，验证未分配 GPU 工作区、未增加 CPU 租约，并用同一渲染器完成下一次绘制。macOS 与 iPad Pro 13 英寸（M5）模拟器各通过 118 项核心、31 项适配器测试。
 
 ### 第十四阶段 · SVG 透明渐变、亮度蒙版与非缩放描边
 
-[录制器](Sources/SVGMVGRenderer/SVGRecorder.swift)为 SVG 选择直通插值，普通共享画刷与 CSS 背景仍使用预乘插值。图案子列表接收包含祖先和图案放置的累计变换。缓存键使用实例和矩阵的线性部分，平移只影响平铺位置。固定描边在视口空间展开，嵌套图案继续累计变换。
+[录制器](Sources/SVGRenderer/SVGRecorder.swift)为 SVG 选择直通插值，普通共享画刷与 CSS 背景仍使用预乘插值。图案子列表接收包含祖先和图案放置的累计变换。缓存键使用实例和矩阵的线性部分，平移只影响平铺位置。固定描边在视口空间展开，嵌套图案继续累计变换。
 
 [图层内核](Sources/MVG/Kernels/layer_effect.metal)直接使用 Alpha 蒙版的透明度。默认亮度取预乘 RGB 与 (0.2126, 0.7152, 0.0722) 的点积。对指定 linearRGB 的蒙版，sRGB 表面先解除预乘、线性化，再计算亮度并乘一次 Alpha。线性浮点表面直接取点积。透明白到不透明黑的中点覆盖率在 Alpha、默认亮度、线性亮度下分别约为 0.5、0.25、0.107。SVG 的 hard-light 组使用已有混合内核，不扩展公开图层枚举。
 
-[像素测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)对两种色带检查中点、整页与局部结果，并对图案放大、父级非均匀缩放和嵌套平铺逐行检查线宽。两倍放大后宽 2 的描边由 4 像素恢复到 2 像素。固定版 resvg 没有非缩放描边样本，此项单独验收。
+[像素测试](Tests/SVGRendererTests/ComparisonTests.swift)对两种色带检查中点、整页与局部结果，并对图案放大、父级非均匀缩放和嵌套平铺逐行检查线宽。两倍放大后宽 2 的描边由 4 像素恢复到 2 像素。固定版 resvg 没有非缩放描边样本，此项单独验收。
 
 [双后端调查](../SVG/DESIGN.md#resvg-参考图对照)中，原来仅 Metal 超差的 12 个 mask 样本在两端均恢复匹配。simple-case.svg 的 Metal 平均通道差从 10.219 降至约 0.054。全部 1,679 项中两端 Metal 各新增 21 项匹配，系统后端各新增 3 项，未丢失已有匹配。
 
@@ -964,9 +966,9 @@ Release 分开运行，单位为毫秒。解析、场景构建、录制、编译
 
 [场景构建](../SVG/Sources/SVG/SVGRendering/Effects.swift)保留普通分组的背景。只有显式隔离、非普通混合、组透明度小于 1 或需要组效果时才建立独立图层。子项在隔离组内从透明背景开始绘制，整组完成后与父级背景合成。裁剪定义不参与背景混合。
 
-[SVG 适配器](Sources/SVGMVGRenderer/SVGRecorder.swift)将共享场景的 16 种 CSS 混合模式逐个映射到已有的底层 Blend。简单分组在结束图层时一次应用透明度和混合。复杂蒙版或滤镜先执行子列表效果和组透明度，非普通混合再使用单位透明度的外层与背景合成。公开 MVGLayer 和滤镜 feBlend 的模式集合不变。[Metal 混合函数](Sources/MVG/Kernels/blend.h)修复 color-burn 绿色通道误取源蓝色的问题。
+[SVG 适配器](Sources/SVGRenderer/SVGRecorder.swift)将共享场景的 16 种 CSS 混合模式逐个映射到已有的底层 Blend。简单分组在结束图层时一次应用透明度和混合。复杂蒙版或滤镜先执行子列表效果和组透明度，非普通混合再使用单位透明度的外层与背景合成。公开 MVGLayer 和滤镜 feBlend 的模式集合不变。[Metal 混合函数](Sources/MVG/Kernels/blend.h)修复 color-burn 绿色通道误取源蓝色的问题。
 
-[回归测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)检查半透明红色背景上蓝色正片叠底的预乘结果、显式与隐式隔离、蒙版与透明度的执行顺序、整页与局部重放。另用局部纹理读取单独核对 color-burn 和 color-dodge 的绿色通道。
+[回归测试](Tests/SVGRendererTests/ComparisonTests.swift)检查半透明红色背景上蓝色正片叠底的预乘结果、显式与隐式隔离、蒙版与透明度的执行顺序、整页与局部重放。另用局部纹理读取单独核对 color-burn 和 color-dodge 的绿色通道。
 
 固定版 resvg 的 painting/mix-blend-mode 与 painting/isolation 共 22 项，在 macOS 和 iPad 模拟器上 Metal 各匹配 22 项，系统后端各匹配 21 项。相对第十四阶段，两端全量调查中 Metal 各新增 16 项匹配，系统后端各新增 15 项，原先的匹配全部保留。详见[参考图对照](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -980,7 +982,7 @@ Release 分开运行，单位为毫秒。解析、场景构建、录制、编译
 
 ### 第十七阶段 · 路径文字与引导曲线
 
-固定版 resvg 中原先仅 Metal 超差的 4 项都包含可见的路径描边。[独立曲线测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)移除字形后仍能复现弧线折成直线的问题。对[偏移曲线展平](Sources/MVG/Kernels/flatten.metal)的变曲率分支，令偏移为 d、曲率为 k，代换 u = −1 − 2dk 后，√|k(1+dk)| = √|u²−1| / (2√|d|)。直接用 1/(2√|d|) 归一化，避免反求峰值时用错斜率与截距，或截距为零时出现除零。小偏移仍走原分支。
+固定版 resvg 中原先仅 Metal 超差的 4 项都包含可见的路径描边。[独立曲线测试](Tests/SVGRendererTests/ComparisonTests.swift)移除字形后仍能复现弧线折成直线的问题。对[偏移曲线展平](Sources/MVG/Kernels/flatten.metal)的变曲率分支，令偏移为 d、曲率为 k，代换 u = −1 − 2dk 后，√|k(1+dk)| = √|u²−1| / (2√|d|)。直接用 1/(2√|d|) 归一化，避免反求峰值时用错斜率与截距，或截距为零时出现除零。小偏移仍走原分支。
 
 [共享场景](../SVG/Sources/SVG/SVGText/TextScene.swift)负责路径坐标、嵌套内容、法线偏移和放大后的弧长采样。两个后端复用相同的字形变换。macOS 和 iPad 模拟器上，嵌套路径、text 坐标、textPath 坐标和首段 middle 基线的 Metal 平均通道差分别从 3.730、3.558、3.469、3.919 降至 0.611、0.653、0.528、2.272。微小坐标及基线偏移另新增两项双后端匹配。
 
@@ -990,11 +992,11 @@ Release 分开运行，单位为毫秒。解析、场景构建、录制、编译
 
 [共享文字场景](../SVG/Sources/SVG/SVGText/TextScene.swift)在传入排版服务前处理 SVG 2 基本图形和反向路径。系统与 Metal 读取同一组已定位字形，无需在录制或重放阶段镜像轮廓。没有引导路径的无效片段在字符收集阶段跳过，避免中断整页录制或改变后续字符定位。新增独立几何与命中测试，覆盖多子路径、闭合边、曲线控制点及反向文字。
 
-固定版 resvg 在 macOS 和 iPad 模拟器上各调查 1,679 项。两端各后端新增 4 项匹配，无原有匹配回退。新增严格样本为 invalid-link、invalid-textPath-in-the-middle、no-link 和 side=right。反向路径的 Metal 平均通道差为 0.222539。严格集共 70 项。矩形路径能绘制，但参考图的底色不同，保留原始 RGBA 超差记录。[对照测试](Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)另报白底合成误差，详见[验收明细](../SVG/DESIGN.md#resvg-参考图对照)。
+固定版 resvg 在 macOS 和 iPad 模拟器上各调查 1,679 项。两端各后端新增 4 项匹配，无原有匹配回退。新增严格样本为 invalid-link、invalid-textPath-in-the-middle、no-link 和 side=right。反向路径的 Metal 平均通道差为 0.222539。严格集共 70 项。矩形路径能绘制，但参考图的底色不同，保留原始 RGBA 超差记录。[对照测试](Tests/SVGRendererTests/ResvgSuiteTests.swift)另报白底合成误差，详见[验收明细](../SVG/DESIGN.md#resvg-参考图对照)。
 
 ### 第十九阶段 · 竖排与混合文字
 
-由 [SVG 排版层](../SVG/Sources/SVG/SVGText/Positioning.swift)统一直立字形、侧转文字及路径基线。MVG 和系统绘制共用定位结果，录制时保留原始字体和运行矩阵。[双后端测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)同时覆盖直线与曲线上的混排，并检查两个区域都有可见墨迹。[几何测试](../SVG/Tests/SVGTests/TextTests.swift)验证组合字符不被拆分、跨样式锚定、装饰线方向、选区和命中。
+由 [SVG 排版层](../SVG/Sources/SVG/SVGText/Positioning.swift)统一直立字形、侧转文字及路径基线。MVG 和系统绘制共用定位结果，录制时保留原始字体和运行矩阵。[双后端测试](Tests/SVGRendererTests/ComparisonTests.swift)同时覆盖直线与曲线上的混排，并检查两个区域都有可见墨迹。[几何测试](../SVG/Tests/SVGTests/TextTests.swift)验证组合字符不被拆分、跨样式锚定、装饰线方向、选区和命中。
 
 macOS 与 iPad 模拟器各调查 1,679 项，系统和 Metal 各有 26 项从场景拒绝进入绘制，其中 17 项匹配、9 项像素超差，已有匹配无回退。日文路径文字 writing-mode=tb 的平均通道差分别为 1.335559 和 1.374100。严格集由 70 项扩至 86 项，原始 RGBA 阈值不变。剩余差异包括旧式竖排基线、位移和标为 UB 的旋转样本，详见[参考图对照](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -1002,27 +1004,27 @@ macOS 与 iPad 模拟器各调查 1,679 项，系统和 Metal 各有 26 项从�
 
 [共享场景](../SVG/Sources/SVG/SVGText/TextWarp.swift)将 `method="stretch"` 的字形轮廓按路径弧长和法线逐点映射，生成可直接录制的矢量路径。普通 `align` 仍走字形录制。弯曲后的路径参与边界计算和局部重放，文字命中和选区由 SVG 保留。细分受路径元素预算和取消检查约束。
 
-macOS 和 iPad 模拟器各调查 1,679 项，两个后端均只有 method=stretch 从场景拒绝变为匹配。系统与 Metal 平均通道差分别为 0.695297 和 0.734144，严格集由 86 项增至 87 项，原始 RGBA 阈值不变。该参考图与 simple-case 相同，因此[双后端回归](Tests/SVGMVGRendererTests/ComparisonTests.swift)另用 字号为 90 的 Helvetica，在二次曲线上居中绘制 H，检查左右两侧均有刚性布局范围外的墨迹，并比较整页和局部重放。两端整页和局部的平均通道差分别为 0.000755 和 0.001875，Metal 局部与整页对应区域的平均差均为零。[交互测试](../SVG/Tests/SVGTests/TextTests.swift)覆盖弯曲选区、命中、反向引导线、跨样式装饰和预算拒绝。
+macOS 和 iPad 模拟器各调查 1,679 项，两个后端均只有 method=stretch 从场景拒绝变为匹配。系统与 Metal 平均通道差分别为 0.695297 和 0.734144，严格集由 86 项增至 87 项，原始 RGBA 阈值不变。该参考图与 simple-case 相同，因此[双后端回归](Tests/SVGRendererTests/ComparisonTests.swift)另用 字号为 90 的 Helvetica，在二次曲线上居中绘制 H，检查左右两侧均有刚性布局范围外的墨迹，并比较整页和局部重放。两端整页和局部的平均通道差分别为 0.000755 和 0.001875，Metal 局部与整页对应区域的平均差均为零。[交互测试](../SVG/Tests/SVGTests/TextTests.swift)覆盖弯曲选区、命中、反向引导线、跨样式装饰和预算拒绝。
 
 ### 第二十一阶段 · 旧式竖排基线与书写模式回退
 
 [SVG 定位](../SVG/Sources/SVG/SVGText/Positioning.swift)保留 text 元素的书写模式，在侧转字形上区分旧式 tb、tb-rl 与现代竖排的基线。直立字形使用原有竖排度量。相对位移、跨片段的游标和旋转后的选区共用同一定位结果。[CSS 层叠](../CSS/Sources/CSS/CSSCascade/Cascade.swift)在 SVG 中忽略非法字面量，保留低优先级有效声明。变量展开后无效时继承父级模式。
 
-macOS 和 iPad 模拟器各调查 1,679 项，两个后端各新增 6 项匹配，原有匹配无回退。严格集由 87 项扩至 93 项。tb.svg 在系统和 Metal 上的平均通道差从约 3.35 和 3.36 降至 0.080187 和 0.090139。两个标为 UB 的组合旋转样本保留超差记录。[几何测试](../SVG/Tests/SVGTests/TextTests.swift)另查旋转矩阵、命中与选区，[绘制测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)核对带下划线的旋转字形、第二段横向位移和局部重放。
+macOS 和 iPad 模拟器各调查 1,679 项，两个后端各新增 6 项匹配，原有匹配无回退。严格集由 87 项扩至 93 项。tb.svg 在系统和 Metal 上的平均通道差从约 3.35 和 3.36 降至 0.080187 和 0.090139。两个标为 UB 的组合旋转样本保留超差记录。[几何测试](../SVG/Tests/SVGTests/TextTests.swift)另查旋转矩阵、命中与选区，[绘制测试](Tests/SVGRendererTests/ComparisonTests.swift)核对带下划线的旋转字形、第二段横向位移和局部重放。
 
 ### 第二十二阶段 · SVG 滤镜填色与原图复用
 
 [SVG 滤镜编译](../SVG/Sources/SVG/SVGRendering/Filters.swift)沿用已有路径、颜色矩阵和位移命令。首步独立填色可编译成裁切后的矩形，纯位移链逐步求交，避免每一步生成中间纹理。若 feBlend 的 in2 需要 SourceGraphic，保留原表面，整区 sRGB 填色改用常量矩阵。系统和 [Metal](Sources/MVG/RasterPlan.swift) 对零位移保留结果索引，复用不可变输入，不分配复制表面。多步骤链中的局部填色和非 sRGB 矩阵填色仍有限制，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
 
-[双后端测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)在透明区和红色原图上叠加半透明蓝色，检查预乘通道、整页以及局部重放。macOS 和 iPad 模拟器的整页与局部平均通道差均为零。严格集从 93 项增至 120 项，阈值不变。全量 1,679 项的系统与 Metal 匹配数在两端分别为 1,006、1,008，已有匹配无回退。渲染改动新增 27 项匹配。[参考图解码修正](Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)另外消除了模拟器上 27 项既有的索引 PNG 重复预乘误差。
+[双后端测试](Tests/SVGRendererTests/ComparisonTests.swift)在透明区和红色原图上叠加半透明蓝色，检查预乘通道、整页以及局部重放。macOS 和 iPad 模拟器的整页与局部平均通道差均为零。严格集从 93 项增至 120 项，阈值不变。全量 1,679 项的系统与 Metal 匹配数在两端分别为 1,006、1,008，已有匹配无回退。渲染改动新增 27 项匹配。[参考图解码修正](Tests/SVGRendererTests/ResvgSuiteTests.swift)另外消除了模拟器上 27 项既有的索引 PNG 重复预乘误差。
 
 ### 第二十三阶段 · 滤镜混合空间与局部填色
 
-[场景编译](../SVG/Sources/SVG/SVGRendering/Filters.swift)按 feBlend 原语解析混合空间，允许交换对称模式的两个输入以复用线性步骤链。非对称模式仍按声明顺序处理。[录制器](Sources/SVGMVGRenderer/SVGRecorder.swift)通过组内步骤索引区分普通颜色矩阵和局部填色，沿用现有 SVGFilter 公开接口。
+[场景编译](../SVG/Sources/SVG/SVGRendering/Filters.swift)按 feBlend 原语解析混合空间，允许交换对称模式的两个输入以复用线性步骤链。非对称模式仍按声明顺序处理。[录制器](Sources/SVGRenderer/SVGRecorder.swift)通过组内步骤索引区分普通颜色矩阵和局部填色，沿用现有 SVGFilter 公开接口。
 
 [光栅计划](Sources/MVG/RasterPlan.swift)按离屏表面的实际原点和比例换算填色范围。[效果内核](Sources/MVG/Kernels/layer_effect.metal)按像素与矩形的交叠面积计算覆盖率。RGBA8 表面存储 sRGB，浮点表面存储线性 RGB。空间不一致时对直通道执行传递函数，复用 [blend_mix](Sources/MVG/Kernels/blend.h) 计算重叠颜色，再合成两侧未重叠的贡献。透明像素避免除零。滤镜混合独立于 CSS 组混合。
 
-[双后端测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)验证灰色 screen 的默认线性结果与显式 sRGB 结果、逐步覆盖继承值、半透明输入和局部重放。macOS 与 iPad 模拟器的 screen 平均通道差分别在系统后端从 4.000988 降至 0.160988、在 Metal 从 4.003036 降至 0.163036。两端严格集扩至 128 例，feBlend 目录 10 例全部匹配。1,679 例全量调查中系统匹配 1,014 例，Metal 匹配 1,016 例，均新增 8 例且无已匹配项退化。尚未覆盖全部 SVG 混合模式和任意滤镜分支。
+[双后端测试](Tests/SVGRendererTests/ComparisonTests.swift)验证灰色 screen 的默认线性结果与显式 sRGB 结果、逐步覆盖继承值、半透明输入和局部重放。macOS 与 iPad 模拟器的 screen 平均通道差分别在系统后端从 4.000988 降至 0.160988、在 Metal 从 4.003036 降至 0.163036。两端严格集扩至 128 例，feBlend 目录 10 例全部匹配。1,679 例全量调查中系统匹配 1,014 例，Metal 匹配 1,016 例，均新增 8 例且无已匹配项退化。尚未覆盖全部 SVG 混合模式和任意滤镜分支。
 
 ### 第二十四阶段 · SVG 颜色矩阵与滤镜插值
 
@@ -1030,7 +1032,7 @@ macOS 和 iPad 模拟器各调查 1,679 项，两个后端各新增 6 项匹配�
 
 [光栅计划](Sources/MVG/RasterPlan.swift)按工作表面和原语空间选择转换方向。[Metal 内核](Sources/MVG/Kernels/layer_effect.metal)先解预乘并转换 RGB，再用同一输入计算四行。Alpha 不执行传递函数。输出 RGB 在预乘前转换回工作空间。浮点表面保留扩展 RGB，仅限制 Alpha。RGBA8 表面限制四个通道。每个矩阵只需一次计算，不增加中间表面。
 
-[对照测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)对半透明白色执行带偏置的矩阵。默认 linearRGB 和显式 sRGB 的预乘通道分别为 94 和 64，线性浮点输出分别约为 0.25 和 0.107。整页和局部重放均与系统后端一致。另有[极值测试](Tests/MVGTests/WideColorTests.swift)验证单位矩阵与半像素偏移保留负值和超过 1 的值。
+[对照测试](Tests/SVGRendererTests/ComparisonTests.swift)对半透明白色执行带偏置的矩阵。默认 linearRGB 和显式 sRGB 的预乘通道分别为 94 和 64，线性浮点输出分别约为 0.25 和 0.107。整页和局部重放均与系统后端一致。另有[极值测试](Tests/MVGTests/WideColorTests.swift)验证单位矩阵与半像素偏移保留负值和超过 1 的值。
 
 macOS 与 iPad 模拟器的严格集从 128 例增至 139 例，阈值不变。全量 1,679 例中系统匹配 1,023 例，Metal 匹配 1,025 例，各新增 9 例，无原有匹配回退。未写 type 的矩阵样例平均通道差在系统后端由 31.757438 降至 0.108013，在 Metal 由 31.779636 降至 0.084036。五个无效或越界样例保留在全量调查中，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -1040,7 +1042,7 @@ macOS 与 iPad 模拟器的严格集从 128 例增至 139 例，阈值不变。�
 
 [光栅计划](Sources/MVG/RasterPlan.swift)仅在工作空间与滤镜空间不同时增加一次输入转换。转换在直通道上计算，卷积使用重新预乘的颜色和线性 Alpha。[效果内核](Sources/MVG/Kernels/layer_effect.metal)在最后一个有效轴写回前完成反向转换，避免逐个采样点重复转换。普通输出的转换面和轴间表面使用 RGBA16Float，宽色域路径保持 RGBA32Float。临时纹理按实际描述符计入 Metal 预算，沿用已有在途资源保护。
 
-[专项测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)对黑白交界使用标准差为 2 的卷积。黑侧相邻像素的白色贡献约为 40%，默认线性模糊输出约 170，显式 sRGB 和 CSS blur 均约 102。对应线性浮点值约为 0.400 和 0.133。另测局部重放、半透明红色边缘、零轴、长度单位、无效参数和工作平面预算。
+[专项测试](Tests/SVGRendererTests/ComparisonTests.swift)对黑白交界使用标准差为 2 的卷积。黑侧相邻像素的白色贡献约为 40%，默认线性模糊输出约 170，显式 sRGB 和 CSS blur 均约 102。对应线性浮点值约为 0.400 和 0.133。另测局部重放、半透明红色边缘、零轴、长度单位、无效参数和工作平面预算。
 
 macOS 与 iPad 模拟器的严格集从 139 例增至 152 例，阈值不变。全量 1,679 例中系统匹配 1,027 例，Metal 匹配 1,029 例，均新增 4 例，原有匹配无回退。该阶段尚未支持非透明边缘扩展和 CSS 多函数链，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -1048,7 +1050,7 @@ macOS 与 iPad 模拟器的严格集从 139 例增至 152 例，阈值不变。�
 
 [SVG 场景编译](../SVG/Sources/SVG/SVGRendering/Filters.swift)将八种颜色调整与 blur() 顺序编译为已有的颜色矩阵和高斯模糊步骤。CSS saturate 可超过 1，SVG feColorMatrix 的 saturate 保留原范围校验。各步独立标记 sRGB，避免继承 SVG 原语默认的 linearRGB。单个简单填充路径可以收紧离屏范围，模糊边距逐步累加。场景测试中 40×20 的矩形经过标准差 2 和 1 的两次模糊及两次颜色调整，五份 58×38 表面合计预算 44,080 字节，少一字节即拒绝。
 
-[录制器](Sources/SVGMVGRenderer/SVGRecorder.swift)把 CSS 矩阵的截断要求传给[绘制计划](Sources/MVG/RasterPlan.swift)。浮点目标也对 CSS 的每一步使用核模式 2，保留普通广色域矩阵的模式 7。连续矩阵之间的截断不可省略。[整页及局部重放测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)对白色先加倍亮度再减半，反向执行作对照。模糊后叠加 50% 透明度，中心预乘 sRGB8 通道分别约为 64 和 128，线性浮点约为 0.107 和 0.5。
+[录制器](Sources/SVGRenderer/SVGRecorder.swift)把 CSS 矩阵的截断要求传给[绘制计划](Sources/MVG/RasterPlan.swift)。浮点目标也对 CSS 的每一步使用核模式 2，保留普通广色域矩阵的模式 7。连续矩阵之间的截断不可省略。[整页及局部重放测试](Tests/SVGRendererTests/ComparisonTests.swift)对白色先加倍亮度再减半，反向执行作对照。模糊后叠加 50% 透明度，中心预乘 sRGB8 通道分别约为 64 和 128，线性浮点约为 0.107 和 0.5。
 
 macOS 和 iPad 模拟器严格集各 166 例，两后端全部通过。全量 1,679 例中系统匹配 1,041 例，Metal 匹配 1,043 例，各增加 14 例，无既有匹配回退。该阶段尚未支持 drop-shadow 和多引用组合，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -1058,13 +1060,13 @@ macOS 和 iPad 模拟器严格集各 166 例，两后端全部通过。全量 1,
 
 [离屏范围](../SVG/Sources/SVG/SVGRendering/Effects.swift)对短填充路径纳入贝塞尔控制点。参考图 drop-shadow-function-filter-region 的圆直径为 120，标准差为 30，局部范围从 380×380 缩至 300×300。按 2.5 倍绘制时，每轴卷积的采样数从 950²×451 降至 750²×451，落在原有的 256,000,000 次上限内。描边与多命令组仍使用保守范围。
 
-[回归测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)验证原图覆盖阴影、第二次投影包含第一次投影、半透明颜色、整页与局部重放和线性浮点输出。macOS 与 iPad 模拟器各通过 175 例双后端严格回归。全量 1,679 例中系统匹配 1,050 例，Metal 匹配 1,052 例，各新增 9 例，无原有匹配回退。该阶段多 URL 和 URL 与函数混排仍待实现，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
+[回归测试](Tests/SVGRendererTests/ComparisonTests.swift)验证原图覆盖阴影、第二次投影包含第一次投影、半透明颜色、整页与局部重放和线性浮点输出。macOS 与 iPad 模拟器各通过 175 例双后端严格回归。全量 1,679 例中系统匹配 1,050 例，Metal 匹配 1,052 例，各新增 9 例，无原有匹配回退。该阶段多 URL 和 URL 与函数混排仍待实现，详见 [SVG 设计](../SVG/DESIGN.md#resvg-参考图对照)。
 
 ### 第二十八阶段 · 多 URL 与 CSS 混合滤镜
 
-[SVG 场景编译](../SVG/Sources/SVG/SVGRendering/Effects.swift)把每个本地滤镜引用与连续 CSS 函数段分别编译为隔离组，按声明顺序由内向外执行。复用 [SVGRecorder](Sources/SVGMVGRenderer/SVGRecorder.swift) 的嵌套图层和 Metal 离屏绘制路径。每组独立维护区域、步骤索引和颜色空间，上一组的裁剪结果作为下一组的源图。元素整体透明度等合成属性只应用一次。跨组的原语数和离屏成本在场景构建时累计，录制与重放仍执行各自的深度、内存检查。无需新增 Metal 核或公开接口。
+[SVG 场景编译](../SVG/Sources/SVG/SVGRendering/Effects.swift)把每个本地滤镜引用与连续 CSS 函数段分别编译为隔离组，按声明顺序由内向外执行。复用 [SVGRecorder](Sources/SVGRenderer/SVGRecorder.swift) 的嵌套图层和 Metal 离屏绘制路径。每组独立维护区域、步骤索引和颜色空间，上一组的裁剪结果作为下一组的源图。元素整体透明度等合成属性只应用一次。跨组的原语数和离屏成本在场景构建时累计，录制与重放仍执行各自的深度、内存检查。无需新增 Metal 核或公开接口。
 
-[像素回归](Tests/SVGMVGRendererTests/ComparisonTests.swift)在反色与半透明之间两次引用同一偏移，确认图元累计移动 16 像素，叠加元素透明度后预乘 RGBA8 为 (0, 64, 64, 64)。反向偏移不能恢复前段已裁掉的像素。另测独立填色替换、线性模糊后执行 sRGB 灰度、整页与局部重放。
+[像素回归](Tests/SVGRendererTests/ComparisonTests.swift)在反色与半透明之间两次引用同一偏移，确认图元累计移动 16 像素，叠加元素透明度后预乘 RGBA8 为 (0, 64, 64, 64)。反向偏移不能恢复前段已裁掉的像素。另测独立填色替换、线性模糊后执行 sRGB 灰度、整页与局部重放。
 
 macOS 和 iPad 模拟器严格集各 176 例，系统与 Metal 全部通过。全量 1,679 例分别匹配 1,051 和 1,053 例，各新增 1 例，无既有匹配回退。重复 URL 的 UB 参考图和灰度差异仍计作超差，详见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -1072,7 +1074,7 @@ macOS 和 iPad 模拟器严格集各 176 例，系统与 Metal 全部通过。�
 
 [滤镜编译器](../SVG/Sources/SVG/SVGRendering/Filters.swift)将 feDropShadow 和 CSS drop-shadow() 共用的步骤集中在 appendShadow。复用输入表面，依次按需模糊和偏移，使用常量矩阵着色，最后把输入放在阴影前方。合成后的结果可供后续原语引用。跳过零模糊及零偏移，展开后的步骤计入跨段 64 步预算。两个后端复用原有滤镜执行路径，公开接口保持不变。
 
-SVG 投影在 filter 区域内裁剪，按 primitiveUnits 分轴缩放。feOffset 与 feDropShadow 的百分比偏移分别回到 0 和 2。CSS 投影沿用长度单位及外扩边界。SVG 默认在线性 RGB 中合成，允许指定 sRGB。[整页和局部重放测试](Tests/SVGMVGRendererTests/ComparisonTests.swift)以半透明红色覆盖蓝色投影，验证两种空间的预乘通道、线性浮点输出以及半透明着色与裁剪。
+SVG 投影在 filter 区域内裁剪，按 primitiveUnits 分轴缩放。feOffset 与 feDropShadow 的百分比偏移分别回到 0 和 2。CSS 投影沿用长度单位及外扩边界。SVG 默认在线性 RGB 中合成，允许指定 sRGB。[整页和局部重放测试](Tests/SVGRendererTests/ComparisonTests.swift)以半透明红色覆盖蓝色投影，验证两种空间的预乘通道、线性浮点输出以及半透明着色与裁剪。
 
 macOS 和 iPad 模拟器各通过 192 例双后端严格回归。全量 1,679 例中系统匹配 1,060 例，Metal 匹配 1,062 例，各新增 9 例，原有匹配无回退。投影和偏移共 17 例全部匹配。其余差异见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -1082,17 +1084,17 @@ SVG 录制器通过内部步骤元数据区分 feComposite 与 feBlend，保持�
 
 [layer_effect](Sources/MVG/Kernels/layer_effect.metal) 的操作码 12 接收合成方式、传递函数方向、两个透明度输入标志、四个系数和像素裁剪范围。先解预乘并转换到原语指定的 linearRGB 或 sRGB，再以预乘值计算 over、in、out、atop、xor。arithmetic 逐通道计算 `k1·A·B + k2·A + k3·B + k4`，包括透明度。系数缺省为零，允许负数。结果截到 [0, 1]，RGB 不超过结果透明度。常数项可在两个输入都透明时产生颜色，必须覆盖整个有效子区域。转换回工作空间后按子区域与像素的相交面积缩放预乘值，再交给后续步骤。
 
-[像素回归](Tests/SVGMVGRendererTests/ComparisonTests.swift) 用半透明红蓝输入核对六种操作、非相邻命名结果和预乘截断，交换 SourceAlpha 与原图检查浮点局部重放，并在常数填色后偏移检查裁剪顺序。macOS 与 iPad Pro 13 英寸（M5）模拟器的系统和 Metal 后端各通过 210 例严格对照。全量 1,679 例中分别匹配 1,078 和 1,080 例，新增的 18 例均为 feComposite，原有匹配无回退。其余差异见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
+[像素回归](Tests/SVGRendererTests/ComparisonTests.swift) 用半透明红蓝输入核对六种操作、非相邻命名结果和预乘截断，交换 SourceAlpha 与原图检查浮点局部重放，并在常数填色后偏移检查裁剪顺序。macOS 与 iPad Pro 13 英寸（M5）模拟器的系统和 Metal 后端各通过 210 例严格对照。全量 1,679 例中分别匹配 1,078 和 1,080 例，新增的 18 例均为 feComposite，原有匹配无回退。其余差异见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
 
 ### 第三十一阶段 · SVG 逐通道变换
 
-[滤镜编译器](../SVG/Sources/SVG/SVGRendering/Filters.swift) 将 feComponentTransfer 的四个函数保存在对应步骤的内部元数据中。沿用颜色矩阵的单输入步骤位置，[录制器](Sources/SVGMVGRenderer/SVGRecorder.swift) 在矩阵处理前识别该步骤并生成专用图层指令。公开接口保持不变。
+[滤镜编译器](../SVG/Sources/SVG/SVGRendering/Filters.swift) 将 feComponentTransfer 的四个函数保存在对应步骤的内部元数据中。沿用颜色矩阵的单输入步骤位置，[录制器](Sources/SVGRenderer/SVGRecorder.swift) 在矩阵处理前识别该步骤并生成专用图层指令。公开接口保持不变。
 
 系统和 Metal 均以原始透明度解预乘，在原语指定的 linearRGB 或 sRGB 中对直通 RGB 和线性 Alpha 分别计算 identity、table、discrete、linear 或 gamma。输入透明时以零作为直通颜色，仍执行全部通道，允许常量产生可见像素。输出通道限制到 [0, 1]，颜色转换回表面工作空间后乘以新透明度。后续步骤可按名称读取结果。
 
 [绘制计划](Sources/MVG/RasterPlan.swift) 将四通道打包到一次计算。操作码 13 和转换方向占两个浮点数，四个描述符各占四个浮点数，表数据用起始位置和长度定位。四通道合计最多 1,000 个表值，含头部最多 4,072 字节，低于单次 setBytes 的 4 KiB 上限。每个原语只新增一张预算内的输出表面。解析和绘制计划分别检查表容量。
 
-[像素回归](Tests/SVGMVGRendererTests/ComparisonTests.swift) 覆盖混合函数、重复声明、半透明输入、透明区域常量输出、命名结果、满容量表的右端点及浮点局部重放。macOS 和 iPad Pro 13 英寸（M5）模拟器两后端均通过 232 例严格回归。全量 1,679 例中系统匹配 1,100 例，Metal 匹配 1,102 例。新增匹配均来自 feComponentTransfer 的 22 例，既有匹配无回退。剩余差异见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
+[像素回归](Tests/SVGRendererTests/ComparisonTests.swift) 覆盖混合函数、重复声明、半透明输入、透明区域常量输出、命名结果、满容量表的右端点及浮点局部重放。macOS 和 iPad Pro 13 英寸（M5）模拟器两后端均通过 232 例严格回归。全量 1,679 例中系统匹配 1,100 例，Metal 匹配 1,102 例。新增匹配均来自 feComponentTransfer 的 22 例，既有匹配无回退。剩余差异见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
 
 ### 第三十二阶段 · SVG 形态学滤镜
 
@@ -1102,17 +1104,17 @@ SVG 录制器通过内部步骤元数据区分 feComposite 与 feBlend，保持�
 
 [Metal 操作码 14](Sources/MVG/Kernels/layer_effect.metal) 分轴处理矩形邻域。单像素采样数从窗口宽高的乘积降到两轴有效窗口长度之和。首轴之前按需转换颜色，保留预乘值，在浮点中间表面逐通道计算极值，末轴完成后才转换回输出空间。透明边界参与腐蚀。系统后端用单调队列独立计算同一窗口，并与高斯模糊共享浮点平面及颜色转换逻辑。
 
-[像素测试](Tests/SVGMVGRendererTests/ComparisonTests.swift) 逐像素检查非等半径、单轴、零半径与超大半径的边界。相邻半透明红块和不透明蓝块膨胀时，重合区的 Alpha 为 1。sRGB 插值的红色通道约为 128，linearRGB 约为 188。测试同时检查命名结果偏移、局部重放和线性浮点输出。
+[像素测试](Tests/SVGRendererTests/ComparisonTests.swift) 逐像素检查非等半径、单轴、零半径与超大半径的边界。相邻半透明红块和不透明蓝块膨胀时，重合区的 Alpha 为 1。sRGB 插值的红色通道约为 128，linearRGB 约为 188。测试同时检查命名结果偏移、局部重放和线性浮点输出。
 
 macOS 和 iPad Pro 13 英寸（M5）模拟器均通过 246 例双后端严格对照。全量 1,679 例中系统匹配 1,114 例，Metal 匹配 1,116 例，原有匹配无回退。模拟器并行运行两份同路径测试包时曾出现着色器资源读取失败，以上数据取单独运行的完整报告。全量调查与边缘误差见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
 
 ### 第三十三阶段 · SVG 分支输入与有序合并
 
-[场景编译器](../SVG/Sources/SVG/SVGRendering/Filters.swift) 在同一滤镜段内解析原图和已命名的中间结果。单输入步骤切换到更早的结果时，通过内部元数据标记引用。系统绘制器重新选择已有位图上下文，[录制器](Sources/SVGMVGRenderer/SVGRecorder.swift) 生成 reference 指令，[绘制计划](Sources/MVG/RasterPlan.swift) 校验结果索引后切换输入表面。引用不复制纹理，不启动计算，也不改变先前结果。沿用原有在途资源保护和公开接口。
+[场景编译器](../SVG/Sources/SVG/SVGRendering/Filters.swift) 在同一滤镜段内解析原图和已命名的中间结果。单输入步骤切换到更早的结果时，通过内部元数据标记引用。系统绘制器重新选择已有位图上下文，[录制器](Sources/SVGRenderer/SVGRecorder.swift) 生成 reference 指令，[绘制计划](Sources/MVG/RasterPlan.swift) 校验结果索引后切换输入表面。引用不复制纹理，不启动计算，也不改变先前结果。沿用原有在途资源保护和公开接口。
 
 feMerge 的 N 个节点按从底到顶的顺序组成 N−1 次源覆盖（N ≥ 2）。首个节点作为背景，后续节点依次作为前景。每次合成复用 feComposite 的操作码 12，保留各输入的 Alpha 视图和合并原语的插值空间。所有缺省输入绑定合并前的结果。子区域仅作用于最后一次合成，防止重复应用边缘覆盖率。单节点按需直接引用或通过算术恒等式执行 Alpha 提取和裁剪。空合并使用全零颜色矩阵。每次实际合成都计入现有表面预算，节点总数受整条滤镜链的共享配额限制。
 
-[回归测试](Tests/SVGMVGRendererTests/ComparisonTests.swift) 覆盖原图与命名分支、多次缺省输入、半透明叠加顺序、空合并、Alpha 提取、裁剪后偏移以及局部重放。macOS 与 iPad Pro 13 英寸（M5）模拟器各通过 250 例双后端严格对照。全量 1,679 例中系统匹配 1,118 例，Metal 匹配 1,120 例，两端各后端均新增 4 例，原有匹配无回退。详见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
+[回归测试](Tests/SVGRendererTests/ComparisonTests.swift) 覆盖原图与命名分支、多次缺省输入、半透明叠加顺序、空合并、Alpha 提取、裁剪后偏移以及局部重放。macOS 与 iPad Pro 13 英寸（M5）模拟器各通过 250 例双后端严格对照。全量 1,679 例中系统匹配 1,118 例，Metal 匹配 1,120 例，两端各后端均新增 4 例，原有匹配无回退。详见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
 
 ### 第三十四阶段 · SVG 文档局部恢复
 
@@ -1124,7 +1126,7 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器各通过 271 例双后端严格对
 
 [图片场景](../SVG/Sources/SVG/SVGRendering/Images.swift)将静态 SVG 与 SVGZ 展开为有视口裁剪的矢量子场景。feImage 可将首个滤镜输入替换为位图或矢量命令流。两条后端共用图片定位、资源限制及裁剪区域。PNG、JPEG 和单帧 GIF 按格式签名解码。远程图片不加载。
 
-[录制器](Sources/SVGMVGRenderer/SVGRecorder.swift)按图片 ID 读取最近邻标记。绘制状态、局部重放和资源槽位重映射传递该标记，[编码器](Sources/MVG/Encoding.swift)对显式 optimizeSpeed 使用直接纹素读取，默认采样仍按像素网格对齐情况选择。两种采样方式分别缓存，不改变公开绘制接口。
+[录制器](Sources/SVGRenderer/SVGRecorder.swift)按图片 ID 读取最近邻标记。绘制状态、局部重放和资源槽位重映射传递该标记，[编码器](Sources/MVG/Encoding.swift)对显式 optimizeSpeed 使用直接纹素读取，默认采样仍按像素网格对齐情况选择。两种采样方式分别缓存，不改变公开绘制接口。
 
 在 macOS 和 iPad Pro 13 英寸（M5）模拟器上，26 例受限资源均通过解析，24 例匹配。另 7 例同步恢复匹配，严格集增至 302 例。全量 1,679 例中系统匹配 1,170 例，Metal 匹配 1,172 例。两例网络图片仍超差，详见 [SVG 对照记录](../SVG/DESIGN.md#resvg-参考图对照)。
 
@@ -1178,7 +1180,7 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器各完成 1,679 例调查。滤镜�
 
 ### 第四十三阶段 · SVG 滤镜参考图差异复核
 
-共享 SVG 解析将 `feColorMatrix` 的负饱和度和大于 1 的饱和度编译为标准颜色矩阵。System Renderer 与 Metal 复用已有直通 RGBA 矩阵求值、通道裁剪和资源限制。缺失滤镜引用仍使整条链失效，原对象按其颜色和透明度绘制。[像素回归](Tests/SVGMVGRendererTests/SVGTests.swift)验证两个矩阵样例，以及单独和混合滤镜列表中的缺失引用。上游参考图和规范之间的差异见 [SVG 对照记录](../SVG/DESIGN.md#mvg-第四十三阶段滤镜差异复核)。
+共享 SVG 解析将 `feColorMatrix` 的负饱和度和大于 1 的饱和度编译为标准颜色矩阵。System Renderer 与 Metal 复用已有直通 RGBA 矩阵求值、通道裁剪和资源限制。缺失滤镜引用仍使整条链失效，原对象按其颜色和透明度绘制。[像素回归](Tests/SVGRendererTests/SVGTests.swift)验证两个矩阵样例，以及单独和混合滤镜列表中的缺失引用。上游参考图和规范之间的差异见 [SVG 对照记录](../SVG/DESIGN.md#mvg-第四十三阶段滤镜差异复核)。
 
 macOS 和 iPad Pro 13 英寸（M5）模拟器各完成 1,679 例参考图调查，并通过 450 例双后端严格对照和专项像素回归。每个用例的双后端判定与第四十二阶段一致，系统匹配 1,318 例，Metal 匹配 1,320 例。只有两个饱和度用例的误差数值发生变化。
 
@@ -1198,7 +1200,7 @@ macOS 和 iPad Pro 13 英寸（M5）模拟器各完成 1,679 例调查、453 例
 
 ### 第四十六阶段 · 超大高斯半径的参考图诊断
 
-[resvg 对照测试](Tests/SVGMVGRendererTests/ResvgSuiteTests.swift)为固定用例输出空间采样点、历史 PNG Alpha、实际后端 Alpha 和独立离散高斯预期。样点覆盖中心、边缘和滤镜区域外。历史图的中心 Alpha 为 197/255，使用原声明标准差的独立计算、系统后端、Metal 和当前 resvg 发行版均为 1/255。调查沿用原 PNG 的差异判定。[参考图历史和采样表](../SVG/DESIGN.md#mvg-第四十六阶段参考图溯源)
+[resvg 对照测试](Tests/SVGRendererTests/ResvgSuiteTests.swift)为固定用例输出空间采样点、历史 PNG Alpha、实际后端 Alpha 和独立离散高斯预期。样点覆盖中心、边缘和滤镜区域外。历史图的中心 Alpha 为 197/255，使用原声明标准差的独立计算、系统后端、Metal 和当前 resvg 发行版均为 1/255。调查沿用原 PNG 的差异判定。[参考图历史和采样表](../SVG/DESIGN.md#mvg-第四十六阶段参考图溯源)
 
 macOS 与 iPad Pro 13 英寸（M5）模拟器的双后端各通过 9 个解析 Alpha 样点和 453 例严格对照。全量 1,679 例的参考图判定与误差指标均与第四十五阶段一致。
 
@@ -1491,7 +1493,7 @@ GraphicsCore 从实际塑形字体面提供分轴、分脚本的 `BASE` 名义�
 横排、直立竖排和侧转字形的位置，同时更新插入符与选区。缺表或缺少所需坐标时，使用合成度量。
 系统与 Metal 继续消费同一份定位结果。
 [SVG 基线映射和回退](../SVG/DESIGN.md#mvg-第八十一阶段竖排基线与-opentype-base) ·
-[基线对照字体](Tests/SVGMVGRendererTests/Fixtures/BaselineMetrics.md)
+[基线对照字体](Tests/SVGRendererTests/Fixtures/BaselineMetrics.md)
 
 macOS 和 iPad 模拟器分别以 Core Text、HarfBuzz 通过 711 例严格回归，并完成 1,679 例全量对照。
 系统匹配 1,551 例，Metal 匹配 1,552 例，已有匹配用例无回退。
@@ -1709,7 +1711,7 @@ macOS 和 iPad 模拟器分别以 Core Text、HarfBuzz 验证系统与 Metal 双
 
 ### 第一百零一阶段 · 大半径高斯模糊预算回归
 
-[`testExpansionLimits`](Tests/SVGMVGRendererTests/ComparisonTests.swift) 使用双轴
+[`testExpansionLimits`](Tests/SVGRendererTests/ComparisonTests.swift) 使用双轴
 `stdDeviation="1000"` 核对两张 RGBA32Float 前缀和表面。按当前 Metal 设备的分配计划
 设置 GPU 字节预算。预算等于计划值时，验证浮点输出的中心 Alpha、滤镜区域外的透明像素、
 GPU 峰值及完成后的在途数。预算低 1 字节时，准备成功，提交返回 `capacityExceeded`，

@@ -29,13 +29,13 @@
         "GraphicsCore",
         "MVG",
         "MathMVGRenderer",
-        "SVGMVGRenderer"
+        "SVGRenderer"
       ],
       "internal": [
         "SVG"
       ],
       "package": "EBook",
-      "sha256": "0ddc48636d7889d1dd26e37118d5ed16c1247955304961e1b7dc794f2f801e00"
+      "sha256": "7f5d929b5f7d99c1b94e541b29f6221dd97b3e77252dd561ddaf91e23e02863a"
     },
     "EBookRenderer": {
       "imports": [
@@ -167,6 +167,15 @@
       "package": "PDF",
       "sha256": "31a20306b82fcb4113ee8e4cace757cc2a7980c188986077c0a031f5cf5bce68"
     },
+    "PDFFrameRendering": {
+      "imports": [
+        "GraphicsCore",
+        "PDF"
+      ],
+      "internal": [],
+      "package": "PDF",
+      "sha256": "c7b03fb2863a8d684df01f529efea8854c2fe7d63f4bec22d6964453f3c9e4f4"
+    },
     "PDFKitInteraction": {
       "imports": [
         "PDF",
@@ -179,21 +188,12 @@
     "PDFMetalRenderer": {
       "imports": [
         "Metal",
-        "PDFRenderer",
+        "PDFFrameRendering",
         "QuartzCore"
       ],
       "internal": [],
       "package": "PDF",
-      "sha256": "feb2e284156cd56b6ca1253cd1b90d9460a9b67af5a471ddad70267098410179"
-    },
-    "PDFRenderer": {
-      "imports": [
-        "GraphicsCore",
-        "PDF"
-      ],
-      "internal": [],
-      "package": "PDF",
-      "sha256": "8902031a3a5d90f8457a20e138453d75e1973aa2c67874ca4fc8907830708abf"
+      "sha256": "b20d154ad847adf2089060603933838da6a20dfd27c4e068b8fed2ece6c4489c"
     },
     "SVG": {
       "imports": [
@@ -205,7 +205,7 @@
       "package": "SVG",
       "sha256": "36e2a276fcf2d8346ba27dcda8ddd2c5f6569d47a2ef3fa369b5e03c726e9cfb"
     },
-    "SVGMVGRenderer": {
+    "SVGRenderer": {
       "imports": [
         "GraphicsCore",
         "MVG",
@@ -214,7 +214,7 @@
       ],
       "internal": [],
       "package": "MVG",
-      "sha256": "5cc098de3ef26751019c401f3f00cecccd9461d536d28a813d7c8969cd88c142"
+      "sha256": "ba1500d0bb6b9b49446dbf0a9b8668d3b825fd7a2b5ad43e6b320f0d76810421"
     },
     "SVGSystemRenderer": {
       "imports": [

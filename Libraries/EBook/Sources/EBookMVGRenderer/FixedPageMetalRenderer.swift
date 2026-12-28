@@ -3,7 +3,7 @@ import GraphicsCore
 import Metal
 import os
 @_spi(EBook) import MVG
-import SVGMVGRenderer
+import SVGRenderer
 @_spi(Reader) import EBookRenderer
 import EBookLayout
 @_spi(Reader) import EBook

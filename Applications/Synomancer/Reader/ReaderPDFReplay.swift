@@ -1,10 +1,10 @@
-#if canImport(PDFMVGRenderer)
+#if canImport(PDFRenderer)
     import MetalKit
     import PDFKit
     import class PDFKit.PDFPage
     import class PDFKit.PDFAnnotation
     import enum PDFKit.PDFDisplayBox
-    import PDFMVGRenderer
+    import PDFRenderer
     import SwiftUI
 
     /// Keep PDFView's layout, navigation and hit testing. Only the visible base

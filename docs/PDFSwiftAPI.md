@@ -1,6 +1,6 @@
 # PDF Swift 源码兼容接口
 
-在 SwiftPM 中添加本地包 `Libraries/PDF`，在调用方目标的 `dependencies` 中声明 `.product(name: "PDFCore", package: "PDF")`。阅读、批注和保存只需该产品。使用 SwiftUI 的 `PDFViewer` 时再引入 `Libraries/PDFMVGRenderer` 包的 `PDFMVGRenderer` 产品。
+在 SwiftPM 中添加本地包 `Libraries/PDF`，在调用方目标的 `dependencies` 中声明 `.product(name: "PDFCore", package: "PDF")`。阅读、批注和保存只需该产品。绘制页面时引入 `Libraries/MVG` 包的 `PDFRenderer` 产品。SwiftUI 阅读器使用同一个包里的 `PDFViewer` 产品。
 
 在仅使用下列接口的 Swift 文件中，把 `import PDFKit` 改为 `import PDFCore`。同时链接两个模块时，用 `PDFKit.PDFDocument` 或 `PDFCore.PDFDocument` 指定类型。自研模块没有系统 PDFKit 的二进制或 Objective-C 类身份。
 

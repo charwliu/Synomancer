@@ -52,7 +52,7 @@ let package = Package(
         ]),
         .target(name: "EBookMVGRenderer", dependencies: [
             "EBook", "EBookLayout", "EBookRenderer", "GraphicsCore",
-            .product(name: "MVG", package: "MVG"), .product(name: "SVGMVGRenderer", package: "MVG")
+            .product(name: "MVG", package: "MVG"), .product(name: "SVGRenderer", package: "MVG")
         ]),
         .testTarget(name: "EBookTests",
                     dependencies: ["GraphicsCore", "EBook", "BookCompression", "EBookStyles", "EBookLayout",

@@ -29,7 +29,7 @@ MODULES = {
     "MarkdownRenderer": ("SwiftMarkdown", "SwiftMarkdown GraphicsCore"),
     "MarkdownSystemRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MathSystemRenderer"),
     "PDF": ("PDF", "GraphicsCore"),
-    "PDFRenderer": ("PDF", "PDF GraphicsCore"),
+    "PDFFrameRendering": ("PDF", "PDF GraphicsCore"),
     "PDFKitInteraction": ("PDF", "PDFKit PDF"),
     "EBook": ("EBook", "GraphicsCore SVG SwiftMath"),
     "EBookRenderer": ("EBook", "EBook"),
@@ -39,12 +39,12 @@ MODULES = {
     "SwiftTextPDF": ("SwiftText", "SwiftText SwiftTextProjection PDF GraphicsCore"),
     "SwiftTextEBook": ("SwiftText", "SwiftText SwiftTextProjection EBook"),
     "SwiftTextMarkdown": ("SwiftText", "SwiftText SwiftTextProjection SwiftMarkdown"),
-    "PDFMetalRenderer": ("PDF", "PDFRenderer Metal QuartzCore"),
+    "PDFMetalRenderer": ("PDF", "PDFFrameRendering Metal QuartzCore"),
     "MVG": ("MVG", "Foundation CoreGraphics GraphicsCoreHB Metal GraphicsCore"),
-    "SVGMVGRenderer": ("MVG", "MVG SVG SVGHBRenderer GraphicsCore"),
+    "SVGRenderer": ("MVG", "MVG SVG SVGHBRenderer GraphicsCore"),
     "MathMVGRenderer": ("SwiftMath", "SwiftMath MVG"),
     "MarkdownMVGRenderer": ("SwiftMarkdown", "SwiftMarkdown MarkdownRenderer GraphicsCore MVG MathMVGRenderer"),
-    "EBookMVGRenderer": ("EBook", "EBookRenderer EBook GraphicsCore MVG SVGMVGRenderer MathMVGRenderer"),
+    "EBookMVGRenderer": ("EBook", "EBookRenderer EBook GraphicsCore MVG SVGRenderer MathMVGRenderer"),
 }
 # These SwiftPM modules are checked from their real SDK symbol graphs. Their
 # public APIs include Clang-backed types which are not stubbed in the models.
@@ -98,7 +98,7 @@ PROBES = [
     ("SwiftText", "func bad(_ c: TextChunk) { _ = c.anchor.utf8 }", None),
     ("SwiftTextProjection", "let block = TextBlock()", "missing argument"),
     ("PDF", "let line = PDFTextLine()", "inaccessible"),
-    ("PDFRenderer", "func bad(_ f: PDFFrameRequest) { f.quality = .preview }", "cannot assign"),
+    ("PDFFrameRendering", "func bad(_ f: PDFFrameRequest) { f.quality = .preview }", "cannot assign"),
     ("SwiftMarkdown", "func bad(_ d: MarkdownDocument) throws { _ = try d.applying([0]) }", "cannot convert"),
     ("SwiftMarkdown", "let result = MarkdownEditResult()", "inaccessible"),
     ("SwiftMath", "let node = MathNode()", "inaccessible"),
@@ -171,6 +171,11 @@ def check_graph():
             products["GraphicsCoreHB"] = SHIPPED["GraphicsCoreHB"]
         elif name == "SVG":
             products["SVGHBRenderer"] = SHIPPED["SVGHBRenderer"]
+        elif name == "PDF":
+            products["PDFCore"] = ("PDF", "GraphicsCore GraphicsCoreCG GraphicsCoreHB")
+        elif name == "MVG":
+            products["PDFRenderer"] = ("MVG", "MVG PDFCore GraphicsCore GraphicsCoreCG")
+            products["PDFViewer"] = ("MVG", "PDFRenderer PDFCore")
     owners = {name: entry[0] for name, entry in products.items()}
     graph = {package: set() for package in owners.values()}
     seen = set()
@@ -315,7 +320,7 @@ def verify_mvg(work, sdk_dir, target, cmd):
                         *[arg for folder in imports for arg in ("-I", folder)]], cwd=work, check=True)
         return read_mvg_graph(directory, name)
 
-    for name in ("MVG", "SVGMVGRenderer"):
+    for name in ("MVG", "SVGRenderer"):
         subprocess.run([*cmd, "-I", model, "-I", work, *[arg for folder in paths for arg in ("-I", folder)], "-emit-module", "-module-name", name, "-package-name", "MVG",
                         "-emit-module-path", model / f"{name}.swiftmodule", work / f"{name}.swift"],
                        cwd=work, check=True)
@@ -385,7 +390,7 @@ def verify(sdk, target, modules, root):
         src.write_text(source)
         if name == "MVG":
             continue  # Compile both declarations together before loading either product.
-        if name == "SVGMVGRenderer":
+        if name == "SVGRenderer":
             folders, shipped = verify_mvg(work, sdk_dir, target, base_cmd)
             for folder in folders:
                 cmd.extend(["-I", str(folder)])

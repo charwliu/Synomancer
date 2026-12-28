@@ -2,7 +2,8 @@ import CoreGraphics
 import ImageIO
 import Metal
 import PDFCatalogCore
-@testable import PDFMVGRenderer
+@testable import PDFRenderer
+@testable import PDFViewer
 import XCTest
 
 @testable @_spi(PDFRendering) import PDFCore

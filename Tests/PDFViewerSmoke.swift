@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
-import PDFMVGRenderer
+import PDFRenderer
+import PDFViewer
 import SwiftUI
 
 private struct CommandKey: PreferenceKey {

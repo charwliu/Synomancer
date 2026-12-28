@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import CoreText
 import Metal
-import PDFMVGRenderer
+import PDFRenderer
 
 // Only the host's error type is stubbed. Compile the actual recognition
 // implementation in isolation and audit the executable for PDFKit imports.

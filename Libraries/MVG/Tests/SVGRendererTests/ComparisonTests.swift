@@ -6,7 +6,7 @@ import GraphicsCore
 import GraphicsCoreHB
 import SVG
 import SVGSystemRenderer
-import SVGMVGRenderer
+import SVGRenderer
 import XCTest
 @testable import MVG
 

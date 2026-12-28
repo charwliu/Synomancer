@@ -2,8 +2,8 @@
 # One process per file, scale and backend. Keep reference pixels and text local.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-swift build --package-path Libraries/PDFMVGRenderer -c release --product PDFBench --jobs 5
-bench=Libraries/PDFMVGRenderer/.build/release/PDFBench
+swift build --package-path Libraries/MVG -c release --product PDFBench --jobs 5
+bench=Libraries/MVG/.build/release/PDFBench
 out=.build/PDFReplayQA
 status=0
 if [[ ! -d output/pdf ]] || ! compgen -G "output/pdf/*.pdf" >/dev/null; then

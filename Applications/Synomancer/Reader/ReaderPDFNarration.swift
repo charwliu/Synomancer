@@ -164,8 +164,9 @@ actor ReaderPDFNarration {
     }
 }
 
-#if canImport(PDFMVGRenderer) && !READER_LIBRARY_TESTS
-import PDFMVGRenderer
+#if canImport(PDFViewer) && !READER_LIBRARY_TESTS
+import PDFRenderer
+import PDFViewer
 import SwiftUI
 
 struct ReaderNarratedPDF: View {

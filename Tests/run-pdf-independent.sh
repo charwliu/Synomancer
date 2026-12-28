@@ -8,18 +8,18 @@ if (( ${#files[@]} == 0 )); then
     echo "Missing output/pdf/*.pdf" >&2
     exit 1
 fi
-pkg=Libraries/PDFMVGRenderer
+pkg=Libraries/MVG
 mkdir -p .build/PDFReplayQA
 out=$(mktemp -d "$PWD/.build/PDFReplayQA/edits.XXXXXX")
 PDF_PRINT_SAMPLES="$(cd output/pdf && pwd -P)" PDF_PRINT_OUTPUT="$out" \
-    swift test --package-path "$pkg" -c release --jobs 5
+    swift test --package-path "$pkg" -c release --jobs 5 --filter PDFProgramTests
 swift build --package-path "$pkg" -c release --jobs 5
 build=$PWD/$pkg/.build
 bin=$build/release
 # Compile the client independently of the Quartz/PDFKit comparison executable.
 # Link only current targets, even when SwiftPM leaves objects from a renamed module.
 core=("$bin"/{CHarfBuzz,CRasterCodec,CTextBoundary,GraphicsCore,GraphicsCoreCG,GraphicsCoreHB,PDFCatalogCore,PDFLabelCore,PDFObjectStore,PDFCore}.o)
-viewer=("${core[@]}" "$bin"/{MVG,PDFMVGRenderer}.o)
+viewer=("${core[@]}" "$bin"/{MVG,PDFRenderer,PDFViewer}.o)
 flags=()
 for path in "$build"/out/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; do
     case "$(basename "$path")" in

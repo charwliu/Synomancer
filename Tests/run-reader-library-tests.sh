@@ -67,8 +67,8 @@ import Foundation
 extension Bundle { static var module: Bundle { .main } }
 SWIFT
 build_reader_module "$module_dir" MVG MVG "${module_flags[@]}" "$module_dir/MVGResources.swift"
-build_reader_module "$module_dir" PDFMVGRenderer PDFMVGRenderer "${module_flags[@]}"
-ebook_flags+=("$module_dir/libMVG.a" "$module_dir/libPDFMVGRenderer.a")
+build_reader_module "$module_dir" MVG PDFRenderer "${module_flags[@]}"
+ebook_flags+=("$module_dir/libMVG.a" "$module_dir/libPDFRenderer.a")
 for module in SwiftMarkdown PDF; do
     build_reader_module "$module_dir" "$module" "$module" "${module_flags[@]}"
     ebook_flags+=("$module_dir/lib$module.a")

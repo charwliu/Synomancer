@@ -4,7 +4,7 @@ import SVGHBRenderer
 import MVG
 import Metal
 import SVG
-import SVGMVGRenderer
+import SVGRenderer
 
 private func recordHarfBuzz(_ source: SVGDocument, text: String, request: FontRequest) throws {
     let fonts = try HBSystemFonts.shared.fonts(for: text, families: request.descriptor.families)

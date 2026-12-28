@@ -8,8 +8,9 @@ import class PDFKit.PDFDocument
 import class PDFKit.PDFPage
 import class PDFKit.PDFSelection
 import class PDFKit.PDFAnnotation
-#if canImport(PDFMVGRenderer)
-import PDFMVGRenderer
+#if canImport(PDFViewer)
+import PDFRenderer
+import PDFViewer
 #endif
 import SwiftUI
 import Translation
@@ -734,7 +735,7 @@ struct ReaderPDFView: View {
     @AppStorage("reader.pdf.gridShowsPageSize") private var gridShowsPageSize = false
     @AppStorage("reader.pdf.pinsToolbar") private var pinsToolbar = true
     #endif
-    #if canImport(PDFMVGRenderer)
+    #if canImport(PDFViewer)
     @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
 
     @AppStorage("reader.pdf.openIndependentCopy") private var openIndependentCopy = true
@@ -1594,7 +1595,7 @@ struct ReaderPDFView: View {
     }
 
     private var printCommand: ReaderPrintKey.Value? {
-        #if canImport(PDFMVGRenderer)
+        #if canImport(PDFViewer)
         guard independentCopy == nil else { return nil }
         #endif
         guard canPrint else { return nil }
@@ -1850,7 +1851,7 @@ struct ReaderPDFView: View {
 
     var body: some View {
         presentedDocument
-        #if canImport(PDFMVGRenderer)
+        #if canImport(PDFViewer)
         .sheet(item: $independentCopy) { request in
             PDFViewer(file: request.source, initialPage: request.page,
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in independentCopy = nil }
@@ -2169,7 +2170,7 @@ struct ReaderPDFView: View {
 
     private var pdfSurface: some View {
         let surface = platformPDFView
-            #if canImport(PDFMVGRenderer)
+            #if canImport(PDFViewer)
             .onChange(of: drawingBackend, initial: true) { prior, choice in
                 if prior != choice && choice == .mvg { PDFMetalDocument.prewarm() }
                 pdfView.usesPDFReplay = choice == .mvg
@@ -5167,7 +5168,7 @@ struct ReaderPDFView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Layout Options").font(.headline)
-                #if canImport(PDFMVGRenderer)
+                #if canImport(PDFViewer)
                 drawingPicker.pickerStyle(.segmented)
                 independentEditorButton
                 #endif
@@ -5678,7 +5679,7 @@ struct ReaderPDFView: View {
 
     @ViewBuilder
     private var displayOptionsActions: some View {
-        #if canImport(PDFMVGRenderer)
+        #if canImport(PDFViewer)
         drawingPicker
         independentEditorButton
         #endif
@@ -10219,7 +10220,7 @@ struct ReaderPDFView: View {
     }
 
     private func load(selectedBook: ReaderBook? = nil) {
-        #if canImport(PDFMVGRenderer)
+        #if canImport(PDFViewer)
         if drawingBackend == .mvg { PDFMetalDocument.prewarm() }
         #endif
         guard let value = PDFDocument(url: file) else { loadFailed = true; return }

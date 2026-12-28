@@ -1,6 +1,7 @@
 import OSLog
-#if canImport(PDFMVGRenderer)
-import PDFMVGRenderer
+#if canImport(PDFViewer)
+import PDFRenderer
+import PDFViewer
 #endif
 import SwiftUI
 
@@ -82,7 +83,7 @@ struct ReaderBookView: View {
     @State private var cloud = ReaderCloudController.shared
     @State private var loadedRevision: UUID?
     @State private var loadID = UUID()
-    #if canImport(PDFMVGRenderer)
+    #if canImport(PDFViewer)
     @Environment(\.dismiss) private var dismiss
     @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.quartz
@@ -118,7 +119,7 @@ struct ReaderBookView: View {
         return request.payload.location
     }
 
-    #if canImport(PDFMVGRenderer)
+    #if canImport(PDFViewer)
     private func independentIndex(_ location: ReaderLocation?) -> Int? {
         guard let location else { return nil }
         if let independentPages { return independentPages.index(for: location) }
@@ -184,7 +185,7 @@ struct ReaderBookView: View {
     #endif
 
     @ViewBuilder private func pdfReader(file: URL, book: ReaderBook) -> some View {
-        #if canImport(PDFMVGRenderer)
+        #if canImport(PDFViewer)
         // Library notifications may change the selected revision while a
         // document is dirty. Keep reads and writes bound to the opened edition.
         if let book = independentBook {
@@ -367,7 +368,7 @@ struct ReaderBookView: View {
                             await load()
                             return
                         }
-                        #if canImport(PDFMVGRenderer)
+                        #if canImport(PDFViewer)
                         if let opened = independentBook, opened.pdfRevisionID != state.book.pdfRevisionID {
                             lastPosition = nil
                         }
@@ -554,7 +555,7 @@ struct ReaderBookView: View {
     }
 
     private func load(keepingEdition: Bool = false) async {
-        #if canImport(PDFMVGRenderer)
+        #if canImport(PDFViewer)
         let preferCopy = opensIndependently
         let prepareMetal = drawingBackend == .mvg
         if prepareMetal && openingTab?.format == .pdf { PDFMetalDocument.prewarm() }
@@ -596,7 +597,7 @@ struct ReaderBookView: View {
                 guard isCurrentLoad() else { return }
             }
             let prepared = try await resolvedLibrary.prepareReading(bookID) { [cloud] target, edition in
-                #if canImport(PDFMVGRenderer)
+                #if canImport(PDFViewer)
                 if prepareMetal && target.format == .pdf { PDFMetalDocument.prewarm() }
                 #endif
                 if resolvedLibrary.opensExternalFile { return try await resolvedLibrary.originalForReading(target) }
@@ -618,7 +619,7 @@ struct ReaderBookView: View {
                 }
                 guard isCurrentLoad() else { return }
             }
-            #if canImport(PDFMVGRenderer)
+            #if canImport(PDFViewer)
             let independent = preferCopy && prepared.book.format == .pdf
             var revisionPages: [String]?
             if independent, let id = prepared.book.pdfRevisionID {
@@ -643,7 +644,7 @@ struct ReaderBookView: View {
                 openingPosition = nil
                 beginPositionBranch(.init(current: prepared.book.primaryPosition))
             }
-            #if canImport(PDFMVGRenderer)
+            #if canImport(PDFViewer)
             // Snapshot the setting once. Changes in another tab must not close
             // a live editor. The immutable page order belongs to this revision.
             independentPages = revisionPages.map(ReaderPDFPageOrder.init)
@@ -676,7 +677,7 @@ struct ReaderBookView: View {
     }
 
     private func closeReader() {
-        #if canImport(PDFMVGRenderer)
+        #if canImport(PDFViewer)
         independentBook = nil
         independentPages = nil
         showPDFBookmarks = false

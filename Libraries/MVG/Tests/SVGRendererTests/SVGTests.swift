@@ -5,7 +5,7 @@ import ImageIO
 import XCTest
 import SVG
 import SVGSystemRenderer
-import SVGMVGRenderer
+import SVGRenderer
 import GraphicsCore
 import GraphicsCoreHB
 @testable import MVG

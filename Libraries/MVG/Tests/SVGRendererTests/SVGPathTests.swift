@@ -3,7 +3,7 @@ import ImageIO
 import Metal
 import XCTest
 
-import SVGMVGRenderer
+import SVGRenderer
 @testable import MVG
 
 final class SVGPathTests: XCTestCase {

@@ -2,7 +2,7 @@
 
 **首版接口**　[九包接口契约](../GraphicsContracts.md) · Swift 6 · macOS 14 / iOS 17
 
-目标是逐步承接现有 Reader 的 PDF 能力。PDF 内部分 PDFCore、PDFDocument、PDFLayout、PDFText、PDFSearch、PDFAnnotation、PDFEditing。原生解码通过内部 Apple 适配层完成。PDFRenderer 定义帧请求，PDFMetalRenderer 承接现有 Metal 路径。PDFKitInteraction 只负责原生交互。[独立 PDF 引擎与 MVG 绘制](#独立-pdf-引擎与-mvg-绘制)说明增量演进方案。首版冻结接口继续有效。
+目标是逐步承接现有 Reader 的 PDF 能力。PDF 内部分 PDFCore、PDFDocument、PDFLayout、PDFText、PDFSearch、PDFAnnotation、PDFEditing。原生解码通过内部 Apple 适配层完成。PDFFrameRendering 定义帧请求，PDFMetalRenderer 承接现有 Metal 路径。PDFKitInteraction 只负责原生交互。[独立 PDF 引擎与 MVG 绘制](#独立-pdf-引擎与-mvg-绘制)说明增量演进方案。首版冻结接口继续有效。
 
 [从文档修订到显示帧](#从文档修订到显示帧) · [独立 PDF 引擎与 MVG 绘制](#独立-pdf-引擎与-mvg-绘制) · [分阶段验收](#分阶段验收) · [冻结接口](#冻结接口) · [迁移验收](#迁移验收) · [实施进展](#实施进展)
 
@@ -37,11 +37,11 @@
 | PDFInterpreter、PDFFonts | 消费事件，生成有序页面命令、资源表和字形记录 | 只依赖文档值与 GraphicsCore。解析器不接收绘制回调 |
 | PDFText、PDFSearch | 从字形记录、结构树和 OCR 区域生成 PDFPageText、命中与选区 | 不访问纹理，不通过图像识别替代已有文本 |
 | PDFAnnotation、PDFEditing、PDFWriter | 管理外观、变更事务、版本及导出 | 不从像素重建源文件或可编辑内容 |
-| PDFRenderer、PDFMetalRenderer | 验证帧请求并管理现有 Quartz 底图及 Metal 呈现 | 保留不含 MVG 的独立构建，作为迁移期对照 |
-| PDFMVGRenderer | 将页面命令录入 MVGRecorder，编译、分块重放至 Metal | 可选适配包，当前依赖 PDFCore、GraphicsCore 和 MVG。禁止反向依赖 |
+| PDFFrameRendering、PDFMetalRenderer | 验证帧请求并管理现有 Quartz 底图及 Metal 呈现 | 保留不含 MVG 的独立构建，作为迁移期对照 |
+| PDFRenderer | 将页面命令录入 MVGRecorder，编译、分块重放至 Metal | MVG 包的独立目标，依赖 PDFCore、GraphicsCore 和 MVG。禁止反向依赖 |
 | PDFViewer、PDFKitInteraction | 前者按视口自行命中和管理手势，后者在过渡期连接 PDFView | 宿主在主线程选择一个交互实现，正文只呈现一次 |
 
-[九包接口契约](../GraphicsContracts.md)要求现有 PDF Metal 客户端在没有 MVG 的目录里通过编译。首选相邻的独立 SwiftPM 适配包承载 PDFMVGRenderer，由应用组合，避免基础包解析 MVG 及其本地依赖。跨包只传不可变值和带生命周期的资源句柄，不能依赖 Swift 的 `package` 可见性穿透两个包。实施前单独评审页面命令的只读 SPI、资源租约和新的构建客户端。若调整公开依赖，须一起更新契约图、验证器和冻结清单。本提案不更改已冻结声明。
+[九包接口契约](../GraphicsContracts.md)要求现有 PDF Metal 客户端在没有 MVG 的目录里通过编译。PDF 包提供独立的 PDFCore。MVG 包中的 PDFRenderer 依赖 PDFCore 和 MVG，PDFViewer 在此基础上提供 SwiftUI 阅读器。PDFFrameRendering 是独立帧请求的契约名称。
 
 ### 一页只解释一次
 
@@ -124,7 +124,7 @@ PDFWriter 从对象及变更记录导出。普通批注和旋转先支持副本�
 | 阶段 | 交付与退出条件 |
 | --- | --- |
 | P0 基线 | 固定同一源修订、页键、裁切、倍率、颜色和批注。保存系统输出、文字及资源统计，区分现有代码和冻结目标 |
-| P1 直接绘制 | CGPDF 适配器、页面命令、PDFMVGRenderer、两种后端切换。严格模式覆盖首阶段矩阵，未支持项可定位，旧 Metal 客户端在没有 MVG 的目录仍可编译 |
+| P1 直接绘制 | CGPDF 适配器、页面命令、PDFRenderer、两种后端切换。严格模式覆盖首阶段矩阵，未支持项可定位，旧 Metal 客户端在没有 MVG 的目录仍可编译 |
 | P2 独立阅读 | 文字索引、搜索、跨页选择、批注、表单和 PDFViewer 逐项对齐。移除 PDFKitInteraction 依赖后，独立阅读客户端不导入或链接 PDFKit，仍可使用 CGPDF |
 | P3 独立解码 | 同一批文档用两套解码器比较页树、资源、文字映射和绘制结果。独立客户端在移除 Apple 解码适配器后不引用 CGPDF 解析和 Quartz 页面栅格化入口 |
 | P4 独立写回 | 保存与重开、未知对象保留、批注外观、权限和失败原子性通过验证。全部宿主调用点迁移后再删除旧适配器，单独审查应用及扩展的链接清单 |
@@ -260,7 +260,7 @@ lines 按逻辑阅读序排列，跨栏标题单独成组。column 在每个分�
 ### 帧提交和原生交互
 
 ```swift
-// Module: PDFRenderer
+// Module: PDFFrameRendering
 import PDF
 import GraphicsCore
 
@@ -306,7 +306,7 @@ public protocol PDFPresenter: Sendable {
 
 ```swift
 // Module: PDFMetalRenderer
-import PDFRenderer
+import PDFFrameRendering
 import Metal
 import QuartzCore
 
@@ -350,7 +350,7 @@ import PDF
 
 ### P2 与 P4 的文件编辑会话
 
-[PDFViewer](../PDFMVGRenderer/Sources/PDFMVGRenderer/PDFViewer.swift) 持有一份不可变阅读快照和一个编辑会话。阅读、选词、跨页拖选、搜索与批注使用从 1 开始的页码，坐标以裁切和旋转后的页面左上角为原点。字符位置只对创建它的修订有效。点击目录和链接可以跳到页对象对应的当前页，外部链接只开放 HTTP 与 HTTPS，由用户点击打开。选择 MVG 时绘制失败直接报告错误，不自动切换到 Quartz。
+[PDFViewer](../MVG/Sources/PDFViewer/PDFViewer.swift) 持有一份不可变阅读快照和一个编辑会话。阅读、选词、跨页拖选、搜索与批注使用从 1 开始的页码，坐标以裁切和旋转后的页面左上角为原点。字符位置只对创建它的修订有效。点击目录和链接可以跳到页对象对应的当前页，外部链接只开放 HTTP 与 HTTPS，由用户点击打开。选择 MVG 时绘制失败直接报告错误，不自动切换到 Quartz。
 
 [PDFLabelCore](Sources/PDFLabelCore/PDFPageLabels.swift) 解析页码树，旧阅读器与独立阅读器共享解析规则。独立阅读器的页码按钮打开当前绘制后端生成的缩略图，输入物理页序或完整印刷页码可筛选。页码重复或印刷页码与物理页序冲突时列出全部匹配页。无效页码树不阻止按物理页序阅读。
 
@@ -414,7 +414,7 @@ import PDF
 
 [独立阅读器朗读](../../Applications/Synomancer/Reader/ReaderPDFNarration.swift) 从当前修订按页提取正文和已写入的 OCR 文字。禁止复制的文档不开放朗读。可从本页连续朗读，或只朗读当前选区。跨页选区按页裁剪，跳过没有文字的页面。SwiftText 按句子或段落分段，按语言切分。选区的 UTF-8 字节范围转换到朗读流的 UTF-16 位置，字形位置使用页面左上角坐标，横排和旋转文字分别合并相邻字框。宿主负责播放、暂停、继续和停止。独立窗口单独绘制朗读高亮，离开窗口或修改修订会停止该会话。当前按内容流顺序阅读，未套用旧窗口的图表和重复页眉过滤。运行 `bash Tests/run-reader-library-tests.sh --pdf-independent-narration output/pdf/*.pdf` 检查中文样书的文字与高亮位置。窗口检查模拟播放状态，验证跟随和清除高亮。
 
-[独立阅读器打印](../PDFMVGRenderer/Sources/PDFMVGRenderer/ViewerPrinting.swift) 使用当前修订，包括未保存的编辑。Mac 工具栏与文件菜单共享活动标签页的命令。普通文档在内存中把带有打印标记且未隐藏的静态批注外观合并进页面内容，保留页面矢量指令。合并后的内部数据含旧版本，只对系统打印上下文绘制指定页，不把原始字节交给打印服务。无法生成所需外观或无法安全合并时报告错误。
+[独立阅读器打印](../MVG/Sources/PDFViewer/ViewerPrinting.swift) 使用当前修订，包括未保存的编辑。Mac 工具栏与文件菜单共享活动标签页的命令。普通文档在内存中把带有打印标记且未隐藏的静态批注外观合并进页面内容，保留页面矢量指令。合并后的内部数据含旧版本，只对系统打印上下文绘制指定页，不把原始字节交给打印服务。无法生成所需外观或无法安全合并时报告错误。
 
 只读文档（包括加密或受保护的表单）先检查打印权限，允许打印时使用 MVG 逐页生成最高 150 dpi 的图像，长边最多 4096 像素，每页最多约 1200 万像素。打印用的 PDF 缓存在内存中，按页检查 256 MiB 上限。屏幕、打印和识别的批注规则分别参与 MVG 缓存匹配。禁止打印时不提供命令，准备阶段也会拒绝。
 
@@ -462,7 +462,7 @@ import PDF
 
 书库的跨文档插页使用 [PageInsertion](Sources/PDFObjectStore/PageInsertion.swift) 复制另一份文档的全部页面和引用对象。先为页面保留编号，再按引用复制资源、批注和表单，循环引用与共享资源沿用同一份编号映射。流数据按声明的长度原样复制，支持间接长度。导入页保留自己的继承属性，命名目标转换为指向新页面的显式跳转，重建组合页码标签。表单根字段同名时为导入字段分配独立名称。保留宿主目录和打开动作，不导入另一份文档的目录和打开动作。不同表单的默认资源冲突尚未全面处理。结构树、文章线程及外部文件流等不支持的结构会限制插入。旧窗口的剪贴板仍有 PDFKit 路径。运行 `bash Tests/run-reader-library-tests.sh --pdf-insertion output/pdf/*.pdf` 检查样书、链接参数、标签、表单和队列重开。
 
-[PDFEditingDocument](Sources/PDFCore/Editing.swift) 要求调用方提供当前修订 ID。写入先通过 [PDFObjectStore](Sources/PDFObjectStore) 解析交叉引用和页树，按对象追加修改，再用对象解析器和 CGPDF 重开校验。验证成功才发布新修订。撤销和重做复用增量数据，导出通过系统文件选择器保存副本。
+[PDFEditingDocument](Sources/PDFCore/Editing.swift) 要求调用方提供当前修订 ID。写入先通过 [PDFObjectStore](Sources/PDFObjectStore/ObjectStore.swift) 解析交叉引用和页树，按对象追加修改，再用对象解析器和 CGPDF 重开校验。验证成功才发布新修订。撤销和重做复用增量数据，导出通过系统文件选择器保存副本。
 
 - 支持高亮、下划线、波浪下划线、删除线、便签、墨迹、矩形、椭圆、直线、箭头、折线、多边形、可见文字框，以及有限的文本字段和复选框。文字外观使用 HB 字形轮廓，语义文字保留在批注内容或字段值中。修改文字框不会替换原页面正文。
 - 图形工具支持拖画椭圆、直线和开放箭头。折线与多边形逐点绘制，可撤回末点或取消，确认后生成一条批注。保存时同时写入标准几何字段和矢量外观流，批注可添加说明、移动、删除和打印。带有自定义路径或测量数据的批注不支持平移。
@@ -478,13 +478,13 @@ import PDF
 
 [PDF 包](Package.swift) 提供 PDFCore、PDFCatalogCore、PDFLabelCore 和旧阅读器使用的 PDF 产品。PDFObjectStore 是包内目标。PDFCore 的独立调用方只需检出 PDF 和 GraphicsCore 两个包。运行 `bash Tests/run-pdf-core.sh` 可在隔离目录验证这一依赖关系、保存重开和 PDFKit 链接检查。
 
-[PDFMVGRenderer](../PDFMVGRenderer/Package.swift) 是可选的本地 Swift 包。它通过 PDFRendering SPI 访问页面命令缓存、批注模式和打印操作。PDFCore 通过 CGPDF 读取对象和解码内容流，受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。JPEG 通过 ImageIO 和 Accelerate 解码。未指定 Decode 的 8 位 ICC 灰度与 RGB 图像可直接转换为 sRGB 上传到 MVG。图像 Intent 优先于图形状态中的 ri。图像和画笔共享页内 ICC 缓存和预算。独立阅读器提供页面标签、链接和批注编辑，旧阅读器的交互仍依赖 PDFKit。
+[PDFRenderer](../MVG/Package.swift) 是 MVG 包的可选渲染产品。它通过 PDFRendering SPI 访问页面命令缓存、批注模式和打印操作。PDFCore 通过 CGPDF 读取对象和解码内容流，受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。JPEG 通过 ImageIO 和 Accelerate 解码。未指定 Decode 的 8 位 ICC 灰度与 RGB 图像可直接转换为 sRGB 上传到 MVG。图像 Intent 优先于图形状态中的 ri。图像和画笔共享页内 ICC 缓存和预算。独立阅读器提供页面标签、链接和批注编辑，旧阅读器的交互仍依赖 PDFKit。
 
 PDFMetalDocument 按修订持有文档，按页码、裁切框、旋转和输出像素尺寸缓存最近一页的编译结果。MVG 直接栅格化路径与源图像。两个库 target 都不导入 PDFKit 或 Core Text。旧 PDF 包仍可单独构建。阅读器的 PDF Rendering 设置默认 Quartz。旧阅读器选择 MVG 后，PDFView 保留布局、手势和命中，原生瓦片暂停正文绘制。视口的所有页完成后一起提交，跨页边界或大范围跳转可能短暂显示底色。不支持的指令、字体或设备错误会显示诊断并提供手动切回 Quartz 的按钮。动态表单、复杂透明组、竖排字体、Type 3、加密文件解锁和全部交互高亮尚未达到替换原路径的条件。
 
 ### P1 初版离屏基线与实测
 
-在项目根目录运行 `bash Tests/run-pdf-replay.sh`，或追加逗号分隔的页码。脚本在本地 .build/PDFReplayQA 中保存每本书的源文件 SHA-256、Quartz BGRA、系统文字、MVG BGRA 和逐页日志。运行 `swift test --package-path Libraries/PDFMVGRenderer -c release` 检查合成页和 Metal 分块。GPU 不可用时不能计为通过。
+在项目根目录运行 `bash Tests/run-pdf-replay.sh`，或追加逗号分隔的页码。脚本在本地 .build/PDFReplayQA 中保存每本书的源文件 SHA-256、Quartz BGRA、系统文字、MVG BGRA 和逐页日志。运行 `swift test --package-path Libraries/MVG -c release --filter PDFProgramTests` 检查合成页和 Metal 分块。GPU 不可用时不能计为通过。
 
 本次使用 macOS arm64 Release，依赖快照 dc43b5f8 加本次改动。《如何阅读一本书》160 页、《怎样记好笔记》77 页和《打造第二大脑》115 页均按 CropBox、原始旋转、白底和 sRGB 输出。样书无须绘制额外批注外观。每本书、倍率、后端单独启动进程。首绘包含本页准备和绘制，进程初始化单列。热绘取随后三次的中位数。MVG 计到 GPU 完成，排除测试读回与文件写入。下表按每倍率 352 页汇总，RSS 取三个进程中的最大值，包含测试缓冲。MVG 自管 GPU 峰值与 RSS 不相加。
 

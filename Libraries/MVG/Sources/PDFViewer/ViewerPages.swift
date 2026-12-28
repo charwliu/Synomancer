@@ -1,3 +1,4 @@
+import PDFRenderer
 import SwiftUI
 
 struct ViewerNumbering: Sendable {

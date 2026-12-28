@@ -1,5 +1,11 @@
 # MVG
 
+本地包同时提供 MVG、MVGCG、SVGRenderer、PDFRenderer 和 PDFViewer。SwiftPM 解析本地依赖时需要相邻的 GraphicsCore、SVG、CSS 和 PDF 目录。MVG 核心目标只依赖 GraphicsCore 和 GraphicsCoreHB。
+
+- `import SVGRenderer` 录制 SVG 场景。
+- `import PDFRenderer` 使用 `PDFMetalDocument` 绘制 PDF 页面，不必链接 SwiftUI 阅读器。
+- `import PDFViewer` 使用 SwiftUI 阅读器。文档读写可单独使用 PDF 包的 `PDFCore`。
+
 MVG 代表 Metal Vector Graphics。
 
 独立 Swift 6 Package，支持 macOS 14 和 iOS 17 及以上。可在 Xcode 中添加本地包，也可以在宿主的 Package.swift 中使用 `.package(path: "Libraries/MVG")` 并将产品 `MVG` 加入目标依赖。运行需要 Metal 设备。
@@ -89,7 +95,7 @@ let rgba = try VectorRenderer.snapshotBytes(texture)
 
 若需 CGImage 快照或从 CGPath 导入路径，请额外链接并导入 MVGCG，使用 VectorRenderer.snapshot 或 VectorPath.init。
 
-坐标原点在左上，向下为正。输入颜色使用直通 RGBA，分量范围为 0 到 1。输出为预乘透明度的 RGBA8 纹理。直接在 Metal 中采样可以省去最后一行 CPU 回读。图片画刷通过 `images` 数组索引同一设备的预乘纹理。文字用 `VectorPath.text(_:request:fonts:)` 获取单行 HarfBuzz 轮廓，以基线为原点，不包含位图字形。单独读写路径 d 属性需导入 SVGMVGRenderer 提供的 VectorPath 扩展。整份文档使用下文的 SVGDocument。
+坐标原点在左上，向下为正。输入颜色使用直通 RGBA，分量范围为 0 到 1。输出为预乘透明度的 RGBA8 纹理。直接在 Metal 中采样可以省去最后一行 CPU 回读。图片画刷通过 `images` 数组索引同一设备的预乘纹理。文字用 `VectorPath.text(_:request:fonts:)` 获取单行 HarfBuzz 轮廓，以基线为原点，不包含位图字形。单独读写路径 d 属性需导入 SVGRenderer 提供的 VectorPath 扩展。整份文档使用下文的 SVGDocument。
 
 首次创建渲染器会编译包内的 Metal 源码。每个串行绘制上下文复用一个渲染器，避免反复创建。VectorRenderer 同步等待 GPU 完成，建议在后台执行。输出纹理独立持有，`releaseResources()` 可清理临时缓冲区和渐变纹理。
 
@@ -152,13 +158,13 @@ func recordText(_ string: String, request: FontRequest, bounds: Rect2D,
 
 ## 静态 SVG
 
-宿主添加本地包 SVG、MVG，链接 SVG、MVG、SVGMVGRenderer。SVGDocument 接受静态 XML。宿主传入视口、资源和文字服务构建 SVGScene。单页客户端用 SVGMVGDocument 封存列表，直接录制可用 SVGRecorder.record(scene)。以下示例使用 HarfBuzz 和图片解码服务，在 Metal 绘制。
+宿主添加本地包 SVG、MVG，链接 SVG、MVG、SVGRenderer。SVGDocument 接受静态 XML。宿主传入视口、资源和文字服务构建 SVGScene。单页客户端用 SVGMVGDocument 封存列表，直接录制可用 SVGRecorder.record(scene)。以下示例使用 HarfBuzz 和图片解码服务，在 Metal 绘制。
 
 ```swift
 import Foundation
 import SVG
 import MVG
-import SVGMVGRenderer
+import SVGRenderer
 
 func drawSVG(_ data: Data, renderer: MVGRenderer) async throws -> RenderedTile {
     let document = try SVGDocument(data: data, source: "art.svg", limits: SVGLimits())

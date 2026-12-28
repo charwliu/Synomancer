@@ -5,7 +5,7 @@ import Darwin
 import Foundation
 import ImageIO
 import PDFCore
-import class PDFMVGRenderer.PDFMetalDocument
+import class PDFRenderer.PDFMetalDocument
 import Synchronization
 import UniformTypeIdentifiers
 #if os(iOS)
