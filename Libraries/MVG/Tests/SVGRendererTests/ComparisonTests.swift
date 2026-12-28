@@ -7451,6 +7451,80 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallBackgroundGaussianDiskCoverage() async throws {
+        // Convolve the directly drawn left half in Double, independently
+        // of the renderer's kernel planner, offscreen surfaces and GPU.
+        func weights(_ sigma: Int) -> [Double] {
+            guard sigma > 0 else { return [1] }
+            let radius = 3 * sigma
+            let taps = (-radius...radius).map { i in
+                exp(-0.5 * Double(i * i) / Double(sigma * sigma))
+            }
+            let sum = taps.reduce(0, +)
+            return taps.map { $0 / sum }
+        }
+        func blur(_ src: [SIMD4<Double>], _ sigma: Int, horizontal: Bool) -> [SIMD4<Double>] {
+            guard sigma > 0 else { return src }
+            let taps = weights(sigma)
+            var dst = Array(repeating: SIMD4<Double>.zero, count: src.count)
+            for i in src.indices {
+                let coord = horizontal ? i % 64 : i / 64
+                for (j, weight) in taps.enumerated() {
+                    let delta = j - taps.count / 2
+                    if (0..<64).contains(coord + delta) {
+                        dst[i] += src[i + (horizontal ? delta : delta * 64)] * weight
+                    }
+                }
+            }
+            return dst
+        }
+        for (sx, sy) in [(1, 0), (0, 1), (4, 4)] {
+            for input in ["BackgroundImage", "BackgroundAlpha"] {
+                for alpha in [1.0, 0.8] {
+                    let label = "small-background-gaussian-\(input)-\(sx)-\(sy)-\(alpha)"
+                    let drawing = try scene("""
+                    <svg width="128" height="64">
+                      <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="64">
+                        <feOffset in="\(input)" dx="64"/>
+                        <feGaussianBlur stdDeviation="\(sx) \(sy)" color-interpolation-filters="sRGB"/>
+                      </filter>
+                      <g style="isolation:isolate">
+                        <circle cx="32" cy="32" r="15" fill="#39d" fill-opacity="\(alpha)"/>
+                        <rect width="128" height="64" fill="red" filter="url(#f)"/>
+                      </g>
+                    </svg>
+                    """)
+                    let metal = try await compare(drawing, label: label, replayRegions: [
+                        PixelRegion(x: 73, y: 11, width: 35, height: 36)
+                    ])
+                    for pixels in [try system(drawing, 128, 64), metal] {
+                        let source = (0..<4096).map { i -> SIMD4<Double> in
+                            let start = (i / 64 * 128 + i % 64) * 4
+                            var rgba = SIMD4<Double>.zero
+                            for c in rgba.indices where c == 3 || input == "BackgroundImage" {
+                                rgba[c] = Double(pixels[start + c])
+                            }
+                            return rgba
+                        }
+                        let expected = blur(blur(source, sx, horizontal: true), sy, horizontal: false)
+                        var peak = [Int](repeating: 0, count: 4)
+                        for i in expected.indices {
+                            let start = (i / 64 * 128 + i % 64 + 64) * 4
+                            for c in peak.indices {
+                                let error = Int(pixels[start + c]) - Int(expected[i][c].rounded())
+                                peak[c] = max(peak[c], abs(error))
+                            }
+                        }
+                        print(label, "peak", peak)
+                        for c in peak.indices {
+                            XCTAssertLessThanOrEqual(peak[c], input == "BackgroundAlpha" && c < 3 ? 0 : 1, label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testSmallMorphologyDiskCoverage() async throws {
         let ink: SIMD4<Double> = [51, 153, 221, 255]
         for alpha in [1.0, 0.8] {

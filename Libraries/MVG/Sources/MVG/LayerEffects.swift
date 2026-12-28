@@ -197,6 +197,9 @@ extension Collection where Element == LayerFilter {
             // Min/max selects existing sample values. A coarse source edge
             // can propagate to an entire row or column of the output.
             case .morphology: return true
+            // Blur weights the same source samples. Keep their edge coverage
+            // independent of the convolution radius and offscreen padding.
+            case .gaussian: return true
             case .composite(let pass, _) where pass.scaledInput != nil: return true
             case .offset(let dx, let dy, _, let passthrough): return passthrough || dx != 0 || dy != 0
             default: return $0.combinesInputsPointwise
