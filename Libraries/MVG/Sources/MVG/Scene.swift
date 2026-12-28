@@ -42,6 +42,7 @@ public struct VectorPath: Sendable {
     var stableCoverage = false
     var patternFill = false
     var coverageInput = false
+    var pageFill = false
     var circularDash = false
     public init() {}
     mutating func reserveCapacity(_ count: Int) { commands.reserveCapacity(count) }

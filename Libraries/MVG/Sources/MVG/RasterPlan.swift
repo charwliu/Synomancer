@@ -158,6 +158,7 @@ struct RasterPlan: Sendable {
             let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas),
                                     wide: wide, atlas: atlas,
                                     patternFallbackBudget: patternFallbackBudget)
+            replay.isPage = true
             try replay.record(page)
             if directText, !wide, part == sample,
                let pass = DirectText(replay.scene, sources: replay.textures, width: part.width, height: part.height) {

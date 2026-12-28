@@ -6960,6 +6960,40 @@ extension ComparisonTests {
         }
     }
 
+    func testNestedSVGDiskAndTranslatedUseCoverage() async throws {
+        // structure/use/xlink-to-svg-element-with-x-y-on-use.svg, without
+        // the frame. The translated instance is disjoint from the original.
+        let drawing = try scene("""
+        <svg width="500" height="500" viewBox="0 0 200 200" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <svg id="s"><circle cx="50" cy="50" r="40" fill="#39d"/></svg>
+          <use xlink:href="#s" x="100" y="100"/>
+        </svg>
+        """)
+        let metal = try await compare(drawing, label: "translated-disks", replayRegions: [
+            PixelRegion(x: 37, y: 17, width: 191, height: 154),
+            PixelRegion(x: 287, y: 267, width: 191, height: 154)
+        ])
+        for pixels in [try system(drawing, 500, 500), metal] {
+            var peak = [Int](repeating: 0, count: 4)
+            for y in 0..<500 {
+                for x in 0..<500 {
+                    let center = y < 250 ? 125.0 : 375.0
+                    let area = diskCoverage(radius: 100, left: abs(Double(x) + 0.5 - center) - 0.5,
+                                            bottom: abs(Double(y) + 0.5 - center) - 0.5)
+                    for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                        let expected = Int((area * value).rounded())
+                        let error = abs(Int(pixels[4 * (500 * y + x) + c]) - expected)
+                        peak[c] = max(peak[c], error)
+                    }
+                }
+            }
+            print("translated disk peak", peak)
+            for (c, value) in [51.0, 153, 221, 255].enumerated() {
+                XCTAssertLessThanOrEqual(peak[c], Int(ceil(value * sqrt(2.0) / 16)), "channel \(c)")
+            }
+        }
+    }
+
     func testLargeCircularClipCoverage() async throws {
         // For the viewport disk, the intersections with the square have
         // offsets 150 and 200 from its center (a 3:4:5 triangle).

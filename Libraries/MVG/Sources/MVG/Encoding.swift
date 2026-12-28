@@ -472,9 +472,10 @@ private extension VectorPath {
         }
         let minimumChord: Float = 224
         var longChords = true
-        // Clip and mask layers draw disks as opaque fills. Their edges
-        // need the same precision as disks encoded directly as clips.
-        var circularCoverage = usage != .fill || coverageInput
+        // For ordinary page disks, limit the cubic quarter-circle's radial
+        // overshoot (~0.000273 R) to 1/32 pixel: chord <= 160, R <= 113.14.
+        let pageDisk = usage == .fill && pageFill
+        var circularCoverage = usage != .fill || coverageInput || pageDisk
         var from = start
         for command in commands[1...4] {
             guard case .cubic(let a, let b, let end) = command else { return 0 }
@@ -486,7 +487,8 @@ private extension VectorPath {
             let span2 = squaredSpan(chord)
             if span2 < minimumChord * minimumChord { longChords = false }
             if circularCoverage {
-                circularCoverage = span2 >= 32 * 32 && circularHandles(a - from, end - b, transform)
+                circularCoverage = span2 >= 32 * 32 && (!pageDisk || span2 <= 160 * 160)
+                    && circularHandles(a - from, end - b, transform)
             }
             from = end
         }
