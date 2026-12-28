@@ -1,4 +1,4 @@
-"""Compare ScreenCaptureKit content changes for a group of same-rate turns."""
+"""Compare ScreenCaptureKit changes or on-device Metal presentation callbacks for a group of same-rate turns."""
 import sys
 from pathlib import Path
 from statistics import median
@@ -12,16 +12,23 @@ def measure(folder):
     frames = sorted((float(t), signature) for _, t, signature in
                     (line.split() for line in lines if line.startswith("CONTENT ")))
     changes = [t for (_, a), (t, b) in zip(frames, frames[1:]) if a != b]
+    # Device callbacks with zero presentedTime have no display timestamp.
+    # Count them separately, never turn them into a gap or a successful present.
+    if not frames:
+        changes = sorted(float(line.split()[1]) for line in lines if line.startswith("PRESENT ")
+                         and float(line.split()[1]) > 0)
     starts = [float(line.split()[2]) for line in lines if line.startswith("ARROW ")]
     ends = [float(line.split()[1]) for line in lines if line.startswith("DISPATCH ")]
     samples = [int(line.split()[1]) for line in lines if line.startswith("MEM ")]
     if len(starts) != 8 or len(ends) != 8 or len(samples) != 176:
         raise ValueError(f"Missing turn samples in {folder}")
+    if any(not 0.4 <= b - a < 1 for a, b in zip(starts, starts[1:])):
+        raise ValueError(f"Interrupted turn loop in {folder}")
     peak = max([base] + samples)
     turns = []
     for start, end in zip(starts, ends):
         times = [t for t in changes if start <= t < start + .300]
-        if not times:
+        if not times or (not frames and len(times) < 2):
             raise ValueError(f"No visible change in {folder} at {start}")
         turns.append((end - start, [t - start for t in times]))
     memory = (peak, peak - base, max(0, max(samples[22:]) - max(samples[:22])))

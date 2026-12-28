@@ -72,11 +72,13 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
         clearColor = MTLClearColorMake(0, 0, 0, 0)
         #if os(iOS)
         depthStencilPixelFormat = .depth32Float
+        depthStencilStorageMode = .memoryless
         isOpaque = false
         layer.isOpaque = false
         isUserInteractionEnabled = false
         #else
         layer?.isOpaque = false
+        (layer as? CAMetalLayer)?.maximumDrawableCount = 2
         #endif
         isPaused = true
         enableSetNeedsDisplay = false
@@ -84,6 +86,21 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
     }
 
     required init(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    func reuse(_ page: ReaderTurnPage, in bounds: CGRect) {
+        frame = bounds
+        source = page
+        isHidden = false
+    }
+
+    func retire() {
+        #if os(iOS)
+        mesh = nil
+        #endif
+        isHidden = true
+        source = nil
+        destination = nil
+    }
 
     #if os(iOS)
     func present(_ mesh: ReaderPageCurlMesh) {
@@ -93,18 +110,6 @@ final class ReaderTurnMetalView: MTKView, MTKViewDelegate {
     #else
     override var isOpaque: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    func reuse(_ page: ReaderTurnPage, in bounds: CGRect) {
-        frame = bounds
-        source = page
-        isHidden = false
-    }
-
-    func retire() {
-        isHidden = true
-        source = nil
-        destination = nil
-    }
 
     func slide(by distance: CGFloat) {
         guard bounds.width > 0 else { return }

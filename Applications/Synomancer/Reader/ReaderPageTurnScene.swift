@@ -6,6 +6,10 @@ import Metal
 struct ReaderTurnPage {
     let texture: any MTLTexture
     let lease: any Sendable
+    #if os(macOS)
+    // Already published by the Metal reader. Never request a readback to turn.
+    var displayedPixels: CGImage? = nil
+    #endif
     let region: SIMD4<Float>
     let paper: SIMD4<Float>
 }

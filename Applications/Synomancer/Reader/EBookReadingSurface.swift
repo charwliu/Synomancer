@@ -2574,8 +2574,13 @@ struct EBookReadingSurface: View {
                                        options: nil)?.components ?? [1, 1, 1, 1]
         let region = SIMD4(Float(target.minX / viewport.width), Float(target.minY / viewport.height),
                            Float(target.width / viewport.width), Float(target.height / viewport.height))
-        let page = ReaderTurnPage(texture: texture, lease: frame, region: region,
-                                  paper: SIMD4(Float(rgb[0]), Float(rgb[1]), Float(rgb[2]), 1))
+        var page = ReaderTurnPage(texture: texture, lease: frame, region: region,
+                                 paper: SIMD4(Float(rgb[0]), Float(rgb[1]), Float(rgb[2]), 1))
+        #if os(macOS)
+        if let output = published, output.raster === frame, output.edits.isEmpty, output.updates == nil {
+            page.displayedPixels = output.image
+        }
+        #endif
         return ReaderMetalTurnScene(identity: identity, viewport: viewport, paper: paper, page: page)
     }
 

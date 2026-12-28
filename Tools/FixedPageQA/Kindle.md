@@ -375,3 +375,94 @@ anchor error below 0.000033 pt. No physical iPad cadence was measured.
 The signed macOS Release and unsigned generic iPad Release built successfully
 from isolated sources. The iPad build included the separate highlight guard
 fix and a fresh device speech library from the adjacent KernStride checkout.
+
+## Reusing published pages and curl surfaces (2026-12-28)
+
+Compared 98803090 with the five reader source changes in this revision in
+isolated builds. Mac command slides reuse the existing Metal page image
+when there are no patches or playback updates. Core Animation translates
+the outgoing sheet. Interactive turns still use a Metal view. On iPad
+the curl reuses its view with memoryless depth storage. Commands navigate
+through the live session immediately. Reversible drags retain the preview.
+
+Each pair below is baseline / candidate. Each build ran nine originals per
+display, eight alternating arrow commands per book, 432 timed turns total.
+Times are pooled medians from the command to dispatch return and to the
+first and last observed updates within 300 ms. These are warm same-section
+turns in the reader QA hosts. They exclude hardware input and chapter loading.
+
+| Display | Dispatch ms | First ms | Last ms | Observed fps | Estimated missed intervals | Miss rate |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mac 120 Hz | 0.42 / 0.29 | 20.55 / 18.40 | 221.61 / 222.43 | 100.2 / 109.8 | 145 of 1606 / 9 of 1617 | 9.03% / 0.56% |
+| Mac 60 Hz | 0.38 / 0.27 | 26.21 / 20.26 | 224.12 / 216.95 | 59.7 / 61.2 | 21 of 877 / 0 of 868 | 2.39% / 0% |
+| iPad Pro M5 120 Hz | 2.16 / 0.79 | 17.97 / 24.14 | 262.75 / 255.18 | 113.2 / 118.9 | 120 of 2123 / 18 of 1987 | 5.65% / 0.91% |
+
+| Display | Peak MiB | Growth over warm start MiB | Additional peak after first turn MiB |
+| --- | ---: | ---: | ---: |
+| Mac 120 Hz | 1517.8 / 1328.8 | 230.3 / 14.9 | 2.1 / 2.9 |
+| Mac 60 Hz | 1560.0 / 1322.7 | 230.0 / 14.3 | 3.6 / 1.8 |
+| iPad 120 Hz | 466.6 / 415.8 | 117.2 / 10.2 | 21.3 / 0.4 |
+
+Memory columns are independent medians of nine process footprint statistics.
+Each run sampled at the start and 22 times per turn at roughly 20 ms intervals.
+Short spikes can escape sampling. Capture and app allocations count toward
+process memory. These figures cannot isolate GPU storage.
+
+Mac uses changed ScreenCaptureKit window grid samples. Capture coalescing
+and timestamp jitter can affect gaps and produce estimates above 60 fps.
+The physical iPad used landscape at 1376 × 975 pt and Metal curl drawable
+presentation times. There were 158 / 82 zero timestamps during the timed
+loops, excluded from valid presentations. A first drawable can look almost
+flat. The two instruments measure different events. Estimated misses sum
+max(0, round(interval × Hz) − 1) between successive valid observations
+within a turn. They exclude initial waits and trailing gaps and cannot
+establish the total number of dropped frames.
+
+The iPad first valid presentation regressed by 6.17 ms across the pooled
+sample and was slower for all nine titles. Submitting the leading edge
+early reduced the intermediate build's 33.68 ms to 24.14 ms. Practical SQL
+also gained 0.5 MiB of peak footprint on iPad. Mac first response improved
+overall but regressed for 国富论 at 120 Hz and PBRT at 60 Hz.
+All 54 settled Mac RGB pairs matched below the top 64 pixels. PBRT
+mid-slide captures showed both directions. The AppKit regression covers
+24 rapid commands, nil scene handoff, image reuse and reversal cleanup.
+
+The first iPad baseline run of 国富论 had a 7.49 s interruption and was
+repeated on the same binary. Five Mac 60 Hz baseline runs that overlapped
+a build were repeated (PBRT and the four titles following it below).
+The iPad harness checks section and page on each turn. Run from a committed
+checkout with EBOOK_TURN_FIXTURES set to a private directory using
+`bash Tools/FixedPageQA/motion.sh <UDID>`. In table order the file and
+section arguments are `4.mobi:8 3.mobi:8 1.azw3:5 14.mobi:4 5.epub:9
+24.mobi:2 12.mobi:7 21.azw3:5 27.mobi:3`. Use turn_metrics.py on the
+result directories separately for each device and build.
+
+| Display Hz | Original | First ms | Observed fps | Estimated misses | Peak MiB |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Mac 120 | 国富论 | 15.32 / 16.82 | 101.9 / 111.2 | 11 / 0 | 1416.3 / 1222.2 |
+| Mac 120 | Automate the Boring Stuff | 21.55 / 19.47 | 99.3 / 110.4 | 19 / 2 | 1392.2 / 1123.5 |
+| Mac 120 | 历史深处的民国壹晚清 | 20.29 / 16.06 | 105.0 / 110.2 | 9 / 0 | 1513.3 / 1283.4 |
+| Mac 120 | 大明王朝的七张面孔 | 19.62 / 19.55 | 97.6 / 110.6 | 21 / 1 | 1491.1 / 1293.4 |
+| Mac 120 | Physically Based Rendering, 4e | 19.35 / 17.72 | 93.4 / 110.9 | 27 / 0 | 1585.8 / 1367.9 |
+| Mac 120 | 14 Habits of Highly Productive Developers | 20.35 / 19.74 | 99.1 / 107.7 | 17 / 1 | 1680.4 / 1328.8 |
+| Mac 120 | Practical SQL | 21.74 / 20.30 | 103.0 / 109.5 | 12 / 0 | 1517.8 / 1336.6 |
+| Mac 120 | Financially Forward | 24.78 / 20.52 | 102.5 / 107.3 | 11 / 4 | 1604.1 / 1464.3 |
+| Mac 120 | The Master Money Blueprint | 23.87 / 18.00 | 100.3 / 110.2 | 18 / 1 | 1632.2 / 1361.5 |
+| Mac 60 | 国富论 | 20.22 / 16.39 | 59.4 / 62.4 | 2 / 0 | 1454.9 / 1160.4 |
+| Mac 60 | Automate the Boring Stuff | 31.33 / 21.30 | 59.0 / 60.4 | 3 / 0 | 1414.2 / 1218.3 |
+| Mac 60 | 历史深处的民国壹晚清 | 29.21 / 19.53 | 59.6 / 61.5 | 2 / 0 | 1447.7 / 1222.8 |
+| Mac 60 | 大明王朝的七张面孔 | 25.69 / 22.19 | 59.8 / 62.1 | 1 / 0 | 1594.8 / 1331.3 |
+| Mac 60 | Physically Based Rendering, 4e | 18.42 / 20.58 | 61.5 / 61.1 | 2 / 0 | 1560.0 / 1326.5 |
+| Mac 60 | 14 Habits of Highly Productive Developers | 27.87 / 20.66 | 60.3 / 61.1 | 2 / 0 | 1562.5 / 1342.0 |
+| Mac 60 | Practical SQL | 29.61 / 19.49 | 57.3 / 61.1 | 6 / 0 | 1456.8 / 1157.2 |
+| Mac 60 | Financially Forward | 26.04 / 19.59 | 60.2 / 60.4 | 2 / 0 | 1698.9 / 1345.9 |
+| Mac 60 | The Master Money Blueprint | 27.61 / 20.21 | 60.0 / 60.4 | 1 / 0 | 1567.7 / 1322.7 |
+| iPad 120 | 国富论 | 17.86 / 23.75 | 113.4 / 120.0 | 13 / 0 | 516.9 / 469.1 |
+| iPad 120 | Automate the Boring Stuff | 15.80 / 21.86 | 114.8 / 120.0 | 10 / 0 | 466.6 / 415.8 |
+| iPad 120 | 历史深处的民国壹晚清 | 18.42 / 30.37 | 111.5 / 117.8 | 17 / 4 | 418.9 / 359.5 |
+| iPad 120 | 大明王朝的七张面孔 | 17.17 / 23.47 | 115.8 / 118.4 | 8 / 3 | 441.1 / 385.7 |
+| iPad 120 | Physically Based Rendering, 4e | 16.91 / 23.38 | 115.8 / 120.0 | 8 / 0 | 555.5 / 512.7 |
+| iPad 120 | 14 Habits of Highly Productive Developers | 21.31 / 33.89 | 108.8 / 117.3 | 23 / 5 | 442.7 / 391.8 |
+| iPad 120 | Practical SQL | 18.01 / 19.65 | 116.3 / 119.4 | 7 / 1 | 491.5 / 492.0 |
+| iPad 120 | Financially Forward | 18.07 / 23.74 | 110.7 / 118.4 | 19 / 3 | 512.7 / 421.2 |
+| iPad 120 | The Master Money Blueprint | 21.02 / 31.24 | 112.4 / 118.9 | 15 / 2 | 456.5 / 409.6 |

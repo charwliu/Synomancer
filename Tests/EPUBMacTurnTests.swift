@@ -41,6 +41,26 @@ struct EPUBMacTurnTests {
         precondition(surface.subviews.count == 1 && surface.subviews[0].isHidden)
         surface.stop()
         precondition(surface.subviews.isEmpty)
+        // Published pages should slide without allocating a drawable. A rapid
+        // reversal must release the old sheet and pass through to navigation.
+        var cached = material
+        let pixels = CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 8,
+                               space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.makeImage()!
+        cached.displayedPixels = pixels
+        let published = ReaderMetalTurnScene(identity: UUID(), viewport: bounds.size, paper: bounds, page: cached)
+        surface.configure(published, animate: true, vertical: false, acceptsScrollAt: nil,
+                          tracksPagePaint: true, paintedPresentation: nil, canTurn: { _ in true },
+                          directTurn: { _ in preconditionFailure() }, destination: { _ in preconditionFailure() })
+        func showsPixels() -> Bool {
+            surface.layer?.sublayers?.contains { sheet in
+                sheet.sublayers?.contains { $0.contents as AnyObject? === pixels } == true
+            } == true
+        }
+        precondition(!surface.turn(right: true))
+        precondition(surface.subviews.isEmpty && showsPixels())
+        precondition(!surface.turn(right: false))
+        precondition(!showsPixels())
         print("Immediate EPUB turns:", route)
         precondition(route == Array(1...12) + Array((0..<12).reversed()))
     }

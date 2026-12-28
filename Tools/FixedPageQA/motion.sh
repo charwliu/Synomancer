@@ -6,6 +6,15 @@ base=$(mktemp -d "$PWD/.build/motion.XXXXXXXX")
 work="$base/Synomancer"
 mkdir -p "$work/.build/SourcePackages"
 fixtures=""
+turns=()
+if [[ -n ${EBOOK_TURN_FIXTURES:-} ]]; then
+    test -z "${EBOOK_PBRT4_FIXTURE:-}"
+    mkdir "$base/TurnBooks"
+    for item in 4.mobi:8 3.mobi:8 1.azw3:5 14.mobi:4 5.epub:9 24.mobi:2 12.mobi:7 21.azw3:5 27.mobi:3; do
+        cp "$EBOOK_TURN_FIXTURES/${item%:*}" "$base/TurnBooks/"
+        turns+=("$item")
+    done
+fi
 if [[ -n ${EBOOK_REAL_PROFILE_DIR:-} ]]; then
     fixtures=$(cd "$EBOOK_REAL_PROFILE_DIR" && pwd)
 fi
@@ -41,6 +50,14 @@ Path("Applications/Synomancer/Synomancer-iOS.entitlements").write_text('<plist v
 PY
 if [[ -n ${EBOOK_PBRT4_FIXTURE:-} ]]; then
     bash Tools/FixedPageQA/prepare_formula.sh
+elif [[ -n ${EBOOK_TURN_FIXTURES:-} ]]; then
+    cp Tools/FixedPageQA/PadTurns.swift Applications/Synomancer/
+    cat Tools/FixedPageQA/KindleProbe.swift >> Applications/Synomancer/Reader/EBookSession.swift
+    sed -i '' 's/        SynomancerApp.main()/        PadTurns.main()/' Applications/Synomancer/SynomancerApp.swift
+    sed -i '' 's/com.synomancer.notebook$/com.synomancer.ebook.motion.qa/' Configurations/App.xcconfig
+    sed -i '' '/command.present(drawable)/i\
+        drawable.addPresentedHandler { frame in print("PRESENT", frame.presentedTime) }
+' Applications/Synomancer/Reader/ReaderWebPageCurl.swift
 else
 cp Tools/FixedPageQA/MotionReader.swift Applications/Synomancer/
 python3 Tools/FixedPageQA/motion_book.py Applications/Synomancer/signals.epub
@@ -156,6 +173,22 @@ if [[ -n ${EBOOK_PBRT4_FIXTURE:-} ]]; then
     xcrun devicectl device copy from --device "$device" --domain-type appDataContainer \
         --domain-identifier "$id" --source Library/Caches/Formula --destination "$base/screens"
     echo "Formula screenshots in $base/screens"
+    exit 0
+fi
+if [[ -n ${EBOOK_TURN_FIXTURES:-} ]]; then
+    id=com.synomancer.ebook.motion.qa
+    test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$id"
+    xcrun devicectl device install app --device "$device" "$app"
+    xcrun devicectl device copy to --device "$device" --domain-type appDataContainer \
+        --domain-identifier "$id" --source "$base/TurnBooks" --destination Library/Caches/TurnBooks
+    for item in "${turns[@]}"; do
+        out="$base/results/${item%:*}"
+        mkdir -p "$out"
+        xcrun devicectl device process launch --device "$device" --terminate-existing --console \
+            "$id" "$item" | tee "$out/reader.log"
+        grep -q '^FINISHED' "$out/reader.log"
+    done
+    python3 Tools/FixedPageQA/turn_metrics.py "$base"/results/*
     exit 0
 fi
 backend=metal

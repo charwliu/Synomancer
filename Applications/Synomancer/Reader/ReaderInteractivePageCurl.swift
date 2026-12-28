@@ -60,7 +60,11 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
         required init?(coder: NSCoder) { nil }
 
         override func willMove(toWindow newWindow: UIWindow?) {
-            if newWindow !== window { reset() }
+            if newWindow !== window {
+                reset()
+                renderer?.removeFromSuperview()
+                renderer = nil
+            }
             super.willMove(toWindow: newWindow)
         }
 
@@ -107,39 +111,52 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
         }
 
         func turn(_ right: Bool, source: EBookSession.TurnSource) -> Bool {
-            if grab != nil { return true }
+            if grab != nil {
+                guard revealingLivePage else { return true }
+                reset()
+                return false
+            }
             guard let scene, canTurn?(right) == true else { return false }
             let edge = CGPoint(x: right ? scene.paper.maxX : scene.paper.minX, y: scene.paper.maxY * 0.9)
-            return begin(Grab(origin: edge, right: right), source: source)
+            // The session already resolves commands and promotes prefetched
+            // pages. Only a reversible drag needs a second preview renderer.
+            guard begin(Grab(origin: edge, right: right), source: source) else { return false }
+            revealingLivePage = true
+            settle(commit: true)
+            return false
         }
 
         private func begin(_ candidate: Grab, source: EBookSession.TurnSource?) -> Bool {
             let command = source != nil
-            guard let scene, window != nil, !bounds.isEmpty,
-                  !UIAccessibility.isReduceMotionEnabled,
-                  let renderer = ReaderTurnMetalView(page: scene.page, frame: bounds) else { return false }
-            let edge = candidate.origin
+            guard let scene, window != nil, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled else { return false }
+            if let renderer {
+                renderer.reuse(scene.page, in: bounds)
+            } else {
+                guard let view = ReaderTurnMetalView(page: scene.page, frame: bounds) else { return false }
+                view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                addSubview(view)
+                renderer = view
+            }
             grab = candidate
-            renderer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            addSubview(renderer)
-            self.renderer = renderer
-            frame(at: command ? edge : pan.location(in: self))
+            if command {
+                // Commit the leading edge before navigation replaces the live
+                // surface. Otherwise the first drawable can be coalesced away.
+                let inset: CGFloat = candidate.right ? -2 : 2
+                frame(at: CGPoint(x: candidate.origin.x + inset, y: candidate.origin.y))
+                CATransaction.flush()
+                return true
+            }
+            frame(at: pan.location(in: self))
             preparing = Task { [weak self] in
                 guard let self else { return }
                 let next = await destination?(candidate.right)
                 guard !Task.isCancelled, grab != nil else { return }
                 preparing = nil
                 guard let next else { reset(); return }
-                if command {
-                    revealingLivePage = true
-                    guard next.commit() else { reset(); return }
-                    settle(commit: true)
-                } else {
-                    target = next
-                    renderer.destination = next.scene.page
-                    frame(at: finger)
-                    if pendingCompletion { settle(commit: true) }
-                }
+                target = next
+                renderer?.destination = next.scene.page
+                frame(at: finger)
+                if pendingCompletion { settle(commit: true) }
             }
             return true
         }
@@ -193,6 +210,10 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
                 self.settlement = settlement
             }
             let progress = min(1, (link.targetTimestamp - (settlement.start ?? link.timestamp)) / (settlement.commit ? 0.25 : 0.20))
+            if progress >= 1, revealingLivePage {
+                reset()
+                return
+            }
             let eased = 1 - pow(1 - progress, 3)
             frame(at: CGPoint(x: settlement.from.x + (settlement.to.x - settlement.from.x) * eased,
                               y: settlement.from.y + (settlement.to.y - settlement.from.y) * eased))
@@ -220,8 +241,7 @@ struct ReaderInteractivePageCurl: UIViewRepresentable {
             settlement = nil
             candidate = nil
             grab = nil
-            renderer?.removeFromSuperview()
-            renderer = nil
+            renderer?.retire()
             revealingLivePage = false
         }
     }

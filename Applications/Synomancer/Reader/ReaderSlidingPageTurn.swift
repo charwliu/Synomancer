@@ -55,6 +55,38 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
         private var right: Bool?
         private var travel: CGFloat = 0
         private var metal: ReaderTurnMetalView?
+        private var sheet: CALayer?
+
+        // A command moves a rigid sheet over the live destination. Present the
+        // texture once and let the compositor move it without new GPU submissions.
+        private var slideID: UUID?
+
+        private func moveSheet(by distance: CGFloat, completion: @escaping @MainActor @Sendable () -> Void) -> Bool {
+            guard let layer = sheet ?? metal?.layer, let screen = window?.screen else { return false }
+            let token = UUID()
+            slideID = token
+            let effect = CABasicAnimation(keyPath: "transform.translation.x")
+            effect.fromValue = distance.sign == .minus ? -1.0 : 1.0
+            effect.toValue = distance
+            effect.duration = 0.24
+            effect.timingFunction = CAMediaTimingFunction(controlPoints: 1.0 / 3, 0, 2.0 / 3, 1)
+            effect.fillMode = .forwards
+            effect.isRemovedOnCompletion = false
+            let hz = Float(min(120, max(1, screen.maximumFramesPerSecond)))
+            effect.preferredFrameRateRange = CAFrameRateRange(minimum: min(60, hz), maximum: hz, preferred: hz)
+            CATransaction.begin()
+            CATransaction.setCompletionBlock { [weak self] in
+                Task { @MainActor in
+                    guard self?.slideID == token else { return }
+                    completion()
+                }
+            }
+            layer.add(effect, forKey: "turn")
+            CATransaction.commit()
+            return true
+        }
+
+
         private var target: ReaderPageTurnDestination?
         private var preparation: Task<Void, Never>?
         private var waitingForDestination = false
@@ -69,7 +101,7 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
         override var isFlipped: Bool { true }
 
         private func redraw() {
-            guard let right else { return }
+            guard let right, sheet == nil else { return }
             metal?.slide(by: right ? -travel : travel)
         }
 
@@ -124,13 +156,16 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
 
         func turn(right: Bool) -> Bool {
             if self.right != nil {
-                // A live EPUB turn has already handed navigation to the session.
+                // A live page turn has already handed navigation to the session.
                 // Finish its visual effect and let the next key through immediately.
                 guard tracksPagePaint, revealingLivePage else { return true }
                 reset()
                 return false
             }
             guard begin(right: right, command: true) else { return false }
+            if revealingLivePage, moveSheet(by: right ? -extent : extent, completion: { [weak self] in
+                self?.reset()
+            }) == true { return false }
             settle(commit: true)
             // For paged prose the session commits or queues this relative turn
             // directly. The overlay only slides away the outgoing page.
@@ -143,7 +178,25 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
                 self.right = right
                 return true
             }
-            if let metal {
+            wantsLayer = true
+            layer?.masksToBounds = true
+            if command, tracksPagePaint, let pixels = scene.page.displayedPixels, let layer {
+                // The immutable display image already owns the Metal storage.
+                // Moving it avoids waking a render queue for a static page.
+                let container = CALayer()
+                container.frame = bounds
+                let color = scene.page.paper
+                container.backgroundColor = CGColor(red: CGFloat(color.x), green: CGFloat(color.y),
+                                                     blue: CGFloat(color.z), alpha: 1)
+                let region = scene.page.region
+                let content = CALayer()
+                content.frame = CGRect(x: CGFloat(region.x) * bounds.width, y: CGFloat(region.y) * bounds.height,
+                                       width: CGFloat(region.z) * bounds.width, height: CGFloat(region.w) * bounds.height)
+                content.contents = pixels
+                container.addSublayer(content)
+                layer.addSublayer(container)
+                sheet = container
+            } else if let metal {
                 metal.reuse(scene.page, in: bounds)
             } else {
                 guard let overlay = ReaderTurnMetalView(page: scene.page, frame: bounds) else { return false }
@@ -292,6 +345,10 @@ struct ReaderSlidingPageTurn: NSViewRepresentable {
         }
 
         private func reset() {
+            slideID = nil
+            metal?.layer?.removeAnimation(forKey: "turn")
+            sheet?.removeFromSuperlayer()
+            sheet = nil
             metal?.retire()
             revealingLivePage = false
             clock?.invalidate()
