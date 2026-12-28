@@ -10,7 +10,7 @@ import XCTest
 
 func fixture(
     _ content: String, rotation: Int = 0, form: String = "", annotation: String = "", font: Data = Data(),
-    mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
+    openType: Bool = false, mask: String = "", rgb: Bool = false, cid: Bool = false, second: String? = nil, branches: Bool = false,
     secondAnnotation: String = "",
     catalog: String = "", baseFont: String? = nil, ocr: Bool = false, continuation: String? = nil, extraObjects: [String] = [],
     pageBoxes: String = "/MediaBox [0 0 96 80] /CropBox [8 10 88 70]"
@@ -29,7 +29,7 @@ func fixture(
         cid
         ? "<< /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [<< /Subtype /CIDFontType2 /DW 600 /FontDescriptor << /FontFile2 7 0 R >> >>] >>"
         : "<< /Type /Font /Subtype /TrueType /BaseFont /ArialMT /Encoding /WinAnsiEncoding /FirstChar 65 /LastChar 66 /Widths [600 650] /FontDescriptor << /FontFile2 7 0 R >> >>",
-        stream(encoded, "/Filter /ASCIIHexDecode"),
+        stream(encoded, openType ? "/Subtype /OpenType /Filter /ASCIIHexDecode" : "/Filter /ASCIIHexDecode"),
         stream(
             rgb ? "123456ABCDEF>" : "00FF>",
             "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /\(rgb ? "DeviceRGB" : "DeviceGray") /BitsPerComponent 8 /Filter /ASCIIHexDecode \(mask)"
@@ -86,6 +86,53 @@ func program(_ data: Data) throws -> PageProgram {
 
 final class ProgramTests: XCTestCase {
     #if os(macOS)
+        @MainActor func testEmbeddedBitmapAndVectorGlyphsOnMetal() async throws {
+            // Replace the test font's signature table with a single red 16-pixel PNG strike for A.
+            var font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+            func read(_ offset: Int, _ size: Int) -> Int {
+                font[offset..<(offset + size)].reduce(0) { $0 * 256 + Int($1) }
+            }
+            func word(_ n: Int) -> [UInt8] {
+                withUnsafeBytes(of: UInt32(n).bigEndian) { Array($0) }
+            }
+            let end = 12 + 16 * read(4, 2)
+            let tables = stride(from: 12, to: end, by: 16)
+            let maxp = try XCTUnwrap(tables.first { read($0, 4) == 0x6D617870 })
+            let count = read(read(maxp + 8, 4) + 4, 2)
+            let png = try XCTUnwrap(Data(base64Encoded:
+                "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAAGUlEQVR4nGP4z8DwnxLMMGrAqAGjBgwXAwAwxP4QHCfkAAAAAABJRU5ErkJggg=="))
+            var sbix = Data([0,1,0,1, 0,0,0,1, 0,0,0,12, 0,16,0,72])
+            for i in 0...count { sbix += word(4 + 4 * (count + 1) + (i <= 36 ? 0 : 8 + png.count)) }
+            sbix += [0,0,0,0,112,110,103,32]
+            sbix += png
+            XCTAssertEqual(read(12, 4), 0x44534947)
+            let record = Array("sbix".utf8) + word(0) + word(font.count) + word(sbix.count)
+            font.replaceSubrange(12..<end, with: font[28..<end] + Data(record))
+            font += sbix
+            for cid in [false, true] {
+                let text = cid ? "<00240025>" : "(AB)"
+                let data = fixture("BT /F 16 Tf 20 30 Td \(text) Tj ET", font: font, cid: cid)
+                let parsed = try program(data)
+                let fonts = try XCTUnwrap(parsed.resources.fonts)
+                let face = try XCTUnwrap(fonts.fonts.first)
+                XCTAssertNil(try fonts.outline(parsed.glyphs[0].id, in: face))
+                XCTAssertNotNil(try fonts.outline(parsed.glyphs[1].id, in: face))
+                let image = try fonts.bitmap(parsed.glyphs[0].id, in: face, pixelsPerEm: 16)
+                XCTAssertEqual(image.width, 16)
+                let renderer = try PDFMetalDocument(data: data)
+                for width: CGFloat in [160, 1440] {
+                    let rendered = try await renderer.pageImage(page: 1, width: width)
+                    let pixels = try XCTUnwrap(rendered.dataProvider?.data) as Data
+                    var red = 0, black = 0
+                    for i in stride(from: 0, to: pixels.count, by: 4) where pixels[i] < 80 && pixels[i + 1] < 80 {
+                        if pixels[i + 2] > 180 { red += 1 } else if pixels[i + 2] < 80 { black += 1 }
+                    }
+                    XCTAssertGreaterThan(red, 100)
+                    XCTAssertGreaterThan(black, 5)
+                }
+            }
+        }
+
         func testCIDBatchMatchesSerialGlyphsAcrossChunksAndCacheHits() throws {
             let url = URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")
             guard FileManager.default.fileExists(atPath: url.path) else { throw XCTSkip("Arial fixture unavailable") }
@@ -252,6 +299,71 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture("/OC <<>> BDC EMC")))
         XCTAssertThrowsError(try program(fixture("", annotation: "/Annots [<< /Subtype /Widget >>]")))
     }
+
+    func testCompatibilitySectionsAndMarkedPoints() throws {
+        let parsed = try program(fixture("BX /P MP /P << /MCID 2 >> DP 1 i BX 2 Foo EX 12 20 8 7 re f EX"))
+        XCTAssertEqual(parsed.commands.count, 1)
+        for bad in ["Foo", "EX", "BX", "BX /S sh EX", "BX 2 cm EX", "1 MP", "/P 2 DP", "120 i"] {
+            XCTAssertThrowsError(try program(fixture(bad)), bad)
+        }
+    }
+
+    func testRejectMalformedCIDEncodings() throws {
+        let space = "1 begincodespacerange <00> <7F> endcodespacerange"
+        for input in ["1 begincidchar <01> 3 endcidchar", "\(space) 1 begincidchar <FF> 3 endcidchar",
+                      "\(space) 1 begincidrange <01> <02> 65535 endcidrange",
+                      "\(space) 2 begincidchar <01> 3 <01> 4 endcidchar",
+                      "\(space) 1 begincodespacerange <0100> <01FF> endcodespacerange 1 begincidchar <01> 1 endcidchar",
+                      "/WMode 1 def \(space) 1 begincidchar <01> 3 endcidchar"] {
+            XCTAssertThrowsError(try CIDEncoding(Data(input.utf8)), input)
+        }
+    }
+
+    #if os(macOS)
+    @MainActor func testMixedCIDEncodingAndOpenTypeRoundTrip() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        let encoding = """
+        begincmap /WMode 0 def
+        2 begincodespacerange <00> <7F> <8100> <81FF> endcodespacerange
+        1 begincidchar <41> 36 endcidchar
+        1 begincidrange <8101> <8102> 37 endcidrange endcmap
+        """
+        let unicode = "3 beginbfchar <41> <0041> <8101> <0042> <8102> <0043> endbfchar"
+        func sample(_ text: String) -> Data {
+            fixture("BT /T 10 Tf 12 42 Td \(text) ET", annotation: "/Resources << /Font << /T 10 0 R >> >>",
+                font: font, openType: true, extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding 11 0 R /ToUnicode 12 0 R
+                    /DescendantFonts [<< /Subtype /CIDFontType2 /DW 1000 /W [36 [600 600 700]]
+                    /FontDescriptor << /FontFile3 7 0 R >> >>] >>
+                    """,
+                    "<< /Length \(encoding.utf8.count) >>\nstream\n\(encoding)\nendstream",
+                    "<< /Length \(unicode.utf8.count) >>\nstream\n\(unicode)\nendstream",
+                ])
+        }
+        let data = sample("[<418101> 50 <810241>] TJ")
+        let page = try program(data)
+        XCTAssertEqual(page.glyphs.map(\.code), [65, 0x8101, 0x8102, 65])
+        XCTAssertEqual(page.glyphs.map { $0.id.value }, [36, 37, 38, 36])
+        XCTAssertEqual(page.glyphs.map { $0.transform.tx }, [4, 10, 15.5, 22.5])
+        let reader = try PDFReadingDocument(data: data)
+        let hits = try await reader.find("ABCA")
+        XCTAssertEqual(hits.count, 1)
+        let editor = try PDFEditingDocument(data: data)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "BACB")
+        let changed = await editor.data
+        let after = try program(changed)
+        XCTAssertEqual(after.glyphs.map { $0.id.value }, [37, 36, 38, 37])
+        XCTAssertEqual(after.glyphs.map(\.transform), page.glyphs.map(\.transform))
+        let reopened = try PDFReadingDocument(data: changed)
+        let updated = try await reopened.find("BACB")
+        XCTAssertEqual(updated.count, 1)
+        _ = try await PDFMetalDocument(data: changed).render(page: 1, pixels: CGSize(width: 160, height: 120))
+        XCTAssertThrowsError(try program(sample("<4181> Tj")))
+        XCTAssertThrowsError(try program(sample("<42> Tj")))
+    }
+    #endif
 
     func testUnicodeRangesAndMalformedMappings() throws {
         let map = try UnicodeMap(Data("""

@@ -118,10 +118,9 @@ final class Interpreter {
                 switch item {
                 case .value(let n): text = text.translatedBy(x: -n / 1000 * state.size * state.horizontal, y: 0)
                 case .bytes(let bytes):
-                    let step = font.simple ? 1 : 2
-                    guard bytes.count % step == 0 else { throw PDFUnsupported("CID length") }
-                    for i in stride(from: 0, to: bytes.count, by: step) {
-                        let code = font.simple ? Int(bytes[i]) : Int(bytes[i]) * 256 + Int(bytes[i + 1])
+                    var i = 0
+                    while i < bytes.count {
+                        let code = try font.nextCode(bytes, at: &i)
                         if glyphCount % 256 == 0 { try Task.checkCancellation() }
                         let t = CGAffineTransform(
                             a: state.size * state.horizontal, b: 0, c: 0, d: -state.size, tx: 0, ty: state.rise
@@ -130,10 +129,10 @@ final class Interpreter {
                         guard glyphCount < 50000 else { throw PDFUnsupported("glyph budget") }
 
                         let advance =
-                            (font.widths[code] ?? font.defaultWidth) * state.size / 1000 + state.spacing
-                            + (step == 1 && code == 32 ? state.word : 0)
+                            font.width(for: code) * state.size / 1000 + state.spacing
+                            + (font.isWordSpace(code) ? state.word : 0)
                         if reading {
-                            let width = (font.widths[code] ?? font.defaultWidth) / 1000
+                            let width = font.width(for: code) / 1000
                             records.append(try ReadingGlyph(text: font.text(code), face: font.readingFace, transform: t, width: width,
                                 ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible))
                             text = text.translatedBy(x: advance * state.horizontal, y: 0)
@@ -141,16 +140,20 @@ final class Interpreter {
                         }
                         if font.source == nil {
                             guard !state.visible else { throw PDFUnsupported("visible text requires glyph outlines") }
-                            glyphs.append(PageGlyph(code: code, id: GlyphID(UInt32(code)), transform: t, visible: false))
+                            glyphs.append(PageGlyph(code: code & 65535, id: GlyphID(UInt32(font.cidEncoding?.cids[code] ?? code)), transform: t, visible: false))
                             text = text.translatedBy(x: advance * state.horizontal, y: 0)
                             continue
                         }
                         let (id, outline) = try font.glyph(code, darken: darken, batch: batch)
                         segments += outline?.count ?? 0
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
-                        glyphs.append(PageGlyph(code: code, id: id, transform: t, visible: state.visible))
+                        glyphs.append(PageGlyph(code: code & 65535, id: id, transform: t, visible: state.visible))
                         if visible && outline?.isEmpty != true {
-                            if let outline { outlines.paths[face, default: [:]][id] = outline }
+                            if let outline {
+                                outlines.paths[face, default: [:]][id] = outline
+                            } else if batch == nil, let source = font.source {
+                                outlines.strikes[face, default: .init(source: source, glyphs: [])].glyphs.insert(id)
+                            }
                             // Quantize only the raster origin in absolute page pixels.
                             // Never feed it into TJ advancement, selection or tile origins.
                             var position = Point2D(x: t.tx, y: t.ty)
@@ -193,6 +196,7 @@ final class Interpreter {
         }
         func one() throws -> Double { try nums(1)[0] }
         func point(_ v: [Double], _ i: Int) -> CGPoint { CGPoint(x: v[i], y: v[i + 1]).applying(state.ctm) }
+        var compatibilityDepth = 0
         var operandStart = 0
         while let token = try lexer.next() {
             guard case .op(let op) = token else {
@@ -216,6 +220,26 @@ final class Interpreter {
             guard ordinal <= 200000 else { throw PDFUnsupported("operation budget") }
             do {
                 switch op {
+                case "BX":
+                    try arity(0)
+                    guard compatibilityDepth < 128 else { throw PDFUnsupported("compatibility depth") }
+                    compatibilityDepth += 1
+                case "EX":
+                    try arity(0)
+                    guard compatibilityDepth > 0 else { throw PDFUnsupported("unbalanced EX") }
+                    compatibilityDepth -= 1
+                case "MP", "DP":
+                    try arity(op == "MP" ? 1 : 2)
+                    _ = try args[0].key()
+                    if op == "DP" {
+                        switch args[1] {
+                        case .name, .properties: break
+                        default: throw PDFUnsupported("marked point properties")
+                        }
+                    }
+                case "i":
+                    // Flatness is a device hint. MVG chooses its own curve subdivision.
+                    guard try (0...100).contains(one()) else { throw PDFUnsupported("flatness") }
                 case "q":
                     try arity(0)
                     guard stack.count < 128 else { throw PDFUnsupported("stack depth") }
@@ -406,7 +430,11 @@ final class Interpreter {
                         movement.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
                                      matrix: state.ctm, bounds: bounds, kind: form == nil ? .image : .form)
                     }
+                case "BI", "ID", "EI", "sh", "d0", "d1":
+                    // Known operators cannot be discarded inside a compatibility section.
+                    throw PDFUnsupported("unsupported operator")
                 default:
+                    if compatibilityDepth > 0 { break }
                     guard op.count <= 4, op.utf8.allSatisfy({ $0 < 128 && $0 > 32 }) else {
                         throw PDFUnsupported("unknown content")
                     }
@@ -431,7 +459,7 @@ final class Interpreter {
             }
             args.removeAll(keepingCapacity: true)
         }
-        guard args.isEmpty, stack.isEmpty, !inside, marked.isEmpty, clip == nil else {
+        guard compatibilityDepth == 0, args.isEmpty, stack.isEmpty, !inside, marked.isEmpty, clip == nil else {
             throw PDFUnsupported("unbalanced content")
         }
     }

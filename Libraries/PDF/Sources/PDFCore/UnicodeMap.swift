@@ -1,20 +1,20 @@
 import CoreGraphics
 import Foundation
 
-// Only the one-byte simple and two-byte Identity-H encodings accepted by
-// PageFont are unambiguous here. Never interpret a CID as a Unicode scalar.
+// Width zero denotes a length-tagged embedded encoding. ToUnicode maps source codes, not CIDs.
 struct UnicodeMap {
     var values = [Int: String]()
 
     init(_ data: Data, width: Int) throws {
-        guard data.count <= 4 << 20, width == 1 || width == 2 else { throw PDFUnsupported("CMap size") }
+        guard data.count <= 4 << 20, (0...2).contains(width) else { throw PDFUnsupported("CMap size") }
         try data.withUnsafeBytes { raw in
             var lexer = Lexer(data: raw)
             func code() throws -> Int {
-                guard case .bytes(let bytes) = try lexer.next(), bytes.count == width else {
+                guard case .bytes(let bytes) = try lexer.next(), (width == 0 ? (1...2).contains(bytes.count) : bytes.count == width) else {
                     throw PDFUnsupported("CMap code width")
                 }
-                return bytes.reduce(0) { $0 * 256 + Int($1) }
+                let value = bytes.reduce(0) { $0 * 256 + Int($1) }
+                return width == 0 && bytes.count == 1 ? CIDEncoding.single + value : value
             }
             var budget = 4 << 20
             func insert(_ key: Int, _ bytes: [UInt8]) throws {
@@ -39,7 +39,7 @@ struct UnicodeMap {
                 for _ in 0..<count {
                     let low = try code()
                     let high = op == "beginbfchar" ? low : try code()
-                    guard high >= low else { throw PDFUnsupported("reversed CMap range") }
+                    guard high >= low, high >> 16 == low >> 16 else { throw PDFUnsupported("reversed CMap range") }
                     switch try lexer.next() {
                     case .bytes(var bytes):
                         for key in low...high {
@@ -71,7 +71,7 @@ extension PageFont {
         if has(root, "ToUnicode") {
             let s = try require(stream(root, "ToUnicode"))
             guard let d = CGPDFStreamGetDictionary(s), !has(d, "UseCMap") else { throw PDFUnsupported("UseCMap") }
-            unicode = try UnicodeMap(decoded(s), width: simple ? 1 : 2).values
+            unicode = try UnicodeMap(decoded(s), width: simple ? 1 : cidEncoding == nil ? 2 : 0).values
         } else {
             unicode = [:]
         }

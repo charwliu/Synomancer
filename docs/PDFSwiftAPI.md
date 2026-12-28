@@ -34,6 +34,9 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - `PDFSelection(document:)` 创建空选区。用 `add(_:)` 合并同文档选区，重叠和相邻范围合并，间隔保留。支持 `copy()`、`color`、`extend(atStart:)`、`extend(atEnd:)` 和 `extendForLineBoundaries()`。正数可跨页扩选，负数按已选 UTF-16 单元缩选。全文选择使用 `selectionForEntireDocument`。
 - 选区的 `string` 在不同页之间插入换行符，`attributedString` 使用换页符 U+000C，暂未还原字体、字号或颜色属性。
 - 读取文字时，若同一组可见字形连续叠印以模拟粗体，`PDFCore` 按文字、变换矩阵和位置合并重复项。单次匹配最多检查 128 个字形。搜索、复制和选区共用合并后的文本位置，原始绘制指令保持不变。不同位置的同名标签、不可见 OCR 层和 `ActualText` 替代文本保留独立内容。系统 PDFKit 的字符偏移可能不同，跨引擎定位需结合页面坐标核对。
+- Type 0 字体支持 `Identity-H` 和嵌入的横排 CMap。后者可用 `begincidchar`、`begincidrange` 描述无歧义的单字节、双字节或混合编码。读取和搜索通过原字符码查询 `ToUnicode`，字宽和字形通过 CID 查询，正文替换会按目标字符码的实际字节数写回。竖排、继承 CMap、不完整的编码及未映射字符仍会报错。
+- 支持 `FontFile3` 中带 TrueType 轮廓的 OpenType 字体。MVG 可在同一行绘制矢量轮廓和 HarfBuzz 能读取的 PNG 位图字形。原生涂黑仍要求可用的字形轮廓。
+- 页面解释器支持标记点 `MP` 和 `DP`、平坦度提示 `i` 和嵌套的 `BX`、`EX` 兼容区段。兼容区段允许跳过未知扩展指令。已知但未实现的绘制操作、错误参数和未闭合区段仍会报错。
 - `findString` 逐页搜索。`findString(_:fromSelection:withOptions:)` 从已选范围之后查找首个匹配，指定 `.backwards` 时从范围之前向前查找。需要跨页匹配、异步读取或流式检索时使用 `PDFReadingDocument`。底层阅读和编辑接口使用从一开始的页码，页面显示坐标原点在左上角。
 - `PDFPage.annotations` 包含暂存的修改。`dataRepresentation()` 和 `write(to:)` 合并批注后生成增量更新。`pageRef` 和 `documentRef` 仍指向打开时的页面与文档。重新打开保存的结果可读取新原始对象。增量保存保留历史字节，不适用于安全涂黑。
 - 支持新建文本便签、自由文本、矩形、圆形及高亮、下划线、删除线和波浪线。已有可编辑批注支持修改备注、平移和移除，受原文件权限及关联对象限制。平移会同步更新页面坐标中的顶点和笔迹，可同时修改 `contents`。文字标记、无填充的实线矩形和圆形还支持修改 `bounds` 尺寸和 `color`。保存时重建标准外观并保留批注标识、作者、弹窗和回复。移出页面、修改受保护批注或重绘不支持的复杂样式时，序列化失败。需要详细错误时使用 `try document.serialized()`。

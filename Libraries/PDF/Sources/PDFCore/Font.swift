@@ -13,6 +13,7 @@ final class PageFont {
     var defaultWidth = 1000.0
     private var cffIDs: [UInt16: UInt16]?
     private var cidMap: Data?
+    var cidEncoding: CIDEncoding?
     var unicode: [Int: String]?
     var encoding = String.Encoding.windowsCP1252
     var outlines = [Int: (GlyphID, [PathElement2D])]()
@@ -109,9 +110,15 @@ final class PageFont {
             for i in 0..<CGPDFArrayGetCount(a) { widths[first + i] = try number(a, i) }
         } else {
             var descendant: Dict?
-            guard name(root, "Subtype") == "Type0", name(root, "Encoding") == "Identity-H",
+            guard name(root, "Subtype") == "Type0",
                 let a = list(root, "DescendantFonts"), CGPDFArrayGetDictionary(a, 0, &descendant)
             else { throw PDFUnsupported("font subtype or CMap") }
+            if name(root, "Encoding") != "Identity-H" {
+                guard let encoding = stream(root, "Encoding"), let fields = CGPDFStreamGetDictionary(encoding),
+                      !has(fields, "UseCMap"), try !has(fields, "WMode") || integer(fields, "WMode") == 0
+                else { throw PDFUnsupported("font encoding CMap") }
+                cidEncoding = try CIDEncoding(decoded(encoding))
+            }
             font = try require(descendant)
             var dw: CGFloat = 1000
             if CGPDFDictionaryGetNumber(font, "DW", &dw) { defaultWidth = dw }
@@ -179,7 +186,14 @@ final class PageFont {
             (bytes, cffIDs) = try cff.unpack()
         } else {
             guard simple || name(font, "Subtype") == "CIDFontType2" else { throw PDFUnsupported("CID font format") }
-            bytes = try decoded(require(stream(descriptor, "FontFile2"), "embedded TrueType"))
+            if let openType = stream(descriptor, "FontFile3"), let fields = CGPDFStreamGetDictionary(openType),
+               name(fields, "Subtype") == "OpenType" {
+                bytes = try decoded(openType)
+                guard bytes.starts(with: [0, 1, 0, 0]) || bytes.starts(with: "true".utf8)
+                else { throw PDFUnsupported("OpenType without TrueType outlines") }
+            } else {
+                bytes = try decoded(require(stream(descriptor, "FontFile2"), "embedded TrueType"))
+            }
             if let s = stream(font, "CIDToGIDMap") {
                 let m = try decoded(s)
                 guard m.count <= 131072, m.count % 2 == 0 else { throw PDFUnsupported("CIDToGIDMap length") }
@@ -189,7 +203,7 @@ final class PageFont {
                 throw PDFUnsupported("CIDToGIDMap")
             }
         }
-        byteCount = bytes.count + (cidMap?.count ?? 0)
+        byteCount = bytes.count + (cidMap?.count ?? 0) + (cidEncoding?.cids.count ?? 0) * 40
         let fonts = try HBFonts(files: [], embedded: [bytes])
         // CID CFF body fonts benefit from symmetric stem darkening.
         // Use a separate face so the original instance and PDF metrics stay intact.
@@ -206,7 +220,8 @@ final class PageFont {
     }
 
     func glyph(_ code: Int, darken: Bool, batch: OutlineBatch?) throws -> (GlyphID, [PathElement2D]?) {
-        // Both simple codes and Identity-H CIDs fit in the low 16 bits.
+        let code = try cidEncoding.map { try require($0.cids[code], "unmapped CMap code") } ?? code
+        // Cache outlines by resolved CID, independently of source code length.
         let key = darken ? code | (1 << 16) : code
         if let result = outlines[key] { return result }
         if let batch, let slot = batch.slots[key] {
@@ -238,7 +253,7 @@ final class PageFont {
         }
         let source = darken ? try require(darkened) : fonts
         let id = darken ? try require(darkFace) : face
-        let outline = try require(source.outline(glyph, in: id), "glyph outline")
+        guard let outline = try source.outline(glyph, in: id) else { return (glyph, nil) }
         store(key, glyph, outline)
         return (glyph, outline)
     }
@@ -272,13 +287,14 @@ final class OutlineBatch {
         self.darken = darken
     }
 
-    func resolve(into paths: inout [GlyphID: [PathElement2D]], segments: inout Int) throws {
+    func resolve(into paths: inout [GlyphID: [PathElement2D]], bitmaps: inout Set<GlyphID>,
+                 segments: inout Int) throws {
         guard !entries.isEmpty else { return }
         let (fonts, original) = try require(font.source, "missing glyph outlines")
         let source = darken ? try require(font.darkened) : fonts
         let face = darken ? try require(font.darkFace) : original
         let jobs = entries
-        typealias Chunk = Result<[[PathElement2D]], Error>
+        typealias Chunk = Result<[[PathElement2D]?], Error>
         for start in stride(from: 0, to: jobs.count, by: 256) {
             try Task.checkCancellation()
             let count = min(256, jobs.count - start)
@@ -288,7 +304,7 @@ final class OutlineBatch {
                 let lo = start + lane * count / lanes
                 let hi = start + (lane + 1) * count / lanes
                 let result = Chunk {
-                    try jobs[lo..<hi].map { try require(source.outline($0.glyph, in: face), "glyph outline") }
+                    try jobs[lo..<hi].map { try source.outline($0.glyph, in: face) }
                 }
                 chunks.withLock { $0[lane] = result }
             }
@@ -298,6 +314,10 @@ final class OutlineBatch {
                 for outline in try require(results[lane]).get() {
                     let entry = jobs[index]
                     index += 1
+                    guard let outline else {
+                        bitmaps.insert(entry.glyph)
+                        continue
+                    }
                     segments += outline.count * entry.uses
                     guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
                     paths[entry.glyph] = outline
@@ -342,12 +362,21 @@ final class OutlineBatch {
 struct PageOutlines: FontResources {
     var faces = [FontID: FontFace]()
     var paths = [FontID: [GlyphID: [PathElement2D]]]()
+    struct BitmapFace: Sendable {
+        let source: (fonts: HBFonts, face: FontID)
+        var glyphs: Set<GlyphID>
+    }
+    var strikes = [FontID: BitmapFace]()
     var fonts: Set<FontID> { Set(faces.keys) }
     func face(_ id: FontID) throws -> FontFace { try require(faces[id], "PDF face") }
     func outline(_ glyph: GlyphID, in font: FontID) throws -> [PathElement2D]? {
-        try require(paths[font]?[glyph], "PDF glyph")
+        if strikes[font]?.glyphs.contains(glyph) == true { return nil }
+        return try require(paths[font]?[glyph], "PDF glyph")
     }
     func bitmap(_ glyph: GlyphID, in font: FontID, pixelsPerEm: Double) throws -> GlyphImage {
-        throw PDFUnsupported("bitmap font")
+        guard let strike = strikes[font], strike.glyphs.contains(glyph) else {
+            throw PDFUnsupported("missing PDF bitmap glyph")
+        }
+        return try strike.source.fonts.bitmap(glyph, in: strike.source.face, pixelsPerEm: pixelsPerEm)
     }
 }

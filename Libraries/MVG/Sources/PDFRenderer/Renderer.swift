@@ -235,16 +235,27 @@ public actor PDFMetalDocument {
                     guard let t = g.transform else { return false }
                     return max((abs(t.a) + abs(t.c)) * sx, (abs(t.b) + abs(t.d)) * sy) > 256
                 }) {
-                    let path = CGMutablePath()
+                    var path = CGMutablePath()
+                    func flush() throws {
+                        guard !path.isEmpty else { return }
+                        try recorder.draw(path: GraphicsCG.path(path), paint: paint)
+                        path = CGMutablePath()
+                    }
                     for glyph in run.glyphs {
-                        guard let outline = try fonts.outline(glyph.id, in: run.font), let t = glyph.transform else {
-                            throw PDFUnsupported("glyph outline")
+                        guard let t = glyph.transform else { throw PDFUnsupported("glyph transform") }
+                        guard let outline = try fonts.outline(glyph.id, in: run.font) else {
+                            // Color strikes have no path. Keep their order between oversized vector glyphs.
+                            try flush()
+                            let strike = try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: [glyph],
+                                                      orientation: run.orientation, runToUser: run.runToUser)
+                            try recorder.draw(text: TextBlob(drawingOnly: [strike], fonts: fonts), paint: paint)
+                            continue
                         }
                         let matrix = CGAffineTransform(
                             a: t.a, b: t.b, c: t.c, d: t.d, tx: glyph.position.x, ty: glyph.position.y)
                         path.addPath(try GraphicsCG.path(outline), transform: matrix)
                     }
-                    try recorder.draw(path: GraphicsCG.path(path), paint: paint)
+                    try flush()
                 } else {
                     try recorder.draw(text: TextBlob(drawingOnly: [run], fonts: fonts), paint: paint)
                 }

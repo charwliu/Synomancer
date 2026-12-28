@@ -36,14 +36,14 @@ final class CorrectionIndex {
                 size: CGFloat, spacing: CGFloat, word: CGFloat, horizontal: CGFloat) {
         let items: [Operand]
         if case .array(let parts) = operand { items = parts } else { items = [operand] }
-        let step = font.simple ? 1 : 2
         var codes = [Int]()
         var characters = [Character]()
         for item in items {
             if case .value = item { continue }
-            guard case .bytes(let data) = item, data.count % step == 0 else { return }
-            for i in stride(from: 0, to: data.count, by: step) {
-                let code = step == 1 ? Int(data[i]) : Int(data[i]) * 256 + Int(data[i + 1])
+            guard case .bytes(let data) = item else { return }
+            var i = 0
+            while i < data.count {
+                guard let code = try? font.nextCode(data, at: &i) else { return }
                 guard codes.count < 1024, let text = font.text(code), text.unicodeScalars.count == 1,
                     let c = text.first, !c.isNewline else { return }
                 codes.append(code)
@@ -70,7 +70,7 @@ final class CorrectionIndex {
                     font.decodedCharacter(code) == text, reverse[c] == nil { reverse[c] = code }
             }
         } else if let unicode = font.unicode {
-            for (code, text) in unicode where (1...65535).contains(code) && text.unicodeScalars.count == 1 {
+            for (code, text) in unicode where code > 0 && text.unicodeScalars.count == 1 {
                 guard let c = text.first else { continue }
                 if let old = reverse.updateValue(code, forKey: c), old != code { ambiguous.insert(c) }
             }
@@ -90,8 +90,8 @@ final class CorrectionIndex {
         for (i, c) in chars.enumerated() {
             let old = run.codes[i]
             if c == run.characters[i] { encoded.append(old); continue }
-            guard let new = reverse[c], !ambiguous.contains(c), (new == 32) == (old == 32),
-                (font.widths[old] ?? font.defaultWidth) == (font.widths[new] ?? font.defaultWidth),
+            guard let new = reverse[c], !ambiguous.contains(c), font.isWordSpace(new) == font.isWordSpace(old),
+                font.width(for: old) == font.width(for: new),
                 let (glyph, _) = try? font.glyph(new, darken: false, batch: nil), glyph.value != 0
             else { throw PDFUnsupported("unavailable or different-width glyph") }
             encoded.append(new)
@@ -100,10 +100,14 @@ final class CorrectionIndex {
         func emit(_ item: Operand) throws -> String {
             if case .value(let value) = item { return try numberString(value) }
             guard case .bytes(let data) = item else { throw PDFUnsupported("text item") }
-            let count = data.count / (font.simple ? 1 : 2)
+            var count = 0, i = 0
+            while i < data.count {
+                _ = try font.nextCode(data, at: &i)
+                count += 1
+            }
             defer { offset += count }
             return "<" + encoded[offset..<(offset + count)].map {
-                String(format: font.simple ? "%02X" : "%04X", $0)
+                font.encodedHex($0)
             }.joined() + ">"
         }
         let body: String
@@ -174,8 +178,8 @@ extension PDFEditingDocument {
 extension CorrectionIndex.Run {
     /// Distances are in thousandths of an em, before the horizontal scale.
     private func width(_ code: Int) -> CGFloat {
-        let extra = spacing + (font.simple && code == 32 ? word : 0)
-        return (font.widths[code] ?? font.defaultWidth) + extra * 1000 / size
+        let extra = spacing + (font.isWordSpace(code) ? word : 0)
+        return font.width(for: code) + extra * 1000 / size
     }
 
     func replacement(_ value: String, alphabet: ([Character: Int], Set<Character>)) throws -> Data {
@@ -212,7 +216,7 @@ extension CorrectionIndex.Run {
                 throw PDFUnsupported("replacement glyph unavailable in this font")
             }
             advance += width(code)
-            encoded += String(format: font.simple ? "%02X" : "%04X", code)
+            encoded += font.encodedHex(code)
         }
         let available = original - leading
         guard advance > 0, available > 0 else { throw PDFUnsupported("nonpositive text width") }

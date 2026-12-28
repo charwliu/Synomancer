@@ -1,0 +1,90 @@
+import Foundation
+
+/// Horizontal embedded CMaps. A one-byte code and a two-byte code with a leading
+/// zero can have different CIDs and Unicode values. Keep length in the lookup key.
+struct CIDEncoding {
+    static let single = 1 << 16
+    private(set) var cids = [Int: Int]()
+    private var lengths = [UInt8](repeating: 0, count: 256)
+
+    init(_ bytes: Data) throws {
+        guard bytes.count <= 4 << 20 else { throw PDFUnsupported("encoding CMap size") }
+        try bytes.withUnsafeBytes { raw in
+            var lexer = Lexer(data: raw)
+            var ranges = Set<Int>()
+            var previous: Operand?
+            func code() throws -> Int {
+                guard case .bytes(let value) = try lexer.next(), (1...2).contains(value.count)
+                else { throw PDFUnsupported("encoding CMap code width") }
+                return value.count == 1 ? Self.single + Int(value[0]) : Int(value[0]) * 256 + Int(value[1])
+            }
+            while let token = try lexer.next() {
+                try Task.checkCancellation()
+                defer { previous = token }
+                if case .name("WMode") = token {
+                    guard case .value(0) = try lexer.next() else { throw PDFUnsupported("vertical CMap") }
+                    continue
+                }
+                guard case .op(let op) = token else { continue }
+                switch op {
+                case "usecmap", "beginbfchar", "beginbfrange": throw PDFUnsupported("unsupported encoding CMap")
+                case "begincodespacerange", "begincidchar", "begincidrange": break
+                default: continue
+                }
+                guard case .value(let value) = previous, let count = Int(exactly: value), (0...65536).contains(count)
+                else { throw PDFUnsupported("encoding CMap count") }
+                for _ in 0..<count {
+                    let low = try code()
+                    let high = op == "begincidchar" ? low : try code()
+                    guard low <= high, low >> 16 == high >> 16 else { throw PDFUnsupported("encoding CMap range") }
+                    if op == "begincodespacerange" {
+                        let length: UInt8 = low >= Self.single ? 1 : 2
+                        for key in low...high {
+                            let prefix = length == 1 ? key & 255 : key >> 8
+                            guard lengths[prefix] == 0 || lengths[prefix] == length, ranges.insert(key).inserted
+                            else { throw PDFUnsupported("ambiguous CMap codespace") }
+                            lengths[prefix] = length
+                        }
+                    } else {
+                        guard case .value(let n) = try lexer.next(), let start = Int(exactly: n),
+                              (0...65535).contains(start), start + high - low <= 65535
+                        else { throw PDFUnsupported("encoding CMap CID") }
+                        for key in low...high {
+                            guard cids.updateValue(start + key - low, forKey: key) == nil
+                            else { throw PDFUnsupported("duplicate CMap code") }
+                        }
+                    }
+                }
+                guard case .op(let end) = try lexer.next(), end == "end" + op.dropFirst(5)
+                else { throw PDFUnsupported("encoding CMap terminator") }
+            }
+            guard !cids.isEmpty, cids.keys.allSatisfy(ranges.contains) else {
+                throw PDFUnsupported("encoding outside CMap codespace")
+            }
+        }
+    }
+
+    func length(_ first: UInt8) -> Int { Int(lengths[Int(first)]) }
+}
+
+extension PageFont {
+    func nextCode(_ bytes: [UInt8], at i: inout Int) throws -> Int {
+        let length = simple ? 1 : cidEncoding?.length(bytes[i]) ?? 2
+        guard length > 0, i + length <= bytes.count else { throw PDFUnsupported("CID length") }
+        let value = length == 1 ? Int(bytes[i]) + (simple ? 0 : CIDEncoding.single)
+                                : Int(bytes[i]) * 256 + Int(bytes[i + 1])
+        i += length
+        if let cidEncoding, cidEncoding.cids[value] == nil { throw PDFUnsupported("unmapped CMap code") }
+        return value
+    }
+
+    func width(for code: Int) -> Double {
+        widths[cidEncoding?.cids[code] ?? code] ?? defaultWidth
+    }
+
+    func isWordSpace(_ code: Int) -> Bool { simple ? code == 32 : code == CIDEncoding.single + 32 }
+
+    func encodedHex(_ code: Int) -> String {
+        String(format: simple || code >= CIDEncoding.single ? "%02X" : "%04X", code & 65535)
+    }
+}

@@ -74,7 +74,12 @@ public struct PageProgram: Sendable {
                                    defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") })
         }
         for (face, batch) in engine.batches {
-            try batch.resolve(into: &engine.outlines.paths[face, default: [:]], segments: &engine.segments)
+            var bitmaps = Set<GlyphID>()
+            try batch.resolve(into: &engine.outlines.paths[face, default: [:]], bitmaps: &bitmaps,
+                              segments: &engine.segments)
+            if !bitmaps.isEmpty, let source = batch.font.source {
+                engine.outlines.strikes[face] = .init(source: source, glyphs: bitmaps)
+            }
         }
         spans = engine.spans
         // A deferred empty outline (usually a space) advances the text
