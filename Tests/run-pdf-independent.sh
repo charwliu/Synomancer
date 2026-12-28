@@ -215,6 +215,30 @@ for name, codes in (("UniGB-UTF8-H", b"E69687F0A08287"), ("UniGB-UTF16-V", b"658
             assert text == "文𠂇".encode("utf-8"), (name, text)
 print("Verified edited UTF-8, UTF-16, UTF-32 and inherited CMap source bytes")
 
+# The original right-hand white pixel is outside the soft mask. Inspect
+# both RGB and the new image alpha stream, independently of the page clip.
+for filename in ("mask-overlap.pdf", "mask-redacted.pdf"):
+    path = Path(sys.argv[1]) / filename
+    raw = subprocess.check_output(["qpdf", "--json", str(path)])
+    assert all(key not in raw for key in (b'"/Font"', b'"/ToUnicode"', b'"/Prev"')), path
+    doc = json.loads(raw)
+    page, = doc["pages"]
+    objects = doc["qpdf"][1]
+    if filename == "mask-redacted.pdf":
+        image, = page["images"]
+        ref = image["object"]
+        alpha = objects["obj:" + ref]["stream"]["dict"]["/SMask"]
+        assert decoded(path, ref) == bytes(6)
+        assert decoded(path, alpha) == bytes.fromhex("ff00")
+    else:
+        assert not page["images"] and b'"/SMask"' not in raw
+        opacities = {o["value"]["/ca"] for o in objects.values()
+                     if isinstance(o.get("value"), dict) and "/ca" in o["value"]}
+        assert {0.5, 0.75} <= opacities
+    if shutil.which("pdftotext"):
+        assert not subprocess.check_output(["pdftotext", str(path), "-"]).strip()
+print("Verified native soft mask coverage, sanitized image data and removed fonts")
+
 # A covered sample must disappear from the color function itself. Removing
 # the clip from the output should not recover either original hidden color.
 for kind in ("linear", "radial"):

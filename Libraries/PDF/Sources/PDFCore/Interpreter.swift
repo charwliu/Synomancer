@@ -52,6 +52,7 @@ final class Interpreter {
     var needsBackdrop = false
     var masks = [PDFSoftMask]()
     var maskDepth = 0
+    var compositeMaskGlyphs = 0
     var maskSamples = [Stream: Data]()
     var stencilImages = [StencilImage: ImageID]()
     var procedures = [Stream: Type3Font.Body]()
@@ -186,6 +187,7 @@ final class Interpreter {
                                 ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible, vertical: metric))
                             continue
                         }
+                        if maskDepth > 0, clips || font.type3 != nil { compositeMaskGlyphs += 1 }
                         if let type3 = font.type3 {
                             if visible {
                                 try drawProcedure(font, type3, code: code, transform: t, resources: resources, depth: depth)

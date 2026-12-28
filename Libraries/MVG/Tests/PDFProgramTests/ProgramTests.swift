@@ -4181,6 +4181,54 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testSoftMaskNativeVectorRegions() async throws {
+        let outside = CGRect(x: 76, y: 58, width: 4, height: 5)
+        let cases = [
+            ("Alpha", "/Half gs 18 25 18 20 re f 28 25 17 20 re f"),
+            ("Luminosity", "1 0 0 rg 18 25 27 20 re f 0 g 28 25 8 20 re f"),
+            ("Alpha", "q 18 25 20 20 re W n 0 g 10 10 50 50 re f Q"),
+            ("Luminosity", ".5 g 18 25 20 20 re f"),
+            ("Alpha", "2 w 18 30 m 38 30 l S")
+        ]
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for angle in [0, 90, 180, 270] {
+            for (mode, mask) in cases {
+                let original = softMaskPage("/Mask gs /Layer Do /Clear gs 60 35 5 5 re f",
+                                            mode: mode, mask: mask, rotation: angle)
+                let copy = try PDFRedactedCopy(source: original, pageCount: 1,
+                    regions: [1: [outside]], style: .erase)
+                let clean = try program(copy.data)
+                XCTAssertTrue(clean.masks.isEmpty)
+                XCTAssertTrue(clean.resources.images.isEmpty)
+                let before = try await pixels(original), after = try await pixels(copy.data)
+                XCTAssertEqual(before.count, after.count)
+                var worst = 0
+                for i in before.indices { worst = max(worst, abs(Int(before[i]) - Int(after[i]))) }
+                XCTAssertLessThanOrEqual(worst, 2, "\(mode) \(mask) angle \(angle)")
+                if angle == 0, mask.hasPrefix("/Half"), let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-overlap.pdf"))
+                }
+            }
+        }
+        // Removing a dark mask glyph must not reveal the ink under its box.
+        let dark = softMaskPage("/Mask gs 10 15 60 45 re f", mode: "Luminosity",
+                                mask: "1 g 10 15 60 45 re f 0 g BT /F 24 Tf 20 30 Td (A) Tj ET")
+        let removed = try PDFRedactedCopy(source: dark, pageCount: 1,
+            regions: [1: [CGRect(x: 26, y: 40, width: 1, height: 1)]], style: .erase)
+        let bytes = try await pixels(removed.data)
+        func sample(_ x: Int, _ y: Int) -> UInt8 { bytes[((70 - y) * 3 * 240 + (x - 8) * 3) * 4] }
+        XCTAssertEqual(sample(30, 34), 255)
+        XCTAssertEqual(sample(42, 34), 0)
+        for content in ["q 30 0 0 10 18 25 cm /Image Do Q", "BT /F 10 Tf 7 Tr 20 30 Td (A) Tj ET"] {
+            let unsupported = softMaskPage("/Mask gs /Layer Do", mask: content)
+            XCTAssertThrowsError(try PDFRedactedCopy(source: unsupported, pageCount: 1,
+                                                      regions: [1: [outside]], style: .erase))
+        }
+    }
+
     @MainActor func testSoftMaskEditingAndImages() async throws {
         let body = "/Mask gs q 40 0 0 10 18 25 cm /Image Do Q BT /F 10 Tf 18 38 Td (AB) Tj ET"
         let data = softMaskPage(body, mask: "0 g 18 25 20 25 re f BT /F 10 Tf 20 30 Td (AA) Tj ET")
@@ -4200,8 +4248,18 @@ final class ProgramTests: XCTestCase {
         if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
             try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("soft-mask-edited.pdf"))
         }
-        XCTAssertThrowsError(try PDFRedactedCopy(source: saved, pageCount: 1,
-            regions: [1: [CGRect(x: 20, y: 27, width: 4, height: 6)]], style: .blackout, resolution: .native))
+        let copy = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 21, y: 40, width: 1, height: 1)]], style: .erase, resolution: .native)
+        let scene = try program(copy.data)
+        XCTAssertTrue(scene.masks.isEmpty)
+        XCTAssertTrue(scene.glyphs.isEmpty)
+        XCTAssertEqual(try PDFReadingSnapshot(data: copy.data).text(1).text, "")
+        let cleanImage = try XCTUnwrap(scene.resources.images.values.first)
+        XCTAssertEqual(cleanImage.bytes, [0, 0, 0, 255, 0, 0, 0, 0])
+        _ = try await PDFMetalDocument(data: copy.data).pageImage(page: 1, width: 240)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-redacted.pdf"))
+        }
         for options in ["/TR /Unknown", "/BC [1]"] {
             XCTAssertThrowsError(try program(softMaskPage(body, mode: "Luminosity", options: options)))
         }

@@ -132,6 +132,7 @@ extension Interpreter {
 public struct PDFSoftMask: Sendable {
     public let commands: [PageCommand]
     public let luminosity: Bool
+    let hasCompositeGlyphs: Bool
 }
 
 extension Interpreter {
@@ -160,6 +161,7 @@ extension Interpreter {
         }
         let saved = state, backdrop = needsBackdrop, stencil = type3Stencil
         let first = commands.count, text = glyphs.count, span = spans.count
+        let composites = compositeMaskGlyphs
         maskDepth += 1
         defer {
             maskDepth -= 1
@@ -175,7 +177,8 @@ extension Interpreter {
         type3Stencil = nil
         try object(form, resources, depth)
         let id = masks.count
-        masks.append(PDFSoftMask(commands: Array(commands[first...]), luminosity: mode == "Luminosity"))
+        masks.append(PDFSoftMask(commands: Array(commands[first...]), luminosity: mode == "Luminosity",
+                                 hasCompositeGlyphs: composites != compositeMaskGlyphs))
         return id
     }
 }

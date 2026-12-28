@@ -298,90 +298,141 @@ extension PageProgram {
                 output.restoreGState()
             }
         }
-        var skipUntil = 0
+        var maskEnds = [Int: Int](), starts = [Int]()
         for (index, command) in commands.enumerated() {
-            if index < skipUntil { continue }
-            if !masks.isEmpty, let end = procedureRanges[index] {
-                // Use the actual painted geometry, not a possibly inaccurate FontBBox.
-                var bounds = CGRect.null
-                for item in commands[index..<end] {
-                    let (drawing, space) = item.drawing
-                    switch drawing {
-                    case .transformedStroke: throw PDFUnsupported("nested stroke space")
-                    case .path(let elements, let paint):
-                        let path = try GraphicsCG.path(elements)
-                        var box = path.boundingBoxOfPath
-                        if let pen = paint.style {
-                            box = try box.union(strokePath(path, pen, space).boundingBoxOfPath)
-                        }
-                        bounds = bounds.union(box)
-                    case .image(_, let transform, _):
-                        bounds = try bounds.union(CGRect(x: 0, y: 0, width: 1, height: 1)
-                            .applying(GraphicsCG.transform(transform)))
-                    case .text(let run, let paint):
-                        for glyph in run.glyphs {
-                            bounds = try bounds.union(glyphPaths(glyph, run, paint, space).2)
-                        }
-                    case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
-                    case .save, .restore, .clip, .beginTransparency, .endTransparency: break
-                    }
-                }
-                if !bounds.isNull, try !hits(bounds).isEmpty {
-                    skipUntil = end
-                    continue
-                }
-            }
-            try Task.checkCancellation()
-            guard let current = clips.last else { throw PDFUnsupported("redaction clip") }
             switch command {
-            case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
-            case .beginTransparency(let opacity, let blend):
-                clips.append(current)
-                output.saveGState()
-                output.setAlpha(opacity)
-                output.setBlendMode(blend.cgMode)
-                output.beginTransparencyLayer(auxiliaryInfo: nil)
-                openLayers += 1
-            case .endTransparency:
-                guard clips.count > 1, openLayers > 0 else { throw PDFUnsupported("redaction transparency stack") }
-                openLayers -= 1
-                clips.removeLast()
-                output.endTransparencyLayer()
-                output.restoreGState()
-            case .save: clips.append(current)
-            case .restore:
-                guard clips.count > 1 else { throw PDFUnsupported("redaction stack") }
-                clips.removeLast()
-            case .clip(let elements, let rule):
-                var next = current
-                if let glyphs = textClips[index] {
-                    // Remove complete glyphs before applying the clipping path
-                    // to any later artwork, including the unpainted Tr 7 case.
-                    let retained = CGMutablePath()
-                    for glyph in glyphs {
-                        let path = try GraphicsCG.path(glyph.path)
-                        var bounds = path.boundingBoxOfPath.union(glyph.bitmapBounds ?? .null)
-                        if let pen = glyph.pen {
-                            bounds = try bounds.union(strokePath(path, pen, glyph.space).boundingBoxOfPath)
-                        }
-                        if try hits(bounds).isEmpty { retained.addPath(path) }
-                    }
-                    try next.constrain(retained, rule: rule, budget: &budget)
-                } else if let rectangles = try disjointRectangles(elements) {
-                    budget -= current.rectangles.count * rectangles.count
-                    guard budget >= 0 else { throw PDFUnsupported("redaction clip complexity") }
-                    next.rectangles = current.rectangles.flatMap { parent in
-                        rectangles.map { parent.intersection($0) }.filter { !$0.isEmpty }
-                    }
-                    guard next.rectangles.count <= 256 else { throw PDFUnsupported("redaction clip count") }
-                } else {
-                    try next.constrain(GraphicsCG.path(elements), rule: rule, budget: &budget)
-                }
-                clips[clips.count - 1] = next
-            default:
-                for clip in current.rectangles { try paintCommand(command, in: clip) }
+            case .beginSoftMask: starts.append(index)
+            case .endSoftMask: maskEnds[try require(starts.popLast())] = index
+            default: break
             }
         }
+        guard starts.isEmpty else { throw PDFUnsupported("unclosed soft mask") }
+        var resolved = [Int: [RedactionMask.Region]]()
+        func replay(_ range: Range<Int>, depth: Int) throws {
+            var index = range.lowerBound
+            while index < range.upperBound {
+                let command = commands[index]
+                let currentIndex = index
+                index += 1
+                budget -= 1
+                guard budget >= 0 else { throw PDFUnsupported("redaction command budget") }
+                if !masks.isEmpty, let end = procedureRanges[currentIndex] {
+                    // Use the actual painted geometry, not a possibly inaccurate FontBBox.
+                    var bounds = CGRect.null
+                    for item in commands[currentIndex..<end] {
+                        let (drawing, space) = item.drawing
+                        switch drawing {
+                        case .transformedStroke: throw PDFUnsupported("nested stroke space")
+                        case .path(let elements, let paint):
+                            let path = try GraphicsCG.path(elements)
+                            var box = path.boundingBoxOfPath
+                            if let pen = paint.style {
+                                box = try box.union(strokePath(path, pen, space).boundingBoxOfPath)
+                            }
+                            bounds = bounds.union(box)
+                        case .image(_, let transform, _):
+                            bounds = try bounds.union(CGRect(x: 0, y: 0, width: 1, height: 1)
+                                .applying(GraphicsCG.transform(transform)))
+                        case .text(let run, let paint):
+                            for glyph in run.glyphs {
+                                bounds = try bounds.union(glyphPaths(glyph, run, paint, space).2)
+                            }
+                        case .beginSoftMask, .endSoftMask: break
+                        case .save, .restore, .clip, .beginTransparency, .endTransparency: break
+                        }
+                    }
+                    if !bounds.isNull, try !hits(bounds).isEmpty {
+                        index = end
+                        continue
+                    }
+                }
+                try Task.checkCancellation()
+                guard let current = clips.last else { throw PDFUnsupported("redaction clip") }
+                switch command {
+                case .beginSoftMask(let id):
+                    guard let end = maskEnds[currentIndex], end < range.upperBound,
+                          self.masks.indices.contains(id), depth < 16 else { throw PDFUnsupported("soft mask nesting") }
+                    let regions: [RedactionMask.Region]
+                    if let cached = resolved[id] {
+                        regions = cached
+                    } else {
+                        let mask = self.masks[id]
+                        var builder = RedactionMask(paper: paper, luminosity: mask.luminosity, budget: budget)
+                        let result = try builder.resolve(mask, cuts: masks, stroke: strokePath, glyph: glyphPaths)
+                        regions = result.regions
+                        budget = result.remaining
+                        resolved[id] = regions
+                    }
+                    for region in regions {
+                        var next = current
+                        try next.constrain(region.path, rule: .nonZero, budget: &budget)
+                        if next.rectangles.isEmpty { continue }
+                        clips.append(next)
+                        if region.opacity < 1 {
+                            output.saveGState()
+                            output.setAlpha(region.opacity)
+                            output.beginTransparencyLayer(auxiliaryInfo: nil)
+                            openLayers += 1
+                        }
+                        try replay(index..<end, depth: depth + 1)
+                        if region.opacity < 1 {
+                            openLayers -= 1
+                            output.endTransparencyLayer()
+                            output.restoreGState()
+                        }
+                        clips.removeLast()
+                    }
+                    index = end + 1
+                case .endSoftMask: throw PDFUnsupported("unexpected soft mask end")
+                case .beginTransparency(let opacity, let blend):
+                    clips.append(current)
+                    output.saveGState()
+                    output.setAlpha(opacity)
+                    output.setBlendMode(blend.cgMode)
+                    output.beginTransparencyLayer(auxiliaryInfo: nil)
+                    openLayers += 1
+                case .endTransparency:
+                    guard clips.count > 1, openLayers > 0 else { throw PDFUnsupported("redaction transparency stack") }
+                    openLayers -= 1
+                    clips.removeLast()
+                    output.endTransparencyLayer()
+                    output.restoreGState()
+                case .save: clips.append(current)
+                case .restore:
+                    guard clips.count > 1 else { throw PDFUnsupported("redaction stack") }
+                    clips.removeLast()
+                case .clip(let elements, let rule):
+                    var next = current
+                    if let glyphs = textClips[currentIndex] {
+                        // Remove complete glyphs before applying the clipping path
+                        // to any later artwork, including the unpainted Tr 7 case.
+                        let retained = CGMutablePath()
+                        for glyph in glyphs {
+                            let path = try GraphicsCG.path(glyph.path)
+                            var bounds = path.boundingBoxOfPath.union(glyph.bitmapBounds ?? .null)
+                            if let pen = glyph.pen {
+                                bounds = try bounds.union(strokePath(path, pen, glyph.space).boundingBoxOfPath)
+                            }
+                            if try hits(bounds).isEmpty { retained.addPath(path) }
+                        }
+                        try next.constrain(retained, rule: rule, budget: &budget)
+                    } else if let rectangles = try disjointRectangles(elements) {
+                        budget -= current.rectangles.count * rectangles.count
+                        guard budget >= 0 else { throw PDFUnsupported("redaction clip complexity") }
+                        next.rectangles = current.rectangles.flatMap { parent in
+                            rectangles.map { parent.intersection($0) }.filter { !$0.isEmpty }
+                        }
+                        guard next.rectangles.count <= 256 else { throw PDFUnsupported("redaction clip count") }
+                    } else {
+                        try next.constrain(GraphicsCG.path(elements), rule: rule, budget: &budget)
+                    }
+                    clips[clips.count - 1] = next
+                default:
+                    for clip in current.rectangles { try paintCommand(command, in: clip) }
+                }
+            }
+        }
+        try replay(commands.indices, depth: 0)
         guard clips.count == 1, openLayers == 0 else { throw PDFUnsupported("unbalanced redaction stack") }
         output.setFillColor(gray: style == .blackout ? 0 : 1, alpha: 1)
         if !masks.isEmpty { output.fill(masks) }
