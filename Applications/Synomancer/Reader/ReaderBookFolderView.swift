@@ -338,7 +338,12 @@ struct ReaderBookFolderView: View {
                     openDirect(book)
                 }
             } else {
-                let book = try await library.openBookFolderEntry(entry)
+                let book: ReaderBook
+                if let owner = try await library.linkedOwner(for: entry) {
+                    book = owner
+                } else {
+                    book = try await library.openBookFolderEntry(entry)
+                }
                 try Task.checkCancellation()
                 open(book)
             }

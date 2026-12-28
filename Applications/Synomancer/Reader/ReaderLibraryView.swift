@@ -335,6 +335,7 @@ struct ReaderLibraryView: View {
     @State private var translatingBook: ReaderBook?
 #endif
     @State private var journalBook: ReaderBook?
+    @State private var openingLinked: Task<Void, Never>?
     @State private var checkingFiles: ReaderBook?
     @State private var monitorSession = UUID()
     @State private var fileStates: [ReaderBookGeneration: ReaderBookFolder.Availability.State] = [:]
@@ -1056,6 +1057,7 @@ struct ReaderLibraryView: View {
         creatingKnowledge = false
         paraRequest = .init(member: nil)
         paraOrigin = nil
+        openingLinked?.cancel()
         checkingFiles = nil
         monitorSession = UUID()
         fileStates.removeAll()
@@ -1114,7 +1116,11 @@ struct ReaderLibraryView: View {
                               read: { open(book) }, compare: { showPARA(.book(book.generation)) })
         }
         .sheet(item: $checkingFiles) { book in
-            ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision) { original in
+            ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision,
+                                       openReplacement: { updated in
+                perform {}
+                showVerifiedBook(updated)
+            }) { original in
                 if usesReadingWindows {
                     route(.original(original, account: cloud.libraryRevision), for: book)
                 } else {
@@ -2357,6 +2363,26 @@ struct ReaderLibraryView: View {
     }
 
     private func open(_ book: ReaderBook) {
+        openingLinked?.cancel()
+        guard snapshot.linkedOriginals.contains(book.id) || book.originalFileUploaded == false,
+              let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else {
+            showVerifiedBook(book)
+            return
+        }
+        openingLinked = Task {
+            do {
+                let updated = try await library.hasExternalUpdate(book)
+                guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+                if updated { checkingFiles = book }
+                else { showVerifiedBook(book) }
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled && account == cloud.libraryRevision { self.error = error.localizedDescription }
+            }
+        }
+    }
+
+    private func showVerifiedBook(_ book: ReaderBook) {
         if usesReadingWindows {
             route(.book(book), for: book)
         } else {

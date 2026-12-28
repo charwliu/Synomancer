@@ -1510,7 +1510,8 @@ actor ReaderLibrary {
 
     private func catalogBook(at file: URL, filename: String, fingerprint: String, size: Int64,
                              partition: UUID, linked: LinkedOriginal? = nil,
-                             inbox: FolderAccess? = nil, replacement: ChangedBookPreview? = nil) async throws -> ReaderBook {
+                             inbox: FolderAccess? = nil, replacement: ChangedBookPreview? = nil,
+                             transfer: OriginalTransfer? = nil) async throws -> ReaderBook {
         let prepared = try await prepareCatalogBook(at: file, filename: filename, fingerprint: fingerprint, size: size,
                                                     partition: partition, external: linked != nil || inbox != nil,
                                                     requireNew: replacement != nil)
@@ -1571,6 +1572,9 @@ actor ReaderLibrary {
                     guard try database.read(.book, id: fingerprint, as: ReaderBook.self) == nil,
                           try database.latestClosedGeneration(for: fingerprint) == book.libraryGeneration.map({ $0 - 1 })
                     else { throw ReaderBookFolder.Failure.fileChanged }
+                }
+                if let transfer, let replacement {
+                    try applyTransfer(transfer, preview: replacement, to: &book, database: database)
                 }
                 if let document = originalPDF { try adoptOriginalPDFAnnotations(from: document, in: &book, database: database) }
                 try database.save(book, kind: .book, id: book.id)
@@ -6264,6 +6268,21 @@ actor ReaderLibrary {
         return ids.compactMap { try? linkedBookFolder($0)?.access }
     }
 
+    func hasExternalUpdate(_ book: ReaderBook) async throws -> Bool {
+        guard let file = try expectedFile(book, revision: false, includeCloud: false),
+              file.reference != nil else { return false }
+        let partition = partitionRevision
+        try checkTarget(book, partition: partition)
+        let (url, access) = try sourceURL(file)
+        if ReaderBookFolder.placeholder(url) {
+            try FileManager.default.startDownloadingUbiquitousItem(at: url)
+            let state = try await verifyCandidate(url, expected: file, access: access, materialize: true)
+            try checkTarget(book, partition: partition)
+            return state == .changed
+        }
+        return try await monitoredFileState(book, relocate: false) == .changed
+    }
+
     func monitoredFileState(_ book: ReaderBook, relocate: Bool) async throws -> ReaderBookFolder.Availability.State {
         let partition = partitionRevision
         try checkTarget(book, partition: partition)
@@ -6291,7 +6310,10 @@ actor ReaderLibrary {
             catch ReaderBookFolder.Failure.fileUnavailable { state = .missing }
             catch ReaderBookFolder.Failure.unavailable { state = .permission }
             if state == .verified { continue }
-            if relocate, file.reference != nil || file.folderBacked, state == .missing || state == .changed {
+            // A sibling backup matching the old hash must not silently take over
+            // a changed original. Explicit search still allows recovery.
+            if relocate, file.reference != nil || file.folderBacked,
+               state == .missing || (file.revision != nil && state == .changed) {
                 let report = try await fileAvailability(book.generation, search: file.reference != nil)
                 return report.original.state == .verified ? report.revision?.state ?? .verified : report.original.state
             }
@@ -6490,6 +6512,127 @@ actor ReaderLibrary {
         let pages: Int?
         let identity: ReaderBookFolder.FileIdentity
         let filename: String
+        var transfer: OriginalTransfer?
+    }
+
+    // Keep an immutable preview. If a second window edits reading data before
+    // confirmation, require a new preview instead of losing the intervening edit.
+    struct OriginalTransfer: Sendable {
+        let original: ReaderBook
+        let bookmarks: [ReaderBookmark]
+        let marks: [ReaderTextMark]
+        let pdf: [ReaderPDFMark]
+        var locations: [ReaderLocation] = []
+        var unresolved = 0
+    }
+
+    private func transferSource(_ old: ReaderBook) throws -> OriginalTransfer {
+        let database = try store()
+        guard let state = try readingState(for: old.id), state.book.generation == old.generation,
+              state.book.pdfRevisionID == nil, state.book.epubRevisionID == nil,
+              try database.pendingPDFEdits(for: old.id).isEmpty else { throw ReaderFailure.pdfRevisionChanged }
+        return OriginalTransfer(original: state.book, bookmarks: state.bookmarks.sorted { $0.id < $1.id },
+            marks: try textMarks(for: old.generation, database: database).sorted { $0.id < $1.id },
+            pdf: old.format == .pdf ? try pdfMarks(for: old.generation, database: database) : [])
+    }
+
+    @concurrent
+    private static func resolveTransfer(_ input: OriginalTransfer, file: URL, candidate: ReaderBook,
+                                        pages: Int?) async throws -> OriginalTransfer {
+        var result = input
+        let old = input.original
+        let publication = try candidate.format == .pdf ? nil : EPUBPackage.openReflow(file: file, format: candidate.format)
+        let spine = publication?.spine ?? []
+        let byID = Dictionary(grouping: spine.indices) { spine[$0].resource.id }
+        let byPath = Dictionary(grouping: spine.indices) { spine[$0].resource.reference?.path }
+        func resolve(_ saved: ReaderLocation) throws -> ReaderLocation? {
+            guard let publication else {
+                guard let page = saved.pageIndex, page >= 0, page < (pages ?? 0) else { return nil }
+                return saved
+            }
+            guard saved.publicationRevision == nil || saved.publicationRevision == old.id else { return nil }
+            var anchor = saved
+            anchor.publicationRevision = candidate.id
+            if anchor.epubRangeEnd != nil {
+                guard let match = try EBookSpineSelection.resolve(anchor, in: publication, revision: candidate.id),
+                      let last = match.fragments.last else { return nil }
+                let end = EBookSpineSelection.Point(section: last.section, offset: last.range.upperBound)
+                return try EBookSpineSelection.location(from: match.start, to: end, in: publication,
+                                                        revision: candidate.id)?.location
+            }
+            let indices = saved.resource.flatMap { byPath[$0] } ?? saved.spineID.flatMap { byID[$0] } ?? []
+            guard indices.count == 1, let index = indices.first else { return nil }
+            let chapter = try publication.chapter(at: index)
+            anchor.spineID = publication.spine[index].resource.id
+            anchor.resource = chapter.reference.path
+            if chapter.isFixedPage && anchor.selector == nil { return anchor }
+            guard let range = EBookAnchor.resolve(anchor, in: chapter, revision: candidate.id),
+                  var updated = EBookAnchor.location(in: chapter, range: range, revision: candidate.id,
+                    spineID: publication.spine[index].resource.id, sectionCount: publication.spine.count,
+                    reachedEnd: saved.reachedPublicationEnd == true) else { return nil }
+            updated.chapterPath = saved.chapterPath
+            updated.pagePoint = saved.pagePoint
+            return updated
+        }
+        let all = [old.location, old.alternateLocation].compactMap { $0 } + input.bookmarks.map(\.location) + input.marks.map(\.location)
+        for saved in all {
+            try Task.checkCancellation()
+            if let resolved = try resolve(saved) {
+                result.locations.append(resolved)
+            } else {
+                // Keep the original quotation and edition for manual relocation.
+                // Never relabel an unverified selector as belonging to the new file.
+                result.locations.append(saved)
+                result.unresolved += 1
+            }
+        }
+        if let pages {
+            result.unresolved += input.pdf.filter { $0.pageIndex >= pages || $0.nativeOriginID != nil }.count
+        }
+        return result
+    }
+
+    private func applyTransfer(_ plan: OriginalTransfer, preview: ChangedBookPreview, to book: inout ReaderBook,
+                               database: ReaderDatabase) throws {
+        var old = plan.original
+        let live = try transferSource(old)
+        guard !preview.revision, preview.candidate.id == book.id, old.format == book.format,
+              live.original == old, live.bookmarks == plan.bookmarks, live.marks == plan.marks, live.pdf == plan.pdf
+        else { throw ReaderBookFolder.Failure.fileChanged }
+        var locations = plan.locations.makeIterator()
+        book.status = old.status
+        book.manualStatusRevision = old.manualStatusRevision
+        book.lastReadAt = old.lastReadAt
+        book.positionRevision = old.positionRevision
+        book.alternateLastReadAt = old.alternateLastReadAt
+        book.alternatePositionRevision = old.alternatePositionRevision
+        if old.location != nil { book.location = locations.next() }
+        if old.alternateLocation != nil { book.alternateLocation = locations.next() }
+        if old.metadataEdited == true {
+            book.title = old.title
+            book.author = old.author
+            book.language = old.language
+            book.metadataEdited = true
+        }
+        for bookmark in live.bookmarks {
+            guard let location = locations.next() else { throw ReaderFailure.invalidCloudData }
+            let copy = ReaderBookmark(bookID: book.id, location: location, title: bookmark.title,
+                createdAt: bookmark.createdAt, libraryGeneration: book.libraryGeneration, hasCustomTitle: bookmark.hasCustomTitle)
+            try database.save(copy, kind: .bookmark, id: copy.id)
+        }
+        for mark in live.marks {
+            guard let location = locations.next() else { throw ReaderFailure.invalidCloudData }
+            let copy = ReaderTextMark(bookID: book.id, location: location, color: mark.color, note: mark.note,
+                createdAt: mark.createdAt, libraryGeneration: book.libraryGeneration, style: mark.style)
+            try database.save(copy, kind: .textMark, id: copy.id)
+        }
+        // Embedded annotations are imported from the new PDF by catalogBook.
+        for mark in live.pdf where mark.nativeOriginID == nil && mark.pageIndex < (preview.pages ?? 0) {
+            try savePromotedMark(mark, index: mark.pageIndex, native: nil, book: book, database: database)
+        }
+        try copyMemberships(from: old.generation, to: book, database: database)
+        old.removedAt = Date()
+        try database.save(old, kind: .book, id: old.id)
     }
 
     private func replacementSource(_ report: ReaderBookFolder.Availability, revision: Bool) throws
@@ -6530,13 +6673,19 @@ actor ReaderLibrary {
         let (candidate, document) = try await prepareCatalogBook(at: stage, filename: filename, fingerprint: fingerprint,
             size: size, partition: report.partition, external: true, requireNew: true)
         guard candidate.format.rawValue == source.url.pathExtension.lowercased() else { throw ReaderFailure.invalidFormat }
-        let preview = ChangedBookPreview(report: report, revision: revision, candidate: candidate,
+        var preview = ChangedBookPreview(report: report, revision: revision, candidate: candidate,
             pages: document?.isLocked == false ? document?.pageCount : nil, identity: identity, filename: filename)
+        if !revision, candidate.format == report.book.format, !candidate.requiresPassword,
+           report.book.epubRevisionID == nil, report.book.pdfRevisionID == nil {
+            let source = try transferSource(report.book)
+            preview.transfer = try await Self.resolveTransfer(source, file: stage, candidate: candidate, pages: preview.pages)
+        }
         try validateReplacement(preview)
         return preview
     }
 
-    func registerChangedBook(_ preview: ChangedBookPreview) async throws -> ReaderBook {
+    func registerChangedBook(_ preview: ChangedBookPreview, replacingOriginal: Bool = false) async throws -> ReaderBook {
+        guard !replacingOriginal || preview.transfer != nil else { throw ReaderBookFolder.Failure.unavailable }
         let (source, ref, folder, _) = try replacementSource(preview.report, revision: preview.revision)
         try validateReplacement(preview)
         let stage = try root().appending(path: "Books/.\(UUID()).register")
@@ -6551,7 +6700,8 @@ actor ReaderLibrary {
         let linked = LinkedOriginal(bookmark: folder.bookmark, relativePath: ref.path, location: ref.location)
         return try await catalogBook(at: stage, filename: preview.filename, fingerprint: actual.0, size: actual.1,
             partition: preview.report.partition, linked: preview.revision ? nil : linked,
-            inbox: preview.revision ? folder : nil, replacement: preview)
+            inbox: preview.revision ? folder : nil, replacement: preview,
+            transfer: replacingOriginal ? preview.transfer : nil)
     }
 
     func locateFile(_ source: ReaderImportSource, for report: ReaderBookFolder.Availability,
@@ -6761,19 +6911,7 @@ actor ReaderLibrary {
                         hasCustomTitle: bookmark.hasCustomTitle)
                     try database.save(copy, kind: .bookmark, id: copy.id)
                 }
-                for entry in try database.read(.membership, as: ReaderCollectionEntry.self)
-                where entry.bookID == old.id && (entry.libraryGeneration ?? 0) == scope.number {
-                    guard try database.read(.collection, id: entry.collectionID, as: ReaderCollection.self) != nil else { continue }
-                    var copy = ReaderCollectionEntry(collectionID: entry.collectionID, bookID: book.id, order: entry.order,
-                                                     libraryGeneration: book.libraryGeneration)
-                    if let key = entry.orderKey, entry.hasValidOrderKey {
-                        var updated = Data(key.dropLast(entry.bookID.utf8.count + 1))
-                        updated.append(contentsOf: book.id.utf8)
-                        updated.append(128)
-                        copy.orderKey = updated
-                    }
-                    try database.save(copy, kind: .membership, id: copy.id)
-                }
+                try copyMemberships(from: scope, to: book, database: database)
                 original.supersededByPDFOriginal = book.id
                 // A folder-only original now also has a managed copy for citation downloads.
                 try database.save(book, kind: .book, id: book.id)
@@ -6855,26 +6993,47 @@ actor ReaderLibrary {
                 continue
             }
             let native = adopted[mark.id]
-            let id = native?.id ?? UUID().uuidString
-            guard var fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(mark)) as? [String: Any] else {
-                throw ReaderFailure.invalidCloudData
-            }
-            fields["id"] = id
-            fields["bookID"] = book.id
-            fields["libraryGeneration"] = book.libraryGeneration
-            fields["pageIndex"] = index
-            fields["pageID"] = ReaderPDFAnchor.originalID(at: index)
-            fields["nativeOriginID"] = native?.nativeOriginID
-            // Native stamp flags refer to appearances in the original PDF.
-            if native == nil {
-                fields.removeValue(forKey: "nativeStampName")
-                fields.removeValue(forKey: "nativeStampSignature")
-            }
-            let payload = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
-            try ReaderCloudMerge.decode(.init(kind: .pdfMark, id: id, version: id, payload: payload))
-            try database.savePayload(payload, kind: .pdfMark, id: id)
+            try savePromotedMark(mark, index: index, native: native, book: book, database: database)
         }
         return archived
+    }
+
+    private func copyMemberships(from scope: ReaderBookGeneration, to book: ReaderBook, database: ReaderDatabase) throws {
+        for entry in try database.read(.membership, as: ReaderCollectionEntry.self)
+        where entry.bookID == scope.bookID && (entry.libraryGeneration ?? 0) == scope.number {
+            guard try database.read(.collection, id: entry.collectionID, as: ReaderCollection.self) != nil else { continue }
+            var copy = ReaderCollectionEntry(collectionID: entry.collectionID, bookID: book.id, order: entry.order,
+                                             libraryGeneration: book.libraryGeneration)
+            if let key = entry.orderKey, entry.hasValidOrderKey {
+                var updated = Data(key.dropLast(entry.bookID.utf8.count + 1))
+                updated.append(contentsOf: book.id.utf8)
+                updated.append(128)
+                copy.orderKey = updated
+            }
+            try database.save(copy, kind: .membership, id: copy.id)
+        }
+    }
+
+    private func savePromotedMark(_ mark: ReaderPDFMark, index: Int, native: ReaderPDFMark?,
+                                  book: ReaderBook, database: ReaderDatabase) throws {
+        let id = native?.id ?? UUID().uuidString
+        guard var fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(mark)) as? [String: Any] else {
+            throw ReaderFailure.invalidCloudData
+        }
+        fields["id"] = id
+        fields["bookID"] = book.id
+        fields["libraryGeneration"] = book.libraryGeneration
+        fields["pageIndex"] = index
+        fields["pageID"] = ReaderPDFAnchor.originalID(at: index)
+        fields["nativeOriginID"] = native?.nativeOriginID
+        // Native stamp flags refer to appearances in the original PDF.
+        if native == nil {
+            fields.removeValue(forKey: "nativeStampName")
+            fields.removeValue(forKey: "nativeStampSignature")
+        }
+        let payload = try JSONSerialization.data(withJSONObject: fields, options: .sortedKeys)
+        try ReaderCloudMerge.decode(.init(kind: .pdfMark, id: id, version: id, payload: payload))
+        try database.savePayload(payload, kind: .pdfMark, id: id)
     }
 
     struct PDFVersionHistory: Sendable {
@@ -7598,6 +7757,17 @@ actor ReaderLibrary {
             try Task.checkCancellation()
             guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
         }
+    }
+
+    // The browser may still show a stale "unregistered" row after an external edit.
+    // Resolve its current owner before allowing an implicit import to claim the path.
+    func linkedOwner(for entry: ReaderBookFolder.Entry) throws -> ReaderBook? {
+        let key = ReaderBookFolder.Reference(entry.location, entry.relativePath).key
+        let database = try store()
+        guard let scope = try database.bookFolderOwners()[key],
+              let book = try database.read(.book, id: scope.bookID, as: ReaderBook.self),
+              book.generation == scope, book.removedAt == nil else { return nil }
+        return book
     }
 
     func openBookFolderEntry(_ entry: ReaderBookFolder.Entry, expected: String? = nil) async throws -> ReaderBook {

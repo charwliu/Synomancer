@@ -116,6 +116,12 @@ struct ReaderLibraryTests {
                                               expected: CommandLine.arguments[2] == "virtual")
             return
         }
+        if CommandLine.arguments.dropFirst().first == "--external-book-update" {
+            guard CommandLine.arguments.count == 4 else { throw ReaderFailure.invalidFormat }
+            try await ExternalUpdateProbe.check(original: URL(fileURLWithPath: CommandLine.arguments[2]),
+                                                updated: URL(fileURLWithPath: CommandLine.arguments[3]))
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--markdown-preview" {
             try await checkMarkdownPreviewReading()
             return
@@ -44732,6 +44738,92 @@ extension ReaderLibraryTests {
         precondition(edited.1.contains { $0.id == .note(resultID) && $0.title.hasPrefix("笔记") })
         print("PASS local web snapshot, URL policy, restart, cross-base removal and confirmed revision identity")
         print("PASS member isolation, short queries, note revision, synthetic PDF index, encrypted PDF and private notes")
+    }
+}
+
+enum ExternalUpdateProbe {
+    static func check(original: URL, updated: URL) async throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        let folder = base.appending(path: "Bookshelf")
+        let root = base.appending(path: "Library")
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+        let file = folder.appending(path: "Book.azw3")
+        func require(_ ok: Bool, _ message: String) throws {
+            if !ok { throw ReaderFailure.storage(message) }
+        }
+        try fm.copyItem(at: original, to: file)
+        let library = ReaderLibrary(root: root)
+        try await library.linkBookFolder(folder, writable: true)
+        let book = try await library.importBook(from: file)
+        try require(try await !library.hasExternalUpdate(book), "unexpected update")
+        let package = try EPUBPackage.openReflow(file: file, format: .azw3)
+        let phrase = "河南文艺出版社"
+        var point: ReaderLocation?
+        var selection: ReaderLocation?
+        var section = 0
+        for i in package.spine.indices {
+            let chapter = try package.chapter(at: i)
+            let text = chapter.text.string as NSString
+            let range = text.range(of: phrase)
+            if range.location == NSNotFound || !text.contains("ꎬ") { continue }
+            section = i
+            let id = package.spine[i].resource.id
+            point = EBookAnchor.location(in: chapter, range: range.location..<range.location, revision: book.id,
+                                         spineID: id, sectionCount: package.spine.count)
+            selection = EBookAnchor.location(in: chapter, range: range.location..<NSMaxRange(range), revision: book.id,
+                                             spineID: id, sectionCount: package.spine.count)
+            break
+        }
+        guard var position = point, let highlight = selection else { throw ReaderFailure.storage("no copyright anchor") }
+        // Use a position whose quoted context is unaffected by the punctuation edits.
+        let index = min(section + 2, package.spine.count - 1)
+        let next = try package.chapter(at: index)
+        if let body = EBookAnchor.location(in: next, range: 0..<0, revision: book.id,
+                                           spineID: package.spine[index].resource.id, sectionCount: package.spine.count) {
+            position = body
+        }
+        try await library.savePosition(position, for: book.id, reachedEnd: false)
+        try await library.addBookmark(.init(bookID: book.id, location: position, title: "bookmark"))
+        try await library.saveTextMark(.init(bookID: book.id, location: highlight, color: .yellow, note: "note"))
+        let group = try await library.addCollection(name: "History")
+        try await library.addBooks([book.id], to: group.id)
+        let data = try Data(contentsOf: updated)
+        try fm.copyItem(at: original, to: folder.appending(path: "Backup.azw3"))
+        try data.write(to: file, options: .atomic)
+        try require(try await library.monitoredFileState(book, relocate: true) == .changed, "backup took over")
+        try require(try await library.hasExternalUpdate(book), "missed update")
+        let report = try await library.fileAvailability(book.generation)
+        let preview = try await library.previewChangedBook(report, revision: false)
+        try require(try await library.readingState(for: book.id)?.book.location == position, "preview mutated position")
+        try await library.addBookmark(.init(bookID: book.id, location: position, title: "concurrent"))
+        do {
+            _ = try await library.registerChangedBook(preview, replacingOriginal: true)
+            throw ReaderFailure.storage("stale preview committed")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        let retry = try await library.previewChangedBook(report, revision: false)
+        try require(retry.transfer?.unresolved == 0, "unresolved \(retry.transfer?.unresolved ?? -1)")
+        let new = try await library.registerChangedBook(retry, replacingOriginal: true)
+        let reopened = ReaderLibrary(root: root)
+        let snapshot = try await reopened.snapshot()
+        let state = try await reopened.readingState(for: new.id)
+        let marks = try await reopened.textMarks(for: new.id)
+        try require(new.id != book.id && snapshot.books.filter { $0.removedAt == nil }.count == 1, "catalog")
+        try require(snapshot.entries.contains { $0.bookID == new.id && $0.collectionID == group.id }, "membership")
+        try require(state?.book.location?.publicationRevision == new.id && state?.book.location?.spineID == position.spineID, "position")
+        try require(state?.bookmarks.count == 2 && state?.bookmarks.allSatisfy { $0.location.publicationRevision == new.id } == true, "bookmarks")
+        try require(marks.count == 1 && marks[0].note == "note" && marks[0].color == .yellow, "mark")
+        try require(try await !reopened.hasExternalUpdate(new), "repeat prompt")
+        let source = try await reopened.originalForReading(new)
+        let revised = try EPUBPackage.openReflow(file: source, format: new.format)
+        let chapter = try revised.chapter(at: section)
+        guard let range = EBookAnchor.resolve(marks[0].location, in: chapter, revision: new.id, requiringExactAnchor: true)
+        else { throw ReaderFailure.storage("unresolved highlight") }
+        try require((chapter.text.string as NSString).substring(with: NSRange(range)) == phrase, "wrong selection")
+        try require(chapter.text.string.contains("河南文艺出版社，") && !chapter.text.string.contains("ꎬ"), "wrong book")
+        try require(try Data(contentsOf: source) == data, "source modified")
+        print("PASS AZW3 update detected, stale preview rejected, reopened corrected edition, position, 2 bookmarks, exact highlight, note, collection, no repeated prompt")
     }
 }
 

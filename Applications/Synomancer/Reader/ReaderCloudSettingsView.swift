@@ -742,6 +742,7 @@ struct ReaderFileAvailabilityView: View {
     typealias Report = ReaderBookFolder.Availability
     let scope: ReaderBookGeneration
     let account: UUID
+    var openReplacement: ((ReaderBook) -> Void)? = nil
     let openOriginal: (ReaderDirectBook) -> Void
     private let cloud = ReaderCloudController.shared
     @Environment(\.dismiss) private var dismiss
@@ -758,7 +759,11 @@ struct ReaderFileAvailabilityView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("核验与定位文件").font(.title2.bold())
+            if report?.original.state == .changed {
+                Text("原书文件已更新").font(.title2.bold())
+            } else {
+                Text("核验与定位文件").font(.title2.bold())
+            }
             if let report {
                 Text(verbatim: report.book.title).font(.headline)
                 ScrollView {
@@ -839,7 +844,7 @@ struct ReaderFileAvailabilityView: View {
         #if os(macOS)
         .frame(minWidth: 500, idealWidth: 580, minHeight: 390, idealHeight: 500)
         #endif
-        .onAppear { run { try await refresh() } }
+        .onAppear { run { try await refresh(previewUpdate: true) } }
         .onChange(of: phase) { if phase == .active && !selecting { run { try await refresh() } } }
         .onChange(of: cloud.libraryRevision) { dismiss() }
         .onDisappear { work?.cancel() }
@@ -945,27 +950,47 @@ struct ReaderFileAvailabilityView: View {
                     Text(verbatim: "SHA-256  " + book.id).font(.caption.monospaced()).textSelection(.enabled)
                 }
             }
+            if let transfer = preview.transfer {
+                Text("替换后沿用当前路径、分类、阅读进度、书签、高亮和笔记。旧记录移入最近删除，不会覆盖磁盘文件。")
+                if book.format == .pdf {
+                    Text("PDF 按页码迁移批注。如页面顺序或尺寸改变，请登记为新书。").foregroundStyle(.orange)
+                }
+                if transfer.unresolved > 0 {
+                    Text("有 \(transfer.unresolved) 项无法确认位置。原记录保留，替换后可能需要手动定位。").foregroundStyle(.orange)
+                }
+            }
             Text(preview.revision ? "新书会复制到该分类目录或 Inbox，保留修订文件。" :
-                "新书将使用当前路径。原书保留在书库中，需重新定位原件。")
-            Text("原书的书签、批注、续读位置和历史引用不会转给新书。").foregroundStyle(.secondary)
+                "登记为新书将使用当前路径，不迁移阅读记录。原书需重新定位原件。").foregroundStyle(.secondary)
             HStack {
                 Button("取消") { changedBook = nil }
-                Button("登记为新书") {
-                    run {
-                        let saved = try await ReaderLibrary.shared.registerChangedBook(preview)
-                        guard !Task.isCancelled, account == cloud.libraryRevision else { return }
-                        changedBook = nil
-                        registeredTitle = saved.title
-                        NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                        try await refresh()
-                    }
-                }.buttonStyle(.borderedProminent)
+                Button("登记为新书") { register(preview, replacing: false) }
+                if preview.transfer != nil {
+                    Button("替换原书") { register(preview, replacing: true) }
+                        .buttonStyle(.borderedProminent)
+                }
             }
         }
         .padding(12).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func refresh(search: Bool = false) async throws {
+    private func register(_ preview: ReaderLibrary.ChangedBookPreview, replacing: Bool) {
+        run {
+            let saved = try await ReaderLibrary.shared.registerChangedBook(preview, replacingOriginal: replacing)
+            guard account == cloud.libraryRevision else { return }
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            cloud.requestSync()
+            changedBook = nil
+            if replacing {
+                dismiss()
+                if !Task.isCancelled { openReplacement?(saved) }
+            } else {
+                registeredTitle = saved.title
+                try await refresh()
+            }
+        }
+    }
+
+    private func refresh(search: Bool = false, previewUpdate: Bool = false) async throws {
         changedBook = nil
         let latest = try await ReaderLibrary.shared.fileAvailability(scope, search: search)
         let editions = latest.ready ? [] : try await ReaderLibrary.shared.offlineEditions(latest)
@@ -973,6 +998,12 @@ struct ReaderFileAvailabilityView: View {
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
         alternatives = editions
         report = latest
+        if previewUpdate, latest.original.state == .changed, latest.original.bindingKey != nil {
+            let preview = try await ReaderLibrary.shared.previewChangedBook(latest, revision: false)
+            try Task.checkCancellation()
+            guard account == cloud.libraryRevision else { return }
+            changedBook = preview
+        }
         if search { NotificationCenter.default.post(name: .readerLibraryChanged, object: nil) }
     }
 
