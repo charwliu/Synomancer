@@ -4885,6 +4885,72 @@ final class ProgramTests: XCTestCase {
                        extraObjects: [group(mask), overlap])
     }
 
+    @MainActor func testShadingFunctionArrays() async throws {
+        func exponential(_ a: String, _ b: String) -> String {
+            "<< /FunctionType 2 /Domain [0 1] /C0 [\(a)] /C1 [\(b)] /N 1 >>"
+        }
+        func step(_ split: String, _ a: String, _ b: String) -> String {
+            "<< /FunctionType 3 /Domain [0 1] /Bounds [\(split)] /Encode [0 1 0 1] " +
+            "/Functions [\(exponential(a, a)) \(exponential(b, b))] >>"
+        }
+        func calculator(_ body: String, _ range: String) -> String {
+            "<< /FunctionType 4 /Domain [0 1] /Range [\(range)] /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
+        }
+        func sample(_ function: String, radial: Bool = false, text: Bool = false) throws -> Data {
+            let spec = radial ? "/ShadingType 3 /Coords [48 40 24 44 38 0]" : "/ShadingType 2 /Coords [16 40 80 40]"
+            let font = text ? try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")) : Data()
+            return fixture("/S sh" + (text ? " BT /F 10 Tf 18 35 Td (AB) Tj ET" : ""), annotation:
+                "/Resources << /Shading << /S 10 0 R >> /Font << /F 6 0 R >> >>", font: font, extraObjects: [
+                    "<< \(spec) /ColorSpace /DeviceRGB /Function \(function) /Extend [true true] >>",
+                    "<< /FunctionType 0 /Size [2] /BitsPerSample 4 /Domain [0 1] /Range [0 1] " +
+                    "/Length 3 /Filter /ASCIIHexDecode >>\nstream\nF0>\nendstream",
+                    calculator("{ dup mul }", "0 1"),
+                    calculator("{ dup 1 exch sub exch dup dup mul exch }", "0 1 0 1 0 1")
+                ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let mixed = "[11 0 R 12 0 R \(exponential("0", "1"))]"
+        let sharp = "[\(step(".375", "1", "0")) \(step(".375", "0", "1")) \(exponential("0", "0"))]"
+        let separate = "[\(step(".25", "1", "0")) \(step(".75", "0", "1")) \(exponential("0", "0"))]"
+        for radial in [false, true] {
+            for (source, reference) in [(mixed, "13 0 R"), (sharp, step(".375", "1 0 0", "0 1 0"))] {
+                let a = try await pixels(sample(source, radial: radial))
+                let b = try await pixels(sample(reference, radial: radial))
+                XCTAssertEqual(a, b)
+            }
+        }
+        let data = try sample(separate)
+        let image = try await pixels(data)
+        func rgb(_ x: Int) -> [UInt8] {
+            let i = (90 * 240 + (x - 8) * 3) * 4
+            return [image[i + 2], image[i + 1], image[i]]
+        }
+        XCTAssertEqual(rgb(25), [255,0,0])
+        XCTAssertEqual(rgb(48), [0,0,0])
+        XCTAssertEqual(rgb(72), [0,255,0])
+        let editor = try PDFEditingDocument(data: sample(mixed, text: true))
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(try XCTUnwrap(runs.first), "BA")])
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        _ = try await pixels(saved)
+        let clean = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 40, y: 30, width: 12, height: 20)]], style: .erase).data
+        let reopened = try await pixels(clean)
+        let center = (90 * 240 + 120) * 4
+        XCTAssertEqual(Array(reopened[center..<(center + 3)]), [255,255,255])
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("channel-edited.pdf"))
+            try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("channel-erased.pdf"))
+        }
+        for invalid in ["[11 0 R 12 0 R]", "[11 0 R null 12 0 R]", "[11 0 R 12 0 R 13 0 R]"] {
+            XCTAssertThrowsError(try program(sample(invalid)))
+        }
+    }
+
     func testCalculatorStackAndLimits() throws {
         func run(_ body: String, _ n: Int = 1, budget: Int = 4096) throws -> [Double] {
             var remaining = budget
