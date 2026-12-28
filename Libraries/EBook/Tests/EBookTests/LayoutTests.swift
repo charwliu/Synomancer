@@ -1,7 +1,7 @@
 @_spi(Reader) import EBookRenderer
 @testable @_spi(Reader) import EBookSystemRenderer
 @_spi(Reader) import EBookMVGRenderer
-@testable import EBookLayout
+@testable @_spi(Reader) import EBookLayout
 import Metal
 import QuartzCore
 @_spi(EBook) import MVG
@@ -1292,6 +1292,10 @@ extension LayoutTests {
         let metal = try EBookMetalPageRenderer.makeDefault()
         let window = EBookMetalWindow(renderer: metal)
         defer { window.releaseResources() }
+        let large = try player.capture { try XCTUnwrap(EBookTextPageSnapshot(input, pixelsPerPoint: 2)) }
+        let banded = try await window.display(.page(large))
+        let full = try await metal.render(large)
+        XCTAssertTrue(try rgba(banded) == rgba(full), "Banded poster must match a single Metal render")
         let first = try capture()
         let poster = try await window.display(.page(first))
         XCTAssertEqual(window.cachedBytes, 0, "Animated posters should not occupy the neighbor cache")
@@ -1315,6 +1319,51 @@ extension LayoutTests {
             XCTAssertTrue((merged == (try rgba(poster))) == (index == 2))
             assertFixedPixels(try rgba(SystemPageRenderer().render(snapshot)), merged,
                               label: "simultaneous animation \(index)")
+        }
+    }
+
+    @MainActor
+    func testAnimatedPageHandoff() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for (format, data) in try largeAnimations() {
+            // Cancel near the start of a full-canvas decode. Whether the
+            // task consumed frame zero or not, no pixels may go missing.
+            let cursor = try XCTUnwrap(RasterAnimationDecoder(data, maxSize: 1024))
+            let started = AsyncStream<Void>.makeStream()
+            let decoding = Task.detached {
+                started.continuation.yield(())
+                return cursor.next()
+            }
+            for await _ in started.stream { break }
+            try await Task.sleep(for: .microseconds(200))
+            decoding.cancel()
+            let delivered = await decoding.value
+            let red = try XCTUnwrap((delivered ?? cursor.next())?.pixels)
+            XCTAssertEqual(red.bytes.first, 255)
+            XCTAssertEqual(cursor.next()?.pixels?.bytes.first, 0)
+
+            let input = try animationPage(format, data: data, directory: directory)
+            var player = EBookImagePlayback()
+            func frame(_ source: EBookImagePlayback) throws -> [UInt8] {
+                let page = try source.capture { try XCTUnwrap(EBookTextPageSnapshot(input)) }
+                return try rgba(SystemPageRenderer().render(page))
+            }
+            let poster = try frame(player)
+            for index in 1...5 {
+                let destination = player.nextPage()
+                let shown = try frame(player)
+                let due = try await player.prepareNext()
+                XCTAssertNotNil(due)
+                XCTAssertTrue(try frame(destination) == shown)
+                let inherited = try await destination.prepareNext()
+                XCTAssertEqual(inherited, due, "Lost deadline at frame \(index)")
+                let next = try frame(destination)
+                XCTAssertTrue(try frame(player) == next)
+                XCTAssertEqual(next == poster, index.isMultiple(of: 2))
+                player = destination
+            }
         }
     }
 

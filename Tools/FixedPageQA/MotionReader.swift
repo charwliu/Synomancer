@@ -11,7 +11,18 @@ import Darwin
     static var firstUpdates = [Double]()
     static var started: CFTimeInterval?
 
-    static func published() {
+    static var lastFrame: Int?
+    static var discontinuities = 0
+    static var observed = 0
+
+    static func published(_ frames: [Int]) {
+        if let frame = frames.first, frame >= 0, frames.count == 6, frames.allSatisfy({ $0 == frame }) {
+            if let lastFrame, frame != lastFrame + 1 { discontinuities += 1 }
+            lastFrame = frame
+            observed += 1
+        } else {
+            discontinuities += 1
+        }
         guard let start = started else { return }
         firstUpdates.append((CACurrentMediaTime() - start) * 1000)
         started = nil
@@ -145,6 +156,8 @@ private func footprint() -> Int {
         MotionCounters.liveTurns = 0
         MotionCounters.firstUpdates.removeAll()
         MotionCounters.started = nil
+        MotionCounters.observed = 0
+        MotionCounters.discontinuities = 0
         ticks.removeAll()
         changes = Array(repeating: 0, count: 6)
         previous = Array(repeating: CACurrentMediaTime(), count: 6)
@@ -156,7 +169,7 @@ private func footprint() -> Int {
 
     func report(_ stage: String) {
         if stage == "motion" {
-            print("MOTION transitions live=\(MotionCounters.liveTurns) firstUpdateMS=\(MotionCounters.firstUpdates)")
+            print("MOTION transitions live=\(MotionCounters.liveTurns) observed=\(MotionCounters.observed) discontinuities=\(MotionCounters.discontinuities) firstUpdateMS=\(MotionCounters.firstUpdates)")
         }
         let gaps = zip(ticks, ticks.dropFirst()).map { ($1 - $0) * 1000 }.sorted()
         guard let maximum = gaps.last else { return }

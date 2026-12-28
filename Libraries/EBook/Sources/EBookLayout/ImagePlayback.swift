@@ -44,22 +44,48 @@ public final class EBookImagePlayback: Sendable {
         var decoder: RasterAnimationDecoder?
         var index = 0
         var completed = 0
+        // Copies of this displayed frame share exactly one cursor step. A
+        // cancelled task may already have consumed it while waiting to present.
+        var step = OSAllocatedUnfairLock<Step?>(initialState: nil)
+    }
+
+    private struct Step: Sendable {
+        let decoder: RasterAnimationDecoder
+        let input: RasterInput
     }
 
     private struct State: Sendable {
         var tracks: [Key: Track] = [:]
+        var incoming: [Key: Track] = [:]
         var changed = Set<Key>()
         var bytes = 0
         var firstPaint: ContinuousClock.Instant?
     }
+
+    // A native draw reads images one by one while the animation task can
+    // publish off the main actor. Pin the current generation for this draw.
+    @TaskLocal private static var drawing: [Key: Track]?
 
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let start = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
 
     public init() {}
 
+    /// Snapshot at publication, before the next speculative Metal advance.
+    /// Only requests actually painted on the destination become active.
+    @_spi(Reader) public func nextPage() -> EBookImagePlayback {
+        let result = EBookImagePlayback()
+        let visible = state.withLock { $0.tracks }
+        result.state.withLock { $0.incoming = visible }
+        return result
+    }
+
     public func capture<T>(_ body: () throws -> T) rethrows -> T {
-        try Self.$current.withValue(self, operation: body)
+        if Self.current === self { return try body() }
+        let frame = state.withLock { $0.tracks }
+        return try Self.$current.withValue(self) {
+            try Self.$drawing.withValue(frame, operation: body)
+        }
     }
 
     public var hasAnimations: Bool { state.withLock { !$0.tracks.isEmpty } }
@@ -69,7 +95,8 @@ public final class EBookImagePlayback: Sendable {
     }
 
     func pixels(for request: Key) -> RasterPixels? {
-        state.withLock { $0.tracks[request]?.pixels }
+        if Self.current === self, let visible = Self.drawing?[request] { return visible.pixels }
+        return state.withLock { $0.tracks[request]?.pixels }
     }
 
     func register(_ asset: BookRasterAsset, request: Key) -> RasterPixels {
@@ -79,6 +106,11 @@ public final class EBookImagePlayback: Sendable {
             let cost = asset.cost + asset.poster.bytes.count + asset.cursorCost
             guard state.bytes + cost <= 192 << 20 else { return asset.poster }
             state.bytes += cost
+            if let inherited = state.incoming.removeValue(forKey: request),
+               inherited.asset === asset || inherited.asset.source == asset.source {
+                state.tracks[request] = inherited
+                return inherited.pixels
+            }
             // Posters captured together must not acquire different phases
             // just because their source images took different times to load.
             let now = ContinuousClock.now
@@ -114,7 +146,10 @@ public final class EBookImagePlayback: Sendable {
     @concurrent private func advance(preparing: Bool) async throws -> ContinuousClock.Instant? {
         while true {
             try Task.checkCancellation()
-            let tracks = state.withLock { $0.tracks }
+            let tracks = state.withLock { state in
+                state.incoming.removeAll()
+                return state.tracks
+            }
             guard let deadline = tracks.values.compactMap(\.deadline).min() else { return nil }
             let cutoff = max(deadline, .now)
             var updates: [Key: Track] = [:]
@@ -135,20 +170,33 @@ public final class EBookImagePlayback: Sendable {
                     track.pixels = asset.poster
                     delay = asset.delay
                 } else {
-                    if index == 1, let bytes = asset.source {
-                        track.decoder = RasterAnimationDecoder(bytes, maxSize: key.maxSize)
-                        // The book cache already supplied the visible poster.
-                        _ = track.decoder?.next()
+                    let decoder = track.decoder
+                    let decoded = track.step.withLock { cached -> Step? in
+                        if let cached { return cached }
+                        let cursor: RasterAnimationDecoder
+                        if let decoder {
+                            cursor = decoder
+                        } else {
+                            guard let bytes = asset.source,
+                                  let fresh = RasterAnimationDecoder(bytes, maxSize: key.maxSize),
+                                  fresh.next() != nil else { return nil }
+                            cursor = fresh
+                        }
+                        guard let input = cursor.next() else { return nil }
+                        cached = Step(decoder: cursor, input: input)
+                        return cached
                     }
-                    guard let next = track.decoder?.next(), let pixels = next.pixels else {
+                    guard let decoded, let pixels = decoded.input.pixels else {
                         track.decoder = nil
                         track.deadline = nil
                         updates[key] = track
                         continue
                     }
+                    track.decoder = decoded.decoder
                     track.pixels = key.removesWhite ? EBookLayout.withTransparentWhiteBackground(pixels) : pixels
-                    delay = BookRasterAsset.delay(next.durationMilliseconds)
+                    delay = BookRasterAsset.delay(decoded.input.durationMilliseconds)
                 }
+                track.step = OSAllocatedUnfairLock(initialState: nil)
                 track.index = index
                 // Keep the authored phase through small overruns. Rebase only
                 // when a whole additional frame would already be overdue.

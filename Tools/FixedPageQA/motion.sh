@@ -29,16 +29,33 @@ s=re.sub(r'(?m)^.*CODE_SIGN_ENTITLEMENTS = .*;\n','',s)
 p.write_text(s)
 Path("Applications/Synomancer/Synomancer-iOS.entitlements").write_text('<plist version="1.0"><dict/></plist>')
 PY
+# Inspect the six cursors in the isolated build only. Colors repeat every
+# two frames, so sampling the screen alone cannot detect a rewind by two.
+cat >> Libraries/EBook/Sources/EBookLayout/ImagePlayback.swift <<'SWIFT'
+
+extension EBookImagePlayback {
+    @_spi(Reader) public var motionFrames: [Int] {
+        state.withLock { state in
+            state.tracks.values.map { track in
+                let red = track.index.isMultiple(of: 2)
+                guard track.pixels.bytes.first == (red ? 255 : 0),
+                      track.pixels.bytes[2] == (red ? 0 : 255) else { return -1 }
+                return track.completed * track.asset.count + track.index
+            }
+        }
+    }
+}
+SWIFT
 # Count actual publications and viewport restarts, including native fallback.
 sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/a\
         MotionCounters.starts += 1\
         MotionCounters.started = CACurrentMediaTime()
 /animationRevision &+= 1/a\
                 MotionCounters.native += 1\
-                MotionCounters.published()
+                MotionCounters.published(player.motionFrames)
 /published = (request, image, patches)/a\
                     MotionCounters.metal += 1\
-                    MotionCounters.published()
+                    MotionCounters.published(player.motionFrames)
 ' Applications/Synomancer/Reader/EBookReadingSurface.swift
 sed -i '' '/private func revealLivePage(right: Bool) {/a\
             MotionCounters.liveTurns += 1

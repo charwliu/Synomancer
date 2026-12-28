@@ -1,7 +1,7 @@
 @_spi(Reader) import EBook
 @_spi(Reader) import EBookRenderer
 @_spi(Reader) import EBookSystemRenderer
-import EBookLayout
+@_spi(Reader) import EBookLayout
 import EBookStyles
 import SwiftUI
 import Translation
@@ -36,6 +36,15 @@ struct EBookReadingSurface: View {
     private var metalEnabled: Bool {
         session.epubDrawingBackend.map { $0 == .metal } ?? legacyMetalEnabled
     }
+    // Keep only the last published generation. The active Metal player can
+    // already be a frame ahead when SwiftUI cancels the outgoing page task.
+    @MainActor private final class PageClock {
+        var next: EBookImagePlayback?
+        func publish(_ player: EBookImagePlayback) {
+            next = player.hasAnimations ? player.nextPage() : nil
+        }
+    }
+    @State private var pageClock = PageClock()
     @State private var nativePlayback: (request: DisplayRequest, player: EBookImagePlayback)?
     @State private var animatedScrollPages = Set<EBookPageFrames.Address>()
     @State private var animationRevision: UInt64 = 0
@@ -173,12 +182,16 @@ struct EBookReadingSurface: View {
 
     private func playNative(_ request: DisplayRequest) async {
         guard request.animates, !Task.isCancelled else { return }
-        let player = EBookImagePlayback()
+        let player = pageClock.next ?? EBookImagePlayback()
+        pageClock.next = nil
         nativePlayback = (request, player)
         await player.waitForFirstPaint()
+        guard !Task.isCancelled else { return }
+        if request.mode == .paged { pageClock.publish(player) }
         do {
             while try await player.advance() {
                 try Task.checkCancellation()
+                if request.mode == .paged { pageClock.publish(player) }
                 animationRevision &+= 1
             }
         } catch is CancellationError {
@@ -190,6 +203,7 @@ struct EBookReadingSurface: View {
 
     private func renderVisiblePages(_ request: DisplayRequest?) async {
         guard !Task.isCancelled else { return }
+        if request?.mode != .paged || request?.animates != true { pageClock.next = nil }
         nativePlayback = nil
         let previous = published?.request.sheets.first
         published = nil
@@ -204,7 +218,7 @@ struct EBookReadingSurface: View {
             return
         }
         do {
-            let player = EBookImagePlayback()
+            let player = pageClock.next ?? EBookImagePlayback()
             let frame = try player.capture { try request.capture() }
             if request.mode == .continuous && request.animates && player.hasAnimations {
                 let pages = Set(request.sheets.map { pageAddress(in: $0.layout, index: $0.index) })
@@ -217,6 +231,7 @@ struct EBookReadingSurface: View {
                     }
                 }
             }
+            if request.mode == .paged { pageClock.publish(player) }
             let image = try await metalWindow.display(frame)
             try Task.checkCancellation()
             published = (request, image, [])
@@ -226,6 +241,7 @@ struct EBookReadingSurface: View {
                 var playback = EBookMetalPlayback(animation: animation, player: player, scale: request.scale)
                 while let patches = try await playback.next() {
                     try Task.checkCancellation()
+                    if request.mode == .paged { pageClock.publish(player) }
                     published = (request, image, patches)
                 }
                 return
@@ -419,7 +435,7 @@ struct EBookReadingSurface: View {
                     }))
             })
             .task(id: request) { await renderVisiblePages(request) }
-            .onDisappear { nativePlayback = nil; published = nil; metalWindow.releaseResources() }
+            .onDisappear { pageClock.next = nil; nativePlayback = nil; published = nil; metalWindow.releaseResources() }
             #if os(iOS)
             .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                 published = nil
@@ -670,6 +686,10 @@ struct EBookReadingSurface: View {
            playback.request.sheets.contains(where: { $0.layout === layout && $0.index == index }) {
             page.playback = playback.player
             page.animationRevision = animationRevision
+        } else if pageMode, !session.fixed, !reduceMotion, !continuous,
+                  published?.request.sheets.contains(where: { $0.layout === layout && $0.index == index }) != true {
+            // Bridge the responder's first paint before the display task runs.
+            page.playback = pageClock.next
         }
         page.spreadCompanion = spreadCompanion
         if spreadCompanion != nil {

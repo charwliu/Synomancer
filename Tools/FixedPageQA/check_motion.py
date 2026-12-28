@@ -23,21 +23,23 @@ for stage in ("steady", "motion", "settled"):
         sys.exit(f"Missing animation in {stage}")
     if stage == "motion" and mode == "page":
         if int(fields["starts"]) != 4:
-            sys.exit("Expected one playback restart per chapter change")
+            sys.exit("Expected one display task per chapter change")
         if re.findall(r"MOTION turn section=(\d+)", text) != ["1", "0", "1", "0"]:
             sys.exit("Did not reach each page-turn destination")
-        timing = re.search(r"MOTION transitions live=(\d+) firstUpdateMS=\[([^]]*)\]", text)
+        timing = re.search(r"MOTION transitions live=(\d+) observed=(\d+) discontinuities=(\d+) firstUpdateMS=\[([^]]*)\]", text)
         if not timing or timing[1] != "4":
             sys.exit("Expected four live page transitions")
-        first = [float(x) for x in timing[2].split(",") if x.strip()]
+        if int(timing[2]) != int(fields[active]) or int(timing[3]):
+            sys.exit("Cursor rewind, duplicate, skipped frame or phase mismatch")
+        first = [float(x) for x in timing[4].split(",") if x.strip()]
         if len(first) != 4 or not all(0 < ms <= 140 for ms in first):
             sys.exit("A chapter missed its first two animation deadlines")
-        # A new chapter starts on its poster. It may be the same color as
-        # the old chapter's last visible frame, losing one observable edge.
-        if int(fields["missing"]) or min(counts) < float(fields["span"]) / 0.070 - 5:
+        # The six resources are reused across both chapters. Changing a
+        # sheet cannot reset a timeline or skip a visible color transition.
+        if int(fields["missing"]) or min(counts) < float(fields["span"]) / 0.070 - 2:
             sys.exit("Animation obscured or stalled during page turns")
-        if float(fields["worst"]) > 210:
-            sys.exit("No color change for more than three frame intervals")
+        if float(fields["worst"]) >= 140:
+            sys.exit("No color change for two frame intervals")
         continue
     if stage == "motion" and int(fields["travel"]) < 50:
         sys.exit("The scroll stack did not move far enough to exercise playback")

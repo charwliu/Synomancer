@@ -323,10 +323,11 @@ import EBookLayout
         var sharesImageStorage = false
     }
 
-    fileprivate func pageOutput(_ page: EBookTextPageSnapshot) async throws -> Output {
+    fileprivate func pageOutput(_ page: EBookTextPageSnapshot, window: Bool = false) async throws -> Output {
         let atlas = page.surface.artwork.hbAtlas
         let mode: GlyphMode = atlas == nil ? .replay(page.surface) : .outlines
-        return try await output(viewport: page.surface.viewport, mode: mode) {
+        let animated = window && patch == nil && !page.surface.artwork.animations.isEmpty
+        return try await output(viewport: page.surface.viewport, mode: mode, banded: animated) {
             try record(page.surface, atlas: atlas)
         }
     }
@@ -337,7 +338,7 @@ import EBookLayout
     }
 
     private func output(viewport: EBookArtworkSurface.Viewport, mode: GlyphMode,
-                        update: ScrollFrame.Update? = nil,
+                        update: ScrollFrame.Update? = nil, banded: Bool = false,
                         record: () throws -> DisplayList) async throws -> Output {
         do {
             try Task.checkCancellation()
@@ -368,6 +369,33 @@ import EBookLayout
                 patch?.scene.withLock { $0 = compiled }
             }
             trace?.mark(.compile)
+            // A turning animated page needs a CPU presentation image while
+            // the previous one is still visible. Bound transient GPU work to
+            // one band. Keep direct texture clients and patch renders intact.
+            if banded, width * height > 2 << 20, width * height <= 16 << 20 {
+                let rows = max(1, (2 << 20) / width)
+                var bytes = Data(count: width * height * 4)
+                for y in stride(from: 0, to: height, by: rows) {
+                    try Task.checkCancellation()
+                    let count = min(rows, height - y)
+                    let part = try PixelRegion(x: 0, y: y, width: width, height: count)
+                    let band: RenderRequest
+                    switch mode {
+                    case .outlines:
+                        band = try .outlinePage(pageToPixels: matrix, region: part, quantize: quantizeHB)
+                    case .paths:
+                        band = try RenderRequest(pageToPixels: matrix, region: part)
+                    }
+                    let tile = try await renderer.render(compiled, request: band)
+                    guard tile.texture.pixelFormat == .bgra8Unorm else { throw EBookFallbackReason.gpu }
+                    bytes.withUnsafeMutableBytes { data in
+                        tile.texture.getBytes(data.baseAddress!.advanced(by: y * width * 4), bytesPerRow: width * 4,
+                                              from: MTLRegionMake2D(0, 0, width, count), mipmapLevel: 0)
+                    }
+                }
+                trace?.mark(.wait)
+                return Output(image: EBookMetalFrame(width: width, height: height, pixels: bytes), tile: nil)
+            }
             let tile = try await renderer.render(compiled, request: request)
             trace?.mark(.wait)
             try Task.checkCancellation()
@@ -427,7 +455,7 @@ import EBookLayout
 
         fileprivate func draw(_ renderer: EBookMetalPageRenderer, update: ScrollFrame.Update?) async throws -> EBookMetalPageRenderer.Output {
             switch self {
-            case .page(let page): try await renderer.pageOutput(page)
+            case .page(let page): try await renderer.pageOutput(page, window: true)
             case .spread(let spread): .init(image: try await renderer.frame(spread), tile: nil)
             case .viewport(let viewport): try await renderer.scrollOutput(viewport, update: update)
             case .fixed(let viewport): .init(image: try await renderer.frame(viewport), tile: nil)

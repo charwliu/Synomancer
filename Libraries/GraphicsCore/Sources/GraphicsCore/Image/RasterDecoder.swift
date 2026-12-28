@@ -31,7 +31,8 @@ public enum RasterDecoder {
         return unpack(raw, mimeType: mimeType, metadataOnly: maxSize == nil)
     }
 
-    fileprivate static func unpack(_ raw: GCRaster, mimeType: String?, metadataOnly: Bool) -> RasterInput? {
+    fileprivate static func unpack(_ raw: GCRaster, mimeType: String?, metadataOnly: Bool,
+                                   consumed: Bool = false) -> RasterInput? {
         let storage = raw.pixels.map { pointer in
             Data(bytesNoCopy: pointer, count: Int(raw.pixelWidth) * Int(raw.pixelHeight) * 4,
                  deallocator: .custom { address, _ in gc_release_raster(address.assumingMemoryBound(to: UInt8.self)) })
@@ -44,7 +45,7 @@ public enum RasterDecoder {
                         animationPlays: raw.frameCount > 1 && String(cString: type) != "image/tiff" ? Int(raw.plays) : nil)
         }
         guard !metadataOnly else { return frame(nil) }
-        guard let storage, !Task.isCancelled else { return nil }
+        guard let storage, consumed || !Task.isCancelled else { return nil }
         let width = Int(raw.pixelWidth), height = Int(raw.pixelHeight)
         return frame(RasterPixels(width: width, height: height, bytesPerRow: width * 4,
             bytes: storage))
@@ -67,11 +68,13 @@ public final class RasterAnimationDecoder: @unchecked Sendable {
 
     deinit { gc_animation_destroy(cursor) }
 
-    /// Returns nil at end of stream, cancellation or decode failure.
+    /// Returns nil at end of stream, cancellation before entry or decode failure.
+    /// Once the codec consumes a frame, always deliver it. Dropping its pixels
+    /// on cancellation would silently skip a frame for the next cursor owner.
     public func next() -> RasterInput? {
         lock.lock()
         defer { lock.unlock() }
         guard !Task.isCancelled else { return nil }
-        return RasterDecoder.unpack(gc_animation_next(cursor), mimeType: nil, metadataOnly: false)
+        return RasterDecoder.unpack(gc_animation_next(cursor), mimeType: nil, metadataOnly: false, consumed: true)
     }
 }
