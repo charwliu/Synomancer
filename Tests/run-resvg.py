@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare SVG renders against pinned resvg inputs and regenerated references."""
 import argparse
+from copy import deepcopy
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -12,6 +13,7 @@ import struct
 import subprocess
 import tempfile
 import unicodedata
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
@@ -935,6 +937,137 @@ def fixtures(fetch):
     return names
 
 
+BACKGROUND_INPUTS = {
+    "accumulate-with-new": ("g3", ("rect1",)),
+    "filter-on-shape": ("rect2", ("rect1",)),
+    "new": ("g2", ("rect1",)),
+    "shapes-after-filter": ("g3", ("rect1",)),
+    "stop-on-the-first-new-1": ("g2", ("rect2",)),
+    "stop-on-the-first-new-2": ("g3", ("rect3",)),
+    "with-clip-path": ("g3", ("rect2",)),
+    "with-filter-on-the-same-element": ("g1", ()),
+    "with-filter": ("g3", ("rect1", "rect2")),
+    "with-opacity-1": ("g3", ("rect1", "rect2")),
+    "with-opacity-2": ("g3", ("rect1", "rect2")),
+    "with-opacity-3": ("g3", ("rect1", "rect2")),
+    "with-opacity-4": ("g4", ("rect1", "rect2")),
+    "with-transform": ("g3", ("rect2",)),
+    "in=BackgroundAlpha-with-enable-background": ("g2", ("rect1",)),
+    "in=BackgroundAlpha": ("rect2", ("rect1",)),
+    "in=BackgroundImage-with-enable-background": ("g2", ("rect1",)),
+}
+FRAME = '<rect x="1" y="1" width="198" height="198" fill="none" stroke="black"/>'
+OUTLINE = '<rect x="40" y="40" width="120" height="120" fill="none" stroke="black"/>'
+# A horizontal minimum on the radial ramp selects the closest point to
+# x=100 within x±10. The two lobes meet a vertical ramp over [90,110].
+MORPHOLOGY = """
+<defs>
+  <radialGradient id="left" gradientUnits="userSpaceOnUse" cx="90" cy="100" r="80">
+    <stop offset="0" stop-color="seagreen"/><stop offset="1" stop-color="white"/>
+  </radialGradient>
+  <radialGradient id="right" gradientUnits="userSpaceOnUse" cx="110" cy="100" r="80">
+    <stop offset="0" stop-color="seagreen"/><stop offset="1" stop-color="white"/>
+  </radialGradient>
+  <linearGradient id="middle" gradientUnits="userSpaceOnUse" x1="0" y1="20" x2="0" y2="180">
+    <stop offset="0" stop-color="white"/><stop offset=".5" stop-color="seagreen"/>
+    <stop offset="1" stop-color="white"/>
+  </linearGradient>
+</defs>
+<rect x="30" y="20" width="60" height="160" fill="url(#left)"/>
+<rect x="90" y="20" width="20" height="160" fill="url(#middle)"/>
+<rect x="110" y="20" width="60" height="160" fill="url(#right)"/>
+"""
+EXPLICIT_SHAPES = {
+    "filters/feImage/recursive-links-1.svg": OUTLINE,
+    "filters/feImage/recursive-links-2.svg": OUTLINE,
+    "filters/feImage/self-recursive.svg": "",
+    "filters/feMorphology/radius=10-0.svg": MORPHOLOGY,
+    "filters/feTurbulence/numOctaves=-1.svg": "",
+
+    "masking/clipPath/circle-shorthand.svg": '<circle cx="100" cy="100" r="80" fill="green"/>',
+    "painting/fill/rgba-0-127-0-50percent.svg":
+        '<rect x="20" y="20" width="160" height="160" fill="#007f00" fill-opacity=".5"/>',
+    "painting/fill/valid-FuncIRI-with-a-fallback-ICC-color.svg":
+        '<linearGradient id="g"><stop offset="0" stop-color="white"/><stop offset="1" stop-color="black"/></linearGradient>'
+        '<rect x="20" y="20" width="160" height="160" fill="url(#g)"/>',
+}
+
+
+def green_square(origin, size):
+    return f'<rect x="{origin}" y="{origin}" width="{size}" height="{size}" fill="green"/>'
+
+
+# Noto Sans zero advance 572/1000 em, root 32 px, quarter millimetres at 96 dpi.
+EXPLICIT_SHAPES.update({
+    "shapes/rect/ch-values.svg": green_square(32 * .572, 9 * 32 * .572),
+    "shapes/rect/rem-values.svg": green_square(32, 4.3 * 32),
+    "shapes/rect/q-values.svg": green_square(30 * 96 / 101.6, 150 * 96 / 101.6),
+})
+BACKGROUND_CONTROLS = {
+    ("filters/filter/" if stem.startswith("in=") else "filters/enable-background/") + stem + ".svg"
+    for stem in BACKGROUND_INPUTS
+}
+NORMAL_CONTROLS = {
+    "filters/feDiffuseLighting/complex-transform.svg",
+    "filters/feDiffuseLighting/lighting-color=currentColor.svg",
+    "filters/feDiffuseLighting/lighting-color=inherit.svg",
+    "filters/feDiffuseLighting/lighting-color=seagreen.svg",
+    "filters/feDiffuseLighting/linearRGB-color-interpolation.svg",
+    "filters/feDiffuseLighting/multiple-light-sources.svg",
+    "filters/feDiffuseLighting/single-light-source-with-comment.svg",
+    "filters/feDiffuseLighting/single-light-source-with-desc.svg",
+    "filters/feDiffuseLighting/single-light-source-with-invalid-child.svg",
+    "filters/feDiffuseLighting/single-light-source-with-title-and-desc.svg",
+    "filters/feDiffuseLighting/single-light-source-with-title.svg",
+    "filters/feDiffuseLighting/single-light-source.svg",
+    "filters/feDiffuseLighting/surfaceScale=-10.svg",
+    "filters/feDiffuseLighting/surfaceScale=5.svg",
+    "filters/feSpecularLighting/with-feDistantLight.svg",
+    "filters/feSpotLight/custom-attributes.svg",
+}
+EXPLICIT_CONTROLS = BACKGROUND_CONTROLS | NORMAL_CONTROLS | EXPLICIT_SHAPES.keys()
+KNOWN_LIMITS = json.loads(Path(__file__).with_name("resvg-known-limits.json").read_text())
+
+
+def explicit_control(case, source, width):
+    if case in EXPLICIT_SHAPES:
+        return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">'
+                + EXPLICIT_SHAPES[case] + FRAME + '</svg>')
+    svg = "{http://www.w3.org/2000/svg}"
+    root = ET.parse(source).getroot()
+    if case in NORMAL_CONTROLS:
+        # resvg measures the normal in user units. Convert the 200-unit
+        # fixture's raster-relative slope without changing its light.
+        light = next(node for node in root.iter()
+                     if node.tag in (svg + "feDiffuseLighting", svg + "feSpecularLighting"))
+        light.set("surfaceScale", str(float(light.get("surfaceScale", "1")) * 200 / width))
+    else:
+        # Select only siblings visible to this backdrop, before ancestor
+        # opacity/blur. BackgroundAlpha is the same silhouette in black.
+        stem = Path(case).stem
+        target_id, inputs = BACKGROUND_INPUTS[stem]
+        nodes = {node.get("id"): node for node in root.iter() if "id" in node.attrib}
+        target = nodes[target_id]
+        parent = next(node for node in root.iter() if target in node)
+        group = ET.Element(svg + "g", {k: v for k, v in target.attrib.items()
+                                       if k in ("opacity", "clip-path", "transform")})
+        for key in inputs:
+            rect = deepcopy(nodes[key])
+            del rect.attrib["id"]
+            rect.set("x", str(float(rect.get("x")) + 100))
+            if stem.startswith("in=BackgroundAlpha"):
+                rect.set("fill", "black")
+            group.append(rect)
+        effect = nodes["filter1"]
+        effect.remove(effect.find(svg + "feOffset"))
+        if len(effect):
+            group.set("filter", "url(#filter1)")
+        else:
+            root.remove(effect)
+        parent[list(parent).index(target)] = group
+    return ET.tostring(root, encoding="unicode")
+
+
 def redraw_references(executable, selected, directory):
     cases = sorted(REDRAW_CASES.keys() & set(selected))
     if not cases:
@@ -950,18 +1083,23 @@ def redraw_references(executable, selected, directory):
     if version.removeprefix("resvg ") != RESVG_VERSION:
         raise SystemExit(f"Expected resvg {RESVG_VERSION}, got {version!r} from {executable}")
 
-    def render(case):
+    def render(case, control=False):
         entry = REDRAW_CASES[case]
         width, height = entry["width"], entry["height"]
-        target = (directory / case).with_suffix(".png")
+        source = SUITE / "tests" / case
+        target = ((directory / "controls" if control else directory) / case).with_suffix(".png")
         target.parent.mkdir(parents=True, exist_ok=True)
+        if control:
+            xml = explicit_control(case, source, width)
+            source = target.with_suffix(".svg")
+            source.write_text(xml)
         try:
             result = subprocess.run([
                 executable, "--width", str(width), "--height", str(height),
                 "--skip-system-fonts", "--use-fonts-dir", SUITE / "fonts",
                 "--font-family", "Noto Sans", "--serif-family", "Noto Serif",
                 "--sans-serif-family", "Noto Sans", "--monospace-family", "Noto Mono",
-                SUITE / "tests" / case, target,
+                source, target,
             ], capture_output=True, text=True, timeout=60)
             if result.returncode:
                 raise ValueError(result.stderr.strip() or f"exit {result.returncode}")
@@ -976,6 +1114,7 @@ def redraw_references(executable, selected, directory):
 
     with ThreadPoolExecutor(max_workers=4) as workers:
         generated = list(workers.map(render, cases))
+        list(workers.map(lambda case: render(case, True), sorted(set(cases) & EXPLICIT_CONTROLS)))
     return ({case: path for case, path, _ in generated},
             {case: message for case, _, message in generated if message})
 
@@ -1113,6 +1252,9 @@ def equivalent_cases(text_backend, profile):
     shared |= PAINT_SERVER_CONTROLS | CONVOLUTION_CONTROLS | FILTER_LIST_CONTROLS | REMAINING_FILTER_CONTROLS
     shared |= FILTER_REGION_CONTROLS | {HUGE_GAUSSIAN_BLUR, INTEGER_RGB_FILL}
     shared.add(NESTED_PATTERN)
+    shared |= EXPLICIT_CONTROLS
+    if profile != "suite-default":
+        shared.discard("shapes/rect/ch-values.svg")
     if text_backend == "harfbuzz" and profile in {"suite-default", "apple-cjk"}:
         shared.add(JAPANESE_FALLBACK)
     if profile == "suite-default":
@@ -1120,6 +1262,23 @@ def equivalent_cases(text_backend, profile):
     if text_backend == "harfbuzz" and profile == "noto-bold-italic":
         return shared | {FONT_SHORTHAND}
     return shared
+
+
+def check_known_limits(rows, profile):
+    for row in rows:
+        name = row["name"]
+        if profile != "suite-default" or row.get("expectedStatus") != "difference":
+            continue
+        limits = KNOWN_LIMITS.get(name, {}).get(row["backend"])
+        # Stage 284 metrics, in (mean absolute channel error, outlier fraction)
+        # order. Never replace the raw pixel verdict with a baseline match.
+        if not limits or len(limits) != 2 or not all(
+            isinstance(row.get(key), (int, float)) and 0 <= row[key] <= limit
+            for key, limit in zip(("mean", "outliers"), limits)
+        ):
+            row["acceptance"] = "unexpected"
+            row["metricRegression"] = True
+            row["metricLimits"] = limits
 
 
 def annotate_acceptance(rows, selected, text_backend, profile, survey):
@@ -1213,6 +1372,8 @@ def main():
             expectations[case] = differences
     manifest.write_text(json.dumps(dict(root=str(SUITE), cases=selected, survey=args.survey,
                                          referenceImages=references,
+                                         controlImages={case: str((folder / "redraw" / "controls" / case).with_suffix(".png"))
+                                                        for case in EXPLICIT_CONTROLS & equivalents & set(selected)},
                                          textBackend=args.text_backend, fontProfile=profile,
                                          fontFiles=[str(font) for font in fonts],
                                          equivalentCases=sorted(equivalents.intersection(selected)),
@@ -1246,7 +1407,9 @@ def main():
     actual = Counter((row["name"], row["backend"]) for row in rows)
     expected = Counter((name, backend) for name in selected for backend in BACKENDS)
     counts = {api: Counter(row["status"] for row in rows if row["backend"] == api) for api in BACKENDS}
-    acceptance = annotate_acceptance(rows, set(selected), args.text_backend, profile, args.survey)
+    annotate_acceptance(rows, set(selected), args.text_backend, profile, args.survey)
+    check_known_limits(rows, profile)
+    acceptance = Counter(row["acceptance"] for row in rows)
     complete = actual == expected
     passed = complete and run.returncode == 0 and acceptance["unexpected"] == 0
     report = dict(revision=REV, platform=platform, simulator=args.ipad, textBackend=args.text_backend,

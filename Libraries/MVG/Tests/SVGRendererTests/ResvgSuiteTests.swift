@@ -61,6 +61,7 @@ final class ResvgSuiteTests: XCTestCase {
         let fontProfile: String?
         let fontFiles: [String]?
         let referenceImages: [String: String]?
+        let controlImages: [String: String]?
         let equivalentCases: Set<String>?
         let whiteMatteCases: Set<String>?
         let filterAlphaProbes: [String: [FilterAlphaProbe]]?
@@ -1555,7 +1556,8 @@ final class ResvgSuiteTests: XCTestCase {
         XCTAssertEqual(alpha, 0, "on-feImage alpha")
     }
 
-    private func check(_ name: String, root: URL, referenceImagePath: String?, resources: [String: SVGResource],
+    private func check(_ name: String, root: URL, referenceImagePath: String?,
+                       controlPath: String?, resources: [String: SVGResource],
                        renderer: MVGRenderer, text: any SVGTextProvider,
                        checkEquivalence: Bool, explicitBoldItalic: Bool,
                        appleCJKFonts: [URL]?,
@@ -1582,8 +1584,25 @@ final class ResvgSuiteTests: XCTestCase {
             return ["system", "metal"].map { Result(name: name, backend: $0, status: stage, detail: String(describing: error)) }
         }
 
+        // Keep the original comparison independent of the explicit resvg control.
+        let controlBitmap = try controlPath.map { path in
+            let control = try referenceImage(Data(contentsOf: URL(fileURLWithPath: path)))
+            guard control.width == w, control.height == h else { throw SVGError.invalidGeometry }
+            let context = try bitmap(w, h)
+            context.draw(control, in: CGRect(x: 0, y: 0, width: w, height: h))
+            context.flush()
+            return context
+        }
+        func checkControl(_ bytes: [UInt8], result: inout Result) throws {
+            guard let controlBitmap else { return }
+            let comparison = try compare(bytes, reference: controlBitmap, name: name, backend: result.backend,
+                                         filterAlphaProbes: [])
+            result.equivalentMean = comparison.mean
+            result.equivalentOutliers = comparison.outliers
+            result.equivalentPixels = comparison.status == "match"
+        }
         let equivalent: SVGScene?
-        if checkEquivalence {
+        if checkEquivalence && controlBitmap == nil {
             if name == Self.percentageKerning {
                 let runs = scene.commands.flatMap { command -> [GlyphRun] in
                     if case .glyphs(let layout, _) = command { return layout.text.runs }
@@ -1631,6 +1650,7 @@ final class ResvgSuiteTests: XCTestCase {
             }
             var result = try compare(bytes, reference: reference, name: name, backend: "system",
                                      filterAlphaProbes: filterAlphaProbes)
+            try checkControl(bytes, result: &result)
             if let equivalent {
                 checkEquivalent(bytes, try systemPixels(equivalent, width: w, height: h), result: &result)
             }
@@ -1646,6 +1666,7 @@ final class ResvgSuiteTests: XCTestCase {
             }
             var result = try compare(bytes, reference: reference, name: name, backend: "metal",
                                      filterAlphaProbes: filterAlphaProbes)
+            try checkControl(bytes, result: &result)
             if let equivalent {
                 let expected = try await metalPixels(equivalent, width: w, height: h, renderer: renderer, stage: &stage)
                 checkEquivalent(bytes, expected, result: &result)
@@ -1832,6 +1853,7 @@ final class ResvgSuiteTests: XCTestCase {
             let checkEquivalence = selection.equivalentCases?.contains(name) == true
             let alphaProbes = selection.filterAlphaProbes?[name] ?? []
             let rows = try await check(name, root: root, referenceImagePath: selection.referenceImages?[name],
+                                       controlPath: selection.controlImages?[name],
                                        resources: resources, renderer: renderer, text: text,
                                        checkEquivalence: checkEquivalence,
                                        explicitBoldItalic: explicitBoldItalic,

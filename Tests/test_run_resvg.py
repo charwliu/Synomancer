@@ -44,6 +44,44 @@ class ResvgFontArgumentTests(unittest.TestCase):
 class ResvgAcceptanceTests(unittest.TestCase):
     rules = runpy.run_path(str(Path(__file__).with_name("run-resvg.py")))
 
+    def test_known_limits_cover_both_backends_and_require_controls(self):
+        limits = self.rules["KNOWN_LIMITS"]
+        controls = self.rules["EXPLICIT_CONTROLS"]
+        self.assertEqual(len(controls), 44)
+        self.assertEqual(len(limits), 94)
+        self.assertTrue(controls <= limits.keys())
+        self.assertTrue(controls <= self.rules["REDRAW_CASES"].keys())
+        self.assertTrue(limits.keys() <= self.rules["equivalent_cases"]("harfbuzz", "suite-default"))
+        for name, values in limits.items():
+            self.assertEqual(set(values), {"metal", "system"})
+            for backend, (mean, fraction) in values.items():
+                self.assertEqual(self.rules["expected_pixel_status"](
+                    name, backend, "harfbuzz", "suite-default"), "difference")
+                self.assertTrue(0 <= mean <= 255 and 0 <= fraction <= 1)
+
+    def test_known_regressions_are_rejected_independently(self):
+        check = self.rules["check_known_limits"]
+        for name, limits in self.rules["KNOWN_LIMITS"].items():
+            for api, (mean, fraction) in limits.items():
+                row = dict(name=name, backend=api, expectedStatus="difference", status="difference",
+                           acceptance="knownDifference", mean=mean, outliers=fraction)
+                check([row], "suite-default")
+                self.assertEqual(row["acceptance"], "knownDifference")
+                for change in (dict(mean=mean + 1e-9), dict(outliers=fraction + 1e-9),
+                               dict(mean=None), dict(outliers=float("nan")), dict(name="unregistered")):
+                    worse = dict(row, **change)
+                    check([worse], "suite-default")
+                    self.assertEqual(worse["acceptance"], "unexpected")
+                    self.assertTrue(worse["metricRegression"])
+                    self.assertEqual(worse["status"], "difference")
+
+    def test_explicit_controls_cannot_be_skipped(self):
+        cases = self.rules["EXPLICIT_CONTROLS"]
+        for survey in (False, True):
+            rows = [dict(name=name, backend="metal", status="difference") for name in cases]
+            totals = self.rules["annotate_acceptance"](rows, cases, "harfbuzz", "suite-default", survey)
+            self.assertEqual(totals, {"unexpected": len(cases)})
+
     def test_font_profiles_use_the_exact_external_font_pair(self):
         profile = self.rules["font_profile"]
         pingfang = Path("/fonts/PingFang.ttc")
