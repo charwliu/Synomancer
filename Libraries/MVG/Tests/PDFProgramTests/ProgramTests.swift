@@ -3622,6 +3622,73 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testProfileImageMatteAndPackedSamples() async throws {
+        let icc = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)?.copyICCData()) as Data
+        let hex = icc.map { String(format: "%02X", $0) }.joined()
+        func sample(_ bytes: String, bits: Int = 8, cmyk: Bool = false, mask: String = "/SMask 11 0 R",
+                    matte: String = "", range: String = "", alpha: String = "8080") -> Data {
+            let space = cmyk ? "/DeviceCMYK" : "[/ICCBased 12 0 R]"
+            func stream(_ fields: String, _ bytes: String) -> String {
+                "<< \(fields) /Filter /ASCIIHexDecode /Length \(bytes.count + 1) >>\nstream\n\(bytes)>\nendstream"
+            }
+            let info = "/Type /XObject /Subtype /Image /Width 2 /Height 1"
+            return fixture("q 48 0 0 32 16 22 cm /P Do Q", annotation: "/Resources << /XObject << /P 10 0 R >> >>",
+                extraObjects: [
+                    stream("\(info) /ColorSpace \(space) /BitsPerComponent \(bits) \(mask)", bytes),
+                    stream(mask == "/Mask 11 0 R" ? "\(info) /ImageMask true" :
+                        "\(info) /ColorSpace /DeviceGray /BitsPerComponent 8 \(matte)", alpha),
+                    stream("/N 3 \(range)", hex)
+                ])
+        }
+        func pixels(_ data: Data) throws -> [UInt8] {
+            let page = try program(data)
+            return try XCTUnwrap(page.resources.images.values.first).bytes
+        }
+        let white = "/Matte [1 1 1]"
+        let rgb = sample("FF7F7F7F7FFF", matte: white)
+        let expected: [UInt8] = [128,0,0,128, 0,0,128,128]
+        XCTAssertEqual(try pixels(rgb), expected)
+        XCTAssertEqual(try pixels(sample("FFFF7F7F7F7F7F7F7F7FFFFF", bits: 16, matte: white)), expected)
+        XCTAssertEqual(try pixels(sample("FF7F7F7F7FFF", matte: white, alpha: "0080")), [0,0,0,0, 0,0,128,128])
+        XCTAssertEqual(try pixels(sample("F0000F", bits: 4, mask: "/Mask [15 15 0 0 0 0] /Decode [1 0 1 0 1 0]")),
+                       [0,0,0,0, 255,255,0,255])
+        for (bits, hex) in [(1, "84"), (2, "C030")] {
+            XCTAssertEqual(try pixels(sample(hex, bits: bits)), expected)
+            XCTAssertEqual(try pixels(sample(hex, bits: bits, mask: "/Mask 11 0 R", alpha: "40")),
+                           [255,0,0,255, 0,0,0,0])
+        }
+        let range = "/Range [.25 .75 .25 .75 .25 .75]"
+        let bounded = sample("FF7F7F7F7FFF", matte: "/Matte [.75 .75 .75]", range: range)
+        XCTAssertEqual(try pixels(bounded), [96,32,32,128, 32,32,96,128])
+        let cyan = sample("8000007F0080007F", cmyk: true, matte: "/Matte [0 0 0 1]")
+        let reference = sample("FF00000000FF0000", cmyk: true)
+        XCTAssertEqual(try pixels(cyan), try pixels(reference))
+        XCTAssertNotEqual(try pixels(cyan), try pixels(sample("8000007F0080007F", cmyk: true)))
+        XCTAssertThrowsError(try program(sample("FF7F7F7F7FFF", matte: white, range: range)))
+        XCTAssertThrowsError(try program(sample("8000007F0080007F", cmyk: true, matte: white)))
+        XCTAssertThrowsError(try program(sample("FF00", bits: 4)))
+        for (name, source) in [("icc", rgb), ("cmyk", cyan)] {
+            let editor = try PDFEditingDocument(data: source)
+            let items = try await editor.pageImages(page: 1)
+            try await editor.updatePageImage(XCTUnwrap(items.first), offset: CGSize(width: 4, height: 3))
+            let moved = await editor.data
+            XCTAssertEqual(try pixels(moved), try pixels(source))
+            let image = try await PDFMetalDocument(data: moved).pageImage(page: 1, width: 240)
+            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            let i = (30 * 3 * 240 + 24 * 3) * 4
+            let color = try pixels(source)
+            XCTAssertEqual([bytes[i + 2], bytes[i + 1], bytes[i]], color.prefix(3).map { $0 + 127 })
+            // Viewer +3 down moves the lower edge from PDF y=22 to y=19.
+            let clean = try PDFRedactedCopy(source: moved, pageCount: 1,
+                regions: [1: [CGRect(x: 18, y: 17, width: 52, height: 36)]], style: .erase).data
+            XCTAssertTrue(try program(clean).resources.images.isEmpty)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try moved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("profile-\(name).pdf"))
+                try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("profile-\(name)-clean.pdf"))
+            }
+        }
+    }
+
     @MainActor func testExplicitImageMaskAndMatte() async throws {
         func sample(_ key: String, _ mask: String, _ hex: String, width: Int = 4, gray: Bool = false) -> Data {
             fixture("q 48 0 0 32 16 22 cm /P Do Q", annotation: "/Resources << /XObject << /P 10 0 R >> >>",

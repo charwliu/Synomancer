@@ -255,21 +255,57 @@ struct PDFDeviceRaster {
                         == kvImageNoError else { throw PDFUnsupported("CMYK image conversion") }
             }
         }
-        if let colorKey {
-            let n = palette == nil ? channels : 1
-            guard colorKey.count == n else { throw PDFUnsupported("color key components") }
-            for y in 0..<height {
-                if y.isMultiple(of: 128) { try Task.checkCancellation() }
-                for x in 0..<width {
-                    guard colorKey.indices.allSatisfy({ c in
-                        colorKey[c].contains(rawSample(data, row: y, index: x * n + c))
-                    }) else { continue }
-                    let dest = (y * width + x) * 4
-                    for c in 0..<4 { rgba[dest + c] = 0 }
+        if let colorKey { try applyKey(colorKey, data: data, width: width, height: height, to: &rgba) }
+        return rgba
+    }
+
+    func applyKey(_ colorKey: [ClosedRange<Int>], data: Data, width: Int, height: Int,
+                  to rgba: inout [UInt8]) throws {
+        guard data.count == rowBytes * height, rgba.count == 4 * width * height else {
+            throw PDFUnsupported("color key dimensions")
+        }
+        let n = palette == nil ? channels : 1
+        guard colorKey.count == n else { throw PDFUnsupported("color key components") }
+        for y in 0..<height {
+            if y.isMultiple(of: 128) { try Task.checkCancellation() }
+            for x in 0..<width {
+                guard colorKey.indices.allSatisfy({ c in
+                    colorKey[c].contains(rawSample(data, row: y, index: x * n + c))
+                }) else { continue }
+                let dest = (y * width + x) * 4
+                for c in 0..<4 { rgba[dest + c] = 0 }
+            }
+        }
+    }
+
+    /// Undo preblending in the source components before any nonlinear profile conversion.
+    func profileSamples(_ data: Data, width: Int, height: Int, profile: PDFColorProfile,
+                        coverage: PDFImageCoverage?) throws -> Data {
+        guard data.count == rowBytes * height, channels == profile.space.numberOfComponents, palette == nil else {
+            throw PDFUnsupported("profile sample dimensions")
+        }
+        if bits == 8 && coverage?.sourceMatte == nil {
+            return try profile.imageSamples(data, decode: decode)
+        }
+        var result = Data(count: width * height * channels)
+        let maximum = Double((1 << bits) - 1)
+        try result.withUnsafeMutableBytes { (output: UnsafeMutableRawBufferPointer) in
+            for i in 0..<(width * height) {
+                if i.isMultiple(of: 16384) { try Task.checkCancellation() }
+                let x = i % width, y = i / width
+                let matte = coverage?.sourceMatte
+                let alpha = matte == nil ? 1 : coverage?.opacity(x, y) ?? 1
+                for c in 0..<channels {
+                    let t = Double(rawSample(data, row: y, index: x * channels + c)) / maximum
+                    var value = decode[2 * c] * (1 - t) + decode[2 * c + 1] * t
+                    if let matte {
+                        value = alpha > 0 ? (value - (1 - alpha) * matte[c]) / alpha : 0
+                    }
+                    output[i * channels + c] = UInt8((profile.clipped(value, channel: c) * 255).rounded())
                 }
             }
         }
-        return rgba
+        return result
     }
 }
 
@@ -281,8 +317,10 @@ struct PDFImageCoverage {
     private let bytes: Data
     private let smooth: Bool
     private let matte: [Double]?
+    let sourceMatte: [Double]?
 
-    init(_ stream: Stream, soft: Bool, parentSpace: String?, width w: Int, height h: Int, budget: Int) throws {
+    init(_ stream: Stream, soft: Bool, parentSpace: String?, profile: PDFColorProfile?,
+         width w: Int, height h: Int, budget: Int) throws {
         let info = try require(CGPDFStreamGetDictionary(stream))
         width = try integer(info, "Width")
         height = try integer(info, "Height")
@@ -307,15 +345,31 @@ struct PDFImageCoverage {
             range.reverse()
         }
         if has(info, "Matte") {
-            guard soft, width == w, height == h, parentSpace == "DeviceGray" || parentSpace == "DeviceRGB"
+            guard soft, width == w, height == h, profile != nil || parentSpace == "DeviceGray" || parentSpace == "DeviceRGB"
             else { throw PDFUnsupported("image matte space or dimensions") }
-            let values = try numbers(list(info, "Matte"), parentSpace == "DeviceGray" ? 1 : 3)
+            let values = try numbers(list(info, "Matte"), profile?.space.numberOfComponents ?? (parentSpace == "DeviceGray" ? 1 : 3))
             guard values.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("image matte range") }
-            matte = values.count == 1 ? Array(repeating: values[0], count: 3) : values
-        } else { matte = nil }
+            if let profile {
+                guard values.indices.allSatisfy({ profile.clipped(values[$0], channel: $0) == values[$0] })
+                else { throw PDFUnsupported("profile matte range") }
+                sourceMatte = values
+                matte = nil
+            } else {
+                sourceMatte = nil
+                matte = values.count == 1 ? Array(repeating: values[0], count: 3) : values
+            }
+        } else {
+            sourceMatte = nil
+            matte = nil
+        }
         plane = try PDFDeviceRaster(width: width, bits: depth, space: .name("DeviceGray"), decode: range, resources: nil)
         bytes = try decoded(stream)
         guard bytes.count == plane.rowBytes * height else { throw PDFUnsupported("image mask length") }
+    }
+
+    func opacity(_ x: Int, _ y: Int) -> Double {
+        let t = Double(plane.rawSample(bytes, row: y, index: x)) / Double((1 << plane.bits) - 1)
+        return min(1, max(0, plane.decode[0] * (1 - t) + plane.decode[1] * t))
     }
 
     func apply(to rgba: inout [UInt8], width w: Int, height h: Int, smooth imageSmooth: Bool) throws {
@@ -323,11 +377,6 @@ struct PDFImageCoverage {
         let expanded = cols != w || rows != h
         let original = expanded ? rgba : []
         if expanded { rgba = Array(repeating: 0, count: cols * rows * 4) }
-        let maximum = Double((1 << plane.bits) - 1)
-        func opacity(_ x: Int, _ y: Int) -> Double {
-            let t = Double(plane.rawSample(bytes, row: y, index: x)) / maximum
-            return min(1, max(0, plane.decode[0] * (1 - t) + plane.decode[1] * t))
-        }
         for i in 0..<(cols * rows) {
             if i.isMultiple(of: 16384) { try Task.checkCancellation() }
             let x = i % cols, y = i / cols

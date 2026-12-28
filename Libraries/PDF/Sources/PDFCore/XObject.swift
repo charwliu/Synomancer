@@ -91,7 +91,7 @@ extension Interpreter {
                     channels = 1
                 case "ICCBased":
                     var icc: Stream?
-                    guard bits == 8, !has(d, "Mask"), CGPDFArrayGetCount(space) == 2,
+                    guard CGPDFArrayGetCount(space) == 2,
                           CGPDFArrayGetStream(space, 1, &icc), let icc else { throw PDFUnsupported("ICC image") }
                     profile = try iccProfile(icc)
                     channels = profile?.space.numberOfComponents ?? 0
@@ -126,8 +126,12 @@ extension Interpreter {
             // SMask takes precedence over both explicit and color-key masks.
             let soft = has(d, "SMask")
             let maskStream = try soft ? require(stream(d, "SMask"), "image soft mask") : stream(d, "Mask")
+            if soft, channels == 4, profile == nil, let maskStream,
+               let info = CGPDFStreamGetDictionary(maskStream), has(info, "Matte") {
+                profile = PDFColorProfile(CGColorSpaceCreateDeviceCMYK())
+            }
             let coverage = try maskStream.map {
-                try PDFImageCoverage($0, soft: soft, parentSpace: name(d, "ColorSpace"),
+                try PDFImageCoverage($0, soft: soft, parentSpace: name(d, "ColorSpace"), profile: profile,
                                      width: w, height: h, budget: (256 << 20) - sourcePixels - w * h)
             }
             let gridWidth = max(w, coverage?.width ?? 0), gridHeight = max(h, coverage?.height ?? 0)
@@ -169,8 +173,10 @@ extension Interpreter {
                 var jpegSource: CGImageSource?
                 defer { if let jpegSource { CGImageSourceRemoveCacheAtIndex(jpegSource, 0) } }
                 let input: CGImage
-                let remap = profile?.limits != nil || has(d, "Decode")
-                if format == .jpegEncoded && !remap && channels != 4 {
+                let remap = profile?.limits != nil || has(d, "Decode") || bits != 8 || coverage?.sourceMatte != nil
+                var keyed: (PDFDeviceRaster, Data, [ClosedRange<Int>])?
+                guard format != .jpegEncoded || bits == 8 else { throw PDFUnsupported("JPEG component depth") }
+                if format == .jpegEncoded && !remap && channels != 4 && colorKey == nil {
                     guard CFDataGetLength(samples) <= 32 << 20,
                         let source = CGImageSourceCreateWithData(samples, [kCGImageSourceShouldCache: false] as CFDictionary),
                         let image = CGImageSourceCreateImageAtIndex(
@@ -190,8 +196,13 @@ extension Interpreter {
                         }
                         bytes = try require(decoded, "ICC JPEG").samples
                     } else if format != .raw { throw PDFUnsupported("ICC image encoding") }
-                    guard bytes.count == w * h * channels else { throw PDFUnsupported("ICC sample length") }
-                    if remap { bytes = try profile.imageSamples(bytes, decode: ranges) }
+                    let space = channels == 1 ? "DeviceGray" : (channels == 3 ? "DeviceRGB" : "DeviceCMYK")
+                    let raster = try PDFDeviceRaster(width: w, bits: bits, space: .name(space), decode: ranges, resources: nil)
+                    guard bytes.count == raster.rowBytes * h else { throw PDFUnsupported("ICC sample length") }
+                    if let colorKey { keyed = (raster, bytes, colorKey) }
+                    if remap {
+                        bytes = try raster.profileSamples(bytes, width: w, height: h, profile: profile, coverage: coverage)
+                    }
                     guard let provider = CGDataProvider(data: bytes as CFData),
                           let image = CGImage(width: w, height: h, bitsPerComponent: 8,
                               bitsPerPixel: 8 * channels, bytesPerRow: w * channels, space: profile.space,
@@ -207,6 +218,9 @@ extension Interpreter {
                         vImageBuffer_InitWithCGImage(&buffer, &target, nil, input, vImage_Flags(kvImageNoAllocate))
                             == kvImageNoError
                     else { throw PDFUnsupported("image color conversion") }
+                }
+                if let (raster, raw, key) = keyed {
+                    try raster.applyKey(key, data: raw, width: w, height: h, to: &rgba)
                 }
             } else {
                 guard format == .raw else { throw PDFUnsupported("image encoding") }
