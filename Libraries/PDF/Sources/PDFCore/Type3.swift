@@ -54,7 +54,7 @@ struct Type3Font {
 extension PageFont {
     func procedure(_ code: Int) throws -> Stream {
         let font = try require(type3)
-        let label = simpleNames?.differences[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph)
+        let label = simpleNames?[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph)
         return try require(stream(font.procedures, require(label, "Type 3 code")), "missing Type 3 procedure")
     }
 

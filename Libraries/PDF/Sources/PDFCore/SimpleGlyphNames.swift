@@ -7,10 +7,14 @@ struct SimpleGlyphNames {
     var differences = [Int: String]()
     let base: String?
 
+    subscript(code: Int) -> String? {
+        differences[code] ?? (base == "MacExpertEncoding" ? CFFExpert.macNames[code] : nil)
+    }
+
     init(_ font: Dict) throws {
         let encoding = dict(font, "Encoding")
         base = encoding.flatMap { name($0, "BaseEncoding") } ?? name(font, "Encoding")
-        if let base, !["StandardEncoding", "WinAnsiEncoding", "MacRomanEncoding"].contains(base) {
+        if let base, !["StandardEncoding", "WinAnsiEncoding", "MacRomanEncoding", "MacExpertEncoding"].contains(base) {
             throw PDFUnsupported("simple font encoding")
         }
         guard let encoding else {

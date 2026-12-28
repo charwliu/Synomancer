@@ -1145,6 +1145,49 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testMacExpertEncoding() async throws {
+        XCTAssertEqual(CFFExpert.macNames.count, 165)
+        XCTAssertEqual(Set(CFFExpert.macNames.values), Set(CFFExpert.names.values))
+        XCTAssertNil(CFFExpert.macNames[65])
+        XCTAssertEqual(CFFExpert.macNames[35], "centoldstyle")
+        XCTAssertEqual(CFFExpert.macNames[251], "Ringsmall")
+
+        func sample(_ encoding: String) -> Data {
+            func body(_ path: String) -> String {
+                let content = "6 0 0 0 5 7 d1 " + path
+                return "<< /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"
+            }
+            return fixture("BT /T 20 Tf 16 30 Td (GH) Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type3 /Name /T /FontBBox [0 -2 6 7]
+                    /FontMatrix [.1 0 0 .1 0 0] /Encoding \(encoding)
+                    /CharProcs << /onequarter 11 0 R /onehalf 12 0 R >>
+                    /FirstChar 71 /LastChar 72 /Widths [6 6] /Resources << >> >>
+                    """,
+                    body("0 0 1 7 re f"), body("0 0 5 7 re f")
+                ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let page = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(page.dataProvider?.data) as Data
+        }
+        let source = sample("/MacExpertEncoding")
+        XCTAssertEqual(try PDFReadingSnapshot(data: source).text(1).text, "¼½")
+        let override = sample("<< /BaseEncoding /MacExpertEncoding /Differences [71 /onehalf] >>")
+        XCTAssertEqual(try PDFReadingSnapshot(data: override).text(1).text, "½½")
+        let editor = try PDFEditingDocument(data: source)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "½¼")
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "½¼")
+        let image = try await pixels(saved)
+        let original = try await pixels(source)
+        let reference = try await pixels(sample("<< /Differences [71 /onehalf /onequarter] >>"))
+        XCTAssertNotEqual(image, original)
+        XCTAssertEqual(image, reference)
+    }
+
     @MainActor func testCFFExpertEncoding() async throws {
         XCTAssertEqual(CFFExpert.names.count, 165)
         XCTAssertEqual(Set(CFFExpert.names.values), Set(CFFExpert.text.keys))
@@ -1186,6 +1229,9 @@ final class ProgramTests: XCTestCase {
         let reader = try PDFReadingDocument(data: original)
         let hits = try await reader.find("ABC")
         XCTAssertEqual(hits.count, 1)
+        let mac = sample("/Encoding << /BaseEncoding /MacExpertEncoding /Differences [97 /Csmall] >>")
+        XCTAssertEqual(try program(mac).glyphs.map { $0.id.value }, [3, 2, 3])
+        XCTAssertEqual(try PDFReadingSnapshot(data: mac).text(1).text, "CBC")
         let differences = sample("/Encoding << /Differences [97 /Csmall] >>")
         XCTAssertEqual(try program(differences).glyphs.map { $0.id.value }, [3, 2, 3])
         XCTAssertEqual(try PDFReadingSnapshot(data: differences).text(1).text, "CBC")

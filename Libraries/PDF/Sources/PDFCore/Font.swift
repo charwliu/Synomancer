@@ -41,7 +41,7 @@ final class PageFont {
     }
 
     func decodedCharacter(_ code: Int) -> String? {
-        if let custom = simpleNames?.differences[code] { return SimpleGlyphNames.text(custom) }
+        if let custom = simpleNames?[code] { return SimpleGlyphNames.text(custom) }
         if expertEncoding { return CFFExpert.names[code].flatMap(SimpleGlyphNames.text) }
         if let text = builtInText[code] { return text }
         guard !mappedOnly, let byte = UInt8(exactly: code) else { return nil }
@@ -87,6 +87,7 @@ final class PageFont {
             else { throw PDFUnsupported("Type1 base font") }
             simpleNames = try SimpleGlyphNames(root)
             switch simpleNames?.base {
+            case "MacExpertEncoding": mappedOnly = true
             case "MacRomanEncoding": encoding = .macOSRoman
             case "WinAnsiEncoding": break
             case "StandardEncoding": standardEncoding = true
@@ -107,7 +108,7 @@ final class PageFont {
                 guard (0...255).contains(first), CGPDFArrayGetCount(values) <= 256 - first else { throw PDFUnsupported("Type1 widths") }
                 for i in 0..<CGPDFArrayGetCount(values) { widths[first + i] = try number(values, i) }
             } else {
-                for code in 0...255 where code >= 32 || simpleNames?.differences[code] != nil {
+                for code in 0...255 where code >= 32 || simpleNames?[code] != nil {
                     guard let scalar = decodedCharacter(code)?.unicodeScalars.first,
                         let advance = try? local.nominalPDFAdvance(matched, scalar: scalar) else { continue }
                     widths[code] = base.hasPrefix("Courier") ? 600 : (advance * 1000).rounded()
@@ -123,13 +124,15 @@ final class PageFont {
                 type3 = try Type3Font(root, page: page)
             }
             hasNamedOutlines = compact || type3 != nil
-            if hasNamedOutlines || subtype == "TrueType" && dict(root, "Encoding") != nil {
+            if hasNamedOutlines || name(root, "Encoding") == "MacExpertEncoding"
+                || subtype == "TrueType" && dict(root, "Encoding") != nil {
                 simpleNames = try SimpleGlyphNames(root)
             }
             switch simpleNames?.base ?? name(root, "Encoding") {
             case "StandardEncoding": standardEncoding = true
             case nil where compact: standardEncoding = true
             case nil where simpleNames != nil: mappedOnly = true
+            case "MacExpertEncoding": mappedOnly = true
             case "MacRomanEncoding": encoding = .macOSRoman
             case "WinAnsiEncoding": break
             default:
@@ -335,10 +338,10 @@ final class PageFont {
         }
         let (fonts, face) = try require(self.source, "missing glyph outlines")
         let glyph: GlyphID
-        if let gid = builtInGlyphs[code], simpleNames?.differences[code] == nil {
+        if let gid = builtInGlyphs[code], simpleNames?[code] == nil {
             glyph = try fonts.embeddedGlyph(face, scalar: nil, index: gid)
         } else if hasNamedOutlines, let simpleNames {
-            let label = simpleNames.differences[code] ?? (expertEncoding ? CFFExpert.names[code]
+            let label = simpleNames[code] ?? (expertEncoding ? CFFExpert.names[code]
                 : decodedCharacter(code).flatMap(SimpleGlyphNames.glyph))
             if let label, let named = try? fonts.embeddedGlyph(face, name: label) {
                 glyph = named
@@ -349,12 +352,14 @@ final class PageFont {
             } else {
                 throw PDFUnsupported("CFF glyph name")
             }
-        } else if let label = simpleNames?.differences[code] {
+        } else if let label = simpleNames?[code] {
             // TrueType subsets can omit post names. Resolve standard names
             // through the Unicode cmap, never through the PDF ToUnicode map.
-            if let text = decodedCharacter(code), text.unicodeScalars.count == 1,
-               let scalar = text.unicodeScalars.first,
-               let mapped = try? fonts.embeddedGlyph(face, scalar: scalar, index: 0) {
+            if simpleNames?.base == "MacExpertEncoding", let named = try? fonts.embeddedGlyph(face, name: label) {
+                glyph = named
+            } else if let text = decodedCharacter(code), text.unicodeScalars.count == 1,
+                      let scalar = text.unicodeScalars.first,
+                      let mapped = try? fonts.embeddedGlyph(face, scalar: scalar, index: 0) {
                 glyph = mapped
             } else {
                 glyph = try fonts.embeddedGlyph(face, name: label)
