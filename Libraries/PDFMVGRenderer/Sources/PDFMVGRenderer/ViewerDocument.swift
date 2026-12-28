@@ -226,7 +226,14 @@ extension PDFMetalDocument {
     var canUpdateLibrary: Bool { supportsLibraryUpdates && savedEdition && !operation && !dirty && !canWrite }
     var libraryChanges: Int?
     private(set) var canWrite = false
-    var jump: Int?
+    var jump: Int? { didSet { jumpPoint = nil } }
+    private(set) var jumpPoint: CGPoint?
+
+    func navigate(to page: Int, point: CGPoint?) {
+        jump = page
+        jumpPoint = point
+    }
+
     var displayPage = 1
     var active: (Int, PDFReadingAnnotation)?
     var draft = ""

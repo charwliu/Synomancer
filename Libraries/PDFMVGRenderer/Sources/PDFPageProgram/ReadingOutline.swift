@@ -6,6 +6,7 @@ public struct PDFOutlineEntry: Identifiable, Sendable, Equatable {
     public let level: Int
     public let title: String
     public let link: PDFReadingLink?
+    public let destinationPoint: CGPoint?
 }
 
 extension PDFReadingDocument {
@@ -83,7 +84,9 @@ extension PDFReadingDocument {
                 let title = string(node, "Title", limit: 16_384) else { throw PDFUnsupported("outline tree") }
             budget -= title.utf8.count
             guard budget >= 0 else { throw PDFUnsupported("outline titles") }
-            result.append(.init(id: result.count, level: level, title: title, link: target(node)))
+            let destination = target(node)
+            result.append(.init(id: result.count, level: level, title: title, link: destination?.link,
+                                destinationPoint: destination?.point))
             if let next = dict(node, "Next") { pending.append((next, level)) }
             if let child = dict(node, "First") { pending.append((child, level + 1)) }
         }

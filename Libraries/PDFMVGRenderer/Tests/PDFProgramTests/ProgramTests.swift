@@ -974,6 +974,68 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testResizedDestinationsFromOtherPagesAndOutline() async throws {
+        let data = fixture("", rotation: 90, annotation: """
+            /Annots [<< /Subtype /Link /Rect [20 25 40 45] /Dest [3 0 R /XYZ 20 40 null] >>]
+            """, second: "", secondAnnotation: """
+            /Annots [
+            << /Subtype /Link /Rect [1 1 12 12] /Dest [3 0 R /XYZ 20 40 2] >>
+            << /Subtype /Link /Rect [1 15 12 25] /Dest /local >>
+            << /Subtype /Link /Rect [1 26 12 36] /A << /S /GoTo /D (detail) >> >>
+            << /Subtype /Link /Rect [1 37 12 47] /Dest [3 0 R /XYZ null 30 null] >>
+            << /Subtype /Link /Rect [1 48 12 58] /Dest [10 0 R /XYZ 4 5 null] >>
+            16 0 R ]
+            """, catalog: """
+            /OpenAction [3 0 R /XYZ 20 40 2]
+            /Dests << /local << /D [3 0 R /FitR 18 20 38 40] >> >>
+            /Names << /Dests << /Kids [12 0 R] >> >>
+            /Outlines 13 0 R
+            """, extraObjects: [
+                "<< /Names [(detail) [3 0 R /FitH 40]] /Limits [(detail) (detail)] >>",
+                "<< /Type /Outlines /First 14 0 R /Last 15 0 R /Count 2 >>",
+                "<< /Title (First) /Parent 13 0 R /Next 15 0 R /A << /S /GoTo /D [3 0 R /XYZ 20 40 null] >> >>",
+                "<< /Title (Last) /Parent 13 0 R /Prev 14 0 R /Dest (detail) >>",
+                "<< /Subtype /Link /Rect [10 60 20 72] /Dest [3 0 R /FitBV 28] >>"
+            ])
+        let editor = try PDFEditingDocument(data: data)
+        try await editor.resize(pages: [1], to: CGSize(width: 200, height: 240), expected: editor.revision)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await editor.save(to: url, expected: editor.revision)
+        let bytes = try Data(contentsOf: url)
+        XCTAssertTrue(bytes.starts(with: data))
+        let reader = try PDFReadingDocument(data: bytes)
+        let first = try await reader.annotations(1)
+        let links = try await reader.annotations(2)
+        let toc = try await reader.outline()
+        XCTAssertEqual(links.count, 6)
+        XCTAssertEqual(first.first?.destinationPoint, CGPoint(x: 36, y: 100))
+        XCTAssertEqual(links.map(\.link), [.page(1), .page(1), .page(1), .page(1), .page(2), .page(1)])
+        XCTAssertEqual(links.map(\.destinationPoint), [CGPoint(x: 36, y: 100), CGPoint(x: 60, y: 70),
+            CGPoint(x: 0, y: 100), CGPoint(x: 0, y: 70), CGPoint(x: 4, y: 5), CGPoint(x: 60, y: 0)])
+        XCTAssertEqual(toc.map(\.destinationPoint), [CGPoint(x: 36, y: 100), CGPoint(x: 0, y: 100)])
+        let tail = String(decoding: bytes.dropFirst(data.count), as: UTF8.self)
+        XCTAssertTrue(tail.contains("/OpenAction [3 0 R /XYZ 36.000000 100.000000 2 "))
+        XCTAssertTrue(tail.contains("/XYZ null 70.000000 null "))
+        let model = ViewerModel()
+        model.navigate(to: 1, point: toc.first?.destinationPoint)
+        XCTAssertEqual(model.jumpPoint, CGPoint(x: 36, y: 100))
+        model.jump = 1
+        XCTAssertNil(model.jumpPoint)
+        await editor.undo()
+        let original = await editor.data
+        XCTAssertEqual(original, data)
+    }
+
+    func testResizeRejectsCyclicDestinationTrees() throws {
+        let size = CGSize(width: 300, height: 400)
+        let tree = fixture("", catalog: "/Names << /Dests 10 0 R >>", extraObjects: ["<< /Kids [10 0 R] >>"])
+        XCTAssertThrowsError(try PDFEditingDocument.resizing(tree, pages: [1], to: size))
+        let heading = fixture("", catalog: "/Outlines << /First 10 0 R >>",
+                              extraObjects: ["<< /Title (Loop) /Dest [3 0 R /FitH 30] /Next 10 0 R >>"])
+        XCTAssertThrowsError(try PDFEditingDocument.resizing(heading, pages: [1], to: size))
+    }
+
     @MainActor func testRejectInvalidResizeWithoutPublishing() async throws {
         let input = fixture("", annotation: "/Annots [12 0 R]", second: "", secondAnnotation: "/Annots [12 0 R]",
                             extraObjects: ["<< /Type /Annot /Subtype /Square /Rect [10 10 20 20] >>"])

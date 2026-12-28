@@ -37,6 +37,8 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let popupBounds: CGRect?
     public let field: PDFReadingField?
     public let link: PDFReadingLink?
+    /// Unrotated PDF user coordinates on the destination page.
+    public let destinationPoint: CGPoint?
 }
 
 func string(_ d: Dict, _ key: String, limit: Int = 1 << 20) -> String? {
@@ -93,7 +95,7 @@ struct WidgetInfo {
 }
 
 extension PDFReadingDocument {
-    func target(_ d: Dict) -> PDFReadingLink? {
+    func target(_ d: Dict) -> (link: PDFReadingLink, point: CGPoint?)? {
         let target: List?
         if let action = dict(d, "A") {
             switch name(action, "S") {
@@ -101,7 +103,7 @@ extension PDFReadingDocument {
                 guard let text = string(action, "URI"), let url = URL(string: text),
                     PDFReadingLink.allowed(url)
                 else { return nil }
-                return .web(url)
+                return (.web(url), nil)
             case "GoTo": target = destination(action, "D")
             default: return nil
             }
@@ -119,7 +121,35 @@ extension PDFReadingDocument {
             }
             pageNumbers = result
         }
-        return pageNumbers?[destination].map(PDFReadingLink.page)
+        guard let page = pageNumbers?[destination] else { return nil }
+        return (.page(page), landing(target, page: page))
+    }
+
+    private func landing(_ target: List, page: Int) -> CGPoint? {
+        var kind: UnsafePointer<CChar>?
+        guard CGPDFArrayGetCount(target) >= 3, CGPDFArrayGetName(target, 1, &kind), let kind,
+              let geometry = try? geometry(page) else { return nil }
+        let bounds = geometry.userBounds
+        let origin = CGPoint.zero.applying(geometry.userToPage.inverted())
+        let x = try? number(target, 2)
+        let y = try? number(target, 3)
+        let point: CGPoint
+        switch String(cString: kind) {
+        case "XYZ":
+            guard x != nil || y != nil else { return nil }
+            point = CGPoint(x: x ?? origin.x, y: y ?? origin.y)
+        case "FitH", "FitBH":
+            guard let x else { return nil }
+            point = CGPoint(x: origin.x, y: x)
+        case "FitV", "FitBV":
+            guard let x else { return nil }
+            point = CGPoint(x: x, y: origin.y)
+        case "FitR":
+            guard let x, let y, let right = try? number(target, 4), let top = try? number(target, 5) else { return nil }
+            point = CGPoint(x: (x + right) / 2, y: (y + top) / 2)
+        default: return nil
+        }
+        return CGPoint(x: min(bounds.maxX, max(bounds.minX, point.x)), y: min(bounds.maxY, max(bounds.minY, point.y)))
     }
 
     public func annotations(_ number: Int) throws -> [PDFReadingAnnotation] {
@@ -152,6 +182,7 @@ extension PDFReadingDocument {
                 popupBounds = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1])
                     .standardized.applying(geometry.userToPage)
             }
+            let destination = kind == "Link" ? target(annotation) : nil
             result.append(
                 .init(
                     id: index, kind: kind, bounds: bounds,
@@ -160,7 +191,7 @@ extension PDFReadingDocument {
                     isLocked: flags & 0x2c0 != 0 || has(annotation, "StateModel") || has(annotation, "StructParent"),
                     replyTo: dict(annotation, "IRT").flatMap { indices[$0] }, popupBounds: popupBounds,
                     field: field,
-                    link: kind == "Link" ? target(annotation) : nil))
+                    link: destination?.link, destinationPoint: destination?.point))
         }
         return result
     }

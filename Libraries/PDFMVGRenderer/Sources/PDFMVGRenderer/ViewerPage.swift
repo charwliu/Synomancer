@@ -172,7 +172,7 @@ struct ViewerPage: View {
                     let r = item.bounds
                     Button {
                         if case .page(let target) = item.link {
-                            model.jump = target
+                            model.navigate(to: target, point: item.destinationPoint)
                         } else {
                             model.draft = item.field?.value ?? item.contents ?? ""
                             model.active = (page, item)

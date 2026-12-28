@@ -110,7 +110,7 @@ struct ViewerPageViewport {
     let viewport: CGSize
 
     func local(_ point: CGPoint?) -> CGPoint? {
-        guard let point, point.x.isFinite, point.y.isFinite, geometry.userBounds.contains(point) else { return nil }
+        guard let point, point.x.isFinite, point.y.isFinite, geometry.userBounds.insetBy(dx: -0.00001, dy: -0.00001).contains(point) else { return nil }
         let p = point.applying(geometry.userToPage)
         return CGPoint(x: p.x * size.width / geometry.size.width, y: p.y * size.height / geometry.size.height)
     }
@@ -154,7 +154,6 @@ private struct ViewerScroll: Equatable {
 /// additionally supply coordinated access for explicit in-place saves.
 @MainActor public struct PDFViewer: View {
     private var speech: PDFViewerSpeech?
-    @State private var spokenPoint: (page: Int, point: CGPoint)?
 
     public func narration(_ controls: PDFViewerSpeech) -> Self {
         var viewer = self
@@ -403,7 +402,6 @@ private struct ViewerScroll: Equatable {
         }
         .onChange(of: model.current?.id) { previous, _ in
             if previous != nil { speech?.stop() }
-            spokenPoint = nil
         }
         .onChange(of: speech?.highlight) { _, highlight in
             guard let highlight, let revision = model.current, revision.reader.allowsCopying,
@@ -417,8 +415,7 @@ private struct ViewerScroll: Equatable {
                 let point = CGPoint(x: frame.minX + center.x * scale, y: frame.minY + center.y * scale)
                 if CGRect(origin: .zero, size: layout.viewport).insetBy(dx: 4, dy: 4).contains(point) { return }
             }
-            spokenPoint = (page, center.applying(geometry.userToPage.inverted()))
-            model.jump = page
+            model.navigate(to: page, point: center.applying(geometry.userToPage.inverted()))
         }
         .onDisappear {
             speech?.stop()
@@ -496,7 +493,7 @@ private struct ViewerScroll: Equatable {
         }
         .sheet(isPresented: $showOutline) {
             if let revision = model.current {
-                ViewerOutline(reader: revision.reader) { model.jump = $0 }
+                ViewerOutline(reader: revision.reader) { model.navigate(to: $0, point: $1) }
             }
         }
         .sheet(isPresented: $showAnnotations) {
@@ -763,9 +760,6 @@ private struct ViewerScroll: Equatable {
     }
 
     private func restore(_ command: ViewerScroll, revision: ViewerRevision, scroll: ScrollViewProxy) async {
-        defer {
-            if !Task.isCancelled, spokenPoint?.point == command.point { spokenPoint = nil }
-        }
         let layout = command.layout
         guard layout.viewport.width > 0, layout.viewport.height > 0 else { return }
         let request = command.request == handledRequest ? nil : command.request
@@ -841,7 +835,7 @@ private struct ViewerScroll: Equatable {
         GeometryReader { proxy in
             let width = max(80, proxy.size.width - 32) * zoom
             let layout = ViewerLayout(revision: revision.id, viewport: proxy.size, width: width)
-            let command = ViewerScroll(layout: layout, point: spokenPoint?.page == model.jump ? spokenPoint?.point : nil,
+            let command = ViewerScroll(layout: layout, point: model.jumpPoint,
                                        page: model.jump, request: navigation?.request)
             ScrollViewReader { scroll in
                 ScrollView([.horizontal, .vertical]) {
@@ -1133,7 +1127,7 @@ private struct ViewerAnnotations: View {
 
 private struct ViewerOutline: View {
     let reader: PDFReadingDocument
-    let jump: (Int) -> Void
+    let jump: (Int, CGPoint?) -> Void
     @State private var entries: [PDFOutlineEntry]?
     @State private var error: String?
     @Environment(\.dismiss) var dismiss
@@ -1153,7 +1147,7 @@ private struct ViewerOutline: View {
                             case .page(let number):
                                 Button {
                                     dismiss()
-                                    jump(number)
+                                    jump(number, item.destinationPoint)
                                 } label: {
                                     HStack {
                                         Text(item.title)
