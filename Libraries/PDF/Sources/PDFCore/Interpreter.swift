@@ -19,6 +19,7 @@ struct State {
     var insideKnockout = false
     var clearKnockoutBackdrop = false
     var reserveKnockoutImageOpacity = false
+    var knockoutMask: Interpreter.KnockoutMask?
     var adjustStroke = false
     var blend = PDFPaintBlend.normal
     mutating func lineParameter(_ key: String, _ value: Double) throws {

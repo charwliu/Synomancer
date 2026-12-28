@@ -7801,6 +7801,57 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testExternalKnockoutGroupMaskSurvivesChildReset() async throws {
+        func layer(_ ink: String, _ flags: String) -> String {
+            """
+            << /Type /XObject /Subtype /Form /BBox [0 0 30 20] /Length \(ink.utf8.count)
+            /Group << /S /Transparency /CS /DeviceRGB \(flags) >> >>
+            stream
+            \(ink)
+            endstream
+            """
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func cut(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 32, y: 31, width: 2, height: 3)]], style: .blackout).data
+        }
+        for kind in ["Alpha", "Luminosity"] {
+            for nested in [false, true] {
+                func sample(_ knockout: Bool) -> Data {
+                    let mask = "<< /S /\(kind) /G 11 0 R >>"
+                    let fields = """
+                        /Resources << /ExtGState << /Outer << /SMask \(mask) /ca .5 >>
+                        /Mix << /BM /Multiply /ca \(knockout ? ".5" : ".25") /SMask \(knockout ? "/None" : mask) >> >>
+                        /XObject << /Layer 10 0 R /Child 12 0 R >> >>
+                        """
+                    let red = "1 0 0 rg 10 0 20 20 re f"
+                    let top = "/Mix gs " + (nested ? "/Child Do" : red)
+                    let ink = "0 1 0 rg 0 0 20 20 re f " + top
+                    let foreground = knockout ? "/Outer gs /Layer Do" : "q /Outer gs 0 1 0 rg 0 0 10 20 re f Q " + top
+                    let body = "0 0 1 rg 8 10 80 60 re f 1 0 0 1 18 25 cm " + foreground
+                    let gray = kind == "Alpha" ? "1" : ".5"
+                    return fixture(body, annotation: fields, extraObjects: [
+                        layer(ink, "/I false /K true"), layer("\(gray) g 5 0 20 20 re f", "/I true"),
+                        layer(red, "/I true")
+                    ])
+                }
+                let data = sample(true), reference = sample(false)
+                let actual = try await pixels(data), expected = try await pixels(reference)
+                XCTAssertEqual(actual, expected, "\(kind), nested \(nested)")
+                let saved = try cut(data)
+                let reopened = try await pixels(saved), control = try await pixels(cut(reference))
+                XCTAssertEqual(reopened, control, "\(kind), nested \(nested)")
+                if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("external-mask-\(kind)-\(nested).pdf"))
+                }
+            }
+        }
+    }
+
     func testUnsupportedGroupFeaturesAreExplicit() throws {
         for group in ["/K 1", "/I 123", "/CS /DeviceCMYK", "/CS /Unknown"] {
             XCTAssertThrowsError(try program(transparencyPage("/Layer Do", group: group)), group)
