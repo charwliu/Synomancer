@@ -184,7 +184,7 @@ public struct HBFonts: FontResources {
             let image = hb_ot_color_glyph_reference_png(face.font, glyph.value)
             defer { hb_blob_destroy(image) }
             if hb_blob_get_length(image) > 0 || SBIXRaster.contains(face.font, glyph: glyph.value) { return nil }
-            if try CBDTRaster.find(face.font, glyph: glyph.value, ppem: .max) != nil { return nil }
+            if try EmbeddedStrike.find(face.font, glyph: glyph.value, ppem: .max) != nil { return nil }
         }
         let path = Outline(scale: face.scale)
         let callbacks = hb_draw_funcs_create()!
@@ -209,6 +209,10 @@ public struct HBFonts: FontResources {
             Outline.get(data).elements.append(.close)
         }, nil, nil)
         hb_font_draw_glyph(face.font, glyph.value, callbacks, Unmanaged.passUnretained(path).toOpaque())
+        // Keep scalable outlines on hybrid faces. Bitmap-only glyphs have
+        // no drawing operations, even when the font has an empty glyf table.
+        if path.elements.isEmpty,
+           try EmbeddedStrike.find(face.font, glyph: glyph.value, ppem: .max, monochrome: true) != nil { return nil }
         return path.elements
     }
 
@@ -223,7 +227,10 @@ public struct HBFonts: FontResources {
         if let raster = try SBIXRaster.image(face.font, glyph: glyph.value, ppem: Int(ppem)) {
             return raster
         }
-        if let strike = try CBDTRaster.find(face.font, glyph: glyph.value, ppem: Int(ppem)) {
+        if let strike = try EmbeddedStrike.find(face.font, glyph: glyph.value, ppem: Int(ppem)) {
+            return try strike.image(face.font)
+        }
+        if let strike = try EmbeddedStrike.find(face.font, glyph: glyph.value, ppem: Int(ppem), monochrome: true) {
             return try strike.image(face.font)
         }
         let font = hb_font_create_sub_font(face.font)

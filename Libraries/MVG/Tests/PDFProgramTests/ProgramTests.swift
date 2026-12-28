@@ -96,6 +96,120 @@ final class ProgramTests: XCTestCase {
             for index in 1...5 { try await checkBitmapGlyphs("-cbdt\(index)") }
         }
 
+        private func ebdtFont(_ format: Int, depth: UInt8, bits: [UInt8], component: UInt8 = 35,
+                              removeOutline: Bool = true) throws -> Data {
+            var font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+            func read(_ i: Int, _ n: Int) -> Int { font[i..<(i + n)].reduce(0) { $0 * 256 + Int($1) } }
+            func word(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).bigEndian) { Data($0) } }
+            func half(_ n: Int) -> Data { word(n).suffix(2) }
+            let end = 12 + 16 * read(4, 2)
+            func table(_ tag: String) throws -> Int {
+                let i = try XCTUnwrap(stride(from: 12, to: end, by: 16).first { font[$0..<($0 + 4)] == Data(tag.utf8) })
+                return read(i + 8, 4)
+            }
+            if removeOutline {
+                let step = read(try table("head") + 50, 2) == 1 ? 4 : 2
+                let at = try table("loca") + 36 * step
+                font.replaceSubrange(at..<(at + step), with: font[(at + step)..<(at + 2 * step)])
+            }
+            let metrics = Data([2, 3, 0, 2, 4, 0, 0, 4])
+            var bitmap = word(0x20000)
+            var entries = Data(), offsets = Data()
+            let ids = format >= 8 ? [35, 36] : [36]
+            for gid in ids {
+                let kind = gid == 35 ? 1 : format
+                let header = kind == 5 ? 0 : [1, 2, 8].contains(kind) ? 5 : 8
+                var record = Data(metrics.prefix(header))
+                if kind >= 8 {
+                    if kind == 8 { record.append(0) }
+                    record += Data([0, 1, 0, component, 1, 0])
+                } else { record += Data(bits) }
+                entries += half(gid) + half(gid) + word(ids.count * 8 + offsets.count)
+                offsets += half(kind == 5 ? 2 : 1) + half(kind) + word(bitmap.count)
+                if kind == 5 { offsets += word(record.count) + metrics }
+                else { offsets += word(0) + word(record.count) }
+                bitmap += record
+            }
+            var location = word(0x20000) + word(1) + word(56) + word(entries.count + offsets.count)
+            location += word(ids.count) + Data(repeating: 0, count: 28)
+            location += half(ids[0]) + half(36) + Data([8, 8, depth, 1])
+            location += entries + offsets
+            var records = stride(from: 12, to: end, by: 16).map { Data(font[$0..<($0 + 16)]) }
+            records.removeAll { ["DSIG", "LTSH"].contains(String(decoding: $0.prefix(4), as: UTF8.self)) }
+            for (name, table) in [("EBDT", bitmap), ("EBLC", location)] {
+                while font.count % 4 != 0 { font.append(0) }
+                records.append(Data(name.utf8) + word(0) + word(font.count) + word(table.count))
+                font += table
+            }
+            font.replaceSubrange(12..<end, with: records.sorted { $0.lexicographicallyPrecedes($1) }.joined())
+            return font
+        }
+
+        func testEBDTCoverageAndComponents() throws {
+            let binary: [UInt8] = [255, 0, 255, 0, 255, 0]
+            let shifted: [UInt8] = [0, 255, 0, 0, 0, 255]
+            let cases: [(Int, UInt8, [UInt8], [UInt8])] = [
+                (1, 1, [0xa0, 0x40], binary), (2, 1, [0xa8], binary),
+                (5, 2, [0xcc, 0xc0], binary), (6, 4, [0xf8, 0, 0x0f, 0xf0], [255, 136, 0, 0, 255, 255]),
+                (7, 8, [255, 7, 99, 0, 23, 255], [255, 7, 99, 0, 23, 255]),
+                (8, 1, [0xa0, 0x40], shifted), (9, 1, [0xa0, 0x40], shifted)
+            ]
+            let body = "BT /F 16 Tf 20 30 Td (AB) Tj ET"
+            for (kind, depth, bits, expected) in cases {
+                let page = try program(fixture(body, font: ebdtFont(kind, depth: depth, bits: bits)))
+                let resources = try XCTUnwrap(page.resources.fonts)
+                let face = try XCTUnwrap(resources.fonts.first)
+                let glyph = page.glyphs[0].id
+                XCTAssertNil(try resources.outline(glyph, in: face))
+                XCTAssertNotNil(try resources.outline(page.glyphs[1].id, in: face))
+                let image = try resources.bitmap(glyph, in: face, pixelsPerEm: 20)
+                XCTAssertEqual(image.bytes, expected, "format \(kind)")
+                XCTAssertEqual(image.emBounds.size.width, 0.375)
+                XCTAssertEqual(image.emBounds.origin.y, -0.25)
+            }
+            XCTAssertThrowsError(try program(fixture(body, font: ebdtFont(1, depth: 1, bits: [0x80]))))
+            XCTAssertThrowsError(try program(fixture(body, font: ebdtFont(2, depth: 3, bits: [0xff]))))
+            XCTAssertThrowsError(try program(fixture(body, font: ebdtFont(9, depth: 1, bits: [255, 255], component: 36))))
+            let hybrid = try ebdtFont(1, depth: 1, bits: [255, 255], removeOutline: false)
+            XCTAssertTrue(try program(fixture(body, font: hybrid)).resources.images.isEmpty)
+        }
+
+        @MainActor func testEBDTInkClipAndRedaction() async throws {
+            let font = try ebdtFont(1, depth: 1, bits: [0xe0, 0xe0])
+            let source = fixture("""
+                1 0 0 rg BT /F 32 Tf 20 30 Td (A) Tj ET
+                0 0 1 rg BT /F 32 Tf 50 30 Td (A) Tj ET
+                """, font: font)
+            XCTAssertEqual(try program(source).resources.images.count, 2)
+            func pixel(_ data: Data, _ x: Int) async throws -> [UInt8] {
+                let page = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 160)
+                let bytes = try XCTUnwrap(page.dataProvider?.data) as Data
+                let start = (70 - 34) * 2 * page.bytesPerRow + (x - 8) * 8
+                return Array(bytes[start..<(start + 4)])
+            }
+            let copy = try PDFRedactedCopy(source: source, pageCount: 1,
+                regions: [1: [CGRect(x: 75, y: 50, width: 1, height: 1)]], style: .erase).data
+            for data in [source, copy] {
+                let left = try await pixel(data, 26)
+                let right = try await pixel(data, 56)
+                XCTAssertEqual(left, [0, 0, 255, 255])
+                XCTAssertEqual(right, [255, 0, 0, 255])
+            }
+            let clipped = fixture("BT /F 32 Tf 7 Tr 20 30 Td (A) Tj ET 0 1 0 rg 8 10 80 60 re f", font: font)
+            let green = try await pixel(clipped, 26)
+            let white = try await pixel(clipped, 56)
+            XCTAssertEqual(green, [0, 255, 0, 255])
+            XCTAssertEqual(white, [255, 255, 255, 255])
+            let erased = try PDFRedactedCopy(source: source, pageCount: 1,
+                regions: [1: [CGRect(x: 25, y: 33, width: 1, height: 1)]], style: .erase).data
+            let blank = try await pixel(erased, 26)
+            XCTAssertEqual(blank, [255, 255, 255, 255])
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try copy.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ebdt-ink.pdf"))
+                try erased.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ebdt-erased.pdf"))
+            }
+        }
+
         // At 8 and 32 ppem only the preceding glyph has a bitmap. At
         // 16 ppem A has an image whose metrics differ from its glyf outline.
         private func installCBDT(_ font: inout Data, end: Int, index: Int, png: Data) {

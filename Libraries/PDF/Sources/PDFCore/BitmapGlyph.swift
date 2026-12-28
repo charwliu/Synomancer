@@ -7,6 +7,7 @@ extension Interpreter {
         let face: FontID
         let glyph: GlyphID
         let size: Int
+        var tint: SIMD3<Double>?
     }
 
     // Different requested sizes can resolve to the same embedded pixels.
@@ -32,9 +33,31 @@ extension Interpreter {
         guard scale.isFinite, scale > 0 else { throw PDFUnsupported("bitmap glyph scale") }
         // The provider limit applies to strike selection only. Keep the full transform.
         let size = Int(min(ceil(scale), 16384))
-        let key = StrikeKey(face: face, glyph: glyph, size: size)
+        var key = StrikeKey(face: face, glyph: glyph, size: size)
         if let cached = strikes[key], !needsContour || cached.contour != nil { return cached }
-        let bitmap = try outlines.bitmap(glyph, in: face, pixelsPerEm: Double(size))
+        // Colour strikes ignore the PDF ink. Coverage strikes reuse the
+        // opaque tint and apply graphics-state opacity only at replay.
+        let tint: SIMD3<Double>
+        if case .solid(let ink) = state.fill {
+            let c = ink.components
+            tint = SIMD3(c.x, c.y, c.z)
+        } else { tint = .zero }
+        key.tint = tint
+        if let cached = strikes[key], !needsContour || cached.contour != nil { return cached }
+        var bitmap = try outlines.bitmap(glyph, in: face, pixelsPerEm: Double(size))
+        if bitmap.format == .alpha8 {
+            var rgba = [UInt8]()
+            rgba.reserveCapacity(bitmap.bytes.count * 4)
+            for coverage in bitmap.bytes {
+                let rgb = tint * Double(coverage)
+                rgba.append(UInt8(rgb.x.rounded()))
+                rgba.append(UInt8(rgb.y.rounded()))
+                rgba.append(UInt8(rgb.z.rounded()))
+                rgba.append(coverage)
+            }
+            bitmap = try GlyphImage(format: .premultipliedSRGBA8, width: bitmap.width, height: bitmap.height,
+                                    bytes: rgba, emBounds: bitmap.emBounds)
+        } else { key.tint = nil }
         let box = bitmap.emBounds
         let placement = CGAffineTransform(a: box.size.width, b: 0, c: 0, d: box.size.height,
                                           tx: box.origin.x, ty: box.origin.y)
