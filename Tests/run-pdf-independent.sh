@@ -55,7 +55,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
     Applications/Synomancer/Reader/ReaderPDFPrinting.swift Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
     Tests/PDFPrintCheck.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFPrintCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
-    -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/{ReaderBookIdentity,ReaderPDFMarks,ReaderPDFAnnotations,ReaderPDFAnnotationChanges}.swift \
+    -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/{ReaderBookIdentity,ReaderPDFMarks,ReaderPDFAnnotations,ReaderPDFAnnotationChanges,ReaderFailure,ReaderPDFCommands,ReaderPDFPageObjects}.swift \
     Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
     Tests/PDFLibraryMarksCheck.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFLibraryMarksCheck"
 # One Swift caller compiled against the SDK and the independent module.

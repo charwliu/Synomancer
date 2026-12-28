@@ -5,7 +5,7 @@ import PDFCore
 /// Exercise the production library models and writeback comparison without
 /// the application, a database, a system PDF view or any test-only adapters.
 @main struct PDFLibraryMarksCheck {
-    static func main() throws {
+    static func main() async throws {
         let output = URL(fileURLWithPath: CommandLine.arguments[1])
         let originals = CommandLine.arguments.dropFirst(2)
         precondition(!originals.isEmpty)
@@ -18,6 +18,7 @@ import PDFCore
             let saved = output.appendingPathComponent(file.lastPathComponent)
             guard let catalog = PDFCatalogSource(url: saved) else { throw PDFUnsupported("saved sample") }
             let pages = (0..<catalog.pageCount).map(ReaderPDFAnchor.originalID)
+            try await checkCommands(file: file, pages: pages, output: output)
             let order = ReaderPDFPageOrder(pages)
             let numbers = pages.indices.map { Optional($0 + 1) }
             func compare(_ source: PDFCatalogSource, entries: [ReaderPDFEmbeddedAnnotation] = [],
@@ -93,5 +94,75 @@ import PDFCore
             precondition(skipped.isEmpty)
             print("Verified eight library marks, review, edit, conflict and deletion", file.lastPathComponent)
         }
+    }
+
+    private static func checkCommands(file: URL, pages: [String], output: URL) async throws {
+        typealias Command = ReaderPDFEditing.Command
+        let source = try Data(contentsOf: file)
+        let ids = Array(pages.prefix(3))
+        guard ids.count == 3, case .extracted(let sample) = try await ReaderPDFEditing.exportPages(
+            .extract(Set(ids)), source: source, pageIDs: pages) else { throw PDFUnsupported("extract sample") }
+        let blank = UUID()
+        var current = (pages: ids, data: sample)
+        func apply(_ command: Command) throws {
+            let bytes = try JSONEncoder().encode(command)
+            let decoded = try JSONDecoder().decode(Command.self, from: bytes)
+            current = try ReaderPDFEditing.organize(decoded, pages: current.pages, editID: blank, data: current.data)
+        }
+
+        // Read an existing queue payload without using the current encoder.
+        let legacy = Data(#"{"move":{"_0":["original-1"],"_1":"earlier"}}"#.utf8)
+        guard case .move(let selected, .earlier) = try JSONDecoder().decode(Command.self, from: legacy),
+              selected == ["original-1"] else { throw PDFUnsupported("legacy move") }
+        let bounds = CGRect(x: 40, y: 40, width: 32, height: 20)
+        let old = ReaderPDFPageContent.Object(bounds: bounds, text: "旧", image: nil)
+        let prepared: [Command] = [
+            .translate(.init(pageID: ids[0], items: [old], dx: 2, dy: 1)),
+            .bodyText(.init(pageID: ids[0], original: .init(point: bounds.origin, string: "旧"),
+                            text: "新", frame: bounds, style: .init(), alignment: .left)),
+            .image(.init(region: .init(pageID: ids[0], bounds: bounds), data: nil,
+                         target: .init(name: "Im1", occurrence: 1), removesTarget: true))
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        for command in prepared {
+            let bytes = try encoder.encode(command)
+            let decoded = try JSONDecoder().decode(Command.self, from: bytes)
+            guard decoded.hasPreparedSnapshot, !decoded.needsInsertedDocument, decoded.preservesViewport,
+                  try encoder.encode(decoded) == bytes else { throw PDFUnsupported("prepared edit payload") }
+            do {
+                try apply(decoded)
+                throw PDFUnsupported("prepared content applied twice")
+            } catch ReaderFailure.unsupportedPDFEdit {}
+        }
+        try apply(.blank(after: ids[0]))
+        let inserted = blank.uuidString
+        guard current.pages == [ids[0], inserted, ids[1], ids[2]] else { throw PDFUnsupported("blank") }
+        do {
+            try apply(.blank(after: ids[0]))
+            throw PDFUnsupported("duplicate page identifier accepted")
+        } catch ReaderFailure.unsupportedPDFEdit {}
+        try apply(.move([inserted], .earlier))
+        try apply(.rotate([ids[2]], 90))
+        try apply(.delete([ids[2]]))
+        try apply(.link(.init(regions: [.init(pageID: inserted, bounds: bounds)],
+                              destination: .page(ids[0]))))
+        try apply(.outline(.add(label: "书库目标", pageID: ids[0])))
+        try apply(.reorder([ids[1], inserted, ids[0]]))
+        let destination = output.appendingPathComponent("commands-" + file.lastPathComponent)
+        try current.data.write(to: destination, options: .atomic)
+        let saved = try Data(contentsOf: destination)
+        let reader = try PDFReadingDocument(data: saved)
+        let outline = try await reader.outline()
+        let links = try await reader.annotations(2)
+        guard current.pages == [ids[1], inserted, ids[0]],
+              outline.contains(where: { $0.title == "书库目标" && $0.link == .page(3) }),
+              links.contains(where: { $0.link == .page(3) }),
+              case .split(let index, let left, let right) = try await ReaderPDFEditing.exportPages(
+                .split(before: inserted), source: saved, pageIDs: current.pages),
+              index == 1, try PDFReadingSnapshot(data: left).count == 1,
+              try PDFReadingSnapshot(data: right).count == 2,
+              try Data(contentsOf: file) == source else { throw PDFUnsupported("library command round trip") }
+        print("Verified queued page edits, navigation and split", file.lastPathComponent)
     }
 }

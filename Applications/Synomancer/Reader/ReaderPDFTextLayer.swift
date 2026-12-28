@@ -2989,28 +2989,6 @@ private struct IncrementalPDF {
 }
 
 extension ReaderPDFPageContent {
-    struct Object: Codable, Equatable, Sendable {
-        let bounds: CGRect
-        let text: String?
-        let image: ImageID?
-
-        var isForm: Bool { image?.name.hasPrefix("/form/") == true }
-        var isChild: Bool { image?.name.hasPrefix("/child/") == true }
-        var label: String {
-            if let text { return text }
-            if isForm { return "Form 组合对象" }
-            if isChild { return "Form 内图片 · 单独移动" }
-            return image?.name == "/inline" ? "内联图片" : "图片"
-        }
-    }
-
-    struct Translation: Codable, Sendable {
-        let pageID: String
-        let items: [Object]
-        let dx: CGFloat
-        let dy: CGFloat
-    }
-
     private struct ChildDraw {
         let object: Object
         let chain: [FormInvocation]

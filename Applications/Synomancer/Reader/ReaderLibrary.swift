@@ -2799,8 +2799,9 @@ actor ReaderLibrary {
         } else {
             let bytes = try Data(contentsOf: input)
             let result: (pages: [String], data: Data)
-            do { result = try Self.organizePDF(edit, data: bytes) }
-            catch is CancellationError { throw CancellationError() }
+            do {
+                result = try ReaderPDFEditing.organize(edit.command, pages: edit.pages, editID: edit.id, data: bytes)
+            } catch is CancellationError { throw CancellationError() }
             catch { throw ReaderFailure.unsupportedPDFEdit }
             pages = result.pages
             try result.data.write(to: output, options: .atomic)
@@ -2818,84 +2819,6 @@ actor ReaderLibrary {
         let data = try JSONEncoder().encode(revision)
         try ReaderCloudMerge.decode(.init(kind: .pdfRevision, id: revision.id, version: revision.id, payload: data))
         return revision
-    }
-
-    private static func organizePDF(_ edit: ReaderPendingPDFEdit, data: Data) throws -> (pages: [String], data: Data) {
-        let pages = edit.pages
-        let order = ReaderPDFPageOrder(pages)
-        guard !pages.isEmpty, order.indices.count == pages.count,
-              pages.count <= ReaderPDFRevision.maximumPages else { throw ReaderFailure.unsupportedPDFEdit }
-        let updated: [String]
-        func page(_ id: String) throws -> Int {
-            guard let index = order.indices[id] else { throw ReaderFailure.unsupportedPDFEdit }
-            return index + 1
-        }
-        switch edit.command {
-        case .outline(let outline):
-            let operation: PDFOutlineEdit
-            switch outline {
-            case .add(let title, let id, let after):
-                operation = .add(title: title, page: try page(id), after: after)
-            case .rename(let path, let expected, let title):
-                operation = .rename(path: path, expected: expected, title: title)
-            case .delete(let path, let expected):
-                operation = .delete(path: path, expected: expected)
-            case .retarget(let path, let expected, let id, let point):
-                operation = .retarget(path: path, expected: expected, page: try page(id), point: point)
-            case .relocate(let move):
-                operation = .relocate(path: move.path, expected: move.expected, parent: move.parent, index: move.index)
-            case .move(let path, let expected, let direction):
-                let step: PDFOutlineEdit.Direction = switch direction {
-                case .up: .up
-                case .down: .down
-                case .indent: .indent
-                case .outdent: .outdent
-                }
-                operation = .move(path: path, expected: expected, direction: step)
-            }
-            return (pages, try PDFEditingDocument.editingOutline(data, edit: operation))
-        case .link(let link):
-            guard link.regions.count <= 512 else { throw ReaderFailure.unsupportedPDFEdit }
-            let regions = try link.regions.map { (page: try page($0.pageID), bounds: $0.bounds) }
-            let previous = try link.replacing.map { (page: try page($0.pageID), bounds: $0.bounds, occurrence: $0.occurrence) }
-            let target: PDFReadingLink?
-            switch link.destination {
-            case .web(let url):
-                guard url.absoluteString.utf8.count <= 4096 else { throw ReaderFailure.unsupportedPDFEdit }
-                target = .web(url)
-            case .page(let id): target = .page(try page(id))
-            case nil: target = nil
-            }
-            return (pages, try PDFEditingDocument.editingLinks(data, regions: regions, target: target,
-                replacing: previous, preserveDestination: link.preservesDestination == true))
-        case .rotate(let selected, let degrees):
-            guard degrees == 90 || degrees == -90, !selected.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
-            let numbers = pages.indices.compactMap { selected.contains(pages[$0]) ? $0 + 1 : nil }
-            guard numbers.count == selected.count else { throw ReaderFailure.unsupportedPDFEdit }
-            return (pages, try PDFEditingDocument.rotating(data, pages: numbers, quarterTurns: degrees / 90))
-        case .delete(let selection), .retain(let selection):
-            guard !selection.isEmpty, selection.isSubset(of: Set(pages)) else { throw ReaderFailure.unsupportedPDFEdit }
-            let retain: Bool
-            if case .retain = edit.command { retain = true } else { retain = false }
-            let kept = pages.indices.filter { selection.contains(pages[$0]) == retain }
-            guard !kept.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
-            return (kept.map { pages[$0] }, try PDFEditingDocument.retaining(data, pages: kept.map { $0 + 1 }))
-        case .blank(let following):
-            guard let index = order.indices[following], pages.count < ReaderPDFRevision.maximumPages else {
-                throw ReaderFailure.unsupportedPDFEdit
-            }
-            var inserted = pages
-            inserted.insert(edit.id.uuidString, at: index + 1)
-            return (inserted, try PDFEditingDocument.insertingBlank(data, after: index + 1))
-        case .move(let selected, let direction):
-            updated = try ReaderPDFEditing.movedPages(pages, selected: selected, direction: direction)
-        case .reorder(let requested):
-            updated = requested
-        default: throw ReaderFailure.unsupportedPDFEdit
-        }
-        guard updated.count == pages.count, Set(updated) == Set(pages) else { throw ReaderFailure.unsupportedPDFEdit }
-        let numbers = updated.compactMap { order.indices[$0].map { $0 + 1 } }
-        return (updated, try PDFEditingDocument.reordering(data, pages: numbers))
     }
 
     private static func checkEditableSnapshot(_ url: URL, pages: [String],

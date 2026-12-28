@@ -33,26 +33,7 @@ extension PDFPage: ReaderBodyPage {
     }
 }
 
-enum ReaderPDFBodyText {
-    enum Alignment: String, CaseIterable, Codable, Sendable {
-        case left, center, right, justified
-
-        var coreTextValue: CTTextAlignment {
-            switch self {
-            case .left: .left
-            case .center: .center
-            case .right: .right
-            case .justified: .justified
-            }
-        }
-    }
-
-    struct Line: Codable, Sendable {
-        let point: CGPoint
-        let string: String
-        var paragraphRanges: [Range<Int>]? = nil
-    }
-
+extension ReaderPDFBodyText {
     struct Paragraph {
         let bounds: CGRect
         let ranges: [Range<Int>]
@@ -139,25 +120,6 @@ enum ReaderPDFBodyText {
                 let rect = row.boxes[start..<end].filter { !$0.isEmpty }.reduce(CGRect.null) { $0.union($1) }
                 return rect.isEmpty ? nil : local(rect)
             }
-        }
-    }
-
-    struct Edit: Codable, Sendable {
-        let pageID: String
-        let original: Line?
-        let text: String
-        let frame: CGRect
-        let style: ReaderPDFTextStyle
-        let alignment: Alignment
-
-        var isValid: Bool {
-            text.utf8.count <= 65_536 && (original?.string.utf8.count ?? 0) <= 65_536
-                && (original?.paragraphRanges.map { !$0.isEmpty && $0.count <= 1024
-                    && $0.allSatisfy { $0.lowerBound >= 0 && !$0.isEmpty } } ?? true)
-                && style.isValid && style.rotation == 0 && style.background == nil
-                && [frame.minX, frame.minY, frame.width, frame.height,
-                    original?.point.x ?? 0, original?.point.y ?? 0].allSatisfy { $0.isFinite && abs($0) <= 1e7 }
-                && !frame.isEmpty
         }
     }
 
