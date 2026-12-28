@@ -1979,3 +1979,121 @@ final class ResvgSuiteTests: XCTestCase {
         }
     }
 }
+
+// W3C SVG 1.1 uses the same renderers, PNG decoder and raw RGBA comparison
+// as resvg. No resvg-specific equivalence checks or expected failures apply.
+extension ResvgSuiteTests {
+    private struct W3CSelection: Decodable {
+        let root: URL
+        let cases, resources: [String]
+        let fonts: [URL]
+    }
+
+    private func w3cResult(_ result: Result, diagnostics: [String: Double] = [:]) throws {
+        var record = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(result)) as? [String: Any])
+        for (key, value) in diagnostics { record[key] = value }
+        var line = Data("W3C_RESULT ".utf8)
+        line.append(try JSONSerialization.data(withJSONObject: record))
+        line.append(10)
+        FileHandle.standardOutput.write(line)
+    }
+
+    func testW3CStaticImages() async throws {
+        guard let path = ProcessInfo.processInfo.environment["MVG_W3C_MANIFEST"] else {
+            throw XCTSkip("External W3C suite requires Tests/run-w3c-svg.py")
+        }
+        let suite = try JSONDecoder().decode(W3CSelection.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        let resources = try Dictionary(uniqueKeysWithValues: suite.resources.map { name in
+            (name, SVGResource(bytes: try Data(contentsOf: suite.root.appendingPathComponent(name)), revision: "20110816"))
+        })
+        let text = try SVGHarfBuzzProvider(fontFiles: suite.fonts, genericFamilies: [
+            "serif": "Noto Serif", "sans-serif": "Noto Sans", "monospace": "Noto Mono", "system-ui": "Noto Sans"
+        ])
+        let renderer = try MVGRenderer()
+        for name in suite.cases {
+            try Task.checkCancellation()
+            let source = "svg/" + name
+            let data = try Data(contentsOf: suite.root.appendingPathComponent(source))
+            let png = suite.root.appendingPathComponent("png/" + name).deletingPathExtension().appendingPathExtension("png")
+            let image = try referenceImage(Data(contentsOf: png))
+            let w = image.width, h = image.height
+            let reference = try bitmap(w, h)
+            reference.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            reference.flush()
+            var stage = "parse"
+            let scene: SVGScene
+            let document: SVGDocument
+            do {
+                document = try SVGDocument(data: data, source: source, limits: SVGLimits())
+                stage = "scene"
+                scene = try document.scene(viewport: .init(width: Double(w), height: Double(h)),
+                    resources: resources, text: text, preferredLanguages: ["en"])
+            } catch {
+                try Task.checkCancellation()
+                for backend in ["system", "metal"] {
+                    try w3cResult(Result(name: name, backend: backend, status: stage, detail: String(describing: error)))
+                }
+                continue
+            }
+            // Localize differences near text without masking any acceptance pixels.
+            // Both backends use the same Quartz diagnostic footprint.
+            var nearText = [Bool](repeating: false, count: w * h)
+            var quartz: [UInt8]?
+            for backend in ["system", "metal"] {
+                stage = "render"
+                let bytes: [UInt8]
+                do {
+                    if backend == "system" {
+                        bytes = try systemPixels(scene, width: w, height: h)
+                    } else {
+                        bytes = try await metalPixels(scene, width: w, height: h, renderer: renderer, stage: &stage)
+                    }
+                } catch {
+                    try Task.checkCancellation()
+                    try w3cResult(Result(name: name, backend: backend, status: stage, detail: String(describing: error)))
+                    continue
+                }
+                if backend == "system" {
+                    quartz = bytes
+                    let hidden = try document.scene(
+                        viewport: .init(width: Double(w), height: Double(h)),
+                        sheets: [.init("text { display: none !important }", source: "diagnostic.css")],
+                        resources: resources, text: text, preferredLanguages: ["en"])
+                    let control = try systemPixels(hidden, width: w, height: h)
+                    for p in nearText.indices {
+                        let i = p * 4
+                        guard bytes[i..<(i + 4)] != control[i..<(i + 4)] else { continue }
+                        let x = p % w, y = p / w
+                        for row in max(0, y - 4)...min(h - 1, y + 4) {
+                            for col in max(0, x - 4)...min(w - 1, x + 4) {
+                                nearText[row * w + col] = true
+                            }
+                        }
+                    }
+                }
+                let result = try compare(bytes, reference: reference, name: name, backend: backend, filterAlphaProbes: [])
+                let pixels = reference.data!.assumingMemoryBound(to: UInt8.self)
+                var alpha = 0, body = 0, cross = 0, near = 0, total = 0
+                for p in nearText.indices {
+                    let i = p * 4
+                    if (i..<(i + 4)).contains(where: { abs(Int(bytes[$0]) - Int(pixels[$0])) > 32 }) {
+                        total += 1
+                        if nearText[p] { near += 1 }
+                    }
+                }
+                let end = w * (h * 300 / 360) * 4
+                for i in bytes.indices {
+                    let delta = abs(Int(bytes[i]) - Int(pixels[i]))
+                    if i % 4 == 3 { alpha += delta }
+                    if i < end { body += delta }
+                    if backend == "metal", let quartz { cross += abs(Int(bytes[i]) - Int(quartz[i])) }
+                }
+                var diagnostics = ["alphaMean": Double(alpha) / Double(w * h), "upperMean": Double(body) / Double(end)]
+                if total > 0 { diagnostics["outlierShareNearText"] = Double(near) / Double(total) }
+                if backend == "metal", quartz != nil { diagnostics["backendMean"] = Double(cross) / Double(bytes.count) }
+                try w3cResult(result, diagnostics: diagnostics)
+            }
+            await renderer.trim()
+        }
+    }
+}
