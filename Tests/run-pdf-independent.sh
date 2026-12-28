@@ -145,6 +145,12 @@ if shutil.which("pdftotext"):
         if text != expected:
             raise SystemExit(f"Type 3 extraction failed for {filename}: {text!r}")
     print("Verified edited and nested Type 3 text with Poppler")
+    for mode in (1, 2, 4, 5, 6, 7):
+        source = Path(sys.argv[1]) / f"text-mode-{mode}.pdf"
+        text = subprocess.check_output(["pdftotext", str(source), "-"]).strip()
+        if text != b"BA":
+            raise SystemExit(f"Text render mode {mode} extraction failed: {text!r}")
+    print("Verified edited stroked and clipping text with Poppler")
     for filename, expected in (("group-edited.pdf", b"BA"), ("group-redacted.pdf", b"")):
         source = Path(sys.argv[1]) / filename
         text = subprocess.check_output(["pdftotext", str(source), "-"]).strip()

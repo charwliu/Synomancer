@@ -82,6 +82,20 @@ extension PageProgram {
                                            tx: glyph.position.x, ty: glyph.position.y)
             return try require(GraphicsCG.path(outline).copy(using: &matrix))
         }
+        func strokePath(_ path: CGPath, _ pen: StrokeStyle) throws -> CGPath {
+            guard pen.startCap == pen.endCap else { throw PDFUnsupported("asymmetric stroke") }
+            let dashed = pen.dash.isEmpty ? path : path.copy(
+                dashingWithPhase: pen.phase, lengths: pen.dash.map { CGFloat($0) })
+            return dashed.copy(strokingWithWidth: pen.width,
+                lineCap: pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt,
+                lineJoin: pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel,
+                miterLimit: pen.miterLimit)
+        }
+        func glyphPaths(_ glyph: PositionedGlyph, _ run: GlyphRun, _ paint: Paint) throws -> (CGPath, CGPath?, CGRect) {
+            let path = try outlinePath(glyph, in: run)
+            let stroke = try paint.style.map { try strokePath(path, $0) }
+            return (path, stroke, path.boundingBoxOfPath.union(stroke?.boundingBoxOfPath ?? .null))
+        }
         func paintCommand(_ command: PageCommand, in clip: CGRect) throws {
             switch command {
             case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
@@ -90,24 +104,23 @@ extension PageProgram {
                 let path = try GraphicsCG.path(elements)
                 if let brush = paint.fill { try emit(path, brush: brush, rule: paint.rule, clip: clip) }
                 if let brush = paint.stroke, let pen = paint.style {
-                    guard pen.startCap == pen.endCap else { throw PDFUnsupported("asymmetric stroke") }
-                    let dashed = pen.dash.isEmpty ? path : path.copy(
-                        dashingWithPhase: pen.phase, lengths: pen.dash.map { CGFloat($0) })
-                    let stroke = dashed.copy(strokingWithWidth: pen.width,
-                        lineCap: pen.startCap == .round ? .round : pen.startCap == .square ? .square : .butt,
-                        lineJoin: pen.join == .round ? .round : pen.join == .miter ? .miter : .bevel,
-                        miterLimit: pen.miterLimit)
+                    let stroke = try strokePath(path, pen)
                     try emit(stroke, brush: brush, rule: .nonZero, clip: clip)
                 }
             case .text(let run, let paint):
-                guard paint.stroke == nil else { throw PDFUnsupported("stroked glyph") }
                 for glyph in run.glyphs {
-                    let path = try outlinePath(glyph, in: run)
-                    let bounds = path.boundingBoxOfPath
+                    // A hit on either component removes the complete glyph.
+                    let (path, stroke, bounds) = try glyphPaths(glyph, run, paint)
                     guard clip.intersects(bounds), try hits(bounds).isEmpty else { continue }
                     guard clip.contains(bounds) else { throw PDFUnsupported("partially clipped glyph") }
-                    try fill(paint.fill)
-                    draw(path, rule: paint.rule)
+                    if let brush = paint.fill {
+                        try fill(brush)
+                        draw(path, rule: paint.rule)
+                    }
+                    if let stroke {
+                        try fill(paint.stroke)
+                        draw(stroke, rule: .nonZero)
+                    }
                 }
             case .image(let id, let transform, let nearest):
                 let t = try GraphicsCG.transform(transform)
@@ -191,9 +204,8 @@ extension PageProgram {
                         bounds = try bounds.union(CGRect(x: 0, y: 0, width: 1, height: 1)
                             .applying(GraphicsCG.transform(transform)))
                     case .text(let run, let paint):
-                        guard paint.stroke == nil else { throw PDFUnsupported("stroked Type 3 text") }
                         for glyph in run.glyphs {
-                            bounds = try bounds.union(outlinePath(glyph, in: run).boundingBoxOfPath)
+                            bounds = try bounds.union(glyphPaths(glyph, run, paint).2)
                         }
                     case .beginSoftMask, .endSoftMask: throw PDFUnsupported("native soft mask redaction")
                     case .save, .restore, .clip, .beginTransparency, .endTransparency: break

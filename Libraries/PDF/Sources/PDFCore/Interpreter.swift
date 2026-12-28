@@ -33,7 +33,10 @@ struct State {
     var font: PageFont?
     var fontResource = ""
     var size = 0.0, spacing = 0.0, word = 0.0, horizontal = 1.0, rise = 0.0, leading = 0.0
-    var visible = true
+    var textMode = 0
+    var paintsText: Bool { textMode & 3 != 3 }
+    var strokesText: Bool { textMode & 3 == 1 || textMode & 3 == 2 }
+    var clipsText: Bool { textMode >= 4 }
 }
 
 func matrix(_ v: [Double]) throws -> CGAffineTransform {
@@ -99,6 +102,9 @@ final class Interpreter {
         var text = CGAffineTransform.identity
         var line = text
         var inside = false
+        // All clipping glyphs in one text object form a single nonzero
+        // path. Intersect with the graphics clip only at ET.
+        var textClip: CGMutablePath?
         var marked = [Int]()
         func move(_ x: Double, _ y: Double) {
             line = line.translatedBy(x: x, y: y)
@@ -114,14 +120,17 @@ final class Interpreter {
             // Hint upright glyphs in either writing mode. Preserve continuous placement
             // for rotations, extreme zoom, and the unscaled semantic program.
             let vertical = font.verticalMetrics != nil
-            let upright = basis.b == 0 && basis.c == 0 && basis.a > 0 && ppem > 0 && ppem <= 64
+            let clips = state.clipsText && font.type3 == nil
+            let vector = clips || state.strokesText
+            let upright = !vector && basis.b == 0 && basis.c == 0 && basis.a > 0 && ppem > 0 && ppem <= 64
             let darken = font.darkFace != nil && upright
             // System faces share a scope, embedded subsets each own a distinct scope.
             let instance = darken ? try require(font.darkFace).instance : font.instance
             let face = FontID(scope: scope, instance: instance)
-            let visible = state.visible && state.size != 0 && state.horizontal != 0
+            let visible = (state.paintsText || font.type3 != nil && state.clipsText)
+                && state.size != 0 && state.horizontal != 0
             let batch: OutlineBatch?
-            if visible, scale != nil, !font.simple {
+            if visible, !vector, scale != nil, !font.simple {
                 if batches[face] == nil { batches[face] = OutlineBatch(font, darken: darken) }
                 batch = batches[face]
             } else {
@@ -166,15 +175,22 @@ final class Interpreter {
                             glyphs.append(PageGlyph(code: code, id: GlyphID(UInt32(code)), transform: t, visible: visible))
                             continue
                         }
-                        if font.source == nil || (!state.visible && font.hasNamedOutlines) {
-                            guard !state.visible else { throw PDFUnsupported("visible text requires glyph outlines") }
+                        if font.source == nil || (state.textMode == 3 && font.hasNamedOutlines) {
+                            guard state.textMode == 3 else { throw PDFUnsupported("visible text requires glyph outlines") }
                             glyphs.append(PageGlyph(code: code & 65535, id: GlyphID(UInt32(font.cidEncoding?.cids[code] ?? code)), transform: t, visible: false))
                             continue
                         }
                         let (id, outline) = try font.glyph(code, darken: darken, batch: batch)
                         segments += outline?.count ?? 0
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
-                        glyphs.append(PageGlyph(code: code & 65535, id: id, transform: t, visible: state.visible))
+                        glyphs.append(PageGlyph(code: code & 65535, id: id, transform: t, visible: visible))
+                        if vector, outline == nil { throw PDFUnsupported("bitmap text stroke or clip") }
+                        if clips, let outline {
+                            if textClip == nil { textClip = CGMutablePath() }
+                            if !outline.isEmpty {
+                                textClip?.addPath(try GraphicsCG.path(outline), transform: t)
+                            }
+                        }
                         if visible && outline?.isEmpty != true {
                             if let outline {
                                 outlines.paths[face, default: [:]][id] = outline
@@ -210,7 +226,10 @@ final class Interpreter {
                 let run = try GlyphRun(
                     font: face, fontSize: 1, glyphs: ink, orientation: vertical ? .verticalRightToLeft : .horizontal,
                     runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
-                try appendPaint(.text(run, try Paint(fill: state.fill)))
+                let stroke = state.strokesText
+                let paint = try Paint(fill: state.textMode & 3 == 1 ? nil : state.fill,
+                                      stroke: stroke ? state.stroke : nil, style: stroke ? strokeStyle() : nil)
+                try appendPaint(.text(run, paint))
             }
         }
         func arity(_ n: Int) throws {
@@ -231,7 +250,7 @@ final class Interpreter {
                 continue
             }
             if depth == 0, let corrections, let font = state.font,
-                state.visible, state.size > 0, state.horizontal != 0, args.count == 1,
+                state.textMode != 3, state.size > 0, state.horizontal != 0, args.count == 1,
                 marked.allSatisfy({ spans[$0].actualText == nil }) {
                 if op == "Tj" || op == "TJ" {
                     corrections.record(args[0], resource: state.fontResource, font: font, bytes: operandStart..<lexer.i, start: glyphCount,
@@ -375,6 +394,10 @@ final class Interpreter {
                     try arity(0)
                     guard inside else { throw PDFUnsupported("ET") }
                     inside = false
+                    if let accumulated = textClip {
+                        commands.append(.clip(try GraphicsCG.path(accumulated), .nonZero))
+                        textClip = nil
+                    }
                 case "Tf":
                     try arity(2)
                     let resource = try args[0].key()
@@ -396,9 +419,10 @@ final class Interpreter {
                 case "Ts": state.rise = try one()
                 case "TL": state.leading = try one()
                 case "Tr":
-                    let mode = try one()
-                    guard mode == 0 || mode == 3 else { throw PDFUnsupported("text render mode") }
-                    state.visible = mode == 0
+                    guard let mode = Int(exactly: try one()), (0...7).contains(mode) else {
+                        throw PDFUnsupported("text render mode")
+                    }
+                    state.textMode = mode
                 case "Tm":
                     text = try matrix(nums(6))
                     line = text
@@ -489,7 +513,7 @@ final class Interpreter {
                 let label = op.count <= 4 ? op : "?"
                 throw PDFUnsupported("#\(ordinal) \(label): \(error)")
             }
-            if depth == 0, let movement, op == "Tj" || op == "TJ", state.visible, firstGlyph < glyphCount,
+            if depth == 0, let movement, op == "Tj" || op == "TJ", state.textMode != 3, firstGlyph < glyphCount,
                state.size > 0, state.horizontal != 0 {
                 // Showing text changes only the translation of the text matrix.
                 let range = firstGlyph..<glyphCount

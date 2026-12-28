@@ -4029,10 +4029,89 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture("/Pattern cs /Unknown scn")))
     }
 
+    private func textModeFixture(_ body: String, angle: Int = 0) throws -> Data {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let font = try Data(contentsOf: root.appendingPathComponent("Tests/Fixtures/PDFVariableCFF2.otf"))
+        return fixture(body, rotation: angle, annotation: "/Resources << /Font << /T 10 0 R >> >>",
+            font: font, openType: true, extraObjects: ["""
+            << /Type /Font /Subtype /Type1 /BaseFont /PDFTest-Regular /Encoding /WinAnsiEncoding
+            /FirstChar 65 /LastChar 66 /Widths [600 600]
+            /FontDescriptor << /Type /FontDescriptor /FontName /PDFTest-Regular /Flags 32
+            /FontBBox [0 0 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200
+            /CapHeight 700 /StemV 80 /FontFile3 7 0 R >> >>
+            """])
+    }
+
+    @MainActor func testTextRenderModesAndAccumulatedClips() async throws {
+        for mode in 0...7 {
+            // B is an eight-point rectangle. Its outline spans x=13...21 and y=42...56.
+            let source = try textModeFixture("""
+                q 1 0 0 rg 0 0 1 RG 2 w BT /T 20 Tf \(mode) Tr 12 42 Td (B) Tj [(B)] TJ ET
+                0 1 0 rg 8 50 50 10 re f Q 0 g 66 40 4 10 re f
+                """)
+            let page = try program(source)
+            XCTAssertEqual(page.glyphs.count, 2)
+            XCTAssertEqual(page.commands.filter { if case .clip = $0 { return true }; return false }.count, mode >= 4 ? 1 : 0)
+            let tile = try await PDFMetalDocument(data: source).render(page: 1, pixels: CGSize(width: 320, height: 240))
+            func pixel(_ x: Int, _ y: Int) -> [UInt8] {
+                var bytes = [UInt8](repeating: 0, count: 4)
+                tile.texture.getBytes(&bytes, bytesPerRow: 4, from: MTLRegionMake2D((x - 8) * 4, (70 - y) * 4, 1, 1), mipmapLevel: 0)
+                return bytes
+            }
+            let white: [UInt8] = [255, 255, 255, 255], green: [UInt8] = [0, 255, 0, 255]
+            for x in [17, 29] {
+                XCTAssertEqual(pixel(x, 46), [0, 2, 4, 6].contains(mode) ? [0, 0, 255, 255] : white, "fill \(mode)")
+                XCTAssertEqual(pixel(x - 4, 46), [1, 2, 5, 6].contains(mode) ? [255, 0, 0, 255] :
+                    ([0, 4].contains(mode) ? [0, 0, 255, 255] : white), "stroke \(mode)")
+                XCTAssertEqual(pixel(x, 53), green, "combined clip \(mode)")
+            }
+            XCTAssertEqual(pixel(40, 53), mode >= 4 ? white : green, "outside \(mode)")
+            XCTAssertEqual(pixel(68, 45), [0, 0, 0, 255])
+        }
+        let space = fixture("BT /F 20 Tf 7 Tr 12 42 Td ( ) Tj ET 0 g 8 10 80 60 re f", baseFont: "Helvetica")
+        let image = try await PDFMetalDocument(data: space).pageImage(page: 1, width: 160)
+        XCTAssertTrue((try XCTUnwrap(image.dataProvider?.data) as Data).allSatisfy { $0 == 255 })
+    }
+
+    @MainActor func testTextRenderModeEditingAndStrokeRedaction() async throws {
+        for mode in [1, 2, 4, 5, 6, 7] {
+            let source = fixture("q 1 w BT /F 18 Tf \(mode) Tr 15 38 Td (AB) Tj ET 1 0 0 rg 8 10 80 60 re f Q",
+                                 rotation: 90, baseFont: "Helvetica")
+            let reader = try PDFReadingDocument(data: source)
+            let hits = try await reader.find("AB")
+            XCTAssertEqual(hits.count, 1, "mode \(mode)")
+            let editor = try PDFEditingDocument(data: source)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "BA")
+            let saved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+            _ = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 240)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("text-mode-\(mode).pdf"))
+            }
+        }
+        for mode in [1, 2] {
+            let data = try textModeFixture("2 w BT /T 20 Tf \(mode) Tr 12 42 Td (BB) Tj ET")
+            // Only the outer stroke of the first glyph overlaps this mark.
+            let redacted = try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 12.2, y: 47, width: 0.3, height: 1)]], style: .blackout, resolution: .native)
+            let page = try program(redacted.data)
+            XCTAssertTrue(page.glyphs.isEmpty)
+            XCTAssertTrue(page.resources.images.isEmpty)
+            let tile = try await PDFMetalDocument(data: redacted.data).render(page: 1, pixels: CGSize(width: 320, height: 240))
+            for (x, expected) in [(20, UInt8(255)), (68, UInt8(0))] {
+                var bytes = [UInt8](repeating: 0, count: 4)
+                tile.texture.getBytes(&bytes, bytesPerRow: 4, from: MTLRegionMake2D(x, 90, 1, 1), mipmapLevel: 0)
+                XCTAssertEqual(bytes[0], expected)
+            }
+        }
+    }
+
     func testStrictRejection() {
         for content in [
             "Q", "q", "BT", "1 2 m 0 0 0 0 0 0 cm", "0 w 0 0 m 1 1 l S", "1 2 3 rg", "0 Tr xx", "0 0 1 1 re f mystery",
-            "/Fm Do", "BI", "<0", "[2", "/A gs 2 Tr", String(repeating: "q ", count: 129),
+            "/Fm Do", "BI", "<0", "[2", "/A gs 8 Tr", "-1 Tr", "2.5 Tr", String(repeating: "q ", count: 129),
         ] {
             XCTAssertThrowsError(try program(fixture(content, form: "/Fm Do")), content)
         }

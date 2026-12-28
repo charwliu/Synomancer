@@ -332,7 +332,9 @@ public actor PDFMetalDocument {
                 // Retain vector replay for extreme zoom and oversized artwork.
                 let sx = pixels.width / program.geometry.size.width
                 let sy = pixels.height / program.geometry.size.height
-                if run.glyphs.contains(where: { g in
+                // Stroke widths are in transformed page space, independent of
+                // the font size and horizontal text scale.
+                if paint.stroke != nil || run.glyphs.contains(where: { g in
                     guard let t = g.transform else { return false }
                     return max((abs(t.a) + abs(t.c)) * sx, (abs(t.b) + abs(t.d)) * sy) > 256
                 }) {
