@@ -46,6 +46,10 @@ extension EBookImagePlayback {
     }
 }
 SWIFT
+# Only the QA app samples the drawable. Read one column after all blits.
+sed -i '' '/^        blit.endEncoding()/i\
+        MotionColumn.capture(layer, drawable, blit)
+' Applications/Synomancer/Reader/EBookAnimationSurface.swift
 # Count actual publications and viewport restarts, including native fallback.
 sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/a\
         MotionCounters.starts += 1\
@@ -53,7 +57,7 @@ sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/
 /animationRevision &+= 1/a\
                 MotionCounters.native += 1\
                 MotionCounters.published(player.motionFrames)
-/let image = try raster.systemImage()/a\
+/let raster = try await metalWindow.displayFrame(frame)/a\
             MotionCounters.pages += 1\
             if raster.isShared { MotionCounters.sharedPages += 1 }
 /updates.patches = patches/a\

@@ -75,6 +75,22 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testViewportBlitRejectsOverlapAndOutOfBounds() async throws {
+        let renderer = try MVGRenderer(device: XCTUnwrap(MTLCreateSystemDefaultDevice()))
+        let scene = try await renderer.compile(makeList(35))
+        let region = try PixelRegion(x: 0, y: 0, width: 35, height: 35)
+        let tile = try await renderer.render(scene, request: RenderRequest(pageToPixels: .identity, region: region))
+        let top = try PixelRegion(x: 0, y: 0, width: 35, height: 17)
+        let bottom = try PixelRegion(x: 0, y: 17, width: 35, height: 18)
+        await expect(.invalidGeometry) {
+            _ = try await renderer.stitch(width: 35, height: 35, parts: [(tile, top, 0, 0), (tile, bottom, 0, 16)])
+        }
+        await expect(.invalidGeometry) {
+            let outside = try PixelRegion(x: 0, y: 18, width: 35, height: 18)
+            _ = try await renderer.stitch(width: 35, height: 35, parts: [(tile, top, 0, 0), (tile, outside, 0, 17)])
+        }
+    }
+
     func testSharedRecordAndCancellation() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let renderer = try MVGRenderer(device: device)

@@ -76,7 +76,8 @@ struct ScrollFrame: Sendable {
     let slices: [Slice]
     let image: EBookMetalFrame
     var cost: Int {
-        slices.reduce(image.bytesPerRow * image.height) { $0 + $1.tile.texture.allocatedSize }
+        let imageBytes = image.isShared ? 0 : image.bytesPerRow * image.height
+        return slices.reduce(imageBytes) { $0 + ($1.tile.texture.buffer?.allocatedSize ?? $1.tile.texture.allocatedSize) }
             + geometry.leaves.reduce(0) { $0 + $1.key.imageBytes }
     }
 

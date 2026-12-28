@@ -18,7 +18,7 @@ final class MetalSubmission: @unchecked Sendable {
     let device: any MTLDevice
     let pool: ResourcePool
     let glyphCache = ResidentGlyphCache()
-    private let queue: any MTLCommandQueue
+    let queue: any MTLCommandQueue
     private let lock = NSLock()
     private var pipelines: Pipelines?
 

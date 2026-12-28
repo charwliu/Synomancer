@@ -1,5 +1,6 @@
 @_spi(Reader) import EBook
 @_spi(Reader) import EBookRenderer
+@_spi(Reader) import EBookMVGRenderer
 @_spi(Reader) import EBookSystemRenderer
 import EBookLayout
 import EBookStyles
@@ -923,6 +924,20 @@ struct EBookTurnOverlay: UIViewRepresentable {
 
 private struct EBookPlatformPage: UIViewRepresentable {
     let page: EBookPageView
+    @Environment(\.ebookMetalOutput) private var metal
+
+    // Keep the responder for gestures and accessibility, but only release
+    // its bitmap if the Metal overlay covers the entire leaf, including crop.
+    private var covered: Bool {
+        guard page.hasMetalAnimation, page.readingCaret == nil, page.table == nil,
+              page.spreadCompanion == nil, !page.artworkDrawnExternally,
+              let address = page.frameAddress, let metal, let origin = metal.origins[address],
+              metal.raster.texture != nil, page.layout.pages.indices.contains(page.index) else { return false }
+        let bounds = CGRect(x: 0, y: 0, width: CGFloat(metal.raster.width) / metal.scale,
+                            height: CGFloat(metal.raster.height) / metal.scale)
+        let crop = page.viewportCrop ?? CGRect(origin: .zero, size: page.layout.pages[page.index].size.platformSize)
+        return bounds.contains(crop.offsetBy(dx: origin.x, dy: origin.y))
+    }
 
     func makeUIView(context: Context) -> Surface {
         let view = Surface(frame: .zero)
@@ -960,10 +975,20 @@ private struct EBookPlatformPage: UIViewRepresentable {
     }
 
     func updateUIView(_ view: Surface, context: Context) {
-        view.configure(page)
+        view.configure(page, covered: covered)
+    }
+
+    final class PageLayer: CALayer {
+        var covered = false
+        override func display() {
+            if covered { contents = nil }
+            else { super.display() }
+        }
     }
 
     final class Surface: UIView, UIGestureRecognizerDelegate {
+        override class var layerClass: AnyClass { PageLayer.self }
+
         private struct PadPress {
             let origin: CGPoint
             let anchor: Int
@@ -977,11 +1002,16 @@ private struct EBookPlatformPage: UIViewRepresentable {
         private var press: PadPress?
         private var movingCursor = false
 
-        func configure(_ next: EBookPageView) {
+        func configure(_ next: EBookPageView, covered: Bool) {
             let previous = page
             let update = next.updateKind(comparedTo: previous)
             page = next
-            isOpaque = !next.artworkDrawnExternally
+            let backing = layer as! PageLayer
+            if backing.covered != covered {
+                backing.covered = covered
+                setNeedsDisplay()
+            }
+            isOpaque = !covered && !next.artworkDrawnExternally
             if update == .content {
                 isAccessibilityElement = next.table == nil
                 accessibilityLabel = next.table == nil ? next.accessibilityText : nil

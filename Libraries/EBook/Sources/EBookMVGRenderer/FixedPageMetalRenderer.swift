@@ -50,7 +50,7 @@ import EBookLayout
 
     public func bgraBytes() throws -> NSData {
         if let pixels { return pixels as NSData }
-        guard let tile, let texture, texture.width == width, texture.height == height,
+        guard let texture, texture.width == width, texture.height == height,
               texture.pixelFormat == .bgra8Unorm else { throw EBookFallbackReason.gpu }
         if Self.shared(texture), texture.bufferBytesPerRow == bytesPerRow {
             return try presentationBytes().data
@@ -210,7 +210,12 @@ import EBookLayout
                                   update: ScrollFrame.Update?) async throws -> Output {
         if let exact = update?.exact { return Output(image: exact.image, tile: nil, scroll: exact) }
         let mode = snapshot.fragments.lazy.map { GlyphMode.replay($0.placement.page.surface) }.first { $0 != .paths }
-        return try await output(viewport: snapshot.viewport, mode: mode ?? .paths, update: update) {
+        // Animated sheets deliberately bypass static scroll history. Bound
+        // their full-canvas working set just as for a turning animated page.
+        let animated = patch == nil && update == nil && snapshot.fragments.contains {
+            !$0.placement.page.surface.artwork.animations.isEmpty
+        }
+        return try await output(viewport: snapshot.viewport, mode: mode ?? .paths, update: update, banded: animated) {
             let root = try viewportRecorder(crop: snapshot.viewport.crop)
             for fragment in snapshot.fragments {
                 let origin = fragment.originInViewport
@@ -393,7 +398,7 @@ import EBookLayout
                         bands.append(try RenderRequest(pageToPixels: matrix, region: part))
                     }
                 }
-            } else if banded || patch != nil {
+            } else if banded || patch != nil || update?.retained.isEmpty == true {
                 bands.append(request)
             }
             let tile: RenderedTile
@@ -418,20 +423,32 @@ import EBookLayout
             }
             trace?.mark(.wait)
             try Task.checkCancellation()
-            if update == nil {
+            var slices = update?.retained ?? []
+            var composed: RenderedTile? = tile
+            if !slices.isEmpty {
+                slices.append(.init(tile: tile, source: Rect2D(origin: .zero, size: strip.size), origin: strip.origin))
+                composed = try await renderer.stitch(width: width, height: height, parts: slices.map {
+                    let r = $0.source
+                    return ($0.tile, try PixelRegion(x: Int(r.minX), y: Int(r.minY),
+                        width: Int(r.width), height: Int(r.height)), Int($0.origin.x), Int($0.origin.y))
+                })
+            }
+            if let tile = composed {
                 let shared = EBookMetalFrame.shared(tile.texture)
                 if shared { cache.state.withLock { $0.stats.sharedImages += 1 } }
-                let image = EBookMetalFrame(width: region.width, height: region.height, tile: tile) { [cache] elapsed in
+                let image = EBookMetalFrame(width: tile.texture.width, height: tile.texture.height, tile: tile) { [cache] elapsed in
                     cache.state.withLock { $0.stats.readbacks += 1; $0.stats.readbackSeconds += elapsed }
                 }
                 trace?.mark(.image)
-                return Output(image: image, tile: tile, sharesImageStorage: shared)
+                let scroll = update.map {
+                    ScrollFrame(geometry: $0.geometry, slices: [.init(tile: tile, source: $0.geometry.bounds,
+                                                                      origin: .zero)], image: image)
+                }
+                return Output(image: image, tile: tile, scroll: scroll, sharesImageStorage: shared)
             }
             var pixels = Data(count: width * height * 4)
             trace?.mark(.pixels)
             let start = CFAbsoluteTimeGetCurrent()
-            var slices = update?.retained ?? []
-            slices.append(.init(tile: tile, source: Rect2D(origin: .zero, size: strip.size), origin: strip.origin))
             try pixels.withUnsafeMutableBytes { buffer in
                 for slice in slices {
                     try Task.checkCancellation()

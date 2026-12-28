@@ -52,12 +52,17 @@ for stage in ("steady", "motion", "settled"):
     if min(counts) < expected - 2:
         sys.exit(f"Too few color transitions in {stage}")
 
+drawables = re.search(r"MOTION drawables presented=(\d+)", text)
+if not drawables or (backend == "system" and int(drawables[1])):
+    sys.exit("Missing or unexpected drawable telemetry")
 if backend == "metal":
+    if int(drawables[1]) < 180:
+        sys.exit("Expected direct Metal presentations throughout playback")
     storage = re.search(r"MOTION storage pages=(\d+) sharedPages=(\d+) patches=(\d+) sharedPatches=(\d+)", text)
     if not storage:
         sys.exit("Missing Metal storage counters")
     pages, shared_pages, patches, shared_patches = map(int, storage.groups())
     if not pages or not patches or patches != shared_patches:
         sys.exit("Expected shared storage for all animation patches")
-    if mode == "page" and (pages < 5 or pages != shared_pages):
-        sys.exit("Expected shared posters for the initial page and every turn")
+    if pages != shared_pages or (mode == "page" and pages < 5):
+        sys.exit("Expected shared base textures for all viewport and page publications")

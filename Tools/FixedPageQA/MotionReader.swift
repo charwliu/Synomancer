@@ -2,6 +2,62 @@
 import SwiftUI
 import UIKit
 import Darwin
+import Metal
+
+/// CAMetalLayer is absent from CALayer.render(in:). Sample the center column
+/// of each final drawable and publish the result only on presentation.
+private final class ColumnBytes: @unchecked Sendable {
+    let buffer: any MTLBuffer
+    let height: Int
+    init(_ buffer: any MTLBuffer, _ height: Int) { self.buffer = buffer; self.height = height }
+}
+
+@MainActor enum MotionColumn {
+    private static let columns = NSMapTable<CAMetalLayer, ColumnBytes>.weakToStrongObjects()
+    static var presented = 0
+
+    static func capture(_ layer: CAMetalLayer, _ drawable: any CAMetalDrawable, _ blit: any MTLBlitCommandEncoder) {
+        let t = drawable.texture
+        guard let bytes = t.device.makeBuffer(length: t.height * 256, options: .storageModeShared) else { return }
+        blit.copy(from: t, sourceSlice: 0, sourceLevel: 0,
+                  sourceOrigin: MTLOrigin(x: t.width / 2, y: 0, z: 0),
+                  sourceSize: MTLSize(width: 1, height: t.height, depth: 1),
+                  to: bytes, destinationOffset: 0, destinationBytesPerRow: 256, destinationBytesPerImage: 0)
+        let column = ColumnBytes(bytes, t.height)
+        let publish: @MainActor @Sendable () -> Void = { [weak layer] in
+            guard let layer else { return }
+            columns.setObject(column, forKey: layer)
+            presented += 1
+        }
+        drawable.addPresentedHandler { drawable in
+            guard drawable.presentedTime > 0 else { return }
+            Task { @MainActor in publish() }
+        }
+    }
+
+    static func sample(_ root: CALayer, _ height: Int) -> [(Int, Bool)] {
+        var flags = [(Int, Bool)]()
+        for case let layer as CAMetalLayer in columns.keyEnumerator() {
+            guard let column = columns.object(forKey: layer), let visible = layer.presentation(),
+                  visible.superlayer != nil, visible.opacity > 0, !visible.isHidden else { continue }
+            let bytes = column.buffer.contents().assumingMemoryBound(to: UInt8.self)
+            var start = 0
+            for y in 0...column.height {
+                let i = y * 256
+                if y < column.height, bytes[i+1] < 70, max(bytes[i], bytes[i+2]) > 185, min(bytes[i], bytes[i+2]) < 70 { continue }
+                if CGFloat(y - start) > 45 * visible.contentsScale {
+                    let mid = (start + y) / 2
+                    let point = visible.convert(CGPoint(x: visible.bounds.midX, y: CGFloat(mid) / visible.contentsScale), to: root)
+                    if root.bounds.contains(point) {
+                        flags.append((height - Int(point.y), bytes[mid * 256] > bytes[mid * 256 + 2]))
+                    }
+                }
+                start = y + 1
+            }
+        }
+        return Array(flags.sorted { $0.0 > $1.0 }.prefix(6))
+    }
+}
 
 @MainActor enum MotionCounters {
     static var metal = 0
@@ -121,6 +177,7 @@ private func footprint() -> Int {
         reader.stop()
         session = nil
         try await Task.sleep(for: .milliseconds(400))
+        print("MOTION drawables presented=\(MotionColumn.presented)")
         print("MOTION storage pages=\(MotionCounters.pages) sharedPages=\(MotionCounters.sharedPages) patches=\(MotionCounters.patches) sharedPatches=\(MotionCounters.sharedPatches)")
         print("MOTION done footprint=\(footprint())")
     }
@@ -184,6 +241,7 @@ private func footprint() -> Int {
     }
 
     func flags(_ layer: CALayer, at x: CGFloat) -> [(Int, Bool)] {
+        if MotionColumn.presented > 0 { return MotionColumn.sample(layer, strip.height) }
         strip.clear(CGRect(x: 0, y: 0, width: 1, height: strip.height))
         strip.saveGState()
         strip.translateBy(x: -x, y: 0)

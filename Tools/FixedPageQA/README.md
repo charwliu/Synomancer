@@ -108,6 +108,13 @@ peak 是进程 phys_footprint 采样峰值，单位为字节。样书像素比�
 
 在支持线性纹理的 Apple GPU 上，`MOTION storage` 分别统计底图和动画块
 发布数及其中共享 Metal 缓冲区的数量。分页模式要求初始页和四次翻页的底图全部
-共享。滚动模式沿用跨页拼接底图，两种模式都要求动画块全部共享。
+共享。滚动底图与动画块也必须全部共享。
+
+Metal 使用 CAMetalLayer，窗口的 render(in:) 无法读取其内容。真机测试副本在 GPU
+完成底图和动画块合成后，将每个 drawable 中间一列复制到共享缓冲区。只在
+addPresentedHandler 确认呈现后，按图层的显示坐标统计颜色变化。
+MOTION drawables 记录呈现次数，多张可见页面可在同一帧分别提交。该探针只在
+测试副本注入。Core Graphics 继续从窗口显示层抽样。两种探针开销不同，不能由
+回调次数推算面板丢帧率。
 `testAnimatedSimultaneousPlayback` 还会检查共享地址、行跨度和合成后的像素。
 这些计数只覆盖阅读器交给系统显示的图像，无法统计系统合成器内部拷贝。

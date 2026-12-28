@@ -894,7 +894,13 @@ extension LayoutTests {
         for (delta, exposed) in moves {
             let crop = viewport.offsetBy(dx: alongX ? delta : 0, dy: alongX ? 0 : delta)
             let view = try EBookTextViewportSnapshot(placements: placements, viewport: crop, pixelsPerPoint: 2)
-            let image = try await window.display(.viewport(view))
+            let reads = engine.statistics.readbacks
+            let raster = try await window.displayFrame(.viewport(view))
+            let image = try raster.systemImage()
+            if let device = MTLCreateSystemDefaultDevice(), device.hasUnifiedMemory, device.supportsFamily(.apple4) {
+                XCTAssertTrue(raster.isShared, label)
+                XCTAssertEqual(engine.statistics.readbacks, reads, label)
+            }
             let pixels = try rgba(image)
             let full = try rgba(await engine.render(view))
             let length = alongX ? image.width : image.height

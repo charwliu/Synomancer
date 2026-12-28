@@ -49,7 +49,7 @@ struct EBookReadingSurface: View {
     @State private var animatedScrollPages = Set<EBookPageFrames.Address>()
     @State private var animationRevision: UInt64 = 0
     @State private var metalWindow = EBookMetalWindow()
-    @State private var published: (request: DisplayRequest, image: CGImage, updates: EBookLayerUpdates?)?
+    @State private var published: (request: DisplayRequest, raster: EBookMetalFrame, updates: EBookLayerUpdates?)?
     private static let renderLog = Logger(subsystem: "Synomancer", category: "EBookRenderer")
 
     // Hold the layout references for identity checks only on the main actor.
@@ -201,12 +201,30 @@ struct EBookReadingSurface: View {
         }
     }
 
+    // Keep the last presented drawable in the same layer until the next
+    // animated leaf is ready. Restrict this bridge to like-sized page turns.
+    private func bridgesTurn(to request: DisplayRequest?) -> Bool {
+        #if os(iOS)
+        guard let request, request.mode == .paged, request.usesMetal, request.animates,
+              let current = published, current.updates != nil, current.request.mode == .paged,
+              current.request.scale == request.scale, current.request.bounds == request.bounds,
+              current.request.sheets.count == 1, request.sheets.count == 1,
+              let old = current.request.sheets.first, let next = request.sheets.first,
+              old.layout !== next.layout || old.index != next.index,
+              old.layout.pages.indices.contains(old.index), next.layout.pages.indices.contains(next.index)
+        else { return false }
+        return old.layout.pages[old.index].size == next.layout.pages[next.index].size
+        #else
+        return false
+        #endif
+    }
+
     private func renderVisiblePages(_ request: DisplayRequest?) async {
         guard !Task.isCancelled else { return }
         if request?.mode != .paged || request?.animates != true { pageClock.next = nil }
         nativePlayback = nil
         let previous = published?.request.sheets.first
-        published = nil
+        if !bridgesTurn(to: request) { published = nil }
         guard let request else {
             if !metalEnabled || scenePhase != .active || session.layout == nil { metalWindow.releaseResources() }
             else { metalWindow.invalidate() }
@@ -233,14 +251,17 @@ struct EBookReadingSurface: View {
             }
             if request.mode == .paged { pageClock.publish(player) }
             let raster = try await metalWindow.displayFrame(frame)
-            let image = try raster.systemImage()
+            if raster.texture == nil { _ = try raster.presentationBytes() }
             try Task.checkCancellation()
             let updates = request.animates && player.hasAnimations ? EBookLayerUpdates() : nil
-            published = (request, image, updates)
+            published = (request, raster, updates)
             Self.renderLog.debug("MVG generation \(metalWindow.generation) \(String(describing: request.mode))")
             if let updates {
                 let animation = try metalWindow.animation(frame, player: player)
                 var playback = EBookMetalPlayback(animation: animation, player: player, scale: request.scale)
+                #if os(iOS)
+                playback.textureOnly = raster.texture != nil
+                #endif
                 while let patches = try await playback.next() {
                     try Task.checkCancellation()
                     if request.mode == .paged { pageClock.publish(player) }
@@ -430,9 +451,9 @@ struct EBookReadingSurface: View {
                 }
             }
             .environment(\.ebookMetalOutput, published.flatMap { output in
-                guard output.request == request else { return nil }
-                return EBookMetalOutput(image: output.image, updates: output.updates, scale: output.request.scale,
-                    origins: Dictionary(uniqueKeysWithValues: output.request.sheets.map {
+                guard let request, output.request == request || bridgesTurn(to: request) else { return nil }
+                return EBookMetalOutput(raster: output.raster, updates: output.updates, scale: output.request.scale,
+                    origins: Dictionary(uniqueKeysWithValues: request.sheets.map {
                         (pageAddress(in: $0.layout, index: $0.index), $0.origin)
                     }))
             })
@@ -2890,18 +2911,18 @@ private struct EBookSelectionHandle: View {
 
 // Only the slice observes patch mutations. The parent layout, native
 // responder and viewport task keep their original page identity.
-@MainActor @Observable private final class EBookLayerUpdates {
+@MainActor @Observable fileprivate final class EBookLayerUpdates {
     var patches = [EBookMetalPatch]()
 }
 
-private struct EBookMetalOutput: Sendable {
-    let image: CGImage
-    let updates: EBookLayerUpdates?
+struct EBookMetalOutput: Sendable {
+    let raster: EBookMetalFrame
+    fileprivate let updates: EBookLayerUpdates?
     let scale: CGFloat
     let origins: [EBookPageFrames.Address: CGPoint]
 }
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
     @Entry var ebookMetalOutput: EBookMetalOutput? = nil
 }
 
@@ -2914,9 +2935,18 @@ private struct EBookMetalSlice: View {
 
     var body: some View {
         if let output, let origin = output.origins[address] {
-            GeometryReader { _ in
-                EBookAnimationSurface(image: output.image, patches: output.updates?.patches ?? [], scale: output.scale)
-                    .offset(x: -origin.x - (crop?.minX ?? 0), y: -origin.y - (crop?.minY ?? 0))
+            GeometryReader { geometry in
+                let offset = CGPoint(x: origin.x + (crop?.minX ?? 0), y: origin.y + (crop?.minY ?? 0))
+                let patches = output.updates?.patches ?? []
+                #if os(iOS)
+                EBookTextureSlice(frame: output.raster, patches: patches, scale: output.scale,
+                                  viewport: CGRect(origin: offset, size: geometry.size))
+                #else
+                if let image = try? output.raster.systemImage() {
+                    EBookAnimationSurface(image: image, patches: patches, scale: output.scale)
+                        .offset(x: -offset.x, y: -offset.y)
+                }
+                #endif
             }
             .clipped()
         }

@@ -152,6 +152,77 @@ extension MVGRenderer {
         } catch { throw MVGError.convert(error) }
     }
 
+    private func linearOutput(width: Int, height: Int) throws -> PageOutput? {
+        let device = backend.device
+        guard device.hasUnifiedMemory, device.supportsFamily(.apple4),
+              width <= 16384, width * height <= 16 << 20 else { return nil }
+        let alignment = max(1, device.minimumLinearTextureAlignment(for: .bgra8Unorm))
+        let stride = (width * 4 + alignment - 1) / alignment * alignment
+        let length = stride * height
+        guard length <= device.maxBufferLength else { return nil }
+        let size = try pageAlignedAllocation(device.heapBufferSizeAndAlign(length: length, options: .storageModeShared).size)
+        guard backend.pool.pinStorage(size) else { return nil }
+        var reserved = true
+        defer { if reserved { backend.pool.releasePinned(size) } }
+        guard let buffer = device.makeBuffer(length: length, options: .storageModeShared),
+              buffer.allocatedSize <= size else { return nil }
+        guard let texture = linearView(buffer, width: width, stride: stride, y: 0, rows: height) else { return nil }
+        let output = PageOutput(texture, pool: backend.pool, bytes: size)
+        reserved = false
+        output.publish()
+        return output
+    }
+
+    private func linearView(_ buffer: any MTLBuffer, width: Int, stride: Int, y: Int, rows: Int) -> (any MTLTexture)? {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width,
+                                                           height: rows, mipmapped: false)
+        desc.storageMode = .shared
+        desc.usage = [.renderTarget, .shaderRead]
+        return buffer.makeTexture(descriptor: desc, offset: y * stride, bytesPerRow: stride)
+    }
+
+    /// Copy the retained rectangle and the newly rendered strip into one immutable
+    /// viewport. The source textures may be tiled or use different row strides.
+    @_spi(EBook) public func stitch(width: Int, height: Int,
+        parts: [(tile: RenderedTile, source: PixelRegion, x: Int, y: Int)]) async throws -> RenderedTile? {
+        try Task.checkCancellation()
+        let region = try PixelRegion(x: 0, y: 0, width: width, height: height)
+        guard width <= 16384, height <= 16384, parts.count == 2 else { return nil }
+        var area = 0
+        for part in parts {
+            let t = part.tile.texture, r = part.source
+            guard t.device === backend.device, t.pixelFormat == .bgra8Unorm,
+                  r.x >= 0, r.y >= 0, r.x + r.width <= t.width, r.y + r.height <= t.height,
+                  part.x >= 0, part.y >= 0, part.x <= width - r.width, part.y <= height - r.height
+            else { throw MVGError.invalidGeometry }
+            area += r.width * r.height
+        }
+        let a = parts[0], b = parts[1]
+        guard area == width * height,
+              a.x + a.source.width <= b.x || b.x + b.source.width <= a.x ||
+              a.y + a.source.height <= b.y || b.y + b.source.height <= a.y
+        else { throw MVGError.invalidGeometry }
+        guard let output = try linearOutput(width: width, height: height),
+              let command = backend.queue.makeCommandBuffer(),
+              let blit = command.makeBlitCommandEncoder() else { return nil }
+        for part in parts {
+            let r = part.source
+            blit.copy(from: part.tile.texture, sourceSlice: 0, sourceLevel: 0,
+                      sourceOrigin: MTLOrigin(x: r.x, y: r.y, z: 0),
+                      sourceSize: MTLSize(width: r.width, height: r.height, depth: 1),
+                      to: output.texture, destinationSlice: 0, destinationLevel: 0,
+                      destinationOrigin: MTLOrigin(x: part.x, y: part.y, z: 0))
+        }
+        blit.endEncoding()
+        let completed = await withCheckedContinuation { continuation in
+            command.addCompletedHandler { continuation.resume(returning: $0.status == .completed) }
+            command.commit()
+        }
+        try Task.checkCancellation()
+        guard completed else { throw MVGError.gpuFailure }
+        return RenderedTile(region: region, output: output)
+    }
+
     /// Render adjacent horizontal bands into a single immutable linear
     /// texture. Each view has local coordinates and the same padded stride.
     /// Return nil before submission when a shared target is unavailable.
@@ -168,32 +239,14 @@ extension MVGRenderer {
                   band.region.height <= 16384 - height else { return nil }
             height += band.region.height
         }
-        guard width <= 16384, width * height <= 16 << 20 else { return nil }
-        let alignment = max(1, device.minimumLinearTextureAlignment(for: .bgra8Unorm))
-        let stride = (width * 4 + alignment - 1) / alignment * alignment
-        let length = stride * height
-        guard length <= device.maxBufferLength else { return nil }
-        let size = try pageAlignedAllocation(device.heapBufferSizeAndAlign(length: length, options: .storageModeShared).size)
-        guard backend.pool.pinStorage(size) else { return nil }
-        var reserved = true
-        defer { if reserved { backend.pool.releasePinned(size) } }
-        guard let buffer = device.makeBuffer(length: length, options: .storageModeShared),
-              buffer.allocatedSize <= size else { return nil }
-        func view(y: Int, rows: Int) -> (any MTLTexture)? {
-            let desc = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: width,
-                                                               height: rows, mipmapped: false)
-            desc.storageMode = .shared
-            desc.usage = [.renderTarget, .shaderRead]
-            return buffer.makeTexture(descriptor: desc, offset: y * stride, bytesPerRow: stride)
-        }
-        guard let texture = view(y: 0, rows: height) else { return nil }
-        let output = PageOutput(texture, pool: backend.pool, bytes: size)
-        reserved = false
-        output.publish()
+        guard let output = try linearOutput(width: width, height: height) else { return nil }
+        let texture = output.texture
+        guard let buffer = texture.buffer else { return nil }
         var targets = [Destination]()
         for band in bands {
             guard let target = bands.count == 1 ? texture :
-                    view(y: band.region.y - first.region.y, rows: band.region.height) else { return nil }
+                    linearView(buffer, width: width, stride: texture.bufferBytesPerRow,
+                               y: band.region.y - first.region.y, rows: band.region.height) else { return nil }
             targets.append(Destination(texture: target))
         }
         for (band, target) in zip(bands, targets) {
