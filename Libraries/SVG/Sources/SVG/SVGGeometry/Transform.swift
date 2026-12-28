@@ -39,7 +39,7 @@ func svgNumbers(_ raw: String, limit: Int = 6) throws -> [Double] {
  * @throws SVGError.limitExceeded 当单次变换列表中的函数数量超过 4096 时抛出。
  * @throws CancellationError 当当前并发任务被取消时抛出。
  */
-func svgTransform(_ raw: String?) throws -> Affine2D {
+func svgTransform(_ raw: String?, patternGrid: Bool = false) throws -> Affine2D {
     guard let raw, raw != "none" else { return .identity }
     var result = Affine2D.identity
     var count = 0
@@ -68,8 +68,18 @@ func svgTransform(_ raw: String?) throws -> Affine2D {
         case ("scale", 1...2): m = .init(scaleX: v[0], y: v.count == 1 ? v[0] : v[1])
         case ("rotate", 1), ("rotate", 3):
             let x = v.count == 3 ? v[1] : 0, y = v.count == 3 ? v[2] : 0
-            let angle = v[0] * (.pi / 180)
-            let c = cos(angle), s = sin(angle)
+            // Preserve exact grid axes for quarter turns, including rotations
+            // around a pivot. Never snap a nearby arbitrary angle.
+            let c, s: Double
+            switch patternGrid ? v[0].truncatingRemainder(dividingBy: 360) : nil {
+            case 0: (c, s) = (1, 0)
+            case 90, -270: (c, s) = (0, 1)
+            case 180, -180: (c, s) = (-1, 0)
+            case 270, -90: (c, s) = (0, -1)
+            default:
+                let angle = v[0] * (.pi / 180)
+                (c, s) = (cos(angle), sin(angle))
+            }
             m = .init(a: c, b: s, c: -s, d: c, tx: x - c * x + s * y, ty: y - s * x - c * y)
         case ("skewX", 1): m = .init(a: 1, b: 0, c: tan(v[0] * .pi / 180), d: 1, tx: 0, ty: 0)
         case ("skewY", 1): m = .init(a: 1, b: tan(v[0] * .pi / 180), c: 0, d: 1, tx: 0, ty: 0)
@@ -80,13 +90,13 @@ func svgTransform(_ raw: String?) throws -> Affine2D {
     return result
 }
 
-func svgElementTransform(_ raw: String?) throws -> Affine2D {
-    do { return try svgTransform(raw) }
+func svgElementTransform(_ raw: String?, patternGrid: Bool = false) throws -> Affine2D {
+    do { return try svgTransform(raw, patternGrid: patternGrid) }
     catch SVGError.invalidGeometry { return .identity }
 }
 
-func svgPaintServerTransform(_ raw: String?) throws -> Affine2D? {
-    let transform = try svgElementTransform(raw)
+func svgPaintServerTransform(_ raw: String?, patternGrid: Bool = false) throws -> Affine2D? {
+    let transform = try svgElementTransform(raw, patternGrid: patternGrid)
     do { _ = try Geometry64.inverse(transform) }
     catch GraphicsValueError.singular { return nil }
     return transform

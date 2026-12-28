@@ -807,6 +807,58 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testBoundaryGridRequiresExactQuarterTurns() throws {
+        for angle in ["450", "-270", "89.999999999", "90.000000001"] {
+            let drawing = try scene("""
+                <pattern id="p" width="20" height="20" patternUnits="userSpaceOnUse"
+                         patternTransform="rotate(\(angle) 10 10)">
+                  <rect width="20" height="20" fill="none" stroke="green"/>
+                </pattern>
+                <rect width="40" height="40" fill="url(#p)"/>
+                """)
+            let command = try XCTUnwrap(drawing.commands.first { if case .pattern = $0 { true } else { false } })
+            guard case .pattern(let path, _, let id, let tile, let mapping) = command else { return XCTFail() }
+            var budget = 16
+            let grid = try drawing.boundaryGrid(path, content: id, tile: tile, mapping: mapping,
+                                                limit: 16, budget: &budget)
+            if angle == "450" || angle == "-270" {
+                XCTAssertEqual(mapping, Affine2D(a: 0, b: 1, c: -1, d: 0, tx: 20, ty: 0))
+                XCTAssertEqual(grid?.cells, 16)
+            } else {
+                XCTAssertNotEqual(mapping.a, 0)
+                XCTAssertNil(grid)
+                XCTAssertEqual(budget, 16)
+            }
+        }
+    }
+
+    func testTransposedNestedBoundaryGrid() throws {
+        // The outer quarter turn maps the inner vertical inset to twice
+        // its width on x. Only the first frame fits the opaque 1-unit rim.
+        for (width, height, scale, covered) in [
+            (12.5, 20, "scale(2 1)", true),
+            (25.0, 10, "scale(1 2)", false)
+        ] {
+            let drawing = try scene("""
+                <pattern id="p" width="25" height="20" patternUnits="userSpaceOnUse"
+                         patternTransform="translate(40 0) rotate(90) scale(1 2)">
+                  <rect width="\(width)" height="\(height)" transform="\(scale)" fill="none" stroke="red"/>
+                </pattern>
+                <pattern id="q" width="40" height="25" patternUnits="userSpaceOnUse">
+                  <rect width="40" height="25" fill="url(#p)" stroke="blue" stroke-width="2"/>
+                </pattern>
+                <rect width="80" height="50" fill="url(#q)"/>
+                """)
+            let command = try XCTUnwrap(drawing.commands.first { if case .pattern = $0 { true } else { false } })
+            guard case .pattern(let path, _, let id, let tile, let mapping) = command else { return XCTFail() }
+            var budget = 16
+            let grid = try drawing.boundaryGrid(path, content: id, tile: tile, mapping: mapping,
+                                                limit: 16, budget: &budget)
+            XCTAssertEqual(grid?.cells, covered ? 16 : nil, scale)
+            XCTAssertEqual(budget, covered ? 0 : 16)
+        }
+    }
+
     func testRectangularPatternRespectsCellAndTargetBounds() throws {
         let source = try scene("""
             <pattern id="p" x="1.25" y="2.5" width="5.5" height="4" patternUnits="userSpaceOnUse">

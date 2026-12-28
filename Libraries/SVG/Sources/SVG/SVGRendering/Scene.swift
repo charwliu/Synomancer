@@ -214,6 +214,7 @@ final class SceneBuilder {
         var labels: [SVGAccessibleNode] = []
         /// @brief 指示当前是否处于 `<clipPath>` 几何收集模式。
         var clipping = false
+        var patternGrid = false
         /// @brief 标记展开时生效的宿主绘制上下文；非标记展开时为 `nil`。
         var context: MarkerContext?
         var useGeometry: UseGeometry?
@@ -518,6 +519,7 @@ final class SceneBuilder {
         let area = try target ?? Geometry64.inverse(placement).enclosing(saved.target)
         output = try Output(target: area, toScene: Geometry64.compose(saved.toScene, placement))
         output.clipping = clipViewport != nil
+        output.patternGrid = document.nodes[id].name == "pattern"
         output.context = context
         let depth = stack.count
         try visit(id, root: 0, parent: nil, user: user, transform: .identity,
@@ -789,7 +791,8 @@ final class SceneBuilder {
         }
         let geometry = output.useGeometry
         let outputID = ObjectIdentifier(output)
-        var local = try measuringSelf || node.name == "mask" ? Affine2D.identity : svgElementTransform(style["transform"]?.tokens)
+        var local = try measuringSelf || node.name == "mask" ? Affine2D.identity
+            : svgElementTransform(style["transform"]?.tokens, patternGrid: output.patternGrid)
         let userBox = Rect2D(origin: .zero, size: user)
         let visible = (style["visibility"]?.tokens ?? "visible") == "visible"
         var sizedShape: Shapes.Outline?

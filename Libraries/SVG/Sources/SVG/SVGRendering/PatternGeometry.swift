@@ -1,6 +1,20 @@
 import Foundation
 @_spi(Rendering) import GraphicsCore
 
+private extension Affine2D {
+    var mapsGridAxes: Bool {
+        (b == 0 && c == 0 && a != 0 && d != 0) ||
+        (a == 0 && d == 0 && b != 0 && c != 0)
+    }
+
+    // Map distances without translation. A quarter turn exchanges the
+    // source axes even when the inner frame already has unequal insets.
+    func gridInset(_ inset: Size2D) -> Size2D {
+        Size2D(width: abs(a) * inset.width + abs(c) * inset.height,
+               height: abs(b) * inset.width + abs(d) * inset.height)
+    }
+}
+
 extension SVGScene {
     /// Draw small solid rectangular patterns on the destination pixel grid.
     /// Intersecting the geometry avoids resampling nested tiles and applying
@@ -27,7 +41,7 @@ extension SVGScene {
             guard let current = stack.last else { return nil }
             switch command {
             case .push(_, let t):
-                guard t.b == 0, t.c == 0, t.a != 0, t.d != 0,
+                guard t.mapsGridAxes,
                       let next = try? Geometry64.compose(current, t) else { return nil }
                 stack.append(next)
             case .pop:
@@ -36,12 +50,11 @@ extension SVGScene {
             case .pattern(_, _, let child, let cell, let t):
                 // The nested fill is clipped to its own path. Its entire ink
                 // must lie inside the later opaque stroke on this same lattice.
-                guard result == nil, underlay == nil, t.b == 0, t.c == 0,
+                guard result == nil, underlay == nil, t.mapsGridAxes,
                       let placement = try? Geometry64.compose(current, t),
                       (try? placement.enclosing(cell)) == tile,
                       let inner = gridStroke(child, tile: cell, depth: depth + 1) else { return nil }
-                underlay = Size2D(width: abs(placement.a) * inner.inset.width,
-                                  height: abs(placement.d) * inner.inset.height)
+                underlay = placement.gridInset(inner.inset)
             case .path(let path, let paint, false):
                 guard result == nil, paint.fill == nil, let stroke = paint.stroke,
                       let style = paint.style, style.dash.isEmpty,
@@ -54,8 +67,7 @@ extension SVGScene {
                 case .color(let color): alpha = color.channels.w
                 default: return nil
                 }
-                let inset = Size2D(width: abs(current.a) * (style.width / 2),
-                                   height: abs(current.d) * (style.width / 2))
+                let inset = current.gridInset(Size2D(width: style.width / 2, height: style.width / 2))
                 guard inset.width > 0, inset.height > 0,
                       inset.width < tile.size.width / 2, inset.height < tile.size.height / 2 else { return nil }
                 if let underlay {
@@ -74,7 +86,7 @@ extension SVGScene {
     public func boundaryGrid(_ target: [PathElement2D], content id: SVGInstance, tile: Rect2D,
                              mapping: Affine2D, limit: Int, budget: inout Int) throws
         -> (path: [PathElement2D], paint: Paint, cells: Int)? {
-        guard mapping.b == 0, mapping.c == 0, let inverse = try? Geometry64.inverse(mapping),
+        guard mapping.mapsGridAxes, let inverse = try? Geometry64.inverse(mapping),
               let (ink, inset) = gridStroke(id, tile: tile),
               let box = try? PathMeasure.bounds(of: target, transformedBy: inverse) else { return nil }
         let w = tile.size.width, h = tile.size.height

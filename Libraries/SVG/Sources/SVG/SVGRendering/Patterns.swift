@@ -285,7 +285,7 @@ extension SceneBuilder {
                                  tileSpace.optionalLength(a["y"], basis: units.height) ?? 0)
         let tile = Rect2D(origin: origin, size: .init(width: width, height: height))
         do {
-            guard let transform = try svgPaintServerTransform(a["patternTransform"]) else { return nil }
+            guard let transform = try svgPaintServerTransform(a["patternTransform"], patternGrid: true) else { return nil }
             let origin = try transform == .identity ? nil : gradients.style(id)["transform-origin"]?.tokens
             let anchored = try svgApplyTransformOrigin(transform, origin, reference: unitBox, viewport: space.user)
             let toUser = try Geometry64.compose(base, anchored)

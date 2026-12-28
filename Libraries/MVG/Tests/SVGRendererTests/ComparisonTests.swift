@@ -9658,3 +9658,39 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testTransposedBoundaryGrid() async throws {
+        let windows = try [
+            PixelRegion(x: 88, y: 47, width: 311, height: 280),
+            PixelRegion(x: 97, y: 113, width: 215, height: 287)
+        ]
+        for (label, mapping, content, w, h) in [
+            ("quarter", "", "translate(40 0) rotate(90) scale(1 2)", 40, 25),
+            ("transpose", "", "matrix(0 1 2 0 0 0)", 40, 25),
+            ("placement", "translate(0 25) rotate(-90) scale(1 2)", "", 25, 20)
+        ] {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <pattern id="p" patternUnits="userSpaceOnUse" width="\(w)" height="\(h)"
+                       patternTransform="\(mapping)">
+                <g transform="\(content)">
+                  <rect width="25" height="20" fill="none" stroke="green"/>
+                </g>
+              </pattern>
+              <rect x="20" y="20" width="160" height="160" fill="url(#p)"/>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "transposed-grid-\(label)", replayRegions: windows)
+            checkGridInterior(pixels, name: label, halfWidth: 2.5, halfHeight: 1.25)
+            let quartz = try system(drawing, 500, 500)
+            for (x, y) in [(105, 60), (105, 61), (197, 55), (197, 61), (197, 123)] {
+                let i = 4 * (y * 500 + x)
+                for c in 0..<4 {
+                    XCTAssertEqual(Double(quartz[i + c]), Double(pixels[i + c]), accuracy: 1,
+                                   "\(label) (\(x),\(y)) channel \(c)")
+                }
+            }
+        }
+    }
+}
