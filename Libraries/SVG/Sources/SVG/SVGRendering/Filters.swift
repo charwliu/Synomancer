@@ -995,6 +995,16 @@ extension SceneBuilder {
             options.pixelAlignedOffsets.removeAll()
         }
         guard let flood else { return (imageSource, steps, options) }
+        // A single translated flood followed by feTile has known rectangular
+        // support. The synthetic arithmetic copy clips the translated result.
+        if steps.count == 4, let tile = options.tiles[3],
+           options.references.isEmpty, options.inputDefinitions.isEmpty,
+           case .offset(let delta) = steps[1], options.pixelAlignedOffsets.contains(1),
+           let crop = options.composites[2], crop.source == 1, crop.operation == .arithmetic,
+           crop.coefficients == SIMD4(0, 1, 0, 0), let area = crop.area {
+            let moved = Rect2D(origin: flood.area.origin + delta, size: flood.area.size)
+            options.tiledFlood = (intersection(intersection(moved, area), tile.input), tile)
+        }
         var rect = flood.area
         // Fold offsets that all inherit the flood's subregion. Intersect after
         // each translation so a later offset cannot resurrect clipped pixels.

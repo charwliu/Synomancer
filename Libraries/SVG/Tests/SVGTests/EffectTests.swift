@@ -679,6 +679,29 @@ final class EffectTests: XCTestCase {
         }
     }
 
+    func testAffineFloodTileExpansionLimits() throws {
+        func draw(_ width: Int, _ transform: String) throws -> SVGScene {
+            try scene("""
+            <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="\(width)" height="8">
+              <feFlood width="4" height="4"/>
+              <feOffset dx="1" dy="1"/>
+              <feTile/>
+            </filter>
+            <rect width="10" height="8" transform="\(transform)" filter="url(#f)"/>
+            """)
+        }
+        let expanded = try draw(1024, "skewX(20)")
+        XCTAssertTrue(groups(expanded).isEmpty)
+        let paths = expanded.commands.compactMap { command -> Int? in
+            if case .path(let path, _, _) = command { return path.count }
+            return nil
+        }
+        XCTAssertEqual(paths, [512 * 5])
+        for drawing in [try draw(1028, "skewX(20)"), try draw(40, "scale(2)")] {
+            XCTAssertEqual(groups(drawing).first?.filterOptions.tiles.count, 1)
+        }
+    }
+
     func testTileUsesDeclaredInputPeriodAndClippedOutput() throws {
         func group(_ attributes: String) throws -> SVGGroup {
             let drawing = try scene("""

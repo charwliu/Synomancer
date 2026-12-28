@@ -355,6 +355,8 @@ public enum SVGMaskMode: Sendable {
     // Morphology shares the two-axis radius payload with blur.
     public internal(set) var morphologyDilates: [Int: Bool] = [:]
     public internal(set) var turbulence: [Int: SVGTurbulence] = [:]
+    // Exact solid ink in one cell, before any offscreen rasterization.
+    var tiledFlood: (ink: Rect2D, tile: SVGTile)?
     public internal(set) var tiles: [Int: SVGTile] = [:]
     // Distinguish real zero translations from synthetic filter input slots.
     public internal(set) var authoredZeroOffsets: Set<Int> = []

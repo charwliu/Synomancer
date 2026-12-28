@@ -9694,3 +9694,84 @@ extension ComparisonTests {
         }
     }
 }
+
+extension ComparisonTests {
+    func testAffineFloodTileArea() async throws {
+        // feTile/complex-transform.svg, without the two unrelated black frames.
+        // The filter starts at (31,22.5). Clip the flood before translating it
+        // and intersect the offset result with the original primitive region.
+        let filter = """
+        <filter id="f">
+          <feFlood flood-color="seagreen" x="28" y="28" width="10" height="10"/>
+          <feOffset dx="5" dy="5"/><feTile/>
+        </filter>
+        <rect x="40" y="30" width="90" height="75" filter="url(#f)"/>
+        """
+        let windows = try [
+            PixelRegion(x: 93, y: 83, width: 143, height: 181),
+            PixelRegion(x: 307, y: 321, width: 103, height: 96)
+        ]
+        // Independent device-space integral. X = 5x/√3,
+        // Y = √3 X/4 + 5√3 y/4. Integrate the portion of each pixel below
+        // each sloped boundary, then subtract to obtain the parallelogram.
+        let root = sqrt(3.0), slope = root / 4
+        var expected = [UInt8](repeating: 0, count: 500 * 500 * 4)
+        var area = 0.0
+        var rectangles = ""
+        for row in 0..<9 {
+            let y = 23 + 10 * row
+            let top = 1.25 * root * Double(y)
+            for column in 0..<11 {
+                let x = 36 + 10 * column
+                rectangles += #"<rect x="\#(x)" y="\#(y)" width="2" height="5" fill="seagreen"/>"#
+                let left = 5 * Double(x) / root, right = 5 * Double(x + 2) / root
+                for i in Int(left)..<Int(ceil(right)) {
+                    let l = max(left, Double(i)), r = min(right, Double(i + 1))
+                    let lower = slope * l + top, upper = slope * r + top + 6.25 * root
+                    for j in Int(lower)..<Int(ceil(upper)) {
+                        func ramp(_ value: Double) -> Double {
+                            let h = max(0, value)
+                            return h * h / (2 * slope)
+                        }
+                        func integral(_ edge: Double) -> Double {
+                            let a = slope * l + edge - Double(j), b = slope * r + edge - Double(j)
+                            return ramp(b) - ramp(b - 1) - ramp(a) + ramp(a - 1)
+                        }
+                        let fraction = integral(top + 6.25 * root) - integral(top)
+                        area += fraction
+                        for (c, channel) in [46.0, 139, 87, 255].enumerated() {
+                            expected[4 * (500 * j + i) + c] = UInt8((channel * fraction).rounded())
+                        }
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(area, 6187.5, accuracy: 1e-7)
+        for (label, body) in [("filter", filter), ("vector", rectangles)] {
+            let drawing = try scene("""
+            <svg width="500" height="500" viewBox="0 0 200 200">
+              <g transform="skewX(30) rotate(30)">\(body)</g>
+            </svg>
+            """)
+            let metal = try await compare(drawing, label: "affine-tile-\(label)", replayRegions: windows)
+            for (name, bytes) in [("Quartz", try system(drawing, 500, 500)), ("Metal", metal)] {
+                var error = 0, alpha = 0, outliers = 0
+                for i in stride(from: 0, to: bytes.count, by: 4) {
+                    var peak = 0
+                    for c in 0..<4 {
+                        let delta = abs(Int(bytes[i + c]) - Int(expected[i + c]))
+                        error += delta
+                        peak = max(peak, delta)
+                    }
+                    if peak > 32 { outliers += 1 }
+                    alpha += Int(bytes[i + 3])
+                }
+                let coverage = Double(alpha) / 255
+                print("affine-tile \(label) \(name) area=\(coverage) sum=\(error) outliers=\(outliers)")
+                XCTAssertEqual(coverage, area, accuracy: 1)
+                XCTAssertEqual(outliers, 0)
+                XCTAssertLessThan(error, 10_000)
+            }
+        }
+    }
+}

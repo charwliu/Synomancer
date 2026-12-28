@@ -410,6 +410,34 @@ extension SceneBuilder {
         return outer
     }
 
+    // Emit all cells in one path so adjacent edges are integrated only once.
+    // The first rectangle has already been charged by filterGroup.
+    private func repeatedFlood(_ ink: Rect2D, tile: SVGTile) throws -> [PathElement2D]? {
+        let w = tile.input.size.width, h = tile.input.size.height
+        guard w > 0, h > 0 else { return nil }
+        guard ink.size.width > 0, ink.size.height > 0 else { return [] }
+        let left = tile.output.origin.x - ink.origin.x
+        let top = tile.output.origin.y - ink.origin.y
+        let x0 = floor((left - ink.size.width) / w) + 1
+        let y0 = floor((top - ink.size.height) / h) + 1
+        let x1 = ceil((left + tile.output.size.width) / w)
+        let y1 = ceil((top + tile.output.size.height) / h)
+        guard [x0, y0, x1, y1].allSatisfy({ abs($0) < 1e12 }) else { return nil }
+        guard x1 > x0, y1 > y0 else { return [] }
+        guard (x1 - x0) * (y1 - y0) <= Double(min(512, segments / 5 + 1)) else { return nil }
+        var path: [PathElement2D] = []
+        for j in Int(y0)..<Int(y1) {
+            try Task.checkCancellation()
+            for i in Int(x0)..<Int(x1) {
+                let origin = ink.origin + Point2D(Double(i) * w, Double(j) * h)
+                let cell = intersection(.init(origin: origin, size: ink.size), tile.output)
+                if cell.size.width > 0, cell.size.height > 0 { path += cell.outline }
+            }
+        }
+        segments -= max(0, path.count - 5)
+        return path
+    }
+
     /**
      * @brief 在子节点全部遍历完成并确定最终包围盒后，回填合成组的滤镜、裁剪路径与遮罩定义。
      *
@@ -525,6 +553,17 @@ extension SceneBuilder {
             let content = try expand(id, key: k, user: size, mapping: map, placement: world, target: area)
             table[k] = try cropped(content.commands, to: area)
             mask = k
+        }
+        // Keep the declared period and offset in user space for mixed axes.
+        // A raster offset would round before repetition and sample again on placement.
+        if world.b != 0 || world.c != 0, placeholder.opacity == 1, placeholder.blend == .normal,
+           clip == nil, mask == nil, output.commands.count == index + 2,
+           let flood = group.filterOptions.tiledFlood,
+           case .path(_, let paint, _) = output.commands[index + 1],
+           let path = try repeatedFlood(flood.ink, tile: flood.tile) {
+            output.commands.removeSubrange(index...)
+            if !path.isEmpty { output.commands.append(.path(path, paint: paint, nonScalingStroke: false)) }
+            return
         }
         // An affine placement would sample the intermediate a second time.
         // Keep a single translated fill or an already bounded raster in its
