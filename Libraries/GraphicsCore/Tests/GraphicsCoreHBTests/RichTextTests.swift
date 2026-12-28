@@ -83,6 +83,22 @@ final class RichTextTests: XCTestCase {
         }
     }
 
+    func testRepeatedBreakProbesPreserveContextAndFallback() throws {
+        let fonts = try fonts()
+        var base = try style()
+        var paragraph = HBParagraphStyle()
+        paragraph.wrapByCharacter = true
+        base.paragraph = paragraph
+        for sample in ["office AVATAR", "é e\u{301} é e\u{301}", "abc مرحبا abc", "12345\t123"] {
+            let input = try whole(sample + "WWW")
+            let prefix = try input.source.range(0..<sample.utf16.count, in: .utf16)
+            let reference = try fonts.shapeLine(prefix, defaultStyle: base, spans: [])
+            let rows = try fonts.layout(input, defaultStyle: base, spans: [], extent: reference.advance)
+            XCTAssertEqual(rows.first?.blob.mapping?.coverage.bounds, prefix.bounds, sample)
+            XCTAssertEqual(rows.first?.advance, reference.advance, sample)
+        }
+    }
+
     func testStyledGeometryAndSourceUnits() throws {
         let fonts = try fonts()
         let source = TextIndexMap("🙂aBCd")

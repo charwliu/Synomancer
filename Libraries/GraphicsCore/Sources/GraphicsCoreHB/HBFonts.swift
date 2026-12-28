@@ -568,7 +568,19 @@ extension HBFonts {
     // Scoped to a single immutable StyledInput and font collection. Keep only
     // recent spans so long chapters cannot retain a plan for every style run.
     final class ProbeCache {
-        fileprivate var plans: [Int: (kana: Bool, plan: FacePlan)] = [:]
+        fileprivate final class Entry {
+            let kana: Bool
+            let plan: FacePlan
+            // Cache only exact single scalars. Canonically equivalent clusters
+            // need not have the same cmap coverage (e.g. é and e + acute).
+            var faces: [UInt32: OpenTypeFace] = [:]
+
+            init(kana: Bool, plan: FacePlan) {
+                self.kana = kana
+                self.plan = plan
+            }
+        }
+        fileprivate var plans: [Int: Entry] = [:]
     }
 
     private func facePlan(for request: FontRequest, primaryFamilyOnly: Bool,
@@ -692,9 +704,32 @@ extension HBFonts {
                                            containsKana: containsKana) else { return nil }
             if let cache {
                 if cache.plans.count >= 16 { cache.plans.removeAll(keepingCapacity: true) }
-                cache.plans[spanStart] = (containsKana, fresh)
+                cache.plans[spanStart] = .init(kana: containsKana, plan: fresh)
             }
             plan = fresh
+        }
+        let entry = cache?.plans[spanStart]
+        // Repeated prefixes of plain Latin prose commonly form a single run.
+        // Only skip segmentation after every byte has a proven face and level.
+        // HarfBuzz still shapes the complete candidate, including ligatures.
+        if let entry, style.attachment == nil, let first = text.utf8.first,
+           let base = entry.faces[UInt32(first)] {
+            let level = order?.levels[unitStart] ?? 0
+            var latin = false
+            var count = 0
+            for byte in text.utf8 {
+                guard (32...126).contains(byte), entry.faces[UInt32(byte)] === base,
+                      (order?.levels[unitStart + count] ?? 0) == level else { break }
+                latin = latin || (97...122).contains(byte | 32)
+                count += 1
+            }
+            if count == text.utf8.count {
+                let face = try base.instance(for: request, named: plan.named[base.id],
+                                             embolden: plan.embolden[base.id, default: 0])
+                return [Segment(face: face, style: style, bytes: byteStart..<(byteStart + count),
+                                level: level, visual: order?.indices[unitStart] ?? 0,
+                                script: request.script == nil && latin ? HB_SCRIPT_LATIN : nil)]
+            }
         }
         var segments: [Segment] = []
         var unit = unitStart
@@ -711,13 +746,21 @@ extension HBFonts {
                 unit += character.utf16.count
                 continue
             }
-            let requestedFace = plan.requested.first { $0.covers(character) }
-            if primaryFamilyOnly && requestedFace == nil { return nil }
-            let baseFace = requestedFace
-                ?? (CJKFallback.usesLocalizedFace(character, japanese: plan.japanese)
-                    ? plan.localized.first { $0.covers(character) } : nil)
-                ?? plan.fallback.first { $0.covers(character) }
-                ?? plan.primary
+            let baseFace: OpenTypeFace
+            let scalar = entry != nil && character.unicodeScalars.count == 1
+                ? character.unicodeScalars.first?.value : nil
+            if let scalar, let cached = entry?.faces[scalar] {
+                baseFace = cached
+            } else {
+                let requestedFace = plan.requested.first { $0.covers(character) }
+                if primaryFamilyOnly && requestedFace == nil { return nil }
+                baseFace = requestedFace
+                    ?? (CJKFallback.usesLocalizedFace(character, japanese: plan.japanese)
+                        ? plan.localized.first { $0.covers(character) } : nil)
+                    ?? plan.fallback.first { $0.covers(character) }
+                    ?? plan.primary
+                if let entry, let scalar, entry.faces.count < 256 { entry.faces[scalar] = baseFace }
+            }
             let face: OpenTypeFace
             if let instance = instances[baseFace.id] {
                 face = instance
