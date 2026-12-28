@@ -59,10 +59,22 @@ enum MOBI6Markup {
             var index = Index()
             var seen: Set<String> = []
             var requested: [(filepos: String, byte: Int)] = []
+            var pendingBreak: String?
             var previousEnd = 0
             var insideHead = false
             var hasVisibleContent = false
             while let tag = try scanner.next() {
+                // Kindle generators use both self-closing and paired page breaks.
+                // Keep the opening byte as the spine ID, but never pass a dangling
+                // closing tag to the HTML parser at the start of the next section.
+                if let name = pendingBreak {
+                    pendingBreak = nil
+                    if tag.closing, tag.name == name,
+                       bytes[previousEnd..<tag.range.lowerBound].allSatisfy({ $0 == 32 || (9...13).contains($0) }) {
+                        let i = index.breaks.count - 1
+                        index.breaks[i] = index.breaks[i].lowerBound..<tag.range.upperBound
+                    }
+                }
                 if !insideHead, !hasVisibleContent {
                     hasVisibleContent = bytes[previousEnd..<tag.range.lowerBound].contains { $0 > 32 }
                 }
@@ -72,6 +84,7 @@ enum MOBI6Markup {
                 if tag.name == "mbp:pagebreak" || tag.name == "pagebreak" {
                     guard index.breaks.count < 20_000 else { throw KindleFailure.publicationResourceLimit }
                     index.breaks.append(tag.range)
+                    pendingBreak = tag.name
                     index.readableSections.append(hasVisibleContent)
                     hasVisibleContent = false
                 }
