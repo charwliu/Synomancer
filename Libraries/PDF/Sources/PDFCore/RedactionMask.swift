@@ -179,17 +179,33 @@ struct RedactionMask {
 
     mutating func resolve(_ mask: PDFSoftMask, cuts: [CGRect], nested: [Int: Resolved], resources: ResourceTable,
                           stroke: (CGPath, StrokeStyle, PDFStrokeSpace?) throws -> CGPath,
-                          glyph: (PositionedGlyph, GlyphRun, Paint, PDFStrokeSpace?) throws -> (CGPath, CGPath?, CGRect))
+                          glyph: (PositionedGlyph, GlyphRun, Paint, PDFStrokeSpace?) throws -> (CGPath, CGPath?, CGRect),
+                          procedureBounds: (ArraySlice<PageCommand>) throws -> CGRect)
         throws -> (mask: Resolved, remaining: Int) {
-        guard !mask.hasCompositeGlyphs else { throw PDFUnsupported("composite mask glyphs") }
+        guard !mask.hasTextClip else { throw PDFUnsupported("soft mask text clip") }
         var stack = [CGPath]()
         var layers = [Layer]()
         let excluded = CGMutablePath()
-        for item in mask.commands {
+        var index = 0
+        while index < mask.commands.count {
             try Task.checkCancellation()
             budget -= 1
             guard budget >= 0 else { throw PDFUnsupported("soft mask replay budget") }
-            let (command, space) = item.drawing
+            if let end = mask.procedureRanges[index] {
+                guard end > index, end <= mask.commands.count else { throw PDFUnsupported("mask glyph range") }
+                budget -= end - index + cuts.count
+                guard budget >= 0 else { throw PDFUnsupported("mask glyph budget") }
+                let bounds = try procedureBounds(mask.commands[index..<end])
+                if !bounds.isNull, cuts.contains(where: { $0.intersects(bounds) }) {
+                    // Skip the whole balanced sequence, including nested opacity
+                    // groups. A surviving dark mask must not reveal the character.
+                    excluded.addRect(bounds)
+                    index = end
+                    continue
+                }
+            }
+            let (command, space) = mask.commands[index].drawing
+            index += 1
             guard space?.hairline != true else { throw PDFUnsupported("soft mask hairline") }
             switch command {
             case .save: stack.append(clip)

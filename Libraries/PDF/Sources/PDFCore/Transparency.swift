@@ -161,7 +161,8 @@ public struct PDFSoftMask: Sendable {
     public let commands: [PageCommand]
     public let luminosity: Bool
     @_spi(PDFRendering) public let transfer: PDFMaskTransfer?
-    let hasCompositeGlyphs: Bool
+    let hasTextClip: Bool
+    let procedureRanges: [Int: Int]
 }
 
 extension Interpreter {
@@ -190,10 +191,13 @@ extension Interpreter {
         }
         let saved = state, backdrop = needsBackdrop, stencil = type3Stencil
         let first = commands.count, text = glyphs.count, span = spans.count
-        let composites = compositeMaskGlyphs
+        let clips = maskTextClips
+        let savedProcedures = procedureRanges
+        procedureRanges = [:]
         maskDepth += 1
         defer {
             maskDepth -= 1
+            procedureRanges = savedProcedures
             state = saved
             needsBackdrop = backdrop
             type3Stencil = stencil
@@ -211,8 +215,11 @@ extension Interpreter {
         }
         try object(form, resources, depth)
         let id = masks.count
+        // Mask commands are detached from the parent stream. Keep each
+        // composite glyph atomic in the new, zero-based command array.
+        let ranges = Dictionary(uniqueKeysWithValues: procedureRanges.map { ($0.key - first, $0.value - first) })
         masks.append(PDFSoftMask(commands: Array(commands[first...]), luminosity: mode == "Luminosity",
-                                 transfer: transfer, hasCompositeGlyphs: composites != compositeMaskGlyphs))
+                                 transfer: transfer, hasTextClip: clips != maskTextClips, procedureRanges: ranges))
         return id
     }
 }

@@ -121,7 +121,7 @@ final class Interpreter {
     var masks = [PDFSoftMask]()
     var transferBudget = PDFMaskTransfer.Budget()
     var maskDepth = 0
-    var compositeMaskGlyphs = 0
+    var maskTextClips = 0
     var maskSamples = [Stream: Data]()
     var stencilImages = [StencilImage: ImageID]()
     var procedures = [Stream: Type3Font.Body]()
@@ -272,7 +272,7 @@ final class Interpreter {
                         }
                         // PDF widths, descriptor metrics and text advances are already in text space.
                         var t = font.outlineTransform.concatenating(textPlacement)
-                        if maskDepth > 0, clips || font.type3 != nil { compositeMaskGlyphs += 1 }
+                        if maskDepth > 0, clips { maskTextClips += 1 }
                         if let type3 = font.type3 {
                             if visible {
                                 try drawProcedure(font, type3, code: code, transform: t, resources: resources, depth: depth)
@@ -303,7 +303,6 @@ final class Interpreter {
                         // stroking and native export freeze its pixels and geometry together.
                         let freezeBitmap = outline == nil && (vector || scale == nil) && (visible || clips)
                         if freezeBitmap {
-                            if maskDepth > 0 { compositeMaskGlyphs += 1 }
                             try flushInk()
                             let source = try require(font.source)
                             outlines.faces[face] = FontFace(id: face, metrics: font.metrics)
@@ -328,7 +327,7 @@ final class Interpreter {
                                 try appendDrawing(.path(GraphicsCG.path(path), paint), space: pen.space)
                             }
                             // Redact fill and stroke together, including their transparency groups.
-                            if commands.count > first, scale == nil, maskDepth == 0, type3Stencil == nil {
+                            if commands.count > first, scale == nil, type3Stencil == nil {
                                 procedureRanges[first] = commands.count
                             }
                         }

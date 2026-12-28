@@ -335,6 +335,15 @@ if shutil.which("pdftotext"):
     assert subprocess.check_output(["pdftotext", str(path), "-"]).strip() == b"BA"
 print("Verified vector shadings and removed source text resources")
 
+mask_glyphs = ["mask-type3.pdf"] + [f"mask-strike-{mode}-{state}.pdf"
+                                    for mode in ("Alpha", "Luminosity") for state in ("kept", "edge", "hit")]
+for filename in mask_glyphs:
+    path = Path(sys.argv[1]) / filename
+    doc = subprocess.check_output(["qpdf", "--json", str(path)])
+    assert all(key not in doc for key in (b'"/Font"', b'"/CharProcs"', b'"/FontFile2"', b'"/Image"',
+                                          b'"/SMask"', b'"/Prev"')), path
+print("Verified removal of Type 3 and bitmap glyph resources from redacted soft masks")
+
 for kind in ("simple", "cid"):
     for state in ("kept", "removed"):
         path = Path(sys.argv[1]) / f"strike-{kind}-{state}.pdf"

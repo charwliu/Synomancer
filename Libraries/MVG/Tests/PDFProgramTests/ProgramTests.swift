@@ -168,6 +168,39 @@ final class ProgramTests: XCTestCase {
                     let ink = try await counts(blank)
                     XCTAssertEqual(ink.red + ink.blue + ink.black, 0, "mode \(mode)")
                 }
+                for mode in ["Alpha", "Luminosity"] {
+                    let backdrop = mode == "Luminosity" ? "1 g 8 10 80 60 re f" : ""
+                    let body = "\(backdrop) 2 w BT /F 16 Tf 2 Tr 20 30 Td \(a) Tj ET"
+                    let source = fixture("q /M gs 0 g 8 10 80 60 re f Q",
+                        annotation: "/Resources << /ExtGState << /M << /SMask << /S /\(mode) /G 10 0 R >> >> >> >>",
+                        font: font, cid: cid, extraObjects: ["""
+                        << /Type /XObject /Subtype /Form /BBox [8 10 88 70] /Length \(body.utf8.count)
+                        /Resources << /Font << /F 6 0 R >> >>
+                        /Group << /S /Transparency /I true /CS /DeviceRGB >> >>
+                        stream
+                        \(body)
+                        endstream
+                        """])
+                    let masked = try program(source)
+                    XCTAssertTrue(masked.procedureRanges.isEmpty)
+                    XCTAssertEqual(masked.masks.first?.procedureRanges.count, 1)
+                    // A cut only touching the stroke must also discard the image.
+                    for (label, cut) in [("kept", outside), ("edge", CGRect(x: 19.2, y: 36, width: 0.25, height: 1)),
+                                         ("hit", hit)] {
+                        let clean = try redact(source, cut)
+                        let scene = try program(clean)
+                        XCTAssertTrue(scene.masks.isEmpty && scene.resources.images.isEmpty && scene.glyphs.isEmpty)
+                        let page = try await PDFMetalDocument(data: clean).pageImage(page: 1, width: 160)
+                        let pixels = try XCTUnwrap(page.dataProvider?.data) as Data
+                        func value(_ x: Int) -> Int { Int(pixels[((70 - 36) * 320 + (x - 8) * 2) * 4]) }
+                        let center = mode == "Alpha" ? 0 : 179
+                        XCTAssertEqual(value(29), label == "kept" ? center : 255, accuracy: 2)
+                        XCTAssertEqual(value(44), mode == "Alpha" ? 255 : 0)
+                        if cid, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                            try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-strike-\(mode)-\(label).pdf"))
+                        }
+                    }
+                }
                 let renderer = try PDFMetalDocument(data: data)
                 for width: CGFloat in [160, 1440] {
                     let rendered = try await renderer.pageImage(page: 1, width: width)
@@ -1805,13 +1838,15 @@ final class ProgramTests: XCTestCase {
     private func type3Sample(_ text: String, rotation: Int = 0,
                              first: String = "6 0 0 0 5 7 d1 0 0 1 7 re f 4 0 1 7 re f",
                              second: String = "6 0 d0 0 0 1 rg 0 0 5 7 re f",
-                             matrix: String = ".1 0 0 .1 0 0", nested: Bool = false) -> Data {
+                             matrix: String = ".1 0 0 .1 0 0", nested: Bool = false, masked: Bool = false) -> Data {
         func body(_ content: String, fields: String = "") -> String {
             "<< \(fields) /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"
         }
         let inner = nested ? "/Font << /T 10 0 R /Inner << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >>" : ""
-        return fixture("1 0 0 rg BT /T 20 Tf 16 30 Td \(text) ET 66 30 4 14 re f",
-            rotation: rotation, annotation: "/Resources << /Font << /T 10 0 R >> >>", extraObjects: [
+        let ink = "1 0 0 rg BT /T 20 Tf 16 30 Td \(text) ET 66 30 4 14 re f"
+        let ext = masked ? "/ExtGState << /M << /SMask << /S /Alpha /G 17 0 R >> >> >>" : ""
+        return fixture(masked ? "q /M gs 8 10 80 60 re f Q" : ink,
+            rotation: rotation, annotation: "/Resources << /Font << /T 10 0 R >> \(ext) >>", extraObjects: [
                 """
                 << /Type /Font /Subtype /Type3 /Name /T /FontBBox [0 -2 6 7] /FontMatrix [\(matrix)]
                 /Encoding << /Type /Encoding /Differences [65 /A /B /C /D] >>
@@ -1824,7 +1859,32 @@ final class ProgramTests: XCTestCase {
                 body("6 0 0 0 5 7 d1 5 0 0 7 0 0 cm BI /W 3 /H 2 /IM true /D [1 0] ID EI EI"),
                 body("4 beginbfchar <41> <0041> <42> <0042> <43> <0043> <44> <0044> endbfchar"),
                 body("45 49>", fields: "/Type /XObject /Subtype /Image /Width 3 /Height 2 /ImageMask true /Decode [1 0] /Filter /ASCIIHexDecode")
-            ])
+            ] + (masked ? [body(ink, fields: """
+                /Type /XObject /Subtype /Form /BBox [8 10 88 70] /Resources << /Font << /T 10 0 R >> >>
+                /Group << /S /Transparency /I true /CS /DeviceRGB >>
+                """)] : []))
+    }
+
+    @MainActor func testType3MaskWholeGlyphRedaction() async throws {
+        let source = type3Sample("(AB) Tj", masked: true)
+        let parsed = try program(source)
+        XCTAssertTrue(parsed.procedureRanges.isEmpty)
+        XCTAssertEqual(parsed.masks.first?.procedureRanges.count, 2)
+        let cut = CGRect(x: 16.5, y: 36, width: 0.5, height: 1)
+        let clean = try PDFRedactedCopy(source: source, pageCount: 1, regions: [1: [cut]], style: .erase).data
+        let result = try program(clean)
+        XCTAssertTrue(result.masks.isEmpty && result.glyphs.isEmpty && result.resources.images.isEmpty)
+        for data in [source, clean] {
+            let page = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 160)
+            let pixels = try XCTUnwrap(page.dataProvider?.data) as Data
+            func value(_ x: Int) -> UInt8 { pixels[((70 - 36) * 320 + (x - 8) * 2) * 4] }
+            XCTAssertEqual(value(25), data == source ? 0 : 255)
+            XCTAssertEqual(value(31), 0)
+            XCTAssertEqual(value(68), 0)
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-type3.pdf"))
+        }
     }
 
     @MainActor func testType3TextGeometryMetalAndEditing() async throws {

@@ -153,6 +153,34 @@ extension PageProgram {
             let stroke = try paint.style.map { try strokePath(path, $0, space) }
             return (path, stroke, path.boundingBoxOfPath.union(stroke?.boundingBoxOfPath ?? .null))
         }
+        func procedureBounds(_ items: ArraySlice<PageCommand>) throws -> CGRect {
+            // Use the actual painted geometry, not a possibly inaccurate FontBBox.
+            var bounds = CGRect.null
+            for item in items {
+                try Task.checkCancellation()
+                let (drawing, space) = item.drawing
+                switch drawing {
+                case .transformedStroke: throw PDFUnsupported("nested stroke space")
+                case .path(let elements, let paint):
+                    let path = try GraphicsCG.path(elements)
+                    var box = path.boundingBoxOfPath
+                    if let pen = paint.style {
+                        box = try box.union(strokePath(path, pen, space).boundingBoxOfPath)
+                    }
+                    bounds = bounds.union(box)
+                case .image(_, let transform, _):
+                    bounds = try bounds.union(CGRect(x: 0, y: 0, width: 1, height: 1)
+                        .applying(GraphicsCG.transform(transform)))
+                case .text(let run, let paint):
+                    for glyph in run.glyphs {
+                        bounds = try bounds.union(glyphPaths(glyph, run, paint, space).2)
+                    }
+                case .beginSoftMask, .endSoftMask: break
+                case .save, .restore, .clip, .beginTransparency, .endTransparency: break
+                }
+            }
+            return bounds
+        }
         func paintCommand(_ item: PageCommand, in clip: CGRect) throws {
             let (command, space) = item.drawing
             switch command {
@@ -319,7 +347,7 @@ extension PageProgram {
             }
             var builder = RedactionMask(paper: paper, luminosity: mask.luminosity, budget: budget)
             let result = try builder.resolve(mask, cuts: masks, nested: resolved, resources: resources,
-                                             stroke: strokePath, glyph: glyphPaths)
+                                             stroke: strokePath, glyph: glyphPaths, procedureBounds: procedureBounds)
             budget = result.remaining
             resolved[id] = result.mask
             return result.mask
@@ -333,30 +361,7 @@ extension PageProgram {
                 budget -= 1
                 guard budget >= 0 else { throw PDFUnsupported("redaction command budget") }
                 if !masks.isEmpty, let end = procedureRanges[currentIndex] {
-                    // Use the actual painted geometry, not a possibly inaccurate FontBBox.
-                    var bounds = CGRect.null
-                    for item in commands[currentIndex..<end] {
-                        let (drawing, space) = item.drawing
-                        switch drawing {
-                        case .transformedStroke: throw PDFUnsupported("nested stroke space")
-                        case .path(let elements, let paint):
-                            let path = try GraphicsCG.path(elements)
-                            var box = path.boundingBoxOfPath
-                            if let pen = paint.style {
-                                box = try box.union(strokePath(path, pen, space).boundingBoxOfPath)
-                            }
-                            bounds = bounds.union(box)
-                        case .image(_, let transform, _):
-                            bounds = try bounds.union(CGRect(x: 0, y: 0, width: 1, height: 1)
-                                .applying(GraphicsCG.transform(transform)))
-                        case .text(let run, let paint):
-                            for glyph in run.glyphs {
-                                bounds = try bounds.union(glyphPaths(glyph, run, paint, space).2)
-                            }
-                        case .beginSoftMask, .endSoftMask: break
-                        case .save, .restore, .clip, .beginTransparency, .endTransparency: break
-                        }
-                    }
+                    let bounds = try procedureBounds(commands[currentIndex..<end])
                     if !bounds.isNull, try !hits(bounds).isEmpty {
                         index = end
                         continue
