@@ -37,7 +37,7 @@ The two synthetic tests cover paired and self-closing tags, case, whitespace,
 nonempty elements, UTF-8 byte offsets and a filepos target inside the closing tag.
 Both passed with `swift test --package-path Libraries/EBook --filter KindlePageBreakTests`.
 
-## Window checks
+## Historical Quartz window checks
 
 A test-only entry point hosted the production `EBookSession.readingSurface`
 in an AppKit window. Single column, 760 × 900 points at 2×, instant page
@@ -66,7 +66,7 @@ the illustrated portrait on the second page.
 | Practical SQL | MOBI6 | 7 | 3 | 329829 | 0 |
 | The Master Money Blueprint | MOBI6 | 3 | 28 | 307865 | 0 |
 
-## Reproduction
+## Reproducing the current Metal window checks
 
 From a committed checkout with the local signing configuration, package cache,
 sibling kernstride checkout and macOS screen capture access, run the following
@@ -79,7 +79,9 @@ KINDLE_FILE="/path/to/original.mobi" KINDLE_SECTION=2 bash Tools/FixedPageQA/kin
 ```
 
 All eight focused tests passed. The script builds HEAD, prints its temporary
-workspace and saves four private PNGs and a log in results. Inspect the images
+workspace and saves eight private PNGs and a log in results. Run
+`python3 Tools/FixedPageQA/kindle_metrics.py /path/to/results` with Pillow
+and NumPy for the 2x measurements below. Inspect the images
 and compare page-1 with page-2 and page-3 respectively. For the 2× geometry
 above use ImageMagick from the results directory (exit 1 means pixels differ).
 
@@ -87,3 +89,107 @@ above use ImageMagick from the results directory (exit 1 means pixels differ).
 magick compare -metric AE -extract 1520x1800+0+64 page-1.png page-2.png null:
 magick compare -metric AE -extract 1520x1800+0+64 page-1.png page-3.png null:
 ```
+
+## HB and Metal screen migration · 2026-12-28
+
+The test used the same original files, zero-based sections and window geometry
+listed above. The baseline was the Quartz reader at the MOBI6 fix, before the
+screen migration. Both used local Release QA builds, fresh libraries, the same
+font resources and HarfBuzz. The QA archive kept the prior library revisions
+apart from the MOBI6 fix and the changed reader and artwork files. The signed
+application was built separately from 64615a58 plus the production changes.
+No original books, screenshots or temporary libraries are distributed.
+
+The new reader requires Metal for EPUB, AZW3, dual-format KF8 and MOBI6.
+It retains Kindle flow preferences. AppKit and UIKit handle interaction.
+The turn effect can composite an image of the Metal frame, but cannot redraw
+the text with Quartz. Cover generation and offscreen reference tests can
+still use the system renderer. Expanded tables and formulas use Metal.
+The eight originals cover reflow, not every fixed-layout or animated book.
+
+### Same-section turns
+
+For each book we captured pages 1 and 2, returned, dragged, cleared the
+selection, then alternated eight instant forward/back turns with 120 ms
+between measurements. Each measurement starts at session arrow dispatch
+and ends when a ScreenCaptureKit window image matches the expected page
+on a 17 px sample grid. This includes capture and comparison time. It is
+an upper bound on visible response, not a GPU timer or physical input
+latency. All 64 Metal turns matched at the first capture. This method
+cannot distinguish small differences below the capture interval.
+The initial AppKit-only Metal experiment produced blank frames because
+the host lacked an active SwiftUI scene. Those runs were discarded.
+The host now supplies the active phase and rejects blank or identical targets.
+
+Each cell lists **Quartz / Metal**. Footprint is the highest task physical
+footprint sampled before or after each window capture during the timed loop.
+It includes the QA host, font caches and graphics allocations. It is neither
+continuous peak telemetry nor a measure of GPU memory alone.
+
+| Original | Median ms | Peak sample MiB | Edge score |
+| --- | ---: | ---: | ---: |
+| 历史深处的民国壹晚清 | 32.50 / 35.07 | 1535.1 / 1477.5 | 133.76 / 134.44 |
+| Financially Forward | 33.87 / 33.91 | 1586.1 / 1571.3 | 137.17 / 135.18 |
+| 大明王朝的七张面孔 | 36.16 / 34.46 | 1741.4 / 1483.1 | 133.43 / 134.50 |
+| 国富论 | 34.48 / 33.24 | 1457.6 / 1690.3 | 135.94 / 136.86 |
+| 14 Habits | 34.48 / 34.00 | 1552.3 / 1529.1 | 133.99 / 134.94 |
+| Automate the Boring Stuff | 34.43 / 34.92 | 1473.9 / 1659.9 | 136.91 / 134.41 |
+| Practical SQL | 34.35 / 34.54 | 1474.2 / 1419.5 | 133.45 / 134.46 |
+| The Master Money Blueprint | 32.66 / 34.52 | 1624.6 / 1602.2 | 133.19 / 134.24 |
+
+Across 64 turns per build the median was 34.12 / 34.35 ms, P95 was
+38.48 / 36.21 ms and maximum was 70.70 / 38.14 ms. Median sampled peak
+across books was 1543.7 / 1550.2 MiB. These numbers do not establish a
+general speed or memory improvement. Two illustrated books had noticeably
+higher Metal samples despite similar response times.
+
+### Text and selection
+
+The edge score is the sum of squared horizontal green-channel differences
+divided by the sum of absolute differences. It uses the bottom half of the
+first section page, or the full page when the lower half has fewer than
+1000 dark pixels. Higher values indicate stronger transitions. Artwork,
+glyph weights and antialiasing affect this proxy. It does not establish a
+universal sharpness advantage.
+
+The session started a two-unit selection one third into the page and extended
+it 15 times at 25 ms intervals to 32 logical units. All 120 intermediate
+ranges matched per build. This exercises the drag callbacks, not physical
+mouse event delivery. The final drag, clear, saved green mark and removed
+mark were checked at native resolution. The mark test dismisses the transient
+selection immediately after saving, matching the desktop menu.
+
+On white paper, the old translucent fill shifted median dark stroke RGB
+from (31,31,31) to (122,97,36) in all eight books. The same shift occurred
+on Metal before the overlay fix. Multiply blending now keeps drag ink
+at (31,28,20). Saved green marks left it at (31,31,31) across all eight.
+No changed pixels were found outside the selected rows plus a one-pixel
+antialias margin. Clear, back and removal each reproduced the original
+content exactly. Dark paper uses screen blending to preserve light ink.
+These measurements cover the light theme only.
+
+The QA host also injected an unavailable Metal device for each original
+and required a Metal error with no active layout. This is an injected failure,
+not a test on hardware lacking Metal. Twelve focused package tests passed,
+including native container checks and Metal rendering of cropped table tiles,
+vector formulas and image formulas in horizontal and vertical layouts.
+
+### Illustrated-book memory follow-up
+
+A separate diagnostic run replaced screenshot polling **during the turn loop**
+with a 160 ms wait and a footprint sample after each of 40 alternating turns.
+It retained the same setup and initial capture sequence. All three books
+alternated between the expected page indices. Numbers below are MiB.
+
+| Title | Before loop | First eight high | Last eight high | End |
+| --- | ---: | ---: | ---: | ---: |
+| 历史深处的民国壹晚清 | 1464.3 | 1473.4 | 1463.0 | 1463.0 |
+| 国富论 | 1439.6 | 1682.6 | 1688.0 | 1652.3 |
+| Automate the Boring Stuff | 1367.5 | 1622.9 | 1623.2 | 1598.9 |
+
+The two illustrated samples still showed a step up during the first eight
+turns without screenshot polling. The final eight stayed within 6 MiB of
+the first eight. A separate vmmap sample for 国富论 showed dirty memory in
+`owned unmapped (graphics)` moving from 262.7 to 470.7 MiB. This does not
+identify a specific allocation or prove a leak. The additional footprint
+remains a limitation. This diagnostic did not measure display latency.

@@ -65,17 +65,16 @@ struct FormulaReader: App {
         let name = highlighting ? "highlight" : "metal"
         let dir = URL.cachesDirectory.appending(path: "Formula")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let initialDraws = FormulaProbe.draws
         let initialPresents = FormulaProbe.presented
         func capture(_ phase: String) throws {
-            guard FormulaProbe.covered, FormulaProbe.page?.hasMetalSurface == true,
-                  FormulaProbe.draws == initialDraws, initialPresents > 0,
+            guard FormulaProbe.page?.hasMetalSurface == true,
+                  initialPresents > 0,
                   (phase == "saved" || phase == "underline" ? FormulaProbe.presented > initialPresents : FormulaProbe.presented == initialPresents) else { throw CocoaError(.fileReadCorruptFile) }
             let image = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
                 window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
             }
             try image.pngData()?.write(to: dir.appending(path: name + "-" + phase + ".png"))
-            print("FORMULA stage=\(phase) page=\(index) origin=\(origin) cursor=\(String(describing:reader.readingCursor?.offset)) selection=\(String(describing:reader.selection)) draws=\(FormulaProbe.draws) metal=\(FormulaProbe.page?.hasMetalSurface == true) covered=\(FormulaProbe.covered) presented=\(FormulaProbe.presented)")
+            print("FORMULA stage=\(phase) page=\(index) origin=\(origin) cursor=\(String(describing:reader.readingCursor?.offset)) selection=\(String(describing:reader.selection)) metal=\(FormulaProbe.page?.hasMetalSurface == true) presented=\(FormulaProbe.presented)")
         }
         try capture("initial")
         page.formulaTap(origin)
@@ -129,8 +128,6 @@ struct FormulaReader: App {
 
 @MainActor final class FormulaProbe: NSObject {
     static var page: EBookPageView?
-    static var covered = false
-    static var draws = 0
     static var callbacks = 0
     static var presented = 0
     var i = 0

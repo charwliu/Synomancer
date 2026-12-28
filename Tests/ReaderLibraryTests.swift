@@ -17177,7 +17177,6 @@ struct ReaderLibraryTests {
         let first = session.layout!
         var body = EBookPageView(layout: first, index: 0)
         body.overlaysSelection = true
-        body.metalOnly = true
         var drag = body
         drag.readingCaret = CGRect(x: 15, y: 24, width: 2, height: 16)
         precondition(drag.updateKind(comparedTo: body) == .unchanged)

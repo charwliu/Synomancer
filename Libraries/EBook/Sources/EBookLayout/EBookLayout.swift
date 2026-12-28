@@ -3586,10 +3586,66 @@ public final class EBookLayout {
         } else {
             columns = page.columns
         }
-        var hasInlineObjects = page.image != nil || page.followingIllustration != nil
+        let hasInlineObjects = page.image != nil || page.followingIllustration != nil
             || !page.spanningImages.isEmpty || !page.floatingImages.isEmpty
         if let image = page.image { try appendArtworkImage(image, to: &builder) }
-        var hasHBText = false
+        let ink = try appendColumns(columns, to: &builder, screenTransform: screenTransform, allowsVertical: allowsVertical)
+        if dedicated != nil { builder.commands.append(.restore) }
+        for image in page.spanningImages {
+            try appendArtworkImage(.init(reference: image.reference, rect: image.rect), to: &builder)
+        }
+        if let image = page.followingIllustration { try appendArtworkImage(image.placement, to: &builder) }
+        let body = EBookPageArtwork.Body(layoutScope: artworkScope, page: index, tableOnly: tableContent != nil,
+                                         offset: tableViewport?.scrollOffset, range: bodyStart..<builder.commands.count,
+                                         baselines: ink.baselines, columnInk: ink.columnInk)
+        if let rubyMatch {
+            for rect in rubySearchRects(for: rubyMatch, onPage: index) {
+                let visible = tableViewport?.pageRect(rect) ?? rect
+                if !visible.isEmpty { try builder.fill(LayoutDecoration.selectionInk, in: visible) }
+            }
+        }
+        guard ink.hasContent || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
+        let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: nil, body: body)
+        return (artwork, selectedRects, highlightRects)
+    }
+
+    package func tableArtwork(_ table: EBookTableLayout.Fragment, crop: Rect2D, pixels: Affine2D) throws -> EBookPageArtwork {
+        var builder = EBookPageArtwork.Builder()
+        builder.positionedRuns = [:]
+        try builder.fill(EBookTypography.background(configuration.appearance.theme), in: crop)
+        let page = TablePage(fragment: table, whole: table, frame: crop)
+        let viewport = TableViewport(frame: crop, contentOrigin: .zero, scrollOffset: 0)
+        try appendTableGrid(page, viewport: viewport, to: &builder)
+        let columns = table.cells.filter { $0.rect.intersects(crop) }.map { Column(bounds: $0.rect, lines: $0.lines) }
+        _ = try appendColumns(columns, to: &builder, screenTransform: pixels, allowsVertical: true)
+        return try builder.finish(bounds: crop, paper: crop)
+    }
+
+    package func formulaArtwork(_ item: EmbeddedFormula) throws -> EBookPageArtwork {
+        let bounds = Rect2D(origin: .zero, size: item.size)
+        var builder = EBookPageArtwork.Builder()
+        try builder.fill(EBookTypography.background(configuration.appearance.theme), in: bounds)
+        try appendFormula(item, scale: 1, to: &builder)
+        return try builder.finish(bounds: bounds, paper: bounds)
+    }
+
+    private func appendFormula(_ item: EmbeddedFormula, scale: Double, to builder: inout EBookPageArtwork.Builder) throws {
+        switch item.drawing {
+        case .math(let math):
+            try math.appendArtwork(to: &builder, baseline: Point2D(x: 0, y: item.ascent * scale), scale: scale)
+        case .image(let reference):
+            let size = Size2D(width: item.width * scale, height: item.size.height * scale)
+            try appendArtworkImage(.init(reference: reference, rect: Rect2D(origin: .zero, size: size)),
+                                   to: &builder, followsTheme: false)
+        }
+    }
+
+    private func appendColumns(_ columns: [Column], to builder: inout EBookPageArtwork.Builder,
+                               screenTransform: Affine2D, allowsVertical: Bool) throws
+        -> (hasContent: Bool, baselines: [Double], columnInk: [Range<Int>]) {
+        typealias ArtworkError = EBookPageArtwork.ArtworkError
+        let verticalProse = writingMode != .horizontal
+        var hasHBText = false, hasInlineObjects = false
         var columnInk = [Range<Int>]()
         var baselines = [Double]()
         for column in columns {
@@ -3657,15 +3713,7 @@ public final class EBookLayout {
                 for placement in row.formulas {
                     let item = placement.item
                     builder.commands += [.save, .transform(placement.transform)]
-                    switch item.drawing {
-                    case .math(let math):
-                        let baseline = Point2D(x: 0, y: item.ascent * item.pageScale)
-                        try math.appendArtwork(to: &builder, baseline: baseline, scale: item.pageScale)
-                    case .image(let reference):
-                        let size = Size2D(width: item.width * item.pageScale, height: item.size.height * item.pageScale)
-                        try appendArtworkImage(.init(reference: reference, rect: Rect2D(origin: .zero, size: size)),
-                                               to: &builder, followsTheme: false)
-                    }
+                    try appendFormula(item, scale: item.pageScale, to: &builder)
                     builder.commands.append(.restore)
                 }
                 for image in row.images { try appendArtworkImage(image, to: &builder) }
@@ -3673,23 +3721,7 @@ public final class EBookLayout {
             hasInlineObjects = hasInlineObjects || !inlineObjects.isEmpty
             builder.commands.append(.restore)
         }
-        if dedicated != nil { builder.commands.append(.restore) }
-        for image in page.spanningImages {
-            try appendArtworkImage(.init(reference: image.reference, rect: image.rect), to: &builder)
-        }
-        if let image = page.followingIllustration { try appendArtworkImage(image.placement, to: &builder) }
-        let body = EBookPageArtwork.Body(layoutScope: artworkScope, page: index, tableOnly: tableContent != nil,
-                                         offset: tableViewport?.scrollOffset, range: bodyStart..<builder.commands.count,
-                                         baselines: baselines.map { Double($0) }, columnInk: columnInk)
-        if let rubyMatch {
-            for rect in rubySearchRects(for: rubyMatch, onPage: index) {
-                let visible = tableViewport?.pageRect(rect) ?? rect
-                if !visible.isEmpty { try builder.fill(LayoutDecoration.selectionInk, in: visible) }
-            }
-        }
-        guard hasHBText || hasInlineObjects || !tables.isEmpty else { throw ArtworkError.unsupported }
-        let artwork = try builder.finish(bounds: bounds, paper: bounds, fonts: nil, body: body)
-        return (artwork, selectedRects, highlightRects)
+        return (hasHBText || hasInlineObjects, baselines, columnInk)
     }
 
     private func appendTableGrid(_ table: TablePage, viewport: TableViewport?, to builder: inout EBookPageArtwork.Builder) throws {

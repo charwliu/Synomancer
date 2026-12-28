@@ -106,3 +106,23 @@ import EBookLayout
         highlightBoxes = capture.highlightBoxes.map(viewport.localRects)
     }
 }
+
+/// Immutable display list for a magnified formula or a visible slice of a table.
+@_spi(Reader) public struct EBookDetailSnapshot: Sendable {
+    package let surface: EBookArtworkSurface
+
+    public init(layout: EBookLayout, table: EBookTableLayout.Fragment, crop: Rect2D, pixelsPerPoint scale: Double) throws {
+        let bounds = Rect2D(x: 0, y: 0, width: table.width, height: table.height)
+        let viewport = try EBookArtworkSurface.Viewport(bounds: bounds, crop: crop, pixelsPerPoint: scale)
+        let pixels = Affine2D(a: scale, b: 0, c: 0, d: scale,
+                              tx: -viewport.crop.minX * scale, ty: -viewport.crop.minY * scale)
+        let artwork = try layout.tableArtwork(table, crop: viewport.crop, pixels: pixels)
+        surface = EBookArtworkSurface(artwork: artwork, viewport: viewport)
+    }
+
+    public init(layout: EBookLayout, formula: EBookLayout.EmbeddedFormula, pixelsPerPoint: Double) throws {
+        let bounds = Rect2D(origin: .zero, size: formula.size)
+        let viewport = try EBookArtworkSurface.Viewport(bounds: bounds, crop: nil, pixelsPerPoint: pixelsPerPoint)
+        surface = try EBookArtworkSurface(artwork: layout.formulaArtwork(formula), viewport: viewport)
+    }
+}

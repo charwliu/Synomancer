@@ -9,7 +9,7 @@ import ScreenCaptureKit
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 900),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.title = "Kindle QA"
-        window.contentView = NSHostingView(rootView: KindleReader().frame(width: 760, height: 900))
+        window.contentView = NSHostingView(rootView: KindleReader().environment(\.scenePhase, .active).frame(width: 760, height: 900))
         window.center()
         window.makeKeyAndOrderFront(nil)
         app.activate(ignoringOtherApps: true)
@@ -42,10 +42,17 @@ private struct KindleReader: View {
         print("START", size)
         let library = ReaderLibrary(root: folder.appending(path: "Library"))
         UserDefaults.standard.set(false, forKey: "readerCloudSyncEnabled")
-        UserDefaults.standard.set(false, forKey: "EBookMetalEnabled")
         let book = try await library.importBook(from: file)
         print("BOOK", book.format, size)
         guard book.epubRevisionID == nil else { throw CocoaError(.fileReadCorruptFile) }
+        let unsupported = EBookSession(library: library, readingLease: nil, metalAvailable: { false })
+        await unsupported.open(file: file, book: book, edition: nil, initialPosition: nil, appearance: .init(),
+                               location: { _, _, _ in }, restored: nil, external: { _ in })
+        guard !unsupported.ready, unsupported.layout == nil, unsupported.error?.contains("Metal") == true else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        unsupported.stop()
+        print("NO_METAL rejected")
         let reader = EBookSession(library: library, readingLease: nil)
         defer { reader.stop() }
         reader.setViewport(size)
@@ -57,6 +64,24 @@ private struct KindleReader: View {
         guard reader.ready else { throw CocoaError(.fileReadUnknown) }
         session = reader
         NSApp.activate(ignoringOtherApps: true)
+        let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        guard let window = content.windows.first(where: { $0.owningApplication?.processID == getpid() && $0.title == "Kindle QA" }) else { throw CocoaError(.fileNoSuchFile) }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let config = SCStreamConfiguration()
+        config.width = Int(window.frame.width * CGFloat(filter.pointPixelScale))
+        config.height = Int(window.frame.height * CGFloat(filter.pointPixelScale))
+        config.showsCursor = false
+        config.ignoreShadowsSingleWindow = true
+        func capture() async throws -> CGImage {
+            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        }
+        func save(_ frame: CGImage, _ name: String) throws {
+            guard let png = NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:]) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            try png.write(to: folder.appending(path: name + ".png"))
+        }
+        var references = [[UInt8]]()
         var origin: (Int, Int)?
         for step in 0...3 {
             if step == 1 { try await reader.kindleProbe(section: env["KINDLE_SECTION"].flatMap(Int.init)) }
@@ -70,19 +95,85 @@ private struct KindleReader: View {
             if let origin, step > 1, (location == origin) != (step == 3) {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
-            guard let window = content.windows.first(where: { $0.owningApplication?.processID == getpid() && $0.title == "Kindle QA" }) else { throw CocoaError(.fileNoSuchFile) }
-            let filter = SCContentFilter(desktopIndependentWindow: window)
-            let config = SCStreamConfiguration()
-            config.width = Int(window.frame.width * CGFloat(filter.pointPixelScale))
-            config.height = Int(window.frame.height * CGFloat(filter.pointPixelScale))
-            config.showsCursor = false
-            config.ignoreShadowsSingleWindow = true
-            let frame = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            guard let png = NSBitmapImageRep(cgImage: frame).representation(using: .png, properties: [:]) else {
-                throw CocoaError(.fileWriteUnknown)
+            if step == 0 { print("METAL", reader.requiresMetal) }
+            let frame = try await capture()
+            try save(frame, "page-\(step)")
+            if step == 1 || step == 2 { references.append(try samples(frame)) }
+        }
+        guard references.count == 2, references[0] != references[1],
+              references.allSatisfy({ $0.filter { $0 < 160 }.count > 40 }) else {
+            print("EMPTY OR IDENTICAL PAGES")
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        guard let layout = reader.layout, let range = layout.logicalRange(onPage: reader.pageIndex),
+              range.count > 80 else { throw CocoaError(.fileReadUnknown) }
+        let start = range.lowerBound + range.count / 3
+        reader.beginSpineSelection(start..<start + 2, on: layout)
+        for length in stride(from: 4, through: 32, by: 2) {
+            reader.extendSpineSelection(to: start + length, on: layout)
+            try await Task.sleep(for: .milliseconds(25))
+            guard reader.selectionRange(in: layout) == start..<start + length else {
+                throw CocoaError(.fileReadCorruptFile)
             }
-            try png.write(to: folder.appending(path: "page-\(step).png"))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        try save(try await capture(), "drag")
+        reader.cancelSpineSelection()
+        try await Task.sleep(for: .milliseconds(300))
+        try save(try await capture(), "clear")
+        let initial = footprint()
+        var peak = initial
+        for turn in 0..<8 {
+            let startTime = CACurrentMediaTime()
+            reader.turnWithArrow(turn.isMultiple(of: 2))
+            let expected = references[1 - turn % 2]
+            var attempts = 0
+            while true {
+                let actual = try samples(await capture())
+                let elapsed = (CACurrentMediaTime() - startTime) * 1000
+                peak = max(peak, footprint())
+                attempts += 1
+                guard actual.count == expected.count, elapsed < 3000 else { throw CocoaError(.fileReadUnknown) }
+                if actual == expected {
+                    print("TURN", turn, elapsed, attempts)
+                    break
+                }
+            }
+            try await Task.sleep(for: .milliseconds(120))
+        }
+        print("MEMORY", initial, peak, footprint())
+        reader.select(start..<start + 32, on: layout)
+        reader.addTextMark(color: .green)
+        reader.dismissSelection()
+        try await Task.sleep(for: .milliseconds(600))
+        guard let mark = reader.marks.first, mark.color == .green else { throw CocoaError(.fileWriteUnknown) }
+        try save(try await capture(), "green")
+        reader.removeTextMark(mark)
+        try await Task.sleep(for: .milliseconds(600))
+        try save(try await capture(), "removed")
+    }
+
+    // Compare the window's content at fixed pixel positions, ignoring the title bar.
+    private func samples(_ image: CGImage) throws -> [UInt8] {
+        guard image.bitsPerPixel == 32, let data = image.dataProvider?.data,
+              let bytes = CFDataGetBytePtr(data) else { throw CocoaError(.fileReadUnknown) }
+        var values = [UInt8]()
+        for y in stride(from: image.height / 10, to: image.height, by: 17) {
+            for x in stride(from: 0, to: image.width, by: 17) {
+                values.append(bytes[y * image.bytesPerRow + x * 4 + 1])
+            }
+        }
+        return values
+    }
+}
+
+private func footprint() -> Int {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout.size(ofValue: info) / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) { pointer in
+        pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+            task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
         }
     }
+    return result == KERN_SUCCESS ? Int(info.phys_footprint) : 0
 }

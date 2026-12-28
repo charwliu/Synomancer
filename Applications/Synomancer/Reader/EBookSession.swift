@@ -212,7 +212,8 @@ final class EBookSession: ReaderReflowSession {
     #endif
     private var openingSection: Int?
     private var appearance = ReaderWebAppearance()
-    private(set) var requiresMetal = false
+    let requiresMetal = true
+    private var usesEPUBSettings = false
     private var fixedMagnification: CGFloat = 1
     private var zoomFocus: CGPoint?
     private var companionChapter: EBookChapter?
@@ -443,25 +444,23 @@ final class EBookSession: ReaderReflowSession {
         self.book = book
         let id = sessionID
         revision = edition?.file.fingerprint ?? book.id
-        requiresMetal = edition != nil || book.format == .epub
-        self.appearance = (requiresMetal ? appearance.resolvedForEPUB() : appearance).layoutSettings
-        if requiresMetal, !metalAvailable() {
-            error = String(localized: "Opening EPUB books requires a Metal device.")
+        usesEPUBSettings = edition != nil || book.format == .epub
+        self.appearance = (usesEPUBSettings ? appearance.resolvedForEPUB() : appearance).layoutSettings
+        if !metalAvailable() {
+            error = String(localized: "Opening this book requires a Metal device.")
             return
         }
-        if requiresMetal {
-            // Font discovery is process-wide, the Metal queue is per reader.
-            Task.detached(priority: .userInitiated) {
-                let start = ContinuousClock.now
-                EBookLayout.prepareSystemFonts()
-                EBookTiming.record("open.fonts", since: start)
-            }
-            openingRenderer = Task.detached(priority: .userInitiated) {
-                guard !Task.isCancelled else { return nil }
-                let start = ContinuousClock.now
-                defer { EBookTiming.record("open.metal", since: start) }
-                return try? EBookMetalPageRenderer.preparedForOpening()
-            }
+        // Font discovery is process-wide, the Metal queue is per reader.
+        Task.detached(priority: .userInitiated) {
+            let start = ContinuousClock.now
+            EBookLayout.prepareSystemFonts()
+            EBookTiming.record("open.fonts", since: start)
+        }
+        openingRenderer = Task.detached(priority: .userInitiated) {
+            guard !Task.isCancelled else { return nil }
+            let start = ContinuousClock.now
+            defer { EBookTiming.record("open.metal", since: start) }
+            return try? EBookMetalPageRenderer.preparedForOpening()
         }
         defer {
             if sessionID == id, error != nil || Task.isCancelled {
@@ -3245,7 +3244,7 @@ final class EBookSession: ReaderReflowSession {
 
     func applyAppearance(_ settings: ReaderWebAppearance) {
         guard let book else { return }
-        let settings = requiresMetal ? settings.resolvedForEPUB() : settings
+        let settings = usesEPUBSettings ? settings.resolvedForEPUB() : settings.layoutSettings
         let layoutSettings = settings.layoutSettings
         guard appearance != layoutSettings else { return }
         if !readOnly { appearanceStore.save(settings, for: book.generation) }

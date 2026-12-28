@@ -1771,9 +1771,15 @@ extension LayoutTests {
             let point = CGPoint(x: image.frame.midX, y: image.frame.midY)
             XCTAssertEqual(layout.imagePreview(at: point.bookPoint, onPage: 0)?.reference.path, filename)
         }
+        let detailRenderer = try EBookMetalPageRenderer.makeDefault()
         for item in [formula, fallbackImage] {
             let point = CGPoint(x: item.frame.midX, y: item.frame.midY)
             let hit = try XCTUnwrap(layout.formula(at: point.bookPoint, onPage: 0))
+            let detail = try EBookDetailSnapshot(layout: layout, formula: hit, pixelsPerPoint: 2)
+            let frame = try await detailRenderer.frame(detail)
+            XCTAssertEqual(frame.width, Int(ceil(hit.size.width * 2)))
+            let bytes = try frame.bgraBytes() as Data
+            XCTAssertTrue(bytes.contains { $0 < 180 }, "Empty formula detail")
             XCTAssertEqual(hit.formula.range, item.source)
         }
 
@@ -2012,6 +2018,14 @@ extension LayoutTests {
         let first = try XCTUnwrap(indices.first)
         let continuation = try XCTUnwrap(indices.dropFirst().first)
         let firstTable = try XCTUnwrap(layout.pages[first].table)
+        let whole = firstTable.whole
+        let tileHeight = min(100, whole.height / 2)
+        let detail = try EBookDetailSnapshot(layout: layout, table: whole,
+            crop: .init(x: 0, y: tileHeight, width: whole.width, height: tileHeight), pixelsPerPoint: 2)
+        let frame = try await metal.frame(detail)
+        XCTAssertEqual(frame.height, Int(ceil(tileHeight * 2)))
+        let bytes = try frame.bgraBytes() as Data
+        XCTAssertTrue(bytes.contains { $0 < 180 }, "Empty table detail tile")
         let nextTable = try XCTUnwrap(layout.pages[continuation].table)
         let header = try XCTUnwrap(firstTable.fragment.cells.first { layout.tableCellText($0) == (vertical ? "码头编号" : "Dock code") })
         for index in indices.dropFirst() {

@@ -11,10 +11,8 @@ extension EBookPageView {
     func formulaTap(_ point: CGPoint) { hit(point) }
 }
 SW
-sed -i '' '/func configure(_ next: EBookPageView, covered: Bool) {/a\
-            FormulaProbe.page = next; FormulaProbe.covered = covered
-/override func draw(_ rect: CGRect) {/a\
-            FormulaProbe.draws += 1
+sed -i '' '/func configure(_ next: EBookPageView) {/a\
+            FormulaProbe.page = next
 ' EBookPageView.swift
 sed -i '' '/private func updateFocus(at position: CGPoint, edgePosition: CGPoint) {/a\
         FormulaProbe.callbacks += 1

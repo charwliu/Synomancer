@@ -95,9 +95,7 @@ private final class ColumnBytes: @unchecked Sendable {
 @MainActor enum MotionCounters {
     static var targetFrame: ObjectIdentifier?
     static var firstShown: Double?
-    static var firstDraw = [String: Double]()
     static var metal = 0
-    static var native = 0
     static var pages = 0
     static var sharedPages = 0
     static var patches = 0
@@ -277,7 +275,6 @@ private func footprint() -> Int {
 
     func begin() {
         MotionCounters.metal = 0
-        MotionCounters.native = 0
         MotionCounters.starts = 0
         MotionCounters.liveTurns = 0
         MotionCounters.firstUpdates.removeAll()
@@ -309,7 +306,7 @@ private func footprint() -> Int {
         guard let maximum = gaps.last else { return }
         let span = ticks.last! - ticks.first!
         let travel = (locations.max() ?? 0) - (locations.min() ?? 0)
-        print("MOTION \(stage) span=\(span) ticks=\(ticks.count) p95=\(gaps[gaps.count * 95 / 100]) max=\(maximum) over25=\(gaps.filter { $0 > 25 }.count) missing=\(missing) travel=\(travel) changes=\(changes) worst=\(worst) peak=\(peak) current=\(footprint()) starts=\(MotionCounters.starts) metal=\(MotionCounters.metal) native=\(MotionCounters.native)")
+        print("MOTION \(stage) span=\(span) ticks=\(ticks.count) p95=\(gaps[gaps.count * 95 / 100]) max=\(maximum) over25=\(gaps.filter { $0 > 25 }.count) missing=\(missing) travel=\(travel) changes=\(changes) worst=\(worst) peak=\(peak) current=\(footprint()) starts=\(MotionCounters.starts) metal=\(MotionCounters.metal)")
     }
 
     func flags(_ layer: CALayer, at x: CGFloat) -> [(Int, Bool)] {
@@ -410,24 +407,23 @@ private func footprint() -> Int {
             let presented = MotionColumn.presented
             MotionCounters.targetFrame = nil
             MotionCounters.firstShown = nil
-            MotionCounters.firstDraw.removeAll()
             started = CACurrentMediaTime()
             reader.turnWithArrow(forward)
             try await Task.sleep(for: .milliseconds(rapid ? 150 : 800))
             // Chapter layout can occupy the main actor past the requested
             // dwell. Attribute a late presentation to the original command.
             while CACurrentMediaTime() - started < 6 {
-                let ready = metal ? MotionCounters.firstShown != nil : MotionCounters.firstDraw[address] != nil
+                let ready = MotionCounters.firstShown != nil
                 if ready && observed > 0 && address != origin { break }
                 try await Task.sleep(for: .milliseconds(10))
             }
             let outputs = MotionCounters.pages - pages
             let shown = MotionColumn.presented - presented
-            let completed = metal ? MotionCounters.firstShown : MotionCounters.firstDraw[address]
+            let completed = MotionCounters.firstShown
             let outputMS = ((completed ?? started) - started) * 1000
             print("BOOK turn step=\(step) address=\(address) ms=\(observed * 1000) gap=\(gap * 1000) peak=\(peak) outputs=\(outputs) shown=\(shown) outputMS=\(outputMS)")
             guard address != origin, observed > 0, outputMS > 0, reader.ready,
-                  metal ? outputs > 0 && shown > 0 : outputs == 0 && shown == 0 else {
+                  outputs > 0, shown > 0 else {
                 throw CocoaError(.fileReadUnknown)
             }
             if forward {

@@ -6,46 +6,14 @@ import EBookLayout
 import EBookStyles
 import SwiftUI
 
-enum ReaderPageRenderer {
-    private static let system = SystemPageRenderer()
-    static let display = EBookDisplayRenderer(system: system)
-
-    @discardableResult
-    static func drawPages(_ sheets: [EBookRenderSheet], in context: CGContext) -> Bool {
-        if sheets.count == 1, let sheet = sheets.first, sheet.clip == nil,
-           drawText(sheet.page, at: sheet.origin, in: context) { return true }
-        return display.draw(sheets, in: context)
-    }
-
-    static func drawText(_ page: EBookNativePage, at origin: CGPoint = .zero, scrollCrop: CGRect? = nil,
-                         in context: CGContext) -> Bool {
-        let transform = context.ctm
-        guard transform.b == 0, transform.c == 0, transform.a > 0, transform.a == abs(transform.d) else { return false }
-        do {
-            let snapshot: EBookTextPageSnapshot?
-            if page.tableOnly {
-                snapshot = try EBookTextPageSnapshot(page, pixelsPerPoint: transform.a)
-            } else if scrollCrop != nil {
-                snapshot = try EBookTextPageSnapshot(continuous: page, pixelsPerPoint: transform.a)
-            } else {
-                snapshot = try EBookTextPageSnapshot(paginatedInline: page, pixelsPerPoint: transform.a)
-            }
-            guard let snapshot, scrollCrop == nil || snapshot.crop == scrollCrop else { return false }
-            try system.draw(snapshot, at: origin, in: context)
-            return true
-        } catch {
-            return false
-        }
-    }
-}
-
+// Offscreen cover generation and reference-image tests only.
 extension EBookLayout {
     func draw(page index: Int, in context: CGContext, selection: Range<Int>? = nil,
               highlights: [Highlight] = [], rubyMatch: EBookChapter.RubySearchMatch? = nil,
               fillsPaper: Bool = true, tableOnly: Bool = false, origin: CGPoint = .zero) {
         let page = EBookNativePage(layout: self, index: index, selection: selection, highlights: highlights,
                                    rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: tableOnly)
-        ReaderPageRenderer.display.draw(EBookRenderSheet(page: page, origin: origin), in: context)
+        EBookDisplayRenderer(system: SystemPageRenderer()).draw(EBookRenderSheet(page: page, origin: origin), in: context)
     }
 }
 
@@ -66,7 +34,7 @@ struct EBookPageFrames: PreferenceKey {
     }
 }
 
-/// A native drawing surface for one page of a laid-out EPUB chapter.
+/// Interaction and accessibility for a page drawn by the Metal surface.
 struct EBookPageView: View {
     struct SpreadCompanion: Equatable {
         let layout: EBookLayout
@@ -86,15 +54,12 @@ struct EBookPageView: View {
     var viewportCrop: CGRect?
     var spreadCompanion: SpreadCompanion?
     var spreadTableOffset: CGFloat = 0
-    var playback: EBookImagePlayback?
-    var animationRevision: UInt64 = 0
     var artworkDrawnExternally = false
     var usesContinuousArtwork = false
     var selection: Range<Int>?
     // Keep selection available to the responder and accessibility without
     // invalidating the backing page when only the overlay moves.
     var overlaysSelection = false
-    var metalOnly = false
     var paintedSelection: Range<Int>? { overlaysSelection ? nil : selection }
     var rubyMatch: EBookChapter.RubySearchMatch?
     var highlights: [EBookLayout.Highlight] = []
@@ -157,12 +122,10 @@ struct EBookPageView: View {
     func updateKind(comparedTo previous: Self?) -> UpdateKind {
         guard let previous, previous.layout === layout, previous.index == index else { return .content }
         // A new presentation also needs a paint acknowledgement on macOS.
-        if previous.playback !== playback || previous.animationRevision != animationRevision
-            || previous.frameAddress != frameAddress || previous.viewportCrop != viewportCrop
+        if previous.frameAddress != frameAddress || previous.viewportCrop != viewportCrop
             || previous.spreadTableOffset != spreadTableOffset
             || previous.spreadCompanion != spreadCompanion || previous.artworkDrawnExternally != artworkDrawnExternally
             || previous.usesContinuousArtwork != usesContinuousArtwork
-            || previous.metalOnly != metalOnly || (!metalOnly && previous.readingCaret != readingCaret)
             || previous.paintedSelection != paintedSelection || previous.rubyMatch != rubyMatch || previous.highlights != highlights {
             return .redraw
         }
@@ -182,32 +145,7 @@ struct EBookPageView: View {
             let size = viewportCrop?.size ?? layout.pages[index].size.platformSize
             if let table {
                 ZStack(alignment: .topLeading) {
-                    // The table surface stays fragment-local for gestures and accessibility.
-                    // Paint the shared page or spread behind the transparent interaction surface.
-                    if let spreadCompanion, !metalOnly {
-                        Canvas { graphics, _ in
-                            graphics.withCGContext { context in
-                                capturingImages { drawSpread(spreadCompanion, in: context, fillsPaper: true) }
-                            }
-                        }
-                        .allowsHitTesting(false)
-                    } else if !metalOnly, usesContinuousTableSnapshot, let viewportCrop {
-                        let offset = table.contentOffset(tableViewport.bookRect)
-                        Canvas { graphics, _ in
-                            graphics.withCGContext { context in
-                                let page = EBookNativePage(layout: layout, index: index, selection: paintedSelection,
-                                                           highlights: highlights, rubyMatch: rubyMatch, tableOffset: offset)
-                                capturingImages {
-                                    if !ReaderPageRenderer.drawText(page, scrollCrop: viewportCrop, in: context) {
-                                        ReaderPageRenderer.display.draw(EBookRenderSheet(page: page, clip: viewportCrop), in: context)
-                                    }
-                                }
-                            }
-                        }
-                        .allowsHitTesting(false)
-                    }
-                    (metalOnly || artworkDrawnExternally || spreadCompanion != nil || usesContinuousTableSnapshot ? Color.clear
-                        : Color(cgColor: EBookTypography.background(layout.configuration.appearance.theme).systemColor))
+                    Color.clear
                         .contentShape(Rectangle())
                         .onTapGesture { onBlankHit?() }
                         #if os(iOS)
@@ -456,45 +394,6 @@ struct EBookPageView: View {
             }
     }
 
-    private func drawSpread(_ spreadCompanion: SpreadCompanion, in context: CGContext, fillsPaper: Bool) {
-        let leading = EBookNativePage(layout: layout, index: index, selection: paintedSelection, highlights: highlights,
-                                      rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOffset: spreadTableOffset)
-        let following = EBookNativePage(layout: spreadCompanion.layout, index: 0,
-                                        selection: spreadCompanion.selection, highlights: spreadCompanion.highlights,
-                                        fillsPaper: false, tableOffset: spreadCompanion.tableOffset)
-        ReaderPageRenderer.display.draw([EBookRenderSheet(page: leading),
-                                         EBookRenderSheet(page: following, clip: spreadCompanion.crop)], in: context)
-    }
-
-    private func capturingImages(_ body: () -> Void) {
-        if let playback { playback.capture(body) } else { body() }
-    }
-
-    fileprivate func draw(in context: CGContext, fillsPaper: Bool = true) {
-        guard !metalOnly else { return }
-        capturingImages { drawContents(in: context, fillsPaper: fillsPaper) }
-    }
-
-    private func drawContents(in context: CGContext, fillsPaper: Bool) {
-        let crop = table == nil ? viewportCrop : nil
-        if let spreadCompanion {
-            drawSpread(spreadCompanion, in: context, fillsPaper: fillsPaper)
-        } else if !artworkDrawnExternally {
-            let page = EBookNativePage(layout: layout, index: index, selection: paintedSelection, highlights: highlights,
-                                       rubyMatch: rubyMatch, fillsPaper: fillsPaper, tableOnly: table != nil)
-            let painted = (crop == nil || usesContinuousArtwork)
-                && ReaderPageRenderer.drawText(page, scrollCrop: crop, in: context)
-            if !painted {
-                let origin = crop.map { CGPoint(x: -$0.minX, y: -$0.minY) } ?? .zero
-                ReaderPageRenderer.display.draw(EBookRenderSheet(page: page, origin: origin), in: context)
-            }
-        }
-        if let readingCaret {
-            context.setFillColor(CGColor(red: 0.05, green: 0.46, blue: 0.98, alpha: 1))
-            context.fill(readingCaret.offsetBy(dx: -(crop?.minX ?? 0), dy: -(crop?.minY ?? 0)))
-        }
-    }
-
     fileprivate func hit(_ point: CGPoint) {
         if let formula = formula(at: point), formula.canExpand {
             onOpenFormula?(formula)
@@ -628,45 +527,19 @@ protocol EBookSelectionHitTarget: AnyObject {
 
 private struct EBookPlatformPage: NSViewRepresentable {
     let page: EBookPageView
-    @Environment(\.readerUsesSharedPaper) private var usesSharedPaper
-    #if READER_LIBRARY_TESTS
-    // The standalone reader tests have no reading surface to publish Metal frames.
-    private var covered: Bool { false }
-    #else
-    @Environment(\.ebookMetalOutput) private var metal
-
-    // Keep the AppKit responder and its paint acknowledgement. Suppress the
-    // duplicate native draw only after the matching full leaf is displayable.
-    private var covered: Bool {
-        guard page.onPagePainted != nil, page.readingCaret == nil, page.table == nil,
-              page.spreadCompanion == nil, page.viewportCrop == nil, !page.artworkDrawnExternally,
-              let address = page.frameAddress, let metal, metal.origins.count == 1,
-              metal.origins[address] == .zero, page.layout.pages.indices.contains(page.index) else { return false }
-        let size = page.layout.pages[page.index].size.platformSize
-        return CGFloat(metal.raster.width) >= size.width * metal.scale
-            && CGFloat(metal.raster.height) >= size.height * metal.scale
-            && metal.image != nil
-    }
-    #endif
-
     func makeNSView(context: Context) -> Surface {
         Surface(frame: .zero)
     }
 
     func updateNSView(_ view: Surface, context: Context) {
         let update = page.updateKind(comparedTo: view.page)
-        let covered = page.metalOnly || self.covered
-        let fillsPaper = !covered && !page.artworkDrawnExternally && (!usesSharedPaper || page.table != nil)
-        let paperChanged = view.fillsPaper != fillsPaper || view.covered != covered
-        view.covered = covered
         view.page = page
-        view.fillsPaper = fillsPaper
         if update == .content {
             view.setAccessibilityElement(page.table == nil)
             view.setAccessibilityRole(.staticText)
             view.setAccessibilityLabel(page.table == nil ? page.accessibilityText : nil)
         }
-        if update != .unchanged || paperChanged { view.needsDisplay = true }
+        if update != .unchanged { view.needsDisplay = true }
     }
 
     final class Surface: NSView, EBookSelectionHitTarget {
@@ -678,8 +551,6 @@ private struct EBookPlatformPage: NSViewRepresentable {
                 }
             }
         }
-        var fillsPaper = true
-        var covered = false
         private var anchor: Int?
         private var origin: CGPoint?
         private var selecting = false
@@ -687,14 +558,10 @@ private struct EBookPlatformPage: NSViewRepresentable {
         private var lookupTask: Task<Void, Never>?
 
         override var isFlipped: Bool { true }
-        override var isOpaque: Bool { fillsPaper }
+        override var isOpaque: Bool { false }
         override var acceptsFirstResponder: Bool { page?.onArrowKey != nil }
 
         override func draw(_ dirtyRect: NSRect) {
-            guard let context = NSGraphicsContext.current?.cgContext else { return }
-            if !covered {
-                page?.draw(in: context, fillsPaper: fillsPaper)
-            }
             if let painted = page?.onPagePainted { DispatchQueue.main.async { painted() } }
         }
 
@@ -888,7 +755,6 @@ struct EBookTurnOverlay: UIViewRepresentable {
 
     final class Surface: UIView {
         private var page: EBookPageView?
-        private weak var curl: ReaderWebPageCurl?
         private let fold = CAGradientLayer()
 
         // Sweep a narrow paper edge over the live destination. The compositor
@@ -920,65 +786,20 @@ struct EBookTurnOverlay: UIViewRepresentable {
             let previous = page
             page = next
             guard let previous, previous.index != next.index || previous.layout.chapter.spineIndex != next.layout.chapter.spineIndex else { return }
-            curl?.finish()
             fold.removeAllAnimations()
             guard let right = next.curlRight, window != nil, !bounds.isEmpty, !UIAccessibility.isReduceMotionEnabled,
                   previous.spreadCompanion == nil, next.spreadCompanion == nil,
                   previous.layout.pages[previous.index].size == next.layout.pages[next.index].size else { return }
-            // A snapshot curl obscures the incoming drawable and renders
-            // both pages again. Keep the live Metal leaf visible instead.
-            // Also avoid two synchronous full-page redraws on a chapter
-            // boundary, where the incoming prose has just been paginated.
-            let changingProse = previous.layout.chapter.spineIndex != next.layout.chapter.spineIndex
-                && !previous.layout.chapter.isFixedPage && !next.layout.chapter.isFixedPage
-            if next.metalOnly || changingProse || previous.playback?.hasAnimations == true || previous.hasMetalSurface {
-                revealLivePage(right: right)
-                return
-            }
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = min(traitCollection.displayScale, 4096 / max(bounds.width, bounds.height))
-            let renderer = UIGraphicsImageRenderer(size: bounds.size, format: format)
-            func snapshot(_ value: EBookPageView) -> UIImage {
-                renderer.image { context in
-                    value.draw(in: context.cgContext)
-                }
-            }
-            // On entry from a static page the new player may not have
-            // registered its images yet. Inspect the ordinary target draw.
-            let probe = next.playback ?? EBookImagePlayback()
-            let target = probe.capture { snapshot(next) }
-            if probe.hasAnimations {
-                revealLivePage(right: right)
-                return
-            }
-            let overlay = ReaderWebPageCurl(image: snapshot(previous), covering: self)
-            curl = overlay
-            overlay?.reveal(target, sweep: right ? .left : .right,
-                            paper: UIColor(cgColor: EBookTypography.background(next.layout.configuration.appearance.theme).systemColor))
+            revealLivePage(right: right)
         }
     }
 }
 
 private struct EBookPlatformPage: UIViewRepresentable {
     let page: EBookPageView
-    @Environment(\.ebookMetalOutput) private var metal
-
-    // Keep the responder for gestures and accessibility, but only release
-    // its bitmap if the Metal overlay covers the entire leaf, including crop.
-    private var covered: Bool {
-        guard page.readingCaret == nil, page.table == nil,
-              page.spreadCompanion == nil, !page.artworkDrawnExternally,
-              let address = page.frameAddress, let metal, let origin = metal.origins[address],
-              metal.raster.texture != nil, page.layout.pages.indices.contains(page.index) else { return false }
-        let bounds = CGRect(x: 0, y: 0, width: CGFloat(metal.pixelWidth) / metal.scale,
-                            height: CGFloat(metal.raster.height) / metal.scale)
-        let crop = page.viewportCrop ?? CGRect(origin: .zero, size: page.layout.pages[page.index].size.platformSize)
-        return bounds.contains(crop.offsetBy(dx: origin.x, dy: origin.y))
-    }
-
     func makeUIView(context: Context) -> Surface {
         let view = Surface(frame: .zero)
-        view.isOpaque = true
+        view.isOpaque = false
         view.accessibilityTraits = .staticText
         let tap = UITapGestureRecognizer(target: view, action: #selector(Surface.didTap(_:)))
         let select = UILongPressGestureRecognizer(target: view, action: #selector(Surface.didSelect(_:)))
@@ -1012,20 +833,10 @@ private struct EBookPlatformPage: UIViewRepresentable {
     }
 
     func updateUIView(_ view: Surface, context: Context) {
-        view.configure(page, covered: page.metalOnly || covered)
-    }
-
-    final class PageLayer: CALayer {
-        var covered = false
-        override func display() {
-            if covered { contents = nil }
-            else { super.display() }
-        }
+        view.configure(page)
     }
 
     final class Surface: UIView, UIGestureRecognizerDelegate {
-        override class var layerClass: AnyClass { PageLayer.self }
-
         private struct PadPress {
             let origin: CGPoint
             let anchor: Int
@@ -1039,16 +850,10 @@ private struct EBookPlatformPage: UIViewRepresentable {
         private var press: PadPress?
         private var movingCursor = false
 
-        func configure(_ next: EBookPageView, covered: Bool) {
+        func configure(_ next: EBookPageView) {
             let previous = page
             let update = next.updateKind(comparedTo: previous)
             page = next
-            let backing = layer as! PageLayer
-            if backing.covered != covered {
-                backing.covered = covered
-                setNeedsDisplay()
-            }
-            isOpaque = !covered && !next.artworkDrawnExternally
             if update == .content {
                 isAccessibilityElement = next.table == nil
                 accessibilityLabel = next.table == nil ? next.accessibilityText : nil
@@ -1057,11 +862,6 @@ private struct EBookPlatformPage: UIViewRepresentable {
             for gesture in gestureRecognizers ?? [] where gesture is UISwipeGestureRecognizer {
                 gesture.isEnabled = next.onSwipe != nil && next.table?.needsHorizontalScroll != true
             }
-        }
-
-        override func draw(_ rect: CGRect) {
-            guard let context = UIGraphicsGetCurrentContext() else { return }
-            page?.draw(in: context)
         }
 
         @objc func didTap(_ gesture: UITapGestureRecognizer) {

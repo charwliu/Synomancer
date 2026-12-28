@@ -183,6 +183,13 @@ import EBookLayout
         try await render(viewport: snapshot.surface.viewport, mode: .paths) { try record(snapshot.surface) }
     }
 
+    public func frame(_ snapshot: EBookDetailSnapshot) async throws -> EBookMetalFrame {
+        let surface = snapshot.surface
+        return try await render(viewport: surface.viewport, mode: .replay(surface)) {
+            try record(surface, atlas: surface.artwork.hbAtlas)
+        }
+    }
+
     public func frame(_ snapshot: EBookTextPageSnapshot) async throws -> EBookMetalFrame {
         try await pageOutput(snapshot).image
     }

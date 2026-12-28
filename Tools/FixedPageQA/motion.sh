@@ -113,14 +113,11 @@ sed -i '' '/^        blit.endEncoding()/i\
             let beforeDraw = CACurrentMediaTime()
 s/deadline: deadline, player: player/deadline: deadline, decodeMS: (beforeDraw - beforeDecode) * 1000, drawMS: (CACurrentMediaTime() - beforeDraw) * 1000, player: player/
 ' Applications/Synomancer/Reader/EBookAnimationSurface.swift
-# Count actual publications and viewport restarts, including native fallback.
+# Count actual publications and viewport restarts.
 sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/a\
         MotionCounters.starts += 1\
         MotionCounters.started = CACurrentMediaTime()\
         MotionCounters.taskStart = MotionCounters.started
-/animationRevision &+= 1/a\
-                MotionCounters.native += 1\
-                MotionCounters.published(player.motionFrames)
 /if raster.texture == nil/a\
             if request.mode == .paged && !player.hasAnimations { print("BOOK cache hits=\\(metalWindow.pageHits) promoted=\\(metalWindow.promotions) prefetched=\\(metalWindow.prefetches) bytes=\\(metalWindow.cachedBytes)") }\
             if player.hasAnimations { print("MOTION poster width=\\(raster.width) height=\\(raster.height) margin=\\(margin)") }\
@@ -136,13 +133,6 @@ sed -i '' '/private func renderVisiblePages(_ request: DisplayRequest?) async {/
                     MotionCounters.metal += 1\
                     MotionCounters.published(player.motionFrames)
 ' Applications/Synomancer/Reader/EBookReadingSurface.swift
-sed -i '' '/page?.draw(in: context)/a\
-            if let page {\
-                let key = String(page.layout.chapter.spineIndex) + "/" + String(page.index)\
-                Burst.output(page.frameAddress?.presentation, at: CACurrentMediaTime())\
-                if MotionCounters.firstDraw[key] == nil { MotionCounters.firstDraw[key] = CACurrentMediaTime() }\
-            }
-' Applications/Synomancer/Reader/EBookPageView.swift
 sed -i '' '/private func revealLivePage(right: Bool) {/a\
             MotionCounters.liveTurns += 1
 ' Applications/Synomancer/Reader/EBookPageView.swift

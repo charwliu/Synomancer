@@ -28,3 +28,6 @@ NSUnbufferedIO=YES "$app/Contents/MacOS/Synomancer" | tee "$KINDLE_OUTPUT/reader
 grep -q '^FINISHED$' "$KINDLE_OUTPUT/reader.log"
 awk '$1 == "PAGE" && $2 == 1 && $7 > 0 { found = 1 } END { exit !found }' "$KINDLE_OUTPUT/reader.log"
 for i in 0 1 2 3; do test -s "$KINDLE_OUTPUT/page-$i.png"; done
+grep -q '^NO_METAL rejected$' "$KINDLE_OUTPUT/reader.log"
+grep -q '^METAL true$' "$KINDLE_OUTPUT/reader.log"
+for name in drag clear green removed; do test -s "$KINDLE_OUTPUT/$name.png"; done

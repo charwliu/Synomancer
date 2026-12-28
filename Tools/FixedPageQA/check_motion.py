@@ -51,7 +51,8 @@ if mode != "page" or "MOTION done" not in text or "MOTION failure" in text:
     sys.exit("Reader playback did not complete")
 if f"MOTION start metal={str(backend == 'metal').lower()}" not in text:
     sys.exit("Wrong reader configuration")
-active, inactive = ("metal", "native") if backend == "metal" else ("native", "metal")
+if backend != "metal":
+    sys.exit("Only Metal playback is supported")
 turns = 8 if burst else 20 if "MOTION rapid=true" in text else 4
 for stage in ("steady", "motion", "settled"):
     lines = [line for line in text.splitlines() if line.startswith(f"MOTION {stage} ")]
@@ -60,7 +61,7 @@ for stage in ("steady", "motion", "settled"):
     line = lines[0]
     fields = dict(re.findall(r"(\w+)=([0-9.]+)", line))
     counts = [int(x) for x in re.search(r"changes=\[([^]]+)\]", line)[1].split(",")]
-    if int(fields[inactive]) or not int(fields[active]) or not int(fields["peak"]):
+    if int(fields.get("native", 0)) or not int(fields["metal"]) or not int(fields["peak"]):
         sys.exit(f"Unexpected renderer or missing memory sample in {stage}")
     if len(counts) != 6 or min(counts) == 0:
         sys.exit(f"Missing animation in {stage}")
@@ -72,7 +73,7 @@ for stage in ("steady", "motion", "settled"):
         timing = re.search(r"MOTION transitions live=(\d+) observed=(\d+) discontinuities=(\d+) firstUpdateMS=\[([^]]*)\]", text)
         if not timing or int(timing[1]) != turns:
             sys.exit("Expected a live transition for each turn")
-        if int(timing[2]) != int(fields[active]) or int(timing[3]):
+        if int(timing[2]) != int(fields["metal"]) or int(timing[3]):
             sys.exit("Cursor rewind, duplicate, skipped frame or phase mismatch")
         first = [float(x) for x in timing[4].split(",") if x.strip()]
         if len(first) != turns or not all(0 < ms <= 140 for ms in first):
@@ -88,7 +89,7 @@ for stage in ("steady", "motion", "settled"):
         sys.exit(f"Playback restarted or flags disappeared in {stage}")
     # Allow an interval at either edge of the observation window.
     expected = float(fields["span"]) / 0.070
-    if abs(int(fields[active]) - expected) > 2:
+    if abs(int(fields["metal"]) - expected) > 2:
         sys.exit(f"Unexpected number of frame publications in {stage}")
     if min(counts) < expected - 2:
         sys.exit(f"Too few color transitions in {stage}")
