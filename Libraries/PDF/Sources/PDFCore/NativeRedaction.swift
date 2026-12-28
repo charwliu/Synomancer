@@ -32,7 +32,8 @@ extension PageProgram {
                 output.saveGState()
                 defer { output.restoreGState() }
                 output.clip(using: fillRule)
-                try gradient.writeShading(to: output)
+                let clean = try gradient.retainingColors(in: retained, rule: fillRule, budget: &budget)
+                try clean.writeShading(to: output)
             } else {
                 output.fillPath(using: fillRule)
             }
@@ -44,8 +45,6 @@ extension PageProgram {
             if cuts.contains(where: { $0.contains(bounds) }) { return }
             let gradient: Gradient?
             if case .gradient(let value) = brush {
-                // Don't carry a hidden table of color samples through a mask.
-                guard value.stops.count == 2 else { throw PDFUnsupported("native multi-stop shading") }
                 gradient = value
             } else {
                 try fill(brush)

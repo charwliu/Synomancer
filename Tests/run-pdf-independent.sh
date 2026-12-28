@@ -215,7 +215,26 @@ for name, codes in (("UniGB-UTF8-H", b"E69687F0A08287"), ("UniGB-UTF16-V", b"658
             assert text == "文𠂇".encode("utf-8"), (name, text)
 print("Verified edited UTF-8, UTF-16, UTF-32 and inherited CMap source bytes")
 
-for index in (0, 1):
+# A covered sample must disappear from the color function itself. Removing
+# the clip from the output should not recover either original hidden color.
+for kind in ("linear", "radial"):
+    tables = []
+    for hidden in ("00ff00", "ffff00"):
+        path = Path(sys.argv[1]) / f"ramp-{kind}-{hidden}.pdf"
+        doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+        page, = doc["pages"]
+        assert not page["images"]
+        functions = [(key[4:], obj["stream"]["dict"]) for key, obj in doc["qpdf"][1].items()
+                     if obj.get("stream", {}).get("dict", {}).get("/FunctionType") == 0]
+        (ref, fields), = functions
+        samples = decoded(path, ref)
+        assert fields["/BitsPerSample"] == 8 and len(samples) == fields["/Size"][0] * 3
+        assert max(samples[1::3]) == 0 and max(samples[::3]) > 100 and max(samples[2::3]) > 100
+        tables.append(samples)
+    assert tables[0] == tables[1], kind
+print("Verified hidden linear and radial samples cannot affect exported color tables")
+
+for index in range(4):
     path = Path(sys.argv[1]) / f"shading-redacted-{index}.pdf"
     doc = subprocess.check_output(["qpdf", "--json", str(path)])
     page, = json.loads(doc)["pages"]

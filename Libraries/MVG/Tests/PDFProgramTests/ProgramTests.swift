@@ -3998,6 +3998,67 @@ final class ProgramTests: XCTestCase {
                        extraObjects: [group(mask), overlap])
     }
 
+    @MainActor func testShadingDropsInvisibleSamples() async throws {
+        func source(radial: Bool, hidden: String, angle: Int) -> Data {
+            let spec = radial ? "/ShadingType 3 /Coords [45 40 0 48 40 28]"
+                              : "/ShadingType 2 /Coords [16 40 80 40]"
+            var colors = ["ff0000", "e00020", "c00040", "a00060", "800080", "6000a0", "4000c0", "2000e0", "0000ff"]
+            colors[radial ? 0 : 4] = hidden
+            let bytes = colors.joined() + ">"
+            return fixture("/S sh", rotation: angle, annotation: "/Resources << /Shading << /S 10 0 R >> >>",
+                           extraObjects: [
+                "<< \(spec) /ColorSpace /DeviceRGB /Function 11 0 R /Extend [true true] >>",
+                """
+                << /FunctionType 0 /Size [9] /Domain [0 1] /Range [0 1 0 1 0 1]
+                /BitsPerSample 8 /Filter /ASCIIHexDecode /Length \(bytes.utf8.count) >>
+                stream
+                \(bytes)
+                endstream
+                """
+            ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for radial in [false, true] {
+            let mask = radial ? CGRect(x: 36, y: 31, width: 18, height: 18)
+                              : CGRect(x: 36, y: 10, width: 24, height: 60)
+            for angle in [0, 90, 180, 270] {
+                var results = [Data]()
+                for hidden in ["00ff00", "ffff00"] {
+                    let original = source(radial: radial, hidden: hidden, angle: angle)
+                    let copy = try PDFRedactedCopy(source: original, pageCount: 1, regions: [1: [mask]], style: .erase)
+                    let scene = try program(copy.data)
+                    XCTAssertTrue(scene.resources.images.isEmpty)
+                    let image = try await pixels(copy.data)
+                    results.append(image)
+                    let before = try await pixels(original)
+                    XCTAssertNotEqual(before, image)
+                    let geometry = try program(original).geometry
+                    let scale = 240 / geometry.size.width
+                    let cut = mask.applying(geometry.userToPage).applying(CGAffineTransform(scaleX: scale, y: scale))
+                    var maxError = 0, clear = true
+                    for i in stride(from: 0, to: image.count, by: 4) {
+                        let point = CGPoint(x: i / 4 % 240, y: i / 4 / 240)
+                        if cut.insetBy(dx: 2, dy: 2).contains(point) {
+                            if image[i] != 255 || image[i + 1] != 255 || image[i + 2] != 255 { clear = false }
+                        } else if !cut.insetBy(dx: -2, dy: -2).contains(point) {
+                            for channel in i...i+2 { maxError = max(maxError, abs(Int(before[channel]) - Int(image[channel]))) }
+                        }
+                    }
+                    XCTAssertTrue(clear)
+                    XCTAssertLessThanOrEqual(maxError, 3, "radial \(radial) angle \(angle)")
+                    if angle == 0, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                        let name = "ramp-\(radial ? "radial" : "linear")-\(hidden).pdf"
+                        try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+                    }
+                }
+                XCTAssertEqual(results[0], results[1])
+            }
+        }
+    }
+
     @MainActor func testShadingReplayEditAndReopen() async throws {
         let redBlue = "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [0 0 1] >>"
         let stitched = """
@@ -4060,7 +4121,7 @@ final class ProgramTests: XCTestCase {
             try bounded.write(to: URL(fileURLWithPath: dir).appendingPathComponent("shading-bbox.pdf"))
         }
         let mark = CGRect(x: 38, y: 28, width: 15, height: 15)
-        for (index, spec) in [linear, cases[3]].enumerated() {
+        for (index, spec) in [linear, cases[3], radial, cases[4]].enumerated() {
             let source = try sample(spec, text: true)
             let copy = try PDFRedactedCopy(source: source, pageCount: 1, regions: [1: [mark]], style: .blackout)
             let clean = try program(copy.data)
@@ -4079,8 +4140,6 @@ final class ProgramTests: XCTestCase {
                 try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("shading-redacted-\(index).pdf"))
             }
         }
-        XCTAssertThrowsError(try PDFRedactedCopy(source: sample(radial), pageCount: 1,
-            regions: [1: [mark]], style: .erase))
         let editor = try PDFEditingDocument(data: sample(radial, text: true))
         let runs = try await editor.bodyRuns(page: 1)
         try await editor.replaceBodyText([(try XCTUnwrap(runs.first), "BA")])
