@@ -215,20 +215,26 @@ for name, codes in (("UniGB-UTF8-H", b"E69687F0A08287"), ("UniGB-UTF16-V", b"658
             assert text == "文𠂇".encode("utf-8"), (name, text)
 print("Verified edited UTF-8, UTF-16, UTF-32 and inherited CMap source bytes")
 
-# The original right-hand white pixel is outside the soft mask. Inspect
+# The original right-hand pixel is outside the soft mask. Inspect
 # both RGB and the new image alpha stream, independently of the page clip.
-for filename in ("mask-overlap.pdf", "mask-redacted.pdf"):
+for filename in ("mask-overlap.pdf", "mask-redacted.pdf", "nested-mask.pdf"):
     path = Path(sys.argv[1]) / filename
     raw = subprocess.check_output(["qpdf", "--json", str(path)])
     assert all(key not in raw for key in (b'"/Font"', b'"/ToUnicode"', b'"/Prev"')), path
     doc = json.loads(raw)
     page, = doc["pages"]
     objects = doc["qpdf"][1]
-    if filename == "mask-redacted.pdf":
-        image, = page["images"]
-        ref = image["object"]
-        alpha = objects["obj:" + ref]["stream"]["dict"]["/SMask"]
-        assert decoded(path, ref) == bytes(6)
+    if filename != "mask-overlap.pdf":
+        # A transparency group may own the image inside a Form XObject.
+        images = {key[4:]: obj["stream"]["dict"] for key, obj in objects.items()
+                  if obj.get("stream", {}).get("dict", {}).get("/Subtype") == "/Image"}
+        ref, = [key for key, fields in images.items() if "/SMask" in fields]
+        alpha = images[ref]["/SMask"]
+        assert set(images) == {ref, alpha}
+        assert all((fields["/Width"], fields["/Height"]) == (2, 1) for fields in images.values())
+        expected = bytes.fromhex("123456000000") if filename == "nested-mask.pdf" else bytes(6)
+        assert decoded(path, ref) == expected
+        assert b'"/Luminosity"' not in raw and b'"/Alpha"' not in raw
         assert decoded(path, alpha) == bytes.fromhex("ff00")
     else:
         assert not page["images"] and b'"/SMask"' not in raw
@@ -237,7 +243,7 @@ for filename in ("mask-overlap.pdf", "mask-redacted.pdf"):
         assert {0.5, 0.75} <= opacities
     if shutil.which("pdftotext"):
         assert not subprocess.check_output(["pdftotext", str(path), "-"]).strip()
-print("Verified native soft mask coverage, sanitized image data and removed fonts")
+print("Verified native and nested soft mask coverage, sanitized image data and removed fonts")
 
 # A covered sample must disappear from the color function itself. Removing
 # the clip from the output should not recover either original hidden color.

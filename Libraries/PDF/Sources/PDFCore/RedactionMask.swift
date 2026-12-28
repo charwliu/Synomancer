@@ -10,7 +10,27 @@ struct RedactionMask {
         let opacity: Double
     }
 
-    private var regions = [Region]()
+    struct Resolved {
+        let regions: [Region]
+        let excluded: CGPath
+    }
+
+    // A black mark in a luminosity group contributes zero light but can
+    // still cover the entire backdrop. Retain alpha until the group closes.
+    private struct Patch {
+        let path: CGPath
+        let coverage: Double
+        let alpha: Double
+    }
+
+    private struct Layer {
+        let parent: [Patch]
+        let clip: CGPath
+        let opacity: Double
+        let mask: Resolved?
+    }
+
+    private var regions = [Patch]()
     private var clip: CGPath
     private var budget: Int
     private let luminosity: Bool
@@ -32,22 +52,25 @@ struct RedactionMask {
         guard case .solid(let color) = brush else { throw PDFUnsupported("nonuniform soft mask ink") }
         let v = color.components
         guard v.w > 0 else { return }
-        let intensity = luminosity ? 0.30 * v.x + 0.59 * v.y + 0.11 * v.z : 1
+        // Preserve exact neutral values. In particular, white should not
+        // force an extra transparency group because the weights round down.
+        let luma = v.x == v.y && v.y == v.z ? v.x : 0.30 * v.x + 0.59 * v.y + 0.11 * v.z
+        let intensity = luminosity ? luma : 1
         try charge(path)
         try charge(clip)
         let ink = path.normalized(using: rule == .evenOdd ? .evenOdd : .winding).intersection(clip)
-        guard !ink.isEmpty else { return }
-        // Against a black backdrop, premultiplied luminance and alpha
-        // both obey the same source-over recurrence. Black can erase
-        // earlier luminance even though its own contribution is zero.
-        var next = [Region]()
+        try composite(ink, coverage: intensity * v.w, alpha: v.w)
+    }
+
+    private mutating func composite(_ ink: CGPath, coverage: Double, alpha: Double) throws {
+        guard alpha > 0, !ink.isEmpty else { return }
+        var next = [Patch]()
         var fresh = ink
-        let value = intensity * v.w
-        func add(_ shape: CGPath, _ opacity: Double) throws {
+        func add(_ shape: CGPath, _ value: Double, _ opacity: Double) throws {
             guard opacity > 0, !shape.isEmpty else { return }
             try charge(shape)
             guard next.count < 256 else { throw PDFUnsupported("soft mask regions") }
-            next.append(Region(path: shape, opacity: min(1, opacity)))
+            next.append(Patch(path: shape, coverage: min(1, value), alpha: min(1, opacity)))
         }
         for region in regions {
             guard region.path.boundingBox.intersects(ink.boundingBox) else {
@@ -56,23 +79,50 @@ struct RedactionMask {
             }
             try charge(ink)
             try charge(region.path)
-            try add(region.path.subtracting(ink), region.opacity)
-            if v.w < 1 {
+            try add(region.path.subtracting(ink), region.coverage, region.alpha)
+            if alpha < 1 {
                 try charge(fresh)
-                try add(region.path.intersection(ink), value + (1 - v.w) * region.opacity)
+                try add(region.path.intersection(ink), coverage + (1 - alpha) * region.coverage,
+                        alpha + (1 - alpha) * region.alpha)
                 fresh = fresh.subtracting(region.path)
             }
         }
-        try add(fresh, value)
+        try add(fresh, coverage, alpha)
+        guard next.count <= 256 else { throw PDFUnsupported("soft mask regions") }
         regions = next
     }
 
-    mutating func resolve(_ mask: PDFSoftMask, cuts: [CGRect],
+    private mutating func finish(_ layer: Layer) throws {
+        clip = layer.clip
+        let group = regions
+        regions = layer.parent
+        // Apply a mask or constant alpha once to the isolated result,
+        // including where several objects inside the group overlap.
+        if regions.isEmpty, layer.mask == nil, layer.opacity == 1 {
+            regions = group
+            return
+        }
+        for patch in group {
+            if let mask = layer.mask {
+                for area in mask.regions {
+                    try charge(patch.path)
+                    try charge(area.path)
+                    let shape = patch.path.intersection(area.path)
+                    try composite(shape, coverage: patch.coverage * area.opacity, alpha: patch.alpha * area.opacity)
+                }
+            } else {
+                try composite(patch.path, coverage: patch.coverage * layer.opacity, alpha: patch.alpha * layer.opacity)
+            }
+        }
+    }
+
+    mutating func resolve(_ mask: PDFSoftMask, cuts: [CGRect], nested: [Int: Resolved],
                           stroke: (CGPath, StrokeStyle, PDFStrokeSpace?) throws -> CGPath,
                           glyph: (PositionedGlyph, GlyphRun, Paint, PDFStrokeSpace?) throws -> (CGPath, CGPath?, CGRect))
-        throws -> (regions: [Region], remaining: Int) {
+        throws -> (mask: Resolved, remaining: Int) {
         guard !mask.hasCompositeGlyphs else { throw PDFUnsupported("composite mask glyphs") }
         var stack = [CGPath]()
+        var layers = [Layer]()
         let excluded = CGMutablePath()
         for item in mask.commands {
             try Task.checkCancellation()
@@ -82,10 +132,21 @@ struct RedactionMask {
             guard space?.hairline != true else { throw PDFUnsupported("soft mask hairline") }
             switch command {
             case .save: stack.append(clip)
-            case .restore, .endTransparency: clip = try require(stack.popLast())
+            case .restore: clip = try require(stack.popLast())
             case .beginTransparency(let opacity, let blend):
-                guard opacity == 1, blend == .normal else { throw PDFUnsupported("soft mask blend") }
-                stack.append(clip)
+                guard blend == .normal else { throw PDFUnsupported("soft mask blend") }
+                layers.append(Layer(parent: regions, clip: clip, opacity: opacity, mask: nil))
+                regions = []
+            case .beginSoftMask(let id):
+                let child = try require(nested[id], "nested soft mask")
+                if !child.excluded.isEmpty {
+                    try charge(child.excluded)
+                    excluded.addPath(child.excluded)
+                }
+                layers.append(Layer(parent: regions, clip: clip, opacity: 1, mask: child))
+                regions = []
+            case .endTransparency, .endSoftMask:
+                try finish(require(layers.popLast()))
             case .clip(let path, let rule):
                 let shape = try GraphicsCG.path(path)
                 try charge(shape)
@@ -103,40 +164,40 @@ struct RedactionMask {
                     budget -= cuts.count + 1
                     guard budget >= 0 else { throw PDFUnsupported("soft mask text budget") }
                     if cuts.contains(where: { $0.intersects(bounds) }) {
-                        // Removing a dark glyph from a luminosity mask could
-                        // reveal artwork underneath it. Exclude the whole box.
-                        if luminosity { excluded.addRect(bounds) }
+                        // Even an alpha mask can modulate dark paint in an
+                        // enclosing luminosity mask. Propagate the whole box.
+                        excluded.addRect(bounds)
                         continue
                     }
                     if let fill = paint.fill { try self.paint(path, fill, rule: paint.rule) }
                     if let brush = paint.stroke, let outline { try self.paint(outline, brush, rule: .nonZero) }
                 }
-            case .beginSoftMask, .endSoftMask, .image, .transformedStroke:
-                throw PDFUnsupported("nested or image soft mask")
+            case .image, .transformedStroke:
+                throw PDFUnsupported("image soft mask")
             }
         }
-        guard stack.isEmpty else { throw PDFUnsupported("soft mask stack") }
+        guard stack.isEmpty, layers.isEmpty else { throw PDFUnsupported("soft mask stack") }
         // Merge equal coverage before replay to avoid seams where two
         // adjacent opaque shapes meet and to keep the copy compact.
         var combined = [Double: CGPath]()
-        for region in regions {
-            if let old = combined[region.opacity] {
+        for region in regions where region.coverage > 0 {
+            if let old = combined[region.coverage] {
                 try charge(old)
-                combined[region.opacity] = old.union(region.path)
+                combined[region.coverage] = old.union(region.path)
             } else {
-                combined[region.opacity] = region.path
+                combined[region.coverage] = region.path
             }
         }
         var result = [Region]()
         for opacity in combined.keys.sorted() {
             var path = try require(combined[opacity])
-            if !excluded.isEmpty {
+            if luminosity && !excluded.isEmpty {
                 try charge(path)
                 try charge(excluded)
                 path = path.subtracting(excluded)
             }
             if !path.isEmpty { result.append(Region(path: path, opacity: opacity)) }
         }
-        return (result, budget)
+        return (Resolved(regions: result, excluded: excluded), budget)
     }
 }

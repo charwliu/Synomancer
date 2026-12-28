@@ -4181,6 +4181,85 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testSoftMaskNestedNativeGroups() async throws {
+        func form(_ body: String) -> String {
+            """
+            << /Type /XObject /Subtype /Form /BBox [0 0 96 80] /Length \(body.utf8.count)
+            /Group << /S /Transparency /I true /CS /DeviceRGB >> >>
+            stream
+            \(body)
+            endstream
+            """
+        }
+        func source(_ outer: String, angle: Int, ink: String = "0 g 10 10 70 60 re f",
+                    center: String = "/Half gs 0 g 18 25 20 25 re f") -> Data {
+            fixture("q /Outer gs \(ink) Q 66 24 6 6 re f", rotation: angle, annotation: """
+                /Resources << /ExtGState <<
+                /Outer << /SMask << /S /Luminosity /G 10 0 R >> >>
+                /Inner << /SMask << /S /Alpha /G 11 0 R >> >>
+                /Center << /SMask << /S /Alpha /G 12 0 R >> >>
+                /Half << /ca .5 >> >>
+                /XObject << /Pair 13 0 R /Image 8 0 R >> /Font << /F 6 0 R >> >>
+                """, rgb: true, baseFont: "Helvetica", extraObjects: [
+                    form(outer), form("/Center gs 0 g 18 25 40 25 re f"), form(center),
+                    form("1 g 18 25 14 25 re f 24 25 34 25 re f")
+                ])
+        }
+        let mark = CGRect(x: 73, y: 58, width: 4, height: 5)
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for rotation in [0, 90, 180, 270] {
+            for (body, expected) in [("/Inner gs /Half gs /Pair Do", 191),
+                                     ("1 g 18 25 40 25 re f /Inner gs 0 g 18 25 40 25 re f", 128),
+                                     ("/Inner gs 1 g 18 25 40 25 re f 18 25 40 25 re f", 64)] {
+                let data = source(body, angle: rotation)
+                XCTAssertEqual(try program(data).masks.count, 3)
+                let copy = try PDFRedactedCopy(source: data, pageCount: 1, regions: [1: [mark]], style: .erase)
+                XCTAssertTrue(try program(copy.data).masks.isEmpty)
+                let before = try await pixels(data), after = try await pixels(copy.data)
+                XCTAssertEqual(before.count, after.count)
+                var worst = 0
+                for i in before.indices { worst = max(worst, abs(Int(before[i]) - Int(after[i]))) }
+                XCTAssertLessThanOrEqual(worst, 2, "\(body) angle \(rotation)")
+                if rotation == 0 {
+                    for x in [20, 27, 35] {
+                        let index = ((70 - 36) * 3 * 240 + (x - 8) * 3) * 4
+                        XCTAssertEqual(Double(after[index]), Double(expected), accuracy: 2)
+                    }
+                }
+            }
+        }
+        // A removed glyph two levels down must not uncover the black
+        // page fill through the white backdrop of the outer luminosity mask.
+        let dark = source("1 g 18 25 40 25 re f /Inner gs 0 g 18 25 40 25 re f", angle: 0,
+                          center: "BT /F 24 Tf 20 30 Td (A) Tj ET")
+        let removed = try PDFRedactedCopy(source: dark, pageCount: 1,
+            regions: [1: [CGRect(x: 26, y: 40, width: 1, height: 1)]], style: .erase)
+        let bytes = try await pixels(removed.data)
+        XCTAssertEqual(bytes[((70 - 34) * 3 * 240 + (30 - 8) * 3) * 4], 255)
+        XCTAssertEqual(bytes[((70 - 34) * 3 * 240 + (42 - 8) * 3) * 4], 0)
+
+        let original = source("/Inner gs 1 g 18 25 40 25 re f", angle: 0,
+            ink: "q 40 0 0 12 18 25 cm /Image Do Q BT /F 10 Tf 42 38 Td (AB) Tj ET",
+            center: "/Half gs 18 25 20 25 re f")
+        let copy = try PDFRedactedCopy(source: original, pageCount: 1, regions: [1: [mark]], style: .blackout)
+        let clean = try program(copy.data)
+        XCTAssertTrue(clean.masks.isEmpty)
+        XCTAssertTrue(clean.glyphs.isEmpty)
+        XCTAssertEqual(clean.resources.images.values.first?.bytes, [18, 52, 86, 255, 0, 0, 0, 0])
+        let visible = try await pixels(copy.data)
+        let reference = try await pixels(original)
+        let offset = ((70 - 30) * 3 * 240 + (24 - 8) * 3) * 4
+        for i in offset..<(offset + 3) {
+            XCTAssertEqual(Double(visible[i]), Double(reference[i]), accuracy: 2)
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try copy.data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("nested-mask.pdf"))
+        }
+    }
+
     @MainActor func testSoftMaskNativeVectorRegions() async throws {
         let outside = CGRect(x: 76, y: 58, width: 4, height: 5)
         let cases = [

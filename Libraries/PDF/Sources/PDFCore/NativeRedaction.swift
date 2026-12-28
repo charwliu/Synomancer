@@ -307,7 +307,22 @@ extension PageProgram {
             }
         }
         guard starts.isEmpty else { throw PDFUnsupported("unclosed soft mask") }
-        var resolved = [Int: [RedactionMask.Region]]()
+        var resolved = [Int: RedactionMask.Resolved]()
+        func resolveMask(_ id: Int) throws -> RedactionMask.Resolved {
+            if let cached = resolved[id] { return cached }
+            guard self.masks.indices.contains(id) else { throw PDFUnsupported("mask reference") }
+            let mask = self.masks[id]
+            // The interpreter appends a mask after all its dependencies.
+            for case .beginSoftMask(let child) in mask.commands {
+                guard child < id else { throw PDFUnsupported("cyclic mask reference") }
+                _ = try resolveMask(child)
+            }
+            var builder = RedactionMask(paper: paper, luminosity: mask.luminosity, budget: budget)
+            let result = try builder.resolve(mask, cuts: masks, nested: resolved, stroke: strokePath, glyph: glyphPaths)
+            budget = result.remaining
+            resolved[id] = result.mask
+            return result.mask
+        }
         func replay(_ range: Range<Int>, depth: Int) throws {
             var index = range.lowerBound
             while index < range.upperBound {
@@ -352,18 +367,7 @@ extension PageProgram {
                 case .beginSoftMask(let id):
                     guard let end = maskEnds[currentIndex], end < range.upperBound,
                           self.masks.indices.contains(id), depth < 16 else { throw PDFUnsupported("soft mask nesting") }
-                    let regions: [RedactionMask.Region]
-                    if let cached = resolved[id] {
-                        regions = cached
-                    } else {
-                        let mask = self.masks[id]
-                        var builder = RedactionMask(paper: paper, luminosity: mask.luminosity, budget: budget)
-                        let result = try builder.resolve(mask, cuts: masks, stroke: strokePath, glyph: glyphPaths)
-                        regions = result.regions
-                        budget = result.remaining
-                        resolved[id] = regions
-                    }
-                    for region in regions {
+                    for region in try resolveMask(id).regions {
                         var next = current
                         try next.constrain(region.path, rule: .nonZero, budget: &budget)
                         if next.rectangles.isEmpty { continue }
