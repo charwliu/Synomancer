@@ -35,27 +35,61 @@ struct CIDFont {
         let start = 12 + count * 16
         guard (1...4096).contains(count), start <= bytes.count else { throw PDFUnsupported("OpenType table count") }
         var table: Range<Int>?
+        var version = 0
+        var glyphs: Int?
         for i in 0..<count {
             file.offset = 12 + i * 16
-            guard try file.read(4) == 0x4346_4620 else { continue }
+            let tag = try file.read(4)
+            guard tag == 0x4346_4620 || tag == 0x4346_4632 || tag == 0x6d61_7870 else { continue }
             file.offset += 4
             let offset = try file.read(4)
             let length = try file.read(4)
-            guard table == nil, offset >= start, length > 0, offset <= bytes.count - length else {
+            guard offset >= start, length > 0, offset <= bytes.count - length else {
                 throw PDFUnsupported("OpenType CFF table")
             }
+            if tag == 0x6d61_7870 { // maxp
+                guard length >= 6, glyphs == nil else { throw PDFUnsupported("OpenType maxp") }
+                file.offset = offset + 4
+                glyphs = try file.read(2)
+                continue
+            }
+            version = tag == 0x4346_4620 ? 1 : 2
+            guard table == nil, bytes[offset] == version else { throw PDFUnsupported("ambiguous CFF version") }
             table = offset..<(offset + length)
         }
-        return bytes.subdata(in: try require(table, "missing CFF table"))
+        let result = bytes.subdata(in: try require(table, "missing CFF table"))
+        if version == 2 {
+            var cff = CIDFont(data: result)
+            try cff.validateCFF2(glyphs: require(glyphs, "CFF2 maxp"))
+        }
+        return result
     }
 
-    mutating func unpack(simple: Bool = false, container: Data? = nil) throws -> (Data, [UInt16: UInt16]?) {
-        guard try read() == 1 else { throw PDFUnsupported("CFF version") }
-        offset = 2
-        offset = try read()
-        _ = try singleIndex()
-        let top = try singleIndex()
-        offset = top.lowerBound
+    // CFF2 has no charset or Encoding. Its Top DICT follows the header
+    // directly and the CharStrings INDEX uses a 32-bit count. Empty glyphs
+    // may have equal adjacent offsets. HarfBuzz interprets variation data.
+    private mutating func validateCFF2(glyphs: Int) throws {
+        offset = 1
+        guard try read() == 0, try read() == 5 else { throw PDFUnsupported("CFF2 header") }
+        let length = try read(2)
+        guard length > 0, length <= data.count - offset else { throw PDFUnsupported("CFF2 Top DICT") }
+        let top = offset..<(offset + length)
+        let (_, strings) = try topDictionary(top, wrapped: true)
+        guard strings >= top.upperBound + 4, glyphs > 0 else { throw PDFUnsupported("CFF2 CharStrings") }
+        offset = strings
+        guard try read(4) == glyphs else { throw PDFUnsupported("CFF2 glyph count") }
+        let size = try read()
+        guard (1...4).contains(size), try read(size) == 1 else { throw PDFUnsupported("CFF2 first offset") }
+        let available = data.count - offset - glyphs * size
+        var previous = 1
+        for _ in 0..<glyphs {
+            let next = try read(size)
+            guard next >= previous, next - 1 <= available else { throw PDFUnsupported("CFF2 glyph offsets") }
+            previous = next
+        }
+    }
+
+    private mutating func topDictionary(_ top: Range<Int>, wrapped: Bool) throws -> (Bool, Int) {
         charset = 0
         encoding = 0
         var strings = 0
@@ -78,14 +112,26 @@ struct CIDFont {
             case 12:
                 let op = try read()
                 if op == 30 { cid = true }
-                if op == 7 && container == nil { throw PDFUnsupported("custom CFF FontMatrix") }
+                if op == 7 && !wrapped { throw PDFUnsupported("custom CFF FontMatrix") }
             case 15: charset = value
             case 16: encoding = value
             case 17: strings = value
             default: value = 0
             }
         }
-        guard cid != simple, strings > 0, offset == top.upperBound else { throw PDFUnsupported("CFF font type") }
+        guard strings > 0, offset == top.upperBound else { throw PDFUnsupported("CFF Top DICT") }
+        return (cid, strings)
+    }
+
+    mutating func unpack(simple: Bool = false, container: Data? = nil) throws -> (Data, [UInt16: UInt16]?) {
+        guard try read() == 1 else { throw PDFUnsupported("CFF version") }
+        offset = 2
+        offset = try read()
+        _ = try singleIndex()
+        let top = try singleIndex()
+        offset = top.lowerBound
+        let (cid, strings) = try topDictionary(top, wrapped: container != nil)
+        guard cid != simple else { throw PDFUnsupported("CFF font type") }
         offset = strings
         let count = try read(2)
         guard count > 0 else { throw PDFUnsupported("empty CFF CharStrings") }

@@ -11,6 +11,7 @@ final class PageFont {
     let simple: Bool
     var widths = [Int: Double]()
     var defaultWidth = 1000.0
+    private var cff2 = false
     private var cffIDs: [UInt16: UInt16]?
     private var cidMap: Data?
     var cidEncoding: CIDEncoding?
@@ -248,21 +249,31 @@ final class PageFont {
             let data = try decoded(file)
             let container = type == "OpenType" ? data : nil
             var cff = try CIDFont(data: container.map(CIDFont.openTypeTable) ?? data)
-            (bytes, cffIDs) = try cff.unpack(simple: simple, container: container)
-            if simple, simpleNames?.base == nil, cff.encoding != 0 {
-                if cff.encoding > 1 { builtInGlyphs = try cff.customEncoding() }
-                mappedOnly = true
+            if let container, cff.data.first == 2 {
+                cff2 = true
+                bytes = container
+            } else {
+                (bytes, cffIDs) = try cff.unpack(simple: simple, container: container)
+                if simple, simpleNames?.base == nil, cff.encoding != 0 {
+                    if cff.encoding > 1 { builtInGlyphs = try cff.customEncoding() }
+                    mappedOnly = true
+                }
             }
         } else {
             guard simple || name(font, "Subtype") == "CIDFontType2" else { throw PDFUnsupported("CID font format") }
             if let openType = stream(descriptor, "FontFile3"), let fields = CGPDFStreamGetDictionary(openType),
                name(fields, "Subtype") == "OpenType" {
                 bytes = try decoded(openType)
-                guard bytes.starts(with: [0, 1, 0, 0]) || bytes.starts(with: "true".utf8)
-                else { throw PDFUnsupported("OpenType without TrueType outlines") }
+                if bytes.starts(with: "OTTO".utf8), try CIDFont.openTypeTable(bytes).first == 2 {
+                    cff2 = true
+                } else if !bytes.starts(with: [0, 1, 0, 0]) && !bytes.starts(with: "true".utf8) {
+                    throw PDFUnsupported("OpenType without TrueType outlines")
+                }
             } else {
                 bytes = try decoded(require(stream(descriptor, "FontFile2"), "embedded TrueType"))
             }
+        }
+        if !simple, cff2 || name(font, "Subtype") == "CIDFontType2" {
             if let s = stream(font, "CIDToGIDMap") {
                 let m = try decoded(s)
                 guard m.count <= 131072, m.count % 2 == 0 else { throw PDFUnsupported("CIDToGIDMap length") }
@@ -317,10 +328,15 @@ final class PageFont {
             glyph = try fonts.embeddedGlyph(face, scalar: nil, index: gid)
         } else if let simpleNames {
             let label = simpleNames.differences[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph)
-            guard let label, let named = try? fonts.embeddedGlyph(face, name: label) else {
+            if let label, let named = try? fonts.embeddedGlyph(face, name: label) {
+                glyph = named
+            } else if cff2, let text = decodedCharacter(code), text.unicodeScalars.count == 1,
+                      let scalar = text.unicodeScalars.first {
+                // A format 3 post table carries no glyph names.
+                glyph = try fonts.embeddedGlyph(face, scalar: scalar, index: 0)
+            } else {
                 throw PDFUnsupported("CFF glyph name")
             }
-            glyph = named
         } else {
             let scalar = simple ? try require(decodedCharacter(code)?.unicodeScalars.first, "encoding") : nil
             glyph = try fonts.embeddedGlyph(face, scalar: scalar, index: UInt32(index))

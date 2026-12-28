@@ -108,6 +108,14 @@ import subprocess
 import sys
 from pathlib import Path
 
+cff2_files = [Path(sys.argv[1]) / f"cff2-{kind}.pdf" for kind in ("Type1", "CIDFontType0", "CIDFontType2")]
+original = Path("Tests/Fixtures/PDFVariableCFF2.otf").read_bytes()
+for path in cff2_files:
+    embedded = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(path)])
+    if embedded != original:
+        raise SystemExit(f"Edited CFF2 font changed in {path.name}")
+print("Verified unchanged embedded CFF2 programs after body edits")
+
 if shutil.which("pdftotext"):
     sample = Path(sys.argv[1]) / "inherited-map.pdf"
     extracted = subprocess.check_output(["pdftotext", str(sample), "-"]).strip()
@@ -126,6 +134,11 @@ if shutil.which("pdftotext"):
         if text != b"ABC":
             raise SystemExit(f"Poppler extraction failed for {filename}: {text!r}")
     print("Verified edited Type1C and OpenType CFF text with Poppler")
+    for path in cff2_files:
+        text = subprocess.check_output(["pdftotext", str(path), "-"]).strip()
+        if text != b"AB":
+            raise SystemExit(f"CFF2 extraction failed for {path.name}: {text!r}")
+    print("Verified edited CFF2 text with Poppler")
     for filename, expected in (("type3-edited.pdf", b"DCBA"), ("type3-nested.pdf", b"AB")):
         type3 = Path(sys.argv[1]) / filename
         text = subprocess.check_output(["pdftotext", str(type3), "-"]).strip()

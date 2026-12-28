@@ -630,6 +630,80 @@ final class ProgramTests: XCTestCase {
         print("Verified OpenType sparse CID mapping on \(tested) sample subsets")
     }
 
+    @MainActor func testCFF2VariableOutlinesAndEditing() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        // Synthetic variable font, post format 3. A is a triangle whose apex
+        // rises from 700 to 800 along wght. B is a rectangle at both weights.
+        let bytes = try Data(contentsOf: root.appendingPathComponent("Tests/Fixtures/PDFVariableCFF2.otf"))
+        let table = try CIDFont.openTypeTable(bytes)
+        let start = try XCTUnwrap(bytes.range(of: table)).lowerBound
+        for (offset, value) in [(0, 1), (2, 0), (3, 255), (51, 4), (52, 0), (53, 2), (55, 255)] {
+            var broken = bytes
+            broken[start + offset] = UInt8(value)
+            XCTAssertThrowsError(try CIDFont.openTypeTable(broken), "byte \(offset)")
+        }
+        let descriptor = """
+            /FontDescriptor << /Type /FontDescriptor /FontName /PDFTest-Regular /Flags 32
+            /FontBBox [0 0 600 800] /ItalicAngle 0 /Ascent 800 /Descent -200
+            /CapHeight 700 /StemV 80 /FontFile3 7 0 R >>
+            """
+        func sample(_ kind: String) -> Data {
+            let simple = kind == "Type1"
+            let mapping = kind == "CIDFontType2" ? "/CIDToGIDMap 12 0 R" : ""
+            let font = simple ? """
+                << /Type /Font /Subtype /Type1 /BaseFont /PDFTest-Regular /Encoding
+                << /BaseEncoding /WinAnsiEncoding /Differences [65 /B /A] >>
+                /FirstChar 65 /LastChar 66 /Widths [600 600] \(descriptor) >>
+                """ : """
+                << /Type /Font /Subtype /Type0 /BaseFont /PDFTest-Regular /Encoding /Identity-H /ToUnicode 11 0 R
+                /DescendantFonts [<< /Type /Font /Subtype /\(kind) /BaseFont /PDFTest-Regular /DW 600
+                /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
+                \(mapping) \(descriptor) >>] >>
+                """
+            let map = "1 beginbfrange <0001> <0002> <0041> endbfrange"
+            return fixture("BT /T 20 Tf 12 42 Td \(simple ? "(AB)" : "<00020001>") Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: bytes, openType: true, extraObjects: [
+                    font, "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream",
+                    "<< /Filter /ASCIIHexDecode /Length 13 >>\nstream\n000000020001>\nendstream"
+                ])
+        }
+        for kind in ["Type1", "CIDFontType0", "CIDFontType2"] {
+            let data = sample(kind)
+            let reversed = kind == "CIDFontType2"
+            XCTAssertEqual(try program(data).glyphs.map { $0.id.value }, reversed ? [1, 2] : [2, 1])
+            let reader = try PDFReadingDocument(data: data)
+            let hits = try await reader.find("BA")
+            XCTAssertEqual(hits.count, 1)
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "AB")
+            let saved = await editor.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "AB")
+            XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, reversed ? [2, 1] : [1, 2])
+            let tile = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 320, height: 240))
+            func intensity(_ x: Int, _ y: Int) -> UInt8 {
+                var pixel = [UInt8](repeating: 0, count: 4)
+                tile.texture.getBytes(&pixel, bytesPerRow: 4, from: MTLRegionMake2D(x, y, 1, 1), mipmapLevel: 0)
+                return pixel[0]
+            }
+            XCTAssertEqual(intensity(40, 50), 255, "default wght")
+            XCTAssertEqual(intensity(40, 80), 0)
+            XCTAssertEqual(intensity(25, 66), reversed ? 0 : 255)
+            XCTAssertEqual(intensity(73, 66), reversed ? 255 : 0)
+            let redacted = try PDFRedactedCopy(source: saved, pageCount: 1,
+                regions: [1: [CGRect(x: 12, y: 42, width: 11, height: 14)]], style: .blackout, resolution: .native)
+            let rebuilt = try program(redacted.data)
+            XCTAssertTrue(rebuilt.glyphs.isEmpty)
+            XCTAssertTrue(rebuilt.resources.images.isEmpty)
+            XCTAssertNil(redacted.data.range(of: bytes))
+            _ = try await PDFMetalDocument(data: redacted.data).pageImage(page: 1, width: 320)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("cff2-\(kind).pdf"))
+            }
+        }
+    }
+
     @MainActor func testEmbeddedCFFNamesAndOpenTypeRoundTrip() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
