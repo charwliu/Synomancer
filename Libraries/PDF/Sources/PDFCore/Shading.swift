@@ -109,15 +109,20 @@ extension Interpreter {
             if let last = stops.last, last.offset == offset, last.color == value { return }
             stops.append(try ColorStop(offset: offset, color: value))
         }
+        try shadingComponents(fields, domain: domain, channels: space.count, stop: stop)
+        return stops
+    }
+
+    func shadingComponents(_ fields: Dict, domain: [Double], channels: Int,
+                           stop: (Double, [Double]) throws -> Void) throws {
         if let functions = list(fields, "Function") {
-            try channelShading(functions, domain: domain, channels: space.count, stop: stop)
+            try channelShading(functions, domain: domain, channels: channels, stop: stop)
         } else {
             let source = stream(fields, "Function")
             let fields = try require(dict(fields, "Function") ?? source.flatMap { CGPDFStreamGetDictionary($0) },
                                      "shading function")
-            try shadingFunction(fields, source: source, domain: domain, channels: space.count, stop: stop)
+            try shadingFunction(fields, source: source, domain: domain, channels: channels, stop: stop)
         }
-        return stops
     }
 
     /// Merge in the source color space, before ICC conversion. At a stitching

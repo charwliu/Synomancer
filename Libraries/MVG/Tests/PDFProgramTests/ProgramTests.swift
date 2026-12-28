@@ -4885,6 +4885,87 @@ final class ProgramTests: XCTestCase {
                        extraObjects: [group(mask), overlap])
     }
 
+    @MainActor func testMeshFunctionsAndProfiles() async throws {
+        let profile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.linearSRGB)?.copyICCData()) as Data
+        let icc = profile.map { String(format: "%02X", $0) }.joined() + ">"
+        let quadratic = "<< /FunctionType 2 /Domain [0 1] /N 2 /C0 [0 0 0] /C1 [1 1 1] >>"
+        let channel = "<< /FunctionType 2 /Domain [0 1] /N 2 >>"
+        let array = "[\(channel) \(channel) \(channel)]"
+        func sample(_ type: Int, _ function: String?, linear: Bool = false, cyan: Bool = false,
+                    text: Bool = false, invalid: Bool = false) throws -> Data {
+            let space = cyan ? "/DeviceCMYK" : linear ? "[/ICCBased 11 0 R]" : "/DeviceRGB"
+            let decode = function != nil ? "0 1" : cyan ? "0 1 0 1 0 1 0 1" : "0 1 0 1 0 1"
+            let spec = type == 5 ? "/VerticesPerRow 2" : "/BitsPerFlag 8"
+            let a = function != nil ? "00" : cyan ? "FF000000" : "000000"
+            let b = function != nil ? "FF" : cyan ? "FF000000" : "FFFFFF"
+            var hex: String
+            if type >= 6 {
+                hex = "00" + "00005500AA00FF00FF55FFAAFFFFAAFF55FF00FF00AA0055"
+                if type == 7 { hex += "5555AA55AAAA55AA" }
+                hex += a + b + b + a
+            } else {
+                let f = type == 4 ? "00" : ""
+                hex = "\(f)0000\(a)\(f)FF00\(b)\(f)00FF\(a)"
+                if type == 5 { hex += "FFFF" + b }
+            }
+            let font = text ? try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf")) : Data()
+            let fn = function.map { "/Function " + $0 } ?? ""
+            return fixture("/S sh" + (text ? " BT /F 10 Tf 18 60 Td (AB) Tj ET" : ""), annotation:
+                "/Resources << /Shading << /S 10 0 R >> /Font << /F 6 0 R >> >>", font: font, extraObjects: [
+                    """
+                    << /ShadingType \(type) \(spec) /BitsPerCoordinate 8 /BitsPerComponent 8
+                    /ColorSpace \(space) /Decode [16 80 20 60 \(decode)] \(fn)
+                    /Length \(hex.count + 1) /Filter /ASCIIHexDecode >>
+                    stream
+                    \(hex)>
+                    endstream
+                    """,
+                    "<< /N \(invalid ? 4 : 3) /Length \(icc.count) /Filter /ASCIIHexDecode >>\nstream\n\(icc)\nendstream"
+                ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func rgb(_ bytes: Data, _ x: Int, _ y: Int) -> [UInt8] {
+            let i = ((70 - y) * 3 * 240 + (x - 8) * 3) * 4
+            return [bytes[i + 2], bytes[i + 1], bytes[i]]
+        }
+        for type in 4...7 {
+            let power = try await pixels(sample(type, quadratic))
+            let separate = try await pixels(sample(type, array))
+            XCTAssertEqual(power, separate)
+            XCTAssertEqual(Int(rgb(power, 48, 30)[0]), 64, accuracy: 2)
+            let linear = try await pixels(sample(type, nil, linear: true))
+            XCTAssertEqual(Int(rgb(linear, 48, 30)[0]), 188, accuracy: 3)
+            if type == 4 {
+                XCTAssertEqual(rgb(linear, 72, 50), [255,255,255])
+                let ink = try await pixels(sample(type, nil, cyan: true))
+                XCTAssertEqual(rgb(ink, 72, 50), [255,255,255])
+                XCTAssertGreaterThan(Int(rgb(ink, 28, 30)[2]) - Int(rgb(ink, 28, 30)[0]), 80)
+            }
+        }
+        let editor = try PDFEditingDocument(data: sample(7, quadratic, linear: true, text: true))
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(try XCTUnwrap(runs.first), "BA")])
+        let edited = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: edited).text(1).text, "BA")
+        let original = try await pixels(edited)
+        XCTAssertEqual(Int(rgb(original, 48, 30)[0]), 137, accuracy: 4)
+        let erased = try PDFRedactedCopy(source: edited, pageCount: 1,
+            regions: [1: [CGRect(x: 40, y: 25, width: 12, height: 15)]], style: .erase).data
+        let reopened = try await pixels(erased)
+        XCTAssertEqual(rgb(reopened, 48, 30), [255,255,255])
+        XCTAssertEqual(Int(rgb(reopened, 64, 30)[0]), Int(rgb(original, 64, 30)[0]), accuracy: 4)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try edited.write(to: URL(fileURLWithPath: dir).appendingPathComponent("profile-mesh.pdf"))
+            try erased.write(to: URL(fileURLWithPath: dir).appendingPathComponent("profile-mesh-erased.pdf"))
+        }
+        XCTAssertThrowsError(try program(sample(5, nil, linear: true, invalid: true)))
+        XCTAssertThrowsError(try program(sample(5, "[\(channel)]")))
+        XCTAssertThrowsError(try program(sample(5, channel)))
+    }
+
     @MainActor func testPatchMeshShading() async throws {
         func patch(_ type: Int, reuse: Int = 1, bend: UInt8 = 0, text: Bool = false,
                    invalid: Bool = false, truncate: Bool = false) throws -> Data {

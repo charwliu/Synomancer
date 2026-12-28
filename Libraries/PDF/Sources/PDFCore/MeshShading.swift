@@ -1,3 +1,4 @@
+import Accelerate
 import CoreGraphics
 import Foundation
 import GraphicsCore
@@ -5,27 +6,28 @@ import GraphicsCoreCG
 
 private struct MeshVertex {
     let point: CGPoint
-    let rgb: SIMD3<Double>
+    let components: SIMD4<Double>
 }
 
 extension Interpreter {
     /// Decode Gouraud and patch meshes. Each vertex or patch begins at
     /// a byte boundary even when its coordinates and colors are bit-packed.
     func meshShading(_ source: Stream, fields: Dict, type: Int, space: PaintSpace, opacity: Double) throws {
-        switch space {
-        case .gray, .rgb: break
-        case .profile: throw PDFUnsupported("mesh color space")
-        }
+        let channels = space.count
+        guard [1, 3, 4].contains(channels) else { throw PDFUnsupported("mesh color space") }
+        let hasFunction = has(fields, "Function")
+        let inputs = hasFunction ? 1 : channels
         let coordinate = try integer(fields, "BitsPerCoordinate")
         let component = try integer(fields, "BitsPerComponent")
         let flag = type != 5 ? try integer(fields, "BitsPerFlag") : 0
         let columns = type == 5 ? try integer(fields, "VerticesPerRow") : 0
         guard [1, 2, 4, 8, 12, 16, 24, 32].contains(coordinate), [1, 2, 4, 8, 12, 16].contains(component),
-              type != 5 ? [2, 4, 8].contains(flag) : columns >= 2, !has(fields, "Function") else {
+              type != 5 ? [2, 4, 8].contains(flag) : columns >= 2 else {
             throw PDFUnsupported("mesh parameters")
         }
-        let ranges = try numbers(list(fields, "Decode"), 4 + 2 * space.count)
-        let stride = (flag + 2 * coordinate + component * space.count + 7) / 8
+        let ranges = try numbers(list(fields, "Decode"), 4 + 2 * inputs)
+        let ramp = hasFunction ? try meshRamp(fields, channels: channels) : nil
+        let stride = (flag + 2 * coordinate + component * inputs + 7) / 8
         let data = try decoded(source)
         var cursor = 0
         func read(_ bits: Int) -> Int {
@@ -39,7 +41,6 @@ extension Interpreter {
             let fraction = Double(read(bits)) / Double((1 << bits) - 1)
             return ranges[index] + fraction * (ranges[index + 1] - ranges[index])
         }
-        func channel(_ index: Int) -> Double { min(1, max(0, number(component, index))) }
         var vertices = [MeshVertex]()
         var triangles = [SIMD3<Int>]()
         var bounds = CGRect.null
@@ -48,9 +49,10 @@ extension Interpreter {
             guard abs(point.x) < 1e9, abs(point.y) < 1e9 else { throw PDFUnsupported("mesh coordinate") }
             return point
         }
-        func color() -> SIMD3<Double> {
-            let red = channel(4)
-            return space.count == 1 ? SIMD3(repeating: red) : SIMD3(red, channel(6), channel(8))
+        func color() -> SIMD4<Double> {
+            var values = SIMD4<Double>.zero
+            for i in 0..<inputs { values[i] = number(component, 4 + 2 * i) }
+            return values
         }
         if type >= 6 {
             var group = [MeshPatch]()
@@ -71,7 +73,7 @@ extension Interpreter {
             while cursor < total {
                 guard cursor + flag <= total else { throw PDFUnsupported("mesh patch flag") }
                 let reuse = read(flag) & 3
-                var points = [SIMD2<Double>](), colors = [SIMD3<Double>]()
+                var points = [SIMD2<Double>](), colors = [SIMD4<Double>]()
                 if reuse == 0 {
                     try flush()
                 } else {
@@ -79,7 +81,7 @@ extension Interpreter {
                     for i in 0..<4 { points.append(previous.edge[(3 * reuse + i) % 12]) }
                     colors = [previous.colors[reuse], previous.colors[(reuse + 1) % 4]]
                 }
-                let needed = (controls - points.count) * 2 * coordinate + (4 - colors.count) * component * space.count
+                let needed = (controls - points.count) * 2 * coordinate + (4 - colors.count) * component * inputs
                 guard cursor + needed <= total, group.count < 16384 else { throw PDFUnsupported("mesh patch data") }
                 while points.count < controls {
                     let p = try point()
@@ -105,7 +107,7 @@ extension Interpreter {
                 let reuse = flag == 0 ? 0 : read(flag) & 3
                 let point = try point()
                 let color = color()
-                vertices.append(MeshVertex(point: point, rgb: color))
+                vertices.append(MeshVertex(point: point, components: color))
                 bounds = bounds.union(CGRect(origin: point, size: .zero))
                 if type == 5 {
                     if i >= columns && !i.isMultiple(of: columns) {
@@ -141,6 +143,7 @@ extension Interpreter {
         }
         let width = Int(grid.width), height = Int(grid.height)
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        var coverage = channels == 4 ? [UInt8](repeating: 0, count: width * height) : []
         let inverse = state.ctm.inverted()
         func cross(_ a: SIMD2<Double>, _ b: SIMD2<Double>) -> Double { a.x * b.y - a.y * b.x }
         func position(_ v: MeshVertex) -> SIMD2<Double> {
@@ -170,12 +173,25 @@ extension Interpreter {
                         let point = CGPoint(x: (center.x + grid.minX) / sx, y: (center.y + grid.minY) / sy)
                         guard box.contains(point.applying(inverse)) else { continue }
                     }
-                    let color = a.rgb + (b.rgb - a.rgb) * s + (c.rgb - a.rgb) * t
+                    let value = a.components + (b.components - a.components) * s + (c.components - a.components) * t
+                    let color = ramp?.evaluate(value.x) ?? value
                     let offset = 4 * (y * width + x)
-                    for i in 0..<3 { pixels[offset + i] = UInt8(clamping: Int((color[i] * 255).rounded())) }
-                    pixels[offset + 3] = 255
+                    for i in 0..<channels {
+                        pixels[offset + i] = UInt8((min(1, max(0, color[i])) * 255).rounded())
+                    }
+                    if channels == 4 { coverage[offset / 4] = 255 }
+                    else {
+                        if channels == 1 {
+                            pixels[offset + 1] = pixels[offset]
+                            pixels[offset + 2] = pixels[offset]
+                        }
+                        pixels[offset + 3] = 255
+                    }
                 }
             }
+        }
+        if case .profile(let profile) = space {
+            try convertMesh(&pixels, coverage: coverage, profile: profile)
         }
         imageBytes += pixels.count
         let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
@@ -185,13 +201,95 @@ extension Interpreter {
                                           tx: grid.minX / sx, ty: grid.minY / sy)
         try appendPaint(.image(id, try GraphicsCG.transform(placement), true), opacity: opacity)
     }
+
+    private func meshRamp(_ fields: Dict, channels: Int) throws -> MeshRamp {
+        var first: Dict?
+        var source: Stream?
+        if let array = list(fields, "Function") {
+            guard CGPDFArrayGetCount(array) == channels else { throw PDFUnsupported("mesh function count") }
+            if !CGPDFArrayGetStream(array, 0, &source) { CGPDFArrayGetDictionary(array, 0, &first) }
+        } else {
+            source = stream(fields, "Function")
+            first = dict(fields, "Function")
+        }
+        let function = try require(first ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "mesh function")
+        let domain = try numbers(list(function, "Domain"), 2)
+        guard domain[1] > domain[0] else { throw PDFUnsupported("mesh function domain") }
+        var ramp = MeshRamp(low: domain[0], high: domain[1])
+        try shadingComponents(fields, domain: domain, channels: channels) { t, values in
+            shadingStops += 1
+            if shadingStops.isMultiple(of: 256) { try Task.checkCancellation() }
+            guard shadingStops <= 262_144, ramp.stops.count < 16_384, values.count == channels,
+                  values.allSatisfy({ $0.isFinite }) else { throw PDFUnsupported("mesh function stops") }
+            var sample = SIMD4<Double>.zero
+            for i in values.indices { sample[i] = values[i] }
+            ramp.stops.append((t, sample))
+        }
+        guard ramp.stops.first?.offset == 0, ramp.stops.last?.offset == 1 else {
+            throw PDFUnsupported("mesh function endpoints")
+        }
+        return ramp
+    }
+
+    /// Convert interpolated source components in bounded batches. The fourth
+    /// slot holds K for CMYK, so those pixels have separate coverage.
+    private func convertMesh(_ pixels: inout [UInt8], coverage: [UInt8], profile: CGColorSpace) throws {
+        let channels = profile.numberOfComponents
+        guard let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+              var target = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
+        else { throw PDFUnsupported("mesh conversion target") }
+        target.renderingIntent = state.intent
+        for start in stride(from: 0, to: pixels.count / 4, by: 8192) {
+            try Task.checkCancellation()
+            let count = min(8192, pixels.count / 4 - start)
+            var samples = Data(count: count * channels)
+            for i in 0..<count {
+                for c in 0..<channels { samples[i * channels + c] = pixels[4 * (start + i) + c] }
+            }
+            guard let provider = CGDataProvider(data: samples as CFData),
+                  let input = CGImage(width: count, height: 1, bitsPerComponent: 8, bitsPerPixel: channels * 8,
+                    bytesPerRow: count * channels, space: profile, bitmapInfo: [], provider: provider,
+                    decode: nil, shouldInterpolate: false, intent: state.intent)
+            else { throw PDFUnsupported("mesh color samples") }
+            var rgba = [UInt8](repeating: 0, count: count * 4)
+            try rgba.withUnsafeMutableBytes { ptr in
+                var buffer = vImage_Buffer(data: ptr.baseAddress, height: 1, width: vImagePixelCount(count), rowBytes: count * 4)
+                guard vImageBuffer_InitWithCGImage(&buffer, &target, nil, input, vImage_Flags(kvImageNoAllocate)) == kvImageNoError
+                else { throw PDFUnsupported("mesh color conversion") }
+            }
+            for i in 0..<count {
+                let offset = (start + i) * 4
+                guard (channels == 4 ? coverage[start + i] : pixels[offset + 3]) != 0 else { continue }
+                for c in 0..<4 { pixels[offset + c] = rgba[4 * i + c] }
+            }
+        }
+    }
+}
+
+private struct MeshRamp {
+    let low, high: Double
+    var stops = [(offset: Double, value: SIMD4<Double>)]()
+
+    func evaluate(_ x: Double) -> SIMD4<Double> {
+        let t = min(1, max(0, (x - low) / (high - low)))
+        var i = 0, end = stops.count
+        while i + 1 < end {
+            let mid = (i + end) / 2
+            if stops[mid].offset <= t { i = mid } else { end = mid }
+        }
+        let a = stops[i]
+        guard end < stops.count else { return a.value }
+        let b = stops[end]
+        return a.value + (b.value - a.value) * ((t - a.offset) / (b.offset - a.offset))
+    }
 }
 
 /// The first twelve control points follow the perimeter in PDF order.
 /// A tensor patch supplies the four interior points in the same winding.
 private struct MeshPatch {
     let edge: [SIMD2<Double>]
-    let colors: [SIMD3<Double>]
+    let colors: [SIMD4<Double>]
 
     private func boundary(_ row: Int, _ column: Int) -> SIMD2<Double> {
         if row == 0 { return edge[column] }
@@ -230,7 +328,7 @@ private struct MeshPatch {
         let twist = (edge[0] - edge[3] + edge[6] - edge[9]) * pixels
         let mix = colors[0] - colors[1] + colors[2] - colors[3]
         var n = 2
-        let error = max(8 * deviation, abs(twist.x), abs(twist.y), 128 * max(abs(mix.x), abs(mix.y), abs(mix.z)))
+        let error = max(8 * deviation, abs(twist.x), abs(twist.y), 128 * max(abs(mix.x), abs(mix.y), abs(mix.z), abs(mix.w)))
         while n < 128 && Double(n * n) < error { n *= 2 }
         return n
     }
@@ -254,7 +352,7 @@ private struct MeshPatch {
                 let point = CGPoint(x: xy.x, y: xy.y)
                 bounds = bounds.union(CGRect(origin: point, size: .zero))
                 let index = vertices.count
-                vertices.append(MeshVertex(point: point, rgb: left * (1 - u) + right * u))
+                vertices.append(MeshVertex(point: point, components: left * (1 - u) + right * u))
                 if i > 0 && j > 0 {
                     let above = index - steps - 1
                     triangles.append(SIMD3(above - 1, above, index - 1))
