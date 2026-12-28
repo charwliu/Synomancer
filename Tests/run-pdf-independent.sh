@@ -103,6 +103,11 @@ for source in map(Path, sys.argv[2:]):
     original = page_order(source)
     if original != page_order(Path(sys.argv[1]) / source.name):
         raise SystemExit("Page identity or authored numbering changed")
+    if len(original) >= 4:
+        retained = page_order(Path(sys.argv[1]) / ("batch-" + source.name))
+        expected = [ref for i, (ref, _) in enumerate(original) if i not in (1, len(original) - 2)]
+        if [ref for ref, _ in retained] != expected:
+            raise SystemExit("Batch move and deletion changed surviving page identities or order")
     print("Verified page identity and labels", len(original))
 CHECK
 "$bin/PDFViewerSmoke" --signatures "$out" "${files[@]}"

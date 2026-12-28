@@ -26,12 +26,70 @@ struct ViewerPages: View {
     let revision: ViewerRevision
     let current: Int
     let jump: (Int) -> Void
+    let organize: (PDFPageBatchOperation, Set<Int>) -> Void
+    @State private var selecting = false
+    @State private var selection = Set<Int>()
+    @State private var destination = ""
+    @State private var confirmDelete = false
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
 
     private func choose(_ page: Int) {
+        if selecting {
+            if !selection.insert(page).inserted { selection.remove(page) }
+            return
+        }
         dismiss()
         jump(page)
+    }
+
+    private func apply(_ operation: PDFPageBatchOperation) {
+        dismiss()
+        organize(operation, selection)
+    }
+
+    private var moveTarget: Int? {
+        guard let start = Int(destination), start > 0, !selection.isEmpty,
+              start <= revision.reader.count - selection.count + 1 else { return nil }
+        if selection.min() == start, selection.max() == start + selection.count - 1 { return nil }
+        return start
+    }
+
+    private var tools: some View {
+        VStack {
+            HStack {
+                Text("Selected: \(selection.count)").monospacedDigit()
+                Spacer()
+                Menu {
+                    Button("Rotate clockwise") { apply(.rotateClockwise) }
+                    Button("Rotate counterclockwise") { apply(.rotateCounterclockwise) }
+                    Button("Delete selected pages", role: .destructive) { confirmDelete = true }
+                        .disabled(selection.count >= revision.reader.count)
+                } label: {
+                    Label("Edit pages", systemImage: "ellipsis.circle")
+                }
+                .disabled(selection.isEmpty)
+            }
+            HStack {
+                TextField("First page after move", text: $destination)
+                    .textFieldStyle(.roundedBorder)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+                Button("Move") { if let moveTarget { apply(.move(to: moveTarget)) } }
+                    .disabled(moveTarget == nil)
+            }
+            if !selection.isEmpty {
+                Text("Start at page 1–\(revision.reader.count - selection.count + 1). Selected pages stay in order.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .confirmationDialog("Delete \(selection.count) pages?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete pages", role: .destructive) { apply(.delete) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Earlier content can remain in file history. Deleting pages does not securely erase them.")
+        }
     }
 
     var body: some View {
@@ -42,6 +100,21 @@ struct ViewerPages: View {
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { if pages.count == 1, let page = pages.first { choose(page) } }
                 Button("Close") { dismiss() }
+            }
+            if revision.canEditPages {
+                HStack {
+                    Button(selecting ? "Cancel Selection" : "Select") {
+                        selecting.toggle()
+                        selection.removeAll()
+                        destination = ""
+                    }
+                    Spacer()
+                    if selecting {
+                        Button("Select matches") { selection.formUnion(pages) }.disabled(pages.isEmpty)
+                        Button("Clear") { selection.removeAll() }.disabled(selection.isEmpty)
+                    }
+                }
+                if selecting { tools }
             }
             if pages.isEmpty {
                 ContentUnavailableView("No matching pages", systemImage: "doc.text.magnifyingglass")
@@ -58,9 +131,18 @@ struct ViewerPages: View {
                                             .lineLimit(1).monospacedDigit()
                                     }
                                     .padding(4)
-                                    .background(page == current ? Color.accentColor.opacity(0.2) : .clear,
+                                    .overlay(alignment: .topTrailing) {
+                                        if selecting {
+                                            Image(systemName: selection.contains(page) ? "checkmark.circle.fill" : "circle")
+                                                .foregroundStyle(Color.accentColor)
+                                                .background(.background, in: Circle())
+                                        }
+                                    }
+                                    .background((selecting ? selection.contains(page) : page == current) ? Color.accentColor.opacity(0.2) : .clear,
                                                 in: RoundedRectangle(cornerRadius: 6))
-                                }.buttonStyle(.plain).id(page)
+                                }.buttonStyle(.plain)
+                                .accessibilityAddTraits(selecting && selection.contains(page) ? .isSelected : [])
+                                .id(page)
                             }
                         }
                     }

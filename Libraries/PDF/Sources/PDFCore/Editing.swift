@@ -402,6 +402,12 @@ public enum PDFPageOperation: Sendable {
     case moveEarlier, moveLater, duplicate, insertBlank, delete
 }
 
+public enum PDFPageBatchOperation: Sendable {
+    /// First physical page of the moved block in the resulting document, one-based.
+    case move(to: Int)
+    case rotateClockwise, rotateCounterclockwise, delete
+}
+
 /// Each apply is an all-or-nothing revision. Saving preserves the original
 /// objects and appends a revision, so this must never be used for redaction.
 public actor PDFEditingDocument {
@@ -699,6 +705,35 @@ public actor PDFEditingDocument {
     public func organize(_ operation: PDFPageOperation, page: Int, expected: UUID) throws {
         guard calculation == nil, revision == expected else { throw PDFUnsupported("stale edit") }
         try publish(Self.organized(source, operation: operation, page: page, useMediaBox: false))
+    }
+
+    /// Preserve physical order within a selection and publish exactly one undo step.
+    public func organize(_ operation: PDFPageBatchOperation, pages: Set<Int>, expected: UUID) throws {
+        guard calculation == nil, revision == expected else { throw PDFUnsupported("stale edit") }
+        let count = try Self.open(source).numberOfPages
+        guard !pages.isEmpty, pages.allSatisfy({ $0 >= 1 && $0 <= count }) else {
+            throw PDFUnsupported("page selection")
+        }
+        try Task.checkCancellation()
+        let candidate: Data
+        switch operation {
+        case .move(let start):
+            guard (1...(count - pages.count + 1)).contains(start) else {
+                throw PDFUnsupported("move destination")
+            }
+            var order = (1...count).filter { !pages.contains($0) }
+            order.insert(contentsOf: pages.sorted(), at: start - 1)
+            if order.elementsEqual(1...count) { return }
+            candidate = try Self.reordering(source, pages: order)
+        case .delete:
+            guard pages.count < count else { throw PDFUnsupported("cannot delete all pages") }
+            candidate = try Self.retaining(source, pages: (1...count).filter { !pages.contains($0) })
+        case .rotateClockwise:
+            candidate = try Self.rotating(source, pages: pages.sorted(), quarterTurns: 1)
+        case .rotateCounterclockwise:
+            candidate = try Self.rotating(source, pages: pages.sorted(), quarterTurns: -1)
+        }
+        try publish(candidate)
     }
 
     /// The caller verifies the immutable prefix against its edition identity.

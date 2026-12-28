@@ -443,6 +443,120 @@ final class ProgramTests: XCTestCase {
         XCTAssertFalse(restricted.canWrite)
     }
 
+    @MainActor func testBatchPageEditsOnSampleBooks() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let source = env["PDF_PRINT_SAMPLES"], let output = env["PDF_PRINT_OUTPUT"] else {
+            throw XCTSkip("Provide sample books and a disposable PDF output directory")
+        }
+        let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
+            includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }
+        XCTAssertFalse(files.isEmpty)
+        for file in files {
+            let original = try Data(contentsOf: file)
+            let count = try PDFReadingSnapshot(data: original).count
+            guard count >= 4 else { continue }
+            let editor = try PDFEditingDocument(data: original)
+            let selection: Set<Int> = [2, count - 1]
+            let survivors = (1...count).filter { !selection.contains($0) }
+            try await editor.organize(.move(to: 1), pages: selection, expected: editor.revision)
+            let moved = await editor.data
+            XCTAssertEqual(try PDFEditingDocument.sourcePageOrder(in: moved, editionLength: original.count),
+                           (selection.sorted() + survivors).map(Optional.some))
+            try await editor.organize(.rotateCounterclockwise, pages: [1, 2], expected: editor.revision)
+            let rotated = await editor.data
+            let before = try XCTUnwrap(PDFDocument(data: original))
+            let after = try XCTUnwrap(PDFDocument(data: rotated))
+            for (i, number) in selection.sorted().enumerated() {
+                let angle = try XCTUnwrap(before.page(at: number - 1)).rotation
+                XCTAssertEqual(after.page(at: i)?.rotation, (angle + 270) % 360)
+            }
+            try await editor.organize(.delete, pages: [1, 2], expected: editor.revision)
+            let target = URL(fileURLWithPath: output).appendingPathComponent("batch-" + file.lastPathComponent)
+            try await editor.save(to: target, expected: editor.revision)
+            let reopened = try Data(contentsOf: target)
+            XCTAssertEqual(try PDFEditingDocument.sourcePageOrder(in: reopened, editionLength: original.count),
+                           survivors.map(Optional.some))
+            XCTAssertEqual(try Data(contentsOf: file), original)
+            print("Verified batch page edits", file.lastPathComponent, count)
+        }
+    }
+
+    @MainActor func testBatchPageOrganizerAndSave() async throws {
+        let original = fixture("", second: "", catalog: "/PageLabels << /Nums [0 << /S /r >>] >>")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try original.write(to: url)
+        let access = PDFViewerFileAccess(readEdition: {
+            (try Data(contentsOf: url), original.count)
+        }, write: { _, bytes, _ in try bytes.write(to: url, options: .atomic) })
+        let model = ViewerModel()
+        await model.open(url, initial: 1, access: access)
+        func wait(_ order: [Int?]) async throws {
+            for _ in 0..<500 where model.operation { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(model.operation)
+            XCTAssertNil(model.error)
+            XCTAssertEqual(model.current?.sourcePages, order)
+        }
+        let first = try XCTUnwrap(model.current)
+        model.organize(.insertBlank)
+        try await wait([1, nil, 2])
+        model.organize(.insertBlank)
+        try await wait([1, nil, nil, 2])
+        model.organize(.delete, pages: [1, 4], revision: first.id)
+        XCTAssertFalse(model.operation)
+        let before = try XCTUnwrap(model.current)
+        model.organize(.move(to: 2), pages: [1, 4], revision: before.id)
+        try await wait([nil, 1, 2, nil])
+        XCTAssertEqual(model.displayPage, 2)
+        XCTAssertEqual(model.current?.numbering.labels[1], "i")
+        XCTAssertEqual(model.current?.numbering.labels[2], "ii")
+        model.change { editor, _ in await editor.undo() }
+        try await wait([1, nil, nil, 2])
+        XCTAssertEqual(model.current?.copy.data, before.copy.data)
+        model.change { editor, _ in await editor.redo() }
+        try await wait([nil, 1, 2, nil])
+        model.organize(.rotateClockwise, pages: [2, 3], revision: try XCTUnwrap(model.current).id)
+        try await wait([nil, 1, 2, nil])
+        let rotated = try XCTUnwrap(model.current)
+        let pages = try XCTUnwrap(PDFDocument(data: rotated.copy.data))
+        XCTAssertEqual((0..<4).map { pages.page(at: $0)?.rotation }, [0, 90, 90, 0])
+        model.organize(.delete, pages: [1, 4], revision: rotated.id)
+        try await wait([1, 2])
+        XCTAssertEqual(model.displayPage, 1)
+        await model.save()
+        XCTAssertNil(model.error)
+        let reopened = try await ViewerRevision.open(url, access: access)
+        XCTAssertEqual(reopened.sourcePages, [1, 2])
+        XCTAssertEqual(reopened.numbering.labels, ["i", "ii"])
+        let saved = try XCTUnwrap(PDFDocument(url: url))
+        XCTAssertEqual(saved.page(at: 0)?.rotation, 90)
+        XCTAssertEqual(saved.page(at: 1)?.rotation, 90)
+    }
+
+    @MainActor func testInvalidPageBatchesLeaveRevisionUntouched() async throws {
+        let bytes = fixture("", second: "")
+        let editor = try PDFEditingDocument(data: bytes)
+        let id = await editor.revision
+        let invalid: [(PDFPageBatchOperation, Set<Int>, UUID)] = [
+            (.move(to: 2), [1, 2], id), (.move(to: 0), [1], id), (.delete, [1, 2], id),
+            (.delete, [], id), (.delete, [3], id), (.rotateClockwise, [0], id),
+            (.rotateCounterclockwise, [1, 2], UUID())
+        ]
+        for (action, pages, expected) in invalid {
+            do {
+                try await editor.organize(action, pages: pages, expected: expected)
+                XCTFail("Accepted invalid page batch")
+            } catch is PDFUnsupported {}
+        }
+        try await editor.organize(.move(to: 1), pages: [1, 2], expected: id)
+        let after = await editor.revision
+        let data = await editor.data
+        let undo = await editor.canUndo
+        XCTAssertEqual(after, id)
+        XCTAssertEqual(data, bytes)
+        XCTAssertFalse(undo)
+    }
+
     @MainActor func testLibraryPageOriginsAcrossEditingAndReopening() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
         defer { try? FileManager.default.removeItem(at: url) }

@@ -502,7 +502,9 @@ private struct ViewerScroll: Equatable {
         }
         .sheet(isPresented: $showPages) {
             if let revision = model.current {
-                ViewerPages(revision: revision, current: model.displayPage) { model.jump = $0 }
+                ViewerPages(revision: revision, current: model.displayPage, jump: { model.jump = $0 }) { action, pages in
+                    model.organize(action, pages: pages, revision: revision.id)
+                }
                     .environment(\.viewerDrawingBackend, backend)
             }
         }

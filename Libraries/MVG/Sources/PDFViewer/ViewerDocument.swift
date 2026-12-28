@@ -340,6 +340,23 @@ struct ViewerRevision: Sendable {
         }
     }
 
+    func organize(_ operation: PDFPageBatchOperation, pages: Set<Int>, revision: UUID) {
+        guard let current, current.id == revision, current.canEditPages, let first = pages.min() else { return }
+        let target: Int
+        switch operation {
+        case .move(let start):
+            if start == first, pages.max() == first + pages.count - 1 { return }
+            target = start
+        case .delete:
+            target = displayPage - pages.filter { $0 < displayPage }.count
+        case .rotateClockwise, .rotateCounterclockwise:
+            target = first
+        }
+        change(target: target) { editor, id in
+            try await editor.organize(operation, pages: pages, expected: id)
+        }
+    }
+
     func organize(_ operation: PDFPageOperation) {
         let page = displayPage
         let target = switch operation {

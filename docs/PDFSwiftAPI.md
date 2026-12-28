@@ -38,6 +38,19 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - `.link` 批注支持新增、调整矩形、更换目标、移除。链接的颜色和备注暂不支持修改。保留未改动的命名目标和适配模式，显式设置新坐标时写入 XYZ 目标。读取时缺省坐标按页面显示原点推算。
 - 视图层继续使用 SwiftUI 的 `PDFViewer`。当前公开接口尚未覆盖系统的 `PDFView`、缩略图视图、完整表单、委托、通知和所有批注属性。页面重排、正文修改、历史管理等操作由 `PDFEditingDocument` 提供。
 
+## 批量整理页面
+
+在独立阅读器的缩略图面板中选择多页，输入移动后第一张选中页的物理页码即可移动。可以按印刷页码筛选并追加选择。切换筛选条件会保留之前的选择。批量旋转或删除也作用于全部已选页面。删除前需要确认，至少保留一页。
+
+```swift
+func movePages(in editor: PDFEditingDocument) async throws {
+    let revision = await editor.revision
+    try await editor.organize(.move(to: 1), pages: [2, 4], expected: revision)
+}
+```
+
+在四页文档中，上例生成的顺序为 2、4、1、3。页码从 1 开始，选中页保持原有顺序。每批变更产生一个可撤销修订。目标顺序未变时不产生修订。过期修订、无效页码和删除全部页面会被拒绝。删除会清理指向被删除页的导航，文件历史仍可能包含原内容。
+
 ## 验证
 
 在 macOS 项目根目录执行 `bash Tests/run-pdf-core.sh`，用仅包含 PDF 和 GraphicsCore 两个包的客户端验证选区、搜索、批注和目录保存重开。执行 `bash Tests/run-pdf-independent.sh` 可继续验证渲染器和样书。脚本需要本地 `output/pdf/*.pdf`、Metal 和 qpdf。它将 `Tests/PDFAPIClient.swift` 分别与系统 PDFKit 和独立模块编译，比较相同调用的结果，并让双方读取、修改和删除对方写入的高亮批注。目录与链接使用独立模块写入，再由两个客户端分别检查层级、跳转坐标及网址。本机系统 PDFKit 在测试文件中未保存新建目录，未将系统写入目录列为通过项。独立客户端还会接受链接库与未解析符号检查。测试只覆盖实际执行的调用，不保证其他系统接口可直接替换。
