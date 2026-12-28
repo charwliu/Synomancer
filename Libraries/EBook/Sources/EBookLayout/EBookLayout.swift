@@ -3597,10 +3597,8 @@ public final class EBookLayout {
             switch paint {
             case .fill(let color, let rect):
                 try builder.fill(color, in: rect)
-            case .stroke(let color, let rect, let width):
-                let outline = BookPath(rect: rect, transform: nil)
-                    .copy(strokingWithWidth: width, lineCap: .butt, lineJoin: .miter, miterLimit: 10)
-                builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), outline.elements))
+            case .border(let color, let elements):
+                builder.commands.append(.fillPath(try EBookPageArtwork.Builder.ink(color), elements))
             }
         }
         builder.commands.append(.restore)
@@ -5785,8 +5783,24 @@ private struct EBookLayoutText {
                 guard let box = typography.flowBoxes[path] else { preconditionFailure("Missing flow box") }
                 if start > 0, output.mutableString.character(at: start - 1) != 0x0a { output.append(boxLineFeed) }
                 let edge = output.length
-                let height = opening ? box.topSpace : box.bottomSpace
-                output.append(Self.marker(ascent: max(0.5, height), advance: 0, mode: .horizontal, layoutOnly: true))
+                var height = opening ? box.topSpace : box.bottomSpace
+                // Reserve the unfilled part of a declared content height before the next block.
+                if !opening, box.contentHeight > 0, let lower = boxStarts[path], edge > lower + 2 {
+                    let content = NSMutableAttributedString(attributedString:
+                        output.attributedSubstring(from: NSRange((lower + 2)..<edge)))
+                    // Measure to the next block start, including the final paragraph's spacing.
+                    content.append(Self.marker(ascent: 1, advance: 0, mode: .horizontal, layoutOnly: true))
+                    let measure = try typography.hbText(content, chapter: chapter, mode: .horizontal)
+                    let rows = try measure.setter(0..<content.length, extent: max(1, maxAttachmentSize.width)).lines
+                    let used = rows.last.map { $0.origin.y - $0.ascent } ?? 0
+                    height += max(0, min(box.contentHeight, maxAttachmentSize.height) - used)
+                }
+                // Path-based frames use the run's font size as a minimum line height.
+                // A synthetic box edge should reserve only its own height.
+                let metrics: [NSAttributedString.Key: Any] = box.contentHeight > 0
+                    ? [.ebookHBFont: EBookHBFont(families: ["Helvetica"], size: 1)] : [:]
+                output.append(Self.marker(ascent: max(0.5, height), advance: 0, mode: .horizontal,
+                                          layoutOnly: true, attributes: metrics))
                 if edit.sourceOffset == attributed.length || originalText.character(at: edit.sourceOffset) != 0x0a || opening {
                     output.append(boxLineFeed)
                 }

@@ -287,6 +287,8 @@ public struct EBookTypography {
         /// @brief 嵌套列表项累计的起始侧缩进量。
         var listInset: Double = 0
         var listMarkerWidth: Double?
+        var whitespace = EBookTextBuilder.Whitespace.normal
+        var tabSize = EBookTabSize.spaces(8)
         var boxLeft: Double = 0
         var boxRight: Double = 0
         var marginBefore: Double?
@@ -464,6 +466,7 @@ public struct EBookTypography {
         let borders: [EBookBoxBorder.Side: EBookBoxBorder]
         let padding: EBookBoxInsets
         let margin: EBookBoxInsets
+        let contentHeight: Double
         let left: Double
         let right: Double
 
@@ -526,7 +529,7 @@ public struct EBookTypography {
                                 values: [NSAttributedString.Key: Any])] = []
         var nextSlot = 0
         func resolvedParagraph(for paragraph: Style) -> EBookHBParagraph {
-            let key = ParagraphKey(alignment: paragraph.alignment, direction: paragraph.direction,
+            let key = ParagraphKey(whitespace: paragraph.whitespace, alignment: paragraph.alignment, direction: paragraph.direction,
                                    size: paragraph.size, lineHeight: paragraph.lineHeight,
                                    listInset: paragraph.listInset, firstLineIndent: paragraph.firstLineIndent,
                                    listMarkerWidth: paragraph.listMarkerWidth,
@@ -624,19 +627,21 @@ public struct EBookTypography {
                 default: break
                 }
             }
-            if !chapter.fixedMarkup, !hidden.contains(element.path), !tableContent.contains(parent),
+            if !chapter.fixedMarkup, !hidden.contains(element.path),
                style.mode == .horizontal, declarations["visibility"] != "hidden" {
                 func insets(_ property: String) -> EBookBoxInsets {
                     func side(_ side: String) -> Double {
                         let points = declarations[property + "-" + side].flatMap {
                             Self.spacingLength($0, em: style.size, rem: baseSize)
                         } ?? 0
-                        return points.isFinite ? min(max(0, points), baseSize * 5) : 0
+                        // Horizontal paragraph insets are fitted to the column by EBookHBText.
+                        let limit = side == "left" || side == "right" ? 32768 : baseSize * 5
+                        return points.isFinite ? min(max(0, points), limit) : 0
                     }
                     return .init(top: side("top"), right: side("right"), bottom: side("bottom"), left: side("left"))
                 }
                 var boxed = insideFlowBox.contains(parent)
-                if !element.range.isEmpty, ["div", "aside", "section", "blockquote"].contains(element.name),
+                if !tableContent.contains(parent), !element.range.isEmpty, ["div", "aside", "section", "blockquote"].contains(element.name),
                    display == "block" || (display == nil && element.isBlock) {
                     let color = EBookCSSColor.resolve(declarations["background-color"])
                     let borders = EBookBoxBorder.resolve(declarations) {
@@ -646,8 +651,11 @@ public struct EBookTypography {
                         let padding = insets("padding")
                         let margin = insets("margin")
                         let widths = EBookBoxBorder.insets(for: borders)
+                        let height = declarations["height"].flatMap {
+                            Self.spacingLength($0, em: style.size, rem: baseSize)
+                        } ?? 0
                         flowBoxes[element.path] = .init(background: color, borders: borders,
-                            padding: padding, margin: margin,
+                            padding: padding, margin: margin, contentHeight: max(0, min(height, 32768)),
                             left: inherited.boxLeft + margin.left, right: inherited.boxRight + margin.right)
                         style.boxLeft += margin.left + padding.left + widths.left
                         style.boxRight += margin.right + padding.right + widths.right
@@ -655,10 +663,15 @@ public struct EBookTypography {
                     }
                 } else if boxed, Self.paragraphNames.contains(element.name) || display == "block" {
                     let margin = insets("margin")
-                    style.boxLeft += margin.left
-                    style.boxRight += margin.right
                     if declarations["margin-top"] != nil { style.marginBefore = margin.top }
                     if declarations["margin-bottom"] != nil { style.marginAfter = margin.bottom }
+                }
+                // Block insets participate in paragraph layout even without a painted box.
+                if flowBoxes[element.path] == nil, !["body", "td", "th", "li", "ul", "ol"].contains(element.name),
+                   display == "block" || (display == nil && Self.paragraphNames.contains(element.name)) {
+                    let margin = insets("margin"), padding = insets("padding")
+                    style.boxLeft += margin.left + padding.left
+                    style.boxRight += margin.right + padding.right
                 }
                 if boxed {
                     insideFlowBox.insert(element.path)
@@ -1380,14 +1393,15 @@ public struct EBookTypography {
                 style.listInset = min(inherited.listInset + padding, baseSize * 6)
             }
         }
-        // A hanging paragraph offsets its first line from the leading margin.
-        // Keep the margin and negative indent in the same HarfBuzz paragraph coordinates.
-        if !fixed, style.mode == .horizontal, style.firstLineIndent < 0,
-           Self.paragraphNames.contains(element.name) || values["display"]?.lowercased() == "block" {
-            let edge = style.direction == .rightToLeft ? "margin-right" : "margin-left"
-            if let value = values[edge], let margin = spacingLength(value, em: style.size, rem: baseSize),
-               margin > 0 {
-                style.listInset += margin
+        if !fixed {
+            style.whitespace = .resolve(css: values["white-space"], xml: nil, inherited: inherited.whitespace,
+                                        fallback: element.name == "pre" ? .preformatted : nil)
+            if let value = values["tab-size"]?.lowercased() {
+                if value == "initial" { style.tabSize = .spaces(8) }
+                else if let count = Double(value), count.isFinite, count >= 0 { style.tabSize = .spaces(count) }
+                else if let length = spacingLength(value, em: style.size, rem: baseSize), length.isFinite, length >= 0 {
+                    style.tabSize = .length(length)
+                }
             }
         }
         if fixed {
@@ -1576,8 +1590,21 @@ public struct EBookTypography {
             style.fontFamilies = EBookCSS.families(family)
             style.monospace = false
         }
-        if let size = declarations["font-size"], let points = length(size, em: inherited.size, rem: baseSize) {
-            style.size = min(max(points, 5), 144)
+        if let size = declarations["font-size"]?.lowercased() {
+            let points: Double? = switch size {
+            case "xx-small": baseSize * 0.6
+            case "x-small": baseSize * 0.75
+            case "small": baseSize * 8 / 9
+            case "medium": baseSize
+            case "large": baseSize * 1.2
+            case "x-large": baseSize * 1.5
+            case "xx-large": baseSize * 2
+            case "xxx-large": baseSize * 3
+            case "larger": inherited.size * 1.2
+            case "smaller": inherited.size / 1.2
+            default: length(size, em: inherited.size, rem: baseSize)
+            }
+            if let points { style.size = min(max(points, 5), 144) }
         }
         if let weight = declarations["font-weight"] {
             switch weight.lowercased() {
@@ -1744,6 +1771,12 @@ public struct EBookTypography {
             .ebookHBParagraph: paragraph,
             .init(TextAttribute.underlineStyle as String): style.underline ? 1 : 0
         ]
+        if style.whitespace.preservesSpaces {
+            switch style.tabSize {
+            case .spaces(let count): attributes[.ebookTabSize] = EBookTabSize.spaces(count)
+            case .length(let points): attributes[.ebookTabSize] = EBookTabSize.length(points * scale)
+            }
+        }
         font.apply(to: &attributes)
         if style.suppressesKerning(in: mode) {
             // A zero kern suppresses font pairs while tracking still supplies authored spacing.
@@ -1793,6 +1826,7 @@ public struct EBookTypography {
      * @brief 段落样式缓存键，唯一标识单次排版中影响 `EBookHBParagraph` 的全部段落属性。
      */
     private struct ParagraphKey: Hashable {
+        let whitespace: EBookTextBuilder.Whitespace
         /// @brief 段落文本对齐方式。
         let alignment: ParagraphAlignment
         /// @brief 段落基础书写方向。
@@ -1828,6 +1862,8 @@ public struct EBookTypography {
         let indent = head + (style.listMarkerWidth.map { -$0 } ?? style.firstLineIndent) * textScale
         func hbParagraph() -> EBookHBParagraph {
             var result = HBParagraphStyle()
+            result.allowsWrapping = style.whitespace.wraps
+            result.breakSpaces = style.whitespace == .breakSpaces
             result.alignment = switch alignment {
             case .center: .center
             case .left: .start

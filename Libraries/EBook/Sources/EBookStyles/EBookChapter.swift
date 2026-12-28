@@ -971,8 +971,8 @@ public struct EBookChapterBuilder {
     private var hasViewport = false
     /// @brief 固定版面二次构建时按元素路径缓存的 CSS 空白处理模式。
     private var whitespaceModes: [[Int]: EBookTextBuilder.Whitespace] = [:]
-    /// @brief 指示固定版面 XHTML 文本是否需要按 CSS `white-space` 规则构建。
-    private var usesFixedXHTMLWhitespace = false
+    /// @brief 指示 XHTML 文本是否需要按 CSS `white-space` 规则构建。
+    private var usesXHTMLWhitespace = false
     /// @brief 固定版面中被隐藏的 SVG 文本路径集合。
     private var hiddenSVGTextPaths: Set<[Int]> = []
     /// @brief 固定版面中因 `display: none` 省略的 SVG 文本路径集合。
@@ -1033,8 +1033,7 @@ public struct EBookChapterBuilder {
         let objectImages = fixedMarkup ? stylesheetPublication.flatMap(support.objectImageProbe) : nil
         self.objectImages = objectImages
         try visit(root, path: [], inherited: context)
-        guard fixedMarkup else { return }
-        let hasSVGText = elements.contains {
+        let hasSVGText = fixedMarkup && elements.contains {
             $0.namespace == EBookMarkup.svgNamespace && EBookMarkup.svgTextRoots.contains($0.name)
         }
         let hasXHTML = elements.contains { $0.namespace != EBookMarkup.svgNamespace }
@@ -1051,13 +1050,14 @@ public struct EBookChapterBuilder {
                 }
         }) else { return }
         // Stylesheet selectors depend on the complete tree, including sheets following the text.
-        // Rebuild source spans when fixed-page rules affect whitespace or suppress source content.
+        // Rebuild source spans when author rules affect whitespace or suppress source content.
         var preview = self
-        let chapter = preview.finish(spineIndex: 0, packageSteps: [], imagePage: nil, fixedMarkup: true,
+        let chapter = preview.finish(spineIndex: 0, packageSteps: [], imagePage: nil, fixedMarkup: fixedMarkup,
                                      fixedPageSize: fixedPageSize, sharedStyles: sharedStyles)
         let css = if let stylesheetPublication { EBookCSS(chapter: chapter, publication: stylesheetPublication) }
                   else { EBookCSS(embeddedSVG: chapter) }
-        let visibility = try chapter.fixedTextVisibility(using: css)
+        let visibility: (hiddenSVG: Set<[Int]>, omittedSVG: Set<[Int]>, omittedXHTML: Set<[Int]>) =
+            fixedMarkup ? try chapter.fixedTextVisibility(using: css) : ([], [], [])
         let resolvesXHTML = hasXHTML && css.hasWhitespaceStyles
         guard resolvesXHTML || hasSVGText || !visibility.omittedXHTML.isEmpty else { return }
         var modes: [[Int]: EBookTextBuilder.Whitespace] = [:]
@@ -1086,10 +1086,10 @@ public struct EBookChapterBuilder {
         self = .init(support: support, reference: reference, usesMobipocketAttributes: usesMobipocketAttributes,
                      preferredSVGLanguages: svgLanguages, resolveReference: resolveReference)
         stylesheets = prologStylesheets
-        text.tracksInlineWhitespace = fixedMarkup
+        text.tracksInlineWhitespace = fixedMarkup || resolvesXHTML
         svgDefinitionText.tracksInlineWhitespace = fixedMarkup
         whitespaceModes = modes
-        usesFixedXHTMLWhitespace = resolvesXHTML
+        usesXHTMLWhitespace = resolvesXHTML
         hiddenSVGTextPaths = visibility.hiddenSVG
         omittedSVGTextPaths = visibility.omittedSVG
         omittedXHTMLTextPaths = visibility.omittedXHTML
@@ -1388,7 +1388,7 @@ public struct EBookChapterBuilder {
                         } else {
                             try text.appendSVG(value, at: sourcePath, mode: mode, onPath: context.inSVGTextPath)
                         }
-                    } else if !context.inSVGDefinitions, !isSVG, usesFixedXHTMLWhitespace {
+                    } else if !context.inSVGDefinitions, !isSVG, usesXHTMLWhitespace {
                         try text.appendFixedXHTML(value, at: sourcePath, mode: whitespaceModes[path] ?? .normal)
                     } else if !context.inSVGDefinitions {
                         try text.append(value, at: sourcePath, preservingWhitespace: context.preservingWhitespace)

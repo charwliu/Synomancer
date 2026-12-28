@@ -4254,6 +4254,121 @@ extension LayoutTests {
 }
 
 final class LayoutTests: XCTestCase {
+    private func originX(_ needle: String, chapter: ParsedChapter, layout: EBookLayout) throws -> Double {
+        let start = try XCTUnwrap(Range((chapter.text.string as NSString).range(of: needle))?.lowerBound, needle)
+        let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: start))
+        return try XCTUnwrap(layout.selectionRects(for: start..<(start + 1), onPage: page).first).minX
+    }
+
+    func testReflowCodeWhitespaceAndBlockInsets() throws {
+        let book = try LayoutBook(["""
+        <style>.sample {white-space:pre-wrap; tab-size:4} .fold {white-space:pre-line}</style>
+        <p>base</p><div style="padding-left:9px"><p style="margin-left:15px">nested</p></div>
+        <p style="margin-left:100pt">deep</p>
+        <p class="sample">  A  <span>B</span>\n\tC</p><pre style="tab-size:32px">\tD</pre>
+        <p class="fold"> a  b\n   c  d </p><p style="white-space:normal"> q\t  r </p>
+        <pre style="tab-size:0">\tZero</pre><p style="white-space:break-spaces">  end   here</p>
+        """])
+        let chapter = try book.chapter(at: 0)
+        let text = chapter.text.string
+        XCTAssertTrue(text.contains("  A  B\n\tC"), text)
+        XCTAssertTrue(text.contains("a b\nc d"), text)
+        XCTAssertTrue(text.contains("q r"), text)
+        XCTAssertTrue(text.contains("  end   here"), text)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: .init(width: 450, height: 720), appearance: .init()))
+        func x(_ word: String) throws -> Double { try originX(word, chapter: chapter, layout: layout) }
+        let base = try x("base")
+        XCTAssertEqual(try x("nested") - base, 24, accuracy: 0.2)
+        XCTAssertEqual(try x("deep") - base, 100 * 4 / 3, accuracy: 0.2)
+        XCTAssertEqual(try x("C") - base, 2 * (try x("A") - base), accuracy: 0.2)
+        XCTAssertEqual(try x("D") - base, 32, accuracy: 0.2)
+        XCTAssertEqual(try x("Zero") - base, 0, accuracy: 0.2)
+    }
+
+    func testReflowWhiteSpaceWrapping() throws {
+        let words = String(repeating: "word ", count: 10)
+        for mode in ["nowrap", "pre", "pre-wrap", "break-spaces", "normal", "pre-line"] {
+            let book = try LayoutBook(["<p style='white-space:\(mode)'>\(words)</p>"])
+            let layout = try EBookLayout(package: book, chapter: book.chapter(at: 0),
+                configuration: .init(viewport: .init(width: 250, height: 720), appearance: .init()))
+            let lines = layout.pages.flatMap(\.columns).flatMap(\.lines)
+            XCTAssertEqual(lines.count == 1, mode == "nowrap" || mode == "pre", mode)
+        }
+    }
+
+    func testReflowBoxAndAuthoredBorders() throws {
+        let book = try LayoutBook(["""
+        <div style="background-color:red;height:180px"><p style="font-size:xx-large">Title</p></div>
+        <p>After</p><table><tr><td>plain</td></tr></table>
+        <table><tr><td style="border-bottom:2px solid red">rule</td></tr></table>
+        """])
+        let chapter = try book.chapter(at: 0)
+        let layout = try EBookLayout(package: book, chapter: chapter,
+            configuration: .init(viewport: .init(width: 450, height: 720), appearance: .init()))
+        let box = try XCTUnwrap(layout.flowBoxFragments(onPage: 0).first)
+        XCTAssertEqual(box.rect.height, 180, accuracy: 2)
+        let start = (chapter.text.string as NSString).range(of: "After").location
+        let after = try XCTUnwrap(layout.selectionRects(for: start..<(start + 1), onPage: 0).first)
+        XCTAssertGreaterThanOrEqual(after.minY, box.rect.maxY - 1)
+        let tables = layout.pages.flatMap { $0.inlineTables + [$0.table].compactMap { $0 } }
+        XCTAssertEqual(tables.map { borderCount($0.fragment, layout: layout) }, [0, 1])
+    }
+
+    private func borderCount(_ table: EBookTableLayout.Fragment, layout: EBookLayout) -> Int {
+        var count = 0
+        layout.tableGridPaints(table, visible: .init(x: 0, y: 0, width: table.width, height: table.height)) {
+            if case .border = $0 { count += 1 }
+        }
+        return count
+    }
+
+    @MainActor
+    func testPBRT4ChapterOpeningAndCode() throws {
+        guard let path = ProcessInfo.processInfo.environment["EBOOK_PBRT4_FIXTURE"] else {
+            throw XCTSkip("Set EBOOK_PBRT4_FIXTURE to the fourth edition EPUB")
+        }
+        let book = try FileLayoutBook(source: .archive(Archive(file: URL(fileURLWithPath: path))),
+                                      paths: ["OEBPS/part001.xhtml", "OEBPS/chapter001.xhtml"])
+        let config = EBookLayout.Configuration(viewport: .init(width: 846, height: 1180), appearance: .init(columns: .single))
+        let part = try book.chapter(at: 0)
+        let opening = try EBookLayout(package: book, chapter: part, configuration: config)
+        let box = try XCTUnwrap(opening.flowBoxFragments(onPage: 0).first)
+        XCTAssertEqual(box.rect.height, 600, accuracy: 2)
+        let style = try EBookTypography(chapter: part, stylesheet: EBookCSS(chapter: part, publication: book),
+                                        appearance: config.appearance, publication: book)
+        let title = try XCTUnwrap(Range((part.text.string as NSString).range(of: "CHAPTER ONE"))?.lowerBound)
+        let font = try XCTUnwrap(style.attributed.attribute(.ebookHBFont, at: title, effectiveRange: nil) as? EBookHBFont)
+        XCTAssertEqual(font.size, 36, accuracy: 0.1)
+        let chapter = try book.chapter(at: 1)
+        let layout = try EBookLayout(package: book, chapter: chapter, configuration: config)
+        func x(_ word: String) throws -> Double { try originX(word, chapter: chapter, layout: layout) }
+        XCTAssertEqual(try x("// Initialize") - x("void InitGlobals() {"), 32, accuracy: 0.2)
+        XCTAssertEqual(try x("if (x < y)") - x("void complexFunc("), 32, accuracy: 0.2)
+        XCTAssertEqual(try x("〈Swap") - x("if (x < y)"), 24, accuracy: 0.2)
+        let tables = layout.pages.flatMap { $0.inlineTables + [$0.table].compactMap { $0 } }
+        let source = chapter.text.string as NSString
+        let table = try XCTUnwrap(tables.first {
+            source.substring(with: NSRange($0.fragment.source)).contains("dielectric = true;")
+        }).fragment
+        let code = table.source.lowerBound
+        XCTAssertEqual(borderCount(table, layout: layout), 0)
+        let lines = try XCTUnwrap(table.cells.first).lines
+        XCTAssertEqual(try XCTUnwrap(lines.last).baseline.x - XCTUnwrap(lines.first).baseline.x, 16 * 4 / 3, accuracy: 0.2)
+        #if os(macOS)
+        if let output = ProcessInfo.processInfo.environment["EBOOK_PBRT4_PREVIEW"] {
+            let page = try XCTUnwrap(layout.pageIndex(forLogicalOffset: code))
+            for (name, document, index) in [("part", opening, 0), ("code", layout, page)] {
+                let snapshot = try XCTUnwrap(EBookTextPageSnapshot(.init(layout: document, index: index)))
+                let image = try SystemPageRenderer().render(snapshot)
+                let png = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+                try png.write(to: URL(fileURLWithPath: output).appendingPathComponent(name + ".png"))
+            }
+        }
+        #endif
+    }
+
+
     #if FIXED_PAGE_QA
     @MainActor private var reviewCapture: ReviewCapture?
     #endif

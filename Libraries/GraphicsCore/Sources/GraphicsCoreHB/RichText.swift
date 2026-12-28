@@ -30,6 +30,8 @@ public struct HBParagraphStyle: Sendable {
     public var tabStops: [Double] = []
     public var defaultTabInterval = 36.0
     public var hyphenation: HBHyphenation = .manual
+    public var allowsWrapping = true
+    public var breakSpaces = false
     public var wrapByCharacter = false
 
     public init() {}
@@ -61,6 +63,8 @@ public struct HBTextStyle: Sendable {
     public var underline = false
     public var strikethrough = false
     public var link: String?
+    /// Override repeating tab stops for this run. Zero suppresses tab advance.
+    public var tabInterval: Double?
     /// Applied at paragraph starts only.
     public var paragraph: HBParagraphStyle?
     /// An attachment span must cover a single U+FFFC object replacement character.
@@ -107,6 +111,7 @@ struct StyledInput {
         let bounds = try source.convert(input, to: .utf16).bounds
         func validate(_ style: HBTextStyle) throws {
             guard style.font.orientation == base.font.orientation,
+                  style.tabInterval.map({ $0.isFinite && $0 >= 0 }) ?? true,
                   style.tracking.isFinite, style.baselineOffset.isFinite else { throw FontError.invalidRun }
         }
         try validate(base)

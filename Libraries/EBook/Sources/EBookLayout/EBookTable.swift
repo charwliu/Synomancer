@@ -1,3 +1,4 @@
+import enum GraphicsCore.PathElement2D
 import struct GraphicsCore.RGBColor
 import enum GraphicsCore.LineCap
 import struct GraphicsCore.Point2D
@@ -15,24 +16,27 @@ import Foundation
 extension EBookLayout {
     package enum TableGridPaint {
         case fill(RGBColor, Rect2D)
-        case stroke(RGBColor, Rect2D, Double)
+        case border(RGBColor, [PathElement2D])
     }
 
     /// Emits grid paint in the same fragment-local order for native drawing and page capture.
     package func tableGridPaints(_ fragment: EBookTableLayout.Fragment, visible: Rect2D,
-                                insetOuterBorder: Bool = false,
                                 paint: (TableGridPaint) throws -> Void) rethrows {
         let dark = configuration.appearance.theme == .dark
         let bounds = Rect2D(x: 0, y: 0, width: fragment.width, height: fragment.height)
-        let lineWidth: Double = 0.65
-        let strokeBounds = bounds.insetBy(dx: lineWidth, dy: lineWidth)
         let header = RGBColor(grayGamma18: dark ? 0.19 : 0.86, alpha: 0.48)
-        let border = RGBColor(grayGamma18: dark ? 0.7 : 0.2, alpha: 0.45)
+        func edges(_ borders: [EBookBoxBorder.Side: EBookBoxBorder], in rect: Rect2D) throws {
+            guard !borders.isEmpty else { return }
+            for (path, color) in FlowBoxFragment(rect: rect, background: nil, borders: borders).borderPaints {
+                try paint(.border(color, path.elements))
+            }
+        }
         try paint(.fill(EBookTypography.background(configuration.appearance.theme), bounds))
         for cell in fragment.cells where !cell.caption && cell.rect.intersects(visible) {
             if cell.header { try paint(.fill(header, cell.rect)) }
-            try paint(.stroke(border, insetOuterBorder ? cell.rect.intersection(strokeBounds) : cell.rect, lineWidth))
+            try edges(cell.borders, in: cell.rect)
         }
+        try edges(fragment.borders, in: bounds)
     }
 }
 
@@ -698,6 +702,7 @@ public struct EBookTableLayout {
      * @brief 表格片段中已完成定位与文本行排版的单个单元格（或标题框）。
      */
     public struct PlacedCell {
+        fileprivate let borders: [EBookBoxBorder.Side: EBookBoxBorder]
         /// @brief 对应的章节源元素（`<td>`、`<th>` 或 `<caption>`）。
         public let source: EBookChapter.Element
         /// @brief 单元格在所属表格片段局部物理坐标系下的矩形框。
@@ -718,6 +723,7 @@ public struct EBookTableLayout {
      * @brief 表格分页切分后落在单个页面上的可见切片。
      */
     public struct Fragment {
+        fileprivate let borders: [EBookBoxBorder.Side: EBookBoxBorder]
         /// @brief 该分页片段包含的全部单元格（含可选的重复表头单元格）。
         public let cells: [PlacedCell]
         /// @brief 片段在物理坐标系下的总宽度。
@@ -749,6 +755,7 @@ public struct EBookTableLayout {
     private let axes: EBookTableAxes
     /// @brief 未切片前整张表格的所有已定位单元格列表。
     private let cells: [PlacedCell]
+    private let borders: [EBookBoxBorder.Side: EBookBoxBorder]
     /// @brief 各逻辑行底边在块轴上的累计坐标数组（长度等于 `table.rowCount`）。
     private let rowEdges: [Double]
     /// @brief 表格标题在块轴方向占用的总高度（无标题或为空时为 `0`）。
@@ -782,6 +789,19 @@ public struct EBookTableLayout {
          hb: EBookHBText? = nil, layoutRange: (Range<Int>) -> Range<Int>) throws {
         self.table = table
         self.axes = axes
+        let legacy = table.element.attributes["border"].flatMap { $0.isEmpty ? 1 : EBookBoxBorder.width($0, em: 16) } ?? 0
+        func resolve(_ element: EBookChapter.Element, fallback: Double) -> [EBookBoxBorder.Side: EBookBoxBorder] {
+            let declarations = css.declarations(for: element)
+            let size = element.range.first.flatMap { offset -> Double? in
+                let index = layoutRange(offset..<(offset + 1)).lowerBound
+                guard index < text.length else { return nil }
+                return (text.attribute(.ebookHBFont, at: index, effectiveRange: nil) as? EBookHBFont)?.size
+            }
+            return EBookBoxBorder.resolve(declarations, fallback: fallback) {
+                (size ?? 16, EBookCSSColor.resolve(declarations["color"]))
+            }
+        }
+        borders = resolve(table.element, fallback: legacy)
         let reading = chapter.text.string as NSString
         let padding = self.padding
         let x = try Self.columnEdges(for: table, text: text, css: css, available: available, fitColumn: fitColumn,
@@ -827,7 +847,7 @@ public struct EBookTableLayout {
         var placements: [PlacedCell] = []
         if let source = table.caption, let caption, captionBlock > 0 {
             let rect = axes.physical(Rect2D(x: 0, y: 0, width: inline, height: captionBlock), in: logicalSize, at: .zero)
-            placements.append(PlacedCell(source: source, rect: rect, lines: position(caption, in: rect),
+            placements.append(PlacedCell(borders: [:], source: source, rect: rect, lines: position(caption, in: rect),
                                          header: false, repeatHeading: false, caption: true, headings: []))
         }
         for (cell, content) in zip(table.cells, measured) {
@@ -836,7 +856,8 @@ public struct EBookTableLayout {
                 in: logicalSize, at: .zero)
             let headings = table.headings(for: cell).filter { !$0.element.range.isEmpty }
                 .map { reading.substring(with: NSRange($0.element.range)) }
-            placements.append(PlacedCell(source: cell.element, rect: rect, lines: position(content, in: rect),
+            placements.append(PlacedCell(borders: resolve(cell.element, fallback: legacy > 0 ? 1 : 0),
+                                         source: cell.element, rect: rect, lines: position(content, in: rect),
                                          header: cell.header, repeatHeading: false, caption: false, headings: headings))
         }
         cells = placements
@@ -851,7 +872,7 @@ public struct EBookTableLayout {
      */
     private func fragment(_ cells: [PlacedCell], block: Double) -> Fragment {
         let size = axes.transpose(Size2D(width: logicalSize.width, height: block))
-        return Fragment(cells: cells, width: size.width, height: size.height, source: table.element.range)
+        return Fragment(borders: borders, cells: cells, width: size.width, height: size.height, source: table.element.range)
     }
 
     /**
@@ -1084,7 +1105,7 @@ public struct EBookTableLayout {
                           width: slice.block.upperBound - slice.block.lowerBound, height: cell.rect.height)
             move = Point2D(x: extent - logicalSize.height - slice.move, y: 0)
         }
-        return PlacedCell(source: cell.source, rect: rect, lines: slice.lines.map { $0.translated(x: move.x, y: move.y) },
+        return PlacedCell(borders: cell.borders, source: cell.source, rect: rect, lines: slice.lines.map { $0.translated(x: move.x, y: move.y) },
                           header: cell.header, repeatHeading: slice.repeated, caption: cell.caption, headings: cell.headings)
     }
 

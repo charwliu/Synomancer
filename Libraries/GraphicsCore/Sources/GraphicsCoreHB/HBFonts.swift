@@ -843,7 +843,11 @@ extension HBFonts {
             guard let face = item.face else {
                 guard let paragraph else { throw FontError.invalidRun }
                 let object = style.attachment
-                let advance = object?.advance ?? paragraph.tabAdvance(at: startPen)
+                let advance: Double
+                if let object { advance = object.advance }
+                else if let interval = style.tabInterval, paragraph.tabStops.isEmpty {
+                    advance = interval == 0 ? 0 : interval - startPen.truncatingRemainder(dividingBy: interval)
+                } else { advance = paragraph.tabAdvance(at: startPen) }
                 let rtl = !vertical && item.level % 2 == 1
                 let end = point(startPen + advance, cross)
                 let lo = span.bounds.lowerBound, hi = span.bounds.upperBound

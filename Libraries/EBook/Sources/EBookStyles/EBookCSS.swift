@@ -91,7 +91,7 @@ public struct EBookCSS {
         "stop-color", "stop-opacity", "color-interpolation", "color-interpolation-filters", "flood-color", "flood-opacity", "lighting-color",
         "clip-rule", "mask", "mask-image", "mask-mode", "mask-type", "mask-composite",
         "mask-position", "mask-size", "mask-repeat", "mask-origin", "mask-clip",
-        "inline-size", "block-size", "shape-inside", "shape-subtract", "shape-padding", "shape-margin", "white-space",
+        "inline-size", "block-size", "shape-inside", "shape-subtract", "shape-padding", "shape-margin", "white-space", "tab-size",
         "text-overflow", "overflow-wrap", "word-wrap", "word-break", "x", "y", "cx", "cy", "r", "rx", "ry", "dx", "dy",
         "border-collapse", "border-spacing", "caption-side"])
 

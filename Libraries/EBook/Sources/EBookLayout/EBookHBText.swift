@@ -10,7 +10,12 @@ package enum LayoutTextRecording {
     @TaskLocal package static var span: (@Sendable (any BookCanvas, Bool) -> Void)?
 }
 
+enum EBookTabSize: Hashable {
+    case spaces(Double), length(Double)
+}
+
 extension NSAttributedString.Key {
+    static let ebookTabSize = Self("EBookTabSize")
     static let ebookMathInk = Self("EBook.MathInk")
     static let ebookHBFont = Self("EBookHBFont")
     static let ebookHBParagraph = Self("EBookHBParagraph")
@@ -90,8 +95,25 @@ struct EBookHBText {
         }
         if !seen.contains("Helvetica") { families.append("Helvetica") }
         self.source = source
-        self.spans = spans
         fonts = try resources ?? HBSystemFonts.shared.fonts(for: text.string, families: families, languages: languages, embedded: embedded)
+        if text.string.utf8.contains(9) {
+            let space = try TextIndexMap(" ").range(0..<1, in: .utf16)
+            for index in spans.indices {
+                let range = spans[index].range
+                guard let size = text.attribute(.ebookTabSize, at: range.bounds.lowerBound, effectiveRange: nil) as? EBookTabSize,
+                      string.range(of: "\t", range: NSRange(range.bounds)).location != NSNotFound else { continue }
+                var style = spans[index].style
+                switch size {
+                case .length(let points): style.tabInterval = points
+                case .spaces(let count):
+                    let blob = try fonts.shape(space, request: style.font)
+                    let width = blob.runs.flatMap(\.glyphs).reduce(0.0) { $0 + abs($1.advance.x) }
+                    style.tabInterval = count * width
+                }
+                spans[index] = HBSpan(range: range, style: style)
+            }
+        }
+        self.spans = spans
         base = try Self.style(fallback, attributes: [:], orientation: orientation)
     }
 
@@ -142,8 +164,20 @@ struct EBookHBText {
             let overlap = span.range.bounds.clamped(to: range)
             var style = try oriented(span.style)
             if let alignment {
+                // Cell layout owns line spacing and alignment. Preserve authored paragraph
+                // insets without importing the surrounding prose's interline leading.
                 var paragraph = HBParagraphStyle()
                 paragraph.alignment = alignment == 0 ? .start : alignment == 1 ? .end : .center
+                if let authored = style.paragraph {
+                    paragraph.allowsWrapping = authored.allowsWrapping
+                    paragraph.breakSpaces = authored.breakSpaces
+                    if orientation == .horizontal {
+                        paragraph.headIndent = authored.headIndent
+                        paragraph.firstLineHeadIndent = authored.firstLineHeadIndent
+                        paragraph.tailIndent = authored.tailIndent
+                        if authored.alignment != .natural { paragraph.alignment = authored.alignment }
+                    }
+                }
                 style.paragraph = paragraph
             }
             if var paragraph = style.paragraph {

@@ -139,7 +139,9 @@ extension HBFonts {
                 let natural = ascent + descent + leading
                 var height = max(settings.minimumLineHeight, natural * settings.lineHeightMultiple)
                 if let flow {
-                    guard flow.accept(width: line.advance, available: available, required: max(height, natural),
+                    // An unwrapped line may overflow its slot. Keep its real advance for selection.
+                    let fitted = settings.allowsWrapping ? line.advance : min(line.advance, available)
+                    guard flow.accept(width: fitted, available: available, required: max(height, natural),
                                       cross: &cross, spacing: settings.lineSpacing) else { return false }
                     height = flow.height
                     blockStart = cross
@@ -246,7 +248,8 @@ extension HBFonts {
                                                 paragraph: settings, cache: cache)
                     }
                     var low = first + 1, high = edges.count
-                    if try width(low) <= available {
+                    if !settings.allowsWrapping { low = edges.count - 1 }
+                    else if try width(low) <= available {
                         while low + 1 < high {
                             let probe = min(high - 1, low + (low - first))
                             if try width(probe) > available { high = probe; break }
@@ -261,7 +264,7 @@ extension HBFonts {
                     // Consume overflow spaces at a soft break with the preceding
                     // word, without drawing a separate whitespace-only line.
                     var afterSpaces = low
-                    while afterSpaces + 1 < edges.count && units[edges[afterSpaces]] == 0x20
+                    while !settings.breakSpaces && afterSpaces + 1 < edges.count && units[edges[afterSpaces]] == 0x20
                             && edges[afterSpaces + 1] == edges[afterSpaces] + 1 {
                         afterSpaces += 1
                     }
@@ -271,6 +274,7 @@ extension HBFonts {
                         while last > first {
                             let edge = edges[last]
                             let soft = units[edge - 1] == 0xad
+                            if settings.breakSpaces && (units[edge - 1] == 0x20 || units[edge - 1] == 9) { break }
                             if allowed[edge] != 0 && !soft { break }
                             if let dash = hyphens[edge], !blocked.contains(edge - 1) {
                                 let candidate = try measure(last, hyphen: dash)

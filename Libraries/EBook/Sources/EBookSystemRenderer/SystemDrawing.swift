@@ -4,6 +4,7 @@
  */
 
 import CoreGraphics
+import GraphicsCoreCG
 import EBookLayout
 import SVGCGRenderer
 @_spi(Reader) import EBook
@@ -118,7 +119,7 @@ extension EBookLayout {
     @_spi(Reader) public func drawTablePreview(_ fragment: EBookTableLayout.Fragment, in context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
-        drawTableGrid(fragment, in: context, insetOuterBorder: true)
+        drawTableGrid(fragment, in: context)
         SystemCanvas.withSurfaces { drawTableText(fragment, in: SystemCanvas(context)) }
     }
 
@@ -127,20 +128,19 @@ extension EBookLayout {
      *
      * @param fragment 待绘制的表格片段。
      * @param context 目标 Core Graphics 绘制上下文。
-     * @param insetOuterBorder 是否将单元格描边与内缩后的外边界求交以防外框被裁切，默认为 `false`。
      */
-    private func drawTableGrid(_ fragment: EBookTableLayout.Fragment, in context: CGContext,
-                               insetOuterBorder: Bool = false) {
+    private func drawTableGrid(_ fragment: EBookTableLayout.Fragment, in context: CGContext) {
         let visible = context.boundingBoxOfClipPath.insetBy(dx: -1, dy: -1)
-        tableGridPaints(fragment, visible: visible.pageRect, insetOuterBorder: insetOuterBorder) { paint in
+        tableGridPaints(fragment, visible: visible.pageRect) { paint in
             switch paint {
             case .fill(let color, let rect):
                 context.setFillColor(color)
                 context.fill(rect.cg)
-            case .stroke(let color, let rect, let width):
-                context.setStrokeColor(color)
-                context.setLineWidth(width)
-                context.stroke(rect.cg)
+            case .border(let color, let elements):
+                guard let path = try? GraphicsCG.path(elements) else { return }
+                context.setFillColor(color)
+                context.addPath(path)
+                context.fillPath()
             }
         }
     }

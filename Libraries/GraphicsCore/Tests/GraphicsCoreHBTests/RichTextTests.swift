@@ -91,6 +91,24 @@ final class RichTextTests: XCTestCase {
         XCTAssertEqual(try line.selection(span).count, 2)
     }
 
+    func testPreservedTabsAndHardBreaks() throws {
+        let fonts = try fonts()
+        var base = try style()
+        var paragraph = HBParagraphStyle()
+        paragraph.allowsWrapping = false
+        base.paragraph = paragraph
+        base.tabInterval = 40
+        let input = try whole("a\tb\tc\nd e f")
+        let rows = try fonts.layout(input, defaultStyle: base, spans: [], extent: 24)
+        XCTAssertEqual(rows.count, 2)
+        XCTAssertEqual(rows.first?.fragments.filter { $0.runIndex == nil }.map { $0.bounds.origin.x + $0.bounds.size.width }, [40, 80])
+        base.tabInterval = 0
+        let zero = try fonts.layout(whole("\tX"), defaultStyle: base, spans: [], extent: 24)
+        XCTAssertEqual(zero.first?.fragments.first?.bounds.size.width, 0)
+        base.tabInterval = -1
+        XCTAssertThrowsError(try fonts.layout(input, defaultStyle: base, spans: [], extent: 24))
+    }
+
     func testTabAndAttachment() throws {
         let fonts = try fonts()
         let text = try whole("a\t\u{fffc}b")
