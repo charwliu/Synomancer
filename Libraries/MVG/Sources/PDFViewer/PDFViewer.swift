@@ -1141,8 +1141,13 @@ private struct ViewerScroll: Equatable {
                             model.edit([.init(page: page, action: .setText(index: item.id, value: model.draft))])
                             closeNote()
                         }
+                    } else if field.isRadioButton, !field.readOnly {
+                        Button(field.isSelected ? "Deselect" : "Select") {
+                            model.edit([.init(page: page, action: .setChecked(index: item.id, value: !field.isSelected))])
+                            closeNote()
+                        }.disabled(field.isSelected && !field.allowsDeselect)
                     } else if field.isCheckbox, !field.readOnly {
-                        let checked = field.value != nil && field.value != "Off"
+                        let checked = field.isSelected
                         Button(checked ? "Uncheck" : "Check") {
                             model.edit([.init(page: page, action: .setChecked(index: item.id, value: !checked))])
                             closeNote()

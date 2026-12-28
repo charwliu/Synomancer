@@ -14,6 +14,9 @@ public struct PDFReadingField: Sendable {
     public let readOnly: Bool
     public let password: Bool
     public let isCheckbox: Bool
+    public let isRadioButton: Bool
+    public let isSelected: Bool
+    public let allowsDeselect: Bool
 }
 
 public struct PDFReadingAnnotation: Sendable, Identifiable {
@@ -77,6 +80,7 @@ struct WidgetInfo {
         flags = Int(bits)
         let password = type == "Tx" && flags & 8192 != 0
         let checkbox = type == "Btn" && flags & (32768 | 65536) == 0
+        let radio = type == "Btn" && flags & (32768 | 65536) == 32768
         var value: String?
         if !password {
             if let d = owner("V") {
@@ -90,7 +94,9 @@ struct WidgetInfo {
         let annotationFlags = try has(item, "F") ? integer(item, "F") : 0
         field = .init(name: names.joined(separator: "."), type: type, value: value,
                       readOnly: locked || flags & 1 != 0 || annotationFlags & 0x2e3 != 0,
-                      password: password, isCheckbox: checkbox)
+                      password: password, isCheckbox: checkbox, isRadioButton: radio,
+                      isSelected: radio ? (name(item, "AS") ?? "Off") != "Off" : checkbox && (value ?? "Off") != "Off",
+                      allowsDeselect: checkbox || (radio && flags & 16384 == 0))
     }
 }
 

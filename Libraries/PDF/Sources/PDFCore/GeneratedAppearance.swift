@@ -182,14 +182,23 @@ struct GeneratedAppearance {
                     body += try paint(background) + "\(pointString(box.origin)) \(numberString(box.width)) \(numberString(box.height)) re f\n"
                 }
             }
-            let border = try mk.map { try color("BC", default: [], from: $0) } ?? (field.isCheckbox ? [0] : [])
+            let border = try mk.map { try color("BC", default: [], from: $0) } ?? (field.isCheckbox || field.isRadioButton ? [0] : [])
             if width > 0, !border.isEmpty {
                 guard min(box.width, box.height) > width else { throw PDFUnsupported("widget border") }
                 let b = box.insetBy(dx: width / 2, dy: width / 2)
                 body += try paint(border, stroke: true)
-                body += try "\(pointString(b.origin)) \(numberString(b.width)) \(numberString(b.height)) re S\n"
+                if field.isRadioButton {
+                    body += try ellipsePath(b) + " S\n"
+                } else {
+                    body += try "\(pointString(b.origin)) \(numberString(b.width)) \(numberString(b.height)) re S\n"
+                }
             }
-            if field.isCheckbox {
+            if field.isRadioButton {
+                if checked ?? field.isSelected {
+                    let dot = box.insetBy(dx: box.width * 0.26, dy: box.height * 0.26)
+                    body += try "0 g " + ellipsePath(dot) + " f\n"
+                }
+            } else if field.isCheckbox {
                 if checked ?? (field.value != nil && field.value != "Off") {
                     let side = min(box.width, box.height)
                     let points = [CGPoint(x: box.midX - side * 0.3, y: box.midY),

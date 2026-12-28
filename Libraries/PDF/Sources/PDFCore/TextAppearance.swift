@@ -151,6 +151,36 @@ extension PDFObjectStore {
         return Data("<< /N \(ref.token) >>".utf8)
     }
 
+    private func radioState(_ widget: PDFDictionary, index: Int) throws -> String {
+        let key: String
+        if let ap = widget["AP"] {
+            let states = try dictionary(require(dictionary(ap)["N"]))
+            guard states.count == 2, let off = states["Off"], let on = states.keys.first(where: { $0 != "Off" }),
+                  try dictionary(off)["Subtype"]?.name == "Form",
+                  try dictionary(require(states[on]))["Subtype"]?.name == "Form" else {
+                throw PDFUnsupported("radio appearances")
+            }
+            key = on
+        } else {
+            let state = widget["AS"]?.name ?? "Off"
+            key = state == "Off" ? String(index) : state
+        }
+        guard (1...127).contains(key.utf8.count) else { throw PDFUnsupported("radio state name") }
+        return key
+    }
+
+    private func buttonName(_ key: String) -> String {
+        var result = "/"
+        for byte in key.utf8 {
+            if (33...126).contains(byte), ![35, 37, 40, 41, 47, 60, 62, 91, 93, 123, 125].contains(byte) {
+                result.append(Character(UnicodeScalar(byte)))
+            } else {
+                result += String(format: "#%02X", byte)
+            }
+        }
+        return result
+    }
+
     /// A terminal field owns V. Each of its widgets owns a distinct AP and AS,
     /// possibly on another page. Stage them together in the same revision.
     func updateField(_ value: PDFValue, item: Dict, defaults: Dict?, text: String?, checked: Bool?,
@@ -181,6 +211,15 @@ extension PDFObjectStore {
             }
             inherited.merge(ancestor) { current, _ in current }
         }
+        let radio = try WidgetInfo(item).field
+        var selection: String?
+        if radio.isRadioButton, let checked {
+            guard checked || (radio.allowsDeselect && radio.isSelected),
+                  let index = children.firstIndex(where: { $0.reference == selected }) else {
+                throw PDFUnsupported("radio deselection")
+            }
+            selection = try checked ? radioState(widget, index: index) : "Off"
+        }
         var result: Data?
         var token: Data?
         var exportName: String?
@@ -198,8 +237,17 @@ extension PDFObjectStore {
                 throw PDFUnsupported("inconsistent widget owner")
             }
             let merged = fields.merging(inherited) { local, _ in local }
+            var radioStateName: String?
+            var mark = checked
+            if let selection {
+                let on = try radioState(fields, index: index)
+                let unison = (inherited["Ff"]?.integer ?? 0) & (1 << 25) != 0
+                radioStateName = on
+                mark = selection == on && (ref == selected || unison)
+            }
             let edit = try prepareWidget(fields, item: native, inherited: merged, defaults: defaults,
-                                         text: text, checked: checked, approved: approved, derived: derived)
+                                         text: text, checked: mark, approved: approved, derived: derived,
+                                         radioStateName: radioStateName, selection: selection)
             if let token, token != edit.token || exportName != edit.exportName {
                 throw PDFUnsupported("inconsistent widget export values")
             }
@@ -213,7 +261,8 @@ extension PDFObjectStore {
 
     private func prepareWidget(_ widget: PDFDictionary, item: Dict, inherited: PDFDictionary,
                                defaults: Dict?, text: String?, checked: Bool?, approved: Bool,
-                               derived: Bool) throws -> (bytes: Data, token: Data, exportName: String?) {
+                               derived: Bool, radioStateName: String? = nil, selection: String? = nil
+    ) throws -> (bytes: Data, token: Data, exportName: String?) {
         // Only the validated calculation transaction can write derived outputs.
         guard widget["Subtype"]?.name == "Widget", widget["A"] == nil, approved || widget["AA"] == nil,
             widget["F"] == nil || (widget["F"]?.integer ?? -1) & 0x2e3 == 0
@@ -243,6 +292,15 @@ extension PDFObjectStore {
             let form = try GeneratedAppearance(item, replacement: text, defaults: defaults).write(to: self)
             patch["AP"] = Data("<< /N \(form.token) >>".utf8)
             token = try Data(stringToken(text).utf8)
+        } else if let checked, let selection, let on = radioStateName {
+            guard info.field.isRadioButton else { throw PDFUnsupported("radio field type") }
+            if widget["AP"] == nil {
+                let off = try GeneratedAppearance(item, checked: false).write(to: self)
+                let mark = try GeneratedAppearance(item, checked: true).write(to: self)
+                patch["AP"] = Data("<< /N << /Off \(off.token) \(buttonName(on)) \(mark.token) >> >>".utf8)
+            }
+            token = Data(buttonName(selection).utf8)
+            patch["AS"] = Data(buttonName(checked ? on : "Off").utf8)
         } else if let checked {
             guard inherited["FT"]?.name == "Btn", flags & (32768 | 65536) == 0 else {
                 throw PDFUnsupported("not checkbox")

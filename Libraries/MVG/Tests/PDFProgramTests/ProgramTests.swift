@@ -3139,6 +3139,81 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testCrossPageRadioSelection() async throws {
+        func sample(flags: Int = 32768, second: String = "", same: Bool = false, custom: Bool = false) -> Data {
+            let a = custom ? "/AP << /N << /Off 5 0 R /North#20East 5 0 R >> >>" : ""
+            let b = custom && !same ? "/AP << /N << /Off 5 0 R /South#2FWest 5 0 R >> >>" : a
+            return fixture("", annotation: "/Annots [13 0 R]", second: "",
+                secondAnnotation: "/Annots [14 0 R]", catalog: "/AcroForm << /Fields [12 0 R] >>", extraObjects: [
+                    "<< /FT /Btn /Ff \(flags) /T (Route) /Kids [13 0 R 14 0 R] /V /Off >>",
+                    "<< /Subtype /Widget /Parent 12 0 R /P 3 0 R /Rect [20 22 40 42] /AS /Off \(a) >>",
+                    "<< /Subtype /Widget /Parent 12 0 R /P 10 0 R /Rect [46 26 70 50] /AS /Off \(b) \(second) >>"
+                ])
+        }
+        func change(_ editor: PDFEditingDocument, _ page: Int, _ selected: Bool) async throws {
+            try await editor.apply([.init(page: page, action: .setChecked(index: 0, value: selected))],
+                                   expected: editor.revision)
+        }
+        func verify(_ data: Data, _ states: [Bool], _ value: String) async throws {
+            let doc = try PDFReadingDocument(data: data)
+            for page in 1...2 {
+                let items = try await doc.annotations(page)
+                let field = try XCTUnwrap(items.first?.field)
+                XCTAssertTrue(field.isRadioButton)
+                XCTAssertFalse(field.isCheckbox)
+                XCTAssertEqual(field.isSelected, states[page - 1])
+                XCTAssertEqual(field.value, value)
+            }
+        }
+        let source = sample()
+        let editor = try PDFEditingDocument(data: source)
+        try await change(editor, 1, true)
+        let first = await editor.data
+        try await verify(first, [true, false], "0")
+        let reopened = try PDFEditingDocument(data: first)
+        try await change(reopened, 2, true)
+        let switched = await reopened.data
+        try await verify(switched, [false, true], "1")
+        for page in 1...2 {
+            let image = try await PDFMetalDocument(data: switched).pageImage(page: page, width: page == 1 ? 240 : 288)
+            let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+            let offset = (page == 1 ? 114 * 240 + 66 : 126 * 288 + 174) * 4
+            XCTAssertEqual(pixels[offset], page == 1 ? 255 : 0)
+        }
+        try await change(reopened, 2, false)
+        try await verify(await reopened.data, [false, false], "Off")
+        await reopened.undo()
+        let undone = await reopened.data
+        XCTAssertEqual(undone, switched)
+        await reopened.redo()
+        try await verify(await reopened.data, [false, false], "Off")
+        for unison in [false, true] {
+            let grouped = try PDFEditingDocument(data: sample(flags: 32768 | (unison ? 33554432 : 0), same: true, custom: true))
+            try await change(grouped, 2, true)
+            try await verify(await grouped.data, [unison, true], "North East")
+        }
+        let required = try PDFEditingDocument(data: sample(flags: 49152, custom: true))
+        try await change(required, 2, true)
+        let selected = await required.data
+        try await verify(selected, [false, true], "South/West")
+        do { try await change(required, 2, false); XCTFail("NoToggleToOff") } catch {}
+        let unchanged = await required.data
+        XCTAssertEqual(unchanged, selected)
+        try await change(required, 1, true)
+        try await verify(await required.data, [true, false], "North East")
+        for bad in [sample(second: "/F 128"), sample(second: "/AP << /N << /Off 5 0 R >> >>")] {
+            let locked = try PDFEditingDocument(data: bad)
+            do { try await change(locked, 1, true); XCTFail("invalid radio group") } catch {}
+            let original = await locked.data
+            XCTAssertEqual(original, bad)
+        }
+        if let output = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            for (name, data) in [("first", first), ("second", switched), ("none", await reopened.data)] {
+                try data.write(to: URL(fileURLWithPath: output).appendingPathComponent("radio-\(name).pdf"))
+            }
+        }
+    }
+
     @MainActor func testExportPrunesDiscardedWidgetsAndRadioValues() async throws {
         let data = fixture("", annotation: "/Annots [13 0 R 15 0 R]", second: "",
             secondAnnotation: "/Annots [14 0 R]", catalog: "/AcroForm 16 0 R", extraObjects: [
