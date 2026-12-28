@@ -121,6 +121,23 @@ import subprocess
 import sys
 from pathlib import Path
 
+for part in (1, 2):
+    path = Path(sys.argv[1]) / f"split-form-{part}.pdf"
+    objects = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))["qpdf"][1]
+    catalog = objects["obj:" + objects["trailer"]["value"]["/Root"]]["value"]
+    form = objects["obj:" + catalog["/AcroForm"]]["value"]
+    if part == 1:
+        assert form["/DA"] == "u:/SynomancerHelv 0 Tf 0 g"
+        font = form["/DR"]["/Font"]["/SynomancerHelv"]
+        assert objects["obj:" + font]["value"]["/BaseFont"] == "/Helvetica"
+    else:
+        assert "/DA" not in form and "/DR" not in form
+    if shutil.which("pdftotext"):
+        result = subprocess.run(["pdftotext", str(path), "-"], capture_output=True, check=True)
+        assert not result.stderr, result.stderr
+        assert (b"only-on-first" in result.stdout) == (part == 1), result.stdout
+print("Verified text widget appearance and value after splitting")
+
 for filename in ("hairline-redacted.pdf", "hairline-cut-black.pdf", "hairline-cut-erase.pdf"):
     hairline = Path(sys.argv[1]) / filename
     trailer = subprocess.check_output(["qpdf", "--show-object=trailer", str(hairline)])

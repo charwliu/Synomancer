@@ -38,6 +38,7 @@ private final class Removal {
     var visited = Set<Ref>()
     var discardedWidgets = Set<Ref>()
     var fieldNodes = Set<Ref>()
+    var needsTextAppearance = false
     var remaining = 1_000_000
 
     init(store: PDFObjectStore, removed: Set<Ref>) {
@@ -89,6 +90,9 @@ private final class Removal {
                         }
                         continue
                     }
+                    if kind == "Widget", !needsTextAppearance {
+                        needsTextAppearance = try missingTextAppearance(annotation)
+                    }
                     if kind == "Link", try removesLink(annotation) { continue }
                     kept.append(item.raw)
                 }
@@ -113,25 +117,62 @@ private final class Removal {
         return count
     }
 
+    // FT and DA can be supplied by different ancestors of a widget.
+    private func missingTextAppearance(_ widget: PDFDictionary) throws -> Bool {
+        var node = widget
+        var type: String?
+        var depth = 0
+        while true {
+            try step(depth)
+            if node["DA"] != nil { return false }
+            if type == nil { type = try node["FT"].flatMap { try store.resolve($0).name } }
+            if let type, type != "Tx", type != "Ch" { return false }
+            guard let parent = node["Parent"] else { return type != nil }
+            node = try store.dictionary(parent)
+            depth += 1
+        }
+    }
+
     // A widget can be referenced by both its page and the catalog's field tree.
     // Prune the latter before validating reachability of discarded objects.
     func pruneForm(_ catalog: inout PDFDictionary, patch: inout [String: Data]) throws {
-        guard !discardedWidgets.isEmpty, let formValue = catalog["AcroForm"] else { return }
+        guard !discardedWidgets.isEmpty || needsTextAppearance, let formValue = catalog["AcroForm"] else { return }
         let form = try store.dictionary(formValue)
-        guard let fields = form["Fields"], form["XFA"] == nil, form["CO"] == nil else {
-            throw PDFObjectError.unsupported
-        }
-        let roots = try array(fields)
-        let kept = try roots.filter { try keepField($0, inheritedType: nil, depth: 0) }
-        if kept.isEmpty {
-            catalog.removeValue(forKey: "AcroForm")
-        } else if kept.count != roots.count {
-            let encoded = try PDFObjectStore.encode(form, replacing: ["Fields": token(kept.map(\.raw))])
-            if let ref = formValue.reference {
-                try store.replace(ref, with: encoded)
-            } else {
-                patch["AcroForm"] = encoded
+        var changes = [String: Data]()
+        if !discardedWidgets.isEmpty {
+            guard let fields = form["Fields"], form["XFA"] == nil, form["CO"] == nil else {
+                throw PDFObjectError.unsupported
             }
+            let roots = try array(fields)
+            let kept = try roots.filter { try keepField($0, inheritedType: nil, depth: 0) }
+            if kept.isEmpty {
+                catalog.removeValue(forKey: "AcroForm")
+                return
+            }
+            if kept.count != roots.count { changes["Fields"] = try token(kept.map(\.raw)) }
+        }
+        if needsTextAppearance, form["DA"] == nil, form["XFA"] == nil {
+            // Copy the resource dictionaries. Other pages can share the original font bindings.
+            let resources = try form["DR"].map(store.dictionary) ?? [:]
+            let fonts = try resources["Font"].map(store.dictionary) ?? [:]
+            var key = "SynomancerHelv"
+            var suffix = 0
+            while fonts[key] != nil {
+                suffix += 1
+                key = "SynomancerHelv" + String(suffix)
+            }
+            let font = try store.allocate()
+            try store.replace(font, with: Data("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".utf8))
+            let bindings = try PDFObjectStore.encode(fonts, replacing: [key: Data(font.token.utf8)])
+            changes["DR"] = try PDFObjectStore.encode(resources, replacing: ["Font": bindings])
+            changes["DA"] = Data("(/\(key) 0 Tf 0 g)".utf8)
+        }
+        guard !changes.isEmpty else { return }
+        let encoded = try PDFObjectStore.encode(form, replacing: changes)
+        if let ref = formValue.reference {
+            try store.replace(ref, with: encoded)
+        } else {
+            patch["AcroForm"] = encoded
         }
     }
 

@@ -2970,6 +2970,37 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try PDFEditingDocument.merging([("one", book), ("two", fixture("", catalog: "/Perms << >>"))]))
     }
 
+    func testExportPreservesInheritedFormFonts() throws {
+        func export(_ parent: String = "", _ defaults: String = "", type: String = "Tx") throws -> Data {
+            let data = fixture("", annotation: "/Annots [12 0 R]", second: "",
+                catalog: "/AcroForm << /Fields [13 0 R] /DR 14 0 R \(defaults) >>", extraObjects: [
+                    "<< /Subtype /Widget /Parent 13 0 R /Rect [10 20 52 34] /P 3 0 R >>",
+                    "<< /T (Note) /FT /\(type) /Kids [12 0 R] /V (text) \(parent) >>",
+                    "<< /Font << /SynomancerHelv 15 0 R >> /ProcSet [/PDF /Text] >>",
+                    "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>"
+                ])
+            return try PDFEditingDocument.retaining(data, pages: [1])
+        }
+        for type in ["Tx", "Ch"] {
+            let data = try export(type: type)
+            XCTAssertNotNil(data.range(of: Data("(/SynomancerHelv1 0 Tf 0 g)".utf8)))
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            try withExtendedLifetime(doc) {
+                let form = try XCTUnwrap(dict(try XCTUnwrap(doc.catalog), "AcroForm"))
+                let resources = try XCTUnwrap(dict(form, "DR"))
+                XCTAssertNotNil(list(resources, "ProcSet"))
+                let fonts = try XCTUnwrap(dict(resources, "Font"))
+                XCTAssertEqual(PDFCore.name(try XCTUnwrap(dict(fonts, "SynomancerHelv")), "BaseFont"), "Courier")
+                XCTAssertEqual(PDFCore.name(try XCTUnwrap(dict(fonts, "SynomancerHelv1")), "BaseFont"), "Helvetica")
+            }
+        }
+        let style = "/DA (/SynomancerHelv 11 Tf 0 g)"
+        for output in [try export(style), try export("", style)] {
+            XCTAssertNil(output.range(of: Data("SynomancerHelv1".utf8)))
+            XCTAssertNotNil(output.range(of: Data("(/SynomancerHelv 11 Tf 0 g)".utf8)))
+        }
+    }
+
     @MainActor func testExportPrunesDiscardedWidgetsAndRadioValues() async throws {
         let data = fixture("", annotation: "/Annots [13 0 R 15 0 R]", second: "",
             secondAnnotation: "/Annots [14 0 R]", catalog: "/AcroForm 16 0 R", extraObjects: [
