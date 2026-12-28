@@ -7180,6 +7180,64 @@ extension ComparisonTests {
         }
     }
 
+    func testSmallBackgroundOffsetDiskCoverage() async throws {
+        for alpha in [1.0, 0.8] {
+            for input in ["BackgroundImage", "BackgroundAlpha"] {
+                let alphaOnly = input == "BackgroundAlpha"
+                let ink: SIMD4<Double> = alphaOnly ? [0, 0, 0, 255] : [51, 153, 221, 255]
+                for (dx, dy) in [(64.0, 0.0), (64.5, 0.0), (64.5, -0.5)] {
+                    let drawing = try scene("""
+                    <svg width="128" height="64">
+                      <filter id="move" filterUnits="userSpaceOnUse" x="0" y="0" width="128" height="64">
+                        <feOffset in="\(input)" dx="\(dx)" dy="\(dy)"/>
+                      </filter>
+                      <g style="isolation:isolate">
+                        <circle cx="32" cy="32" r="15" fill="#39d" fill-opacity="\(alpha)"/>
+                        <rect width="128" height="64" fill="red" filter="url(#move)"/>
+                      </g>
+                    </svg>
+                    """)
+                    let label = "small-background-\(input)-\(alpha)-\(dx)-\(dy)"
+                    let metal = try await compare(drawing, label: label, replayRegions: [
+                        PixelRegion(x: 77, y: 21, width: 26, height: 29)
+                    ])
+                    for pixels in [try system(drawing, 128, 64), metal] {
+                        var peak = [Int](repeating: 0, count: 4)
+                        var changes = 0
+                        let integral = dx == 64 && dy == 0
+                        for y in 0..<64 {
+                            for x in 0..<64 {
+                                // Average the exact source areas on each half-shifted axis.
+                                func cell(_ i: Int, _ j: Int) -> Double {
+                                    diskCoverage(radius: 15, left: abs(Double(i) - 31.5) - 0.5,
+                                                 bottom: abs(Double(j) - 31.5) - 0.5)
+                                }
+                                func row(_ j: Int) -> Double {
+                                    dx == 64 ? cell(x, j) : (cell(x, j) + cell(x - 1, j)) / 2
+                                }
+                                let coverage = dy == 0 ? row(y) : (row(y) + row(y + 1)) / 2
+                                let source = (y * 128 + x) * 4
+                                for c in ink.indices {
+                                    let value = Int(pixels[source + 64 * 4 + c])
+                                    let expected = Int((ink[c] * alpha * coverage).rounded())
+                                    peak[c] = max(peak[c], abs(value - expected))
+                                    if integral && value != (alphaOnly && c != 3 ? 0 : Int(pixels[source + c])) {
+                                        changes += 1
+                                    }
+                                }
+                            }
+                        }
+                        print(label, "peak", peak, "changes", changes)
+                        XCTAssertEqual(changes, 0, label)
+                        for c in ink.indices {
+                            XCTAssertLessThanOrEqual(peak[c], Int(ceil(ink[c] * alpha * sqrt(2.0) / 16)), label)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     func testSmallArithmeticCopyDiskCoverage() async throws {
         // A lone k2 or k3 selects exactly one surface. Make the other
         // transparent so selecting the wrong input also fails at the center.

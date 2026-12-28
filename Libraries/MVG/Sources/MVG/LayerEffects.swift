@@ -167,7 +167,7 @@ package enum LayerFilter: Sendable {
     case blend(Int, Blend, linear: Bool, savedIsFront: Bool)
 }
 
-extension Array where Element == LayerFilter {
+extension Collection where Element == LayerFilter {
     fileprivate var preservesSourceGeometry: Bool {
         guard !isEmpty else { return false }
         if isOffsetChain {
@@ -375,14 +375,14 @@ extension PageReplay {
         // Pointwise color filters and translations preserve source geometry.
         // A leading feImage can leave a zero-offset placeholder, so keep the
         // distinction between replacement inputs and source aliases.
-        let usesPagePrecision = layer.inputs.isEmpty && layer.clip == nil && layer.mask == nil
-            && layer.filters.preservesSourceGeometry
-        func raster(_ list: DisplayList, crop: Rect2D?, isCoverage: Bool = false) throws -> LayerRaster {
+        let unclipped = layer.clip == nil && layer.mask == nil
+        func raster(_ list: DisplayList, crop: Rect2D?, isCoverage: Bool = false,
+                    pagePrecision: Bool = false) throws -> LayerRaster {
             guard let child = plan.children[list.id] else { throw MVGError.invalidResource }
             let replay = PageReplay(options: local, wide: wide, atlas: atlasCache,
                                     patternFallbackBudget: patternFallbackBudget)
             replay.isCoverageInput = isCoverage
-            replay.usesPageFillPrecision = usesPagePrecision
+            replay.usesPageFillPrecision = pagePrecision
             if let crop, crop != list.bounds {
                 let path = try RecordedPath(crop.mvgPath).vectorPath(toPixels, canvas: replay.canvas)
                 replay.scene.beginClip(path)
@@ -393,12 +393,18 @@ extension PageReplay {
             }
             return LayerRaster(scene: replay.scene, inputs: replay.textures)
         }
-        let content = try raster(layer.content, crop: layer.inputClips == nil ? region : layer.inputClips?.source)
+        let content = try raster(layer.content, crop: layer.inputClips == nil ? region : layer.inputClips?.source,
+                                 pagePrecision: unclipped && layer.inputs.isEmpty && layer.filters.preservesSourceGeometry)
         let clip = try layer.clip.map { try raster($0, crop: $0.bounds, isCoverage: true) }
         let mask = try layer.mask.map { try raster($0, crop: $0.bounds, isCoverage: true) }
         var inputs: [Int: LayerRaster] = [:]
         for (slot, list) in layer.inputs {
-            inputs[slot] = try raster(list, crop: layer.inputClips == nil ? region : layer.inputClips?.inputs[slot])
+            guard layer.filters.indices.contains(slot) else { throw MVGError.invalidResource }
+            // The input slot replaces its placeholder. Only subsequent steps act on this surface.
+            let precise = unclipped && layer.inputs.count == 1
+                && layer.filters.dropFirst(slot + 1).preservesSourceGeometry
+            inputs[slot] = try raster(list, crop: layer.inputClips == nil ? region : layer.inputClips?.inputs[slot],
+                                      pagePrecision: precise)
         }
         var fixedImageSampling: FixedImageSampling?
         if sharedSamplingGrid {
