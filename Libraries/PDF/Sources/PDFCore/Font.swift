@@ -118,6 +118,7 @@ final class PageFont {
             return
         }
         let font: Dict
+        var symbolic = false
         if simple {
             font = root
             if subtype == "Type3" {
@@ -132,6 +133,16 @@ final class PageFont {
             switch simpleNames?.base ?? name(root, "Encoding") {
             case "StandardEncoding": standardEncoding = true
             case nil where compact: standardEncoding = true
+            case nil where subtype == "TrueType" && (!has(root, "Encoding") || simpleNames != nil):
+                var flags = 0
+                if let descriptor = dict(root, "FontDescriptor") {
+                    CGPDFDictionaryGetInteger(descriptor, "Flags", &flags)
+                }
+                symbolic = flags & 0x24 == 4
+                guard symbolic || simpleNames != nil || (metricsOnly && stream(root, "ToUnicode") != nil) else {
+                    throw PDFUnsupported("TrueType built-in encoding")
+                }
+                mappedOnly = true
             case nil where simpleNames != nil: mappedOnly = true
             case "MacExpertEncoding": mappedOnly = true
             case "MacRomanEncoding": encoding = .macOSRoman
@@ -230,7 +241,7 @@ final class PageFont {
                 capHeight: nil, xHeight: nil)
         }
         let mappingCost = (cidEncoding?.mappingCost ?? 0) + (verticalMetrics?.cost ?? 0)
-        if mappedType1 && !compact {
+        if (mappedType1 && !compact) || (subtype == "TrueType" && metricsOnly) {
             source = nil
             darkened = nil
             darkFace = nil
@@ -310,6 +321,22 @@ final class PageFont {
         darkFace = darkened?.fonts.first
         let face = try require(fonts.fonts.first, "embedded face")
         source = (fonts, face)
+        if symbolic {
+            // Use a single symbol block for the whole font. HarfBuzz also
+            // maps low bytes to F000 in Windows symbol cmaps. Do not use
+            // ToUnicode here: it describes text, not the glyph selection.
+            let codes = widths.keys.filter { [simpleNames] in simpleNames?[$0] == nil }
+            for base in [0, 0xf000, 0xf100, 0xf200] {
+                var glyphs = [Int: UInt32]()
+                for code in codes {
+                    guard let scalar = Unicode.Scalar(base + code),
+                          let glyph = try? fonts.embeddedGlyph(face, scalar: scalar, index: 0) else { continue }
+                    glyphs[code] = glyph.value
+                }
+                if glyphs.count > builtInGlyphs.count { builtInGlyphs = glyphs }
+                if glyphs.count == codes.count { break }
+            }
+        }
         for (code, gid) in builtInGlyphs {
             builtInText[code] = fonts.embeddedGlyphName(face, index: gid).flatMap(SimpleGlyphNames.text)
         }
@@ -477,6 +504,9 @@ final class OutlineBatch {
             // A metrics-only face still rejects every visible drawing operation.
             try Task.checkCancellation()
             switch name(d, "Subtype") {
+            case "TrueType":
+                guard stream(d, "ToUnicode") != nil, has(d, "Widths"), dict(d, "FontDescriptor") != nil
+                else { throw error }
             case "Type1":
                 guard stream(d, "ToUnicode") != nil, has(d, "Widths"),
                       let descriptor = dict(d, "FontDescriptor"),

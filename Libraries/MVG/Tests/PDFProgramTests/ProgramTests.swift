@@ -2485,6 +2485,39 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(fixture(visible, ocr: true)))
     }
 
+    @MainActor func testInvisibleTrueTypeWithoutOutlines() async throws {
+        let map = "2 beginbfchar <41> <4E2D> <42> <6587> endbfchar"
+        func sample(_ mode: Int, _ file: String, mapping: Bool = true) -> Data {
+            fixture("12 18 5 6 re f BT /T 10 Tf \(mode) Tr 16 45 Td (AB) Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: Data([1, 0]), extraObjects: [
+                    """
+                    << /Type /Font /Subtype /TrueType /BaseFont /Scan /FirstChar 65 /LastChar 66 /Widths [650 500]
+                    \(mapping ? "/ToUnicode 11 0 R" : "")
+                    /FontDescriptor << /Ascent 800 /Descent -200 \(file) >> >>
+                    """,
+                    "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream"
+                ])
+        }
+        let reference = try await PDFMetalDocument(data: fixture("12 18 5 6 re f")).pageImage(page: 1, width: 160)
+        for file in ["", "/FontFile2 7 0 R"] {
+            let data = sample(3, file)
+            let glyphs = try program(data).glyphs
+            XCTAssertEqual(glyphs.map(\.visible), [false, false])
+            XCTAssertEqual(glyphs[1].transform.tx - glyphs[0].transform.tx, 6.5, accuracy: 0.001)
+            XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, "中文")
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 160)
+            XCTAssertEqual(try XCTUnwrap(image.dataProvider?.data) as Data, try XCTUnwrap(reference.dataProvider?.data) as Data)
+            let doc = try XCTUnwrap(PDFDocument(data: data))
+            doc.page(at: 0)?.addAnnotation(PDFAnnotation(bounds: CGRect(x: 35, y: 20, width: 10, height: 10),
+                                                        forType: .square, withProperties: nil))
+            let saved = try doc.serialized()
+            let hits = try await PDFReadingDocument(data: saved).find("中文")
+            XCTAssertEqual(hits.count, 1)
+            for mode in [0, 1, 4, 7] { XCTAssertThrowsError(try program(sample(mode, file))) }
+            XCTAssertThrowsError(try program(sample(3, file, mapping: false)))
+        }
+    }
+
     @MainActor func testCIDTextWithoutUsableOutlinesSurvivesAnnotationSave() async throws {
         let map = "2 beginbfchar <0001> <4E2D> <0002> <D83DDE00> endbfchar"
         func sample(_ subtype: String, file: String, mode: Int, vertical: Bool = false,
@@ -5254,6 +5287,65 @@ final class ProgramTests: XCTestCase {
             XCTAssertEqual(text,"AB",base)
         }
         _ = try await PDFMetalDocument(data:data).render(page:1,pixels:CGSize(width:160,height:120))
+    }
+
+    @MainActor func testEmbeddedTrueTypeSymbolEncoding() async throws {
+        let arial = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func read(_ offset: Int, _ length: Int) -> Int {
+            arial[offset..<(offset + length)].reduce(0) { $0 * 256 + Int($1) }
+        }
+        let tables = stride(from: 12, to: 12 + 16 * read(4, 2), by: 16)
+        let record = try XCTUnwrap(tables.first { read($0, 4) == 0x636d6170 })
+        let start = read(record + 8, 4)
+        func sample(_ prefix: Int, unicode: Bool, encoding: String = "") -> Data {
+            // The symbol cmap maps byte codes A/B to the outlines of B/C.
+            // The PDF text layer deliberately uses unrelated characters X/Y.
+            let words = [0, 1, 3, 0, 0, 12,
+                         4, 32, 0, 4, 4, 1, 0, prefix + 66, 65535, 0,
+                         prefix + 65, 65535, (37 - prefix - 65) & 65535, 1, 0, 0]
+            let cmap = words.flatMap { [UInt8($0 >> 8), UInt8(truncatingIfNeeded: $0)] }
+            var font = arial
+            font.replaceSubrange(start..<(start + cmap.count), with: cmap)
+            let text = "2 beginbfchar <41> <0058> <42> <0059> endbfchar"
+            return fixture("BT /T 12 Tf 16 36 Td (AB) Tj ET", annotation: "/Resources << /Font << /T 10 0 R >> >>",
+                font: font, extraObjects: [
+                    """
+                    << /Type /Font /Subtype /TrueType /BaseFont /ArialMT /FirstChar 65 /LastChar 66 /Widths [600 600]
+                    \(encoding) \(unicode ? "/ToUnicode 11 0 R" : "")
+                    /FontDescriptor << /Type /FontDescriptor /FontName /ArialMT /Flags 4 /FontBBox [-665 -325 2000 1040]
+                    /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 /FontFile2 7 0 R >> >>
+                    """,
+                    "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream"
+                ])
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let expected = try await pixels(fixture("BT /F 12 Tf 16 36 Td (BC) Tj ET",
+            annotation: "/Resources << /Font << /F << /Subtype /TrueType /BaseFont /ArialMT /Encoding /WinAnsiEncoding /FirstChar 66 /LastChar 67 /Widths [600 600] /FontDescriptor << /FontFile2 7 0 R >> >> >> >>", font: arial))
+        for prefix in [0, 0xf000, 0xf100, 0xf200] {
+            let source = sample(prefix, unicode: true)
+            let parsed = try program(source)
+            XCTAssertEqual(parsed.glyphs.map { $0.id.value }, [37, 38])
+            let actual = try await pixels(source)
+            XCTAssertEqual(actual, expected)
+            XCTAssertEqual(try PDFReadingSnapshot(data: source).text(1).text, "XY")
+            let editor = try PDFEditingDocument(data: source)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "YX")
+            let saved = await editor.data
+            let changed = try program(saved)
+            XCTAssertEqual(changed.glyphs.map { $0.id.value }, [38, 37])
+            XCTAssertEqual(changed.glyphs.map(\.transform), parsed.glyphs.map(\.transform))
+            let hits = try await PDFReadingDocument(data: saved).find("YX")
+            XCTAssertEqual(hits.count, 1)
+            if prefix == 0xf000, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("symbol-ttf.pdf"))
+            }
+        }
+        XCTAssertEqual(try PDFReadingSnapshot(data: sample(0xf000, unicode: false)).text(1).text, "BC")
+        XCTAssertThrowsError(try program(sample(0xf000, unicode: true, encoding: "/Encoding /Unknown")))
     }
 
     @MainActor func testSimpleEncodingDictionaries() async throws {
