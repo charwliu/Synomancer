@@ -17,10 +17,11 @@ struct StreamPattern {
 }
 
 enum PatternFill {
-    case unset, missing, selected(StreamPattern)
+    case unset, missing, selected(StreamPattern), weave(ready: Bool)
 }
 
 struct State {
+    var weaveAngle: CGFloat?
     var fillPattern: PatternFill?
     var ctm = CGAffineTransform.identity
     var intent = CGColorRenderingIntent.relativeColorimetric
@@ -582,6 +583,12 @@ final class Interpreter {
                 case "cs", "CS":
                     try arity(1)
                     let key = try args[0].key()
+                    if op == "cs", depth == 1, state.weaveAngle != nil, key == "CS2",
+                       resources.flatMap({ dict($0, "ColorSpace") }).map({ has($0, key) }) != true,
+                       resources.flatMap({ dict($0, "Pattern") }).map({ has($0, "P1") }) != true {
+                        state.fillPattern = .weave(ready: false)
+                        break
+                    }
                     if op == "cs", key == "Pattern" {
                         try state.setPaint(.gray, values: nil, stroking: false)
                         state.fillPattern = .unset
@@ -591,6 +598,13 @@ final class Interpreter {
                     try state.setPaint(space, values: nil, stroking: op == "CS")
                 case "sc", "SC", "scn", "SCN":
                     let stroking = op == "SC" || op == "SCN"
+                    if !stroking, case .weave = state.fillPattern {
+                        try arity(4)
+                        guard op == "scn", try args[3].key() == "P1" else { throw PDFUnsupported("weave paint") }
+                        try state.setPaint(.rgb, values: args.prefix(3).map { try $0.scalar() }, stroking: false)
+                        state.fillPattern = .weave(ready: true)
+                        break
+                    }
                     if !stroking, state.fillPattern != nil {
                         try arity(1)
                         guard op == "scn" else { throw PDFUnsupported("pattern operator") }
@@ -654,10 +668,17 @@ final class Interpreter {
                             switch pattern {
                             case .unset: throw PDFUnsupported("unset pattern")
                             case .missing: break
-                            case .selected(let selected):
+                            case .selected, .weave:
                                 commands.append(.save)
                                 commands.append(.clip(elements, rule))
-                                try fillPattern(selected, bounds: path.boundingBoxOfPath, depth: depth)
+                                if case .selected(let selected) = pattern {
+                                    try fillPattern(selected, bounds: path.boundingBoxOfPath, depth: depth)
+                                } else {
+                                    guard case .weave(true) = pattern, let angle = state.weaveAngle else {
+                                        throw PDFUnsupported("unset weave")
+                                    }
+                                    try fillWeave(bounds: path.boundingBoxOfPath, base: patternBase.rotated(by: angle))
+                                }
                                 commands.append(.restore)
                             }
                             solid = false

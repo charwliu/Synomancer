@@ -4,6 +4,37 @@ import GraphicsCore
 import GraphicsCoreCG
 
 extension Interpreter {
+    // Match ReaderPDFAnnotations.drawPattern's 24-point weave with
+    // half-point bands. The appearance's own clips trim the outer cells.
+    func fillWeave(bounds: CGRect, base: CGAffineTransform) throws {
+        let visible = bounds.intersection(pageRect)
+        guard !visible.isEmpty else { return }
+        guard abs(base.a * base.d - base.b * base.c) > 1e-12 else { throw PDFUnsupported("weave matrix") }
+        let area = visible.applying(base.inverted())
+        guard [area.minX, area.maxX, area.minY, area.maxY].allSatisfy({ abs($0) < 1e8 }) else {
+            throw PDFUnsupported("weave bounds")
+        }
+        let xs = Int(floor(area.minX / 24))..<Int(ceil(area.maxX / 24))
+        let ys = Int(floor(area.minY / 24))..<Int(ceil(area.maxY / 24))
+        guard xs.count * ys.count <= 4096 - tileCount else { throw PDFUnsupported("tile budget") }
+        tileCount += xs.count * ys.count
+        let bands = CGMutablePath()
+        for y in ys {
+            try Task.checkCancellation()
+            for x in xs {
+                let t = base.translatedBy(x: CGFloat(x * 24), y: CGFloat(y * 24))
+                for i in 0..<4 {
+                    let offset = 1.85 + CGFloat(i) * 2.6
+                    bands.addRect(CGRect(x: offset, y: 0, width: 0.5, height: 12), transform: t)
+                    bands.addRect(CGRect(x: 12 + offset, y: 12, width: 0.5, height: 12), transform: t)
+                    bands.addRect(CGRect(x: 12, y: offset, width: 12, height: 0.5), transform: t)
+                    bands.addRect(CGRect(x: 0, y: 12 + offset, width: 12, height: 0.5), transform: t)
+                }
+            }
+        }
+        if !bands.isEmpty { try appendPaint(.path(GraphicsCG.path(bands), Paint(fill: state.fill))) }
+    }
+
     // Pattern space is anchored to the enclosing page or Form, independent
     // of subsequent cm operations used to construct the painted path.
     func fillPattern(_ pattern: StreamPattern, bounds: CGRect, depth: Int) throws {

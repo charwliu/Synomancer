@@ -3371,6 +3371,42 @@ final class ProgramTests: XCTestCase {
         check(14, 34, [0,255,0])
     }
 
+    @MainActor func testLegacyWeaveWithMissingPatternResources() async throws {
+        func sample(_ tag: String, resources: String = "") -> Data {
+            let body = """
+                0 1 0 rg 0 0 48 48 re f
+                q 0 0 36 36 re W n /CS2 cs 1 0 0 /P1 scn 0 0 48 48 re f Q
+                0 0 1 RG 2 w 0 0 48 48 re S
+                """
+            return fixture("", annotation: "/Annots [10 0 R]", extraObjects: [
+                "<< /Subtype /Polygon /Rect [8 10 56 58] \(tag) /AP << /N 11 0 R >> >>",
+                """
+                << /Type /XObject /Subtype /Form /BBox [0 0 48 48] /Resources << \(resources) >> /Length \(body.utf8.count) >>
+                stream
+                \(body)
+                endstream
+                """
+            ])
+        }
+        let tag = "/SynomancerHatch /weave /SynomancerHatchRotation 0"
+        let input = sample(tag)
+        let image = try await PDFMetalDocument(data: input).pageImage(page: 1, width: 800)
+        let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+        func rgb(_ x: Int, _ y: Int) -> [UInt8] {
+            let offset = (image.height - y - 1) * image.bytesPerRow + 4 * x
+            return [pixels[offset + 2], pixels[offset + 1], pixels[offset]]
+        }
+        XCTAssertEqual(rgb(21, 35), [255, 0, 0])
+        XCTAssertEqual(rgb(35, 35), [0, 255, 0])
+        XCTAssertEqual(rgb(155, 21), [255, 0, 0])
+        XCTAssertEqual(rgb(141, 155), [255, 0, 0])
+        XCTAssertEqual(rgb(261, 35), [255, 0, 0])
+        XCTAssertEqual(rgb(261, 395), [0, 255, 0])
+        XCTAssertEqual(rgb(5, 35), [0, 0, 255])
+        XCTAssertThrowsError(try program(sample("")))
+        XCTAssertThrowsError(try program(sample(tag, resources: "/ColorSpace << /CS2 /DeviceRGB >>")))
+    }
+
     @MainActor func testMissingStampBackgroundKeepsOtherMarksOnScreen() async throws {
         let body = "/Pattern cs /Missing scn 0 0 1 RG 2 w 4 4 32 32 re B 1 0 0 rg 12 12 8 8 re f"
         let data = fixture("0 1 0 rg 8 10 80 60 re f",

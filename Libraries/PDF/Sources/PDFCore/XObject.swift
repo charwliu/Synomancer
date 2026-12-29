@@ -293,6 +293,15 @@ extension Interpreter {
             state = State()
             switch appearance {
             case .form(let stream, _, let transform):
+                // Older library snapshots retained the weave metadata but
+                // dropped both the uncolored Pattern space and its tile.
+                if name(item, "SynomancerHatch") == "weave" {
+                    var angle: CGFloat = 0
+                    if !has(item, "SynomancerHatchRotation") ||
+                        CGPDFDictionaryGetNumber(item, "SynomancerHatchRotation", &angle) && angle.isFinite {
+                        state.weaveAngle = angle.truncatingRemainder(dividingBy: 360) * .pi / 180
+                    }
+                }
                 state.ctm = transform.concatenating(geometry.userToPage)
                 try object(stream, nil, 0)
             case .generated(let drawing, let transform):
