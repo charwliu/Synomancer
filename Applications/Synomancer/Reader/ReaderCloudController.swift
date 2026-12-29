@@ -7,6 +7,9 @@ import AppKit
 import Security
 #elseif os(iOS)
 import UIKit
+#if targetEnvironment(simulator)
+import MachO
+#endif
 #endif
 
 @MainActor
@@ -527,6 +530,28 @@ final class ReaderCloudController {
         else {
             throw ReaderFailure.storage(String(appLocalized: "This build does not have the iCloud library entitlement."))
         }
+        #elseif os(iOS) && targetEnvironment(simulator)
+        // CKContainer can trap before accountStatus() on a simulator without
+        // the simulated entitlements embedded in the main executable.
+        guard Self.simulatorHasCloudKit else {
+            throw ReaderFailure.storage(String(appLocalized: "This build does not have the iCloud library entitlement."))
+        }
         #endif
     }
+
+    #if os(iOS) && targetEnvironment(simulator)
+    private static let simulatorHasCloudKit: Bool = {
+        guard let header = _dyld_get_image_header(0), header.pointee.magic == MH_MAGIC_64 else { return false }
+        var length: UInt = 0
+        let image = UnsafeRawPointer(header).assumingMemoryBound(to: mach_header_64.self)
+        let section = getsectiondata(image, "__TEXT", "__entitlements", &length)
+        guard let section, length > 0, length <= 1 << 20,
+              let values = try? PropertyListSerialization.propertyList(
+                from: Data(bytes: section, count: Int(length)), format: nil) as? [String: Any],
+              let services = values["com.apple.developer.icloud-services"] as? [String],
+              let containers = values["com.apple.developer.icloud-container-identifiers"] as? [String]
+        else { return false }
+        return services.contains("CloudKit") && containers.contains(containerIdentifier)
+    }()
+    #endif
 }
