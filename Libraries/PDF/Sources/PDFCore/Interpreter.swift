@@ -226,6 +226,23 @@ final class Interpreter {
     var omittedImageTiles: [CGRect]? = []
     var omittedPathCount = 0
     var omittedImageCount = 0
+    var omittedFormCount = 0
+    var omittedGlyphCount = 0
+    private var inkBounds = [FontID: [GlyphID: CGRect]]()
+
+    private func outsideImage(_ window: CGRect) -> Bool {
+        let t = state.ctm
+        let box = CGRect(x: 0, y: 0, width: 1, height: 1).applying(t)
+        guard !box.intersects(window) else { return false }
+        omittedImageCount += 1
+        if t.a > 0, t.d < 0, t.b == 0, t.c == 0, case .solid(let color) = state.fill,
+           color.components.w == 1, state.effectiveBlend == .normal {
+            omittedImageTiles?.append(box)
+        } else {
+            omittedImageTiles = nil
+        }
+        return true
+    }
 
     // Page paths already include the CTM. Use control bounds (no flattening)
     // and a conservative projection of the pen, including joins and caps.
@@ -260,12 +277,13 @@ final class Interpreter {
     private var otherOperators = 200_000
     var tileCount = 0, ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
 
-    func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil, generated: Bool = false) throws {
+    func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil, generated: Bool = false,
+             windowed: Bool = false) throws {
         contentBytes += data.count
         guard contentBytes <= 64 << 20 else { throw PDFUnsupported("expanded Form budget") }
         guard depth <= 16 else { throw PDFUnsupported("Form depth") }
         try data.withUnsafeBytes { bytes in
-            try interpret(bytes, resources, depth: depth, formStream: formStream, generated: generated)
+            try interpret(bytes, resources, depth: depth, formStream: formStream, generated: generated, windowed: windowed)
         }
     }
 
@@ -283,7 +301,14 @@ final class Interpreter {
         state.size = size
     }
 
-    private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: Dict?, depth: Int, formStream: Stream?, generated: Bool) throws {
+    private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: Dict?, depth: Int, formStream: Stream?, generated: Bool,
+                           windowed: Bool) throws {
+        // Only the page and ordinary Form invocations share the page window.
+        // Pattern cells, Type 3 procedures and mask lists can be replayed elsewhere.
+        var window: CGRect? {
+            guard windowed, maskDepth == 0, !state.insideKnockout, state.softMask == nil else { return nil }
+            return visiblePage
+        }
         let patternBase = state.ctm
         var lexer = Lexer(data: bytes)
         var args = [Operand]()
@@ -343,10 +368,11 @@ final class Interpreter {
             let face = FontID(scope: scope, instance: instance)
             let visible = hiddenAt == nil && state.paintsText
                 && state.size != 0 && state.horizontal != 0
+            let inkWindow = visible && !vector && font.type3 == nil ? window : nil
             let batch: OutlineBatch?
             // A knockout group can need outlines at group close, before the
             // page's deferred CID batch resolves. Keep screen hinting intact.
-            if visible, !vector, !state.insideKnockout, scale != nil, !font.simple {
+            if visible, !vector, !state.insideKnockout, scale != nil, !font.simple, inkWindow == nil {
                 if batches[face] == nil { batches[face] = OutlineBatch(font, darken: darken) }
                 batch = batches[face]
             } else {
@@ -431,6 +457,22 @@ final class Interpreter {
                             let selected = subfonts.matrices[Int(subfonts.selection[gid])]
                             t = selected.concatenating(textPlacement)
                             glyphLinear = Affine2D(a: t.a, b: t.b, c: t.c, d: t.d, tx: 0, ty: 0)
+                        }
+                        // Advance and TJ adjustments precede culling. Widths alone
+                        // cannot bound overhangs or glyphs with negative bearings.
+                        if let inkWindow, let outline, !outline.isEmpty {
+                            let bounds: CGRect
+                            if let cached = inkBounds[face]?[id] {
+                                bounds = cached
+                            } else {
+                                bounds = try GraphicsCG.path(outline).boundingBox
+                                inkBounds[face, default: [:]][id] = bounds
+                            }
+                            if !bounds.applying(t).intersects(inkWindow) {
+                                omittedGlyphCount += 1
+                                omittedImageTiles = nil
+                                continue
+                            }
                         }
                         segments += outline?.count ?? 0
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
@@ -712,8 +754,7 @@ final class Interpreter {
                     let stroke = state.strokeSpace.marks && !op.lowercased().hasPrefix("f")
                     let fill = state.fillSpace.marks && op.lowercased() != "s"
                     // W/W* must survive even when the corresponding paint is outside.
-                    if visiblePage != nil, depth == 0, clip == nil, !state.insideKnockout,
-                       state.softMask == nil, maskDepth == 0, outsideWindow(path, stroke: stroke) {
+                    if window != nil, clip == nil, outsideWindow(path, stroke: stroke) {
                         omittedPathCount += 1
                         omittedImageTiles = nil
                         path = CGMutablePath()
@@ -899,7 +940,8 @@ final class Interpreter {
                 case "BI":
                     try arity(0)
                     guard !inside else { throw PDFUnsupported("inline image in text") }
-                    let marks = try inlineImage(&lexer, resources: resources, paint: hiddenAt == nil)
+                    let marks = try inlineImage(&lexer, resources: resources, paint: hiddenAt == nil,
+                                               skipImage: { window.map(self.outsideImage) ?? false })
                     if marks, hiddenAt == nil { recordImage() }
                     if marks, hiddenAt == nil, depth == 0 {
                         corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm))
@@ -972,28 +1014,14 @@ final class Interpreter {
                             if state.fillPattern != nil { throw PDFUnsupported("pattern stencil") }
                             if !state.fillSpace.marks { break }
                         } else if isNonmarkingSeparation(list(info, "ColorSpace")) { break }
-                        if let visiblePage, depth == 0, maskDepth == 0, !state.insideKnockout,
-                           state.softMask == nil, mask == 0, case .solid(let color) = state.fill {
-                            let t = state.ctm
-                            let box = CGRect(x: 0, y: 0, width: 1, height: 1).applying(t)
-                            if !box.intersects(visiblePage) {
-                                omittedImageCount += 1
-                                if t.a > 0, t.d < 0, t.b == 0, t.c == 0, color.components.w == 1,
-                                   state.effectiveBlend == .normal {
-                                    omittedImageTiles?.append(box)
-                                } else {
-                                    omittedImageTiles = nil
-                                }
-                                break
-                            }
-                        }
+                        if let window, mask == 0, case .solid = state.fill, outsideImage(window) { break }
                         recordImage()
                         if depth == 0 { corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm)) }
                     }
                     let enclosing = enclosingImageSpan
                     if reading { enclosingImageSpan = imageSpan() }
                     defer { enclosingImageSpan = enclosing }
-                    let form = try object(resource, resources, depth, key: key)
+                    let form = try object(resource, resources, depth, key: key, window: window)
                     if depth == 0, let movement {
                         let bounds = form ?? CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm)
                         movement.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,

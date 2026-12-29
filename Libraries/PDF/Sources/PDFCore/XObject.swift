@@ -7,7 +7,7 @@ import GraphicsCoreCG
 extension Interpreter {
     /// Return the displayed clip bounds for a Form invocation.
     @discardableResult
-    func object(_ s: Stream, _ resources: Dict?, _ depth: Int, key: String? = nil) throws -> CGRect? {
+    func object(_ s: Stream, _ resources: Dict?, _ depth: Int, key: String? = nil, window: CGRect? = nil) throws -> CGRect? {
         let d = try require(CGPDFStreamGetDictionary(s))
         if has(d, "OC"), try !layerVisible(require(dict(d, "OC"))) { return nil }
         switch name(d, "Subtype") {
@@ -24,12 +24,19 @@ extension Interpreter {
             if has(d, "Matrix") { state.ctm = try matrix(numbers(list(d, "Matrix"), 6)).concatenating(state.ctm) }
             let b = try numbers(list(d, "BBox"), 4)
             let rect = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
+            let ordinary = window != nil && !has(d, "Group")
+            if ordinary, let window, !rect.isEmpty, !rect.applying(state.ctm).intersects(window) {
+                // Form BBox is a mandatory clip. Reject before reading its stream.
+                omittedFormCount += 1
+                omittedImageTiles = nil
+                return rect.applying(state.ctm)
+            }
             var t = state.ctm
             commands.append(.save)
             let local = dict(d, "Resources") ?? resources
             let grouped = try beginTransparency(d, resources: local, pageGroup: false)
             commands.append(.clip(try GraphicsCG.path(CGPath(rect: rect, transform: &t)), .nonZero))
-            try run(decoded(s), local, depth: depth + 1, formStream: s)
+            try run(decoded(s), local, depth: depth + 1, formStream: s, windowed: ordinary)
             try endTransparency(grouped)
             commands.append(.restore)
             return rect.applying(t)

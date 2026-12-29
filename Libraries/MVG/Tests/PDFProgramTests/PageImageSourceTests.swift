@@ -293,3 +293,142 @@ extension PageImageSourceTests {
         XCTAssertTrue(bytes.allSatisfy { $0 == 0xff414141 })
     }
 }
+
+extension PageImageSourceTests {
+    @MainActor func testNestedWindow() async throws {
+        let size = CGSize(width: 1280, height: 960)
+        let left = CGRect(x: 0, y: 0, width: 256, height: 256)
+        let right = left.offsetBy(dx: 768, dy: 0)
+        let raw = " EI " + String(repeating: "A", count: 1024 * 1024 - 4)
+        let flate = try compressed(Data(repeating: 96, count: 1024 * 1024))
+        let token = String(repeating: "Z", count: flate.count)
+        let inner = """
+        q 8 0 0 8 0 0 cm BI /W 1024 /H 1024 /BPC 8 /CS /G ID \(raw) EI Q
+        q 8 0 0 8 8 0 cm BI /W 1024 /H 1024 /BPC 8 /CS /G /F /Fl ID \(token) EI Q
+        0 1 0 rg 0 8 16 8 re f
+        """
+        let object = """
+        << /Type /XObject /Subtype /Form /BBox [0 0 16 16] /Matrix [1 0 0 1 48 44] /Length \(inner.utf8.count) >>
+        stream
+        \(inner)
+        endstream
+        """
+        // The outer Form overlaps both windows. Its nested Form is right-only.
+        let outer = "q /Inner Do Q 1 0 0 rg 0 56 4 4 re f"
+        let form = """
+        << /Type /XObject /Subtype /Form /BBox [0 0 80 60] /Matrix [1 0 0 1 8 10]
+           /Resources << /XObject << /Inner 10 0 R >> >> /Length \(outer.utf8.count) >>
+        stream
+        \(outer)
+        endstream
+        """
+        let many = String(repeating: "A", count: 3000)
+        let content = """
+        q /Outer Do Q
+        BT /F 10 Tf 44 60 Td [(A) 3600 (B)] TJ ET
+        BT /F 4 Tf 80 20 Td (\(many)) Tj ET
+        """
+        var data = fixture(content, annotation: "/Resources << /Font << /F 6 0 R >> /XObject << /Outer 11 0 R >> >>",
+                           baseFont: "Courier", extraObjects: [object, form])
+        data.replaceSubrange(try XCTUnwrap(data.range(of: Data(token.utf8))), with: flate)
+        // Each sample starts with a new document. Exclude driver prewarming.
+        #if !DEBUG
+        var times = [Double]()
+        var peaks = [Int]()
+        for _ in 0..<5 {
+            try await PDFMetalDocument.waitForPrewarm()
+            let sample = try PDFMetalDocument(data: data)
+            let start = CACurrentMediaTime()
+            _ = try await sample.render(page: 1, pixels: size, region: left)
+            times.append((CACurrentMediaTime() - start) * 1000)
+            peaks.append(await sample.usage().peakGPUBytes)
+        }
+        print("nested stats median_ms=\(times.sorted()[2]) peak=\(peaks.max() ?? 0) samples=\(times)")
+        #endif
+        let doc = try PDFMetalDocument(data: data)
+        let first = try await doc.render(page: 1, pixels: size, region: left)
+        let second = try await doc.render(page: 1, pixels: size, region: right)
+        let full = try await PDFMetalDocument(data: data).render(page: 1, pixels: size)
+        let control = fixture("1 0 0 rg 8 66 4 4 re f 0 g BT /F 10 Tf 14 60 Td (B) Tj ET", baseFont: "Courier")
+        let explicit = try await PDFMetalDocument(data: control).render(page: 1, pixels: size)
+        for (tile, rect) in [(first, left), (second, right)] {
+            var bytes = [UInt32](repeating: 0, count: 65536)
+            var crop = bytes
+            tile.texture.getBytes(&bytes, bytesPerRow: 1024, from: MTLRegionMake2D(0, 0, 256, 256), mipmapLevel: 0)
+            full.texture.getBytes(&crop, bytesPerRow: 1024, from: MTLRegionMake2D(Int(rect.minX), 0, 256, 256), mipmapLevel: 0)
+            XCTAssertNil(bytes.indices.first { bytes[$0] != crop[$0] })
+            if rect == left {
+                explicit.texture.getBytes(&crop, bytesPerRow: 1024, from: MTLRegionMake2D(0, 0, 256, 256), mipmapLevel: 0)
+                XCTAssertNil(bytes.indices.first { bytes[$0] != crop[$0] })
+                XCTAssertTrue(bytes.contains(0xff000000))
+            } else {
+                XCTAssertNil(bytes.indices.first { i in
+                    bytes[i] != (i / 256 < 128 ? 0xff00ff00 : (i % 256 < 128 ? 0xff414141 : 0xff606060))
+                })
+            }
+        }
+        let source = try openReadingSource(data, password: nil)
+        let page = try XCTUnwrap(source.page(at: 1))
+        let local = try PageProgram(page: page, geometry: PageGeometry(page), cache: PageFontCache(),
+                                    pixels: size, visiblePixels: left)
+        let rgba = local.resources.images.values.reduce(0) { $0 + $1.bytes.count }
+        XCTAssertEqual(local.omittedFormCount, 1)
+        XCTAssertEqual(local.omittedGlyphCount, 3001)
+        XCTAssertEqual(local.glyphs.count, 1)
+        XCTAssertEqual(rgba, 0)
+        print("nested resources rgba=\(rgba) glyphs=\(local.glyphs.count)")
+    }
+}
+
+extension PageImageSourceTests {
+    @MainActor func testInlineWindowBoundaries() async throws {
+        let size = CGSize(width: 640, height: 480)
+        let left = CGRect(x: 0, y: 0, width: 128, height: 128)
+        let right = left.offsetBy(dx: 384, dy: 0)
+        func makePDF(_ bytes: Data, _ filter: String) throws -> Data {
+            let token = String(repeating: "Z", count: bytes.count)
+            let stream = """
+            q 16 0 0 16 56 54 cm BI /W 512 /H 512 /BPC 8 /CS /G \(filter) ID \(token) EI Q
+            1 0 0 rg 8 54 16 16 re f
+            """
+            var data = fixture(stream)
+            data.replaceSubrange(try XCTUnwrap(data.range(of: Data(token.utf8))), with: bytes)
+            return data
+        }
+        func interpretLeft(_ data: Data) throws -> PageProgram {
+            let source = try openReadingSource(data, password: nil)
+            let page = try XCTUnwrap(source.page(at: 1))
+            return try PageProgram(page: page, geometry: PageGeometry(page), cache: PageFontCache(),
+                                   pixels: size, visiblePixels: left)
+        }
+        var raw = Data(repeating: 65, count: 512 * 512)
+        raw.replaceSubrange(0..<4, with: Data(" EI ".utf8))
+        let flate = try compressed(raw)
+        let jpeg = stripes(512, 512)
+        for (bytes, filter) in [(raw, ""), (flate, "/F /Fl"), (jpeg, "/F /DCT")] {
+            let data = try makePDF(bytes, filter)
+            let local = try interpretLeft(data)
+            XCTAssertEqual(local.omittedImageCount, 1)
+            XCTAssertTrue(local.resources.images.isEmpty)
+            let doc = try PDFMetalDocument(data: data)
+            let full = try await PDFMetalDocument(data: data).render(page: 1, pixels: size)
+            for region in [left, right] {
+                let tile = try await doc.render(page: 1, pixels: size, region: region)
+                var output = [UInt32](repeating: 0, count: 128 * 128)
+                var reference = output
+                tile.texture.getBytes(&output, bytesPerRow: 512, from: MTLRegionMake2D(0, 0, 128, 128), mipmapLevel: 0)
+                full.texture.getBytes(&reference, bytesPerRow: 512, from: MTLRegionMake2D(Int(region.minX), 0, 128, 128), mipmapLevel: 0)
+                XCTAssertNil(output.indices.first { output[$0] != reference[$0] })
+                XCTAssertNil(output.indices.first { i in
+                    if region == left { return output[i] != 0xffff0000 }
+                    if filter == "/F /DCT" { return output[i] != (i / 2 % 2 == 0 ? 0xffa0a0a0 : 0xff808080) }
+                    return output[i] != 0xff414141
+                })
+            }
+        }
+        for (bytes, filter) in [(raw, ""), (flate, "/F /Fl"), (jpeg, "/F /DCT")] {
+            let truncated = try makePDF(bytes.dropLast(2), filter)
+            XCTAssertThrowsError(try interpretLeft(truncated))
+        }
+    }
+}

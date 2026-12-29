@@ -111,6 +111,11 @@ public struct PageProgram: Sendable {
     @_spi(PDFRendering) public private(set) var omittedImageTiles: [CGRect]? = []
     @_spi(PDFRendering) public private(set) var omittedPathCount = 0
     @_spi(PDFRendering) public private(set) var omittedImageCount = 0
+    @_spi(PDFRendering) public private(set) var omittedFormCount = 0
+    @_spi(PDFRendering) public private(set) var omittedGlyphCount = 0
+    @_spi(PDFRendering) public var isWindowed: Bool {
+        omittedPathCount + omittedImageCount + omittedFormCount + omittedGlyphCount > 0
+    }
     public let spans: [PageSpan]
     public let geometry: PageGeometry
     public let masks: [PDFSoftMask]
@@ -147,6 +152,8 @@ public struct PageProgram: Sendable {
         omittedImageTiles = engine.omittedImageTiles
         omittedPathCount = engine.omittedPathCount
         omittedImageCount = engine.omittedImageCount
+        omittedFormCount = engine.omittedFormCount
+        omittedGlyphCount = engine.omittedGlyphCount
         engine.visiblePage = nil
         if hasAnnotations {
             appearanceBounds = try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
@@ -247,7 +254,7 @@ public struct PageProgram: Sendable {
         // procedure ranges. Inserting it afterwards would shift their indices.
         if isolateBody { engine.commands.append(.save) }
         let grouped = try engine.beginTransparency(d, resources: resources, pageGroup: true)
-        try engine.run(content, resources, depth: 0)
+        try engine.run(content, resources, depth: 0, windowed: engine.visiblePage != nil)
         try engine.endTransparency(grouped)
         if isolateBody { engine.commands.append(.restore) }
         return engine

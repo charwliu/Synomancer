@@ -6,14 +6,26 @@ extension Lexer {
     /// Only the outer filter consumes page content. Each inner filter gets
     /// exactly the preceding result and must consume it completely.
     mutating func inlineSamples(filters: [String], parameters: [Operand]?, length: Int,
-                                width: Int, height: Int, jpegComponents: Int?, budget: inout Int) throws -> Data {
+                                width: Int, height: Int, jpegComponents: Int?, budget: inout Int,
+                                discard: Bool = false) throws -> Data {
         guard parameters == nil || parameters?.count == filters.count else {
             throw PDFUnsupported("inline filter parameters")
         }
         guard !filters.isEmpty else {
             guard length < data.count - i else { throw PDFUnsupported("truncated inline image") }
             i += length
-            return Data(data[(i - length)..<i])
+            return discard ? Data() : Data(data[(i - length)..<i])
+        }
+        // A binary payload may contain whitespace-delimited EI. Advance only
+        // by a validated byte count, never by scanning for the terminator.
+        if discard, filters.count == 1, filters[0] == "Fl" || filters[0] == "FlateDecode" {
+            let predictor = try InlinePredictor(parameters?.first)
+            if predictor.kind == 1 {
+                guard length <= budget else { throw PDFUnsupported("inline filter budget") }
+                try discardFlate(length)
+                budget -= length
+                return Data()
+            }
         }
         var result = Data()
         for (index, name) in filters.enumerated() {
@@ -27,8 +39,13 @@ extension Lexer {
                 if index == 0 {
                     let input = UnsafeRawBufferPointer(rebasing: data[i...])
                     let decoded = try require(ImageDecoder.jpegSamples(input, width: width, height: height,
-                        components: components, transform: transform), "inline JPEG")
+                        components: components, transform: transform,
+                        target: discard ? (1, 1) : (width, height)), "inline JPEG")
                     i += decoded.consumed
+                    if discard {
+                        budget -= length
+                        return Data()
+                    }
                     result = decoded.samples
                 } else {
                     let decoded = result.withUnsafeBytes {
@@ -62,6 +79,34 @@ extension Lexer {
         }
         guard result.count == length else { throw PDFUnsupported("inline sample length") }
         return result
+    }
+
+    private mutating func discardFlate(_ length: Int) throws {
+        guard i < data.count, let source = data.baseAddress?.advanced(by: i) else {
+            throw PDFUnsupported("empty inline Flate stream")
+        }
+        var stream = z_stream()
+        guard inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+            throw PDFUnsupported("inline Flate initialization")
+        }
+        defer { inflateEnd(&stream) }
+        stream.next_in = UnsafeMutablePointer(mutating: source.assumingMemoryBound(to: UInt8.self))
+        stream.avail_in = uInt(data.count - i)
+        var scratch = [UInt8](repeating: 0, count: min(length, 64 << 10))
+        try scratch.withUnsafeMutableBufferPointer { buffer in
+            while true {
+                try Task.checkCancellation()
+                stream.next_out = buffer.baseAddress
+                stream.avail_out = uInt(buffer.count)
+                let status = zlib.inflate(&stream, Z_NO_FLUSH)
+                guard stream.total_out <= length, status == Z_OK || status == Z_STREAM_END else {
+                    throw PDFUnsupported("inline Flate image")
+                }
+                if status == Z_STREAM_END { break }
+            }
+        }
+        guard stream.total_out == length else { throw PDFUnsupported("inline sample length") }
+        i += Int(stream.total_in)
     }
 
     private func jpegTransform(_ item: Operand?) throws -> Int? {

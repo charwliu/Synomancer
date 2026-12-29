@@ -217,7 +217,7 @@ public actor PDFMetalDocument {
                 let program = try PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
                                               annotations: annotations, displayZoom: zoom, excludingAnnotation: excluding,
                                               imageSource: imageSource, visiblePixels: window == bounds ? nil : window)
-                if program.omittedPathCount == 0 && program.omittedImageCount == 0 { window = bounds }
+                if !program.isWindowed { window = bounds }
                 return try Self.record(program, pixels: pixels)
             }
             try Task.checkCancellation()

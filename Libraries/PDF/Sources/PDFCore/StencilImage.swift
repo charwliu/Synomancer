@@ -68,7 +68,8 @@ extension Interpreter {
 
     /// Use row stride or a self-terminating filter to consume the precise
     /// payload length, even when its bytes spell an operator or whitespace.
-    func inlineImage(_ lexer: inout Lexer, resources: Dict?, paint: Bool) throws -> Bool {
+    func inlineImage(_ lexer: inout Lexer, resources: Dict?, paint: Bool,
+                     skipImage: () -> Bool) throws -> Bool {
         var width = 0, height = 0
         var filters = [String]()
         var parameters: [Operand]?
@@ -157,22 +158,26 @@ extension Interpreter {
                                              decode: decode ?? profile?.limits, resources: profile == nil && tint == nil && !nonmarking ? resources : nil)
             raster = layout
             length = layout.rowBytes * height
-            guard length <= 64 << 20, reading || width * height * 4 <= (64 << 20) - imageBytes else {
+            guard length <= 64 << 20 else {
                 throw PDFUnsupported("inline image budget")
             }
+        }
+        let skipped = paint && !mask && !nonmarking && !reading && skipImage()
+        guard mask || reading || skipped || width * height * 4 <= (64 << 20) - imageBytes else {
+            throw PDFUnsupported("inline image budget")
         }
         let separator = try lexer.take()
         guard lexer.space(separator) else { throw PDFUnsupported("inline image header") }
         if separator == 13, lexer.byte == 10 { lexer.i += 1 }
         let samples = try lexer.inlineSamples(filters: filters, parameters: parameters, length: length,
                                               width: width, height: height, jpegComponents: raster?.jpegComponents,
-                                              budget: &inlineFilterBudget)
+                                              budget: &inlineFilterBudget, discard: skipped)
         let terminator = try lexer.take()
         guard lexer.space(terminator), case .op("EI") = try lexer.next() else {
             throw PDFUnsupported("inline image terminator")
         }
         guard !nonmarking, !mask || state.fillSpace.marks else { return false }
-        guard paint, !reading else { return true }
+        guard paint, !reading, !skipped else { return true }
         guard let raster else {
             try stencil(width: width, height: height, samples: samples, decode: decode ?? [0, 1], smooth: smooth)
             return true
