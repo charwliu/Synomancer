@@ -743,7 +743,7 @@ struct ReaderLibraryView: View {
         #endif
     }
 
-    var body: some View {
+    private var protectedLibrary: some View {
         libraryContent
             #if os(macOS)
             .modifier(EBookMediaWindow())
@@ -764,6 +764,10 @@ struct ReaderLibraryView: View {
             }
             .onDisappear { ReaderPDFQuit.windows[pdfWindowID] = nil }
             #endif
+    }
+
+    private var pdfActions: some View {
+        protectedLibrary
             .sheet(item: $pdfMergeRequest, onDismiss: beginPDFMerge) { request in
                 ReaderPDFMergeOrder(books: request.books) { ordered in
                     orderedPDFsToMerge = ordered
@@ -795,6 +799,10 @@ struct ReaderLibraryView: View {
                     Text("Cancel to save each edited PDF or export a copy. Discarding closes the affected panes without saving.")
                 }
             }
+    }
+
+    var body: some View {
+        pdfActions
             .onPreferenceChange(ReaderBookCommandsPreference.self) { bookCommands = $0 }
             .focusedSceneValue(\.readerBookCommands, bookCommands)
             .focusedSceneValue(\.readerImportBooks, importBooksCommand)
