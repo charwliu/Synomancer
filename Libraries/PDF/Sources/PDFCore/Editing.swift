@@ -1031,7 +1031,8 @@ public actor PDFEditingDocument {
     }
 
     static func applying(_ commands: [PDFEdit], to source: Data,
-                         calculation: PDFFormCalculation?, linkLanding: CGPoint? = nil) throws -> Data {
+                         calculation: PDFFormCalculation?, linkLanding: CGPoint? = nil,
+                         reportRemovedSlots: ((Int, IndexSet) -> Void)? = nil) throws -> Data {
         let store = try PDFObjectStore(source)
         let doc = try Self.open(source)
         guard doc.numberOfPages == store.pages.count else { throw PDFUnsupported("page tree mismatch") }
@@ -1512,6 +1513,10 @@ public actor PDFEditingDocument {
             }
             let kept = entries.compactMap { $0 }
             guard kept.count <= 4096 else { throw PDFUnsupported("annotation count") }
+            if let reportRemovedSlots, kept.count < entries.count {
+                // Includes dependent popups and review states discarded by AnnotationRelations.
+                reportRemovedSlots(number, IndexSet(old.indices.filter { entries[$0] == nil }))
+            }
             if !changed.isEmpty || old.count != kept.count {
                 var list = Data("[".utf8)
                 for value in kept {

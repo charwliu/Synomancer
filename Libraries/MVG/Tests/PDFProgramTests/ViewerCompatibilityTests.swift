@@ -5,6 +5,69 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class ViewerCompatibilityTests: XCTestCase {
+    private final class SuppressedCircle: PDFAnnotation {
+        override func draw(with box: PDFDisplayBox, in context: CGContext) {}
+    }
+
+    private final class OverlayFactory: NSObject, PDFDocumentDelegate {
+        func `class`(forAnnotationType kind: String) -> AnyClass {
+            kind == "Circle" ? SuppressedCircle.self : PDFAnnotation.self
+        }
+    }
+
+    @MainActor func testPressedLinksMatchReopenedPageAfterPopupRemoval() throws {
+        PDFMetalDocument.installPageDrawing()
+        func pixels(_ page: PDFPage) throws -> Data {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 96, height: 80, bitsPerComponent: 8,
+                bytesPerRow: 384, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            page.draw(with: .mediaBox, to: context)
+            return Data(bytes: try XCTUnwrap(context.data), count: 384 * 80)
+        }
+        let source = fixture("", form: "1 0 0 rg 0 0 10 10 re f",
+                             annotation: "/Annots [10 0 R 11 0 R 12 0 R 13 0 R 14 0 R]", extraObjects: [
+            "<< /Subtype /Text /Rect [14 18 25 28] /Contents (Root) /Popup 11 0 R >>",
+            "<< /Subtype /Popup /Rect [15 20 25 30] /Parent 10 0 R >>",
+            "<< /Subtype /Link /Rect [30 20 50 40] /H /I /AP << /N 5 0 R >> >>",
+            "<< /Subtype /Link /Rect [55 20 75 40] /H /I /AP << /N 5 0 R >> >>",
+            "<< /Subtype /Circle /Rect [30 45 50 55] /AP << /N 5 0 R >> >>"
+        ])
+        func check(removeOwner: Bool, factory: OverlayFactory?) throws {
+            let doc = try XCTUnwrap(PDFDocument(data: source))
+            doc.delegate = factory
+            let page = try XCTUnwrap(doc.page(at: 0))
+            let owner = try XCTUnwrap(page.annotations.first)
+            let panel = try XCTUnwrap(owner.popup)
+            page.removeAnnotation(removeOwner ? owner : panel)
+            let saved = try XCTUnwrap(PDFDocument(data: XCTUnwrap(doc.dataRepresentation())))
+            saved.delegate = factory
+            let reopened = try XCTUnwrap(saved.page(at: 0))
+            XCTAssertEqual(page.annotations.last is SuppressedCircle, factory != nil)
+            XCTAssertEqual(reopened.annotations.last is SuppressedCircle, factory != nil)
+            let normal = try pixels(page)
+            XCTAssertEqual(normal, try pixels(reopened))
+            // The native pass must stop before the suppressed custom overlay.
+            XCTAssertEqual(normal[384 * (79 - 50) + 4 * 40 + 3], factory == nil ? 255 : 0)
+            let live = page.annotations.filter { $0.type == "Link" }
+            let stored = reopened.annotations.filter { $0.type == "Link" }
+            XCTAssertEqual(live.count, 2)
+            XCTAssertEqual(stored.count, 2)
+            for (link, reference) in zip(live, stored) {
+                link.isHighlighted = true
+                reference.isHighlighted = true
+                let pressed = try pixels(reopened)
+                XCTAssertNotEqual(pressed, normal)
+                XCTAssertEqual(try pixels(page), pressed)
+                link.isHighlighted = false
+                reference.isHighlighted = false
+            }
+        }
+        for removeOwner in [true, false] {
+            try check(removeOwner: removeOwner, factory: nil)
+            try check(removeOwner: removeOwner, factory: OverlayFactory())
+        }
+    }
+
     func testSynchronousMetalPageDrawingWithLiveAnnotations() throws {
         PDFMetalDocument.installPageDrawing()
         func pixels(_ page: PDFPage, _ box: PDFDisplayBox) throws -> Data {

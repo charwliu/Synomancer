@@ -141,17 +141,22 @@ extension PDFPage {
 
     private func drawRevision(with box: PDFDisplayBox, in context: CGContext,
                               using draw: PDFPageDrawing.Driver, before limit: Int?) throws {
-        let pdf = try displaysAnnotations ? drawingRevision(before: limit).1 : reader.document
+        var discarded = IndexSet()
+        let pdf = try displaysAnnotations ? drawingRevision(before: limit) { number, slots in
+            if number == self.index + 1 { discarded = slots }
+        }.1 : reader.document
         guard let page = pdf.page(at: index + 1) else { throw PDFUnsupported("page index") }
         var mode: AnnotationMode = displaysAnnotations ? .screen : .omitted
         if displaysAnnotations, let marks {
-            // Removed source entries are absent from the drawing snapshot.
+            // Map source slots to the actual compacted /Annots array, including
+            // indirect removals that are absent from the page's pending edits.
             let slots = marks.prefix(limit ?? marks.count).compactMap { mark -> Int? in
-                guard mark.isHighlighted, mark.visibleForDrawing, let slot = mark.sourceSlot else { return nil }
-                return slot - removed.lazy.filter { $0.index < slot }.count
+                guard mark.isHighlighted, mark.visibleForDrawing, let slot = mark.sourceSlot,
+                      !discarded.contains(slot) else { return nil }
+                return slot - discarded.count(in: 0..<slot)
             }
             if let limit, let first = marks[limit].sourceSlot {
-                let count = first - removed.lazy.filter { $0.index < first }.count
+                let count = first - discarded.count(in: 0..<first)
                 mode = .prefix(count, pressed: Set(slots))
             } else if !slots.isEmpty {
                 mode = .pressed(Set(slots), only: nil)
@@ -167,14 +172,16 @@ extension PDFPage {
     }
 
     // Limit the preview to this page so a pending edit elsewhere cannot affect it.
-    fileprivate func drawingRevision(only: PDFAnnotation? = nil, before limit: Int? = nil) throws -> (Data, CGPDFDocument) {
+    fileprivate func drawingRevision(only: PDFAnnotation? = nil, before limit: Int? = nil,
+                                     reportRemovedSlots: ((Int, IndexSet) -> Void)? = nil) throws -> (Data, CGPDFDocument) {
         var edits = [PDFEdit]()
         var added = [PDFSnapshotAnnotation]()
         try collect(edits: &edits, added: &added, only: only, before: limit)
         let widgets = only?.isNewWidget ?? (marks?.prefix(limit ?? Int.max).contains(where: { $0.isNewWidget }) == true)
         if edits.isEmpty && added.isEmpty && !widgets { return (source, reader.document) }
         let source = try WidgetDraft.adding(to: self.source, pages: [self], only: only, before: limit)
-        let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
+        let base = try edits.isEmpty ? source : PDFEditingDocument.applying(
+            edits, to: source, calculation: nil, reportRemovedSlots: reportRemovedSlots)
         let data = try added.isEmpty ? base : PDFEditingDocument.snapshotting(base, removing: [:], adding: added)
         return (data, try PDFEditingDocument.open(data))
     }
