@@ -2724,6 +2724,65 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testProfiledImagePalettes() async throws {
+        let gray = "[/CalGray << /WhitePoint [.95047 1 1.08883] >>]"
+        let profile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)?.copyICCData()) as Data
+        let hex = profile.map { String(format: "%02X", $0) }.joined() + ">"
+        let source = fixture("""
+            q 64 0 0 10 16 55 cm /I Do Q
+            q 64 0 0 10 16 41 cm BI /W 2 /H 1 /CS [/I /Tone 1 <8040>] /BPC 1 /D [1 0] /F /AHx ID 40> EI Q
+            q 64 0 0 10 16 27 cm BI /W 2 /H 1 /CS /Table /BPC 1 /F /AHx ID 40> EI Q
+            q 64 0 0 10 16 13 cm BI /W 2 /H 1 /CS /Tone /BPC 16 /Intent /Perceptual /F /AHx ID 40008000> EI Q
+            """, annotation: """
+            /Resources << /XObject << /I 10 0 R >> /ColorSpace << /Tone \(gray)
+            /Table [/Indexed [/ICCBased 11 0 R] 1 12 0 R] >> >>
+            """, extraObjects: ["""
+            << /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 1 /Mask [0 0]
+            /ColorSpace [/Indexed \(gray) 1 <8040>] /Decode [1 0] /Filter /ASCIIHexDecode /Length 3 >>
+            stream
+            40>
+            endstream
+            """, """
+            << /N 3 /Range [.25 .75 .25 .75 .25 .75] /Filter /ASCIIHexDecode /Length \(hex.count) >>
+            stream
+            \(hex)
+            endstream
+            """, """
+            << /Filter /ASCIIHexDecode /Length 13 >>
+            stream
+            000000FFFFFF>
+            endstream
+            """])
+        let editor = try PDFEditingDocument(data: source)
+        let images = try await editor.pageImages(page: 1)
+        XCTAssertEqual(images.count, 4)
+        let item = try XCTUnwrap(images.first { $0.bounds == CGRect(x: 8, y: 19, width: 64, height: 10) })
+        try await editor.updatePageImage(item, offset: CGSize(width: 2, height: 0))
+        let moved = await editor.data
+        let reopened = try PDFEditingDocument(data: moved)
+        let items = try await reopened.pageImages(page: 1)
+        XCTAssertTrue(items.contains { $0.bounds == item.bounds.offsetBy(dx: 2, dy: 0) })
+        let clean = try PDFRedactedCopy(source: moved, pageCount: 1,
+            regions: [1: [CGRect(x: 25, y: 15, width: 10, height: 5)]], style: .erase).data
+        for (version, data) in [source, moved, clean].enumerated() {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+            for (y, left, right) in [(60, 255, 188), (46, 137, 188), (32, 64, 191), (18, version == 2 ? 255 : 137, 188)] {
+                for (x, expected) in [(32, left), (64, right)] {
+                    let i = (70 - y) * 4 * image.bytesPerRow + (x - 8) * 16
+                    for c in 0..<3 {
+                        XCTAssertEqual(Int(pixels[i + c]), expected, accuracy: 2, "v\(version) \(x),\(y)")
+                    }
+                }
+            }
+        }
+        XCTAssertThrowsError(try program(fixture("BI /W 2 /H 1 /CS [/I /Tone 1 <80>] /BPC 1 /F /AHx ID 40> EI",
+            annotation: "/Resources << /ColorSpace << /Tone \(gray) >> >>")))
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("profile-palette.pdf"))
+        }
+    }
+
     @MainActor func testCalibratedColorSpaces() async throws {
         let white = "/WhitePoint [.95047 1 1.08883]"
         let matrix = "/Matrix [.4124564 .2126729 .0193339 .3575761 .7151522 .119192 .1804375 .072175 .9503041]"

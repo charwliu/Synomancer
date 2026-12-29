@@ -72,6 +72,7 @@ extension Interpreter {
         var width = 0, height = 0
         var filters = [String]()
         var parameters: [Operand]?
+        var intent = state.intent
         var mask = false, smooth = false
         var bits: Int?
         var space: Operand?
@@ -101,6 +102,7 @@ extension Interpreter {
                 default: parameters = [value]
                 }
             case "ColorSpace": space = value
+            case "Intent": intent = renderingIntent(try value.key())
             case "Width": width = try require(Int(exactly: value.scalar()))
             case "Height": height = try require(Int(exactly: value.scalar()))
             case "BitsPerComponent":
@@ -117,6 +119,7 @@ extension Interpreter {
             }
         }
         let maskLength = try reserveStencil(width, height)
+        var profile: PDFColorProfile?
         let raster: PDFDeviceRaster?
         let length: Int
         if mask {
@@ -126,8 +129,26 @@ extension Interpreter {
             length = maskLength
         } else {
             guard type3Stencil != true else { throw PDFUnsupported("color image in Type 3 stencil") }
-            let layout = try PDFDeviceRaster(width: width, bits: require(bits), space: require(space),
-                                          decode: decode, resources: resources)
+            let colors = resources.flatMap { dict($0, "ColorSpace") }
+            var resolved = try require(space)
+            if case .name(let key) = resolved, let colors, let array = list(colors, key) {
+                var tag: UnsafePointer<CChar>?
+                guard CGPDFArrayGetName(array, 0, &tag), let tag else { throw PDFUnsupported("inline color space") }
+                if strcmp(tag, "Indexed") == 0 {
+                    resolved = try indexedImageSpace(array, intent: intent)
+                } else {
+                    let base = try colorProfile(array)
+                    profile = base
+                    resolved = .name(base.deviceName)
+                }
+            } else if case .array(let entries) = resolved, entries.count == 4,
+                      try ["I", "Indexed"].contains(entries[0].key()), case .name(let key) = entries[1],
+                      let colors, let array = list(colors, key), case .bytes(let bytes) = entries[3] {
+                let last = try require(Int(exactly: entries[2].scalar()))
+                resolved = try colorProfile(array).indexedPalette(last: last, bytes: bytes, intent: intent)
+            }
+            let layout = try PDFDeviceRaster(width: width, bits: require(bits), space: resolved,
+                                             decode: decode ?? profile?.limits, resources: profile == nil ? resources : nil)
             raster = layout
             length = layout.rowBytes * height
             guard length <= 64 << 20, reading || width * height * 4 <= (64 << 20) - imageBytes else {
@@ -152,11 +173,40 @@ extension Interpreter {
         guard case .solid(let color) = state.fill else { throw PDFUnsupported("inline image opacity") }
         imageBytes += width * height * 4
         let id = try ImageID(scope: scope, key: String(images.count), revision: 0)
-        let rgba = try raster.expand(samples, width: width, height: height, intent: state.intent)
+        let rgba: [UInt8]
+        if let profile {
+            rgba = try raster.convert(samples, width: width, height: height, profile: profile, intent: intent)
+        } else {
+            rgba = try raster.expand(samples, width: width, height: height, intent: intent)
+        }
         images.append(try ImageResource(id: id, width: width, height: height, rowBytes: width * 4,
             format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: rgba))
         let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
         try appendPaint(.image(id, try GraphicsCG.transform(transform), !smooth), opacity: color.components.w)
+    }
+}
+
+extension PDFColorProfile {
+    var deviceName: String {
+        switch space.numberOfComponents {
+        case 1: "DeviceGray"
+        case 3: "DeviceRGB"
+        default: "DeviceCMYK"
+        }
+    }
+
+    // Convert only the lookup table. Decode and color keys still act on
+    // the packed indices, never on the converted RGB components.
+    func indexedPalette(last: Int, bytes: [UInt8], intent: CGColorRenderingIntent) throws -> Operand {
+        guard (0...255).contains(last), bytes.count == (last + 1) * space.numberOfComponents else {
+            throw PDFUnsupported("profile palette size")
+        }
+        let raster = try PDFDeviceRaster(width: last + 1, bits: 8, space: .name(deviceName),
+                                         decode: limits, resources: nil)
+        let rgba = try raster.convert(Data(bytes), width: last + 1, height: 1, profile: self, intent: intent)
+        var rgb = [UInt8]()
+        for i in stride(from: 0, to: rgba.count, by: 4) { rgb.append(contentsOf: rgba[i..<(i + 3)]) }
+        return .array([.name("Indexed"), .name("DeviceRGB"), .value(Double(last)), .bytes(rgb)])
     }
 }
 
@@ -201,6 +251,34 @@ struct PDFDeviceRaster {
             throw PDFUnsupported("inline image decode")
         }
         self.decode = ranges
+    }
+
+    func convert(_ data: Data, width: Int, height: Int, profile: PDFColorProfile,
+                 intent: CGColorRenderingIntent) throws -> [UInt8] {
+        let samples = try profileSamples(data, width: width, height: height, profile: profile, coverage: nil)
+        guard let provider = CGDataProvider(data: samples as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: channels * 8,
+                  bytesPerRow: width * channels, space: profile.space, bitmapInfo: CGBitmapInfo(rawValue: 0),
+                  provider: provider, decode: nil, shouldInterpolate: false, intent: intent)
+        else { throw PDFUnsupported("profile raster format") }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        try Self.convertToSRGB(image, intent: intent, into: &rgba)
+        return rgba
+    }
+
+    static func convertToSRGB(_ image: CGImage, intent: CGColorRenderingIntent, into rgba: inout [UInt8]) throws {
+        let width = image.width, height = image.height
+        guard rgba.count == width * height * 4, let rgb = CGColorSpace(name: CGColorSpace.sRGB),
+              var target = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
+                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
+        else { throw PDFUnsupported("profile raster format") }
+        target.renderingIntent = intent
+        try rgba.withUnsafeMutableBytes { ptr in
+            var buffer = vImage_Buffer(data: ptr.baseAddress, height: vImagePixelCount(height),
+                                       width: vImagePixelCount(width), rowBytes: width * 4)
+            guard vImageBuffer_InitWithCGImage(&buffer, &target, nil, image, vImage_Flags(kvImageNoAllocate))
+                    == kvImageNoError else { throw PDFUnsupported("profile raster conversion") }
+        }
     }
 
     /// Rows are byte-aligned. Color keys compare the original integers,
@@ -248,18 +326,9 @@ struct PDFDeviceRaster {
                   let input = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
                     bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceCMYK(),
                     bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue), provider: provider,
-                    decode: nil, shouldInterpolate: false, intent: intent),
-                  let rgb = CGColorSpace(name: CGColorSpace.sRGB),
-                  var target = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
-                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
+                    decode: nil, shouldInterpolate: false, intent: intent)
             else { throw PDFUnsupported("CMYK image format") }
-            target.renderingIntent = intent
-            try rgba.withUnsafeMutableBytes { ptr in
-                var buffer = vImage_Buffer(data: ptr.baseAddress, height: vImagePixelCount(height),
-                                          width: vImagePixelCount(width), rowBytes: width * 4)
-                guard vImageBuffer_InitWithCGImage(&buffer, &target, nil, input, vImage_Flags(kvImageNoAllocate))
-                        == kvImageNoError else { throw PDFUnsupported("CMYK image conversion") }
-            }
+            try Self.convertToSRGB(input, intent: intent, into: &rgba)
         }
         if let colorKey { try applyKey(colorKey, data: data, width: width, height: height, to: &rgba) }
         return rgba

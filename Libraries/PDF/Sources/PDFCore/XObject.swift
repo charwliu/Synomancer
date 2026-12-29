@@ -85,7 +85,7 @@ extension Interpreter {
                 }
                 switch String(cString: tag) {
                 case "Indexed":
-                    indexed = try indexedImageSpace(space)
+                    indexed = try indexedImageSpace(space, intent: name(d, "Intent").map(renderingIntent) ?? state.intent)
                     channels = 1
                 case "ICCBased", "CalGray", "CalRGB":
                     let resolved = try colorProfile(space)
@@ -159,12 +159,7 @@ extension Interpreter {
                 rgba = try raster.expand(ink, width: w, height: h, intent: intent, colorKey: colorKey)
             } else if format == .jpegEncoded || profile != nil {
                 let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
-                guard profile != nil || !has(d, "Decode"), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
-                    var target = vImage_CGImageFormat(
-                        bitsPerComponent: 8, bitsPerPixel: 32, colorSpace: rgb,
-                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue))
-                else { throw PDFUnsupported("image decode or color") }
-                target.renderingIntent = intent
+                guard profile != nil || !has(d, "Decode") else { throw PDFUnsupported("image decode") }
                 var jpegSource: CGImageSource?
                 defer { if let jpegSource { CGImageSourceRemoveCacheAtIndex(jpegSource, 0) } }
                 let input: CGImage
@@ -191,7 +186,7 @@ extension Interpreter {
                         }
                         bytes = try require(decoded, "ICC JPEG").samples
                     } else if format != .raw { throw PDFUnsupported("ICC image encoding") }
-                    let space = channels == 1 ? "DeviceGray" : (channels == 3 ? "DeviceRGB" : "DeviceCMYK")
+                    let space = profile.deviceName
                     let raster = try PDFDeviceRaster(width: w, bits: bits, space: .name(space), decode: ranges, resources: nil)
                     guard bytes.count == raster.rowBytes * h else { throw PDFUnsupported("ICC sample length") }
                     if let colorKey { keyed = (raster, bytes, colorKey) }
@@ -206,14 +201,7 @@ extension Interpreter {
                     else { throw PDFUnsupported("ICC image samples") }
                     input = image
                 }
-                try rgba.withUnsafeMutableBytes { ptr in
-                    var buffer = vImage_Buffer(
-                        data: ptr.baseAddress, height: vImagePixelCount(h), width: vImagePixelCount(w), rowBytes: w * 4)
-                    guard
-                        vImageBuffer_InitWithCGImage(&buffer, &target, nil, input, vImage_Flags(kvImageNoAllocate))
-                            == kvImageNoError
-                    else { throw PDFUnsupported("image color conversion") }
-                }
+                try PDFDeviceRaster.convertToSRGB(input, intent: intent, into: &rgba)
                 if let (raster, raw, key) = keyed {
                     try raster.applyKey(key, data: raw, width: w, height: h, to: &rgba)
                 }
@@ -389,25 +377,32 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     return .form(normal, stateName, transform.concatenating(try adjustment(rect)))
 }
 
-private func indexedImageSpace(_ space: List) throws -> Operand {
-    var base: UnsafePointer<CChar>?
-    var last = 0
-    guard CGPDFArrayGetCount(space) == 4, CGPDFArrayGetName(space, 1, &base), let base,
-          CGPDFArrayGetInteger(space, 2, &last), (0...255).contains(last) else {
-        throw PDFUnsupported("indexed image space")
+extension Interpreter {
+    func indexedImageSpace(_ space: List, intent: CGColorRenderingIntent) throws -> Operand {
+        var base: UnsafePointer<CChar>?
+        var last = 0
+        guard CGPDFArrayGetCount(space) == 4,
+              CGPDFArrayGetInteger(space, 2, &last), (0...255).contains(last) else {
+            throw PDFUnsupported("indexed image space")
+        }
+        var string: CGPDFStringRef?
+        var stream: Stream?
+        let lookup: [UInt8]
+        if CGPDFArrayGetString(space, 3, &string), let string {
+            let length = CGPDFStringGetLength(string)
+            guard length <= 1024, let bytes = CGPDFStringGetBytePtr(string) else { throw PDFUnsupported("image palette") }
+            lookup = Array(UnsafeBufferPointer(start: bytes, count: length))
+        } else {
+            guard CGPDFArrayGetStream(space, 3, &stream), let stream else { throw PDFUnsupported("image palette") }
+            let table = try decoded(stream)
+            guard table.count <= 1024 else { throw PDFUnsupported("image palette size") }
+            lookup = Array(table)
+        }
+        if CGPDFArrayGetName(space, 1, &base), let base {
+            return .array([.name("Indexed"), .name(String(cString: base)), .value(Double(last)), .bytes(lookup)])
+        }
+        var array: List?
+        guard CGPDFArrayGetArray(space, 1, &array), let array else { throw PDFUnsupported("indexed base") }
+        return try colorProfile(array).indexedPalette(last: last, bytes: lookup, intent: intent)
     }
-    var string: CGPDFStringRef?
-    var stream: Stream?
-    let lookup: [UInt8]
-    if CGPDFArrayGetString(space, 3, &string), let string {
-        let length = CGPDFStringGetLength(string)
-        guard length <= 1024, let bytes = CGPDFStringGetBytePtr(string) else { throw PDFUnsupported("image palette") }
-        lookup = Array(UnsafeBufferPointer(start: bytes, count: length))
-    } else {
-        guard CGPDFArrayGetStream(space, 3, &stream), let stream else { throw PDFUnsupported("image palette") }
-        let table = try decoded(stream)
-        guard table.count <= 1024 else { throw PDFUnsupported("image palette size") }
-        lookup = Array(table)
-    }
-    return .array([.name("Indexed"), .name(String(cString: base)), .value(Double(last)), .bytes(lookup)])
 }

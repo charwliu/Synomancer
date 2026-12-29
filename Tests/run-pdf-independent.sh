@@ -266,6 +266,20 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
+palette = Path(sys.argv[1]) / "profile-palette.pdf"
+raw = subprocess.check_output(["qpdf", "--json", str(palette)])
+assert all(key not in raw for key in (b'"/Indexed"', b'"/CalGray"', b'"/Prev"')), palette
+if shutil.which("pdftoppm"):
+    ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(palette)])
+    magic, size, depth, samples = ppm.split(b"\n", 3)
+    assert (magic, size, depth) == (b"P6", b"320 240", b"255")
+    for y, left, right in ((60, 255, 188), (46, 137, 188), (32, 64, 191), (18, 255, 188)):
+        for x, expected in ((32, left), (64, right)):
+            offset = 3 * ((70 - y) * 4 * 320 + (x - 8) * 4)
+            pixel = samples[offset:offset + 3]
+            assert all(abs(v - expected) <= 2 for v in pixel), (palette, x, y, pixel)
+print("Verified profiled palette and inline image redaction")
+
 for filename in ("cal-gray.pdf", "cal-rgb.pdf"):
     path = Path(sys.argv[1]) / filename
     raw = subprocess.check_output(["qpdf", "--json", str(path)])
