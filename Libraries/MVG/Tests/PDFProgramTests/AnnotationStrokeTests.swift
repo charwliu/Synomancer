@@ -26,7 +26,15 @@ final class AnnotationStrokeTests: XCTestCase {
             let data = sample("27 31 65 43", "/Border [0 0 2 [2 1 1]]")
             let editor = try PDFEditingDocument(data: data)
             let original = try await PDFReadingDocument(data: data).annotations(1)
-            XCTAssertEqual(original.first?.annotationStroke, PDFAnnotationStroke(width: 2, dash: [2, 1, 1]))
+            // A width-only edit leaves the shape unspecified. Reading the
+            // annotation back must recover its original concrete subtype.
+            func persisted(_ stroke: PDFAnnotationStroke) -> PDFAnnotationStroke {
+                var expected = stroke
+                if kind == "Circle" { expected.boxShape = .ellipse }
+                if kind == "Square" { expected.boxShape = .rectangle }
+                return expected
+            }
+            XCTAssertEqual(original.first?.annotationStroke, persisted(.init(width: 2, dash: [2, 1, 1])), kind)
             let ends = kind == "Line" || kind == "PolyLine"
             let pen = PDFAnnotationStroke(width: 4, dash: [6, 3], start: ends ? .diamond : .none,
                                           end: ends ? .closedArrow : .none)
@@ -37,7 +45,7 @@ final class AnnotationStrokeTests: XCTestCase {
             let saved = await editor.data
             let marks = try await PDFReadingDocument(data: saved).annotations(1)
             let mark = try XCTUnwrap(marks.first)
-            XCTAssertEqual(mark.annotationStroke, pen)
+            XCTAssertEqual(mark.annotationStroke, persisted(pen), kind)
             XCTAssertEqual(mark.identifier, "original")
             XCTAssertEqual(mark.author, "Reviewer")
             XCTAssertEqual(mark.annotationOpacity, 0.5)
@@ -56,7 +64,7 @@ final class AnnotationStrokeTests: XCTestCase {
             let solidImage = try await pixels(solid)
             XCTAssertNotEqual(solidImage, actual, kind)
             let solidMarks = try await PDFReadingDocument(data: solid).annotations(1)
-            XCTAssertEqual(solidMarks.first?.annotationStroke, edit.annotationStroke)
+            XCTAssertEqual(solidMarks.first?.annotationStroke, persisted(.init(width: 4)), kind)
             XCTAssertEqual(solidMarks.first?.bounds, mark.bounds)
             await editor.undo()
             let undone = await editor.data
