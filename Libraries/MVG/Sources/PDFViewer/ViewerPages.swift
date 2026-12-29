@@ -215,7 +215,7 @@ struct ViewerPages: View {
     }
 }
 
-private struct ViewerThumbnail: View {
+struct ViewerThumbnail: View {
     private struct Key: Equatable {
         let revision: UUID
         let page: Int

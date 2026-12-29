@@ -316,8 +316,29 @@ private struct ViewerScroll: Equatable {
     @State private var showPages = false
     @State private var showRedaction = false
     @State private var resizeRequest: ViewerPaperRequest?
-    @State private var showOutline = false
-    @State private var showAnnotations = false
+    private enum Panel { case contents, bookmarks, annotations, thumbnails }
+    private enum Tools: String, CaseIterable {
+        case annotate = "a.square", edit = "text.cursor", sign = "signature", export = "square.and.arrow.up"
+
+        var title: LocalizedStringKey {
+            switch self {
+            case .annotate: "Annotate"
+            case .edit: "Edit"
+            case .sign: "Fill & Sign"
+            case .export: "Export"
+            }
+        }
+    }
+    @State private var panel = Panel.contents
+    @State private var sidebar = false
+    @State private var tools: Tools?
+    private var bookmarks: AnyView?
+
+    public func bookmarkSidebar<Content: View>(@ViewBuilder content: () -> Content) -> Self {
+        var viewer = self
+        viewer.bookmarks = AnyView(content())
+        return viewer
+    }
 
     public init(
         file: URL, initialPage: Int = 1, access: PDFViewerFileAccess? = nil,
@@ -363,7 +384,7 @@ private struct ViewerScroll: Equatable {
         guard let current = model.current else { return nil }
         let id = current.id
         let blocked = model.operation || exporting || importingFile || stampTarget != nil
-            || resizeRequest != nil || showObjects || showImages || showCorrections || showOutline || showPages || showRedaction || showAnnotations || confirming || confirmingWrite
+            || resizeRequest != nil || showObjects || showImages || showCorrections || showPages || showRedaction || confirming || confirmingWrite
             || confirmingLibrary || !model.canClose(revision: id, discarding: true)
         let live: @MainActor (Bool) -> Bool = { [weak model] discard in
             !blocked && model?.canClose(revision: id, discarding: discard) == true
@@ -415,10 +436,18 @@ private struct ViewerScroll: Equatable {
                     controls(revision).disabled(model.operation)
                     if model.operation { ProgressView().controlSize(.small) }
                 }
-            }.padding(8)
+            }.padding(.horizontal, 10).padding(.vertical, 5)
+            if let revision = model.current, let tools {
+                Divider()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    actionBar(tools, revision).disabled(model.operation)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: 44)
+            }
             Divider()
             if let revision = model.current {
-                pages(revision)
+                readingArea(revision)
                     .id(revision.id)
                     .disabled(model.operation)
                     .fileImporter(isPresented: $importingFile, allowedContentTypes: importTypes) { result in
@@ -482,6 +511,10 @@ private struct ViewerScroll: Equatable {
         }
         .onChange(of: model.current?.id) { previous, _ in
             if previous != nil { speech?.stop() }
+            if model.current?.canEditPages != true, tools != .export {
+                tools = nil
+                tool = .scroll
+            }
         }
         .onChange(of: speech?.highlight) { _, highlight in
             guard let highlight, let revision = model.current, revision.reader.allowsCopying,
@@ -593,16 +626,6 @@ private struct ViewerScroll: Equatable {
                 }
             }
         }
-        .sheet(isPresented: $showOutline) {
-            if let revision = model.current {
-                ViewerOutline(reader: revision.reader) { model.navigate(to: $0, point: $1) }
-            }
-        }
-        .sheet(isPresented: $showAnnotations) {
-            if let revision = model.current {
-                ViewerAnnotations(model: model, revision: revision, page: model.displayPage)
-            }
-        }
     }
 
     private func unlockPDF() {
@@ -647,64 +670,176 @@ private struct ViewerScroll: Equatable {
     }
 
     private func toolbar(_ revision: ViewerRevision) -> some View {
+        GeometryReader { geometry in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 12) {
+                    navigationTools(revision, compact: geometry.size.width < 820)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    modeButtons(revision, compact: geometry.size.width < 1080)
+                        .fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    readingTools(revision, compact: geometry.size.width < 820)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .menuIndicator(.hidden)
+                .frame(minWidth: geometry.size.width, minHeight: geometry.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .frame(height: 44)
+    }
+
+    private func navigationTools(_ revision: ViewerRevision, compact: Bool) -> some View {
         let stops = mode.pageStops(pageCount: revision.reader.count, displaysAsBook: cover)
         let previous = stops.nextPage(from: model.displayPage - 1, forward: false)
         let next = stops.nextPage(from: model.displayPage - 1, forward: true)
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack {
-                Menu {
-                    Picker("Page Layout", selection: modeBinding ?? $standaloneMode) {
-                        Text("Single Page").tag(PDFDisplayMode.singlePage)
-                        Text("Single Page Continuous").tag(PDFDisplayMode.singlePageContinuous)
-                        Text("Two Pages").tag(PDFDisplayMode.twoUp)
-                        Text("Two Pages Continuous").tag(PDFDisplayMode.twoUpContinuous)
+        return HStack(spacing: compact ? 5 : 10) {
+            Button("Reader Sidebar", systemImage: "sidebar.leading") { sidebar.toggle() }
+                .foregroundStyle(sidebar ? Color.accentColor : .primary)
+                .accessibilityIdentifier("ReaderPDFSidebarToggle")
+                .help("Reader Sidebar")
+            Menu {
+                Picker("Page Layout", selection: modeBinding ?? $standaloneMode) {
+                    Text("Single Page").tag(PDFDisplayMode.singlePage)
+                    Text("Single Page Continuous").tag(PDFDisplayMode.singlePageContinuous)
+                    Text("Two Pages").tag(PDFDisplayMode.twoUp)
+                    Text("Two Pages Continuous").tag(PDFDisplayMode.twoUpContinuous)
+                }
+                if mode.showsSpread {
+                    Toggle("Show first page alone", isOn: coverBinding ?? $standaloneCover)
+                }
+            } label: {
+                Label("Page Layout", systemImage: mode.showsSpread ? "book" : "doc")
+            }
+            if let comparisonMenu { comparisonMenu }
+            Button {
+                if let previous { model.jump = previous + 1 }
+            } label: {
+                Label("Previous page", systemImage: "chevron.left")
+            }
+            .disabled(previous == nil)
+            Button {
+                showPages = true
+            } label: {
+                HStack {
+                    Image(systemName: "square.grid.2x2")
+                    Text(verbatim: revision.numbering.title(model.displayPage) + " / " + String(revision.reader.count))
+                        .monospacedDigit().lineLimit(1).frame(maxWidth: 180)
+                }
+            }.help("Browse pages or go to a page")
+            Button {
+                if let next { model.jump = next + 1 }
+            } label: {
+                Label("Next page", systemImage: "chevron.right")
+            }
+            .disabled(next == nil)
+            Button {
+                zoom = max(0.5, zoom - 0.25)
+            } label: {
+                Label("Zoom out", systemImage: "minus.magnifyingglass")
+            }
+            Button {
+                zoom = 1
+            } label: {
+                Text("\(Int(zoom*100))%")
+            }
+            Button {
+                zoom = min(4, zoom + 0.25)
+            } label: {
+                Label("Zoom in", systemImage: "plus.magnifyingglass")
+            }
+        }
+    }
+
+    private func modeButtons(_ revision: ViewerRevision, compact: Bool) -> some View {
+        HStack(spacing: 2) {
+            ForEach(Tools.allCases, id: \.self) { mode in
+                if revision.canEditPages || (mode == .annotate && revision.reader.allowsCopying)
+                    || (mode == .export && revision.editor != nil) {
+                    Button {
+                        tools = tools == mode ? nil : mode
+                        if tools != .annotate { tool = .scroll }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: mode.rawValue)
+                            if !compact { Text(mode.title) }
+                        }
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 34)
+                        .background(tools == mode ? Color.accentColor.opacity(0.16) : .clear, in: Capsule())
+                        .contentShape(Rectangle())
                     }
-                    if mode.showsSpread {
-                        Toggle("Show first page alone", isOn: coverBinding ?? $standaloneCover)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text(mode.title))
+                    .accessibilityAddTraits(tools == mode ? .isSelected : [])
+                    .help(mode.title)
+                }
+            }
+        }
+        #if os(iOS)
+        .padding(4)
+        .background(.quaternary, in: .rect(cornerRadius: 11))
+        #endif
+    }
+
+    private func readingTools(_ revision: ViewerRevision, compact: Bool) -> some View {
+        HStack(spacing: compact ? 6 : 10) {
+            if let navigation {
+                Button {
+                    if bookmarks == nil { navigation.bookmarks() }
+                    else {
+                        sidebar = !sidebar || panel != .bookmarks
+                        panel = .bookmarks
                     }
+                } label: { Label("Bookmarks", systemImage: "bookmark") }
+            }
+            speechControls(revision)
+            if revision.reader.allowsPrinting {
+                Button {
+                    printRevision(revision)
                 } label: {
-                    Label("Page Layout", systemImage: mode.showsSpread ? "book" : "doc")
+                    Label("Print", systemImage: "printer")
                 }
-                if let comparisonMenu { comparisonMenu }
-                if let navigation {
-                    Button(action: navigation.bookmarks) { Label("Bookmarks", systemImage: "bookmark") }
+                #if os(macOS)
+                .keyboardShortcut(printKey == nil ? KeyboardShortcut("p") : nil)
+                #else
+                .keyboardShortcut("p")
+                #endif
+            }
+            if revision.editor != nil {
+                Button { exporting = true } label: {
+                    Label("Save a copy", systemImage: "square.and.arrow.up")
+                }
+            } else {
+                Label("Read-only", systemImage: "lock")
+            }
+            TextField("Find", text: $query).disabled(!revision.reader.allowsCopying).textFieldStyle(.roundedBorder).frame(width: compact ? 84 : 150)
+                .id("viewer-find").focused($finding).onSubmit { model.search(query) }
+            if model.searching { ProgressView().controlSize(.small) }
+            if !model.hits.isEmpty {
+                Text("\(model.hitIndex+1)/\(model.hits.count)")
+                Button {
+                    model.show(model.hitIndex - 1)
+                } label: {
+                    Label("Previous match", systemImage: "chevron.up")
                 }
                 Button {
-                    if let previous { model.jump = previous + 1 }
+                    model.show(model.hitIndex + 1)
                 } label: {
-                    Label("Previous page", systemImage: "chevron.left")
+                    Label("Next match", systemImage: "chevron.down")
                 }
-                .disabled(previous == nil)
-                Button {
-                    showPages = true
-                } label: {
-                    HStack {
-                        Image(systemName: "square.grid.2x2")
-                        Text(verbatim: revision.numbering.title(model.displayPage) + " / " + String(revision.reader.count))
-                            .monospacedDigit().lineLimit(1).frame(maxWidth: 180)
-                    }
-                }.help("Browse pages or go to a page")
-                Button {
-                    if let next { model.jump = next + 1 }
-                } label: {
-                    Label("Next page", systemImage: "chevron.right")
-                }
-                .disabled(next == nil)
-                Button {
-                    zoom = max(0.5, zoom - 0.25)
-                } label: {
-                    Label("Zoom out", systemImage: "minus.magnifyingglass")
-                }
-                Button {
-                    zoom = 1
-                } label: {
-                    Text("\(Int(zoom*100))%")
-                }
-                Button {
-                    zoom = min(4, zoom + 0.25)
-                } label: {
-                    Label("Zoom in", systemImage: "plus.magnifyingglass")
-                }
+            }
+        }
+    }
+
+    private func actionBar(_ mode: Tools, _ revision: ViewerRevision) -> some View {
+        HStack(spacing: 14) {
+            switch mode {
+            case .annotate:
                 Menu {
                     Picker("Tool", selection: $tool) {
                         ForEach(ViewerTool.allCases.filter {
@@ -742,6 +877,11 @@ private struct ViewerScroll: Equatable {
                 } label: {
                     Label("Selection", systemImage: "highlighter")
                 }.disabled(model.selection.isEmpty)
+                Button("Annotations", systemImage: "list.bullet") {
+                    panel = .annotations
+                    sidebar = true
+                }
+            case .sign:
                 if revision.canEditPages {
                     Menu {
                         Button("Text stamp…") {
@@ -763,6 +903,9 @@ private struct ViewerScroll: Equatable {
                     } label: {
                         Label("Stamps and signatures", systemImage: "signature")
                     }
+                }
+            case .edit:
+                if revision.canEditPages {
                     Button {
                         showObjects = true
                     } label: {
@@ -778,75 +921,39 @@ private struct ViewerScroll: Equatable {
                     } label: {
                         Label("Edit body text", systemImage: "character.cursor.ibeam")
                     }
-                }
-                Button {
-                    showOutline = true
-                } label: {
-                    Label("Contents", systemImage: "list.bullet.indent")
-                }
-                Button {
-                    showAnnotations = true
-                } label: {
-                    Label("Annotations", systemImage: "list.bullet")
-                }
-                speechControls(revision)
-                if revision.reader.allowsPrinting {
                     Button {
-                        printRevision(revision)
+                        model.edit([PDFEdit(page: model.displayPage, action: .rotate(quarterTurns: 1))])
                     } label: {
-                        Label("Print", systemImage: "printer")
+                        Label("Rotate", systemImage: "rotate.right")
                     }
-                    #if os(macOS)
-                    .keyboardShortcut(printKey == nil ? KeyboardShortcut("p") : nil)
-                    #else
-                    .keyboardShortcut("p")
-                    #endif
+                    Menu {
+                        if let recognize, revision.reader.allowsCopying {
+                            Button("Recognize page text", systemImage: "text.viewfinder") {
+                                model.recognizePage(using: recognize)
+                            }
+                        }
+                        Button("Resize Pages…", systemImage: "rectangle.expand.vertical") {
+                            let page = model.displayPage
+                            guard revision.sizes.indices.contains(page - 1) else { return }
+                            resizeRequest = ViewerPaperRequest(id: revision.id, page: page,
+                                                               count: revision.reader.count, size: revision.sizes[page - 1])
+                        }
+                        Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)
+                        Button("Move later") { model.organize(.moveLater) }.disabled(model.displayPage >= revision.reader.count)
+                        Button("Duplicate page") { model.organize(.duplicate) }
+                        Button("Insert PDF after this page…") {
+                            importTarget = (revision.id, model.displayPage, .pdf)
+                            importingFile = true
+                        }
+                        Button("Insert blank page after") { model.organize(.insertBlank) }
+                        Button("Delete page", role: .destructive) { model.organize(.delete) }
+                            .disabled(revision.reader.count <= 1)
+                    } label: {
+                        Label("Organize pages", systemImage: "rectangle.stack")
+                    }
                 }
+            case .export:
                 if revision.editor != nil {
-                    if revision.canEditPages {
-                        Button {
-                            model.edit([PDFEdit(page: model.displayPage, action: .rotate(quarterTurns: 1))])
-                        } label: {
-                            Label("Rotate", systemImage: "rotate.right")
-                        }
-                        Menu {
-                            if let recognize, revision.reader.allowsCopying {
-                                Button("Recognize page text", systemImage: "text.viewfinder") {
-                                    model.recognizePage(using: recognize)
-                                }
-                            }
-                            Button("Resize Pages…", systemImage: "rectangle.expand.vertical") {
-                                let page = model.displayPage
-                                guard revision.sizes.indices.contains(page - 1) else { return }
-                                resizeRequest = ViewerPaperRequest(id: revision.id, page: page,
-                                                                   count: revision.reader.count, size: revision.sizes[page - 1])
-                            }
-                            Button("Move earlier") { model.organize(.moveEarlier) }.disabled(model.displayPage <= 1)
-                            Button("Move later") { model.organize(.moveLater) }.disabled(model.displayPage >= revision.reader.count)
-                            Button("Duplicate page") { model.organize(.duplicate) }
-                            Button("Insert PDF after this page…") {
-                                importTarget = (revision.id, model.displayPage, .pdf)
-                                importingFile = true
-                            }
-                            Button("Insert blank page after") { model.organize(.insertBlank) }
-                            Button("Delete page", role: .destructive) { model.organize(.delete) }
-                                .disabled(revision.reader.count <= 1)
-                        } label: {
-                            Label("Organize pages", systemImage: "rectangle.stack")
-                        }
-                    }
-                    Button {
-                        model.change { editor, _ in await editor.undo() }
-                    } label: {
-                        Label("Undo", systemImage: "arrow.uturn.backward")
-                    }
-                    .disabled(!revision.canUndo)
-                    Button {
-                        model.change { editor, _ in await editor.redo() }
-                    } label: {
-                        Label("Redo", systemImage: "arrow.uturn.forward")
-                    }
-                    .disabled(!revision.canRedo)
                     if access != nil {
                         Button {
                             confirmingWrite = true
@@ -864,27 +971,112 @@ private struct ViewerScroll: Equatable {
                     } label: {
                         Label("Save a copy", systemImage: "square.and.arrow.up")
                     }
-                } else {
-                    Label("Read-only", systemImage: "lock")
                 }
-                TextField("Find", text: $query).disabled(!revision.reader.allowsCopying).textFieldStyle(.roundedBorder).frame(width: 150)
-                    .id("viewer-find").focused($finding).onSubmit { model.search(query) }
-                if model.searching { ProgressView().controlSize(.small) }
-                if !model.hits.isEmpty {
-                    Text("\(model.hitIndex+1)/\(model.hits.count)")
-                    Button {
-                        model.show(model.hitIndex - 1)
-                    } label: {
-                        Label("Previous match", systemImage: "chevron.up")
-                    }
-                    Button {
-                        model.show(model.hitIndex + 1)
-                    } label: {
-                        Label("Next match", systemImage: "chevron.down")
-                    }
+            }
+            if revision.editor != nil {
+                Divider()
+                Button {
+                    model.change { editor, _ in await editor.undo() }
+                } label: {
+                    Label("Undo", systemImage: "arrow.uturn.backward")
                 }
-            }.labelStyle(.iconOnly)
+                .disabled(!revision.canUndo)
+                Button {
+                    model.change { editor, _ in await editor.redo() }
+                } label: {
+                    Label("Redo", systemImage: "arrow.uturn.forward")
+                }
+                .disabled(!revision.canRedo)
+                if mode != .export, access != nil {
+                    Button("Save PDF", systemImage: "square.and.arrow.down") { confirmingWrite = true }
+                        .disabled(!model.canWrite)
+                }
+            }
         }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 14)
+        .frame(height: 44)
+    }
+
+    private func readingArea(_ revision: ViewerRevision) -> some View {
+        GeometryReader { proxy in
+            let compact = proxy.size.width < 650
+            HStack(spacing: 0) {
+                if sidebar && !compact {
+                    navigationPanel(revision, compact: false).frame(width: 288)
+                    Divider()
+                }
+                pages(revision)
+            }
+            .overlay(alignment: .leading) {
+                if sidebar && compact {
+                    ZStack(alignment: .leading) {
+                        Color.black.opacity(0.15).onTapGesture { sidebar = false }
+                        navigationPanel(revision, compact: true)
+                            .frame(width: min(288, proxy.size.width))
+                            .background(.background)
+                    }
+                }
+            }
+        }
+    }
+
+    private func navigationPanel(_ revision: ViewerRevision, compact: Bool) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Picker("Reader Sidebar", selection: $panel) {
+                    Label("Contents", systemImage: "list.bullet.indent").tag(Panel.contents)
+                    if bookmarks != nil { Label("Bookmarks", systemImage: "bookmark").tag(Panel.bookmarks) }
+                    Label("Annotations", systemImage: "highlighter").tag(Panel.annotations)
+                    Label("Pages", systemImage: "square.grid.2x2").tag(Panel.thumbnails)
+                }
+                .pickerStyle(.segmented).labelsHidden().labelStyle(.iconOnly)
+                Button("Close", systemImage: "xmark") { sidebar = false }
+                    .labelStyle(.iconOnly).buttonStyle(.plain)
+            }.padding(10)
+            Divider()
+            switch panel {
+            case .bookmarks:
+                bookmarks
+                    .onChange(of: navigation?.request) { _, request in
+                        if compact, request != nil { sidebar = false }
+                    }
+            case .contents:
+                ViewerOutline(reader: revision.reader) { page, point in
+                    if compact { sidebar = false }
+                    model.navigate(to: page, point: point)
+                }
+            case .annotations:
+                ViewerAnnotations(model: model, revision: revision, page: model.displayPage)
+                    .id(model.displayPage)
+            case .thumbnails:
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 12) {
+                            ForEach(1..<(revision.reader.count + 1), id: \.self) { page in
+                                Button {
+                                    if compact { sidebar = false }
+                                    model.jump = page
+                                } label: {
+                                    VStack {
+                                        ViewerThumbnail(revision: revision, page: page)
+                                            .frame(width: 106, height: 140)
+                                        Text(verbatim: revision.numbering.title(page))
+                                            .monospacedDigit().lineLimit(1)
+                                    }
+                                    .padding(8)
+                                    .background(page == model.displayPage ? Color.accentColor.opacity(0.18) : .clear,
+                                                in: .rect(cornerRadius: 8))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }.padding(8)
+                    }
+                    .onChange(of: model.displayPage, initial: true) { _, page in proxy.scrollTo(page, anchor: .center) }
+                }
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     private func restore(_ command: ViewerScroll, revision: ViewerRevision, scroll: ScrollViewProxy) async {
@@ -1009,7 +1201,7 @@ private struct ViewerScroll: Equatable {
                             }
                         }
                     }.padding(.horizontal, 12).padding(.vertical, ViewerPageViewport.margin)
-                        .frame(minWidth: proxy.size.width)
+                        .frame(minWidth: proxy.size.width, minHeight: mode.isContinuous ? nil : proxy.size.height)
                 }
                 .coordinateSpace(name: scope)
                 .background(.gray.opacity(0.18))
@@ -1450,13 +1642,11 @@ private struct ViewerAnnotations: View {
     let revision: ViewerRevision
     let page: Int
     @State private var items = [PDFReadingAnnotation]()
-    @Environment(\.dismiss) var dismiss
     var body: some View {
         VStack {
             Text("Page \(page)").font(.headline)
             List(items) { item in
                 Button {
-                    dismiss()
                     model.draft = item.field?.value ?? item.contents ?? ""
                     model.active = (page, item)
                 } label: {
@@ -1471,8 +1661,7 @@ private struct ViewerAnnotations: View {
                     }
                 }
             }
-            Button("Close") { dismiss() }
-        }.padding().frame(minWidth: 280, minHeight: 250)
+        }.padding(.top, 8)
             .task(id: model.layerWidth) {
                 items = []
                 do {
@@ -1490,7 +1679,6 @@ private struct ViewerOutline: View {
     let jump: (Int, CGPoint?) -> Void
     @State private var entries: [PDFOutlineEntry]?
     @State private var error: String?
-    @Environment(\.dismiss) var dismiss
 
     var body: some View {
         VStack {
@@ -1506,7 +1694,6 @@ private struct ViewerOutline: View {
                             switch item.link {
                             case .page(let number):
                                 Button {
-                                    dismiss()
                                     jump(number, item.destinationPoint)
                                 } label: {
                                     HStack {
@@ -1514,7 +1701,9 @@ private struct ViewerOutline: View {
                                         Spacer()
                                         Text(verbatim: String(number)).foregroundStyle(.secondary)
                                     }
+                                    .contentShape(Rectangle())
                                 }
+                                .buttonStyle(.plain)
                             case .web(let url):
                                 Link(item.title, destination: url)
                             case nil:
@@ -1526,8 +1715,7 @@ private struct ViewerOutline: View {
             } else {
                 ProgressView()
             }
-            Button("Close") { dismiss() }
-        }.padding().frame(minWidth: 300, idealWidth: 440, minHeight: 280, idealHeight: 480)
+        }.padding(.top, 8)
             .task {
                 do { entries = try await reader.outline() }
                 catch is CancellationError {} catch { self.error = String(describing: error) }

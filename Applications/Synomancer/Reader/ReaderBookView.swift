@@ -226,6 +226,13 @@ struct ReaderBookView: View {
                 dismiss()
             }
                 .displayMode($pdfMode).displaysAsBook($pdfCover)
+                .bookmarkSidebar {
+                    VStack(spacing: 8) {
+                        Button("Add Bookmark") { addBookmark() }
+                            .disabled(lastPosition == nil || changingBookmark)
+                        bookmarkPanel.content(pageOrder: independentPages?.indices)
+                    }.padding(.top, 8)
+                }
                 .savingExcerpts(excerptHandler(book: book, file: file))
             let configured = preview ? viewer : viewer.hostedInTab(
                 menu: comparisonMenu, comparison: pdfPane?.synchronization, focused: isActive)
