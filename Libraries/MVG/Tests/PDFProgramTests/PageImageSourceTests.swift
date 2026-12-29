@@ -432,3 +432,96 @@ extension PageImageSourceTests {
         }
     }
 }
+
+extension PageImageSourceTests {
+    @MainActor func testChineseCIDWindow() async throws {
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let directory = root.appendingPathComponent(".build/pdf-cid-window")
+        let url = directory.appendingPathComponent("subset.otf")
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            throw XCTSkip("Run python3 Tests/create-pdf-cid-window-fixture.py with fontTools")
+        }
+        let font = try Data(contentsOf: url)
+        let codes = try Data(contentsOf: directory.appendingPathComponent("codes.txt"))
+        XCTAssertEqual(codes.count, 8192)
+        let size = CGSize(width: 2048, height: 1024)
+        let windows = [CGRect(x: 197, y: 103, width: 256, height: 256),
+                       CGRect(x: 1531, y: 605, width: 256, height: 256)]
+        func document(_ window: CGRect?) throws -> Data {
+            var ops = "BT /F 28 Tf\n"
+            for row in 0..<32 {
+                let y = row * 32
+                if let window {
+                    for col in 0..<64 {
+                        let x = col * 32, i = 4 * (row * 64 + col)
+                        guard window.insetBy(dx: -32, dy: -32).intersects(CGRect(x: x, y: y, width: 32, height: 32)) else { continue }
+                        ops += "1 0 0 1 \(x) \(998-y) Tm <\(String(decoding: codes[i..<i+4], as: UTF8.self))> Tj\n"
+                    }
+                } else {
+                    let i = row * 256
+                    ops += "1 0 0 1 0 \(998-y) Tm <\(String(decoding: codes[i..<i+256], as: UTF8.self))> Tj\n"
+                }
+            }
+            // 28 pt em + 4 pt tracking gives a 32 pt grid. The control
+            // independently places each character with an absolute matrix.
+            let marker = String(repeating: "Z", count: font.count)
+            let face = """
+            << /Type /Font /Subtype /Type0 /Encoding /Identity-H /DescendantFonts [
+            << /Subtype /CIDFontType0 /DW 1000 /FontDescriptor << /FontFile3 11 0 R >> >> ] >>
+            """
+            let file = "<< /Subtype /OpenType /Length \(font.count) >>\nstream\n\(marker)\nendstream"
+            var data = fixture(ops.replacingOccurrences(of: "28 Tf", with: "28 Tf 4 Tc") + "ET",
+                annotation: "/Resources << /Font << /F 10 0 R >> >>", extraObjects: [face, file],
+                pageBoxes: "/MediaBox [0 0 2048 1024]")
+            data.replaceSubrange(try XCTUnwrap(data.range(of: Data(marker.utf8))), with: font)
+            return data
+        }
+        let data = try document(nil)
+        let source = try openReadingSource(data, password: nil)
+        let page = try XCTUnwrap(source.page(at: 1))
+        let geometry = try PageGeometry(page)
+        let fonts = try XCTUnwrap(dict(try XCTUnwrap(dict(try XCTUnwrap(page.dictionary), "Resources")), "Font"))
+        let face = try XCTUnwrap(dict(fonts, "F"))
+        #if !DEBUG
+        var times = Array(repeating: [Double](), count: 5)
+        for _ in 0..<5 {
+            let cache = PageFontCache()
+            let t = CACurrentMediaTime()
+            let loaded = try cache.load(face, page: page)
+            times[0].append((CACurrentMediaTime() - t) * 1000)
+            for (i, rect) in [windows[0], windows[0], windows[1]].enumerated() {
+                let start = CACurrentMediaTime()
+                let local = try PageProgram(page: page, geometry: geometry, cache: cache, pixels: size, visiblePixels: rect)
+                times[i+1].append((CACurrentMediaTime() - start) * 1000)
+                XCTAssertGreaterThan(local.omittedGlyphCount, 1900)
+                XCTAssertEqual(local.omittedGlyphCount + local.glyphs.count, 2048)
+                XCTAssertLessThanOrEqual(loaded.outlineBytes, 1 << 20)
+            }
+            try await PDFMetalDocument.waitForPrewarm()
+            let renderer = try PDFMetalDocument(data: data)
+            let start = CACurrentMediaTime()
+            _ = try await renderer.render(page: 1, pixels: size, region: windows[0])
+            times[4].append((CACurrentMediaTime() - start) * 1000)
+            let usage = await renderer.usage()
+            print("CID stats retained=\(loaded.outlineBytes) cpu=\(usage.peakCPUBytes) gpu=\(usage.peakGPUBytes)")
+        }
+        print("CID stats median_ms load,first,repeat,pan,render=\(times.map { $0.sorted()[2] })")
+        #endif
+        let full = try await PDFMetalDocument(data: data).render(page: 1, pixels: size)
+        let renderer = try PDFMetalDocument(data: data)
+        for rect in windows {
+            let tile = try await renderer.render(page: 1, pixels: size, region: rect)
+            let control = try await PDFMetalDocument(data: document(rect)).render(page: 1, pixels: size)
+            var pixels = [UInt32](repeating: 0, count: 65536)
+            var crop = pixels
+            tile.texture.getBytes(&pixels, bytesPerRow: 1024, from: MTLRegionMake2D(0, 0, 256, 256), mipmapLevel: 0)
+            XCTAssertGreaterThan(pixels.filter { $0 != 0xffffffff }.count, 5000)
+            for other in [full, control] {
+                other.texture.getBytes(&crop, bytesPerRow: 1024,
+                    from: MTLRegionMake2D(Int(rect.minX), Int(rect.minY), 256, 256), mipmapLevel: 0)
+                XCTAssertNil(pixels.indices.first { pixels[$0] != crop[$0] })
+            }
+        }
+    }
+}

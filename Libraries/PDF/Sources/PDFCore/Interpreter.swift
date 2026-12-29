@@ -369,6 +369,8 @@ final class Interpreter {
             let visible = hiddenAt == nil && state.paintsText
                 && state.size != 0 && state.horizontal != 0
             let inkWindow = visible && !vector && font.type3 == nil ? window : nil
+            let cidWindow = inkWindow != nil && !font.simple && font.subfonts == nil
+                ? WindowCID(font, darken: darken) : nil
             let batch: OutlineBatch?
             // A knockout group can need outlines at group close, before the
             // page's deferred CID batch resolves. Keep screen hinting intact.
@@ -449,7 +451,19 @@ final class Interpreter {
                             glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: GlyphID(UInt32(font.cidEncoding?.cid(code) ?? code)), transform: t, visible: false))
                             continue
                         }
-                        let (id, outline) = try font.glyph(code, darken: darken, batch: batch)
+                        let id: GlyphID
+                        let outline: [PathElement2D]?
+                        if let cidWindow, let inkWindow {
+                            guard let hit = try cidWindow.lookup(code, bytes: bytes, after: i,
+                                                                 transform: t, window: inkWindow) else {
+                                omittedGlyphCount += 1
+                                omittedImageTiles = nil
+                                continue
+                            }
+                            (id, outline) = hit
+                        } else {
+                            (id, outline) = try font.glyph(code, darken: darken, batch: batch)
+                        }
                         var glyphLinear = linear
                         if let subfonts = font.subfonts {
                             let gid = Int(id.value)
@@ -460,7 +474,7 @@ final class Interpreter {
                         }
                         // Advance and TJ adjustments precede culling. Widths alone
                         // cannot bound overhangs or glyphs with negative bearings.
-                        if let inkWindow, let outline, !outline.isEmpty {
+                        if cidWindow == nil, let inkWindow, let outline, !outline.isEmpty {
                             let bounds: CGRect
                             if let cached = inkBounds[face]?[id] {
                                 bounds = cached

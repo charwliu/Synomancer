@@ -178,6 +178,39 @@ public struct HBFonts: FontResources {
             baselines: face.baselines)
     }
 
+    // HarfBuzz passes the per-glyph Outline as draw_data. Only the
+    // immutable dispatch table is shared between concurrent draws.
+    private final class OutlineCallbacks: @unchecked Sendable {
+        static let shared = OutlineCallbacks()
+        let table = hb_draw_funcs_create()!
+
+        private init() {
+            let callbacks = table
+            hb_draw_funcs_set_move_to_func(callbacks, { _, data, _, x, y, _ in
+                let path = Outline.get(data)
+                path.elements.append(.move(path.point(x, y)))
+            }, nil, nil)
+            hb_draw_funcs_set_line_to_func(callbacks, { _, data, _, x, y, _ in
+                let path = Outline.get(data)
+                path.elements.append(.line(path.point(x, y)))
+            }, nil, nil)
+            hb_draw_funcs_set_quadratic_to_func(callbacks, { _, data, _, cx, cy, x, y, _ in
+                let path = Outline.get(data)
+                path.elements.append(.quad(path.point(cx, cy), path.point(x, y)))
+            }, nil, nil)
+            hb_draw_funcs_set_cubic_to_func(callbacks, { _, data, _, ax, ay, bx, by, x, y, _ in
+                let path = Outline.get(data)
+                path.elements.append(.cubic(path.point(ax, ay), path.point(bx, by), path.point(x, y)))
+            }, nil, nil)
+            hb_draw_funcs_set_close_path_func(callbacks, { _, data, _, _ in
+                Outline.get(data).elements.append(.close)
+            }, nil, nil)
+            hb_draw_funcs_make_immutable(table)
+        }
+
+        deinit { hb_draw_funcs_destroy(table) }
+    }
+
     public func outline(_ glyph: GlyphID, in id: FontID) throws -> [PathElement2D]? {
         let face = try lookup(id)
         if hb_ot_color_has_png(hb_font_get_face(face.font)) != 0 {
@@ -187,27 +220,7 @@ public struct HBFonts: FontResources {
             if try EmbeddedStrike.find(face.font, glyph: glyph.value, ppem: .max) != nil { return nil }
         }
         let path = Outline(scale: face.scale)
-        let callbacks = hb_draw_funcs_create()!
-        defer { hb_draw_funcs_destroy(callbacks) }
-        hb_draw_funcs_set_move_to_func(callbacks, { _, data, _, x, y, _ in
-            let path = Outline.get(data)
-            path.elements.append(.move(path.point(x, y)))
-        }, nil, nil)
-        hb_draw_funcs_set_line_to_func(callbacks, { _, data, _, x, y, _ in
-            let path = Outline.get(data)
-            path.elements.append(.line(path.point(x, y)))
-        }, nil, nil)
-        hb_draw_funcs_set_quadratic_to_func(callbacks, { _, data, _, cx, cy, x, y, _ in
-            let path = Outline.get(data)
-            path.elements.append(.quad(path.point(cx, cy), path.point(x, y)))
-        }, nil, nil)
-        hb_draw_funcs_set_cubic_to_func(callbacks, { _, data, _, ax, ay, bx, by, x, y, _ in
-            let path = Outline.get(data)
-            path.elements.append(.cubic(path.point(ax, ay), path.point(bx, by), path.point(x, y)))
-        }, nil, nil)
-        hb_draw_funcs_set_close_path_func(callbacks, { _, data, _, _ in
-            Outline.get(data).elements.append(.close)
-        }, nil, nil)
+        let callbacks = OutlineCallbacks.shared.table
         hb_font_draw_glyph(face.font, glyph.value, callbacks, Unmanaged.passUnretained(path).toOpaque())
         // Keep scalable outlines on hybrid faces. Bitmap-only glyphs have
         // no drawing operations, even when the font has an empty glyf table.

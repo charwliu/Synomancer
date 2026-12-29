@@ -33,6 +33,9 @@ final class PageFont {
     let metrics: FontMetrics
     let readingFace: ReadingFace
     var outlineBytes = 0
+    // Same resolved CID and darkening bit as the outline cache. Bound both
+    // caches together so a page of distinct glyphs cannot grow either forever.
+    fileprivate var windowBounds = [Int: CGRect]()
     let byteCount: Int
     private var standardEncoding = false
     private var symbolText: [Int: String]?
@@ -555,10 +558,30 @@ final class OutlineBatch {
 
     func resolve(into paths: inout [GlyphID: [PathElement2D]], bitmaps: inout Set<GlyphID>,
                  segments: inout Int) throws {
+        try visit { entry, outline in
+            guard let outline else {
+                bitmaps.insert(entry.glyph)
+                return
+            }
+            segments += outline.count * entry.uses
+            guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
+            paths[entry.glyph] = outline
+            font.store(entry.key, entry.glyph, outline)
+        }
+    }
+
+    fileprivate func visit(parallel: Bool = true, _ body: (Entry, [PathElement2D]?) throws -> Void) throws {
         guard !entries.isEmpty else { return }
         let (fonts, original) = try require(font.source, "missing glyph outlines")
         let source = darken ? try require(font.darkened) : fonts
         let face = darken ? try require(font.darkFace) : original
+        if !parallel {
+            try Task.checkCancellation()
+            for entry in entries {
+                try body(entry, source.outline(entry.glyph, in: face))
+            }
+            return
+        }
         let jobs = entries
         typealias Chunk = Result<[[PathElement2D]?], Error>
         for start in stride(from: 0, to: jobs.count, by: 256) {
@@ -580,17 +603,99 @@ final class OutlineBatch {
                 for outline in try require(results[lane]).get() {
                     let entry = jobs[index]
                     index += 1
-                    guard let outline else {
-                        bitmaps.insert(entry.glyph)
-                        continue
-                    }
-                    segments += outline.count * entry.uses
-                    guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
-                    paths[entry.glyph] = outline
-                    font.store(entry.key, entry.glyph, outline)
+                    try body(entry, outline)
                 }
             }
         }
+    }
+}
+
+/// Short lookahead on a single Tj/TJ byte string. Only resolved visible
+/// outlines enter the page cache. Neither the text cursor nor advances are
+/// touched here. Subfont transforms and bitmap glyphs use the normal path.
+final class WindowCID {
+    private let batch: OutlineBatch
+    private var pending = [Int: (GlyphID, [PathElement2D]?)]()
+
+    init(_ font: PageFont, darken: Bool) {
+        batch = OutlineBatch(font, darken: darken)
+    }
+
+    private func key(_ code: Int) throws -> Int {
+        let cid = try batch.font.cidEncoding.map { try require($0.cid(code), "unmapped CMap code") } ?? code
+        return batch.darken ? cid | (1 << 16) : cid
+    }
+
+    private func prefetch(_ code: Int, bytes: [UInt8], after offset: Int) throws {
+        let font = batch.font
+        pending.removeAll(keepingCapacity: true)
+        batch.slots.removeAll(keepingCapacity: true)
+        batch.entries.removeAll(keepingCapacity: true)
+        var i = offset
+        var next = code
+        for index in 0..<64 {
+            if index != 0 {
+                if i == bytes.count { break }
+                next = try font.nextCode(bytes, at: &i)
+            }
+            let k = try key(next)
+            if font.windowBounds[k] == nil && font.outlines[k] == nil {
+                _ = try font.glyph(next, darken: batch.darken, batch: batch)
+            }
+        }
+        #if os(iOS)
+        // Short strings require a barrier per row. On iOS keep these small
+        // batches on the caller; whole-page batches still run in parallel.
+        let parallel = false
+        #else
+        let parallel = true
+        #endif
+        try batch.visit(parallel: parallel) { entry, path in
+            pending[entry.key] = (entry.glyph, path)
+        }
+    }
+
+    func lookup(_ code: Int, bytes: [UInt8], after offset: Int, transform: CGAffineTransform,
+                window: CGRect) throws -> (GlyphID, [PathElement2D]?)? {
+        let font = batch.font
+        let k = try key(code)
+        if let box = font.windowBounds[k] {
+            guard box.applying(transform).intersects(window) else { return nil }
+            return try font.glyph(code, darken: batch.darken, batch: nil)
+        }
+        if pending[k] == nil && font.outlines[k] == nil {
+            try prefetch(code, bytes: bytes, after: offset)
+        }
+        let result = try require(font.outlines[k] ?? pending[k], "window CID")
+        guard let path = result.1, !path.isEmpty else { return result }
+        let box = Self.controlBounds(path)
+        if font.outlineBytes + 96 <= 1 << 20 {
+            font.windowBounds[k] = box
+            font.outlineBytes += 96
+        }
+        guard box.applying(transform).intersects(window) else { return nil }
+        font.store(k, result.0, path)
+        return result
+    }
+
+    private static func controlBounds(_ path: [PathElement2D]) -> CGRect {
+        var x0 = Double.infinity, y0 = Double.infinity
+        var x1 = -Double.infinity, y1 = -Double.infinity
+        func add(_ p: Point2D) {
+            x0 = min(x0, p.x)
+            x1 = max(x1, p.x)
+            y0 = min(y0, p.y)
+            y1 = max(y1, p.y)
+        }
+        for element in path {
+            switch element {
+            case .move(let p), .line(let p): add(p)
+            case .quad(let a, let b): add(a); add(b)
+            case .cubic(let a, let b, let c): add(a); add(b); add(c)
+            case .close: break
+            }
+        }
+        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 }
 
