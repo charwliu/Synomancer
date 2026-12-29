@@ -9,6 +9,7 @@ extension PDFObjectStore {
         let selected = runs.filter {
             $0.font.inheritedUnicode || $0.font.cidEncoding?.inherited == true || $0.font.simpleCFF2 != nil
                 || $0.font.type3?.translated == true || (repairCFF && $0.font.indexedSimpleCFF)
+                || $0.font.repairIndexedDescendant
         }
         guard !selected.isEmpty else { return [:] }
         var ancestor = try require(object(pages[page - 1]).dictionary)
@@ -49,6 +50,9 @@ extension PDFObjectStore {
                 }
                 if repairCFF, run.font.canBindAsType1() {
                     patch["Subtype"] = Data("/Type1".utf8)
+                }
+                if run.font.repairIndexedDescendant {
+                    try repairDescendant(run.font, fields: fields, patch: &patch)
                 }
                 if run.font.cidEncoding?.inherited == true {
                     patch["Encoding"] = try standaloneMap(run.font, unicode: false)
@@ -94,6 +98,42 @@ extension PDFObjectStore {
         }
         guard !updates.isEmpty else { return [:] }
         return ["Resources": try Self.encode(resources, replacing: updates)]
+    }
+
+    // Quartz ignores CIDToGIDMap on CIDFontType0. For an Identity-H source,
+    // move the mapping into the encoding and key widths by the resulting GID.
+    // Source codes and ToUnicode remain unchanged, including unused entries.
+    private func repairDescendant(_ font: PageFont, fields: PDFDictionary, patch: inout [String: Data]) throws {
+        guard let count = font.indexedCount, let value = fields["DescendantFonts"],
+              let descendants = try resolve(value).array, descendants.count == 1 else { return }
+        var child = try dictionary(descendants[0])
+        var changes = ["Subtype": Data("/CIDFontType0".utf8)]
+        if let map = font.cidMap {
+            guard let unicode = font.unicode, unicode.keys.allSatisfy({ $0 < map.count / 2 }),
+                  child["W2"] == nil, child["DW2"] == nil, map.count >= 2,
+                  font.widths.keys.allSatisfy({ $0 < map.count / 2 }) else { return }
+            var entries = [(key: Int, value: Int)]()
+            var widths = [Int: Double]()
+            for code in 0..<(map.count / 2) {
+                if code % 1024 == 0 { try Task.checkCancellation() }
+                let gid = Int(map[2 * code]) * 256 + Int(map[2 * code + 1])
+                let width = font.widths[code] ?? font.defaultWidth
+                guard gid < count, widths[gid] == nil || widths[gid] == width else { return }
+                widths[gid] = width
+                entries.append((code, gid))
+            }
+            if child["W"] != nil {
+                var widthsArray = "["
+                for (gid, width) in widths.sorted(by: { $0.key < $1.key }) where width != font.defaultWidth {
+                    guard let integer = Int(exactly: width) else { return }
+                    widthsArray += "\(gid) [\(integer)] "
+                }
+                changes["W"] = Data((widthsArray + "]").utf8)
+            }
+            patch["Encoding"] = try standaloneMap(font, unicode: false, glyphs: entries)
+        }
+        child.removeValue(forKey: "CIDToGIDMap")
+        patch["DescendantFonts"] = Data("[".utf8) + (try Self.encode(child, replacing: changes)) + Data("]".utf8)
     }
 
     // Some readers discard the translation of a Type 3 FontMatrix. Move
@@ -182,7 +222,8 @@ extension PDFObjectStore {
         return try Self.encode(encoding, replacing: ["Differences": updated])
     }
 
-    private func standaloneMap(_ font: PageFont, unicode: Bool) throws -> Data {
+    private func standaloneMap(_ font: PageFont, unicode: Bool,
+                               glyphs: [(key: Int, value: Int)]? = nil) throws -> Data {
         let ref = try allocate()
         let name = "SynomancerMap" + ref.token.prefix { $0.isNumber }
         let info = unicode ? "<< /Registry (Adobe) /Ordering (UCS) /Supplement 0 >>" : font.systemInfo
@@ -259,6 +300,8 @@ extension PDFObjectStore {
                 let hex = value.utf16.map { String(format: "%04X", $0) }.joined()
                 return "<\(hex)>"
             }
+        } else if let glyphs {
+            try mappings("cid", glyphs, follows: { $0 + 1 == $1 }, destination: { String($0) })
         } else {
             let encoding = try require(font.cidEncoding)
             try emit("notdefrange", encoding.notDef) { entry in

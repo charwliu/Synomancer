@@ -78,8 +78,9 @@ struct CIDFont {
         } else if indexed {
             // A TrueType PDF binding selects by cmap or GID, even when
             // the embedded OpenType outlines use a CID-keyed CFF charset.
-            _ = try cff.readCharStrings(wrapped: true)
+            let fields = try cff.readCharStrings(wrapped: true)
             guard cff.glyphCount == glyphs else { throw PDFUnsupported("CFF maxp mismatch") }
+            if !fields.cid { cff.indexedCount = cff.glyphCount }
         }
         cff.offset = 0
         return cff

@@ -2584,7 +2584,7 @@ final class ProgramTests: XCTestCase {
                 << /Type /Font /Subtype /Type0 /BaseFont /CMUSerif-Roman /Encoding /Identity-H /ToUnicode 11 0 R
                 /DescendantFonts [<< /Type /Font /Subtype /\(subtype) /BaseFont /CMUSerif-Roman /DW 750
                 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
-                \(mapping) \(descriptor) >>] >>
+                \(mapping) \(extra) \(descriptor) >>] >>
                 """
             let map = direct ? "1 beginbfrange <0022> <0023> <0041> endbfrange"
                              : "2 beginbfchar <0001> <0042> <0002> <0041> endbfchar"
@@ -2604,9 +2604,26 @@ final class ProgramTests: XCTestCase {
             let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
             let resources = try XCTUnwrap(dict(XCTUnwrap(doc.page(at: number)?.dictionary), "Resources"))
             let font = try XCTUnwrap(dict(XCTUnwrap(dict(resources, "Font")), "T"))
+            if let descendants = list(font, "DescendantFonts") {
+                var child: CGPDFDictionaryRef?
+                XCTAssertTrue(CGPDFArrayGetDictionary(descendants, 0, &child))
+                return try XCTUnwrap(PDFCore.name(XCTUnwrap(child), "Subtype"))
+            }
             return try XCTUnwrap(PDFCore.name(font, "Subtype"))
         }
+        func quartz(_ data: Data) throws -> Data {
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let context = try XCTUnwrap(CGContext(data: nil, width: 320, height: 240, bitsPerComponent: 8,
+                bytesPerRow: 1280, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.scaleBy(x: 4, y: 4)
+            context.translateBy(x: -8, y: -10)
+            context.drawPDFPage(try XCTUnwrap(doc.page(at: 1)))
+            return Data(bytes: context.data!, count: 1280 * 240)
+        }
         let reference = try await pixels(sample("reference", bytes))
+        let quartzReference = try quartz(sample("reference", bytes, reversed: true))
+        XCTAssertGreaterThan(quartzReference.filter { $0 != 0 }.count, 1000)
         XCTAssertGreaterThan(reference.filter { $0 < 128 }.count, 200)
         for kind in ["simple", "direct", "mapped", "type0-direct", "type0-mapped"] {
             let source = sample(kind, bytes)
@@ -2625,6 +2642,8 @@ final class ProgramTests: XCTestCase {
             let corrected = try await pixels(saved)
             let comparison = try await pixels(sample("reference", bytes, reversed: true))
             XCTAssertEqual(corrected, comparison, kind)
+            XCTAssertEqual(try quartz(saved), quartzReference, kind)
+            XCTAssertEqual(try binding(saved), kind == "simple" ? "Type1" : "CIDFontType0")
             if kind == "simple" {
                 XCTAssertEqual(try binding(saved), "Type1")
                 let reopened = try PDFEditingDocument(data: saved)
@@ -2633,7 +2652,7 @@ final class ProgramTests: XCTestCase {
                 let restored = try await pixels(reopened.data)
                 XCTAssertEqual(restored, reference)
             }
-            if kind.hasPrefix("type0-") {
+            if kind != "simple" {
                 let reopened = try PDFEditingDocument(data: saved)
                 let targets = try await reopened.bodyRuns(page: 1)
                 try await reopened.replaceBodyText([(XCTUnwrap(targets.first), "BA")])
@@ -2662,6 +2681,19 @@ final class ProgramTests: XCTestCase {
             if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
                 try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("indexed-cff-\(kind).pdf"))
             }
+        }
+        // Unused codes count too. Only merge aliases with identical advances.
+        for (extra, repaired) in [("/W [1 [710 710 710]]", true), ("/W [1 [710 710 850]]", false)] {
+            let pair = try PDFEditingDocument(data: sample("mapped", bytes, extra: extra, gids: "0000002300220023"))
+            try await pair.organize(.duplicate, page: 1, expected: pair.revision)
+            let targets = try await pair.bodyRuns(page: 1)
+            try await pair.correct(XCTUnwrap(targets.first), text: "AB")
+            let saved = await pair.data
+            XCTAssertEqual(try binding(saved), repaired ? "CIDFontType0" : "CIDFontType2")
+            XCTAssertEqual(try binding(saved, 2), "CIDFontType2")
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "AB")
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(2).text, "BA")
+            XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [34, 35])
         }
         // Do not reinterpret an unresolved Difference or a hidden byte
         // outside the declared width range. Page aliases remain local.

@@ -17,8 +17,9 @@ final class PageFont {
     private(set) var indexedSimpleCFF = false
     private(set) var simpleCFF2: Data?
     private var cffIDs: [UInt16: UInt16]?
-    private var indexedCount: Int?
-    private var cidMap: Data?
+    private(set) var indexedCount: Int?
+    private(set) var cidMap: Data?
+    private(set) var repairIndexedDescendant = false
     var cidEncoding: CIDEncoding?
     var cidCollection: String?
     var verticalMetrics: VerticalMetrics?
@@ -345,6 +346,7 @@ final class PageFont {
                 if bytes.starts(with: "OTTO".utf8) {
                     var cff = try CIDFont.openType(bytes, indexed: true)
                     cff2 = cff.data.first == 2
+                    if !simple { indexedCount = cff.indexedCount }
                     if simple, !cff2, !symbolic, namedEncoding {
                         // CID-keyed CFF can be read by index but cannot be
                         // rebound as a simple name-keyed Type1 font.
@@ -365,6 +367,14 @@ final class PageFont {
                 cidMap = m
             } else if has(font, "CIDToGIDMap"), name(font, "CIDToGIDMap") != "Identity" {
                 throw PDFUnsupported("CIDToGIDMap")
+            }
+        }
+        if indexedCount != nil {
+            if cidMap == nil {
+                repairIndexedDescendant = name(font, "Subtype") == "CIDFontType2"
+            } else if name(root, "Encoding") == "Identity-H", let info = dict(font, "CIDSystemInfo") {
+                repairIndexedDescendant = string(info, "Registry", limit: 256) == "Adobe"
+                    && string(info, "Ordering", limit: 256) == "Identity" && (try? integer(info, "Supplement")) == 0
             }
         }
         byteCount = bytes.count + (cidMap?.count ?? 0) + mappingCost + (subfonts?.byteCount ?? 0)
