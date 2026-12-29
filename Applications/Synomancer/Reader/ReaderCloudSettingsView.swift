@@ -914,7 +914,13 @@ struct ReaderFileAvailabilityView: View {
             }
             if let url = file.url {
                 HStack(alignment: .lastTextBaseline, spacing: 4) {
-                    Text(verbatim: url.userVisiblePath).font(.caption).textSelection(.enabled)
+                    let path = url.userVisiblePath
+                    Text(verbatim: path)
+                        .font(.caption)
+                        .lineLimit(revision ? nil : 1)
+                        .truncationMode(.middle)
+                        .textSelection(.enabled)
+                        .help(Text(verbatim: path))
                     #if os(macOS)
                     if !revision, url.isFileURL, file.state == .verified || file.state == .changed || file.state == .download {
                         Button("Show in Finder", systemImage: "arrow.right.circle.fill") {
