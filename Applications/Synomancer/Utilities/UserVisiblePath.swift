@@ -20,6 +20,14 @@ extension String {
 
 extension URL {
     var userVisiblePath: String {
+        #if os(iOS)
+        userVisiblePath(documentsDirectory: .documentsDirectory)
+        #else
+        userVisiblePath(documentsDirectory: nil)
+        #endif
+    }
+
+    func userVisiblePath(documentsDirectory: URL?) -> String {
         guard isFileURL else { return path(percentEncoded: false) }
         let original = pathComponents
         var components = original
@@ -27,17 +35,17 @@ extension URL {
             components[index] = original[index].userVisibleFolderName(
                 at: URL(fileURLWithPath: NSString.path(withComponents: Array(original[...index])), isDirectory: true))
         }
-        #if os(iOS)
-        // Bookmarks and picker URLs can differ by the /private alias.
-        func canonicalComponents(_ path: [String]) -> ArraySlice<String> {
-            path.dropFirst(path.starts(with: ["/", "private", "var"]) ? 2 : 1)
+        if let documentsDirectory {
+            // Bookmarks and picker URLs can differ by the /private alias.
+            func canonicalComponents(_ path: [String]) -> ArraySlice<String> {
+                path.dropFirst(path.starts(with: ["/", "private", "var"]) ? 2 : 1)
+            }
+            let documents = canonicalComponents(documentsDirectory.pathComponents)
+            let file = canonicalComponents(original)
+            if !documents.isEmpty, file.starts(with: documents) {
+                return (["Documents"] + components.suffix(file.count - documents.count)).joined(separator: "/")
+            }
         }
-        let documents = canonicalComponents(URL.documentsDirectory.pathComponents)
-        let file = canonicalComponents(original)
-        if file.starts(with: documents) {
-            return (["Documents"] + components.suffix(file.count - documents.count)).joined(separator: "/")
-        }
-        #endif
         var localPath: String {
             components == original ? path(percentEncoded: false) : NSString.path(withComponents: components)
         }

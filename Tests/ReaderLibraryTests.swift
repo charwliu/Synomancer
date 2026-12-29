@@ -1153,6 +1153,21 @@ struct ReaderLibraryTests {
         print("Reader library, deletion generations, search, backup, CloudKit journal and PDF checks passed")
     }
 
+    private static func checkLocalDocumentPaths() {
+        let root = "/var/mobile/Containers/Data/Application/test/Documents"
+        for prefix in ["", "/private"] {
+            let documents = URL(fileURLWithPath: prefix + root, isDirectory: true)
+            precondition(documents.userVisiblePath(documentsDirectory: documents) == "Documents")
+            for alias in ["", "/private"] {
+                // A missing original must still display the full relative path.
+                let file = URL(fileURLWithPath: alias + root + "/Books/Originals/测试 #1.pdf")
+                precondition(file.userVisiblePath(documentsDirectory: documents) == "Documents/Books/Originals/测试 #1.pdf")
+                let sibling = URL(fileURLWithPath: alias + root + "-Backup/Other.pdf")
+                precondition(sibling.userVisiblePath(documentsDirectory: documents) == sibling.path)
+            }
+        }
+    }
+
     private static func checkWorkInbox(in root: URL) async throws {
         let cloudRootLabel = String(appLocalized: "iCloud Drive")
         let macCloudRoot = URL(fileURLWithPath: "/Users/test/Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true)
@@ -1164,6 +1179,7 @@ struct ReaderLibraryTests {
         precondition(padCloudFolder.userVisiblePath == cloudRootLabel + "/共享书库")
         precondition(appCloudInbox.userVisiblePath == cloudRootLabel + "/Synomancer/Inbox")
         precondition(localFolder.userVisiblePath == localFolder.path)
+        checkLocalDocumentPaths()
         do {
             let booksLabel = String(appLocalized: "Books")
             let source = macCloudRoot.appending(path: "Books.localized", directoryHint: .isDirectory)
