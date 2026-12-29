@@ -4158,6 +4158,18 @@ extension ComparisonTests {
         }
         let linearGray = pow((128.0 / 255 + 0.055) / 1.055, 2.4)
         let cases: [(String, String, String, Bool, Coverage)] = [
+            // A neutral channel must not move the rectangle. At scale 64,
+            // rounding 1/2 to 128/255 moves both edges by 32/255 pixels.
+            ("neutral-alpha", "userSpaceOnUse", redMap + #"<feDisplacementMap in="SourceGraphic" in2="map" scale="64"/>"#,
+             false, displaced(dx: 0, dy: 0)),
+            ("neutral-rg", "userSpaceOnUse", redMap + """
+              <feColorMatrix in="map" values="0 0 0 0 .5  0 0 0 0 .5  0 0 0 0 0  0 0 0 1 0" result="neutral"/>
+              <feDisplacementMap in="SourceGraphic" in2="neutral" scale="64" xChannelSelector="R" yChannelSelector="G"/>
+              """, false, displaced(dx: 0, dy: 0)),
+            ("quarter-alpha", "userSpaceOnUse", redMap + """
+              <feComponentTransfer in="map" result="quarter"><feFuncA type="linear" slope=".5"/></feComponentTransfer>
+              <feDisplacementMap in="SourceGraphic" in2="quarter" scale="-16"/>
+              """, false, displaced(dx: -4, dy: -4)),
             ("straight-map", "userSpaceOnUse", redMap + #"<feDisplacementMap in="SourceGraphic" in2="map" scale="4" xChannelSelector="R" yChannelSelector="G"/>"#,
              false, displaced(dx: -2, dy: 2)),
             ("bilinear-clip", "userSpaceOnUse", redMap + #"<feDisplacementMap in="SourceGraphic" in2="map" scale="3" xChannelSelector="R" yChannelSelector="G" \#(clamp) result="moved"/>"# + selectMove,

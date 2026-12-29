@@ -353,7 +353,11 @@ extension RasterPlan {
             case .blend(let foreground, _, _, true):
                 preciseInputs.insert(foreground)
                 preciseInputs.insert(index - 1)
-            case .matrix, .gaussian:
+            case .displace(let pass, _):
+                // Map values are coordinates. Even a half-LSB rounding error
+                // is magnified by scale before the source is sampled.
+                preciseInputs.insert(pass.map)
+            case .matrix, .componentTransfer, .gaussian:
                 if preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
                 preciseInputs.insert(index - 1)
@@ -530,7 +534,7 @@ extension RasterPlan {
                         params.append(contentsOf: values)
                     }
                 }
-                try step(&self, params)
+                try step(&self, params, preciseOutput: preciseInputs.contains(index))
             case .matrix(let values, let linear, let clamp):
                 guard values.count == 20 else { throw MVGError.invalidGeometry }
                 try step(&self, [wide && !clamp ? 7 : 2, transfer(linear)] + values.map(Float.init),
@@ -538,7 +542,8 @@ extension RasterPlan {
             case .flood(let area, let color):
                 let box = pixelBounds(area)
                 let c = wide ? try InputConversion.linear(color) : color
-                try step(&self, [10, box.x, box.y, box.z, box.w, c.x, c.y, c.z, c.w])
+                try step(&self, [10, box.x, box.y, box.z, box.w, c.x, c.y, c.z, c.w],
+                         preciseOutput: preciseInputs.contains(index))
             case .composite(let pass, let linear):
                 guard results.indices.contains(pass.source), results.indices.contains(pass.backdrop) else {
                     throw MVGError.invalidResource
