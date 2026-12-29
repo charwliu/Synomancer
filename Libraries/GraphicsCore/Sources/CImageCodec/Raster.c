@@ -1,4 +1,5 @@
 #include "RasterPrivate.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #define STB_IMAGE_STATIC
@@ -177,6 +178,36 @@ static void decode_gif(GCRaster *r, const uint8_t *p, size_t n, int maximum, int
 
 void gc_release_raster(uint8_t *pixels) { free(pixels); }
 
+// Keep both straight color and opacity at source precision through the
+// transfer curve and box reduction. stbi_load would discard the low byte.
+static void finish_linear16(GCRaster *r, const uint16_t *samples, int maximum) {
+    int w = r->width, h = r->height, edge = w > h ? w : h;
+    if (maximum > edge) maximum = edge;
+    int pw = r->pixelWidth = (w * maximum + edge - 1) / edge;
+    int ph = r->pixelHeight = (h * maximum + edge - 1) / edge;
+    r->pixels = malloc((size_t)pw * ph * 4);
+    if (!r->pixels) return;
+    for (int y = 0; y < ph; ++y) {
+        int top = y * h / ph, bottom = (y + 1) * h / ph;
+        for (int x = 0; x < pw; ++x) {
+            int left = x * w / pw, right = (x + 1) * w / pw;
+            double sum[4] = {0};
+            for (int j = top; j < bottom; ++j) for (int i = left; i < right; ++i) {
+                const uint16_t *s = samples + 4 * (j * w + i);
+                double alpha = s[3] / 65535.0;
+                for (int c = 0; c < 3; ++c) {
+                    double v = s[c] / 65535.0;
+                    sum[c] += alpha * (v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1.0 / 2.4) - 0.055);
+                }
+                sum[3] += alpha;
+            }
+            double scale = 255.0 / ((right - left) * (bottom - top));
+            for (int c = 0; c < 4; ++c)
+                r->pixels[4 * (y * pw + x) + c] = (uint8_t)lround(sum[c] * scale);
+        }
+    }
+}
+
 static GCRaster decode(const uint8_t *p, size_t n, int maximum, int index, GCAPNG **stream) {
     GCRaster r = {0};
     if (!p || index < 0 || index >= GCMaxFrames || n < 12 || n > 48 * 1024 * 1024 || maximum < 0) return r;
@@ -211,6 +242,12 @@ static GCRaster decode(const uint8_t *p, size_t n, int maximum, int index, GCAPN
         return r;
     }
     int x, y;
+    if (p[0] == 137 && gc_linear_png16(p, n)) {
+        uint16_t *samples = stbi_load_16_from_memory(p, (int)n, &x, &y, &channels, 4);
+        if (samples && x == w && y == h) finish_linear16(&r, samples, maximum);
+        stbi_image_free(samples);
+        return r;
+    }
     uint8_t *raw = stbi_load_from_memory(p, (int)n, &x, &y, &channels, 4);
     if (!raw || x != w || y != h) { stbi_image_free(raw); return r; }
     if (p[0] == 137) gc_png_profile(raw, w * h, p, n);

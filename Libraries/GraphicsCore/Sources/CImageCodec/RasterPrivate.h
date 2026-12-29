@@ -9,6 +9,7 @@ static inline bool valid_extent(uint32_t w, uint32_t h) {
     return w && h && w <= 32768 && h <= 32768 && w <= 32000000 / h;
 }
 void gc_apply_profile(uint8_t *rgba, size_t count, const uint8_t *icc, size_t len);
+bool gc_linear_png16(const uint8_t *data, size_t n);
 void gc_png_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n);
 void gc_cmyk(uint8_t *ink, size_t count, const uint8_t *icc, size_t len);
 void gc_jpeg(GCRaster *result, const uint8_t *data, size_t n, int maximum);

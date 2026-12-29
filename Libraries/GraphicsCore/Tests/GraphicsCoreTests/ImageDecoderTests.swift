@@ -398,6 +398,23 @@ final class ImageDecoderTests: XCTestCase {
 }
 
 extension ImageDecoderTests {
+    func testLinearPNG16LowBytesAndAlphaBeforeReduction() throws {
+        // Two RGBA16 pixels (255,128,65535,A), A = 65535 and 32767.
+        // Both dark channels would become zero if truncated to eight bits.
+        let linear = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAYAAACksqPJAAAABGdBTUEAAYagMeiWXwAAABNJREFUeJxjYPjP0PAfCCB0/X8AUccKdyiWL0QAAAAASUVORK5CYII="
+        let srgb = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABEAYAAACksqPJAAAABGdBTUEAAYagMeiWXwAAAAFzUkdCAK7OHOkAAAATSURBVHicY2D4z9DwHwggdP1/AFHHCncoli9EAAAAAElFTkSuQmCC"
+        func pixels(_ data: Data, _ size: Int = 2) throws -> [UInt8] {
+            Array(try XCTUnwrap(ImageDecoder.decode(data, maxSize: size)?.pixels).bytes)
+        }
+        var data = try XCTUnwrap(Data(base64Encoded: linear))
+        XCTAssertEqual(try pixels(data), [13,6,255,255, 6,3,127,127])
+        XCTAssertEqual(try pixels(data, 1), [9,5,191,191])
+        data[45] ^= 1
+        let fallback: [UInt8] = [0,0,255,255, 0,0,127,127]
+        XCTAssertEqual(try pixels(data), fallback)
+        XCTAssertEqual(try pixels(XCTUnwrap(Data(base64Encoded: srgb))), fallback)
+    }
+
     func testPNGGrayGammaBeforePremultiplication() throws {
         // Four gray/alpha pairs: (128,255), (64,128), (1,255), (255,0).
         let linear = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAYagMeiWXwAAABFJREFUeJxjaPjv0MD4/z8DABQBBD/QOpPTAAAAAElFTkSuQmCC"

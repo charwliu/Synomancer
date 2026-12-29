@@ -273,26 +273,26 @@
   },
   "struct-image-13-f.svg": {
     "category": "sampling",
-    "review": "十六个非交错图标可见，480×361 画布上的像素与参考仍有差异。",
+    "review": "16 位线性 PNG 的灰度、颜色和 Alpha 抽样已独立核对。十五个非交错图标可见，480×361 画布上的像素与参考仍有差异。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "c599fc081e979c2d75ae7d7818347a5b3c4da185027c887f19eaaba6468d2617"
+      "eded9d4b579f330786dcc50ec08bb62c44a19adb037ea82422472f641cf84052"
     ]
   },
   "struct-image-14-f.svg": {
     "category": "sampling",
-    "review": "十六个交错图标可见，481×361 画布上缩放后的边界仍有差异。",
+    "review": "16 位线性 PNG 的灰度、颜色和 Alpha 抽样已独立核对。十五个交错图标可见，481×361 画布上缩放后的边界仍有差异。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "8d73c8fc2f3bb3886bc4c15589b4f82c067dff76e60771d0dea232a497d637ed"
+      "c58a69515f3effcefc25136544cc974da0c1ee70dc20432114f33b083bfc2d1d"
     ]
   },
   "struct-image-15-f.svg": {
     "category": "sampling",
-    "review": "十九幅透明背景示例可见，482×360 画布的图标采样仍有差异。",
+    "review": "16 位线性 PNG 的灰度、颜色和 Alpha 抽样已独立核对。十八幅透明背景示例可见，482×360 画布的图标采样仍有差异。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "82c6a08a4e7912304f403f4fdc476f338288f089137f5aae4818f886ababbf88"
+      "c556234b8c32bdf8925b811c02ea45164d61a9a4eddfd7c2c151fbc394a49706"
     ]
   },
   "struct-use-04-b.svg": {

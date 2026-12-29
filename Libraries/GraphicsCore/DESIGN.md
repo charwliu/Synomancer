@@ -707,3 +707,7 @@ GraphicsCoreHB 的 FontTables SPI 提供 `shapeWithVerticalEmFallback`。SVGHBTe
 ### 线性 PNG 的滤镜输入
 
 普通 ImageDecoder.decode 继续返回预乘 sRGB8。渲染 SPI 的 isLinearPNG 与 linearPNG 复用同一套 PNG 元数据扫描和 CRC 检查，仅在静态 8 位 RGB 或 RGBA、gAMA 为 100000 且没有有效 sRGB、cICP、iCCP、cHRM 声明时保留原始直通通道。其余图片走已有色彩管理。此处沿用缺少原色声明时的 sRGB 原色假设。读取像素前检查编码长度、图像尺寸和调用方像素上限。输出 ImageResource 使用 rgba8、linearSRGB、正向布局，保留原始 Alpha，不缩放、不预乘。
+
+### 16 位线性 PNG 的显示解码
+
+静态灰度、灰度加 Alpha、RGB 和 RGBA PNG 若有 CRC 有效的 gAMA=100000，且无优先色彩配置或原色声明，显示解码直接读取 16 位通道。对颜色分量除以 65535 后应用 sRGB 传递函数，Alpha 单独归一化。以双精度累加预乘颜色和 Alpha，在输出像素覆盖的源区域平均后才量化为八位。截取高字节会让 255/65535 的线性红色变为零，正确的不透明输出为 13。动画、其他配置和滤镜专用八位直通通道接口沿用原路径。

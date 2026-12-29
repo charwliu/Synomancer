@@ -2350,6 +2350,57 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkPNG16Icons(_ name: String, _ rgba: [UInt8]) {
+        // Raw 16-bit PngSuite samples at columns 2 and 3, rows j-1 and j.
+        // The matching Adam7 files contain the same samples. Probe the gap
+        // between the green stripes so the page also exposes actual alpha.
+        let width = name == "struct-image-13-f.svg" ? 480 : name == "struct-image-14-f.svg" ? 481 : 482
+        let height = width == 482 ? 360 : 361
+        guard rgba.count == width * height * 4 else { return XCTFail(name) }
+        let scale = min(Double(width) / 480, Double(height) / 360)
+        let tx = (Double(width) - 480 * scale) / 2
+        let ty = (Double(height) - 360 * scale) / 2
+        func check(_ x: Int, _ y: Int, _ samples: [SIMD4<Double>], row: Int = 14) {
+            let px = x + 3 + Int(tx), py = y + row
+            let fx = (Double(px) + 0.5 - tx) / scale - Double(x) - 2.5
+            let fy = (Double(py) + 0.5 - ty) / scale - Double(y + row) + 0.5
+            let offset = 4 * (py * width + px)
+            for c in 0..<4 {
+                let values = samples.map { sample -> Double in
+                    let v = sample[c] / 65535
+                    let color = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+                    return ((c == 3 ? 1 : color) * sample.w / 257).rounded()
+                }
+                let top = values[0] * (1 - fx) + values[1] * fx
+                let bottom = values[2] * (1 - fx) + values[3] * fx
+                let expected = (top * (1 - fy) + bottom * fy).rounded()
+                XCTAssertEqual(Int(rgba[offset + c]), Int(expected), "\(name) (\(px),\(py)) channel \(c)")
+            }
+        }
+        func gray(_ v: Double, _ a: Double = 65535) -> SIMD4<Double> { SIMD4(v, v, v, a) }
+        let grayAlpha = [gray(53398, 8457), gray(52427, 12685), gray(58253, 8457), gray(57670, 12685)]
+        let colorAlpha: [SIMD4<Double>] = [SIMD4(65535,38835,0,8457), SIMD4(65535,39320,0,12685),
+                                          SIMD4(65535,36408,0,8457), SIMD4(65535,36699,0,12685)]
+        if width == 482 {
+            for x in [64, 256] { check(x, 32, grayAlpha) }
+            for x in [160, 352] { check(x, 32, colorAlpha) }
+        } else {
+            check(208, 32, [gray(11264), gray(13568), gray(11776), gray(14080)])
+            check(304, 32, grayAlpha)
+            // At a half-pixel translation use even sums to avoid rounding ties.
+            if width == 480 {
+                check(64, 132, [SIMD4(61307,46509,0,65535), SIMD4(59193,46509,0,65535),
+                                SIMD4(61307,44395,0,65535), SIMD4(59193,44395,0,65535)], row: 10)
+                check(352, 132, [SIMD4(65535,41262,0,8457), SIMD4(65535,41942,0,12685),
+                                 SIMD4(65535,38835,0,8457), SIMD4(65535,39320,0,12685)], row: 13)
+            } else {
+                check(64, 132, [SIMD4(61307,38053,0,65535), SIMD4(59193,38053,0,65535),
+                                SIMD4(61307,35939,0,65535), SIMD4(59193,35939,0,65535)])
+                check(352, 132, colorAlpha)
+            }
+        }
+    }
+
     private func checkW3CGeometry(_ name: String, _ rgba: [UInt8]) {
         func offset(_ x: Int, _ y: Int) -> Int { (480 * y + x) * 4 }
         func same(_ x: Int, _ y: Int, _ width: Int, _ height: Int, dx: Int, dy: Int) -> Bool {
@@ -2466,6 +2517,8 @@ extension ResvgSuiteTests {
         case "struct-group-03-t.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             XCTAssertTrue(same(56, 156, 374, 48, dx: 0, dy: 50))
+        case "struct-image-13-f.svg", "struct-image-14-f.svg", "struct-image-15-f.svg":
+            checkPNG16Icons(name, rgba)
         case "painting-render-01-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             XCTAssertTrue(same(41, 81, 298, 38, dx: 0, dy: 80))
