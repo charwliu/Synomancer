@@ -104,7 +104,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
 
 #### 外观与几何类型
 
-原生扩展的几何模型使用 GraphicsCore 的 `Point2D`、`Size2D` 和 `Rect2D`，坐标为双精度。`PDFCallout.textBounds` 使用 `Rect2D`，引线点、`vertices`、`PDFTextBoxStyle.points` 和签名分笔使用 `Point2D`。缩放、移动及箭头包围框计算保留这些类型。兼容层的 `PDFAnnotation.bounds`、`startPoint`、`endPoint` 与平台路径保持原签名。在平台和现有编辑动作边界通过 `GraphicsCG.point` 和 `GraphicsCG.rect` 转换。旧编辑器可继续用显式 `[CGPoint]` 初始化 `PDFTextBoxStyle`。
+原生扩展的几何模型使用 GraphicsCore 的 `Point2D`、`Size2D` 和 `Rect2D`，坐标为双精度。`PDFCallout.textBounds` 使用 `Rect2D`，引线点、`vertices`、`PDFTextBoxStyle.points` 和签名分笔使用 `Point2D`。缩放、移动及箭头包围框计算保留这些类型。云线边框的三次曲线控制点和外接框同样使用 `Point2D` 和 `Rect2D`。预览和保存共用曲线算法，装饰曲线不写回可编辑顶点。兼容层的 `PDFAnnotation.bounds`、`startPoint`、`endPoint` 与平台路径保持原签名。在平台和现有编辑动作边界通过 `GraphicsCG.point` 和 `GraphicsCG.rect` 转换。旧编辑器可继续用显式 `[CGPoint]` 初始化 `PDFTextBoxStyle`。
 
 下列结构体提供与所列字段同名的公开初始化参数。新增的页面几何采用未旋转的 PDF 用户坐标，长度单位为点。已有相对坐标接口保持原义，见下方坐标表。引线的点序从箭头尖端指向文字框。签名只表达可见外观，不提供证书签署或验证。
 

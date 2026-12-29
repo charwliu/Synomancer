@@ -503,9 +503,9 @@ struct GeneratedAppearance {
                 inset = CGRect(origin: shapePoints[0], size: .zero).union(CGRect(origin: shapePoints[1], size: .zero))
                 guard !inset.isEmpty else { throw PDFUnsupported("shape size") }
             }
-            let border = try cloud.map { try PDFCloudBorder(box: inset, ellipse: kind == "Circle", width: cloudWidth, intensity: $0) }
+            let border = try cloud.map { try PDFCloudBorder(rect: GraphicsCG.rect(inset), ellipse: kind == "Circle", width: cloudWidth, intensity: $0) }
             if pen != nil {
-                let extent = border?.bounds ?? inset.insetBy(dx: -width / 2, dy: -width / 2)
+                let extent = try border.map { try GraphicsCG.rect($0.bounds) } ?? inset.insetBy(dx: -width / 2, dy: -width / 2)
                 paintBox = shapePoints == nil && originalCloud == nil && cloud == nil ? box.union(extent) : extent
                 borderInsets = [inset.minX - paintBox.minX, inset.minY - paintBox.minY,
                                 paintBox.maxX - inset.maxX, paintBox.maxY - inset.maxY]
@@ -514,7 +514,7 @@ struct GeneratedAppearance {
             if let border { outline = try border.path() }
             else if kind == "Circle" { outline = try ellipsePath(inset) }
             else { outline = try "\(pointString(inset.origin)) \(numberString(inset.width)) \(numberString(inset.height)) re" }
-            body += try closedShape(outline, border?.bounds ?? inset)
+            body += try closedShape(outline, border.map { try GraphicsCG.rect($0.bounds) } ?? inset)
         case "Line", "PolyLine", "Polygon":
             let closed = kind == "Polygon"
             var vertices = try points(list(item, kind == "Line" ? "L" : "Vertices"), minimum: closed ? 3 : 2)
@@ -526,9 +526,10 @@ struct GeneratedAppearance {
             }
             guard kind != "Line" || vertices.count == 2 else { throw PDFUnsupported("line endpoints") }
             if let cloud {
-                let border = try PDFCloudBorder(vertices, width: cloudWidth, intensity: cloud)
-                if pen != nil { paintBox = border.bounds }
-                body += try closedShape(border.path(), border.bounds)
+                let border = try PDFCloudBorder(vertices: vertices.map(GraphicsCG.point), width: cloudWidth, intensity: cloud)
+                let extent = try GraphicsCG.rect(border.bounds)
+                if pen != nil { paintBox = extent }
+                body += try closedShape(border.path(), extent)
             } else if closed {
                 let bounds = vertices.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
                 body += try closedShape(path(vertices, closed: true), bounds)

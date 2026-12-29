@@ -387,9 +387,10 @@ struct AnnotationWriter {
                 bounds = bounds.insetBy(dx: pad, dy: pad)
                 let ellipse: Bool
                 if case .ellipse = action { ellipse = true } else { ellipse = false }
-                let cloud = try PDFCloudBorder(box: bounds, ellipse: ellipse, width: width, intensity: intensity)
-                margin = max(pad, bounds.minX - cloud.bounds.minX, bounds.minY - cloud.bounds.minY,
-                             cloud.bounds.maxX - bounds.maxX, cloud.bounds.maxY - bounds.maxY)
+                let cloud = try PDFCloudBorder(rect: GraphicsCG.rect(bounds), ellipse: ellipse, width: width, intensity: intensity)
+                let extent = try GraphicsCG.rect(cloud.bounds)
+                margin = max(pad, bounds.minX - extent.minX, bounds.minY - extent.minY,
+                             extent.maxX - bounds.maxX, extent.maxY - bounds.maxY)
                 body = try cloud.path()
             } else if snapshot?.stroke != nil {
                 guard bounds.width > width, bounds.height > width else { throw PDFUnsupported("annotation border inset") }
@@ -474,9 +475,9 @@ struct AnnotationWriter {
             }
             var shape = ""
             if let pen, let intensity = pen.cloudIntensity {
-                let cloud = try PDFCloudBorder(locations, width: width, intensity: intensity)
+                let cloud = try PDFCloudBorder(vertices: locations.map(GraphicsCG.point), width: width, intensity: intensity)
                 extra += try " /BE " + pen.effect + " /SynomancerFreeformCloud true"
-                bounds = cloud.bounds
+                bounds = try GraphicsCG.rect(cloud.bounds)
                 margin = 0
                 shape += try cloud.path()
             } else {

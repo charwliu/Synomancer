@@ -273,8 +273,13 @@ extension Overlays: PDFPageOverlayViewProvider {}
         view.displaysAsBook = true
         view.displaysPageBreaks = true
         view.pageBreakMargins = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
-        for file in CommandLine.arguments.dropFirst(2) {
-            let sample = PDFDocument(url: URL(fileURLWithPath: file))!
+        // PDFKit may still draw pages from the previous layout when swapping books.
+        let samples = CommandLine.arguments.dropFirst(2).map { PDFDocument(url: URL(fileURLWithPath: $0))! }
+        defer {
+            view.document = nil
+            withExtendedLifetime((doc, samples)) {}
+        }
+        for sample in samples {
             view.document = sample
             for mode: PDFDisplayMode in [.singlePage, .singlePageContinuous, .twoUp, .twoUpContinuous] {
                 view.displayMode = mode

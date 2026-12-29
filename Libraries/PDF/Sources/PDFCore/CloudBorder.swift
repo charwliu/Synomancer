@@ -1,76 +1,87 @@
 import CoreGraphics
 import Foundation
+import GraphicsCore
 
 /// The border is an appearance, never part of the editable vertices.
 @_spi(PDFRendering) public struct PDFCloudBorder {
     public struct Curve {
-        public let first, second, end: CGPoint
+        public let first, second, end: Point2D
     }
-    public let start: CGPoint
+    public let start: Point2D
     public let curves: [Curve]
-    public let bounds: CGRect
+    public let bounds: Rect2D
 
-    public init(_ vertices: [CGPoint], width: CGFloat, intensity: CGFloat) throws {
+    public init(vertices: [Point2D], width: Double, intensity: Double) throws {
         guard (3...8192).contains(vertices.count), (0...2).contains(intensity), (0...1000).contains(width),
               vertices.allSatisfy({ abs($0.x) < 1e9 && abs($0.y) < 1e9 }) else {
             throw PDFUnsupported("cloud border")
         }
         let spacing = max(5, width * (2 + intensity))
         start = vertices[0]
-        var area: CGFloat = 0
+        var area: Double = 0
         for i in vertices.indices {
             let a = vertices[i], b = vertices[(i + 1) % vertices.count]
             area += a.x * b.y - a.y * b.x
         }
-        let sign: CGFloat = area < 0 ? -1 : 1
+        let sign: Double = area < 0 ? -1 : 1
         var segments = [Curve]()
-        var box = CGRect(origin: start, size: .zero)
+        var minX = start.x, maxX = start.x, minY = start.y, maxY = start.y
         // Match the classic reader's cubic scallops and bound work for imported polygons.
         for i in vertices.indices {
             let a = vertices[i], b = vertices[(i + 1) % vertices.count]
             let dx = b.x - a.x, dy = b.y - a.y
             let n = max(1, min(40, 32768 / vertices.count, Int(ceil(hypot(dx, dy) / spacing))))
-            let x = dx / CGFloat(n), y = dy / CGFloat(n)
+            let x = dx / Double(n), y = dy / Double(n)
             for j in 0..<n {
-                let t = CGFloat(j)
-                let end = CGPoint(x: a.x + x * (t + 1), y: a.y + y * (t + 1))
-                let c1 = CGPoint(x: a.x + x * (t - 0.08) + y * sign * 0.67,
+                let t = Double(j)
+                let end = Point2D(x: a.x + x * (t + 1), y: a.y + y * (t + 1))
+                let c1 = Point2D(x: a.x + x * (t - 0.08) + y * sign * 0.67,
                                  y: a.y + y * (t - 0.08) - x * sign * 0.67)
-                let c2 = CGPoint(x: end.x + x * 0.08 + y * sign * 0.67,
+                let c2 = Point2D(x: end.x + x * 0.08 + y * sign * 0.67,
                                  y: end.y + y * 0.08 - x * sign * 0.67)
                 segments.append(Curve(first: c1, second: c2, end: end))
-                for point in [c1, c2, end] { box = box.union(CGRect(origin: point, size: .zero)) }
+                minX = min(minX, c1.x, c2.x, end.x)
+                maxX = max(maxX, c1.x, c2.x, end.x)
+                minY = min(minY, c1.y, c2.y, end.y)
+                maxY = max(maxY, c1.y, c2.y, end.y)
             }
         }
         curves = segments
-        bounds = box.insetBy(dx: -width / 2 - 1, dy: -width / 2 - 1)
+        let pad = width / 2 + 1
+        bounds = Rect2D(origin: Point2D(x: minX - pad, y: minY - pad),
+                        size: Size2D(width: maxX - minX + 2 * pad, height: maxY - minY + 2 * pad))
     }
 
-    public init(box: CGRect, ellipse: Bool, width: CGFloat, intensity: CGFloat) throws {
+    public init(rect box: Rect2D, ellipse: Bool, width: Double, intensity: Double) throws {
+        let w = box.size.width, h = box.size.height
+        guard w > 0, h > 0, w < 1e9, h < 1e9, (0...1000).contains(width), (0...2).contains(intensity) else {
+            throw PDFUnsupported("cloud bounds")
+        }
         guard ellipse else {
-            try self.init(Self.corners(box), width: width, intensity: intensity)
+            try self.init(vertices: Self.corners(of: box), width: width, intensity: intensity)
             return
         }
-        guard !box.isEmpty, box.width < 1e9, box.height < 1e9, width.isFinite, intensity.isFinite else {
-            throw PDFUnsupported("cloud ellipse")
-        }
         let spacing = max(5, width * (2 + intensity))
-        let perimeter = CGFloat.pi * hypot(box.width, box.height) / sqrt(2)
+        let perimeter = Double.pi * hypot(w, h) / sqrt(2)
         let count = max(8, min(512, Int(ceil(perimeter / spacing))))
-        let points = (0..<count).map { index -> CGPoint in
-            let angle = 2 * CGFloat.pi * CGFloat(index) / CGFloat(count)
-            return CGPoint(x: box.midX + cos(angle) * box.width / 2,
-                           y: box.midY + sin(angle) * box.height / 2)
+        let points = (0..<count).map { index -> Point2D in
+            let angle = 2 * Double.pi * Double(index) / Double(count)
+            return Point2D(x: box.origin.x + w / 2 + cos(angle) * w / 2,
+                           y: box.origin.y + h / 2 + sin(angle) * h / 2)
         }
-        try self.init(points, width: width, intensity: intensity)
+        try self.init(vertices: points, width: width, intensity: intensity)
     }
 
-    public static func corners(_ rect: CGRect) -> [CGPoint] {
-        [rect.origin, CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY),
-         CGPoint(x: rect.minX, y: rect.maxY)]
+    public static func corners(of rect: Rect2D) -> [Point2D] {
+        let right = rect.origin.x + rect.size.width, top = rect.origin.y + rect.size.height
+        return [rect.origin, Point2D(x: right, y: rect.origin.y), Point2D(x: right, y: top),
+         Point2D(x: rect.origin.x, y: top)]
     }
 
     func path() throws -> String {
+        func pointString(_ p: Point2D) throws -> String {
+            try numberString(p.x) + " " + numberString(p.y)
+        }
         var result = try pointString(start) + " m "
         for (index, curve) in curves.enumerated() {
             if index.isMultiple(of: 256) { try Task.checkCancellation() }

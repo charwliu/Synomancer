@@ -84,6 +84,25 @@ func program(_ data: Data) throws -> PageProgram {
 }
 
 final class ProgramTests: XCTestCase {
+    func testCloudGeometryInUserSpace() throws {
+        let border = try PDFCloudBorder(rect: .init(origin: .init(x: -8, y: 12), size: .init(width: 40, height: 20)),
+                                        ellipse: false, width: 2, intensity: 2)
+        XCTAssertEqual(border.start.x, -8)
+        XCTAssertEqual(border.start.y, 12)
+        XCTAssertEqual(border.curves.count, 16)
+        XCTAssertEqual(border.curves.last?.end, border.start)
+        XCTAssertLessThan(border.bounds.origin.x, -10)
+        XCTAssertLessThan(border.bounds.origin.y, 10)
+        for curve in border.curves {
+            for point in [curve.first, curve.second, curve.end] {
+                XCTAssertTrue((0...border.bounds.size.width).contains(point.x - border.bounds.origin.x))
+                XCTAssertTrue((0...border.bounds.size.height).contains(point.y - border.bounds.origin.y))
+            }
+        }
+        XCTAssertThrowsError(try PDFCloudBorder(rect: .init(origin: border.start, size: .init(width: .infinity, height: 20)),
+                                                ellipse: true, width: 2, intensity: 2))
+    }
+
     #if os(macOS)
         @MainActor func testEmbeddedBitmapAndVectorGlyphsOnMetal() async throws {
             for kind in ["", "-indexed", "-jpeg", "-tiff"] {

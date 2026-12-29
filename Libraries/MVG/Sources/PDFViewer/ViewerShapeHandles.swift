@@ -2,13 +2,29 @@
 import SwiftUI
 
 extension PDFCloudBorder {
+    init(_ points: [CGPoint], width: CGFloat, intensity: CGFloat) throws {
+        try self.init(vertices: points.map { .init(x: $0.x, y: $0.y) }, width: width, intensity: intensity)
+    }
+
+    init(box: CGRect, ellipse: Bool, width: CGFloat, intensity: CGFloat) throws {
+        try self.init(rect: .init(origin: .init(x: box.minX, y: box.minY),
+                                  size: .init(width: box.width, height: box.height)),
+                      ellipse: ellipse, width: width, intensity: intensity)
+    }
+
+    static func corners(_ box: CGRect) -> [CGPoint] {
+        corners(of: .init(origin: .init(x: box.minX, y: box.minY),
+                          size: .init(width: box.width, height: box.height))).map { CGPoint(x: $0.x, y: $0.y) }
+    }
+
     func preview(scale: CGFloat = 1) -> Path {
         let map = CGAffineTransform(scaleX: scale, y: scale)
         var path = Path()
-        path.move(to: start.applying(map))
+        path.move(to: CGPoint(x: start.x, y: start.y).applying(map))
         for curve in curves {
-            path.addCurve(to: curve.end.applying(map), control1: curve.first.applying(map),
-                          control2: curve.second.applying(map))
+            path.addCurve(to: CGPoint(x: curve.end.x, y: curve.end.y).applying(map),
+                          control1: CGPoint(x: curve.first.x, y: curve.first.y).applying(map),
+                          control2: CGPoint(x: curve.second.x, y: curve.second.y).applying(map))
         }
         path.closeSubpath()
         return path
