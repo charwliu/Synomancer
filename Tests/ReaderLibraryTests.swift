@@ -10035,6 +10035,30 @@ struct ReaderLibraryTests {
         precondition(CGPDFArrayGetDictionary(entries!, 1, &reply) && CGPDFDictionaryGetDictionary(reply!, "Popup", &popup))
         precondition(CGPDFDictionaryGetDictionary(popup!, "Parent", &parent) && parent == reply)
         precondition(CGPDFDictionaryGetString(popup!, "Vendor", nil))
+        // Reusing the identity of a library-created note in a different
+        // file annotation must not silently replace either copy.
+        do {
+            let store = ReaderLibrary(root: directory.appending(path: "Conflicting note"))
+            let clean = directory.appending(path: "Clean.pdf")
+            try makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] >>"
+            ]).write(to: clean)
+            var item = try await store.importBook(from: clean)
+            let page = ReaderPDFAnchor.originalID(at: 0)
+            let note = ReaderPDFMark(bookID: item.id, pageIndex: 0, pageID: page,
+                                     bounds: CGRect(x: 35, y: 35, width: 18, height: 18), kind: .note, contents: "Library")
+            try await store.addPDFMarks([note])
+            let copy = directory.appending(path: "Name collision.pdf")
+            let bytes = fixture(name: note.id, text: "Unrelated")
+            try bytes.write(to: copy)
+            let revision = try await store.savePDFRevision(from: copy, bookID: item.id, expectedParent: nil, pages: [page])
+            item.pdfRevisionID = revision.id
+            let snapshot = try await store.independentPDFSnapshot(book: item, original: clean)
+            let marks = try await store.pdfMarks(for: item.id)
+            precondition(snapshot.issue == .collision && snapshot.state == nil && snapshot.data == bytes && marks == [note])
+        }
         let stage = directory.appending(path: "Unindexed.pdf")
         // A legacy edition renamed the original /NM but kept its note unchanged.
         // A subsequent library-only edit must survive reopening without rewriting the edition.

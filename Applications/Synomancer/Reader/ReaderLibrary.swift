@@ -1821,6 +1821,8 @@ actor ReaderLibrary {
 
     enum AnnotationIssue: String, Error {
         case edition, pages, encrypted, manifest, identity, conflict, appearance, projection
+        case originalAccess, records, permissions, nativeIdentity, nativeMapping, drawing, text, linked
+        case collision, replacement, serialization, versions, writeback, storage
     }
 
     private func annotationVersions(_ scope: ReaderBookGeneration, in database: ReaderDatabase) throws -> [String: String] {
@@ -1858,6 +1860,7 @@ actor ReaderLibrary {
         guard let prefix else { return unavailable(.edition) }
         guard source.pageCount > 0, source.pageCount <= ReaderPDFRevision.maximumPages else { return unavailable(.pages) }
         guard !source.isEncrypted else { return unavailable(.encrypted) }
+        var stage = AnnotationIssue.pages
         do {
             let ids: [String]
             if exact {
@@ -1875,6 +1878,7 @@ actor ReaderLibrary {
             }
             let order = ReaderPDFPageOrder(ids)
             guard ids.count == source.pageCount, order.indices.count == ids.count else { return unavailable(.pages) }
+            stage = .manifest
             let relevant = fallback.filter { order.indices[$0.pageID] != nil }
             guard ReaderPDFEmbeddedAnnotation.valid(relevant, on: order) else { return unavailable(.manifest) }
             var absent = [ReaderPDFEmbeddedAnnotation]()
@@ -1892,23 +1896,33 @@ actor ReaderLibrary {
             let missing = Set(absent.map(\.id))
             let suppressed = absent.filter { versions[$0.id] == $0.version }
             let unindexed = exact && prior == nil && selected != nil && fallback.isEmpty
+            stage = .writeback
             let reference = unindexed && saved != nil ? try savedPDFBase(book) ?? original : original
+            // prepareReading returns a URL. Reacquire the folder bookmark while
+            // comparing the immutable original with an older linked revision.
+            stage = .originalAccess
+            let lease = unindexed && saved == nil && directSource == nil ? try? linkedOriginal(for: book)?.source : nil
+            defer { withExtendedLifetime(lease) {} }
+            stage = .storage
             let snapshot = try database.transaction {
+                stage = .projection
                 guard let result = try snapshotPDFMarks(at: reference, order: order, scope: scope,
                     fallback: relevant.filter { !missing.contains($0.id) }, database: database,
                     originalInput: originalInput, verified: (source, bytes, Set(suppressed.map(\.id))),
-                    unindexedRevision: unindexed) else {
+                    unindexedRevision: unindexed, checking: { stage = $0 }) else {
                     // A failed projection must also roll back any assigned mark versions.
                     throw ReaderFailure.unsupportedPDFEdit
                 }
+                stage = .storage
                 return result
             }
+            stage = .versions
             let state = IndependentAnnotationState(manifest: snapshot.manifest + suppressed,
                                                   versions: try annotationVersions(scope, in: database))
             return (snapshot.bytes ?? bytes, prefix, bytes.count, state, nil)
         } catch is CancellationError { throw CancellationError() }
         catch let issue as AnnotationIssue { return unavailable(issue) }
-        catch { return unavailable(.projection) }
+        catch { return unavailable(stage) }
     }
 
     /// An explicit operation on a saved file. Use page objects to distinguish
@@ -2612,8 +2626,15 @@ actor ReaderLibrary {
                                   fallback: [ReaderPDFEmbeddedAnnotation], database: ReaderDatabase,
                                   originalInput: Bool, reference: URL? = nil,
                                   verified: (source: PDFCatalogSource, data: Data, suppressed: Set<String>)? = nil,
-                                  unindexedRevision: Bool = false)
+                                  unindexedRevision: Bool = false, checking: (AnnotationIssue) -> Void = { _ in })
         throws -> (manifest: [ReaderPDFEmbeddedAnnotation], bytes: Data?)? {
+        // Background export callers use nil to decline a projection. The
+        // independent reader must retain the failure reason across rollback.
+        func declined(_ issue: AnnotationIssue) throws -> (manifest: [ReaderPDFEmbeddedAnnotation], bytes: Data?)? {
+            if verified != nil { throw issue }
+            return nil
+        }
+        checking(.records)
         let records = try pdfAnnotationPresentation(for: scope, embedded: fallback, database: database)
         var presentation = records
         var retained = [ReaderPDFEmbeddedAnnotation]()
@@ -2632,19 +2653,22 @@ actor ReaderLibrary {
                                  committedWhileWaiting: records.committedWhileWaiting)
         }
         if reference == nil && !originalInput && presentation.marks.isEmpty && fallback.isEmpty { return ([], nil) }
+        checking(.manifest)
         guard let source = verified?.source ?? PDFCatalogSource(url: url),
               try Self.verifiesManifest(fallback, pages: order.ids, source: source) else {
             throw ReaderFailure.unsupportedPDFEdit
         }
+        checking(.permissions)
         let inspection = try source.inspection()
         if presentation.marks.isEmpty && fallback.isEmpty && !inspection.hasLibraryAnnotations { return ([], nil) }
-        guard inspection.allowsEditing else { return nil }
+        guard inspection.allowsEditing else { return try declined(.permissions) }
         var manifest = fallback.filter { presentation.waitingFor.contains($0.id) }
         var removing = [String: Int]()
         for entry in fallback where !presentation.waitingFor.contains(entry.id) {
             guard let index = order.indices[entry.pageID] else { throw ReaderFailure.unsupportedPDFEdit }
             removing[entry.name] = index + 1
         }
+        checking(.nativeMapping)
         var native = [PDFNativeSnapshot]()
         var handled = Set<String>()
         let imported = presentation.marks.filter {
@@ -2668,7 +2692,7 @@ actor ReaderLibrary {
                 for mark in imported {
                     guard let origin = mark.nativeOriginID, let pageID = mark.pageID,
                           let index = order.indices[pageID],
-                          ReaderPDFMark.nativeID(origin, for: scope) == mark.id else { return nil }
+                          ReaderPDFMark.nativeID(origin, for: scope) == mark.id else { throw AnnotationIssue.nativeIdentity }
                     unindexed[mark.id] = index + 1
                 }
                 guard try source.verifiesSnapshot(unindexed) else { throw AnnotationIssue.identity }
@@ -2678,7 +2702,9 @@ actor ReaderLibrary {
             if unindexedRevision, !unindexed.isEmpty {
                 // An older revision can contain file-only edits. Compare the live
                 // records with the immutable original, never with the last save.
-                let data = try Data(contentsOf: url)
+                let data: Data
+                do { data = try Data(contentsOf: url) }
+                catch { throw AnnotationIssue.originalAccess }
                 if Self.pdfIdentity(data).fingerprint == scope.bookID,
                    let original = PDFCatalogSource(url: url, data: data) {
                     for page in Set(imported.map(\.pageIndex)) where (0..<original.pageCount).contains(page) {
@@ -2779,10 +2805,11 @@ actor ReaderLibrary {
                     native.append(change)
                     manifest.append(.init(id: mark.id, pageID: pageID, version: version, nativeOriginID: mark.nativeOriginID))
                 }
-                if unsupported { return nil }
+                if unsupported { return try declined(.appearance) }
             }
-            guard handled.count == imported.count || base != nil else { return nil }
+            guard handled.count == imported.count || base != nil else { return try declined(.nativeMapping) }
         }
+        checking(.drawing)
         var adding = [PDFSnapshotAnnotation]()
         for mark in presentation.marks where !handled.contains(mark.id) {
             try Task.checkCancellation()
@@ -2790,18 +2817,20 @@ actor ReaderLibrary {
             guard let index = order.indices[pageID] else { continue }
             let item: PDFSnapshotAnnotation?
             if mark.nativeOriginID != nil {
-                guard !mark.isHandwrittenSignature || artwork[mark.id] != nil else { return nil }
+                guard !mark.isHandwrittenSignature || artwork[mark.id] != nil else { return try declined(.drawing) }
                 item = try ReaderPDFAnnotations.rebuiltSnapshot(mark, page: index + 1)
             } else {
                 item = try ReaderPDFAnnotations.independentSnapshot(mark, page: index + 1)
             }
-            guard let item else { return nil }
+            guard let item else { return try declined(.drawing) }
             adding.append(item)
             manifest.append(.init(id: mark.id, pageID: pageID, version: try database.versionPDFAnnotation(mark.id),
                                   nativeOriginID: mark.nativeOriginID))
         }
+        checking(.manifest)
         guard ReaderPDFEmbeddedAnnotation.valid(manifest, on: order) else { throw ReaderFailure.unsupportedPDFEdit }
         if removing.isEmpty && adding.isEmpty && native.isEmpty { return (manifest, nil) }
+        checking(.serialization)
         let input = try verified?.data ?? Data(contentsOf: url)
         let result: Data
         let histories = ReaderPDFAnnotations.reviewHistoriesForExport(presentation.marks, order: order)
@@ -2811,7 +2840,15 @@ actor ReaderLibrary {
                 native: native, reviewHistories: histories, detachReplies: true, stampSource: stamps)
         }
         catch is CancellationError { throw CancellationError() }
-        catch is PDFNativeSnapshot.UnsupportedText { return nil }
+        catch is PDFNativeSnapshot.UnsupportedText { return try declined(.text) }
+        catch is PDFNativeSnapshot.LinkedAnnotation where verified != nil { throw AnnotationIssue.linked }
+        catch let error as PDFUnsupported where verified != nil {
+            switch error.description {
+            case "snapshot collision": throw AnnotationIssue.collision
+            case "snapshot mismatch", "native snapshot mismatch", "missing snapshot": throw AnnotationIssue.replacement
+            default: throw AnnotationIssue.serialization
+            }
+        }
         catch { throw ReaderFailure.unsupportedPDFEdit }
         return (manifest.sorted { $0.id < $1.id }, result)
     }
