@@ -430,6 +430,7 @@ struct ReaderLibraryTests {
             try await checkIndependentPDFSnapshots(in: root, original: original)
             try await checkNativePDFSnapshots(in: root)
             try await checkUnindexedPDFRevision(in: root)
+            try await checkFontRepairRevision(in: root)
             try await checkPDFAnnotationSnapshots(in: root, original: original)
             return
         }
@@ -9946,6 +9947,60 @@ struct ReaderLibraryTests {
         precondition(legacy.page(at: 1)?.annotations.allSatisfy {
             $0.fieldName == "FixtureField" || $0.contents == "Locked original"
         } == true)
+    }
+
+    private static func checkFontRepairRevision(in directory: URL) async throws {
+        let root = directory.appending(path: "Repaired revision")
+        let library = ReaderLibrary(root: root)
+        let file = directory.appending(path: "Font source.pdf")
+        let stage = directory.appending(path: "Font repair.pdf")
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] >>",
+            "<< /Type /FontDescriptor /FontFile2 5 0 R >>",
+            "<< /Length1 8 >>\nstream\ntrueABCD\n\nendstream"
+        ]
+        let original = makeClassicPDF(Array(objects.prefix(3)))
+        let baseline = makeClassicPDF(objects)
+        let previous = try expect(baseline.range(of: Data("xref\n0 ".utf8))?.lowerBound)
+        func repair(_ font: String) -> Data {
+            var data = baseline
+            data.append(Data("5 0 obj\n<< /Length1 8 /Length 8 >>\nstream\n\(font)\nendstream\nendobj\n".utf8))
+            let xref = data.count
+            data.append(Data("xref\n5 1\n".utf8))
+            data.append(Data(String(format: "%010d 00000 n \n", baseline.count).utf8))
+            data.append(Data("trailer\n<< /Size 6 /Root 1 0 R /Prev \(previous) >>\nstartxref\n\(xref)\n%%EOF\n".utf8))
+            return data
+        }
+        try original.write(to: file)
+        let book = try await library.importBook(from: file)
+        try baseline.write(to: stage)
+        let parent = try await library.savePDFRevision(from: stage, bookID: book.id, expectedParent: nil,
+                                                       pages: ReaderPDFAnchor.originalPages(count: 1))
+        let fixed = repair("trueABCD")
+        var wrong = fixed
+        wrong[6] = 54
+        for invalid in [baseline, wrong, repair("trueWXYZ")] {
+            try invalid.write(to: stage)
+            do {
+                _ = try await library.importPDFFontRepair(from: stage, in: book.generation, expectedParent: parent.id)
+                preconditionFailure("Accepted an unrelated PDF revision")
+            } catch ReaderFailure.unsupportedPDFEdit {}
+        }
+        try fixed.write(to: stage)
+        let child = try await library.importPDFFontRepair(from: stage, in: book.generation, expectedParent: parent.id)
+        precondition(child.parentID == parent.id && child.pages == parent.pages && child.file != parent.file)
+        do {
+            _ = try await library.importPDFFontRepair(from: stage, in: book.generation, expectedParent: parent.id)
+            preconditionFailure("Accepted stale PDF repair")
+        } catch ReaderFailure.pdfRevisionChanged {}
+        let fresh = ReaderLibrary(root: root)
+        let history = try await fresh.pdfRevisions(for: book.id)
+        let bytes = try await Data(contentsOf: fresh.file(for: child))
+        let before = try await Data(contentsOf: fresh.file(for: parent))
+        precondition(history.count == 2 && bytes == fixed && before == baseline)
+        try await fresh.choosePDFRevision(parent.id, for: book.id, expected: child.id)
     }
 
     private static func checkUnindexedPDFRevision(in directory: URL) async throws {

@@ -2407,14 +2407,43 @@ actor ReaderLibrary {
         try database.save(revision, kind: .pdfRevision, id: revision.id)
     }
 
+    func importPDFFontRepair(from source: URL, in scope: ReaderBookGeneration,
+                             expectedParent: String) throws -> ReaderPDFRevision {
+        let current = try offlineBook(scope, partition: partitionRevision)
+        guard current.pdfRevisionID == expectedParent,
+              let parent = try pdfRevision(expectedParent, for: scope.bookID), parent.retired != true,
+              try pdfWriteback(current)?.revisionID != expectedParent else { throw ReaderFailure.pdfRevisionChanged }
+        let access = ReaderImportSource(source)
+        defer { withExtendedLifetime(access) {} }
+        return try savePDFRevision(from: access.url, bookID: scope.bookID, expectedParent: expectedParent,
+                                   pages: parent.pages, expectedGeneration: scope.number, repair: parent)
+    }
+
     func savePDFRevision(from source: URL, bookID: String, expectedParent: String?, pages: [String],
                          expectedGeneration: Int = 0)
         throws -> ReaderPDFRevision {
+        try savePDFRevision(from: source, bookID: bookID, expectedParent: expectedParent,
+                            pages: pages, expectedGeneration: expectedGeneration, repair: nil)
+    }
+
+    private func savePDFRevision(from source: URL, bookID: String, expectedParent: String?, pages: [String],
+                                 expectedGeneration: Int, repair: ReaderPDFRevision?) throws -> ReaderPDFRevision {
         let directory = try revisionDirectory()
         let stage = directory.appending(path: ".\(UUID().uuidString).revision")
         defer { try? FileManager.default.removeItem(at: stage) }
         let (fingerprint, size) = try Self.copyAndHash(source: source, destination: stage)
-        try Self.checkEditableSnapshot(stage, pages: pages)
+        if let repair {
+            guard size > repair.file.bytes, size - repair.file.bytes <= 64 << 20 else {
+                throw ReaderFailure.unsupportedPDFEdit
+            }
+            let original = try Data(contentsOf: file(for: repair))
+            guard Self.pdfIdentity(original) == repair.file else { throw ReaderBookFolder.Failure.fileChanged }
+            do { try PDFEditingDocument.validateFontLengthRepair(Data(contentsOf: stage), of: original) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw ReaderFailure.unsupportedPDFEdit }
+        }
+        try Self.checkEditableSnapshot(stage, pages: pages, manifest: repair?.embeddedAnnotations ?? [])
+        try Task.checkCancellation()
         let file = ReaderFileIdentity(fingerprint: fingerprint, bytes: size)
         let target = try revisionFile(for: file)
         let database = try store()
@@ -2441,6 +2470,7 @@ actor ReaderLibrary {
                 var revision = ReaderPDFRevision(id: operation.uuidString, bookID: bookID, parentID: expectedParent,
                                                   file: file, pages: pages, createdAt: Date(),
                                                   libraryGeneration: book.libraryGeneration)
+                revision.embeddedAnnotations = repair?.embeddedAnnotations
                 try registerPDFFile(&revision, scope: scope, destination: destination, reference: ref, database: database)
                 book.pdfRevisionID = revision.id
                 try database.save(book, kind: .book, id: bookID)

@@ -622,6 +622,12 @@ public enum PDFPageBatchOperation: Sendable {
 /// Each apply is an all-or-nothing revision. Saving preserves the original
 /// objects and appends a revision, so this must never be used for redaction.
 public actor PDFEditingDocument {
+    /// Verify a single incremental font length repair before retaining page and annotation identities.
+    public static func validateFontLengthRepair(_ data: Data, of original: Data) throws {
+        let base = try PDFObjectStore(original)
+        try PDFObjectStore(data).verifyFontRepair(of: base)
+    }
+
     nonisolated let calculation: PDFFormCalculation?
     public nonisolated let formInputs: Set<String>?
     private var source: Data

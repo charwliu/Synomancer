@@ -125,12 +125,15 @@ struct ReaderPDFVersionsView: View {
     let refreshID: UUID
     let opened: (ReaderDirectBook) -> Void
     let selectRevision: (String) -> Void
+    let refreshRevision: () async throws -> Void
     let replaced: ((ReaderLibrary.PDFOriginalReplacement) -> Void)?
     private let library = ReaderLibrary.shared
     private var book: ReaderBook { report.book }
 
     @State private var history: ReaderLibrary.PDFVersionHistory?
     @State private var archived: ReaderLibrary.PDFVersionHistory?
+    @State private var repairParent: String?
+    @State private var choosingRepair = false
     @State private var confirmation: Change?
     private enum Change {
         case replace(ReaderPDFRevision)
@@ -198,6 +201,19 @@ struct ReaderPDFVersionsView: View {
             catch { if !Task.isCancelled { self.error = error.localizedDescription } }
         }
         .onDisappear { work?.cancel() }
+        .fileImporter(isPresented: $choosingRepair, allowedContentTypes: [.pdf]) { result in
+            guard let parent = repairParent else { return }
+            repairParent = nil
+            run {
+                let source = try result.get()
+                _ = try await library.importPDFFontRepair(from: source, in: book.generation, expectedParent: parent)
+                guard account == cloud.libraryRevision else { return }
+                NotificationCenter.default.post(name: .readerPDFEditsChanged, object: book.id)
+                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                cloud.requestSync()
+                try await refreshRevision()
+            }
+        }
         .confirmationDialog(confirmation?.title ?? "管理版本", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
         ), titleVisibility: .visible, presenting: confirmation) { change in
@@ -251,6 +267,14 @@ struct ReaderPDFVersionsView: View {
             Text("\(revision.createdAt.formatted()) · \(revision.pages.count) 页")
                 .font(.caption).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 6) {
+                if current, file?.state == .verified, revision.retired != true,
+                   history.report.book.generation == book.generation {
+                    Button("导入字体流修复版…") {
+                        repairParent = revision.id
+                        choosingRepair = true
+                    }
+                    .help("仅接受补齐字体流长度的增量修复。导入后设为当前版本，保留旧修订。")
+                }
                 if !current, copy != nil, revision.retired != true, history.report.book.generation == book.generation {
                     Button("设为当前版本") { selectRevision(revision.id) }
                 }

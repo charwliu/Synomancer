@@ -860,7 +860,7 @@ struct ReaderFileAvailabilityView: View {
                 if selection.wrappedValue == .revisions, let report, report.book.format == .pdf {
                     ReaderPDFVersionsView(report: report, account: account, refreshID: versionRefresh,
                                           opened: openOriginal, selectRevision: { selectPDFRevision($0, report: report) },
-                                          replaced: pdfReplaced)
+                                          refreshRevision: { try await refresh(reuseVerified: true) }, replaced: pdfReplaced)
                         .disabled(work != nil)
                 }
             }
