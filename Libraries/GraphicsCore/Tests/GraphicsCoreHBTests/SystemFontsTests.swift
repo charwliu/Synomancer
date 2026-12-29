@@ -6,6 +6,28 @@ import CoreText
 import XCTest
 
 final class SystemFontsTests: XCTestCase {
+    #if os(macOS)
+    func testPDFBaseFontLookupKeepsExactStylesAndReusesFaces() throws {
+        let regular = try HBSystemFonts.pdfFonts(postScriptNames: ["Helvetica"])
+        let bold = try HBSystemFonts.pdfFonts(postScriptNames: ["Helvetica-Bold"])
+        let a = try XCTUnwrap(regular.pdfFace(postScriptName: "Helvetica"))
+        let b = try XCTUnwrap(bold.pdfFace(postScriptName: "Helvetica-Bold"))
+        XCTAssertNotEqual(a, b)
+        XCTAssertEqual(b, try HBSystemFonts.pdfFonts(postScriptNames: ["Helvetica-Bold"])
+            .pdfFace(postScriptName: "Helvetica-Bold"))
+        let catalog = HBSystemFonts.shared
+        if FileManager.default.isReadableFile(atPath: "/System/Library/Fonts/Helvetica.ttc") {
+            XCTAssertNotEqual(regular.scope, catalog.scope)
+        }
+        let full = try catalog.fonts(for: "", families: ["Helvetica-Bold"])
+        let reference = try XCTUnwrap(full.pdfFace(postScriptName: "Helvetica-Bold"))
+        XCTAssertEqual(try bold.nominalPDFAdvance(b, scalar: "A"), try full.nominalPDFAdvance(reference, scalar: "A"))
+        let external = try HBSystemFonts.pdfFonts(postScriptNames: ["HelveticaNeue"])
+        XCTAssertEqual(external.scope, catalog.scope)
+        XCTAssertNotNil(external.pdfFace(postScriptName: "HelveticaNeue"))
+    }
+    #endif
+
     private func shape(_ text: String, family: String, weight: Double) throws -> TextBlob {
         let catalog = HBSystemFonts.shared
         let fonts = try catalog.fonts(for: text, families: [family], languages: ["zh-Hans"])

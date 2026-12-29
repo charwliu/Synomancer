@@ -126,9 +126,8 @@ final class PageFont {
             case nil: standardEncoding = true
             default: throw PDFUnsupported("Type1 encoding")
             }
-            let system = HBSystemFonts.shared
             let candidates = standard && base == "ZapfDingbats" ? [base, "ZapfDingbatsITC"] : [base]
-            let local = try system.fonts(for: "", families: candidates)
+            let local = try HBSystemFonts.pdfFonts(postScriptNames: candidates)
             let matched = try require(candidates.compactMap { local.pdfFace(postScriptName: $0) }.first, "base font")
             if var table = symbolText, let overrides = simpleNames?.differences, !overrides.isEmpty {
                 // Resolve glyph names against the unmodified table so swapped

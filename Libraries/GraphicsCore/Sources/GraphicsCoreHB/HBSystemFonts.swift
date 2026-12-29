@@ -11,6 +11,27 @@ import GraphicsCoreCJK
 public final class HBSystemFonts: Sendable {
     public static let shared = HBSystemFonts()
 
+    // Reading a standard PDF font should not materialize the multilingual
+    // fallback catalog. Keep a separate scope so TTC slots cannot alias it.
+    private static let pdfBaseFonts: HBFonts = {
+        let scope = SIMD2(UInt64.random(in: .min ... .max), UInt64.random(in: .min ... .max))
+        let directory = URL(fileURLWithPath: "/System/Library/Fonts", isDirectory: true)
+        let files = ["Courier.ttc", "Helvetica.ttc", "Symbol.ttf", "Times.ttc", "ZapfDingbats.ttf"]
+        let faces = files.enumerated().flatMap { slot, file in
+            decode(directory.appendingPathComponent(file), scope: scope, slot: slot)
+        }
+        return HBFonts(scope: scope, ordered: faces)
+    }()
+
+    /// Only exact PostScript matches are eligible. Other platforms and
+    /// installations may store these faces under different file names.
+    @_spi(PDFText) public static func pdfFonts(postScriptNames names: [String]) throws -> HBFonts {
+        if names.contains(where: { pdfBaseFonts.pdfFace(postScriptName: $0) != nil }) {
+            return pdfBaseFonts
+        }
+        return try shared.fonts(for: "", families: names)
+    }
+
     public static var systemDirectories: [URL] {
         var roots = ["/System/Library/Fonts", "/Library/Fonts"]
         #if os(macOS)
