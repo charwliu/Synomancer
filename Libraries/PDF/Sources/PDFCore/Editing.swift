@@ -1041,6 +1041,7 @@ public actor PDFEditingDocument {
         let commands = transaction?.commands ?? commands
         var checks = [Int: (Int, Int)]()
         var editedFields = Set<PDFObjectReference>()
+        var widgetFonts = WidgetFonts()
         var removedWidgets = Set<PDFObjectReference>()
         var prunedFields = Set<PDFObjectReference>()
         for (number, edits) in Dictionary(grouping: commands, by: \.page) {
@@ -1192,7 +1193,7 @@ public actor PDFEditingDocument {
                               flags & 32 == 0 || edit.metadata.fields["F"] != nil else { throw PDFUnsupported("protected widget") }
                         var patch = edit.metadata.fields
                         try edit.metadata.widgetAppearance?.apply(to: &annotation, patch: &patch, item: item,
-                            defaults: doc.catalog.flatMap { dict($0, "AcroForm") }, store: store)
+                            defaults: doc.catalog.flatMap { dict($0, "AcroForm") }, store: store, fonts: &widgetFonts)
                         try store.replace(widget, with: PDFObjectStore.encode(annotation, replacing: patch))
                         continue
                     }
@@ -1525,7 +1526,11 @@ public actor PDFEditingDocument {
         }
         guard prunedFields.isDisjoint(with: editedFields) else { throw PDFUnsupported("conflicting widget edits") }
         try store.removeWidgets(removedWidgets)
-        let candidate = try store.export()
+        // Pruning may replace /AcroForm. Bind new resources against that
+        // revision so a font change cannot resurrect a deleted field.
+        let output = try removedWidgets.isEmpty || widgetFonts.isEmpty ? store : PDFObjectStore(store.export())
+        try widgetFonts.install(in: output)
+        let candidate = try output.export()
         let reopened = try Self.open(candidate)
         let parsed = try PDFObjectStore(candidate)
         guard reopened.numberOfPages == doc.numberOfPages, parsed.pages == store.pages else {

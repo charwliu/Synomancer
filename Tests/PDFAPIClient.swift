@@ -730,6 +730,109 @@ import GraphicsCoreCG
         }
     }
 
+    @MainActor static func checkWidgetText(_ file: URL, verify: Bool) throws {
+        if verify {
+            let doc = PDFDocument(url: file)!
+            let fields = doc.page(at: 0)!.annotations
+            let text = fields.first { $0.fieldName == "notes" }!
+            precondition(text.widgetStringValue == "Revised" && text.alignment == .right)
+            precondition(text.font?.pointSize == 14 && text.font?.fontName == "Courier")
+            let color = text.fontColor!.usingColorSpace(.sRGB)!
+            precondition(color.blueComponent > 0.95 && color.redComponent < 0.05)
+            precondition(fields.first { $0.fieldName == "choice" }?.widgetStringValue == "Two")
+            return
+        }
+        #if !REFERENCE_PDFKIT
+        let inherited = PDFDocument(data: fixture(entries: """
+            /Annots [<< /Subtype /Widget /Rect [25 30 75 60]
+            /Parent << /FT /Tx /T (inherited) /DA (/Cour 11 Tf 0 0 1 rg) /Q 1 >> >>]
+            """))!
+        let child = inherited.page(at: 0)!.annotations[0]
+        precondition(child.font?.fontName == "Courier" && child.font?.pointSize == 11)
+        precondition(child.fontColor?.usingColorSpace(.sRGB)?.blueComponent == 1 && child.alignment == .center)
+        let doc = PDFDocument(data: fixture(rotation: 0))!
+        let page = doc.page(at: 0)!
+        let text = PDFAnnotationTextWidget(bounds: CGRect(x: 20, y: 30, width: 150, height: 24))
+        text.setFieldName("notes")
+        text.setFont(NSFont(name: "Courier", size: 14)!)
+        text.setFontColor(.red)
+        text.setAlignment(.right)
+        text.setStringValue("Sample")
+        page.addAnnotation(text)
+        let choice = PDFAnnotationChoiceWidget(bounds: CGRect(x: 20, y: 100, width: 150, height: 24))
+        choice.setFieldName("choice")
+        choice.setIsListChoice(false)
+        choice.setChoices(["One", "Two"])
+        choice.setStringValue("Two")
+        choice.setFont(NSFont(name: "Times-Roman", size: 11)!)
+        page.addAnnotation(choice)
+        let data = try doc.serialized()
+        let read = PDFDocument(data: data)!
+        let sheet = read.page(at: 0)!
+        let field = sheet.annotations.first { $0.fieldName == "notes" }!
+        let menu = sheet.annotations.first { $0.fieldName == "choice" }!
+        precondition(field.font?.fontName == "Courier" && field.font?.pointSize == 14 && field.alignment == .right)
+        precondition(menu.font?.fontName == "Times-Roman" && menu.font?.pointSize == 11)
+        let original = field.fontColor!
+        field.fontColor = .blue
+        field.fontColor = original
+        let unchanged = try read.serialized()
+        precondition(unchanged == data)
+        field.fontColor = .blue
+        let changed = try read.serialized()
+        let after = PDFDocument(data: changed)!
+        let update = after.page(at: 0)!.annotations.first { $0.fieldName == "notes" }!
+        precondition(update.font?.fontName == "Courier" && update.font?.pointSize == 14 && update.alignment == .right)
+        #if METAL_PDF_CLIENT
+        let before = PDFDocument(data: data)!
+        func colored(_ page: PDFPage, _ channel: Int) -> [Int] {
+            let image = pixels(page)
+            return stride(from: 0, to: image.count, by: 4).filter {
+                image[$0 + channel] > 120 && image[$0 + 2 - channel] < 50
+            }
+        }
+        let red = colored(before.page(at: 0)!, 0)
+        precondition(!red.isEmpty && red == colored(after.page(at: 0)!, 2))
+        #endif
+        update.widgetStringValue = "Revised"
+        let revised = try after.serialized()
+        try revised.write(to: file)
+        let extended = PDFDocument(data: revised)!
+        let extra = PDFAnnotation(bounds: CGRect(x: 20, y: 25, width: 110, height: 24), forType: .widget)
+        extra.fieldName = "additional"
+        extra.widgetFieldType = .text
+        extra.font = NSFont(name: "Courier", size: 9)!
+        extra.widgetStringValue = "More"
+        extended.page(at: 1)!.addAnnotation(extra)
+        let automatic = PDFAnnotation(bounds: CGRect(x: 20, y: 55, width: 110, height: 24), forType: .widget)
+        automatic.fieldName = "automatic"
+        automatic.widgetFieldType = .text
+        automatic.widgetStringValue = "Auto"
+        extended.page(at: 1)!.addAnnotation(automatic)
+        let more = PDFDocument(data: try extended.serialized())!
+        let newer = more.page(at: 1)!.annotations
+        let duplicate = newer.first { $0.fieldName == "additional" }!
+        precondition(duplicate.font?.fontName == "Courier" && duplicate.font?.pointSize == 9)
+        let auto = newer.first { $0.fieldName == "automatic" }!
+        auto.fontColor = .blue
+        let reloaded = PDFDocument(data: try more.serialized())!
+        let autoText = reloaded.page(at: 1)!.annotations.first { $0.fieldName == "automatic" }!
+        precondition((autoText.value(forAnnotationKey: .defaultAppearance) as? String)?.contains(" 0.000000 Tf") == true)
+        let first = reloaded.page(at: 0)!.annotations.first { $0.fieldName == "notes" }!
+        precondition(first.font?.fontName == "Courier" && first.font?.pointSize == 14)
+        let mixed = PDFDocument(data: revised)!
+        let mixedPage = mixed.page(at: 0)!
+        let remaining = mixedPage.annotations.first { $0.fieldName == "notes" }!
+        mixedPage.removeAnnotation(mixedPage.annotations.first { $0.fieldName == "choice" }!)
+        remaining.font = NSFont(name: "Helvetica-Bold", size: 12)!
+        remaining.alignment = .center
+        let final = PDFDocument(data: try mixed.serialized())!
+        let marks = final.page(at: 0)!.annotations
+        precondition(marks.count == 1 && marks[0].font?.fontName == "Helvetica-Bold")
+        precondition(marks[0].alignment == .center && marks[0].widgetStringValue == "Revised")
+        #endif
+    }
+
     @MainActor static func checkLegacyWidgets(_ file: URL, verify: Bool) throws {
         if verify {
             let doc = PDFDocument(url: file)!
@@ -3592,6 +3695,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--widget-text") {
+            try! checkWidgetText(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--legacy-widgets") {
             try! checkLegacyWidgets(output, verify: args.contains("--verify"))
             return

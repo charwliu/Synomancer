@@ -565,10 +565,17 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             guard let selector = importedAppearance?.selector else { throw PDFUnsupported("missing stamp state") }
             change.stampState = selector
         }
-        if type == "Widget", original != nil, widgetLook != nil || originalLook != nil {
+        if type == "Widget", original != nil, widgetLook != nil || originalLook != nil || textDirty {
             guard !invalidLook else { throw PDFUnsupported("malformed widget appearance") }
-            let look = try WidgetAppearance(widgetLook, on: self)
-            if look != originalLook { change.widgetAppearance = look }
+            var look = try WidgetAppearance(widgetLook, on: self)
+            let changed = look != originalLook && (widgetLook != nil || originalLook != nil)
+            if textDirty {
+                guard let originalWidgetText else { throw PDFUnsupported("unsupported widget text style") }
+                let style = try widgetTextStyle()
+                if style != originalWidgetText { look.text = style }
+            }
+            look.updateCharacteristics = changed
+            if changed || look.text != nil { change.widgetAppearance = look }
         }
         if original != nil {
             change.popup = try popupChange()
@@ -1051,6 +1058,57 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     private var legacyKeys = [String: String]()
     private var originalKeys = [String: String]()
     var draft = WidgetDraft()
+    fileprivate var originalWidgetText: WidgetTextStyle?
+    private var widgetFontName: String?
+    private var widgetInk: PDFAnnotationColor?
+
+    fileprivate func readWidgetText(_ item: Dict, defaults: Dict?) {
+        guard let info = try? WidgetInfo(item),
+              info.field.type == "Tx" || info.field.type == "Ch" || (info.field.type == "Btn" && info.flags & 65536 != 0),
+              let style = try? WidgetTextStyle.read(info, defaults: defaults) else { return }
+        let c = style.color
+        let rgb: [Double]
+        switch c.count {
+        case 1: rgb = Array(repeating: c[0], count: 3)
+        case 3: rgb = c
+        case 4: rgb = c.prefix(3).map { 1 - min(1, $0 + c[3]) }
+        default: return
+        }
+        if (4...144).contains(style.size) {
+            font = PDFAnnotationFont(name: style.font, size: style.size) ?? .systemFont(ofSize: style.size)
+        }
+        fontColor = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
+        alignment = [.left, .center, .right][style.alignment]
+        defaultAppearance = info.source("DA", defaults: defaults).flatMap { string($0, "DA", limit: 4096) }
+        originalWidgetText = style
+        widgetFontName = font?.fontName
+        widgetInk = fontColor
+        textDirty = false
+    }
+
+    func widgetTextStyle() throws -> WidgetTextStyle {
+        let q = alignment == .center ? 1 : alignment == .right ? 2 : 0
+        var style = originalWidgetText ?? WidgetTextStyle(font: "Helvetica", resource: nil, size: 0,
+                                                         color: [0], alignment: 0)
+        if isNewWidget { style.resource = nil }
+        if widgetFontName != font?.fontName || originalWidgetText == nil {
+            style.font = font?.fontName ?? "Helvetica"
+            style.resource = nil
+        }
+        if let font { style.size = Double(font.pointSize) }
+        else if widgetFontName != nil { style.size = 0 }
+        style.alignment = q
+        if widgetInk != fontColor {
+            style.color = [0]
+            if let fontColor {
+                let c = try colorComponents(fontColor)
+                guard c[3] == 1 else { throw PDFUnsupported("transparent widget text") }
+                style.color = c.prefix(3).map(Double.init)
+            }
+        }
+        return style
+    }
+
     var widgetLook: PDFAppearanceCharacteristics?
     fileprivate var originalLook: WidgetAppearance?
     fileprivate var invalidLook = false
@@ -1311,6 +1369,9 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         originalHighlightingMode = item.originalHighlightingMode
         widgetLook = item.widgetLook?.copy() as? PDFAppearanceCharacteristics
         originalLook = item.originalLook
+        originalWidgetText = item.originalWidgetText
+        widgetFontName = item.widgetFontName
+        widgetInk = item.widgetInk
         invalidLook = item.invalidLook
         original = item.original
         paths = item.paths?.map { $0.copy() as! PDFAnnotationPath }
@@ -1945,6 +2006,9 @@ extension PDFPage {
             mark.defaultStyle = PDFCore.string(item, "DS", limit: 8192)
             mark.original = (i, box, mark.contents, mark.color)
             if mark.opaqueStamp { mark.stampOrigin = (box, mark.color) }
+            if kind == "Widget" {
+                mark.readWidgetText(item, defaults: snapshot.document.catalog.flatMap { dict($0, "AcroForm") })
+            }
             if kind == "Widget", has(item, "MK") {
                 do {
                     mark.widgetLook = try PDFAppearanceCharacteristics.read(require(dict(item, "MK")), control: mark.widgetControlType)
@@ -2201,7 +2265,7 @@ extension PDFPage {
                 if mark.appearance != mark.originalAppearance
                     || (mark.appearance != nil && (mark.originalMarkup != mark.markupStyle || mark.originalIcon != mark.iconType))
                     || (mark.originalMarkup == .redact && mark.markupStyle != .redact && mark.originalPoints == nil)
-                    || mark.textDirty || (mark.stampDirty && !mark.opaqueStamp) || mark.forceAppearance || mark.explicitOpacity != nil
+                    || (mark.textDirty && mark.type != "Widget") || (mark.stampDirty && !mark.opaqueStamp) || mark.forceAppearance || mark.explicitOpacity != nil
                     || (mark.type == "FreeText" && mark.supportsRedraw && mark.contents != original.contents)
                     || (mark.namedStamp && mark.stampName != mark.originalStampName)
                     || mark.vertices != mark.originalVertices || mark.shapeStyle != mark.originalShape
@@ -2306,7 +2370,7 @@ extension PDFAnnotation {
             return type == "Line" || type == "PolyLine" ? [startLineStyle.token, endLineStyle.token] as NSArray : nil
         case .defaultAppearance: return defaultAppearance
         case .quadding:
-            guard type == "FreeText" else { return nil }
+            guard type == "FreeText" || type == "Widget" else { return nil }
             return NSNumber(value: alignment == .right ? 2 : alignment == .center ? 1 : 0)
         case .widgetAppearanceDictionary: return widgetLook
         case .widgetFieldType: return type == "Widget" ? widgetFieldType.rawValue : nil
@@ -2437,7 +2501,7 @@ extension PDFAnnotation {
             startLineStyle = a
             endLineStyle = b
         case .quadding:
-            guard type == "FreeText", let n = value as? NSNumber, let q = Int(exactly: n), (0...2).contains(q)
+            guard type == "FreeText" || type == "Widget", let n = value as? NSNumber, let q = Int(exactly: n), (0...2).contains(q)
             else { return false }
             alignment = [.left, .center, .right][q]
         case .widgetAppearanceDictionary:

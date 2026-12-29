@@ -72,6 +72,8 @@ struct WidgetAppearance: Sendable, Equatable {
     let rollover: String?
     let down: String?
     let removed: Bool
+    var text: WidgetTextStyle?
+    var updateCharacteristics = true
 
     init(_ value: PDFAppearanceCharacteristics?, on mark: PDFAnnotation) throws {
         func color(_ input: PDFAnnotationColor?) throws -> [Double] {
@@ -134,11 +136,20 @@ struct WidgetAppearance: Sendable, Equatable {
     }
 
     func apply(to fields: inout PDFDictionary, patch: inout [String: Data], item: Dict,
-               defaults: Dict?, store: PDFObjectStore) throws {
+               defaults: Dict?, store: PDFObjectStore, fonts: inout WidgetFonts) throws {
+        if let text {
+            let tokens = try text.tokens(&fonts, store: store)
+            patch["DA"] = Data(tokens.da.utf8)
+            patch["Q"] = Data(tokens.q.utf8)
+            if let custom = tokens.custom { patch["SynomancerFont"] = Data(custom.utf8) }
+            else if text.resource == nil { fields.removeValue(forKey: "SynomancerFont") }
+        }
         let mk = try fields["MK"].map(store.dictionary) ?? [:]
         guard ["I", "RI", "IX"].allSatisfy({ mk[$0] == nil }) else { throw PDFUnsupported("widget icon") }
-        if removed { fields.removeValue(forKey: "MK") }
-        else { patch["MK"] = try encoded(keeping: mk) }
+        if updateCharacteristics {
+            if removed { fields.removeValue(forKey: "MK") }
+            else { patch["MK"] = try encoded(keeping: mk) }
+        }
         let old = try fields["AP"].map(store.dictionary) ?? [:]
         let info = try WidgetInfo(item)
         var button: String?
@@ -154,5 +165,95 @@ struct WidgetAppearance: Sendable, Equatable {
             }
         }
         patch["AP"] = try appearances(item, defaults: defaults, store: store, button: button, keeping: old)
+    }
+}
+
+/// Variable text has its own default appearance, independent of the /MK border and background.
+struct WidgetTextStyle: Equatable, Sendable {
+    var font: String
+    var resource: String?
+    var size: Double
+    var color: [Double]
+    var alignment: Int
+
+    static func read(_ info: WidgetInfo, defaults: Dict?) throws -> Self {
+        let owner = info.source("DA", defaults: defaults)
+        let spec = try owner.flatMap { item in
+            try has(item, "DA") ? require(string(item, "DA", limit: 4096)) : nil
+        }
+        let parsed = try GeneratedAppearance.defaultStyle(spec ?? "", resolveAlias: false)
+        let key = parsed.font.isEmpty ? "Helvetica" : parsed.font
+        let binding = defaults.flatMap { dict($0, "DR") }.flatMap { dict($0, "Font") }.flatMap { dict($0, key) }
+        let base = binding.flatMap { name($0, "BaseFont") }
+        let requested = owner.flatMap { string($0, "SynomancerFont", limit: 128) }
+        let q = info.source("Q", defaults: defaults)
+        let alignment = try q.map { try has($0, "Q") ? integer($0, "Q") : 0 } ?? 0
+        guard (0...2).contains(alignment) else { throw PDFUnsupported("widget alignment") }
+        return Self(font: requested ?? base ?? GeneratedAppearance.standardAliases[key] ?? key, resource: parsed.font.isEmpty ? nil : key,
+                    size: parsed.size, color: parsed.color, alignment: alignment)
+    }
+
+    var families: [String] { [font, "Helvetica", "PingFang SC", "SF Arabic"] }
+
+    func tokens(_ fonts: inout WidgetFonts, store: PDFObjectStore) throws -> (da: String, q: String, custom: String?) {
+        let base = WidgetFonts.standard.contains(font) ? font : "Helvetica"
+        let key = try resource ?? fonts.register(base, store: store)
+        guard (size == 0 || (4...144).contains(size)), font.utf8.count <= 128, !key.isEmpty,
+              key.utf8.count <= 127, [1, 3, 4].contains(color.count), color.allSatisfy({ (0...1).contains($0) })
+        else { throw PDFUnsupported("widget text style") }
+        let values = try color.map { try numberString($0) }.joined(separator: " ")
+        let op = color.count == 1 ? "g" : color.count == 3 ? "rg" : "k"
+        let da = try "(\(store.buttonName(key)) \(numberString(size)) Tf \(values) \(op))"
+        let custom = try resource == nil && base != font ? stringToken(font) : nil
+        return (da, String(alignment), custom)
+    }
+}
+
+/// Reserve distinct /DR names without modifying fonts shared by other fields.
+struct WidgetFonts {
+    static let standard: Set<String> = ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique",
+        "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique",
+        "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"]
+    private var keys = [String: String]()
+    var isEmpty: Bool { keys.isEmpty }
+
+    mutating func register(_ base: String, store: PDFObjectStore) throws -> String {
+        if let key = keys[base] { return key }
+        let root = try require(store.catalogReference)
+        let catalog = try require(store.object(root).dictionary)
+        let form = try catalog["AcroForm"].map(store.dictionary) ?? [:]
+        let dr = try form["DR"].map(store.dictionary) ?? [:]
+        let fonts = try dr["Font"].map(store.dictionary) ?? [:]
+        guard Self.standard.contains(base) else { throw PDFUnsupported("widget font") }
+        let prefix = base == "Helvetica" ? "Helv" : base
+        var key = prefix, suffix = 0
+        while fonts[key] != nil || keys.values.contains(key) {
+            suffix += 1
+            key = prefix + String(suffix)
+        }
+        keys[base] = key
+        return key
+    }
+
+    func install(in store: PDFObjectStore, fields: Data? = nil) throws {
+        guard !isEmpty || fields != nil else { return }
+        let root = try require(store.catalogReference)
+        let catalog = try require(store.object(root).dictionary)
+        let form = try catalog["AcroForm"].map(store.dictionary) ?? [:]
+        let resources = try form["DR"].map(store.dictionary) ?? [:]
+        let fonts = try resources["Font"].map(store.dictionary) ?? [:]
+        var additions = [String: Data]()
+        for base in keys.keys.sorted() {
+            let key = try require(keys[base])
+            guard fonts[key] == nil else { throw PDFUnsupported("widget font collision") }
+            let ref = try store.allocate()
+            try store.replace(ref, with: Data("<< /Type /Font /Subtype /Type1 /BaseFont /\(base) /Encoding /WinAnsiEncoding >>".utf8))
+            additions[key] = Data(ref.token.utf8)
+        }
+        let bindings = try PDFObjectStore.encode(fonts, replacing: additions)
+        var changes = ["DR": try PDFObjectStore.encode(resources, replacing: ["Font": bindings])]
+        changes["Fields"] = fields
+        let updated = try PDFObjectStore.encode(form, replacing: changes)
+        try store.replace(root, with: PDFObjectStore.encode(catalog, replacing: ["AcroForm": updated]))
     }
 }

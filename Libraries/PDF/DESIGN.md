@@ -448,7 +448,9 @@ macOS 客户端双向重开七页样本并检查四种方向、放大与缩小�
 
 macOS 的 [旧式批注子类](Sources/PDFCore/LegacyAnnotation.swift) 覆盖圆形、矩形、直线、墨迹、文本标记、便签、自由文本、链接、弹窗、图章、文本框、按钮和选择框。`init(bounds:)` 根据子类设定类型，旧式方法与 `PDFAnnotation` 属性共享存储、坐标和写出路径。没有注册代理时仍使用统一的 `PDFAnnotation`。旧代理 `class(forAnnotationClass:)` 可返回自定义批注类，参数是对应的旧式类，未映射类型传入基类。两种代理并存时优先采用 `class(forAnnotationType:)` 返回的具体子类，返回基类时再询问旧代理。
 
-表单的现代代理收到 `Widget`。旧代理按本地或继承的 `/FT` 分派到 `PDFAnnotationTextWidget`、`PDFAnnotationButtonWidget` 和 `PDFAnnotationChoiceWidget`，签名等其他类型仍传基类。复选框读取兼容系统旧类写出的字符串 `/V (Yes)`，写出使用名称 `/V /Yes`。双向重开检查字段值、多行标志、长度上限、选项和勾选状态。旧式富文本赋值取纯文本和首段字体、颜色，表单写出仍使用原有字段字体策略，不保证分段样式、字体颜色或对齐方式随文件往返。
+表单的现代代理收到 `Widget`。旧代理按本地或继承的 `/FT` 分派到 `PDFAnnotationTextWidget`、`PDFAnnotationButtonWidget` 和 `PDFAnnotationChoiceWidget`，签名等其他类型仍传基类。复选框读取兼容系统旧类写出的字符串 `/V (Yes)`，写出使用名称 `/V /Yes`。双向重开检查字段值、多行标志、长度上限、选项和勾选状态。
+
+文本框、选择框和按钮标题按字段、父字段和 AcroForm 默认值解析 `/DA`、`/Q` 与 `/DR/Font`。修改字色保留原字体资源名和自动字号，回填原值不重建外观。新字体分配独立资源名。标准拉丁字体使用 PDF 内置字体，其他字体以 Helvetica 作为可编辑的替代字体，在 `/SynomancerFont` 保留原名，外观流使用本机可用字体生成轮廓。其他软件重新生成外观时可能替换字体。旧式富文本赋值取纯文本及首字符的字体、颜色，不保留多段样式。按钮标题居中，列表选中行保留高亮配色。
 
 双向重开测试保留系统 PDFKit 生成的原始参考文件。本机系统写出的自由文本字体流可能只有 `/Length1`，qpdf 会报告缺失 `/Length`。自研输出单独执行 qpdf 结构检查。
 

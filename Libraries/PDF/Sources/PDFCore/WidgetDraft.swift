@@ -84,14 +84,14 @@ struct WidgetDraft {
         return n
     }
 
-    private func attributes(_ store: PDFObjectStore, title: String, group: [WidgetDraft], font: String) throws -> String {
+    private func attributes(_ store: PDFObjectStore, title: String, group: [WidgetDraft], style: String) throws -> String {
         var body = try "/T \(stringToken(title)) /Ff \(flags)"
         switch type {
         case .text:
             guard !password || (value == nil && defaultValue == nil),
                   !comb || (limit > 0 && !multiline && !password) else { throw PDFUnsupported("field flags") }
             guard limit >= 0, limit <= 65536 else { throw PDFUnsupported("field length") }
-            body += "/FT /Tx /DA (/\(font) 0 Tf 0 g)"
+            body += "/FT /Tx \(style)"
             if limit > 0 { body += " /MaxLen \(limit)" }
             for (key, text) in [("V", value), ("DV", defaultValue)] {
                 guard let text else { continue }
@@ -110,7 +110,7 @@ struct WidgetDraft {
                   prior != nil || values == nil || values?.count == choices.count
             else { throw PDFUnsupported("field choices") }
             let exports = prior?.options.map(\.value) ?? values ?? choices
-            body += "/FT /Ch /DA (/\(font) 0 Tf 0 g) /Opt ["
+            body += "/FT /Ch \(style) /Opt ["
             for (i, label) in choices.enumerated() {
                 let text = try stringToken(label)
                 let explicit = prior?.options[i].explicitExport ?? (values != nil)
@@ -143,7 +143,7 @@ struct WidgetDraft {
             }
         case .button:
             if control == .pushButtonControl {
-                body += "/FT /Btn /DA (/\(font) 0 Tf 0 g)"
+                body += "/FT /Btn \(style)"
                 break
             }
             guard radio || control == .checkBoxControl,
@@ -195,15 +195,7 @@ struct WidgetDraft {
             let catalog = try require(store.object(root).dictionary)
             let form = try catalog["AcroForm"].map(store.dictionary) ?? [:]
             guard form["XFA"] == nil, form["CO"] == nil else { throw PDFUnsupported("active form") }
-            let resources = try form["DR"].map(store.dictionary) ?? [:]
-            let fonts = try resources["Font"].map(store.dictionary) ?? [:]
-            var font = "Helv"
-            var suffix = 0
-            while fonts[font] != nil { suffix += 1; font = "Helv" + String(suffix) }
-            let helvetica = try store.allocate()
-            try store.replace(helvetica, with: Data("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".utf8))
-            let bindings = try PDFObjectStore.encode(fonts, replacing: [font: Data(helvetica.token.utf8)])
-            let dr = try PDFObjectStore.encode(resources, replacing: ["Font": bindings])
+            var fonts = WidgetFonts()
             func append(_ refs: [PDFObjectReference], to old: PDFValue?) throws -> (Data, Int) {
                 let items = try old.map { try require(store.resolve($0).array) } ?? []
                 guard items.count + refs.count <= 4096 else { throw PDFUnsupported("widget array size") }
@@ -229,7 +221,14 @@ struct WidgetDraft {
                 let drafts = members.map { pending[$0].1.draft }
                 let first = try require(drafts.first)
                 guard members.count == 1 || drafts.allSatisfy(\.radio) else { throw PDFUnsupported("duplicate field name") }
-                let attributes = try first.attributes(store, title: title, group: drafts, font: font)
+                var style = ""
+                if first.type != .button || first.control == .pushButtonControl {
+                    let text = try pending[members[0]].1.widgetTextStyle()
+                    let tokens = try text.tokens(&fonts, store: store)
+                    style = "/DA \(tokens.da) /Q \(tokens.q)"
+                    if let custom = tokens.custom { style += " /SynomancerFont " + custom }
+                }
+                let attributes = try first.attributes(store, title: title, group: drafts, style: style)
                 let binding: String
                 if first.radio {
                     let parent = try store.allocate()
@@ -280,8 +279,7 @@ struct WidgetDraft {
                 }
             }
             let fields = try append(roots, to: form["Fields"]).0
-            let updated = try PDFObjectStore.encode(form, replacing: ["Fields": fields, "DR": dr])
-            try store.replace(root, with: PDFObjectStore.encode(catalog, replacing: ["AcroForm": updated]))
+            try fonts.install(in: store, fields: fields)
             return try store.export()
         }
         let preview = try PDFEditingDocument.open(build(nil))

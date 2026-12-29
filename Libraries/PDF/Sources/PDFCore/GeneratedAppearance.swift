@@ -124,9 +124,11 @@ struct GeneratedAppearance {
         return try defaultStyle(spec)
     }
 
-    static func defaultStyle(_ spec: String) throws -> (size: Double, color: [Double], font: String) {
+    static let standardAliases = ["Helv": "Helvetica", "TiRo": "Times-Roman", "Cour": "Courier"]
+
+    static func defaultStyle(_ spec: String, resolveAlias: Bool = true) throws -> (size: Double, color: [Double], font: String) {
         guard spec.utf8.count <= 4096 else { throw PDFUnsupported("default appearance") }
-        var font = "Helvetica"
+        var font = resolveAlias ? "Helvetica" : ""
         var size = 12.0
         var color = [0.0]
         try Data(spec.utf8).withUnsafeBytes { bytes in
@@ -141,12 +143,7 @@ struct GeneratedAppearance {
                 switch (op, args.count) {
                 case ("Tf", 2):
                     let key = try args[0].key()
-                    switch key {
-                    case "Helv": font = "Helvetica"
-                    case "TiRo": font = "Times-Roman"
-                    case "Cour": font = "Courier"
-                    default: font = key
-                    }
+                    font = resolveAlias ? standardAliases[key] ?? key : key
                     size = try args[1].scalar()
                 case ("g", 1), ("rg", 3), ("k", 4):
                     color = try args.map { try $0.scalar() }
@@ -372,17 +369,16 @@ struct GeneratedAppearance {
             } else if field.type == "Btn", info.flags & 65536 != 0 {
                 let title = replacement ?? (widgetAppearance == nil ? mk.flatMap { string($0, "CA") } : widgetAppearance?.caption)
                 if let title, !title.isEmpty {
-                    let style = try Self.textStyle(info.source("DA", defaults: defaults) ?? item)
+                    let style = try widgetAppearance?.text ?? WidgetTextStyle.read(info, defaults: defaults)
                     let appearance = try TextAppearance(text: title, box: box,
                         pageToUser: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.height),
-                        requested: style.size == 0 ? min(14, max(4, box.height - 4)) : style.size, shrink: true, alignment: 1)
+                        requested: style.size == 0 ? min(14, max(4, box.height - 4)) : style.size, shrink: true, alignment: 1, families: style.families)
                     body += try paint(style.color) + appearance.paths
                 }
             } else if let options = choice ?? field.choice {
-                let style = try Self.textStyle(info.source("DA", defaults: defaults) ?? item)
+                let style = try widgetAppearance?.text ?? WidgetTextStyle.read(info, defaults: defaults)
                 let size = style.size == 0 ? 12 : style.size
-                let q = info.source("Q", defaults: defaults) ?? item
-                let alignment = try has(q, "Q") ? integer(q, "Q") : 0
+                let alignment = style.alignment
                 guard (0...2).contains(alignment), box.width > 4, box.height > 4, box.height < 1e6 else {
                     throw PDFUnsupported("choice box")
                 }
@@ -401,7 +397,7 @@ struct GeneratedAppearance {
                     }
                     let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: area.minX, ty: area.maxY)
                     let line = try TextAppearance(text: label, box: CGRect(origin: .zero, size: area.size),
-                        pageToUser: transform, requested: size, shrink: true, alignment: alignment)
+                        pageToUser: transform, requested: size, shrink: true, alignment: alignment, families: style.families)
                     body += try paint(highlight ? [1] : style.color) + line.paths
                     guard body.utf8.count <= 8 << 20 else { throw PDFUnsupported("choice appearance size") }
                 }
@@ -416,9 +412,8 @@ struct GeneratedAppearance {
                     && text.utf16.count <= cells && !text.contains(where: \.isNewline))
                 else { throw PDFUnsupported("comb field") }
                 guard !text.isEmpty else { break }
-                let style = try Self.textStyle(info.source("DA", defaults: defaults) ?? item)
-                let q = info.source("Q", defaults: defaults) ?? item
-                let alignment = try has(q, "Q") ? integer(q, "Q") : 0
+                let style = try widgetAppearance?.text ?? WidgetTextStyle.read(info, defaults: defaults)
+                let alignment = style.alignment
                 guard (0...2).contains(alignment) else { throw PDFUnsupported("field alignment") }
                 if comb {
                     let width = box.width / CGFloat(cells)
@@ -431,7 +426,7 @@ struct GeneratedAppearance {
                         let cell = try TextAppearance(text: String(character),
                             box: CGRect(x: 0, y: 0, width: width, height: box.height),
                             pageToUser: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: x, ty: box.maxY),
-                            requested: size, shrink: true, alignment: 1)
+                            requested: size, shrink: true, alignment: 1, families: style.families)
                         body += cell.paths
                         guard body.utf8.count <= 8 << 20 else { throw PDFUnsupported("comb appearance size") }
                     }
@@ -440,7 +435,7 @@ struct GeneratedAppearance {
                 let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: box.minX, ty: box.maxY)
                 let appearance = try TextAppearance(text: text, box: CGRect(origin: .zero, size: box.size),
                     pageToUser: transform, requested: style.size == 0 ? min(144, max(4, box.height - 4)) : style.size,
-                    shrink: true, alignment: alignment, multiline: info.flags & 4096 != 0)
+                    shrink: true, alignment: alignment, multiline: info.flags & 4096 != 0, families: style.families)
                 body += try paint(style.color) + appearance.paths
             } else { throw PDFUnsupported("widget type") }
         case "FreeText":
