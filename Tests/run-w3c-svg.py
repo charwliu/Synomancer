@@ -134,9 +134,9 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
-    "text-intro-02-b": "horizontal RTL anchor edge",
+    "text-intro-02-b": "RTL anchor and logical clusters in normal and override order",
     "text-intro-05-t": "horizontal RTL anchor edge",
-    "text-intro-09-b": "horizontal RTL anchor edge",
+    "text-intro-09-b": "RTL anchor and logical clusters in normal and override order",
     "text-fonts-01-t": "listed and generic faces, advances and inherited size",
     "text-fonts-203-t": "ZC regular face advance under a bold parent",
     "text-fonts-02-t": "relative and absolute weight face and advance pairs",

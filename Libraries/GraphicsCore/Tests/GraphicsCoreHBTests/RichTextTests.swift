@@ -1,5 +1,5 @@
 import GraphicsCore
-@_spi(SVGLayout) import GraphicsCoreHB
+@_spi(FontTables) @_spi(SVGLayout) import GraphicsCoreHB
 import XCTest
 
 final class RichTextTests: XCTestCase {
@@ -128,6 +128,24 @@ final class RichTextTests: XCTestCase {
         XCTAssertNil(try line.hitTest(Point2D(x: 1, y: -line.ascent + 1), nearest: false))
         let point = Point2D(x: middle.bounds.origin.x + 1, y: -line.ascent + 1)
         XCTAssertEqual(try line.hitTest(point, nearest: false)?.sources.first?.bounds, 5..<6)
+    }
+
+    func testExplicitDirectionKeepsSourceOffsetsAcrossFallbackRuns() throws {
+        let fonts = try fonts()
+        let source = TextIndexMap("😀ABبجCD!")
+        let range = try source.range(1..<7, in: .unicodeScalar)
+        let font = try style().font
+        for (direction, forced, expected) in [
+            (HBDirection.leftToRight, false, [1, 2, 4, 3, 5, 6]),
+            (.rightToLeft, false, [5, 6, 4, 3, 1, 2]),
+            (.leftToRight, true, [1, 2, 3, 4, 5, 6]),
+            (.rightToLeft, true, [6, 5, 4, 3, 2, 1])
+        ] {
+            let blob = try fonts.shape(range, request: font, direction: direction, overrideDirection: forced)
+            let mapping = try XCTUnwrap(blob.mapping)
+            XCTAssertEqual(mapping.coverage, range)
+            XCTAssertEqual(mapping.clusters.map(\.source.bounds.lowerBound), expected)
+        }
     }
 
     func testBidiAcrossStyleBoundaries() throws {

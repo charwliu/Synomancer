@@ -566,6 +566,32 @@ extension HBFonts {
         return blob
     }
 
+    /// Shape a horizontal fragment with an explicit paragraph base or a directional override.
+    /// Keep the input unchanged so clusters and carets still index the caller's source.
+    @_spi(FontTables)
+    public func shape(_ input: GraphicsCore.TextRange, request: FontRequest,
+                      direction: HBDirection, overrideDirection: Bool) throws -> TextBlob {
+        guard request.orientation == .horizontal, direction != .natural, !input.bounds.isEmpty else {
+            return try shape(input, request: request)
+        }
+        let styled = try StyledInput(input, base: HBTextStyle(font: request), overrides: [])
+        let text = try input.substring()
+        let count = text.utf16.count
+        guard count <= Int32.max else { throw FontError.limitExceeded }
+        let order: VisualOrder
+        if overrideDirection {
+            // A single embedding level across scripts and fallback faces. The
+            // visual indices sort segments, HarfBuzz orders glyphs within each.
+            let rtl = direction == .rightToLeft
+            order = VisualOrder(rightToLeft: rtl, levels: Array(repeating: direction.rawValue, count: count),
+                                indices: (0..<count).map { Int32(rtl ? count - 1 - $0 : $0) })
+        } else {
+            order = try VisualOrder.paragraph(text, direction: direction) { try $0(0..<count) }
+        }
+        guard let line = try compose(input, styled: styled, order: order) else { throw FontError.missingGlyph }
+        return line.blob
+    }
+
     /// Use an em cell for upright glyphs when OpenType has no vertical metrics.
     /// Ordinary shaping and paragraph typesetting retain HarfBuzz's default.
     @_spi(FontTables)

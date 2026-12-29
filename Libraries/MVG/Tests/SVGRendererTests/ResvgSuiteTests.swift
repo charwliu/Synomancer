@@ -2452,6 +2452,18 @@ extension ResvgSuiteTests {
         var faces: [FontID: String] = [:]
         for command in scene.commands {
             guard case .glyphs(let layout, _) = command else { continue }
+            if name == "text-intro-02-b.svg" || name == "text-intro-09-b.svg" {
+                let order = layout.geometry.mapping.clusters.map { $0.source.bounds.lowerBound }
+                switch layout.text.runs.first?.runToUser.ty {
+                case 80: XCTAssertEqual(order, Array(0..<56))
+                case 180: XCTAssertEqual(order, Array((0..<56).reversed()))
+                case 280:
+                    // The Latin suffix and prefix stay LTR around the RTL middle.
+                    let expected = Array(44..<56) + Array((4..<44).reversed()) + Array(0..<4)
+                    XCTAssertEqual(order, expected)
+                default: break
+                }
+            }
             for run in layout.text.runs {
                 if faces[run.font] == nil {
                     let resources = layout.text.fonts
@@ -2698,10 +2710,12 @@ extension ResvgSuiteTests {
             // Keep the same direction and shaping for both renderings.
             var xml = String(decoding: data, as: UTF8.self)
             let arabic = name == "text-intro-05-t.svg"
-            let width = name == "text-intro-02-b.svg" ? 423.517078125 : 446.562
+            // Forced RTL changes the Latin pair advances on the second row.
+            let widths = name == "text-intro-02-b.svg" ? (424.765125, 423.517078125) : (447.462, 446.562)
             let rows = arabic ? [80, 160, 240] : [180, 280]
             for y in rows {
                 let advance = y == 160 ? 417.287109375 : 347.7392578125
+                let width = y == 180 ? widths.0 : widths.1
                 let middle = arabic ? 460 - advance / 2 : 10 + width / 2
                 let prefix = #"<text x="\#(arabic ? 460 : 10)" y="\#(y)""#
                 let start = try XCTUnwrap(xml.range(of: prefix))

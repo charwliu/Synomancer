@@ -26,6 +26,14 @@ public struct SVGHarfBuzzProvider: SVGTextProvider, SVGTextShaper {
     }
 
     package func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob {
+        try shape(input, font: font, policy: nil)
+    }
+
+    package func shape(_ input: GraphicsCore.TextRange, font: FontRequest, bidi: SVGTextBidi) throws -> TextBlob {
+        try shape(input, font: font, policy: bidi)
+    }
+
+    private func shape(_ input: GraphicsCore.TextRange, font: FontRequest, policy: SVGTextBidi?) throws -> TextBlob {
         let spec = font.descriptor
         let descriptor = try FontDescriptor(families: spec.families.map { genericFamilies[$0.lowercased()] ?? $0 },
             face: spec.face, weight: spec.weight, width: spec.width, variations: spec.variations)
@@ -42,6 +50,11 @@ public struct SVGHarfBuzzProvider: SVGTextProvider, SVGTextShaper {
             language: font.language, script: font.script, features: font.features, orientation: font.orientation)
         if font.orientation != .horizontal {
             return try selected.shapeWithVerticalEmFallback(input, request: request)
+        }
+        if let policy {
+            return try selected.shape(input, request: request,
+                                      direction: policy.rightToLeft ? .rightToLeft : .leftToRight,
+                                      overrideDirection: policy.overrideDirection)
         }
         return try selected.shape(input, request: request)
     }

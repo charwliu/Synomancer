@@ -1273,6 +1273,29 @@ extension TextTests {
         XCTAssertEqual(runs[4].runToUser.ty, 120, accuracy: 0.1)
     }
 
+    func testBidiDirectionOverridesKeepLogicalSources() throws {
+        for (attrs, expected) in [
+            (#"direction="ltr""#, [0, 1, 3, 2, 4, 5]),
+            (#"direction="rtl""#, [4, 5, 3, 2, 0, 1]),
+            (#"direction="ltr" unicode-bidi="bidi-override""#, [0, 1, 2, 3, 4, 5]),
+            (#"style="direction:rtl; unicode-bidi:bidi-override""#, [5, 4, 3, 2, 1, 0]),
+            (#"direction="rtl" unicode-bidi="embed""#, [4, 5, 3, 2, 0, 1])
+        ] {
+            let drawing = try scene("""
+            <text x="180" y="60" font-size="24" \(attrs)>ABאבCD</text>
+            """)
+            let mapping = try XCTUnwrap(layouts(drawing).first?.geometry.mapping)
+            XCTAssertEqual(mapping.coverage.source.text, "ABאבCD")
+            XCTAssertEqual(mapping.clusters.map { $0.source.bounds.lowerBound }, expected, attrs)
+        }
+        let spans = try scene("""
+        <g direction="rtl"><text x="200" y="60" unicode-bidi="bidi-override">Z<tspan
+          fill="blue">ÁB</tspan><tspan direction="ltr" unicode-bidi="embed">CD</tspan></text></g>
+        """)
+        XCTAssertEqual(layouts(spans).flatMap { $0.geometry.mapping.clusters.map(\.source.bounds) },
+                       [0..<1, 3..<4, 1..<3, 4..<5, 5..<6])
+    }
+
     func testBidiAndCurvedPath() throws {
         let result = try scene("""
         <text x="40" y="50" font-size="20">AאבB</text>

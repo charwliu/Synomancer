@@ -157,6 +157,13 @@ extension SceneBuilder {
             }
         }
         let shaper = text as? any SVGTextShaper
+        func shape(_ part: TextPart, _ input: GraphicsCore.TextRange, using shaper: any SVGTextShaper) throws -> TextBlob {
+            let font = try part.shapingFont()
+            if part.font.orientation == .horizontal {
+                return try shaper.shape(input, font: font, bidi: part.bidi)
+            }
+            return try shaper.shape(input, font: font)
+        }
         var patternOwners = Set<Int>()
         if output.useGeometry == nil && !output.clipping {
             for part in content.parts {
@@ -265,7 +272,7 @@ extension SceneBuilder {
             for (index, part) in content.parts.enumerated() {
                 try Task.checkCancellation()
                 let input = try map.range(part.range, in: .unicodeScalar)
-                prepared[index] = try shaper.shape(input, font: part.shapingFont())
+                prepared[index] = try shape(part, input, using: shaper)
             }
             lengthAdjustments = try content.lengthAdjustments(shaped: prepared)
         }
@@ -296,7 +303,7 @@ extension SceneBuilder {
                     for index in first..<end {
                         let item = content.parts[index]
                         let input = try map.range(item.range, in: .unicodeScalar)
-                        let blob = try prepared[index] ?? shaper.shape(input, font: item.shapingFont())
+                        let blob = try prepared[index] ?? shape(item, input, using: shaper)
                         prepared[index] = blob
                         let fontScales = try blob.sizeAdjustScales(item.fontSizeAdjust)
                         if !lengthAdjustments.isEmpty, let mapping = blob.mapping {
@@ -367,12 +374,12 @@ extension SceneBuilder {
             let warp = line?.warp
             if let warp {
                 guard let shaper else { throw SVGError.unsupported("stretch shaper") }
-                let blob = try prepared.removeValue(forKey: index) ?? shaper.shape(input, font: part.shapingFont())
+                let blob = try prepared.removeValue(forKey: index) ?? shape(part, input, using: shaper)
                 layout = try request.positioned(blob, warp: warp, remaining: &segments)
             } else if let blob = prepared.removeValue(forKey: index) {
                 layout = try request.positioned(blob)
-            } else if part.sideways, let shaper {
-                layout = try request.positioned(shaper.shape(input, font: part.shapingFont()))
+            } else if part.sideways || part.font.orientation == .horizontal, let shaper {
+                layout = try request.positioned(shape(part, input, using: shaper))
             } else {
                 layout = try text.layout(request)
             }

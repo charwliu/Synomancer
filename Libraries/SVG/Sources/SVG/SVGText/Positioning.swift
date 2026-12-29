@@ -19,6 +19,18 @@ package protocol SVGTextShaper {
      * @throws Error 当底层文本塑形引擎失败时抛出。
      */
     func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob
+    func shape(_ input: GraphicsCore.TextRange, font: FontRequest, bidi: SVGTextBidi) throws -> TextBlob
+}
+
+package struct SVGTextBidi: Sendable {
+    package let rightToLeft: Bool
+    package let overrideDirection: Bool
+}
+
+extension SVGTextShaper {
+    package func shape(_ input: GraphicsCore.TextRange, font: FontRequest, bidi: SVGTextBidi) throws -> TextBlob {
+        try shape(input, font: font)
+    }
 }
 
 /// @brief 文本范围类型的文件内简写别名。

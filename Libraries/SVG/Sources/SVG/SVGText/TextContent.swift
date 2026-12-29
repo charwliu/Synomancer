@@ -17,6 +17,7 @@ struct TextPart {
     let node: Int
     /// @brief 该片段对应的 CSS 计算样式。
     let style: CSSComputedStyle
+    let bidi: SVGTextBidi
     /// @brief 该片段求值后的字体请求。
     let font: FontRequest
     /// Accumulated displacement from the text chunk's unshifted baseline.
@@ -199,7 +200,8 @@ final class TextContent {
                  link: String?, preserve: Bool, kerning inheritedKerning: Double? = nil,
                  spacing inheritedSpacing: (letter: Double, word: Double)? = nil,
                  baselineShift inheritedShift: Double = 0,
-                 dominantBaseline inheritedBaseline: TextBaselineTable? = nil) throws {
+                 dominantBaseline inheritedBaseline: TextBaselineTable? = nil,
+                 enclosingBidi: SVGTextBidi? = nil) throws {
         try builder.gradients.charge()
         guard lists.count < 64 else { throw SVGError.limitExceeded }
         let node = tree.nodes[id]
@@ -223,6 +225,16 @@ final class TextContent {
         } else { referenceText = nil }
         let xml = node.qualified["http://www.w3.org/XML/1998/namespace"]?["space"]
         let keep = xml.map { $0 == "preserve" } ?? preserve
+        // unicode-bidi itself is not inherited. Ordinary descendants remain
+        // inside the current embedding until they open another one.
+        let mode = style["unicode-bidi"]?.tokens.lowercased()
+        let bidi: SVGTextBidi
+        if let enclosingBidi, mode != "embed", mode != "bidi-override" {
+            bidi = enclosingBidi
+        } else {
+            bidi = SVGTextBidi(rightToLeft: style["direction"]?.tokens.lowercased() == "rtl",
+                               overrideDirection: mode == "bidi-override")
+        }
         let pre = keep || ["pre", "pre-wrap", "break-spaces"].contains(style["white-space"]?.tokens ?? "")
         let viewport = builder.viewport.size
         let verticalInlineAxis = style.verticalViewportInlineAxis
@@ -389,7 +401,7 @@ final class TextContent {
             guard resolved.size > 0 else { return }
             if positions.count > lower {
                 guard parts.count < 4096 else { throw SVGError.limitExceeded }
-                parts.append(TextPart(range: lower..<positions.count, node: id, style: style,
+                parts.append(TextPart(range: lower..<positions.count, node: id, style: style, bidi: bidi,
                                       font: font, baselineShift: baselineShift, baselineTable: baselineTable,
                                       pathID: pathID, letterSpacing: letterSpacing, wordSpacing: wordSpacing, kerning: kerning,
                                       fontSizeAdjust: fontSizeAdjust, link: target))
@@ -423,7 +435,7 @@ final class TextContent {
                 try collect(child, style: css, parent: font, parentSize: resolved.size,
                             path: pathID, link: target, preserve: keep, kerning: kerning,
                             spacing: (letterSpacing, wordSpacing), baselineShift: baselineShift,
-                            dominantBaseline: dominantBaseline)
+                            dominantBaseline: dominantBaseline, enclosingBidi: bidi)
             }
         }
         // Only the outer text element knows whether this was trailing space.

@@ -200,10 +200,19 @@ private struct DocumentText: SVGTextProvider, SVGTextShaper {
     let fallback: any SVGTextShaper & Sendable
 
     func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob {
+        try shape(input, font: font, policy: nil)
+    }
+
+    func shape(_ input: GraphicsCore.TextRange, font: FontRequest, bidi: SVGTextBidi) throws -> TextBlob {
+        try shape(input, font: font, policy: bidi)
+    }
+
+    private func shape(_ input: GraphicsCore.TextRange, font: FontRequest, policy: SVGTextBidi?) throws -> TextBlob {
         if let (face, glyph) = substitutions[input.bounds],
            let blob = try face.shape(input, font: font, alternate: glyph) { return blob }
         if let face = faces[OutlineRequest(font)],
            let blob = try face.shape(input, font: font) { return blob }
+        if let policy { return try fallback.shape(input, font: font, bidi: policy) }
         return try fallback.shape(input, font: font)
     }
 

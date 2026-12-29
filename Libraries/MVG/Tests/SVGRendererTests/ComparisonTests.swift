@@ -10490,6 +10490,30 @@ extension ComparisonTests {
         try await checkSpacingPixels(drawing, label: "font relative textLength", rows: [(26, 8, 48), (58, 8, 32), (90, 8, 38)])
     }
 
+    func testBidiVisualOrderPixels() async throws {
+        func rows(_ body: String) throws -> SVGScene {
+            try scene("""
+            <svg width="160" height="96" font-size="24" font-family="sans-serif" fill="blue"
+              fill-opacity=".5" text-anchor="middle">\(body)</svg>
+            """)
+        }
+        let actual = try rows("""
+          <text x="80" y="26" direction="rtl">ABאבCD</text>
+          <text x="80" y="58" unicode-bidi="bidi-override">ABאבCD</text>
+          <text x="80" y="90" style="direction:rtl;unicode-bidi:bidi-override">ABאבCD</text>
+        """)
+        // Ordinary LTR layout reverses the two Hebrew letters only.
+        let explicit = try rows("""
+          <text x="80" y="26">CDאבAB</text>
+          <text x="80" y="58">ABבאCD</text>
+          <text x="80" y="90">DCאבBA</text>
+        """)
+        let pixels = try await compare(actual, label: "bidi direction")
+        let control = try await compare(explicit, label: "bidi explicit")
+        XCTAssertTrue(pixels.contains(128))
+        XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testHorizontalRTLAnchorPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" fill="blue" fill-opacity=".5">
