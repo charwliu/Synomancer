@@ -88,6 +88,15 @@ public final class PDFDocument: NSObject, NSCopying {
                     self?.delegate?.class?(forAnnotationType: kind) as? PDFAnnotation.Type
                 }
             }
+            #if os(macOS)
+            if delegate?.responds(to: #selector(PDFDocumentDelegate.class(forAnnotationClass:))) == true {
+                let modern = annotationFactory
+                annotationFactory = { [weak self] kind in
+                    if let result = modern?(kind), result != PDFAnnotation.self { return result }
+                    return self?.delegate?.class?(forAnnotationClass: PDFAnnotation.legacyClass(for: kind)) as? PDFAnnotation.Type
+                }
+            }
+            #endif
             pageFactory = { [weak self] in self?.delegate?.classForPage?() as? PDFPage.Type }
             unlocked = { [weak self] in
                 guard let self else { return }

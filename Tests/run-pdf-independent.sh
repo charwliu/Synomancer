@@ -361,6 +361,16 @@ echo "Verified live PDF page rotations and reciprocal annotated document reopeni
 "$bin/PDFKitReference" "$out" --forms --verify
 echo "Verified shared widget API, live calculations and PDFKit reopening"
 mkdir "$out/reference"
+# The system FreeText writer may emit FontFile2 with Length1 but no Length.
+# Keep that input unchanged for the independent reader, like system.pdf below.
+"$bin/PDFKitReference" "$out/reference/legacy-classes.pdf" --legacy-classes
+"$bin/PDFAPIClient" "$out/legacy-classes.pdf" --legacy-classes
+for legacy in "$out/reference/legacy-classes.pdf" "$out/legacy-classes.pdf"; do
+    "$bin/PDFKitReference" "$legacy" --legacy-classes --verify
+    "$bin/PDFAPIClient" "$legacy" --legacy-classes --verify
+done
+qpdf --check "$out/legacy-classes.pdf" >/dev/null
+echo "Verified macOS legacy annotation subclasses, factories and reciprocal reading"
 "$bin/PDFKitReference" "$out/reference/system.pdf" >"$out/reference/system.txt"
 "$bin/PDFAPIClient" "$out/client.pdf" >"$out/reference/client.txt"
 python3 - "$out" <<'PYTHON'

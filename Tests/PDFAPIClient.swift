@@ -716,6 +716,95 @@ import GraphicsCoreCG
         #endif
     }
 
+    private final class LegacyCircle: PDFAnnotationCircle {}
+
+    private final class LegacyFactory: NSObject, PDFDocumentDelegate {
+        var calls = [String]()
+        func `class`(forAnnotationType kind: String) -> AnyClass {
+            calls.append(kind)
+            return kind == "Circle" ? LegacyCircle.self : PDFAnnotation.self
+        }
+        func `class`(forAnnotationClass annotationClass: AnyClass) -> AnyClass {
+            calls.append(String(describing: annotationClass))
+            return annotationClass
+        }
+    }
+
+    @MainActor static func checkLegacyClasses(_ file: URL, verify: Bool) throws {
+        if verify {
+            let doc = PDFDocument(url: file)!
+            let marks = doc.page(at: 0)!.annotations
+            let types = Set(marks.compactMap { $0.type })
+            precondition(types.isSuperset(of: ["Circle", "Square", "Ink", "Line", "Text", "FreeText",
+                                                "Link", "Underline", "Stamp"]))
+            precondition(marks.first { $0.type == "Link" }?.url?.host == "example.org")
+            return
+        }
+        let input = fixture(entries: """
+            /Annots [<< /Subtype /Square /Rect [25 30 75 60] >>
+                     << /Subtype /Circle /Rect [80 30 130 60] >>]
+            """)
+        let read = PDFDocument(data: input)!
+        let factory = LegacyFactory()
+        read.delegate = factory
+        let imported = read.page(at: 0)!.annotations
+        precondition(imported[0] is PDFAnnotationSquare && imported[1] is LegacyCircle)
+        precondition(factory.calls == ["Square", "PDFAnnotationSquare", "Circle"])
+        let box = CGRect(x: 25, y: 30, width: 75, height: 45)
+        let square = PDFAnnotationSquare(bounds: box)
+        square.setInteriorColor(.red)
+        let circle = LegacyCircle(bounds: box)
+        circle.setInteriorColor(.green)
+        precondition(square.interiorColor() == .red && circle.interiorColor() == .green)
+        let line = PDFAnnotationLine(bounds: box)
+        line.setStart(CGPoint(x: 3, y: 7))
+        line.setEnd(CGPoint(x: 63, y: 37))
+        line.setStart(PDFLineStyle.none)
+        line.setEnd(PDFLineStyle.openArrow)
+        precondition(line.startPoint().x == 3 && line.endPoint().y == 37 && line.endLineStyle() == .openArrow)
+        let ink = PDFAnnotationInk(bounds: box)
+        let path = NSBezierPath()
+        path.move(to: CGPoint(x: 3, y: 5))
+        path.line(to: CGPoint(x: 46, y: 25))
+        ink.add(path)
+        precondition(ink.paths().count == 1)
+        ink.remove(path)
+        precondition(ink.paths()?.isEmpty != false)
+        ink.add(path)
+        let markup = PDFAnnotationMarkup(bounds: box)
+        precondition(markup.markupType() == .highlight && markup.quadrilateralPoints().count == 4)
+        let inset = [CGPoint(x: 2, y: 40), CGPoint(x: 62, y: 40), CGPoint(x: 2, y: 5), CGPoint(x: 62, y: 5)]
+        markup.setQuadrilateralPoints(inset.map { NSValue(point: $0) })
+        precondition((markup.quadrilateralPoints() as? [NSValue])?.map(\.pointValue) == inset)
+        markup.setMarkupType(.underline)
+        let note = PDFAnnotationText(bounds: box)
+        note.setIconType(.key)
+        precondition(note.iconType() == .key)
+        let popup = PDFAnnotationPopup(bounds: box)
+        popup.setIsOpen(true)
+        precondition(popup.isOpen())
+        let free = PDFAnnotationFreeText(bounds: box)
+        free.setFont(NSFont(name: "Helvetica", size: 11)!)
+        free.setFontColor(.red)
+        free.setAlignment(.center)
+        free.contents = "Review"
+        precondition(free.font().pointSize == 11 && free.fontColor() == .red && free.alignment() == .center)
+        let link = PDFAnnotationLink(bounds: box)
+        let location = PDFDestination(page: read.page(at: 1)!, at: CGPoint(x: 25, y: 55))
+        link.setDestination(location)
+        precondition(link.destination().point == location.point)
+        link.setURL(URL(string: "https://example.org/"))
+        precondition(link.url().host == "example.org")
+        let stamp = PDFAnnotationStamp(bounds: box)
+        stamp.setName("Approved")
+        precondition(stamp.name() == "Approved")
+        let doc = PDFDocument(data: fixture())!
+        let page = doc.page(at: 0)!
+        let items: [PDFAnnotation] = [square, circle, line, ink, markup, note, free, link, stamp]
+        for item in items { page.addAnnotation(item) }
+        try doc.dataRepresentation()!.write(to: file)
+    }
+
     static func checkStreamRemoval(_ file: URL) throws {
         let source = fixture(rotation: 90, entries: """
             /Annots [<< /Type /Annot /Subtype /Square /Rect [25 30 80 60] /Contents (Review)
@@ -3445,6 +3534,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--legacy-classes") {
+            try! checkLegacyClasses(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--clear-streams") {
             try! checkStreamRemoval(output)
             return

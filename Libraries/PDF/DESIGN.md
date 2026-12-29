@@ -329,10 +329,10 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 导出 726 条 SDK 声明，其中 133 条没有同路径候选。iOS 导出 601 条，其中 27 条没有同路径候选。脚本将导出工具的标准错误保存在 `symbolGraphDiagnostics`。macOS PDFKit 的导出命令退出码为零，但报告 AppKit 的 `NSAccessibilityElement` 类名和协议名歧义，因此清单可能不完整。
+本轮 macOS 导出 726 条 SDK 声明，其中 85 条没有同路径候选。iOS 导出 601 条，其中 27 条没有同路径候选。脚本将导出工具的标准错误保存在 `symbolGraphDiagnostics`。macOS PDFKit 的导出命令退出码为零，但报告 AppKit 的 `NSAccessibilityElement` 类名和协议名歧义，因此清单可能不完整。
 
 - iOS 的 27 条包括 11 个键或选项类型的 22 个哈希成员、4 个 Swift 3 之前的初始化器拼写和 `PDFOutline.init()`。系统和自研模块都通过了 Swift 6 的哈希调用、现代拼写和无参数目录初始化检查。此项只证明调用能编译。
-- macOS 有上述 27 条，另有旧拼写 `PDFAnnotation.init(dictionary:forPage:)`，现代拼写 `init(dictionary:for:)` 已通过两套模块编译。其余 105 条涉及 13 个旧批注子类的 102 条声明、`PDFDocumentDelegate.class(forAnnotationClass:)`、`PDFView.greekingThreshold` 和 `PDFView.shouldAntiAlias`。在当前阅读器 Swift 文件中未查到这些旧名称的调用。
+- macOS 有上述 27 条，另有旧拼写 `PDFAnnotation.init(dictionary:forPage:)`，现代拼写 `init(dictionary:for:)` 已通过两套模块编译。旧代理和十个非表单子类补齐后，其余 57 条涉及三个旧表单控件子类的 55 条声明、`PDFView.greekingThreshold` 和 `PDFView.shouldAntiAlias`。在当前阅读器 Swift 文件中未查到这些旧名称的调用。
 - `readerReplay` 记录 [ReaderPDFReplay](../../Applications/Synomancer/Reader/ReaderPDFReplay.swift) 整份源文件的独立编译结果。脚本在临时副本替换模块导入和限定名，额外引用 `ReaderPDFReplay.self` 以防条件编译跳过正文。本轮 macOS 和 iPad 均通过 Swift 6 类型检查。宿主源码仍由阅读器侧负责迁移，实际应用链接和交互另行验收。
 
 | 顺序 | 范围 | 已有证据和下一步 |
@@ -363,7 +363,7 @@ python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived
 
 `rowSize(for:)` 返回应用当前缩放及页间距后的行尺寸。连续布局共享列宽，单页水平连续模式返回整行宽度。页面顺序、旋转或裁切框改变后调用 `layoutDocumentView()` 重算列宽。五页混合尺寸文档在两种方向、四种布局、封面、间距和缩放组合下与系统客户端逐行对照，覆盖 48 组行尺寸及适配比例。
 
-macOS 的 `PDFAnnotation(dictionary:for:)` 接受类型化键或带斜杠的 PDF 键。有有效矩形和子类型时通过 `addAnnotation` 加入指定页面，遵守页面权限。`init(bounds:)` 创建未指定类型的批注，按 SDK 头文件约定只允许首次通过 `.subtype` 赋值。本机系统版本允许再次改写类型，自研库不依赖这一行为。`mouseUpAction` 与 `action` 共享状态，`toolTip` 优先返回内容，其次使用 URL、页面标签或常见命名动作的英文说明。缺少页面标签时不生成空目标提示。
+macOS 的 `PDFAnnotation(dictionary:for:)` 接受类型化键或带斜杠的 PDF 键。有有效矩形和子类型时通过 `addAnnotation` 加入指定页面，遵守页面权限。基类 `init(bounds:)` 创建未指定类型的批注，按 SDK 头文件约定只允许首次通过 `.subtype` 赋值。本机系统版本允许再次改写类型，自研库不依赖这一行为。`mouseUpAction` 与 `action` 共享状态，`toolTip` 优先返回内容，其次使用 URL、页面标签或常见命名动作的英文说明。缺少页面标签时不生成空目标提示。
 
 macOS 兼容使用 `NSGraphicsContext.current` 的 `PDFPage.draw(with:)`、`transformContext(for:)`、`PDFAnnotation.draw(with:)`、`PDFView.draw(_:)` 和 `drawPagePost(_:)`。显式上下文入口可调用只重写旧方法的 Swift 子类。调用期间临时绑定目标上下文，返回时恢复之前的 AppKit 上下文，页面变换仍作用于指定目标。无当前上下文时旧入口直接返回。页面和批注仍由已安装的 Metal 驱动绘制。
 
@@ -441,6 +441,10 @@ macOS 客户端双向重开七页样本并检查四种方向、放大与缩小�
 `unlock(withPassword:)` 仅在从锁定转为可读后发出一次 `Notification.Name.PDFDocumentDidUnlock`，对象为当前文档。主线程同步调用代理的 `documentDidUnlock(_:)`。错误密码和重复解锁不触发通知。后台独立读取使用默认页并在调用线程发出解锁通知，不跨线程调用主执行器代理。需要自定义页面时，应在主执行器设置代理并首次读取。
 
 ### 导入批注的子类代理
+
+macOS 的 [旧式批注子类](Sources/PDFCore/LegacyAnnotation.swift) 覆盖圆形、矩形、直线、墨迹、文本标记、便签、自由文本、链接、弹窗和图章。`init(bounds:)` 根据子类设定类型，旧式方法与 `PDFAnnotation` 属性共享存储、坐标和写出路径。没有注册代理时仍使用统一的 `PDFAnnotation`。旧代理 `class(forAnnotationClass:)` 可返回自定义批注类，参数是对应的旧式类，未映射类型传入基类。两种代理并存时优先采用 `class(forAnnotationType:)` 返回的具体子类，返回基类时再询问旧代理。
+
+双向重开测试保留系统 PDFKit 生成的原始参考文件。本机系统写出的自由文本字体流可能只有 `/Length1`，qpdf 会报告缺失 `/Length`。自研输出单独执行 qpdf 结构检查。
 
 在主执行器上，首次读取 `page.annotations` 或首次显示批注时，`PDFDocumentDelegate.class(forAnnotationType:)` 按 PDF 的 `/Annots` 顺序逐条接收没有斜杠的类型名，例如 `Circle`。返回 `PDFAnnotation` 子类，或返回 `PDFAnnotation.self` 使用原生模型。返回无关类型使用默认批注类。载入期间递归访问同页批注得到空数组，载入结束后读取缓存。设置代理不会替换已创建的对象。直接添加的批注保持实例和类型。
 

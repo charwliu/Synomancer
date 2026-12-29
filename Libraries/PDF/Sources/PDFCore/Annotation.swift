@@ -1061,8 +1061,17 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
 
     #if os(macOS)
     public convenience init(bounds: CGRect) {
-        self.init(bounds: bounds, forType: .init(rawValue: ""))
-        type = nil
+        let subtype = Self.legacySubtype
+        self.init(bounds: bounds, forType: subtype ?? .init(rawValue: ""))
+        if subtype == nil { type = nil }
+        if subtype == .highlight {
+            quadrilateralPoints = [CGPoint(x: 0, y: bounds.height), CGPoint(x: bounds.width, y: bounds.height),
+                                   .zero, CGPoint(x: bounds.width, y: 0)].map(Self.value)
+        }
+        if subtype == .freeText {
+            font = .systemFont(ofSize: NSFont.systemFontSize)
+            fontColor = .black
+        }
     }
 
     public convenience init(dictionary: [AnyHashable: Any], for page: PDFPage?) {
