@@ -32,6 +32,10 @@ struct ReaderPDFMarkupPreview: TextRenderer {
     }
 
     private func stroke(_ style: ReaderPDFMarkupStyle, in bounds: CGRect, context: inout GraphicsContext) {
+        if style.kind == .redact {
+            context.stroke(Path(bounds), with: .color(style.color), lineWidth: 1)
+            return
+        }
         let y = style.kind == .strikeOut ? bounds.midY : bounds.maxY - 1
         let path = Path { path in
             path.move(to: CGPoint(x: bounds.minX, y: y))

@@ -27,6 +27,8 @@ public struct PDFAnnotationSubtype: RawRepresentable, Hashable, Sendable {
     public static let highlight = Self(rawValue: "/Highlight")
     public static let underline = Self(rawValue: "/Underline")
     public static let strikeOut = Self(rawValue: "/StrikeOut")
+    /// A pending redaction outline. Saving this mark leaves the underlying content intact.
+    public static let redact = Self(rawValue: "/Redact")
     public static let squiggly = Self(rawValue: "/Squiggly")
     public static let line = Self(rawValue: "/Line")
     public static let square = Self(rawValue: "/Square")
@@ -288,7 +290,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             case .highlight: markupStyle = .highlight
             case .strikeOut: markupStyle = .strikeOut
             case .underline: markupStyle = .underline
-            case .redact: type = "Redact"
+            case .redact: markupStyle = .redact
             }
         }
     }
@@ -1047,6 +1049,7 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         type = String(subtype.rawValue.drop(while: { $0 == "/" }))
         super.init()
         originalMarkup = markupStyle
+        if subtype == .redact { color = .red; assignedColor = false }
         if type == "Stamp" {
             stampName = (properties?[PDFAnnotationKey.iconName] ?? properties?["/Name"]) as? String
             color = .black
@@ -1954,9 +1957,6 @@ extension PDFPage {
             }
         }
         for mark in candidates where !mark.isNewWidget && mark.popupOwner == nil {
-            if mark.originalMarkup != nil, mark.type == "Redact" {
-                throw PDFUnsupported("use permanent redaction for content removal")
-            }
             guard !mark.unsupportedRotation else { throw PDFUnsupported("annotation rotation") }
             var metadata = try mark.metadataChanges()
             if mark.type == "Widget" {
@@ -2073,6 +2073,7 @@ extension PDFPage {
                 }
                 if mark.appearance != mark.originalAppearance
                     || (mark.appearance != nil && (mark.originalMarkup != mark.markupStyle || mark.originalIcon != mark.iconType))
+                    || (mark.originalMarkup == .redact && mark.markupStyle != .redact && mark.originalPoints == nil)
                     || mark.textDirty || (mark.stampDirty && !mark.opaqueStamp) || mark.forceAppearance || mark.explicitOpacity != nil
                     || (mark.type == "FreeText" && mark.supportsRedraw && mark.contents != original.contents)
                     || (mark.namedStamp && mark.stampName != mark.originalStampName)

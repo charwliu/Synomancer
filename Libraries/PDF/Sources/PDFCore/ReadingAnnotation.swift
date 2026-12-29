@@ -128,7 +128,7 @@ public struct PDFReadingField: Sendable {
 
 public struct PDFReadingAnnotation: Sendable, Identifiable {
     static let editableKinds: Set<String> = [
-        "Text", "Highlight", "Underline", "StrikeOut", "Squiggly", "Ink", "Square", "FreeText",
+        "Text", "Highlight", "Underline", "StrikeOut", "Squiggly", "Redact", "Ink", "Square", "FreeText",
         "Circle", "Line", "PolyLine", "Polygon", "Stamp"
     ]
     @_spi(PDFRendering) public var supportsEditing: Bool { !isLocked && Self.editableKinds.contains(kind) }

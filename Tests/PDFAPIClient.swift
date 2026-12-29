@@ -1428,6 +1428,63 @@ import GraphicsCoreCG
         precondition((try? opaque.serialized()) == nil)
     }
 
+    static func checkPendingRedactions(in directory: URL) throws {
+        for rotation in [0, 90, 180, 270] {
+            let doc = PDFDocument(data: fixture(rotation: rotation))!
+            let mark = PDFAnnotation(bounds: CGRect(x: 27, y: 60, width: 75, height: 45), forType: .redact)
+            let points = [CGPoint(x: 0, y: 45), CGPoint(x: 75, y: 45),
+                          CGPoint(x: 0, y: 26), CGPoint(x: 75, y: 26),
+                          CGPoint(x: 0, y: 19), CGPoint(x: 60, y: 19),
+                          CGPoint(x: 0, y: 0), CGPoint(x: 60, y: 0)]
+            mark.quadrilateralPoints = points.map { NSValue(point: $0) }
+            mark.contents = "Pending review"
+            doc.page(at: 0)!.addAnnotation(mark)
+            let data = try doc.serialized()
+            let saved = PDFDocument(data: data)!
+            let loaded = saved.page(at: 0)!.annotations.first!
+            precondition(loaded.type == "Redact" && loaded.markupType == .redact && loaded.hasAppearanceStream)
+            precondition(loaded.quadrilateralPoints?.map(\.pointValue) == points)
+            precondition(saved.findString("Alpha", withOptions: []).count == 1)
+            loaded.markupType = .redact
+            let unchanged = try saved.serialized()
+            precondition(unchanged == data)
+            loaded.markupType = .highlight
+            let highlighted = PDFDocument(data: try saved.serialized())!
+            let review = highlighted.page(at: 0)!.annotations.first!
+            precondition(review.type == "Highlight" && review.contents == mark.contents)
+            review.markupType = .redact
+            let revised = try highlighted.serialized()
+            let again = PDFDocument(data: revised)!
+            let item = again.page(at: 0)!.annotations.first!
+            precondition(item.type == "Redact" && item.hasAppearanceStream && item.bounds == loaded.bounds)
+            precondition(item.quadrilateralPoints == mark.quadrilateralPoints)
+            again.page(at: 0)!.removeAnnotation(item)
+            let clean = PDFDocument(data: try again.serialized())!
+            precondition(clean.page(at: 0)!.annotations.isEmpty && clean.findString("Alpha", withOptions: []).count == 1)
+            if rotation == 0 {
+                let removed = try PDFRedactedCopy(source: data, pageCount: saved.pageCount,
+                                                  regions: [1: [loaded.bounds]], style: .blackout)
+                let redacted = PDFDocument(data: removed.data)!
+                precondition(redacted.page(at: 0)!.annotations.isEmpty)
+                precondition(redacted.findString("Alpha", withOptions: []).isEmpty)
+                try removed.data.write(to: directory.appendingPathComponent("pending-applied.pdf"))
+                try data.write(to: directory.appendingPathComponent("pending-review.pdf"))
+                try revised.write(to: directory.appendingPathComponent("pending-revised.pdf"))
+            }
+        }
+        let imported = PDFDocument(data: fixture(entries: """
+            /Annots [<< /Subtype /Redact /Rect [27 60 102 105] /C [1 0 0] /OverlayText (Review) >>]
+            """))!
+        let rectangle = imported.page(at: 0)!.annotations.first!
+        precondition(rectangle.markupType == .redact && rectangle.quadrilateralPoints == nil)
+        rectangle.color = .blue
+        let result = try imported.serialized()
+        let reopened = PDFDocument(data: result)!
+        let review = reopened.page(at: 0)!.annotations.first!
+        precondition(review.type == "Redact" && review.hasAppearanceStream)
+        try result.write(to: directory.appendingPathComponent("pending-rectangle.pdf"))
+    }
+
     static func checkWaves(in directory: URL) throws {
         for rotation in [0, 90, 180, 270] {
             let doc = PDFDocument(data: fixture(rotation: rotation))!
@@ -3411,6 +3468,7 @@ import GraphicsCoreCG
         try! checkMarkupHits()
         try! checkAppearances(in: output.deletingLastPathComponent())
         try! checkPens(in: output.deletingLastPathComponent())
+        try! checkPendingRedactions(in: output.deletingLastPathComponent())
         try! checkWaves(in: output.deletingLastPathComponent())
         try! checkStampContent(in: output.deletingLastPathComponent())
         try! checkShapeProperties(in: output.deletingLastPathComponent())

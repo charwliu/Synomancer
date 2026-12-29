@@ -69,7 +69,7 @@
 | 标记、线条和笔迹 | 沿用 `markupType`、`quadrilateralPoints`、`startPoint`、`endPoint`、`startLineStyle`、`endLineStyle`、`paths`、`add(_:)`、`remove(_:)` |
 | 便笺、图章、链接和表单 | 沿用 `iconType`、`isOpen`、`popup`、`stampName`、`action`、`destination`、`url` 和现有 Widget 字段 |
 | 文本兼容属性 | `font: PDFAnnotationFont?`、`fontColor: PDFAnnotationColor?`、`alignment: NSTextAlignment`。字体按平台映射到 NSFont 或 UIFont |
-| 待补标准子类型 | `PDFAnnotationSubtype` 已提供 `.polygon` 和 `.polyLine`，仍需补充 `.redact` 对应的 `/Redact`。创建涂黑标记与执行不可逆的内容移除是两个操作 |
+| 待涂黑标记 | `PDFAnnotationSubtype.redact` 和 `PDFMarkupStyle.redact` 写入标准 `/Redact`。可用相对批注左下角的 `quadrilateralPoints` 标出多个范围，缺省取整个矩形。保存仅绘制轮廓，底层文字仍能提取和搜索。永久删除需要单独向 `PDFRedactedCopy` 传入确认过的页码和 PDF 用户坐标区域，导出新文件。书库批注快照尚未收录该子类型。 |
 
 下面列出已提供的公开接口。已经存在的 [PDFTextBoxStyle](Sources/PDFCore/StyledText.swift)、[PDFVectorStamp](Sources/PDFCore/VectorStamp.swift) 和 [PDFStampImage](Sources/PDFCore/StampImage.swift) 直接复用，补足客户端读回需要的访问器。
 

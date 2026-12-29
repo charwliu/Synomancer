@@ -562,9 +562,16 @@ struct GeneratedAppearance {
         case "Text":
             let icon = noteIcon ?? PDFTextAnnotationIconType(name: name(item, "Name") ?? "Note") ?? .note
             body += try paint(tint) + icon.appearance(in: box)
-        case "Highlight", "Underline", "StrikeOut", "Squiggly":
+        case "Highlight", "Underline", "StrikeOut", "Squiggly", "Redact":
             let wave = kind == "Squiggly" ? try PDFUnderlineStyle.read(item) : nil
-            let quads = try points(list(item, "QuadPoints"), minimum: 4)
+            let quads: [CGPoint]
+            if kind == "Redact" && !has(item, "QuadPoints") {
+                quads = [CGPoint(x: box.minX, y: box.maxY), CGPoint(x: box.maxX, y: box.maxY),
+                         CGPoint(x: box.minX, y: box.minY), CGPoint(x: box.maxX, y: box.minY)]
+            } else {
+                quads = try points(list(item, "QuadPoints"), minimum: 4)
+            }
+            if kind == "Redact" { body += "1 w\n" }
             guard quads.count.isMultiple(of: 4), !tint.isEmpty else { throw PDFUnsupported("markup") }
             body += try paint(tint)
             for i in stride(from: 0, to: quads.count, by: 4) {
@@ -574,7 +581,7 @@ struct GeneratedAppearance {
                                                        GraphicsCG.point(c), GraphicsCG.point(d))
                 let lower = paired ? (c, d) : (a, b)
                 let upper = paired ? (a, b) : (d, c)
-                if kind == "Highlight" {
+                if kind == "Highlight" || kind == "Redact" {
                     body += try path([upper.0, upper.1, lower.1, lower.0], closed: true)
                 } else if kind == "StrikeOut" {
                     func mid(_ p: CGPoint, _ q: CGPoint) -> CGPoint { CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2) }

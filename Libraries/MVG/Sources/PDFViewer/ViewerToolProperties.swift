@@ -51,6 +51,7 @@ extension PDFMarkupStyle {
         case .underline: "Underline"
         case .squiggly: "Squiggly"
         case .strikeOut: "Strikeout"
+        case .redact: "Pending redaction"
         }
     }
 }

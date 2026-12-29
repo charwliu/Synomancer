@@ -380,6 +380,36 @@ assert original["/CL"] == [36, 42, 70, 75, 90, 75] and original["/LE"] == "/Clos
 assert all(original[key] == color[key] for key in ("/NM", "/CL", "/LE", "/RD", "/Rect", "/SynomancerFont", "/BS"))
 print("Verified callout coordinates, metadata-only AP reuse and text recoloring")
 
+pending, _, outline = callout("pending-review.pdf")
+revised, _, revised_outline = callout("pending-revised.pdf")
+rectangle, _, box_outline = callout("pending-rectangle.pdf")
+for key in ("/Rect", "/QuadPoints", "/NM", "/Contents"):
+    assert pending[key] == revised[key]
+assert rectangle["/OverlayText"] == "u:Review"
+for mark, stream, count in [(pending, outline, 2), (revised, revised_outline, 2), (rectangle, box_outline, 1)]:
+    assert mark["/Subtype"] == "/Redact" and len(mark["/QuadPoints"]) == count * 8
+    ops = base64.b64decode(stream["data"]).split()
+    assert ops.count(b"h") == count and b"S" in ops and not {b"f", b"B"}.intersection(ops)
+applied = pathlib.Path(sys.argv[1]) / "pending-applied.pdf"
+subprocess.run(["qpdf", "--check", applied], check=True, stdout=subprocess.DEVNULL)
+clean = subprocess.check_output(["qpdf", "--qdf", "--object-streams=disable", applied, "-"])
+assert not any(token in clean for token in [b"/Prev ", b"/Redact", b"Pending review", b"Alpha beta"])
+import shutil
+if shutil.which("pdftoppm"):
+    def preview(path):
+        ppm = subprocess.check_output(["pdftoppm", "-cropbox", "-r", "72", "-singlefile", path])
+        header, size, maximum, pixels = ppm.split(b"\n", 3)
+        assert (header, size, maximum) == (b"P6", b"180 115", b"255") and len(pixels) == 180 * 115 * 3
+        return pixels
+    # CropBox [10 15 190 130], one pixel inside [27 60 102 105].
+    final = preview(applied)
+    assert all(final[(180*y+18)*3:(180*y+91)*3] == bytes(73*3) for y in range(26, 69))
+    for file in ("pending-review.pdf", "pending-revised.pdf"):
+        pixels = preview(applied.parent / file)
+        assert any(r > 200 and g < 90 and b < 90 for r, g, b in zip(pixels[::3], pixels[1::3], pixels[2::3]))
+        assert pixels[(180*33+85)*3:(180*33+86)*3] == bytes([255]*3)
+print("Verified pending redaction outlines and separate permanent removal")
+
 waves, _, first_wave = callout("waves.pdf")
 changed, _, second_wave = callout("waves-revised.pdf")
 plain, _, default_wave = callout("waves-reset.pdf")

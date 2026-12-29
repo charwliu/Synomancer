@@ -61,6 +61,8 @@ public enum PDFMarkupStyle: String, Sendable {
     case underline = "Underline"
     case strikeOut = "StrikeOut"
     case squiggly = "Squiggly"
+    /// Pending review only. Use PDFRedactedCopy for permanent content removal.
+    case redact = "Redact"
 
     @_spi(PDFRendering) public func opacity(from source: PDFMarkupStyle, alpha: Double) -> Double {
         guard source != self else { return alpha }
@@ -322,6 +324,8 @@ struct AnnotationWriter {
                 let p = paired ? raw : [raw[2], raw[3], raw[1], raw[0]]
                 let v = paired ? tokens : [tokens[2], tokens[3], tokens[1], tokens[0]]
                 switch style {
+                case .redact:
+                    body += "1 w \(v[0]) m \(v[1]) l \(v[2]) l \(v[3]) l h S\n"
                 case .highlight:
                     alpha = 0.32
                     body += "\(v[0]) m \(v[1]) l \(v[2]) l \(v[3]) l h\n"

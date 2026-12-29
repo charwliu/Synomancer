@@ -57,7 +57,7 @@ enum AnnotationCoding {
         }
         // Do not synthesize a different annotation from an unknown archive.
         guard ["/Square", "/Circle", "/Text", "/Line", "/FreeText", "/Highlight",
-               "/Underline", "/StrikeOut", "/Squiggly", "/Stamp"].contains(subtype) else { return nil }
+               "/Underline", "/StrikeOut", "/Squiggly", "/Redact", "/Stamp"].contains(subtype) else { return nil }
         let item = PDFAnnotation(bounds: rect, forType: .init(rawValue: subtype), withProperties: fields)
         return (item, identifier)
     }

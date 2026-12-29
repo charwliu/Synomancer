@@ -2707,6 +2707,7 @@ private struct ViewerScroll: Equatable {
                 Text("Underline").tag(PDFMarkupStyle.underline)
                 Text("Strikethrough").tag(PDFMarkupStyle.strikeOut)
                 Text("Squiggly underline").tag(PDFMarkupStyle.squiggly)
+                if style == .redact { Text("Pending redaction").tag(PDFMarkupStyle.redact) }
             }.pickerStyle(.menu)
         }
     }
