@@ -36,6 +36,9 @@ struct State {
             else { join = [.miter, .round, .bevel][n] }
         case "FL":
             guard (0...100).contains(value) else { throw PDFUnsupported("flatness") }
+        case "SM":
+            // As with flatness, keep the renderer's fixed precision.
+            guard (0...1).contains(value) else { throw PDFUnsupported("smoothness") }
         default: throw PDFUnsupported("line parameter")
         }
     }
@@ -48,10 +51,43 @@ struct State {
         self.phase = phase
     }
 
-    mutating func applyGraphicsState(_ d: Dict) throws -> (Dict, Double)? {
+    // MVG uses the page's default output functions throughout. Accept only
+    // resets and identity transfers. A version 2 key supersedes its legacy
+    // counterpart even if the latter contains a custom function.
+    private func deviceDefaults(_ d: Dict, stencil: Bool) throws -> Int {
+        var count = 0
+        for (legacy, modern) in [("BG", "BG2"), ("UCR", "UCR2"), ("TR", "TR2")] {
+            let old = has(d, legacy), new = has(d, modern)
+            guard old || new else { continue }
+            guard !stencil else { throw PDFUnsupported("color in Type 3 stencil") }
+            count += old && new ? 2 : 1
+            let key = new ? modern : legacy
+            if new, name(d, key) == "Default" { continue }
+            if legacy == "TR" {
+                if name(d, key) == "Identity" { continue }
+                if let functions = list(d, key), CGPDFArrayGetCount(functions) == 4 {
+                    for i in 0..<4 {
+                        var value: UnsafePointer<CChar>?
+                        guard CGPDFArrayGetName(functions, i, &value), let value,
+                              strcmp(value, "Identity") == 0 else { throw PDFUnsupported(key) }
+                    }
+                    continue
+                }
+            }
+            throw PDFUnsupported(key)
+        }
+        if has(d, "HT") {
+            guard !stencil, name(d, "HT") == "Default" else { throw PDFUnsupported("halftone") }
+            count += 1
+        }
+        return count
+    }
+
+    mutating func applyGraphicsState(_ d: Dict, stencil: Bool) throws -> (Dict, Double)? {
         var keys = name(d, "Type") == "ExtGState" ? 1 : 0
         keys += try transparency(d)
-        for key in ["LW", "LC", "LJ", "ML", "FL"] where has(d, key) {
+        keys += try deviceDefaults(d, stencil: stencil)
+        for key in ["LW", "LC", "LJ", "ML", "FL", "SM"] where has(d, key) {
             var n: CGFloat = 0
             guard CGPDFDictionaryGetNumber(d, key, &n), abs(n) < 1e8 else { throw PDFUnsupported(key) }
             try lineParameter(key, n)
@@ -521,7 +557,7 @@ final class Interpreter {
                     let states = try require(dict(require(resources), "ExtGState"))
                     let resource = try args[0].key()
                     let fields = try require(dict(states, resource))
-                    if let (font, size) = try state.applyGraphicsState(fields) {
+                    if let (font, size) = try state.applyGraphicsState(fields, stencil: type3Stencil == true) {
                         try selectFont(font, size: size, resource: FontResource(kind: .graphicsState, name: resource))
                     }
                     if has(fields, "SMask") {

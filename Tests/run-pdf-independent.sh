@@ -266,6 +266,26 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
+edited = Path(sys.argv[1]) / "defaults-edited.pdf"
+clean = Path(sys.argv[1]) / "defaults-clean.pdf"
+original = subprocess.check_output(["qpdf", "--json", str(edited)])
+keys = (b'"/TR2"', b'"/BG2"', b'"/UCR2"', b'"/HT"', b'"/SM"')
+assert all(key in original for key in keys), edited
+raw = subprocess.check_output(["qpdf", "--json", str(clean)])
+assert all(key not in raw for key in keys + (b'"/Prev"', b'"/FontFile2"', b'"/FunctionType"')), clean
+if shutil.which("pdftotext"):
+    assert subprocess.check_output(["pdftotext", str(edited), "-"]).strip() == b"BA"
+if shutil.which("pdftoppm"):
+    for path in (edited, clean):
+        ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(path)])
+        magic, size, depth, samples = ppm.split(b"\n", 3)
+        assert (magic, size, depth) == (b"P6", b"320 240", b"255")
+        for x in (26, 44):
+            offset = ((70 - 50) * 4 * 320 + (x - 8) * 4) * 3
+            expected = (255, 255, 255) if path == clean and x == 26 else (255, 128, 128)
+            assert all(abs(a - b) <= 2 for a, b in zip(samples[offset:offset+3], expected)), path
+print("Verified graphics state defaults after editing and redaction")
+
 edited = Path(sys.argv[1]) / "none-edited.pdf"
 clean = Path(sys.argv[1]) / "none-clean.pdf"
 original = subprocess.check_output(["qpdf", "--json", str(edited)])

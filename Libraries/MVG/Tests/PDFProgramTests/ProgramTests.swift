@@ -3719,7 +3719,7 @@ final class ProgramTests: XCTestCase {
                 /Encoding << /Type /Encoding /Differences [65 /A /B /C /D] >>
                 /CharProcs << /A 11 0 R /B 12 0 R /C 13 0 R /D 14 0 R >>
                 /FirstChar 65 /LastChar 68 /Widths [6 6 6 6] /ToUnicode 15 0 R
-                /Resources << \(inner) /XObject << /Dot 16 0 R >> >> >>
+                /Resources << \(inner) /XObject << /Dot 16 0 R >> /ExtGState << /Reset << /TR2 /Default >> >> >> >>
                 """,
                 body(first), body(second),
                 body("6 0 0 0 5 7 d1 5 0 0 7 0 0 cm /Dot Do"),
@@ -10505,6 +10505,63 @@ final class ProgramTests: XCTestCase {
         for bad in ["/LW -1", "/LC 1.5", "/LJ 3", "/ML 0", "/D [[0 0] 0]", "/D [[1 -1] 0]",
                     "/D [1 0]", "/D [[]]", "/FL 101", "/RI 1", "/SA 1", "/Font [1 10]", "/Unknown 1"] {
             XCTAssertThrowsError(try program(sample(bad)), bad)
+        }
+    }
+
+    @MainActor func testGraphicsStateDeviceDefaults() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        let invert = "<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [0] /N 1 >>"
+        let defaults = """
+            /TR \(invert) /TR2 /Default /BG \(invert) /BG2 /Default
+            /UCR \(invert) /UCR2 /Default /HT /Default /SM .01
+            """
+        func page(_ state: String, _ text: String) -> Data {
+            fixture("""
+                0 0 1 rg q /Reset gs 1 0 0 rg 16 45 48 12 re B Q
+                BT /F 16 Tf 20 20 Td (\(text)) Tj ET
+                """, annotation: """
+                /Resources << /Font << /F 6 0 R >> /ExtGState <<
+                    /Reset << /Type /ExtGState /ca .5 /LW 2 \(state) >> >> >>
+                """, font: font)
+        }
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let expected = try await pixels(page("", "AB"))
+        for state in [defaults, "/TR /Identity /SM 0", "/TR2 /Identity /SM 1",
+                      "/TR [/Identity /Identity /Identity /Identity]",
+                      "/TR2 [/Identity /Identity /Identity /Identity]"] {
+            let actual = try await pixels(page(state, "AB"))
+            XCTAssertEqual(actual, expected, state)
+        }
+        for bad in ["/TR \(invert)", "/TR2 \(invert)", "/BG \(invert)", "/UCR \(invert)",
+                    "/TR /Default", "/TR [/Identity]", "/TR2 [/Identity /Identity /Identity \(invert)]",
+                    "/HT /Unknown", "/SM -.1", "/SM 1.1", "/SM true", "/Unknown /Default"] {
+            XCTAssertThrowsError(try program(fixture("/G gs",
+                annotation: "/Resources << /ExtGState << /G << \(bad) >> >> >>")), bad)
+        }
+        XCTAssertThrowsError(try program(type3Sample("(A) Tj", first: "6 0 0 0 5 7 d1 /Reset gs 0 0 5 7 re f")))
+        _ = try program(type3Sample("(A) Tj", first: "6 0 d0 /Reset gs 0 0 5 7 re f"))
+        let editor = try PDFEditingDocument(data: page(defaults, "AB"))
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(XCTUnwrap(runs.first), "BA")])
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        func erase(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 22, y: 47, width: 10, height: 6)]], style: .erase).data
+        }
+        let clean = try erase(saved)
+        let reference = page("", "BA")
+        for (data, control) in [(saved, reference), (clean, try erase(reference))] {
+            let actual = try await pixels(data)
+            let expected = try await pixels(control)
+            XCTAssertEqual(actual, expected)
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("defaults-edited.pdf"))
+            try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("defaults-clean.pdf"))
         }
     }
 
