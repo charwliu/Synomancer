@@ -758,6 +758,8 @@ struct ReaderFileAvailabilityView: View {
     @State private var work: Task<Void, Never>?
     @State private var issue: String?
 
+    @State private var showInitialProgress = false
+
     private var needsRecheck: Bool {
         report?.ready == false || issue != nil
     }
@@ -770,7 +772,7 @@ struct ReaderFileAvailabilityView: View {
         VStack(alignment: .leading, spacing: 14) {
             if showsSummary, let report {
                 fileSummary(report.original, revision: false)
-            } else {
+            } else if !inline || needsRecheck {
                 Group {
                     if report?.original.state == .changed {
                         Text("原书文件已更新")
@@ -792,7 +794,7 @@ struct ReaderFileAvailabilityView: View {
                 Label("已登记新书《\(registeredTitle)》", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
             if let issue { Text(verbatim: issue).foregroundStyle(.orange).font(.callout) }
-            if !inline || work != nil || needsRecheck {
+            if !inline || needsRecheck || (work != nil && (report != nil || showInitialProgress)) {
                 HStack {
                     if work != nil {
                         ProgressView().controlSize(.small)
@@ -815,6 +817,12 @@ struct ReaderFileAvailabilityView: View {
         .frame(minWidth: inline ? nil : 500, idealWidth: inline ? nil : 580,
                minHeight: inline ? nil : 390, idealHeight: inline ? nil : 500)
         #endif
+        .task(id: work != nil && report == nil) {
+            showInitialProgress = false
+            guard inline, work != nil, report == nil else { return }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+            showInitialProgress = true
+        }
         .onAppear { run { try await refresh(previewUpdate: true, reuseVerified: true) } }
         .onChange(of: phase) { if phase == .active && !selecting { run { try await refresh(reuseVerified: true) } } }
         .onChange(of: cloud.libraryRevision) { if !inline { dismiss() } }

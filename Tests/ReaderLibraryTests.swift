@@ -913,6 +913,11 @@ struct ReaderLibraryTests {
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
 
+        if CommandLine.arguments.dropFirst().first == "--verification-reopen" {
+            guard CommandLine.arguments.count == 4 else { throw ReaderFailure.invalidFormat }
+            try await checkReopenedVerification(URL(fileURLWithPath: CommandLine.arguments[2]), mode: CommandLine.arguments[3])
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--verification-cache" {
             try await checkVerificationCache(in: temporary)
             return
@@ -43111,6 +43116,30 @@ struct ReaderLibraryTests {
               "cached", reopen.duration(to: end), "scope isolation, refresh and revocation")
     }
 
+    private static func checkReopenedVerification(_ home: URL, mode: String) async throws {
+        let library = ReaderLibrary(root: home)
+        let book = try expect(await library.snapshot().books.first)
+        let before = ReaderLibrary.verificationHashCount.withLock { $0 }
+        switch mode {
+        case "open":
+            _ = try await library.originalForReading(book)
+            _ = try await library.file(for: book)
+            let revision = try expect(await library.pdfRevision(try expect(book.pdfRevisionID), for: book.id))
+            _ = try await library.file(for: revision)
+            _ = try await library.synchronizedFolderRevision(revision.id, for: book.generation)
+        case "monitor":
+            let state = try await library.monitoredFileState(book, relocate: false)
+            precondition(state == .verified)
+        default:
+            let report = try await library.fileAvailability(book.generation, reuseVerified: mode != "force")
+            precondition(report.ready == (mode != "changed"))
+        }
+        let count = ReaderLibrary.verificationHashCount.withLock { $0 } - before
+        let expected = mode == "force" ? 2 : (mode == "changed" || mode == "replace" ? 1 : 0)
+        precondition(count == expected, "\(mode) hashed \(count) files, expected \(expected)")
+        print("PASS fresh process \(mode): \(count) hashes")
+    }
+
     private static func checkVerificationCache(in root: URL) async throws {
         let fm = FileManager.default
         let home = root.appending(path: "Library")
@@ -43137,7 +43166,16 @@ struct ReaderLibraryTests {
             precondition(report.ready == ready && count == hashes, "ready=\(report.ready), hashes=\(count), expected \(hashes)")
             return report
         }
-        let initial = try await verify(ready: true, hashes: 2)
+        func reopen(_ mode: String) throws {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+            process.arguments = ["--verification-reopen", home.path, mode]
+            try process.run()
+            process.waitUntilExit()
+            precondition(process.terminationReason == .exit && process.terminationStatus == 0, mode)
+        }
+        let initial = try await verify(reuse: false, ready: true, hashes: 2)
+        for mode in ["detail", "open", "monitor", "force"] { try reopen(mode) }
         let revision = try expect(initial.revision?.url)
         _ = try await verify(ready: true, hashes: 0)
         _ = try await verify(reuse: false, ready: true, hashes: 2)
@@ -43150,15 +43188,16 @@ struct ReaderLibraryTests {
         try handle.write(contentsOf: Data([data[0] ^ 1]))
         try handle.close()
         try fm.setAttributes([.modificationDate: date], ofItemAtPath: revision.path)
+        try reopen("changed")
         let changed = try await verify(ready: false, hashes: 1)
         precondition(changed.revision?.state == .changed)
         try data.write(to: revision, options: .atomic)
-        _ = try await verify(ready: true, hashes: 1)
+        try reopen("replace")
         _ = try await verify(ready: true, hashes: 0)
         try fm.removeItem(at: input)
         let missing = try await verify(ready: false, hashes: 0)
         precondition(missing.original.state == .missing)
-        print("PASS verification cache: cold 2, warm 0, forced 2, revision change 1, replacement 1, missing 0")
+        print("PASS verification cache: initial forced 2, warm 0, forced 2, revision change 1, replacement 1, missing 0")
     }
 
     private static func checkFolderCoverReuse(in root: URL) async throws {

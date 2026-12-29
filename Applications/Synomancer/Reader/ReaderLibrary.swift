@@ -133,7 +133,7 @@ actor ReaderLibrary {
     private var mismatchedFiles = [URL: VerifiedFile]()
 
     // Include ctime for same-size rewrites that restore the previous modification date.
-    struct FileStamp: Equatable, Sendable {
+    struct FileStamp: Codable, Equatable, Sendable {
         let identity: ReaderBookFolder.FileIdentity
         let changed: Int
         let nanos: Int
@@ -148,7 +148,7 @@ actor ReaderLibrary {
         }
     }
 
-    private struct VerifiedFile: Equatable {
+    private struct VerifiedFile: Codable, Equatable, Sendable {
         let fingerprint: String
         let metadata: FileStamp
 
@@ -157,6 +157,43 @@ actor ReaderLibrary {
             guard metadata.identity.bytes == file.bytes else { throw ReaderBookFolder.Failure.fileChanged }
             fingerprint = file.fingerprint
         }
+    }
+
+    // Only trust a persistent stamp on local storage with stable file identifiers.
+    private func canPersistVerification(_ url: URL, _ stamp: VerifiedFile) -> Bool {
+        guard stamp.metadata.identity.inode != 0, stamp.metadata.changed > 0,
+              let volume = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .volumeSupportsPersistentIDsKey])
+        else { return false }
+        return volume.volumeIsLocal == true && volume.volumeSupportsPersistentIDs == true
+    }
+
+    private func isVerified(_ url: URL, _ stamp: VerifiedFile) -> Bool {
+        guard !ReaderBookFolder.placeholder(url) else { return false }
+        if verifiedFiles[url] == stamp { return true }
+        guard canPersistVerification(url, stamp),
+              let data = try? database?.verificationStamp(for: url.path),
+              let stored = try? JSONDecoder().decode(VerifiedFile.self, from: data),
+              stored == stamp else { return false }
+        verifiedFiles[url] = stamp
+        return true
+    }
+
+    private func rememberVerification(_ url: URL, _ stamp: VerifiedFile) {
+        verifiedFiles[url] = stamp
+        mismatchedFiles[url] = nil
+        guard canPersistVerification(url, stamp), let data = try? JSONEncoder().encode(stamp) else { return }
+        try? database?.saveVerificationStamp(data, for: url.path)
+    }
+
+    private func verifyForReading(_ url: URL, _ identity: ReaderFileIdentity) throws {
+        try Task.checkCancellation()
+        guard identity.isValid else { throw ReaderBookFolder.Failure.fileChanged }
+        // FileStamp rejects missing files and symlinks with the library's availability error.
+        let stamp = try VerifiedFile(url, identity)
+        if isVerified(url, stamp) { return }
+        try Self.verifyBookFile(url, identity)
+        guard try VerifiedFile(url, identity) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
+        rememberVerification(url, stamp)
     }
 
     private final class FolderCover {
@@ -181,6 +218,7 @@ actor ReaderLibrary {
     #if READER_LIBRARY_TESTS
     private(set) var folderCoverReads = 0
     private(set) var candidateHashes = 0
+    static let verificationHashCount = Mutex(0)
     #endif
 
     init(root: URL? = nil) {
@@ -1202,7 +1240,7 @@ actor ReaderLibrary {
         if let migrated = try migratedRevision(edition.id, file: edition.file, scope: edition.generation) { return migrated }
         let url = try derivedFile(edition.file)
         guard FileManager.default.isReadableFile(atPath: url.path) else { throw ReaderFailure.missingBook }
-        try Self.verifyBookFile(url, edition.file)
+        try verifyForReading(url, edition.file)
         return url
     }
 
@@ -1707,9 +1745,9 @@ actor ReaderLibrary {
         guard let saved = try pdfWriteback(book) else { return nil }
         let source = try pdfSaveSource(book)
         defer { withExtendedLifetime(source) {} }
-        try Self.verifyBookFile(source.url, saved.output)
+        try verifyForReading(source.url, saved.output)
         let base = try pdfSaveDirectory(book).appending(path: "original.pdf")
-        try Self.verifyBookFile(base, saved.original)
+        try verifyForReading(base, saved.original)
         return base
     }
 
@@ -2002,7 +2040,7 @@ actor ReaderLibrary {
         }
         let hasLinkedOriginal = try store().bookFolderPath(for: book.generation) != nil
         if book.supersededByPDFOriginal != nil || !hasLinkedOriginal, let url = try managedOriginal(for: book) {
-            try Self.verifyBookFile(url, ReaderFileIdentity(book))
+            try verifyForReading(url, ReaderFileIdentity(book))
             return url
         }
         guard let linked = try linkedOriginal(for: book) else { throw ReaderFailure.missingBook }
@@ -2012,8 +2050,7 @@ actor ReaderLibrary {
             // The asynchronous reading path can materialize the provider's file.
             throw ReaderFailure.missingBook
         }
-        let (fingerprint, size) = try Self.hashBookFile(url)
-        guard fingerprint == book.id, size == book.bytes else { throw ReaderBookFolder.Failure.fileChanged }
+        try verifyForReading(url, ReaderFileIdentity(book))
         return url
     }
 
@@ -2029,7 +2066,7 @@ actor ReaderLibrary {
         }
         let hasLinkedOriginal = try store().bookFolderPath(for: book.generation) != nil
         if book.supersededByPDFOriginal != nil || !hasLinkedOriginal, let url = try managedOriginal(for: book) {
-            try Self.verifyBookFile(url, ReaderFileIdentity(book))
+            try verifyForReading(url, ReaderFileIdentity(book))
             return url
         }
         if book.originalFileUploaded == false, let expected = try expectedFile(book, revision: false),
@@ -2038,11 +2075,19 @@ actor ReaderLibrary {
         }
         guard let linked = try linkedOriginal(for: book) else { throw ReaderFailure.missingBook }
         let partition = partitionRevision
-        let file = try await linked.source.coordinatedRead { url, checkCancellation in
-            try ReaderBookFolder.validateFile(url)
-            let (fingerprint, size) = try Self.hashBookFile(url, checkCancellation: checkCancellation)
-            guard fingerprint == book.id, size == book.bytes else { throw ReaderBookFolder.Failure.fileChanged }
-            return url
+        let identity = ReaderFileIdentity(book)
+        let url = linked.source.url
+        let cached = try? VerifiedFile(url, identity)
+        let reuse = cached.map { isVerified(url, $0) } ?? false
+        let (file, stamp) = try await linked.source.coordinatedRead { file, checkCancellation in
+            try ReaderBookFolder.validateFile(file)
+            let stamp = try VerifiedFile(file, identity)
+            if !reuse || file != url || stamp != cached {
+                let actual = try Self.hashBookFile(file, checkCancellation: checkCancellation)
+                guard actual == (identity.fingerprint, identity.bytes), try VerifiedFile(file, identity) == stamp
+                else { throw ReaderBookFolder.Failure.fileChanged }
+            }
+            return (file, stamp)
         }
         try Task.checkCancellation()
         guard partition == partitionRevision else { throw ReaderFailure.cloudAccountChanged }
@@ -2052,6 +2097,8 @@ actor ReaderLibrary {
               try database.bookFolderPath(for: book.generation) == ReaderBookFolder.Reference(linked.location, linked.relativePath).key else {
             throw ReaderBookFolder.Failure.fileUnavailable
         }
+        guard try VerifiedFile(file, identity) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
+        if verifiedFiles[file] != stamp { rememberVerification(file, stamp) }
         return file
     }
 
@@ -2138,7 +2185,7 @@ actor ReaderLibrary {
         if let migrated = try migratedRevision(revision.id, file: revision.file, scope: scope) { return migrated }
         let url = try revisionFile(for: revision.file)
         guard FileManager.default.isReadableFile(atPath: url.path) else { throw ReaderFailure.missingBook }
-        try Self.verifyBookFile(url, revision.file)
+        try verifyForReading(url, revision.file)
         return url
     }
 
@@ -6255,11 +6302,7 @@ actor ReaderLibrary {
         if let fingerprint, files.last?.identity.fingerprint != fingerprint { throw ReaderFailure.pdfRevisionChanged }
         for file in files {
             let (url, _) = try sourceURL(file)
-            let stamp = try VerifiedFile(url, file.identity)
-            if verifiedFiles[url] == stamp { continue }
-            try Self.verifyBookFile(url, file.identity)
-            guard try VerifiedFile(url, file.identity) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
-            verifiedFiles[url] = stamp
+            try verifyForReading(url, file.identity)
         }
     }
 
@@ -6311,14 +6354,14 @@ actor ReaderLibrary {
                     return .download
                 }
                 let stamp = try VerifiedFile(url, file.identity)
-                if verifiedFiles[url] == stamp { continue }
+                if isVerified(url, stamp) { continue }
                 if mismatchedFiles[url] == stamp { throw ReaderBookFolder.Failure.fileChanged }
                 state = try await verifyCandidate(url, expected: file, access: access)
                 try checkTarget(book, partition: partition)
                 guard let current = try expectedFile(book, revision: file.revision != nil, includeCloud: false),
                       current.reference?.key == file.reference?.key, try sourceURL(current).0 == url,
                       try VerifiedFile(url, file.identity) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
-                if state == .verified { verifiedFiles[url] = stamp }
+                if state == .verified { rememberVerification(url, stamp) }
                 mismatchedFiles[url] = state == .changed ? stamp : nil
             } catch is CancellationError { throw CancellationError() }
             catch ReaderBookFolder.Failure.fileChanged { state = .changed }
@@ -6361,8 +6404,9 @@ actor ReaderLibrary {
             let identity = expected.identity
             let partition = partitionRevision
             let stamp = cache == .bypass ? nil : try? VerifiedFile(url, identity)
-            if cache == .reuse, let stamp, verifiedFiles[url] == stamp { return .verified }
+            if cache == .reuse, let stamp, isVerified(url, stamp) { return .verified }
             if cache != .bypass { verifiedFiles[url] = nil }
+            if cache == .refresh { try? database?.saveVerificationStamp(nil, for: url.path) }
 
             var attributes = stat()
             if lstat(url.path, &attributes) != 0 && errno == ENOENT { return .missing }
@@ -6379,8 +6423,7 @@ actor ReaderLibrary {
             if state == .verified, let stamp {
                 // The coordinated read can suspend across a file replacement or account switch.
                 guard partition == partitionRevision, try VerifiedFile(url, identity) == stamp else { return .changed }
-                verifiedFiles[url] = stamp
-                mismatchedFiles[url] = nil
+                rememberVerification(url, stamp)
             }
             return state
         } catch is CancellationError { throw CancellationError() }
@@ -6482,7 +6525,7 @@ actor ReaderLibrary {
     private func synchronizedFolderFile(_ expected: ExpectedFile, book: ReaderBook) async throws -> URL? {
         let locations = try bookFolderLocations()
         let file = try await checkFile(expected, book: book, partition: partitionRevision, locations: locations,
-                                       search: expected.reference == nil, materialize: true)
+                                       search: expected.reference == nil, materialize: true, cache: .reuse)
         return file.state == .verified ? file.url : nil
     }
 
@@ -7138,7 +7181,7 @@ actor ReaderLibrary {
         guard let ref = try revisionReference(id, scope: scope) else { return nil }
         guard let folder = try linkedBookFolder(ref.location) else { throw ReaderBookFolder.Failure.unavailable }
         let url = try folder.file(ref.path)
-        try Self.verifyBookFile(url, file)
+        try verifyForReading(url, file)
         return url
     }
 
@@ -7673,7 +7716,7 @@ actor ReaderLibrary {
         let target = written ?? ReaderFileIdentity(fingerprint: expected, bytes: identity.bytes)
         let stamp = try VerifiedFile(file, target)
         if mismatchedFiles[file] == stamp { return result }
-        if verifiedFiles[file] != stamp {
+        if !isVerified(file, stamp) {
             let source = ReaderImportSource(file, folderAccess: folder.access)
             let actual = try await source.coordinatedRead { url, check in
                 guard try VerifiedFile(url, target) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
@@ -7686,7 +7729,7 @@ actor ReaderLibrary {
                 mismatchedFiles[file] = stamp
                 return result
             }
-            verifiedFiles[file] = stamp
+            rememberVerification(file, stamp)
         }
         result.registered = true
         result.identity = stamp.metadata.identity
@@ -7995,6 +8038,9 @@ actor ReaderLibrary {
 
     static func hashBookFile(_ source: URL, copyingTo output: FileHandle? = nil,
                                      checkCancellation: () throws -> Void = { try Task.checkCancellation() }) throws -> (String, Int64) {
+        #if READER_LIBRARY_TESTS
+        verificationHashCount.withLock { $0 += 1 }
+        #endif
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
         return try hashBookStream(input, copyingTo: output, checkCancellation: checkCancellation)
@@ -9685,10 +9731,10 @@ extension ReaderLibrary {
                 url = try revisionFile(for: existing.file)
             }
             let stamp = try VerifiedFile(url, existing.file)
-            if verifiedFiles[url] == stamp { return false }
+            if isVerified(url, stamp) { return false }
             try Self.verifyBookFile(url, existing.file)
             guard try VerifiedFile(url, existing.file) == stamp else { return true }
-            verifiedFiles[url] = stamp
+            rememberVerification(url, stamp)
             return false
         } catch is CancellationError { throw CancellationError() }
         catch { return true }

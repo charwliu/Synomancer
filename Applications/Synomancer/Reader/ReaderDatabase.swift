@@ -805,6 +805,41 @@ final class ReaderDatabase {
         }
     }
 
+    // Local, disposable metadata. Keep it outside reader_records and the sync outbox.
+    private var verificationSchemaReady = false
+
+    private func prepareVerificationCache() throws {
+        guard !verificationSchemaReady else { return }
+        try execute("""
+            CREATE TABLE IF NOT EXISTS reader_verified_files (
+                path TEXT PRIMARY KEY NOT NULL,
+                stamp BLOB NOT NULL,
+                verified_at INTEGER NOT NULL
+            )
+            """)
+        verificationSchemaReady = true
+    }
+
+    func verificationStamp(for path: String) throws -> Data? {
+        try prepareVerificationCache()
+        return try withStatement("SELECT stamp FROM reader_verified_files WHERE path = ?1") { statement in
+            try bind(path, at: 1, statement)
+            guard sqlite3_step(statement) == SQLITE_ROW else { return nil }
+            return data(statement, 0)
+        }
+    }
+
+    func saveVerificationStamp(_ stamp: Data?, for path: String) throws {
+        try prepareVerificationCache()
+        let sql = stamp == nil ? "DELETE FROM reader_verified_files WHERE path = ?1" :
+            "INSERT OR REPLACE INTO reader_verified_files(path, stamp, verified_at) VALUES (?1, ?2, unixepoch())"
+        try withStatement(sql) { statement in
+            try bind(path, at: 1, statement)
+            if let stamp { try bind(stamp, at: 2, statement) }
+            guard sqlite3_step(statement) == SQLITE_DONE else { throw failure }
+        }
+    }
+
     func bookFolderPath(for scope: ReaderBookGeneration) throws -> String? {
         try withStatement("SELECT relative_path FROM reader_book_folder_files WHERE book_id = ? AND generation = ?") {
             try bind(scope.bookID, at: 1, $0)
