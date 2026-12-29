@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import PDFCatalogCore
 import PDFLabelCore
+import PDFObjectStore
 
 /// Synchronous PDF client for one isolation domain. Public indices are zero-based,
 /// text ranges use UTF-16 and geometry is in unrotated PDF user space.
@@ -34,23 +35,51 @@ public final class PDFDocument {
     private let reference: CGPDFDocument
     private var reader: PDFReadingSnapshot?
     private var pages = [Int: PDFPage]()
-    // Rebuild pending rotations from one base so repeatedly turning a page
+    // Rebuild pending page boxes and rotations from one base so repeatedly turning a page
     // does not accumulate incremental revisions or duplicate widget edits.
-    private var rotationBase: Data?
+    private var geometryBase: Data?
     private var turns = [Int: Int]()
 
-    private func publish(_ base: Data, turns: [Int: Int]) throws {
+    private typealias PageBoxes = [Int: [PDFDisplayBox: CGRect]]
+    private var boxes = PageBoxes()
+
+    private func applying(_ boxes: PageBoxes, to base: Data) throws -> Data {
+        guard !boxes.isEmpty else { return base }
+        let store = try PDFObjectStore(base)
+        guard store.pages.count == pageCount else { throw PDFUnsupported("page count changed") }
+        for (number, changes) in boxes {
+            try Task.checkCancellation()
+            let ref = store.pages[number - 1]
+            var fields = try require(store.object(ref).dictionary)
+            var patch = [String: Data]()
+            for (box, rect) in changes {
+                if rect == .zero {
+                    fields.removeValue(forKey: box.key)
+                } else {
+                    let values = try [rect.minX, rect.minY, rect.maxX, rect.maxY].map(numberString)
+                    patch[box.key] = Data("[\(values.joined(separator: " "))]".utf8)
+                }
+            }
+            try store.replace(ref, with: PDFObjectStore.encode(fields, replacing: patch))
+        }
+        return try store.export()
+    }
+
+    private func publish(_ base: Data, turns: [Int: Int], boxes: PageBoxes) throws {
+        let boxed = try applying(boxes, to: base)
         let edits = turns.sorted { $0.key < $1.key }.map {
             PDFEdit(page: $0.key, action: .rotate(quarterTurns: $0.value))
         }
-        let bytes = try edits.isEmpty ? base : PDFEditingDocument.applying(edits, to: base, calculation: nil)
+        let bytes = try edits.isEmpty ? boxed : PDFEditingDocument.applying(edits, to: boxed, calculation: nil)
         let snapshot = try PDFReadingSnapshot(data: bytes)
         guard snapshot.count == pageCount else { throw PDFUnsupported("page count changed") }
         // Resolve everything before updating live pages. Selections, links and
         // annotations retain the original Swift page objects in user space.
         let bindings = try pages.values.map { ($0, try snapshot.source($0.index + 1)) }
         try Task.checkCancellation()
-        rotationBase = turns.isEmpty ? nil : base
+        for number in boxes.keys { _ = try snapshot.geometry(number) }
+        geometryBase = turns.isEmpty && boxes.isEmpty ? nil : base
+        self.boxes = boxes
         self.turns = turns
         source = bytes
         reader = snapshot
@@ -70,16 +99,30 @@ public final class PDFDocument {
         var pending = turns
         let value = (pending[number, default: 0] + delta + 4) % 4
         pending[number] = value == 0 ? nil : value
-        try publish(rotationBase ?? source, turns: pending)
+        try publish(geometryBase ?? source, turns: pending, boxes: boxes)
+    }
+
+    fileprivate func setBounds(_ rect: CGRect, for box: PDFDisplayBox, on page: PDFPage) throws {
+        guard allowsDocumentChanges else { throw PDFReadOnly() }
+        if rect == .zero {
+            guard box != .mediaBox else { throw PDFUnsupported("required media box") }
+        } else {
+            guard rect.width > 0, rect.height > 0, max(rect.width, rect.height) < 1e6,
+                  box == .mediaBox || rect.intersects(page.bounds(for: .mediaBox))
+            else { throw PDFUnsupported("page bounds") }
+        }
+        var pending = boxes
+        pending[page.index + 1, default: [:]][box] = rect
+        try publish(geometryBase ?? source, turns: turns, boxes: pending)
     }
 
     func updateWidget(_ edit: PDFEdit) throws {
         guard !isEncrypted, let reader else { throw PDFReadOnly() }
         let inspection = try PDFCatalogInspection(reader.document)
         guard inspection.allowsEditing || inspection.calculation != nil else { throw PDFReadOnly() }
-        let bytes = try PDFEditingDocument.applying([edit], to: rotationBase ?? source,
+        let bytes = try PDFEditingDocument.applying([edit], to: geometryBase ?? source,
                                                      calculation: inspection.calculation)
-        try publish(bytes, turns: turns)
+        try publish(bytes, turns: turns, boxes: boxes)
     }
     fileprivate lazy var labels = (try? PDFPageLabels.display(in: reference)) ?? []
 
@@ -244,6 +287,15 @@ public final class PDFDocument {
 
 public enum PDFDisplayBox: Int, Sendable {
     case mediaBox, cropBox, bleedBox, trimBox, artBox
+    fileprivate var key: String {
+        switch self {
+        case .mediaBox: "MediaBox"
+        case .cropBox: "CropBox"
+        case .bleedBox: "BleedBox"
+        case .trimBox: "TrimBox"
+        case .artBox: "ArtBox"
+        }
+    }
     fileprivate var box: CGPDFBox {
         switch self {
         case .mediaBox: .mediaBox
@@ -291,6 +343,11 @@ public final class PDFPage: NSObject {
     }
     public func bounds(for box: PDFDisplayBox) -> CGRect {
         ref.getBoxRect(box.box).intersection(ref.getBoxRect(.mediaBox))
+    }
+
+    /// Unrotated PDF user coordinates. A zero rectangle removes an optional page box.
+    public func setBounds(_ bounds: CGRect, for box: PDFDisplayBox) {
+        try? document?.setBounds(bounds, for: box, on: self)
     }
 
     public func readingPage() throws -> PDFReadingPage { try reader.text(index + 1) }

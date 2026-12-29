@@ -112,6 +112,11 @@ for writer in PDFKitReference PDFAPIClient; do
     "$bin/PDFKitReference" "$out/stamp-$writer.edited.pdf" --stamp --verify
 done
 echo "Verified named stamps, comments and escaped names with both readers"
+"$bin/PDFKitReference" "$out/boxes-system.pdf" --boxes
+"$bin/PDFAPIClient" "$out/boxes-system.pdf" --boxes --verify
+"$bin/PDFAPIClient" "$out/boxes-client.pdf" --boxes
+"$bin/PDFKitReference" "$out/boxes-client.pdf" --boxes --verify
+echo "Verified reciprocal page boxes, rotation and annotation coordinates"
 "$bin/PDFKitReference" "$out/rotation-system.pdf" --rotation
 "$bin/PDFAPIClient" "$out/rotation-system.pdf" --rotation --verify
 "$bin/PDFAPIClient" "$out/rotation-client.pdf" --rotation

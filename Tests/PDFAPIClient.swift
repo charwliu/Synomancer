@@ -41,6 +41,47 @@ import PDFCore
         return Data(bytes: context.data!, count: 960 * 240)
     }
 
+    static func checkBoxes(_ url: URL, verify: Bool) {
+        let doc = verify ? PDFDocument(url: url)! : PDFDocument(data: fixture())!
+        let page = doc.page(at: 0)!, other = doc.page(at: 1)!
+        let boxes: [(PDFDisplayBox, CGRect)] = [
+            (.mediaBox, CGRect(x: -5, y: -8, width: 220, height: 170)),
+            (.cropBox, CGRect(x: 12, y: 16, width: 170, height: 110)),
+            (.bleedBox, CGRect(x: 14, y: 17, width: 166, height: 108)),
+            (.trimBox, CGRect(x: 16, y: 18, width: 162, height: 106)),
+            (.artBox, CGRect(x: 18, y: 19, width: 158, height: 104))
+        ]
+        let rect = CGRect(x: 32, y: 40, width: 24, height: 30)
+        if !verify {
+            let mark = PDFAnnotation(bounds: rect, forType: .square, withProperties: nil)
+            mark.contents = "Page bounds"
+            page.addAnnotation(mark)
+            page.rotation = 180
+            for (box, frame) in boxes { page.setBounds(frame, for: box) }
+            page.setBounds(.zero, for: .artBox)
+            #if !REFERENCE_PDFKIT
+            precondition(page.bounds(for: .artBox) == page.bounds(for: .cropBox))
+            let removed = PDFDocument(data: doc.dataRepresentation()!)!.page(at: 0)!
+            precondition(!CGPDFDictionaryGetArray(removed.pageRef!.dictionary!, "ArtBox", nil))
+            #endif
+            page.setBounds(boxes[4].1, for: .artBox)
+            page.rotation = 270
+            precondition(doc.page(at: 0) === page && page.annotations.first === mark)
+            #if !REFERENCE_PDFKIT
+            let before = doc.dataRepresentation()!
+            page.setBounds(.zero, for: .mediaBox)
+            page.setBounds(CGRect(x: 800, y: 800, width: 10, height: 10), for: .cropBox)
+            precondition(doc.dataRepresentation() == before)
+            #endif
+            precondition(doc.write(to: url))
+        }
+        for (box, frame) in boxes { precondition(page.bounds(for: box) == frame) }
+        precondition(page.rotation == 270 && page.annotations.first?.bounds == rect)
+        precondition(page.annotations.first?.contents == "Page bounds")
+        precondition(other.bounds(for: .mediaBox) == CGRect(x: 0, y: 0, width: 200, height: 150))
+        precondition(doc.findString("Alpha", withOptions: []).count == 1)
+    }
+
     static func checkRotation(_ url: URL, verify: Bool) {
         let doc = verify ? PDFDocument(url: url)! : PDFDocument(data: fixture())!
         let first = doc.page(at: 0)!, last = doc.page(at: 1)!
@@ -453,6 +494,10 @@ import PDFCore
         }
         if args.contains("--stamp") {
             checkStamp(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
+            return
+        }
+        if args.contains("--boxes") {
+            checkBoxes(output, verify: args.contains("--verify"))
             return
         }
         if args.contains("--rotation") {
