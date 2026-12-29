@@ -340,7 +340,7 @@ extension PDFEditingDocument {
                     let box = mark.bounds
                     fields["Type"] = Data("/Annot".utf8)
                     fields["Subtype"] = Data("/Stamp".utf8)
-                    if mark.isHandwrittenSignature { fields["SignType"] = Data("1".utf8) }
+                    if mark.isHandwrittenSignature { fields["SynoSignType"] = Data("1".utf8) }
                     fields["P"] = Data(id.token.utf8)
                     fields["Rect"] = try Data("[\(pointString(box.origin)) \(pointString(CGPoint(x: box.maxX, y: box.maxY)))]".utf8)
                     fields["F"] = Data("4".utf8)

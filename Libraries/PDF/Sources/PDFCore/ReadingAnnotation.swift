@@ -492,7 +492,7 @@ func isSignatureAnnotation(_ item: Dict) -> Bool {
         var type: CGPDFReal = 0
         return CGPDFDictionaryGetNumber(item, key, &type) && type == 1
     }
-    if marked("SignType") { return true }
+    if marked("SynoSignType") || marked("SignType") { return true }
     if kind == "Ink" { return marked("SynomancerSignature") }
     return name(item, "Name") == "Signature" || marked("ReaddleSignType")
 }

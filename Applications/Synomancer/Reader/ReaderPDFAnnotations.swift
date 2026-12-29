@@ -974,7 +974,8 @@ enum ReaderPDFAnnotations {
             let icon = PDFCore.PDFTextAnnotationIconType(name: pdfName("Name", in: dictionary) ?? "Note")
             style.noteIcon = (icon ?? .note).rawValue
         case .ink:
-            if pdfNumber("SignType", in: dictionary) == 1 || pdfNumber("SynomancerSignature", in: dictionary) == 1 {
+            if pdfNumber("SynoSignType", in: dictionary) == 1 || pdfNumber("SignType", in: dictionary) == 1
+                || pdfNumber("SynomancerSignature", in: dictionary) == 1 {
                 mark.kind = .signature
             }
             mark.paths = rawInkPaths(in: bounds, dictionary: dictionary).flatMap {
@@ -995,8 +996,8 @@ enum ReaderPDFAnnotations {
             style.endLine = ending(1)
         case .stamp:
             let name = pdfName("Name", in: dictionary) ?? "Draft"
-            let signed = name == "Signature" || pdfNumber("SignType", in: dictionary) == 1
-                || pdfNumber("ReaddleSignType", in: dictionary) == 1
+            let signed = name == "Signature" || pdfNumber("SynoSignType", in: dictionary) == 1
+                || pdfNumber("SignType", in: dictionary) == 1 || pdfNumber("ReaddleSignType", in: dictionary) == 1
             setStamp(&mark, name: name, authoredText: string("ReaddleStampText"), signature: signed,
                      color: style.color)
         case .textBox:
@@ -1256,7 +1257,7 @@ enum ReaderPDFAnnotations {
             mark.noteStyle = .init(color: style.color)
         case .highlight, .underline, .strikeOut, .squiggly:
             mark.markupColor = style.color
-        case .ink:
+        case .ink, .signature:
             mark.penStyle = .init(width: style.lineWidth ?? 2, color: style.color)
         case .rectangle, .ellipse, .arrow:
             let ends: ReaderPDFShapeStyle.Ends = style.endLine == 0 ? .none : .arrow
@@ -1266,7 +1267,7 @@ enum ReaderPDFAnnotations {
             mark.textStyle = imported.textStyle ?? .init(fontName: style.fontName, size: style.fontSize ?? 12,
                                                           foreground: style.fontColor)
             mark.callout = imported.callout
-        case .stamp, .signature: return nil
+        case .stamp: return nil
         }
         return mark.hasValidGeometry ? mark : nil
     }

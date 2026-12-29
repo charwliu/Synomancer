@@ -18,8 +18,14 @@ extension PDFObjectStore {
                 guard fields["Subtype"]?.name == "Stamp", let ap = fields["AP"],
                       try source.dictionary(ap)["N"] != nil else { throw PDFObjectError.invalid }
                 var artwork = ["AP": try copier.copy(ap)]
-                for key in ["Name", "AS", "SignType", "ReaddleSignType", "ReaddleStampText"] {
+                for key in ["Name", "AS", "SynoSignType", "ReaddleSignType", "ReaddleStampText"] {
                     if let field = fields[key] { artwork[key] = try copier.copy(field) }
+                }
+                // Migrate the old local flag when creating a detached stamp.
+                // Keep the original Readdle metadata for round trips.
+                if artwork["SynoSignType"] == nil, let legacy = fields["SignType"],
+                   try source.resolve(legacy).integer == 1 {
+                    artwork["SynoSignType"] = Data("1".utf8)
                 }
                 result[id] = artwork
             }

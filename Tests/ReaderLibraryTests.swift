@@ -9756,6 +9756,8 @@ struct ReaderLibraryTests {
                 if mark.isHandwrittenSignature {
                     var value: CGPDFInteger = 0
                     signed = CGPDFDictionaryGetInteger(dictionary, "ReaddleSignType", &value) && value == 1
+                    precondition(CGPDFDictionaryGetInteger(dictionary, "SynoSignType", &value) && value == 1)
+                    precondition(!CGPDFDictionaryGetInteger(dictionary, "SignType", &value))
                 }
             }
             precondition(signed && recovered == Set(movedMarks.map(\.id)))

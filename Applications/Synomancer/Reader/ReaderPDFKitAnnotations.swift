@@ -507,7 +507,7 @@ extension ReaderPDFAnnotations {
                 .filter {
                     let geometry = $0.mark.callout != nil || $0.mark.vertexShape != nil || $0.mark.shapeStyle?.cloud != nil
                     if geometry { return includesShapeGeometry }
-                    return !drawingsOnly || $0.mark.kind == .stamp || $0.mark.kind == .ink
+                    return !drawingsOnly || $0.mark.kind == .stamp || $0.mark.kind == .ink || $0.mark.kind == .signature
                 }
             guard !candidates.isEmpty else { continue }
             let reference = original?.page(at: originalIndex).map {
@@ -576,10 +576,17 @@ extension ReaderPDFAnnotations {
                                  createdAt: creation ?? annotation.modificationDate ?? Date(timeIntervalSince1970: 0),
                                  libraryGeneration: scope.number == 0 ? nil : scope.number, nativeOriginID: origin,
                                  modifiedAt: annotation.modificationDate)
+        func marked(_ key: String) -> Bool {
+            let value = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/" + key)) as? NSNumber
+            return value?.doubleValue == 1
+        }
         switch kind {
         case .highlight, .underline, .strikeOut, .squiggly:
             mark.quadrilateralPoints = annotation.quadrilateralPoints?.map { pagePoint(point(from: $0), in: bounds) }
         case .ink:
+            if marked("SynoSignType") || marked("SignType") || marked("SynomancerSignature") {
+                mark.kind = .signature
+            }
             if legacyInk {
                 guard let strokes = annotation.paths, !strokes.isEmpty, strokes.count <= 64 else { return nil }
                 var points: [[CGPoint]] = []
@@ -599,8 +606,7 @@ extension ReaderPDFAnnotations {
         case .stamp:
             let name = annotation.stampName?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? "Draft"
             let authoredText = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleStampText")) as? String
-            let signType = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleSignType")) as? NSNumber
-            let signature = signType?.intValue == 1
+            let signature = name == "Signature" || marked("SynoSignType") || marked("SignType") || marked("ReaddleSignType")
             setStamp(&mark, name: name, authoredText: authoredText, signature: signature,
                      color: components(annotation.color))
         default:
@@ -730,6 +736,9 @@ extension ReaderPDFAnnotations {
             annotation = text
         } else {
             annotation = PDFAnnotation(bounds: bounds, forType: subtype, withProperties: nil)
+        }
+        if mark.isHandwrittenSignature {
+            _ = annotation.setValue(NSNumber(value: 1), forAnnotationKey: PDFAnnotationKey(rawValue: "/SynoSignType"))
         }
         annotation.shouldPrint = true
         annotation.userName = mark.author ?? "Synomancer"

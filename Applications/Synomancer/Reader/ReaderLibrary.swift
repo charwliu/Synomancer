@@ -2832,7 +2832,8 @@ actor ReaderLibrary {
             checking(.drawing)
             do {
                 if mark.nativeOriginID != nil {
-                    guard !mark.isHandwrittenSignature || artwork[mark.id] != nil else {
+                    // Ink signatures carry their own paths. Only stamp signatures need imported artwork.
+                    guard mark.kind != .stamp || !mark.isHandwrittenSignature || artwork[mark.id] != nil else {
                         return try declined(.conversion(page, mark.kind, .signature))
                     }
                     item = try ReaderPDFAnnotations.rebuiltSnapshot(mark, page: page)
