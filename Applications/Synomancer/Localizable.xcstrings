@@ -15931,6 +15931,16 @@
         }
       }
     },
+    "Show Folder in Files" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在“文件”中显示所在文件夹"
+          }
+        }
+      }
+    },
     "Show Image Controls" : {
       "localizations" : {
         "zh-Hans" : {

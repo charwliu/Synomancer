@@ -367,23 +367,50 @@ struct ReaderPDFVersionsView: View {
     }
 }
 
-#if os(macOS)
 struct ReaderRevealFileButton: View {
     let reveal: () -> Void
+    #if os(macOS)
+    private let title: LocalizedStringKey = "Show in Finder"
+    #else
+    private let title: LocalizedStringKey = "Show Folder in Files"
+    #endif
 
     var body: some View {
-        Button("Show in Finder", systemImage: "arrow.right.circle.fill", action: reveal)
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("Show in Finder")
+        Button(action: reveal) {
+            Label(title, systemImage: "arrow.right.circle.fill")
+                .labelStyle(.iconOnly)
+                #if os(iOS)
+                .frame(minWidth: 32, minHeight: 32)
+                .contentShape(Rectangle())
+                #endif
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help(title)
     }
 }
-#endif
 
 struct ReaderBookFilePath: View {
     let url: URL
     let state: ReaderBookFolder.Availability.State
+    #if os(iOS)
+    @State private var browsing = false
+    @State private var directory: ReaderImportSource?
+
+    private func revealFolder() {
+        let folder = ReaderImportSource(url.deletingLastPathComponent())
+        directory = folder
+        // Files accepts a folder URL on supported systems. Keep the system
+        // picker as a fallback, separate from the flows that rebind originals.
+        var components = URLComponents(url: folder.url, resolvingAgainstBaseURL: true)
+        components?.scheme = "shareddocuments"
+        guard let target = components?.url else { browsing = true; return }
+        UIApplication.shared.open(target) { opened in
+            if opened { directory = nil }
+            else { browsing = true }
+        }
+    }
+    #endif
 
     var body: some View {
         HStack(alignment: .lastTextBaseline, spacing: 4) {
@@ -393,6 +420,13 @@ struct ReaderBookFilePath: View {
             #if os(macOS)
             if url.isFileURL, state == .verified || state == .changed || state == .download {
                 ReaderRevealFileButton { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+            #elseif os(iOS)
+            if url.isFileURL, state == .verified {
+                ReaderRevealFileButton(reveal: revealFolder)
+                    .fileImporter(isPresented: $browsing, allowedContentTypes: [.item]) { _ in }
+                    .fileDialogDefaultDirectory(directory?.url)
+                    .onChange(of: browsing) { if !browsing { directory = nil } }
             }
             #endif
         }
