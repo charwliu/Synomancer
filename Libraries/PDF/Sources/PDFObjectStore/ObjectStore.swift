@@ -93,7 +93,6 @@ package final class PDFObjectStore {
             }
             let fields = try directory(at: current)
             guard permissionsOnly || fields["Encrypt"] == nil else { throw PDFObjectError.protectedDocument }
-            guard fields["XRefStm"] == nil else { throw PDFObjectError.unsupported }
             trailer.merge(fields) { recent, _ in recent }
             if let prev = fields["Prev"] {
                 guard let n = prev.integer else { throw PDFObjectError.invalid }
@@ -172,12 +171,14 @@ package final class PDFObjectStore {
         return source[header.cursor..<first].allSatisfy { [0, 9, 10, 12, 13, 32].contains($0) }
     }
 
-    private func directory(at offset: Int) throws -> PDFDictionary {
+    private func directory(at offset: Int, supplement: Bool = false) throws -> PDFDictionary {
         var scanner = PDFScanner(bytes: source, cursor: offset)
         let first = try scanner.token()
         // Some classic trailers retain /Type /XRef after conversion.
         if offset == previous { usesXRefStream = first != "xref" }
         if first == "xref" {
+            guard !supplement else { throw PDFObjectError.invalid }
+            var table = [Int: Location]()
             while true {
                 let head = try scanner.token()
                 if head == "trailer" { break }
@@ -190,15 +191,32 @@ package final class PDFObjectStore {
                     let generation = try integer(scanner.token())
                     let flag = try scanner.token()
                     guard generation <= 65535, flag == "n" || flag == "f" else { throw PDFObjectError.invalid }
-                    if locations[n] == nil { locations[n] = flag == "n" ? .direct(position, generation) : .free }
+                    if locations[n] == nil, table[n] == nil {
+                        table[n] = flag == "n" ? .direct(position, generation) : .free
+                    }
                 }
             }
-            guard let d = try scanner.value().dictionary else { throw PDFObjectError.invalid }
+            guard var d = try scanner.value().dictionary else { throw PDFObjectError.invalid }
+            // Newer revisions win over both parts of a hybrid section. Within
+            // this revision the stream overrides classic placeholders, including
+            // free entries for compressed objects. Only the table owns /Prev.
+            if let pointer = d.removeValue(forKey: "XRefStm") {
+                guard let position = pointer.integer, position > 0, position < offset,
+                      let size = d["Size"]?.integer else { throw PDFObjectError.invalid }
+                let extra = try directory(at: position, supplement: true)
+                guard let streamSize = extra["Size"]?.integer, streamSize <= size,
+                      extra["Encrypt"] == nil,
+                      extra["Root"] == nil || (extra["Root"]?.reference != nil &&
+                          extra["Root"]?.reference == d["Root"]?.reference)
+                else { throw PDFObjectError.unsupported }
+            }
+            if locations.isEmpty { locations = table }
+            else { locations.merge(table) { recent, _ in recent } }
             return d
         }
         _ = try integer(first)
         guard try integer(scanner.token()) == 0, try scanner.token() == "obj",
-            let d = try scanner.value().dictionary, d["Type"]?.name == "XRef",
+            let d = try scanner.value().dictionary, d["Type"]?.name == "XRef", d["XRefStm"] == nil,
             let size = d["Size"]?.integer, (1...10_000_000).contains(size),
             let widths = d["W"]?.array, widths.count == 3
         else { throw PDFObjectError.invalid }

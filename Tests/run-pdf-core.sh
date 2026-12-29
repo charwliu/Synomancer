@@ -39,6 +39,10 @@ qpdf --check "$work/order.pdf"
 "$bin" "$work/insert.pdf" --insert
 "$bin" "$work/insert.pdf" --insert --verify
 qpdf --check "$work/insert.pdf"
+"$bin" "$work/hybrid.pdf" --hybrid
+"$bin" "$work/hybrid.pdf" --hybrid --verify
+qpdf --check "$work/hybrid.source.pdf"
+qpdf --check "$work/hybrid.pdf"
 "$bin" "$work/attributes.pdf" --attributes
 "$bin" "$work/attributes.pdf" --attributes --verify
 qpdf --check "$work/attributes.pdf"

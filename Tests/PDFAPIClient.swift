@@ -836,6 +836,61 @@ import PDFCore
         }
     }
 
+    // Object 3 is omitted or marked free in the table and lives inside object 4.
+    // Saving the page creates a newer direct definition that must take priority.
+    static func hybridFixture(placeholder: Bool = false, streamEntries: String = "") -> Data {
+        var data = Data("%PDF-1.7\n".utf8)
+        var table = "xref\n0 \(placeholder ? 6 : 3)\n0000000000 65535 f \n"
+        func object(_ number: Int, _ value: String) {
+            table += String(format: "%010d 00000 n \n", data.count)
+            data.append(Data("\(number) 0 obj\n\(value)\nendobj\n".utf8))
+        }
+        object(1, "<< /Type /Catalog /Pages 2 0 R >>")
+        object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        table += placeholder ? "0000000000 00000 f \n" : "4 2\n"
+        let page = "3 0 << /Type /Page /Parent 2 0 R /MediaBox [0 0 240 320] /Resources <<>> >>"
+        object(4, "<< /Type /ObjStm /N 1 /First 4 /Length \(page.utf8.count) >>\nstream\n\(page)\nendstream")
+        let supplement = data.count
+        object(5, "<< /Type /XRef /Size 6 /Index [3 1] /W [1 1 1] /Length 3 \(streamEntries) >>\nstream\n\u{2}\u{4}\u{0}\nendstream")
+        data.append(Data("\(table)trailer\n<< /Size 6 /Root 1 0 R /XRefStm \(supplement) >>\nstartxref\n\(data.count)\n%%EOF\n".utf8))
+        return data
+    }
+
+    static func checkHybrid(_ output: URL, verify: Bool) throws {
+        #if !REFERENCE_PDFKIT
+        if !verify {
+            let source = hybridFixture()
+            try source.write(to: output.deletingPathExtension().appendingPathExtension("source.pdf"))
+            let document = PDFDocument(data: source)!
+            let page = document.page(at: 0)!
+            let mark = PDFAnnotation(bounds: CGRect(x: 20, y: 30, width: 40, height: 50),
+                                     forType: .square, withProperties: nil)
+            mark.contents = "First"
+            page.addAnnotation(mark)
+            let first = try document.serialized()
+            precondition(first.starts(with: source))
+            let edited = PDFDocument(data: first)!
+            let copy = edited.page(at: 0)!
+            precondition(copy.annotations.first?.contents == "First")
+            copy.annotations[0].contents = "Revised"
+            copy.rotation = 90
+            let second = try edited.serialized()
+            precondition(second.starts(with: first))
+            try second.write(to: output)
+            let expanded = try PDFEditingDocument.insertingBlank(hybridFixture(placeholder: true), after: 1)
+            precondition(PDFDocument(data: expanded)?.pageCount == 2)
+            for entry in ["/XRefStm 1", "/Root 2 0 R", "/Encrypt 4 0 R"] {
+                let invalid = hybridFixture(streamEntries: entry)
+                precondition((try? PDFEditingDocument.insertingBlank(invalid, after: 1)) == nil)
+            }
+        }
+        #endif
+        let reopened = PDFDocument(url: output)!
+        let page = reopened.page(at: 0)!
+        precondition(reopened.pageCount == 1 && page.rotation == 90)
+        precondition(page.annotations.count == 1 && page.annotations.first?.contents == "Revised")
+    }
+
     static func main() {
         #if METAL_PDF_CLIENT
         PDFMetalDocument.installPageDrawing()
@@ -844,6 +899,10 @@ import PDFCore
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--hybrid") {
+            try! checkHybrid(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--popup") {
             checkPopup(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
             return

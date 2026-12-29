@@ -127,6 +127,10 @@ echo "Verified named stamps, comments and escaped names with both readers"
 "$bin/PDFAPIClient" "$out/insert-system.pdf" --insert --verify
 "$bin/PDFAPIClient" "$out/insert-client.pdf" --insert
 "$bin/PDFKitReference" "$out/insert-client.pdf" --insert --verify
+"$bin/PDFAPIClient" "$out/hybrid.pdf" --hybrid
+"$bin/PDFKitReference" "$out/hybrid.pdf" --hybrid --verify
+qpdf --check "$out/hybrid.source.pdf"
+qpdf --check "$out/hybrid.pdf"
 "$bin/PDFKitReference" "$out/attributes-system.pdf" --attributes
 "$bin/PDFAPIClient" "$out/attributes-system.pdf" --attributes --verify
 "$bin/PDFAPIClient" "$out/attributes-client.pdf" --attributes
