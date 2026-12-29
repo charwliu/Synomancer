@@ -14,6 +14,7 @@ import AppKit
 
 extension EnvironmentValues {
     @Entry var readerPDFTabID: String? = nil
+    @Entry var readerSavedPDF: @MainActor (URL, UUID) -> Void = { _, _ in }
 }
 
 struct ReaderPDFEditorHandle: Equatable, Sendable {
@@ -876,6 +877,15 @@ struct ReaderLibraryView: View {
                         let isActive = selection == .book(book.id)
                         readingPane(book)
                             .environment(\.readerPDFTabID, book.id)
+                            .environment(\.readerSavedPDF, { url, revision in
+                                guard ReaderLibraryPresentation.open(url, using: openWindow) else { return }
+                                // Never close a comparison or a different tab after an asynchronous write.
+                                let panes = editors(in: book.id, comparison: nil)
+                                guard selection == .book(book.id),
+                                      readingTabs.books.contains(where: { $0.id == book.id && $0.comparison == .none }),
+                                      panes.count == 1, panes.first?.revision == revision else { return }
+                                readingTabs.close(book.id)
+                            })
                             .readerPresentationBoundary()
                             .environment(\.readerTabIsActive, isActive)
                             .environment(\.readerHandoffInbox, isActive ? handoffInbox : nil)

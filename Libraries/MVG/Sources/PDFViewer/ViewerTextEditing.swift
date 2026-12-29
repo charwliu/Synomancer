@@ -334,7 +334,7 @@ struct ViewerTextProperties: View {
     }
 
     private var pendingChange: Change? {
-        guard let draft = edit.draft, let original = draft.original, !edit.text.isEmpty,
+        guard !model.choosingSaveDestination, let draft = edit.draft, let original = draft.original, !edit.text.isEmpty,
               edit.text != (original.contents ?? "") || edit.format != draft.initial else { return nil }
         return Change(page: draft.page, slot: original.id, text: edit.text, format: edit.format)
     }

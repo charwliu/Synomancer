@@ -129,6 +129,7 @@ struct ReaderBookView: View {
     @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @AppStorage("reader.pdf.independentDisplayMode") private var pdfMode = PDFDisplayMode.singlePageContinuous
     @AppStorage("reader.pdf.showsFirstPageAlone") private var pdfCover = false
+    @Environment(\.readerSavedPDF) private var savedPDF
     @Environment(\.readerPDFPane) private var pdfPane
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @State private var independentBook: ReaderBook?
@@ -226,6 +227,29 @@ struct ReaderBookView: View {
         }
     }
 
+    private func savingPDF(_ viewer: PDFViewer, book: ReaderBook, store: ReaderLibrary) -> PDFViewer {
+        let name = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–")
+        #if os(macOS)
+        return viewer.savingAs(name: name, choose: {
+            let panel = NSSavePanel()
+            panel.allowedContentTypes = [.pdf]
+            panel.nameFieldStringValue = name + ".pdf"
+            guard panel.runModal() == .OK, let url = panel.url else { return nil }
+            if ReaderLibraryPresentation.existingReader(ReaderWindow.fileID(url)) != nil {
+                throw CocoaError(.fileWriteFileExists, userInfo: [
+                    NSLocalizedDescriptionKey: String(appLocalized: "The destination PDF is already open.")
+                ])
+            }
+            return url
+        }, write: { url, data, count in
+            _ = try await store.saveReadingPDF(data, book: book, revisionID: book.pdfRevisionID,
+                                              pageCount: count, destination: url, copyOnly: true)
+        }, opened: savedPDF)
+        #else
+        return viewer.savingAs(name: name, opened: savedPDF)
+        #endif
+    }
+
     @ViewBuilder private func pdfReader(file: URL, book: ReaderBook) -> some View {
         // Library notifications may change the selected revision while a
         // document is dirty. Keep reads and writes bound to the opened edition.
@@ -279,7 +303,7 @@ struct ReaderBookView: View {
                     }.padding(.top, 8)
                 }
                 .savingExcerpts(excerptHandler(book: book, file: file))
-            let configured = preview ? viewer : viewer.paragraphEditor(ReaderPDFBodyText.inlineTarget)
+            let configured = preview ? viewer : savingPDF(viewer, book: book, store: store).paragraphEditor(ReaderPDFBodyText.inlineTarget)
                 .annotationParagraphs(ReaderPDFBodyText.markupParagraphs)
                 .readerWorkspace { ReaderPDFWorkspace(content: $0, book: book, external: store.opensExternalFile) }
                 .hostedInTab(

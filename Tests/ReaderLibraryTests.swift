@@ -9303,7 +9303,13 @@ struct ReaderLibraryTests {
         for (library, item, target) in [(managed, book, managedURL), (linked, linkedBook, linkedURL),
                                         (direct.library, direct.book, url)] {
             let copy = root.appending(path: UUID().uuidString + ".pdf")
-            let destination = try await library.saveReadingPDF(edited, book: item, revisionID: nil, pageCount: 1, destination: copy)
+            do {
+                _ = try await library.saveReadingPDF(edited, book: item, revisionID: nil, pageCount: 1,
+                                                     destination: target, copyOnly: true)
+                preconditionFailure("Save As must not overwrite the current PDF")
+            } catch let error as CocoaError where error.code == .fileWriteFileExists {}
+            let destination = try await library.saveReadingPDF(edited, book: item, revisionID: nil, pageCount: 1,
+                                                               destination: copy, copyOnly: true)
             precondition(destination == copy)
             let copyData = try Data(contentsOf: copy)
             let before = try Data(contentsOf: target)

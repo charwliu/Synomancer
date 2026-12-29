@@ -284,7 +284,7 @@ struct ReaderNarratedPDF: View {
         #if os(macOS)
         actions.desktop[.flattened] = commands[.exportFlattened]
         #endif
-        actions.export = commands[.saveAs]
+        actions.export = commands[.exportCopy]
         if commands[.readPage] != nil || speech.isReading(for: session) {
             actions.reading = ReaderSpeechActions(sessionID: session, readHere: commands[.readPage],
                                                   readSelection: commands[.readSelection])

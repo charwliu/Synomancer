@@ -7,11 +7,12 @@ struct ViewerLink: View {
     let box: CGRect
     let existing: PDFReadingAnnotation?
     let close: () -> Void
-    @State private var address = ""
+    @Binding var address: String
+    private var destination: PDFReadingLink? { Self.resolve(address, pages: model.current?.reader.count ?? 0) }
 
-    private var destination: PDFReadingLink? {
+    static func resolve(_ address: String, pages: Int) -> PDFReadingLink? {
         let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let number = Int(value), number > 0, number <= (model.current?.reader.count ?? 0) {
+        if let number = Int(value), number > 0, number <= pages {
             return .page(number)
         }
         guard let url = URL(string: value), PDFReadingLink.allowed(url) else { return nil }

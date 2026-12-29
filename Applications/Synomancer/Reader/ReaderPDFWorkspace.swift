@@ -581,6 +581,18 @@ struct ReaderPDFWorkspace: View {
                 .help("AI")
                 .accessibilityIdentifier("ReaderPDFAI")
             }
+            #if os(iOS)
+            if content.shareData != nil {
+                Menu {
+                    Button("Save", systemImage: "square.and.arrow.down") { content.save?() }
+                        .disabled(content.save == nil).keyboardShortcut("s")
+                    Button("Save As…", systemImage: "doc.on.doc") { content.saveAs?() }
+                        .disabled(content.saveAs == nil).keyboardShortcut("s", modifiers: [.command, .shift])
+                } label: {
+                    Label("Save", systemImage: "square.and.arrow.down")
+                }
+            }
+            #endif
             content.speechTools.disabled(content.editingProperties)
             if let bytes = content.shareData {
                 let name = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–")

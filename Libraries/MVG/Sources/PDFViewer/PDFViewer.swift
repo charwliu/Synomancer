@@ -12,7 +12,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
 /// before dismissing a tab, including after an asynchronous save.
 public struct PDFViewerCommands: Sendable, Equatable {
     public enum Command: Sendable {
-        case save, saveAs, exportFlattened, undo, redo, find, pages, highlight, readPage, readSelection
+        case save, saveAs, exportCopy, exportFlattened, undo, redo, find, pages, highlight, readPage, readSelection
     }
     public typealias Action = @MainActor () -> Void
     public let revision: UUID
@@ -333,6 +333,26 @@ private struct ViewerScroll: Equatable {
     #endif
     @State private var scope = UUID()
     @State private var exporting = false
+    @State private var linkAddress = ""
+    @State private var saving = false
+    @State private var exportingAs: UUID?
+    private var saveName: String?
+    private var savedAs: (@MainActor (URL, UUID) -> Void)?
+    private var choosePDF: (@MainActor () throws -> URL?)?
+    private var writePDFCopy: (@MainActor (URL, Data, Int) async throws -> Void)?
+
+    /// The document host can coordinate Save As and switch readers. The
+    /// system exporter remains available for standalone viewers and Files.
+    public func savingAs(name: String, choose: (@MainActor () throws -> URL?)? = nil,
+                         write: (@MainActor (URL, Data, Int) async throws -> Void)? = nil,
+                         opened: @escaping @MainActor (URL, UUID) -> Void) -> Self {
+        var viewer = self
+        viewer.saveName = name
+        viewer.choosePDF = choose
+        viewer.writePDFCopy = write
+        viewer.savedAs = opened
+        return viewer
+    }
     @State private var flattenPrompt: UUID?
     @State private var flattenRequest: UUID?
     @State private var flattened: PDFCopy?
@@ -355,6 +375,10 @@ private struct ViewerScroll: Equatable {
     }
     @State private var confirming = false
     @State private var confirmingWrite = false
+    private func toolbarSave() {
+        if workspace == nil { confirmingWrite = true }
+        else { commands?[.save]?() }
+    }
     @State private var confirmingLibrary = false
     private struct PageInspector: Identifiable {
         enum Kind { case objects, images, corrections }
@@ -582,6 +606,8 @@ private struct ViewerScroll: Equatable {
         }
 
         public var busy: Bool { document.viewer.model.operation }
+        public var save: PDFViewerCommands.Action? { document.viewer.commands?[.save] }
+        public var saveAs: PDFViewerCommands.Action? { document.viewer.commands?[.saveAs] }
         public var activeStamp: (page: Int, item: PDFReadingAnnotation)? {
             guard document.revision.canEditPages, let (page, item) = document.viewer.model.active,
                   item.supportsEditing, item.kind == "Stamp" || item.isHandwrittenSignature else { return nil }
@@ -763,13 +789,99 @@ private struct ViewerScroll: Equatable {
         }
     }
 
+    private var pendingSaveEdit: PDFEdit? {
+        guard let current = model.current else { return nil }
+        if let (page, box) = model.linkBox {
+            guard let target = ViewerLink.resolve(linkAddress, pages: current.reader.count) else { return nil }
+            return PDFEdit(page: page, action: .link(in: box, to: target))
+        }
+        guard let (page, item) = model.active else { return nil }
+        if item.kind == "Link" {
+            guard let target = ViewerLink.resolve(linkAddress, pages: current.reader.count),
+                  target != item.link else { return nil }
+            return PDFEdit(page: page, action: .retarget(index: item.id, to: target))
+        }
+        if let field = item.field {
+            guard field.type == "Tx", !field.password,
+                  current.editor?.formInputs?.contains(field.name) ?? !field.readOnly,
+                  model.draft != (field.value ?? item.contents ?? "") else { return nil }
+            return PDFEdit(page: page, action: .setText(index: item.id, value: model.draft))
+        }
+        return inspectorValues == nil ? nil : pendingEdit(item, page: page)
+    }
+
+    private var hasSaveDraft: Bool {
+        if let target = floatingTarget {
+            return model.noteColor != nil || model.draft != (target.item?.contents ?? "")
+        }
+        return !model.inlineEdit.canLeaveForAnnotation || pendingSaveEdit != nil
+    }
+
+    private func finishSaveDraft() {
+        if model.inlineEdit.draft != nil {
+            model.inlineEdit.save(model)
+        } else if let target = floatingTarget {
+            target.finish(model, close: closeNote)
+        } else if let edit = pendingSaveEdit {
+            model.cancelStyle()
+            model.edit([edit])
+        } else {
+            closeNote()
+        }
+    }
+
+    private func requestSave(asCopy: Bool, revision: UUID) {
+        guard model.current?.id == revision, !model.operation, !saving, !exporting else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                var destination: URL?
+                if asCopy, let choosePDF {
+                    // A modal panel can run the debounce tasks for text and
+                    // properties. Resume them on cancellation, never write
+                    // the original while the destination is being chosen.
+                    model.choosingSaveDestination = true
+                    defer {
+                        model.choosingSaveDestination = false
+                        if destination == nil, let (page, item) = model.active, inspectorValues != nil {
+                            model.scheduleStyle(pendingEdit(item, page: page), page: page, slot: item.id)
+                        }
+                    }
+                    destination = try choosePDF()
+                    guard destination != nil else { return }
+                }
+                guard model.current?.id == revision,
+                      let prepared = await model.prepareSave(finishSaveDraft) else { return }
+                if !asCopy {
+                    await model.save()
+                } else if let destination, let writePDFCopy {
+                    try await writePDFCopy(destination, prepared.copy.data, prepared.reader.count)
+                    completeSaveAs(destination, revision: prepared.id)
+                } else {
+                    exportingAs = prepared.id
+                    exporting = true
+                }
+            } catch { model.error = error.localizedDescription }
+        }
+    }
+
+    private func completeSaveAs(_ url: URL, revision: UUID) {
+        guard model.current?.id == revision else { return }
+        // A split pane can remain on the source. Its disk baseline and
+        // unsaved changes still belong to that file.
+        if let savedAs { savedAs(url, revision) }
+        else { model.dirty = false }
+    }
+
     private var commands: PDFViewerCommands? {
         guard let current = model.current else { return nil }
         let id = current.id
-        let blocked = model.operation || exporting || importingFile || stampTarget != nil
+        let presenting = model.operation || saving || exporting || importingFile || stampTarget != nil
             || flattenPrompt != nil || flattenRequest != nil || flattened != nil
             || resizeRequest != nil || inspector != nil || showPages || showRedaction || confirming || confirmingWrite
-            || confirmingLibrary || !model.canClose(revision: id, discarding: true)
+            || confirmingLibrary || model.movingAnnotation || model.inlineEdit.loading
+        let blocked = presenting || !model.canClose(revision: id, discarding: true)
         let live: @MainActor (Bool) -> Bool = { [weak model] discard in
             !blocked && model?.canClose(revision: id, discarding: discard) == true
         }
@@ -778,6 +890,15 @@ private struct ViewerScroll: Equatable {
             guard live(true), let model else { return false }
             return await model.saveForClose(revision: id)
         })
+        // A selected annotation blocks closing, but should not disable Save.
+        if !presenting, current.editor != nil, model.textBox == nil, reviewDraft == nil, replyDraft == nil,
+           (model.linkBox == nil && model.active?.1.kind != "Link") ||
+            ViewerLink.resolve(linkAddress, pages: current.reader.count) != nil {
+            result.actions[.saveAs] = { requestSave(asCopy: true, revision: id) }
+            if model.canSaveInPlace && (model.canWrite || hasSaveDraft) {
+                result.actions[.save] = { requestSave(asCopy: false, revision: id) }
+            }
+        }
         guard !blocked else { return result }
         func add(_ key: PDFViewerCommands.Command, _ action: @escaping @MainActor () -> Void) {
             result.actions[key] = { if live(true) { action() } }
@@ -798,9 +919,8 @@ private struct ViewerScroll: Equatable {
             }
         }
         if current.editor != nil {
-            add(.saveAs) { exporting = true }
+            add(.exportCopy) { exporting = true }
             if current.canEditPages { add(.exportFlattened) { flattenPrompt = id } }
-            if model.canWrite { add(.save) { if model.canWrite { confirmingWrite = true } } }
             if current.canUndo { add(.undo) { model.undo() } }
             if current.canRedo { add(.redo) { model.redo() } }
         }
@@ -840,7 +960,7 @@ private struct ViewerScroll: Equatable {
             }
             if let revision = model.current {
                 documentWorkspace(revision)
-                    .disabled(model.operation)
+                    .disabled(model.operation || saving || exporting)
                     .background(flattenedExporter)
                     .fileImporter(isPresented: $importingFile, allowedContentTypes: importTypes) { result in
                         guard let target = importTarget, target.revision == model.current?.id else { return }
@@ -858,14 +978,17 @@ private struct ViewerScroll: Equatable {
                         }
                     }
                     .fileExporter(
-                        isPresented: $exporting, document: revision.copy, contentType: .pdf,
-                        defaultFilename: file.deletingPathExtension().lastPathComponent + "-edited"
+                        isPresented: $exporting, document: revision.copy, contentTypes: [.pdf],
+                        defaultFilename: exportingAs == nil ? file.deletingPathExtension().lastPathComponent + "-edited" : saveName
                     ) { result in
+                        defer { exportingAs = nil }
                         switch result {
-                        case .success: if model.current?.id == revision.id { model.dirty = false }
+                        case .success(let url):
+                            if let id = exportingAs { completeSaveAs(url, revision: id) }
+                            else if workspace == nil, model.current?.id == revision.id { model.dirty = false }
                         case .failure(let e): model.error = e.localizedDescription
                         }
-                    }
+                    } onCancellation: { exportingAs = nil }
             } else if let unlock = model.unlock {
                 VStack(spacing: 12) {
                     Label("Locked PDF", systemImage: "lock").font(.headline)
@@ -1622,8 +1745,8 @@ private struct ViewerScroll: Equatable {
                         stampMenu(revision, signature: false)
                     }
                     if access != nil {
-                        Button("Save Form Changes", systemImage: "checkmark.square") { confirmingWrite = true }
-                            .disabled(!model.canWrite)
+                        Button("Save Form Changes", systemImage: "checkmark.square") { toolbarSave() }
+                            .disabled(workspace == nil ? !model.canWrite : commands?[.save] == nil)
                     }
                 }
             #if os(macOS)
@@ -1702,15 +1825,19 @@ private struct ViewerScroll: Equatable {
                 if revision.editor != nil {
                     if access != nil {
                         Button {
-                            confirmingWrite = true
+                            toolbarSave()
                         } label: {
                             Label("Save PDF", systemImage: "square.and.arrow.down")
-                        }.disabled(!model.canWrite)
+                        }.disabled(workspace == nil ? !model.canWrite : commands?[.save] == nil)
                         if model.supportsLibraryUpdates {
                             Button { confirmingLibrary = true } label: {
                                 Label("Update Library Annotations", systemImage: "books.vertical")
                             }.disabled(!model.canUpdateLibrary).help("Save the PDF before updating library annotations.")
                         }
+                    }
+                    if workspace != nil {
+                        Button("Save As…", systemImage: "doc.on.doc") { commands?[.saveAs]?() }
+                            .disabled(commands?[.saveAs] == nil)
                     }
                     Button {
                         exporting = true
@@ -1741,8 +1868,8 @@ private struct ViewerScroll: Equatable {
                 }
                 .disabled(!revision.canRedo)
                 if mode != .export, mode != .sign, access != nil {
-                    Button("Save PDF", systemImage: "square.and.arrow.down") { confirmingWrite = true }
-                        .disabled(!model.canWrite)
+                    Button("Save PDF", systemImage: "square.and.arrow.down") { toolbarSave() }
+                        .disabled(workspace == nil ? !model.canWrite : commands?[.save] == nil)
                 }
             }
         }
@@ -2342,6 +2469,8 @@ private struct ViewerScroll: Equatable {
         replyDraft = nil
         model.active = nil
         model.note = nil
+        model.noteColor = nil
+        linkAddress = ""
         model.linkBox = nil
         model.textBox = nil
         stampTarget = nil
@@ -2517,7 +2646,7 @@ private struct ViewerScroll: Equatable {
                     } label: { Label(review.state.label, systemImage: "clock.arrow.circlepath") }
                 }
                 if item.kind == "Link" {
-                    ViewerLink(model: model, page: page, box: item.bounds, existing: item, close: closeNote)
+                    ViewerLink(model: model, page: page, box: item.bounds, existing: item, close: closeNote, address: $linkAddress)
                 } else if model.current?.editor == nil {
                     Text(item.field?.password == true ? "••••" : item.field?.value ?? item.contents ?? "")
                         .textSelection(.disabled)
@@ -2613,7 +2742,7 @@ private struct ViewerScroll: Equatable {
                     Text(item.contents ?? "")
                 }
             } else if let (page, box) = model.linkBox {
-                ViewerLink(model: model, page: page, box: box, existing: nil, close: closeNote)
+                ViewerLink(model: model, page: page, box: box, existing: nil, close: closeNote, address: $linkAddress)
             } else if let target = stampTarget, let revision = model.current, revision.id == target.revision,
                       revision.sizes.indices.contains(target.page - 1) {
                 Text(target.signature ? "Type signature" : "Text stamp").font(.headline)

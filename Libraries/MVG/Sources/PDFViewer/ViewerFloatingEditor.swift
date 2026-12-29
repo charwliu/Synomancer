@@ -17,6 +17,22 @@ struct ViewerFloatingTarget {
         let font = Font.system(size: CGFloat(size), weight: style == 1 ? .medium : style == 2 ? .bold : .regular)
         return style == 3 ? font.italic() : font
     }
+
+    @MainActor func finish(_ model: ViewerModel, close: () -> Void) {
+        let text = model.draft
+        if let item = self.item {
+            guard text != (item.contents ?? "") || model.noteColor != nil else { close(); return }
+            var edit = PDFEdit(page: self.page, action: .comment(index: item.id, text: text))
+            edit.annotationColor = model.noteColor
+            model.edit([edit])
+        } else {
+            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { close(); return }
+            let point = CGPoint(x: self.bounds.midX, y: self.bounds.midY)
+            var edit = PDFEdit(page: self.page, action: .note(at: point, text: text, color: model.noteColor ?? self.color))
+            edit.noteFont = (self.noteSize, self.noteStyle)
+            model.edit([edit])
+        }
+    }
 }
 
 struct ViewerFloatingEditor: View {
@@ -26,7 +42,6 @@ struct ViewerFloatingEditor: View {
     let anchor: CGRect?
     let close: () -> Void
     let details: () -> Void
-    @State private var chosen: PDFInkColor?
     @State private var palette = false
     @State private var deleting = false
     @FocusState private var focused: Bool
@@ -41,7 +56,7 @@ struct ViewerFloatingEditor: View {
     private var editable: Bool { model.current?.canEditPages == true && target.item?.supportsEditing != false }
     private var paper: Color {
         guard target.isNote else { return .white }
-        let ink = chosen ?? target.color
+        let ink = model.noteColor ?? target.color
         if ink == .yellow || ink == Self.colors[0] { return Color(red: 1, green: 0.985, blue: 0.815) }
         return Color(red: 0.62 + 0.38 * ink.r, green: 0.62 + 0.38 * ink.g, blue: 0.62 + 0.38 * ink.b)
     }
@@ -49,19 +64,7 @@ struct ViewerFloatingEditor: View {
     private func finish() {
         guard model.current?.id == revision, !model.operation else { return }
         guard editable else { close(); return }
-        let text = model.draft
-        if let item = target.item {
-            guard text != (item.contents ?? "") || chosen != nil else { close(); return }
-            var edit = PDFEdit(page: target.page, action: .comment(index: item.id, text: text))
-            edit.annotationColor = chosen
-            model.edit([edit])
-        } else {
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { close(); return }
-            let point = CGPoint(x: target.bounds.midX, y: target.bounds.midY)
-            var edit = PDFEdit(page: target.page, action: .note(at: point, text: text, color: chosen ?? target.color))
-            edit.noteFont = (target.noteSize, target.noteStyle)
-            model.edit([edit])
-        }
+        target.finish(model, close: close)
         // Dismiss on a successful revision change. Keep the draft if PDFCore rejects it.
     }
 
@@ -73,7 +76,7 @@ struct ViewerFloatingEditor: View {
                     let ink = Self.colors[index]
                     Spacer(minLength: 1)
                     Button {
-                        chosen = ink == target.color ? nil : ink
+                        model.noteColor = ink == target.color ? nil : ink
                         palette = false
                         focused = true
                     } label: {
@@ -137,7 +140,7 @@ struct ViewerFloatingEditor: View {
                 Button("Cancel", action: close).keyboardShortcut(.cancelAction).opacity(0)
             }
             .contextMenu {
-                if target.item != nil && chosen == nil {
+                if target.item != nil && model.noteColor == nil {
                     Button("Properties", action: details)
                 }
             }

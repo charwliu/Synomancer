@@ -236,6 +236,26 @@ struct ViewerRevision: Sendable {
     var hits = [PDFTextMatch]()
     var hitIndex = 0
     var operation = false
+    var choosingSaveDestination = false
+    var canSaveInPlace: Bool { writer != nil && baseline != nil }
+    @ObservationIgnored private var editTask: Task<Void, Never>?
+    @ObservationIgnored private var preparingSave = false
+
+    // A draft goes through the same editor transaction as Done. Wait for
+    // that exact transaction and suppress its implicit write during Save As.
+    func prepareSave(_ finish: () -> Void) async -> ViewerRevision? {
+        guard !operation, !preparingSave, let revision = current else { return nil }
+        preparingSave = true
+        defer { preparingSave = false }
+        finish()
+        if let editTask {
+            await editTask.value
+            guard current?.id != revision.id else { return nil }
+        } else if !canClose(revision: revision.id, discarding: true) {
+            return nil
+        }
+        return current
+    }
     struct StylePreview {
         let id = UUID()
         let revision: UUID
@@ -287,7 +307,7 @@ struct ViewerRevision: Sendable {
         }
         styleTask = Task {
             do { try await Task.sleep(for: .milliseconds(380)) } catch { return }
-            guard current?.id == revision.id, active?.0 == page, active?.1.id == slot else { return }
+            guard !choosingSaveDestination, current?.id == revision.id, active?.0 == page, active?.1.id == slot else { return }
             commitStyle(command, page: page, slot: slot)
         }
     }
@@ -362,6 +382,7 @@ struct ViewerRevision: Sendable {
     let inlineEdit = ViewerTextEditing()
     var textBox: (Int, CGRect)?
     var note: (Int, CGPoint)?
+    var noteColor: PDFInkColor?
     var searchTask: Task<Void, Never>?
     var dragTask: Task<Void, Never>?
 
@@ -525,8 +546,9 @@ struct ViewerRevision: Sendable {
         guard let old = current, let editor = old.editor, !operation else { return }
         cancel()
         operation = true
-        Task {
-            defer { operation = false }
+        let writeAfterEdit = !preparingSave && (styleTarget != nil || autosave)
+        editTask = Task {
+            defer { operation = false; editTask = nil }
             do {
                 try await action(editor, old.id)
                 let change: Damage = switch direction {
@@ -584,7 +606,7 @@ struct ViewerRevision: Sendable {
                 canWrite = baseline != nil
                 displayPage = min(updated.reader.count, max(1, target ?? displayPage))
                 if updated.bodyID != old.bodyID || target != nil { jump = displayPage }
-                if styleTarget != nil || autosave {
+                if writeAfterEdit {
                     if writer != nil && canWrite { await writeCurrent() }
                     else { error = String(localized: "This PDF cannot be saved in place. Save a copy to keep your changes.") }
                 }

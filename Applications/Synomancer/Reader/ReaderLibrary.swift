@@ -2003,7 +2003,7 @@ actor ReaderLibrary {
 
     func saveReadingPDF(_ data: Data, book: ReaderBook, revisionID: String?, pageCount: Int,
                         destination: URL? = nil, replacing baseline: Data? = nil,
-                        annotations: IndependentAnnotationState? = nil) throws -> URL? {
+                        annotations: IndependentAnnotationState? = nil, copyOnly: Bool = false) throws -> URL? {
         let current = try offlineBook(book.generation, partition: partitionRevision)
         guard current.pdfRevisionID == revisionID else { throw ReaderFailure.pdfRevisionChanged }
         if let annotations {
@@ -2021,6 +2021,9 @@ actor ReaderLibrary {
         defer { withExtendedLifetime((source, target)) {} }
         let replacesOriginal = target.url.standardizedFileURL.resolvingSymlinksInPath()
             == source.url.standardizedFileURL.resolvingSymlinksInPath()
+        // Save As has no in-place baseline. Never let a linked original
+        // (or a symlink to it) bypass the guarded Save path.
+        if copyOnly && replacesOriginal { throw CocoaError(.fileWriteFileExists) }
         let output = Self.pdfIdentity(data)
         let expected = baseline.map(Self.pdfIdentity)
         let record = directory.appending(path: "saved.json")
