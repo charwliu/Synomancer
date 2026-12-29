@@ -1,5 +1,4 @@
 import CoreGraphics
-import ImageIO
 import Metal
 import PDFCatalogCore
 @testable import PDFRenderer
@@ -7395,15 +7394,13 @@ final class ProgramTests: XCTestCase {
         let image = try XCTUnwrap(context.makeImage())
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: url) }
-        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, image, nil)
-        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        // 16 × 8 PNG, opaque blue left half and transparent right half.
+        try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAABAAAAAICAYAAADwdn+XAAAAFklEQVR4nGNgYPj/Hz8mCEYNGPoGAAAAj3+B7iugUgAAAABJRU5ErkJggg==")).write(to: url)
         let imported = try ViewerModel.imageAction(url, pageSize: CGSize(width: 80, height: 60), signature: true)
-        guard case .imageStamp(let frame, _, true, 0) = imported else { return XCTFail("image import") }
+        guard case .imageStamp(let frame, let stamp, true, 0) = imported else { return XCTFail("image import") }
         XCTAssertEqual(frame, CGRect(x: 24, y: 22, width: 32, height: 16))
         try Data("broken".utf8).write(to: url)
         XCTAssertThrowsError(try ViewerModel.imageAction(url, pageSize: frame.size, signature: false))
-        let stamp = try PDFStampImage(image)
         let signature = try PDFStampImage(image, tint: CGColor(srgbRed: 1, green: 0, blue: 0, alpha: 0.5))
         let data = fixture("0 1 0 rg 8 10 80 60 re f")
         let box = CGRect(x: 20, y: 10, width: 40, height: 40)

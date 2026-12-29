@@ -3,6 +3,9 @@ import PDFRenderer
 import SwiftUI
 import UniformTypeIdentifiers
 
+private let stampImageTypes: [UTType] = [.png, .jpeg, .tiff, .gif, .bmp, .webP]
+    + ["jp2", "j2k"].compactMap { UTType(filenameExtension: $0) }
+
 public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> [PDFOCRLine]
 
 /// Commands are bound to one revision. The host must recheck live state
@@ -344,7 +347,7 @@ private struct ViewerScroll: Equatable {
     @State private var importTarget: (revision: UUID, page: Int, kind: ImportKind)?
     private var importTypes: [UTType] {
         if case .pdf = importTarget?.kind { return [.pdf] }
-        return [.png, .jpeg, .heic, .tiff]
+        return stampImageTypes
     }
     @State private var confirming = false
     @State private var confirmingWrite = false
@@ -2855,7 +2858,7 @@ private struct ViewerImages: View {
             do { items = try await editor.pageImages(page: page) }
             catch is CancellationError {} catch { self.error = String(describing: error) }
         }
-        .fileImporter(isPresented: $importing, allowedContentTypes: [.png, .jpeg, .heic, .tiff]) { result in
+        .fileImporter(isPresented: $importing, allowedContentTypes: stampImageTypes) { result in
             do { apply(replacing ? selected : nil, try result.get()) }
             catch { self.error = String(describing: error) }
         }

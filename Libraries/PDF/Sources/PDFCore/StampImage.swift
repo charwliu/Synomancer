@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import enum GraphicsCore.RasterDecoder
 import PDFObjectStore
 import zlib
 
@@ -10,6 +11,19 @@ public struct PDFStampImage: Sendable {
     let height: Int
     let rgb: Data
     let mask: Data?
+
+    /// Import the oriented first frame directly from CRasterCodec's packed sRGB pixels.
+    @_spi(PDFRendering) public static func decode(_ data: Data) throws -> (image: Self, size: CGSize) {
+        try Task.checkCancellation()
+        guard let pixels = RasterDecoder.decode(data, maxSize: 2048)?.pixels else {
+            try Task.checkCancellation()
+            throw PDFUnsupported("Cannot load image")
+        }
+        let image = try pixels.bytes.withUnsafeBytes { raw in
+            try Self(width: pixels.width, height: pixels.height, rgba: raw)
+        }
+        return (image, CGSize(width: pixels.width, height: pixels.height))
+    }
 
     public init(_ image: CGImage, tint: CGColor? = nil) throws {
         let w = image.width, h = image.height
@@ -27,10 +41,13 @@ public struct PDFStampImage: Sendable {
             context.setFillColor(tint)
             context.fill(box)
         }
-        let bytes = buffer.assumingMemoryBound(to: UInt8.self)
+        defer { withExtendedLifetime(context) {} }
+        try self.init(width: w, height: h, rgba: UnsafeRawBufferPointer(start: buffer, count: w * h * 4))
+    }
+
+    private init(width w: Int, height h: Int, rgba bytes: UnsafeRawBufferPointer) throws {
         var samples = [UInt8](repeating: 0, count: 3 * w * h)
         var alpha = [UInt8](repeating: 255, count: w * h)
-        defer { withExtendedLifetime(context) {} }
         for i in 0..<(w * h) {
             if i.isMultiple(of: 16384) { try Task.checkCancellation() }
             let a = Int(bytes[i * 4 + 3])

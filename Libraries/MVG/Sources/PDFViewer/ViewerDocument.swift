@@ -1,6 +1,5 @@
 import PDFRenderer
 import Foundation
-import ImageIO
 @_spi(PDFRendering) import PDFCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -628,21 +627,22 @@ struct ViewerRevision: Sendable {
     nonisolated static func importImage(_ url: URL, pageSize: CGSize) throws -> (CGRect, PDFStampImage) {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let limit = 32 << 20
         guard url.isFileURL, let count = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
-              (1...(32 << 20)).contains(count),
-              let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let type = CGImageSourceGetType(source), UTType(type as String)?.conforms(to: .image) == true,
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceThumbnailMaxPixelSize: 2048
-              ] as CFDictionary) else { throw PDFUnsupported("Cannot load image") }
-        let scale = min(min(pageSize.width * 0.4, 180) / CGFloat(image.width),
-                        min(pageSize.height * 0.3, 120) / CGFloat(image.height))
-        let w = CGFloat(image.width) * scale
-        let h = CGFloat(image.height) * scale
+              (1...limit).contains(count) else { throw PDFUnsupported("Cannot load image") }
+        try Task.checkCancellation()
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        guard let data = try file.read(upToCount: limit + 1), data.count == count else {
+            throw PDFUnsupported("Cannot load image")
+        }
+        let (image, size) = try PDFStampImage.decode(data)
+        let scale = min(min(pageSize.width * 0.4, 180) / size.width,
+                        min(pageSize.height * 0.3, 120) / size.height)
+        let w = size.width * scale
+        let h = size.height * scale
         let box = CGRect(x: (pageSize.width - w) / 2, y: (pageSize.height - h) / 2, width: w, height: h)
-        return (box, try PDFStampImage(image))
+        return (box, image)
     }
 
     func edit(_ commands: [PDFEdit]) {
