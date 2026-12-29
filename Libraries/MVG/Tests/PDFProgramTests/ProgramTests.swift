@@ -820,7 +820,7 @@ final class ProgramTests: XCTestCase {
     }
 
     private func layered(_ body: String, config: String = "/OFF [11 0 R]", membership: String = "",
-                         image: Int = 11, form: Int = 11) -> Data {
+                         image: Int = 11, form: Int = 11, first: String = "", second: String = "") -> Data {
         let drawing = "12 18 6 7 re f"
         return fixture(body, annotation: """
             /Resources << /Font << /F 6 0 R >> /XObject << /Im 8 0 R /Fm 13 0 R >>
@@ -828,7 +828,7 @@ final class ProgramTests: XCTestCase {
             """, mask: "/OC \(image) 0 R",
             catalog: "/OCProperties << /OCGs [10 0 R 11 0 R] /D << \(config) >> >>",
             baseFont: "Courier", extraObjects: [
-                "<< /Type /OCG /Name (Layer) >>", "<< /Type /OCG /Name (Layer) >>",
+                "<< /Type /OCG /Name (Layer) \(first) >>", "<< /Type /OCG /Name (Layer) \(second) >>",
                 "<< /Type /OCMD /OCGs [10 0 R 11 0 R] \(membership) >>",
                 """
                 << /Type /XObject /Subtype /Form /BBox [0 0 96 80] /OC \(form) 0 R /Length \(drawing.utf8.count) >>
@@ -1154,6 +1154,49 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(usageLayers(body, state: "Unknown")))
         let excluded = usageLayers(body, view: "/Event /View /Category [/View] /OCGs [11 0 R]")
         XCTAssertTrue(try program(excluded).commands.isEmpty)
+    }
+
+    @MainActor func testLayerIntentEditAndReopen() async throws {
+        let source = layered("""
+            /OC /Show BDC BT /F 10 Tf 14 40 Td (ABC) Tj ET EMC
+            /OC /Hide BDC BT /F 10 Tf 14 20 Td (SECRET) Tj ET EMC
+            """, config: "/Intent [/View /Custom] /BaseState /OFF",
+            first: "/Intent /Design", second: "/Intent [/Design /Custom]")
+        let editor = try PDFEditingDocument(data: source)
+        let runs = try await editor.bodyRuns(page: 1)
+        XCTAssertEqual(runs.map(\.text), ["ABC"])
+        try await editor.correct(XCTUnwrap(runs.first), text: "CAB")
+        let saved = await editor.data
+        let hidden = try await PDFReadingDocument(data: saved).find("SECRET")
+        XCTAssertTrue(hidden.isEmpty)
+        for (bytes, text) in [(source, "ABC"), (saved, "CAB")] {
+            XCTAssertEqual(try PDFReadingSnapshot(data: bytes).text(1).text, text)
+            let control = fixture("BT /F 10 Tf 14 40 Td (\(text)) Tj ET", baseFont: "Courier")
+            let expected = try await PDFMetalDocument(data: control).pageImage(page: 1, width: 240)
+            let actual = try await PDFMetalDocument(data: bytes).pageImage(page: 1, width: 240)
+            XCTAssertEqual(try XCTUnwrap(actual.dataProvider?.data) as Data,
+                           try XCTUnwrap(expected.dataProvider?.data) as Data)
+        }
+    }
+
+    func testLayerIntentMembership() throws {
+        let body = "/OC /Both BDC 14 20 12 12 re f EMC"
+        for (policy, shown) in [("/P /AllOff", true), ("/P /AnyOn", false),
+                                ("/VE [/Or 10 0 R 11 0 R]", false), ("/VE [/Not 10 0 R]", true),
+                                ("/VE [/And [/Not 10 0 R] [/Not 11 0 R]]", true)] {
+            let data = layered(body, membership: policy, first: "/Intent [/Design]")
+            XCTAssertEqual(try program(data).commands.isEmpty, !shown, policy)
+            let disabled = layered(body, config: "/Intent [] /BaseState /OFF", membership: policy)
+            XCTAssertFalse(try program(disabled).commands.isEmpty, policy)
+        }
+        for invalid in ["(View)", "[/View 1]", "[/View (Design)]"] {
+            XCTAssertThrowsError(try program(layered(body, config: "/Intent \(invalid)")))
+            XCTAssertThrowsError(try program(layered(body, first: "/Intent \(invalid)")))
+        }
+        let rule = "/AS [<< /Event /View /Category [/Export /View /Print /Zoom] /OCGs [10 0 R] >>]"
+        let usage = "/Usage << /Export << /ExportState /OFF >> >>"
+        XCTAssertTrue(try program(layered("/OC /Show BDC 14 20 12 12 re f EMC",
+                                          config: rule, first: usage)).commands.isEmpty)
     }
 
     func testOptionalContentMembershipAndXObjects() throws {
@@ -5952,6 +5995,34 @@ final class ProgramTests: XCTestCase {
                     "<< /Type /OCMD /OCGs [10 0 R 11 0 R] /P /AllOn >>",
                     "<< /Type /OCMD /VE [/And 10 0 R [/Not 11 0 R]] >>"
                 ])
+    }
+
+    @MainActor func testLayerIntentAnnotationRoundTrip() async throws {
+        let source = fixture("", annotation: """
+            /Annots [<< /Subtype /Square /Rect [14 20 38 44] /C [1 0 0] /IC [0 1 0] /F 4 /OC 10 0 R >>
+                     << /Subtype /Circle /Rect [45 20 75 45] /IC [0 0 1] /F 4 /OC 11 0 R >>]
+            """, catalog: "/OCProperties << /OCGs [10 0 R 11 0 R] /D << /Intent /Design /BaseState /OFF >> >>",
+            extraObjects: ["<< /Type /OCG /Name (Visible) /Intent [/View] >>",
+                           "<< /Type /OCG /Name (Hidden) /Intent [/View /Design] >>"])
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let square = try XCTUnwrap(doc.page(at: 0)?.annotation(at: CGPoint(x: 22, y: 28)))
+        square.contents = "Reviewed"
+        square.bounds.origin.x += 2
+        let saved = try doc.serialized()
+        let reopened = try XCTUnwrap(PDFDocument(data: saved)?.page(at: 0))
+        XCTAssertEqual(reopened.annotations.count, 2)
+        XCTAssertEqual(reopened.annotation(at: CGPoint(x: 22, y: 28))?.contents, "Reviewed")
+        XCTAssertNil(reopened.annotation(at: CGPoint(x: 60, y: 32)))
+        let revision = try await ViewerRevision.load(PDFEditingDocument(data: saved))
+        let items = try await revision.reader.annotations(1)
+        XCTAssertEqual(items.map(\.kind), ["Square"])
+        for mode in [AnnotationMode.screen, .print] {
+            let image = try await revision.image(1, width: 320, annotations: mode)
+            let data = try XCTUnwrap(image.dataProvider?.data) as Data
+            let row = (70 - 32) * 4 * image.bytesPerRow
+            XCTAssertEqual(data[row + (22 - 8) * 16], 0)
+            XCTAssertEqual(data[row + (60 - 8) * 16 + 2], 255)
+        }
     }
 
     @MainActor func testLayeredAnnotationScreenAndPrint() async throws {

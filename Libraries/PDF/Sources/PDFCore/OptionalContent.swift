@@ -4,21 +4,22 @@ import CoreGraphics
 /// Names are display labels and need not be unique.
 final class OptionalContent {
     private var states = [Dict: Bool]()
+    private var ignored = Set<Dict>()
     private var decisions = [Dict: Bool]()
     private var remaining = 65536
 
     init(_ page: CGPDFPage, printing: Bool, zoom: CGFloat) throws {
         guard let catalog = page.document?.catalog, let properties = dict(catalog, "OCProperties"),
-              let groups = list(properties, "OCGs"), let config = dict(properties, "D"),
-              !has(config, "Intent") || name(config, "Intent") == "View"
+              let groups = list(properties, "OCGs"), let config = dict(properties, "D")
         else { throw PDFUnsupported("optional content configuration") }
+        let active = try intents(config)
         let base = try has(config, "BaseState") ? require(name(config, "BaseState")) : "ON"
         guard base == "ON" || base == "OFF" else { throw PDFUnsupported("layer base state") }
         for group in try dictionaries(groups) {
             guard name(group, "Type") == "OCG",
-                  !has(group, "Intent") || name(group, "Intent") == "View",
                   states.updateValue(base == "ON", forKey: group) == nil
             else { throw PDFUnsupported("layer definition") }
+            if try intents(group).isDisjoint(with: active) { ignored.insert(group) }
         }
         var assigned = Set<Dict>()
         for key in ["ON", "OFF"] where has(config, key) {
@@ -32,6 +33,22 @@ final class OptionalContent {
         if has(config, "AS") {
             try applyUsage(require(list(config, "AS")), event: printing ? "Print" : "View", zoom: zoom)
         }
+    }
+
+    private func intents(_ item: Dict) throws -> Set<String> {
+        guard has(item, "Intent") else { return ["View"] }
+        if let value = name(item, "Intent") { return [value] }
+        let array = try require(list(item, "Intent"), "layer intent")
+        let count = CGPDFArrayGetCount(array)
+        guard count <= remaining else { throw PDFUnsupported("layer intent count") }
+        remaining -= count
+        var values = Set<String>()
+        for index in 0..<count {
+            var raw: UnsafePointer<CChar>?
+            guard CGPDFArrayGetName(array, index, &raw), let raw else { throw PDFUnsupported("layer intent name") }
+            values.insert(String(cString: raw))
+        }
+        return values
     }
 
     static func usesZoom(_ document: CGPDFDocument) -> Bool {
@@ -72,13 +89,13 @@ final class OptionalContent {
             guard trigger == event else { continue }
             let categories = try require(list(rule, "Category"), "layer categories")
             let count = CGPDFArrayGetCount(categories)
-            guard (1...3).contains(count) else { throw PDFUnsupported("layer categories") }
+            guard (1...4).contains(count) else { throw PDFUnsupported("layer categories") }
             var keys = Set<String>()
             for i in 0..<count {
                 var raw: UnsafePointer<CChar>?
                 guard CGPDFArrayGetName(categories, i, &raw), let raw else { throw PDFUnsupported("layer category") }
                 let key = String(cString: raw)
-                guard ["View", "Print", "Zoom"].contains(key), keys.insert(key).inserted else {
+                guard ["View", "Print", "Zoom", "Export"].contains(key), keys.insert(key).inserted else {
                     throw PDFUnsupported("layer category")
                 }
             }
@@ -87,7 +104,7 @@ final class OptionalContent {
             let targets = try dictionaries(require(list(rule, "OCGs")))
             for group in targets {
                 guard states[group] != nil else { throw PDFUnsupported("unknown usage layer") }
-                guard has(group, "Usage") else { continue }
+                guard !ignored.contains(group), has(group, "Usage") else { continue }
                 let usage = try require(dict(group, "Usage"))
                 var enabled: Bool?
                 for key in keys where has(usage, key) {
@@ -120,30 +137,34 @@ final class OptionalContent {
         }
     }
 
-    private func state(_ group: Dict) throws -> Bool {
-        try require(states[group], "unknown layer")
+    // A nonmatching intent contributes no operand, even under Not or AllOff.
+    private func state(_ group: Dict) throws -> Bool? {
+        if ignored.contains(group) { return nil }
+        return try require(states[group], "unknown layer")
     }
 
     func visible(_ item: Dict) throws -> Bool {
+        if ignored.contains(item) { return true }
         if let value = states[item] ?? decisions[item] { return value }
         guard decisions.count < 4096, name(item, "Type") == "OCMD" else {
             throw PDFUnsupported("layer membership")
         }
         let result: Bool
         if has(item, "VE") {
-            result = try expression(require(list(item, "VE")), depth: 0)
+            result = try expression(require(list(item, "VE")), depth: 0) ?? true
         } else {
-            let values: [Bool]
+            let members: [Dict]
             if let group = dict(item, "OCGs") {
-                values = [try state(group)]
+                members = [group]
             } else {
-                values = try dictionaries(require(list(item, "OCGs"))).map(state)
+                members = try dictionaries(require(list(item, "OCGs")))
             }
-            guard !values.isEmpty else { throw PDFUnsupported("empty layer membership") }
+            guard !members.isEmpty else { throw PDFUnsupported("empty layer membership") }
+            let values = try members.compactMap(state)
             let policy = try has(item, "P") ? require(name(item, "P")) : "AnyOn"
             switch policy {
-            case "AnyOn": result = values.contains(true)
-            case "AnyOff": result = values.contains(false)
+            case "AnyOn": result = values.isEmpty || values.contains(true)
+            case "AnyOff": result = values.isEmpty || values.contains(false)
             case "AllOn": result = !values.contains(false)
             case "AllOff": result = !values.contains(true)
             default: throw PDFUnsupported("layer policy")
@@ -153,7 +174,7 @@ final class OptionalContent {
         return result
     }
 
-    private func expression(_ array: List, depth: Int) throws -> Bool {
+    private func expression(_ array: List, depth: Int) throws -> Bool? {
         let count = CGPDFArrayGetCount(array)
         var op: UnsafePointer<CChar>?
         guard depth < 32, (2...4096).contains(count), count <= remaining,
@@ -163,18 +184,19 @@ final class OptionalContent {
         guard operation == "And" || operation == "Or" || (operation == "Not" && count == 2) else {
             throw PDFUnsupported("layer operator")
         }
-        var result = operation == "And"
+        var result: Bool?
         for i in 1..<count {
             var group: Dict?
             var nested: List?
-            let value: Bool
+            let operand: Bool?
             if CGPDFArrayGetDictionary(array, i, &group), let group {
-                value = try state(group)
+                operand = try state(group)
             } else if CGPDFArrayGetArray(array, i, &nested), let nested {
-                value = try expression(nested, depth: depth + 1)
+                operand = try expression(nested, depth: depth + 1)
             } else { throw PDFUnsupported("layer operand") }
+            guard let value = operand else { continue }
             if operation == "Not" { return !value }
-            result = operation == "And" ? result && value : result || value
+            result = operation == "And" ? (result ?? true) && value : (result ?? false) || value
         }
         return result
     }
