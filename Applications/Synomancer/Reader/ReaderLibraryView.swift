@@ -26,6 +26,7 @@ struct ReaderPDFEditorHandle: Equatable, Sendable {
     let canSave: Bool
     let canClose: @MainActor (Bool) -> Bool
     let save: @MainActor () async -> Bool
+    let saveBeforeQuit: @MainActor () async -> Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tab == rhs.tab && lhs.comparison == rhs.comparison && lhs.revision == rhs.revision
@@ -39,6 +40,60 @@ struct ReaderPDFEditorsPreference: PreferenceKey {
         value.append(contentsOf: nextValue())
     }
 }
+
+#if os(macOS)
+/// Keep the windows mounted while the original-file writers validate their
+/// baselines. Never authorize termination from a stale pre-save snapshot.
+@MainActor
+enum ReaderPDFQuit {
+    static var windows: [UUID: [ReaderPDFEditorHandle]] = [:]
+    private static var pending = false
+    private static var outstanding: [ReaderPDFEditorHandle] {
+        windows.values.flatMap { $0 }.filter { !$0.canClose(false) }
+    }
+
+    static func request(_ app: NSApplication) -> NSApplication.TerminateReply {
+        guard !pending else { return .terminateCancel }
+        let editors = outstanding
+        guard !editors.isEmpty else { return .terminateNow }
+        pending = true
+        let alert = NSAlert()
+        guard editors.allSatisfy({ $0.modified && $0.canSave }) else {
+            alert.messageText = String(appLocalized: "Review PDF Before Closing")
+            alert.informativeText = String(appLocalized: "Finish the current PDF operation or save a copy before quitting.")
+            alert.runModal()
+            pending = false
+            return .terminateCancel
+        }
+        alert.messageText = String(appLocalized: "Save PDF changes before quitting?")
+        alert.informativeText = String(appLocalized: "This writes the edited pages to the original file. This includes displayed annotations. Earlier content remains recoverable.")
+        alert.addButton(withTitle: String(appLocalized: "Save and Quit"))
+        alert.addButton(withTitle: String(appLocalized: "Cancel")).keyEquivalent = "\u{1b}"
+        guard alert.runModal() == .alertFirstButtonReturn else {
+            pending = false
+            return .terminateCancel
+        }
+        Task { @MainActor in
+            var success = true
+            for editor in editors {
+                guard outstanding.contains(editor), await editor.saveBeforeQuit() else {
+                    success = false
+                    break
+                }
+            }
+            // A draft commit changes the revision and updates SwiftUI's
+            // editor preferences on the next render pass.
+            for _ in 0..<20 {
+                guard success, !outstanding.isEmpty else { break }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            pending = false
+            app.reply(toApplicationShouldTerminate: success && outstanding.isEmpty)
+        }
+        return .terminateLater
+    }
+}
+#endif
 
 private struct ReaderPDFExit {
     let tab: String
@@ -554,6 +609,8 @@ struct ReaderLibraryView: View {
 
     #if os(macOS)
     @State private var failedSnapshotRevision: UUID?
+    @State private var pdfWindowID = UUID()
+    @State private var pendingWindowSave: ReaderPDFEditorHandle?
 
     private var shouldCloseEmptyReader: Bool {
         guard isReadingWindow else { return false }
@@ -570,6 +627,9 @@ struct ReaderLibraryView: View {
         return ReaderPDFWindowProtection(state: state) {
             if let current = pdfEditors.first(where: { !$0.canClose(false) }) {
                 readingTabs.select(.book(current.tab))
+                if current.modified && current.canSave {
+                    pendingWindowSave = current
+                }
             }
         }
     }
@@ -688,6 +748,21 @@ struct ReaderLibraryView: View {
             #if os(macOS)
             .modifier(EBookMediaWindow())
             .modifier(pdfWindowProtection)
+            .confirmationDialog("Save changes before closing the PDF?",
+                                isPresented: Binding(get: { pendingWindowSave != nil }, set: { if !$0 { pendingWindowSave = nil } }),
+                                titleVisibility: .visible, presenting: pendingWindowSave) { editor in
+                Button("Save") {
+                    Task {
+                        guard pdfEditors.contains(editor) else { return }
+                        _ = await editor.saveBeforeQuit()
+                    }
+                }
+                Button("Cancel", role: .cancel) {}
+            }
+            .onChange(of: pdfEditors, initial: true) { _, editors in
+                ReaderPDFQuit.windows[pdfWindowID] = editors.isEmpty ? nil : editors
+            }
+            .onDisappear { ReaderPDFQuit.windows[pdfWindowID] = nil }
             #endif
             .sheet(item: $pdfMergeRequest, onDismiss: beginPDFMerge) { request in
                 ReaderPDFMergeOrder(books: request.books) { ordered in

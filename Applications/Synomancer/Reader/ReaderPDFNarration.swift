@@ -302,7 +302,8 @@ struct ReaderNarratedPDF: View {
         guard let tabID, let commands else { return [] }
         return [.init(tab: tabID, comparison: pane?.side == .comparison, revision: commands.revision,
                       modified: commands.modified, busy: commands.busy, canSave: commands[.save] != nil,
-                      canClose: commands.canClose, save: commands.saveForClose)]
+                      canClose: commands.canClose, save: commands.saveForClose,
+                      saveBeforeQuit: commands.saveBeforeQuit)]
     }
 
     private func read(_ document: PDFReadingDocument, page: Int, selection: [PDFTextFragment]?) {

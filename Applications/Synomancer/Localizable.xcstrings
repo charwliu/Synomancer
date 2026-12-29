@@ -14977,6 +14977,76 @@
         }
       }
     },
+    "Save and Quit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存并退出"
+          }
+        }
+      }
+    },
+    "Save PDF changes before quitting?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "退出前保存对 PDF 的修改？"
+          }
+        }
+      }
+    },
+    "Save changes before closing the PDF?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭前保存对 PDF 的修改？"
+          }
+        }
+      }
+    },
+    "Review PDF Before Closing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭前检查 PDF"
+          }
+        }
+      }
+    },
+    "Review PDF" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "检查 PDF"
+          }
+        }
+      }
+    },
+    "Finish the current PDF operation or save a copy before quitting." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先完成当前 PDF 操作，或另存副本后再退出。"
+          }
+        }
+      }
+    },
+    "This writes the edited pages to the original file. This includes displayed annotations. Earlier content remains recoverable." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将把已编辑的页面和显示的批注写入原 PDF。先前的内容仍可恢复。"
+          }
+        }
+      }
+    },
     "Save Answer" : {
       "localizations" : {
         "zh-Hans" : {

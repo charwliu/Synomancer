@@ -21,6 +21,7 @@ public struct PDFViewerCommands: Sendable, Equatable {
     public let busy: Bool
     public let canClose: @MainActor (_ discarding: Bool) -> Bool
     public let saveForClose: @MainActor () async -> Bool
+    public let saveBeforeQuit: @MainActor () async -> Bool
     fileprivate var actions: [Command: Action] = [:]
 
     public subscript(_ command: Command) -> Action? { actions[command] }
@@ -885,23 +886,45 @@ private struct ViewerScroll: Equatable {
         else { model.dirty = false }
     }
 
-    private var commands: PDFViewerCommands? {
-        guard let current = model.current else { return nil }
-        let id = current.id
-        let presenting = model.operation || saving || exporting || importingFile || stampTarget != nil
+    private var presentingOperation: Bool {
+        model.operation || saving || exporting || importingFile || stampTarget != nil
             || flattenPrompt != nil || flattenRequest != nil || flattened != nil
             || resizeRequest != nil || inspector != nil || showPages || showRedaction || confirming || confirmingWrite
             || confirmingLibrary || model.movingAnnotation || model.inlineEdit.loading
+    }
+
+    // Selection alone does not need saving. Keep the stricter model guard
+    // for commands that replace a page while an inspector is still open.
+    private var canLeavePDF: Bool {
+        guard !presentingOperation, reviewDraft == nil, replyDraft == nil, model.textBox == nil,
+              model.linkBox == nil, model.active?.1.kind != "Link" else { return false }
+        return !hasSaveDraft
+    }
+
+    private var commands: PDFViewerCommands? {
+        guard let current = model.current else { return nil }
+        let id = current.id
+        let presenting = presentingOperation
         let blocked = presenting || !model.canClose(revision: id, discarding: true)
-        let live: @MainActor (Bool) -> Bool = { [weak model] discard in
-            !blocked && model?.canClose(revision: id, discarding: discard) == true
+        let live: @MainActor (Bool) -> Bool = { discard in
+            model.current?.id == id && canLeavePDF && (discard || !model.dirty)
         }
-        var result = PDFViewerCommands(revision: id, modified: model.dirty, editable: current.editor != nil,
-                                       busy: blocked, canClose: live, saveForClose: { [weak model] in
-            guard live(true), let model else { return false }
-            return await model.saveForClose(revision: id)
+        var result = PDFViewerCommands(revision: id, modified: model.dirty || hasSaveDraft, editable: current.editor != nil,
+                                       busy: !canLeavePDF, canClose: live, saveForClose: {
+            guard live(true), model.dirty, model.canSaveInPlace else { return false }
+            await model.save()
+            return live(false)
+        }, saveBeforeQuit: {
+            guard model.current?.id == id, !presentingOperation, model.canSaveInPlace,
+                  reviewDraft == nil, replyDraft == nil, model.textBox == nil else { return false }
+            if hasSaveDraft {
+                guard let prepared = await model.prepareSave(finishSaveDraft),
+                      prepared.id == model.current?.id else { return false }
+            }
+            if model.dirty { await model.save() }
+            return !model.dirty && !model.operation
         })
-        // A selected annotation blocks closing, but should not disable Save.
+        // Save can finish an editable draft before writing the current revision.
         if !presenting, current.editor != nil, model.textBox == nil, reviewDraft == nil, replyDraft == nil,
            (model.linkBox == nil && model.active?.1.kind != "Link") ||
             ViewerLink.resolve(linkAddress, pages: current.reader.count) != nil {
@@ -912,7 +935,9 @@ private struct ViewerScroll: Equatable {
         }
         guard !blocked else { return result }
         func add(_ key: PDFViewerCommands.Command, _ action: @escaping @MainActor () -> Void) {
-            result.actions[key] = { if live(true) { action() } }
+            result.actions[key] = {
+                if live(true), model.canClose(revision: id, discarding: true) { action() }
+            }
         }
         add(.pages) { showPages = true }
         if current.reader.allowsCopying {
