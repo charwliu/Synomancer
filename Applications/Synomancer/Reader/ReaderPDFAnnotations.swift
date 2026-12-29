@@ -13,6 +13,7 @@ import struct PDFCore.PDFStampImage
 import struct PDFCore.PDFVectorStamp
 import struct PDFCore.PDFTextBoxStyle
 import struct PDFCore.PDFInkColor
+import struct PDFCore.PDFPenStyle
 import enum PDFCore.PDFPageEdit
 import enum PDFCore.PDFMarkupStyle
 import enum PDFCore.PDFTextAnnotationIconType
@@ -1344,7 +1345,7 @@ enum ReaderPDFAnnotations {
         mark.nativeStyle = nil
         mark.nativeStampName = nil
         mark.nativeStampSignature = nil
-        var snapshot = try makeIndependentSnapshot(mark, page: page)
+        var snapshot = try makeIndependentSnapshot(mark, page: page, preserveOutline: true)
         snapshot?.isHandwrittenSignature = source.isHandwrittenSignature
         if source.kind == .note, let raw = source.nativeStyle?.noteIcon,
            let icon = PDFCore.PDFTextAnnotationIconType(rawValue: raw) {
@@ -1363,7 +1364,7 @@ enum ReaderPDFAnnotations {
         return snapshot
     }
 
-    private static func makeIndependentSnapshot(_ mark: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {
+    private static func makeIndependentSnapshot(_ mark: ReaderPDFMark, page: Int, preserveOutline: Bool = false) throws -> PDFSnapshotAnnotation? {
         guard mark.hasValidGeometry else { return nil }
         if mark.textStyle != nil || mark.callout != nil {
             func ink(_ color: ReaderPDFAnnotationStyle.Color) -> PDFTextBoxStyle.Ink {
@@ -1431,6 +1432,14 @@ enum ReaderPDFAnnotations {
             guard let paths = mark.paths else { return nil }
             let width = mark.penStyle?.width ?? (mark.kind == .signature ? 1.8 : 2.2)
             action = .ink(paths: paths, width: width, color: color)
+            // Plain library pen strokes have no pressure samples. Native
+            // redraws and signatures retain their authored outline below.
+            if mark.kind == .ink && !preserveOutline && !mark.isHandwrittenSignature {
+                var snapshot = PDFSnapshotAnnotation(page: page, name: mark.id, bounds: bounds, contents: mark.contents,
+                    author: mark.author ?? "Synomancer", modified: mark.displayDate, opacity: opacity, action: action)
+                snapshot.penStyle = PDFPenStyle(tip: mark.penStyle?.variableWidth == true ? .fountain : .round, width: width)
+                return snapshot
+            }
             let outline = ReaderPDFPenDrawing.outlines(paths, width: width, variable: mark.penStyle?.variableWidth == true)
             drawing = try PDFSnapshotDrawing(action: action, path: outline, stroke: true)
         case .rectangle, .ellipse, .arrow:
