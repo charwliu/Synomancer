@@ -1,0 +1,113 @@
+import CoreGraphics
+import Foundation
+@_spi(PDFRendering) import PDFCore
+
+extension PDFMetalDocument {
+    /// Coordinates are integral pixels on the rotated page, with a top-left origin.
+    @_spi(PDFReplay) public struct Viewport: Sendable {
+        fileprivate let owner: PDFMetalDocument
+        fileprivate let page: Int
+        fileprivate let box: CGPDFBox
+        fileprivate let rotation: Int32
+        fileprivate let pixels: CGSize
+        public let coverage: CGRect
+        public let tiles: [PDFReplayTile]
+
+        // Use the same intersections for the screen blit and CPU readback tests.
+        public func copies(in visible: CGRect, origin: CGPoint,
+                           _ copy: (PDFReplayTile, CGRect, CGPoint) -> Void) {
+            for tile in tiles {
+                let r = tile.region
+                let bounds = CGRect(x: r.x, y: r.y, width: r.width, height: r.height)
+                let hit = bounds.intersection(visible)
+                guard !hit.isEmpty else { continue }
+                copy(tile, hit.offsetBy(dx: -bounds.minX, dy: -bounds.minY),
+                     CGPoint(x: origin.x + (hit.minX - visible.minX),
+                             y: origin.y + (hit.minY - visible.minY)))
+            }
+        }
+    }
+
+    private static func gridStep(_ length: CGFloat) -> Int {
+        length >= 1_536 ? 1_024 : 512
+    }
+
+    @_spi(PDFReplay) public nonisolated static func usesViewportGrid(pixels: CGSize, visible: CGRect) -> Bool {
+        let total = pixels.width * pixels.height
+        // Small pages and nearly fitted pages benefit from a single submission.
+        return total > 16_000_000 || (total > 4_194_304 && visible.width * visible.height < total / 2)
+    }
+
+    @_spi(PDFReplay) public nonisolated static func viewportCoverage(pixels: CGSize, visible: CGRect) -> CGRect {
+        let page = CGRect(origin: .zero, size: pixels)
+        if !usesViewportGrid(pixels: pixels, visible: visible) {
+            return visible.insetBy(dx: -128, dy: -256).intersection(page)
+        }
+        let dx = CGFloat(gridStep(visible.width)), dy = CGFloat(gridStep(visible.height))
+        let left = floor(visible.minX / dx) * dx
+        let top = floor(visible.minY / dy) * dy
+        return CGRect(x: left, y: top, width: ceil(visible.maxX / dx) * dx - left,
+                      height: ceil(visible.maxY / dy) * dy - top).intersection(page)
+    }
+
+    /// Keep only the current window of tiles. A pan borrows matching output
+    /// textures from the last complete frame, never from another revision.
+    @_spi(PDFReplay) public func renderViewport(page: Int, box: CGPDFBox, rotation: Int32,
+                                               pixels: CGSize, visible: CGRect,
+                                               previous: Viewport? = nil) async throws -> Viewport {
+        try Task.checkCancellation()
+        let bounds = CGRect(origin: .zero, size: pixels)
+        guard pixels.width > 0, pixels.height > 0, max(pixels.width, pixels.height) < 1e7,
+              bounds.integral == bounds, !visible.isEmpty, visible.integral == visible,
+              bounds.contains(visible), visible.width * visible.height <= 32_000_000 else {
+            throw PDFUnsupported("viewport dimensions")
+        }
+        let area = Self.viewportCoverage(pixels: pixels, visible: visible)
+        let grid = Self.usesViewportGrid(pixels: pixels, visible: visible)
+        let dx = grid ? Self.gridStep(visible.width) : Int(area.width)
+        let dy = grid ? Self.gridStep(visible.height) : Int(area.height)
+        var retained = [Int: PDFReplayTile]()
+        if let previous, previous.owner === self, previous.page == page, previous.box == box,
+           previous.rotation == rotation, previous.pixels == pixels {
+            if previous.coverage.contains(grid ? area : visible) { return previous }
+            for tile in previous.tiles {
+                retained[tile.region.y * Int(pixels.width) + tile.region.x] = tile
+            }
+        }
+        var tiles = [PDFReplayTile]()
+        var pending = [CGRect]()
+        for y in stride(from: Int(area.minY), to: Int(area.maxY), by: dy) {
+            for x in stride(from: Int(area.minX), to: Int(area.maxX), by: dx) {
+                try Task.checkCancellation()
+                let w = min(dx, Int(area.maxX) - x)
+                let h = min(dy, Int(area.maxY) - y)
+                if let tile = retained[y * Int(pixels.width) + x], tile.region.width == w, tile.region.height == h {
+                    tiles.append(tile)
+                } else {
+                    pending.append(CGRect(x: x, y: y, width: w, height: h))
+                }
+            }
+        }
+        // Prepare serially so the first region installs the compiled scene.
+        // Overlap GPU work with the next preparation, with at most two tickets.
+        try await withThrowingTaskGroup(of: PDFReplayTile.self) { group in
+            var inFlight = 0
+            for region in pending {
+                try Task.checkCancellation()
+                if inFlight == 2, let tile = try await group.next() {
+                    tiles.append(tile)
+                    inFlight -= 1
+                }
+                let work = try await preparePage(page: page, box: box, rotation: rotation,
+                                                 pixels: pixels, region: region,
+                                                 annotations: .screen, displayZoom: nil)
+                group.addTask { try await self.submit(work) }
+                inFlight += 1
+            }
+            for try await tile in group { tiles.append(tile) }
+        }
+        try Task.checkCancellation()
+        return Viewport(owner: self, page: page, box: box, rotation: rotation, pixels: pixels,
+                        coverage: area, tiles: tiles)
+    }
+}

@@ -4,7 +4,7 @@
     import class PDFKit.PDFPage
     import class PDFKit.PDFAnnotation
     import enum PDFKit.PDFDisplayBox
-    import PDFRenderer
+    @_spi(PDFReplay) import PDFRenderer
     import SwiftUI
 
     /// Keep PDFView's layout, navigation and hit testing. Only the visible base
@@ -29,10 +29,20 @@
             let size: CGSize
             let box: PDFDisplayBox
             let pages: [Placement]
+
+            // Movement within the same high-zoom grid must not cancel in-flight tiles.
+            var renderKey: Request {
+                Request(size: .zero, box: box, pages: pages.map { p in
+                    let region = PDFMetalDocument.usesViewportGrid(pixels: p.pixels, visible: p.region)
+                        ? PDFMetalDocument.viewportCoverage(pixels: p.pixels, visible: p.region) : p.region
+                    return Placement(page: p.page, rotation: p.rotation, pixels: p.pixels,
+                                     region: region, origin: .zero)
+                })
+            }
         }
         fileprivate struct Frame {
             let request: Request
-            let tiles: [PDFReplayTile]
+            let windows: [PDFMetalDocument.Viewport]
         }
 
         private func topLeft(_ rect: CGRect) -> CGRect {
@@ -96,23 +106,21 @@
                 case .artBox: box = .artBox
                 @unknown default: throw PDFUnsupported("display box")
                 }
-                // Keep a small scroll margin. Reposition its texture without rasterizing
-                // again when the viewport moves inside the same page.
-                let expanded = request.pages.map { p in
-                    let region = p.region.insetBy(dx: -128, dy: -256).intersection(
-                        CGRect(origin: .zero, size: p.pixels))
-                    return Placement(
-                        page: p.page, rotation: p.rotation, pixels: p.pixels, region: region, origin: p.origin)
-                }
-                var tiles = [PDFReplayTile]()
-                for p in expanded {
+                var windows = [PDFMetalDocument.Viewport]()
+                var expanded = [Placement]()
+                let previous = frame
+                for p in request.pages {
                     page = p.page
-                    tiles.append(
-                        try await renderer.render(
-                            page: p.page, box: box, rotation: p.rotation, pixels: p.pixels, region: p.region))
+                    let old = previous?.request.pages.firstIndex { $0.page == p.page }
+                    let window = try await renderer.renderViewport(
+                        page: p.page, box: box, rotation: p.rotation, pixels: p.pixels,
+                        visible: p.region, previous: old.flatMap { previous?.windows[$0] })
+                    windows.append(window)
+                    expanded.append(Placement(page: p.page, rotation: p.rotation, pixels: p.pixels,
+                                              region: window.coverage, origin: p.origin))
                 }
                 try Task.checkCancellation()
-                frame = Frame(request: Request(size: request.size, box: request.box, pages: expanded), tiles: tiles)
+                frame = Frame(request: Request(size: request.size, box: request.box, pages: expanded), windows: windows)
             } catch {
                 if !Task.isCancelled { failure = "MVG · \(page) · \(error)" }
             }
@@ -153,9 +161,10 @@
             GeometryReader { proxy in
                 TimelineView(.animation(minimumInterval: 1 / 30, paused: failure != nil)) { _ in
                     let request = viewport(proxy.size)
+                    let ready = reusable(request)
                     ZStack {
                         Color(white: 0.42)
-                        if let frame = reusable(request) {
+                        if let frame = ready {
                             Surface(frame: frame, request: request) { failure = "MVG · Metal presentation" }
                             marksLayer(request)
                             if let selection = reader.currentSelection {
@@ -170,7 +179,11 @@
                         }
                     }
                     .allowsHitTesting(false)
-                    .task(id: request) { await draw(request) }
+                    // A previous grid can cover only part of a resized grid.
+                    // Restart when panning past its edge even if the grid key is unchanged.
+                    .task(id: ready == nil ? request.renderKey : nil) {
+                        if ready == nil { await draw(request) }
+                    }
                 }
                 if let failure {
                     VStack {
@@ -186,7 +199,7 @@
             let failed: @MainActor @Sendable () -> Void
 
             func make() -> MTKView {
-                let view = MTKView(frame: .zero, device: frame.tiles.first?.texture.device)
+                let view = MTKView(frame: .zero, device: frame.windows.first?.tiles.first?.texture.device)
                 view.isPaused = true
                 view.enableSetNeedsDisplay = true
                 view.autoResizeDrawable = false
@@ -249,14 +262,14 @@
                     return
                 }
                 for (index, p) in request.pages.enumerated() {
-                    let tile = frame.tiles[index]
-                    let old = frame.request.pages[index].region
-                    let source = MTLOrigin(x: Int(p.region.minX - old.minX), y: Int(p.region.minY - old.minY), z: 0)
-                    blit.copy(
-                        from: tile.texture, sourceSlice: 0, sourceLevel: 0, sourceOrigin: source,
-                        sourceSize: MTLSize(width: Int(p.region.width), height: Int(p.region.height), depth: 1),
-                        to: drawable.texture, destinationSlice: 0, destinationLevel: 0,
-                        destinationOrigin: MTLOrigin(x: Int(p.origin.x), y: Int(p.origin.y), z: 0))
+                    frame.windows[index].copies(in: p.region, origin: p.origin) { tile, src, dst in
+                        blit.copy(
+                            from: tile.texture, sourceSlice: 0, sourceLevel: 0,
+                            sourceOrigin: MTLOrigin(x: Int(src.minX), y: Int(src.minY), z: 0),
+                            sourceSize: MTLSize(width: Int(src.width), height: Int(src.height), depth: 1),
+                            to: drawable.texture, destinationSlice: 0, destinationLevel: 0,
+                            destinationOrigin: MTLOrigin(x: Int(dst.x), y: Int(dst.y), z: 0))
+                    }
                 }
                 blit.endEncoding()
                 let onFailure = failed

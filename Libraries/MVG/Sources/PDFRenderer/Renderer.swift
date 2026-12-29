@@ -172,7 +172,7 @@ public actor PDFMetalDocument {
         return try await submit(work)
     }
 
-    private func preparePage(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
+    func preparePage(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
                              pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
                              displayZoom: CGFloat?, excluding: Int? = nil) async throws -> PreparedScene {
         try Task.checkCancellation()
@@ -227,7 +227,7 @@ public actor PDFMetalDocument {
         return work
     }
 
-    private func submit(_ work: PreparedScene) async throws -> PDFReplayTile {
+    func submit(_ work: PreparedScene) async throws -> PDFReplayTile {
         // Reuse the encoded work, never the previous caller's rendered texture.
         let ticket = try await driverTask.value.submit(work)
         let output = try await withTaskCancellationHandler {
