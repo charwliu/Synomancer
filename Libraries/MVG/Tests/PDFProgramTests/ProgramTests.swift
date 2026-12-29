@@ -7019,6 +7019,72 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(sample(0xf000, unicode: true, encoding: "/Encoding /Unknown")))
     }
 
+    @MainActor func testAdobeGlyphNames() async throws {
+        XCTAssertEqual(SimpleGlyphNames.adobe.count, 4281)
+        for (name, text) in [("afii10017", "А"), ("alefarabic", "ا"), ("dalethatafpatah", "\u{05D3}\u{05B2}"),
+                             ("uni00660069.alt", "fi"), ("f_f_i", "ffi"), ("u1F600", "😀"),
+                             ("A_u020007_uni0301.ss01", "A𠀇\u{0301}"), ("uni4e2d", "中"),
+                             ("Unknown_A", "A"), ("oneoldstyle", "1")] {
+            XCTAssertEqual(SimpleGlyphNames.text(name), text, name)
+        }
+        for bad in [".notdef", "u110000", "uD800", "uniD83DDE00", "uni0041D800", "u+041", "uni+041",
+                    "uni123", "u1f600", "uni000000", "UnknownGlyph"] {
+            XCTAssertNil(SimpleGlyphNames.text(bad), bad)
+        }
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        func sample(_ names: String, _ text: String, unicode: Bool = false) -> Data {
+            let body = "1 beginbfchar <41> <0058> endbfchar"
+            return fixture("BT /T 16 Tf 16 32 Td (\(text)) Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: ["""
+                << /Type /Font /Subtype /TrueType /BaseFont /ArialMT /FirstChar 65 /LastChar 67
+                /Widths [600 600 600] /FontDescriptor << /FontFile2 7 0 R >>
+                /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 \(names)] >>
+                \(unicode ? "/ToUnicode 11 0 R" : "") >>
+                """, "<< /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"])
+        }
+        let names = "/alpha /beta /gamma"
+        let source = sample(names, "ABC")
+        let overridden = sample(names, "ABC", unicode: true)
+        XCTAssertEqual(try PDFReadingSnapshot(data: source).text(1).text, "αβγ")
+        XCTAssertEqual(try PDFReadingSnapshot(data: overridden).text(1).text, "Xβγ")
+        let editor = try PDFEditingDocument(data: source)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "γβα")
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "γβα")
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for (data, codes) in [(source, "ABC"), (overridden, "ABC"), (saved, "CBA")] {
+            let actual = try await pixels(data)
+            let expected = try await pixels(sample("/uni03B1 /u03B2 /gamma.alt", codes))
+            XCTAssertEqual(actual, expected)
+        }
+        let proc = "6 0 0 0 5 7 d1 0 0 5 7 re f"
+        let ligatures = fixture("BT /T 14 Tf 14 35 Td (ABC) Tj ET",
+            annotation: "/Resources << /Font << /T 10 0 R >> >>", extraObjects: ["""
+            << /Type /Font /Subtype /Type3 /FontBBox [0 0 6 7] /FontMatrix [.1 0 0 .1 0 0]
+            /Encoding << /Differences [65 /f_f_i.alt /uni00660069 /u1F600] >>
+            /CharProcs << /f_f_i.alt 11 0 R /uni00660069 11 0 R /u1F600 11 0 R >>
+            /FirstChar 65 /LastChar 67 /Widths [6 6 6] /Resources << >> >>
+            """, "<< /Length \(proc.utf8.count) >>\nstream\n\(proc)\nendstream"])
+        XCTAssertEqual(try program(ligatures).glyphs.count, 3)
+        let reader = try PDFReadingDocument(data: ligatures)
+        let page = try await reader.text(1)
+        XCTAssertEqual(page.text, "ffifi😀")
+        XCTAssertEqual(page.clusters.count, 3)
+        let hits = try await reader.find("ifi😀")
+        let hit = try XCTUnwrap(hits.first)
+        let selection = try await reader.selection(from: hit.start, to: hit.end)
+        XCTAssertEqual(selection.first?.text, "ffifi😀")
+        XCTAssertEqual(selection.first?.quads.count, 3)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("agl-edited.pdf"))
+            try ligatures.write(to: URL(fileURLWithPath: dir).appendingPathComponent("agl-ligatures.pdf"))
+        }
+    }
+
     @MainActor func testSimpleEncodingDictionaries() async throws {
         let arial = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         for embedded in [false, true] {

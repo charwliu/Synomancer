@@ -437,9 +437,13 @@ final class PageFont {
         } else if let label = simpleNames?[code] {
             // TrueType subsets can omit post names. Resolve standard names
             // through the Unicode cmap, never through the PDF ToUnicode map.
-            if simpleNames?.base == "MacExpertEncoding", let named = try? fonts.embeddedGlyph(face, name: label) {
+            // An alternate or ligature can have a different outline from its
+            // decoded text. Prefer its exact post name when available.
+            if simpleNames?.base == "MacExpertEncoding" || label.contains(".") || label.contains("_"),
+               let named = try? fonts.embeddedGlyph(face, name: label) {
                 glyph = named
-            } else if let text = decodedCharacter(code), text.unicodeScalars.count == 1,
+            } else if !label.prefix(while: { $0 != "." }).contains("_"),
+                      let text = decodedCharacter(code), text.unicodeScalars.count == 1,
                       let scalar = text.unicodeScalars.first,
                       let mapped = try? fonts.embeddedGlyph(face, scalar: scalar, index: 0) {
                 glyph = mapped

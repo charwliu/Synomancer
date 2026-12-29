@@ -266,6 +266,14 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
+agl = Path(sys.argv[1]) / "agl-edited.pdf"
+raw = subprocess.check_output(["qpdf", "--json", str(agl)])
+assert all(key in raw for key in (b'"/alpha"', b'"/beta"', b'"/gamma"', b'"/FontFile2"')), agl
+if shutil.which("pdftotext"):
+    text = subprocess.check_output(["pdftotext", "-enc", "UTF-8", str(agl), "-"])
+    assert text.strip() == "γβα".encode(), text
+print("Verified Adobe glyph names after editing a TrueType font without ToUnicode")
+
 edited = Path(sys.argv[1]) / "defaults-edited.pdf"
 clean = Path(sys.argv[1]) / "defaults-clean.pdf"
 original = subprocess.check_output(["qpdf", "--json", str(edited)])

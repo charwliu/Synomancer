@@ -78,12 +78,52 @@ struct SimpleGlyphNames {
         return byText[text]
     }
 
-    static func text(_ name: String) -> String? {
+    // Adobe Glyph List 2.0 is bundled with PDFCore. Keep the reader's
+    // existing expert digit/small-cap semantics ahead of AGL private codes.
+    static let adobe: [String: String] = {
+        guard let url = Bundle.module.url(forResource: "glyphlist", withExtension: "txt", subdirectory: "CMaps"),
+              let data = try? String(contentsOf: url, encoding: .utf8) else { return [:] }
+        var table = [String: String]()
+        for line in data.split(whereSeparator: \.isNewline) where !line.hasPrefix("#") {
+            let pair = line.split(separator: ";")
+            guard pair.count == 2 else { return [:] }
+            var text = ""
+            for hex in pair[1].split(separator: " ") {
+                guard let value = UInt32(hex, radix: 16), let scalar = Unicode.Scalar(value) else { return [:] }
+                text.unicodeScalars.append(scalar)
+            }
+            table[String(pair[0])] = text
+        }
+        return table
+    }()
+
+    private static func component(_ name: String) -> String? {
         if name.count == 1, name.first?.isASCII == true, name.first?.isLetter == true { return name }
-        if let text = byName[name] ?? CFFExpert.text[name] { return text }
-        if name.hasPrefix("uni"), name.utf8.count == 7, let value = UInt32(name.dropFirst(3), radix: 16),
-           let scalar = Unicode.Scalar(value) { return String(scalar) }
-        return nil
+        if let text = byName[name] ?? CFFExpert.text[name] ?? adobe[name] { return text }
+        let grouped = name.hasPrefix("uni")
+        guard grouped || name.hasPrefix("u") else { return nil }
+        var digits = name.utf8.dropFirst(grouped ? 3 : 1)
+        // Preserve existing support for lowercase hex in single uniXXXX names.
+        guard !digits.isEmpty, grouped ? digits.count.isMultiple(of: 4) : (4...6).contains(digits.count),
+              digits.allSatisfy({ (48...57).contains($0) || (65...70).contains($0)
+                  || (grouped && digits.count == 4 && (97...102).contains($0)) }) else { return nil }
+        var text = ""
+        while !digits.isEmpty {
+            let hex = digits.prefix(grouped ? 4 : digits.count)
+            guard let value = UInt32(String(decoding: hex, as: UTF8.self), radix: 16),
+                  let scalar = Unicode.Scalar(value) else { return nil }
+            text.unicodeScalars.append(scalar)
+            digits = digits.dropFirst(hex.count)
+        }
+        return text
+    }
+
+    static func text(_ name: String) -> String? {
+        guard !name.isEmpty, name.utf8.count <= 255 else { return nil }
+        if !name.contains("."), !name.contains("_") { return component(name) }
+        let base = name.prefix { $0 != "." }
+        let result = base.split(separator: "_").compactMap { component(String($0)) }.joined()
+        return result.isEmpty ? nil : result
     }
 }
 
