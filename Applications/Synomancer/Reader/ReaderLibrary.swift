@@ -1358,7 +1358,7 @@ actor ReaderLibrary {
         }
         if let bookmark = try database.bookFolderBookmark(), let primary = try? ReaderMarkdownWorkspace.resolve(bookmark),
            ReaderBookFolder.conflictsWithInbox(
-            folder, primary: primary, siblingInbox: try bookWorkspace()?.appending(path: "Inbox")
+            folder, primary: primary, siblingInbox: try bookWorkspace().map { $0.appending(path: Self.inboxName(in: $0)) }
         ) {
             throw ReaderFailure.storage(String(appLocalized: "此目录已用作分类存储位置。"))
         }
@@ -5870,8 +5870,20 @@ actor ReaderLibrary {
         }
     }
 
+    private static func inboxName(in root: URL) -> String {
+        #if os(iOS)
+        // Documents/Inbox belongs to the system's Open In workflow. A clean
+        // install cannot create it or use it as a writable library directory.
+        if root.resolvingSymlinksInPath().standardizedFileURL.path == URL.documentsDirectory.resolvingSymlinksInPath().standardizedFileURL.path {
+            return "Inbox.localized"
+        }
+        #endif
+        return "Inbox"
+    }
+
     static func prepareSiblingInbox(in root: URL) throws -> URL {
-        let inbox = try ReaderBookFolder.file("Inbox", in: root)
+        let name = inboxName(in: root)
+        let inbox = try ReaderBookFolder.file(name, in: root)
         let old = try ReaderBookFolder.file("Books/Inbox", in: root)
         let manager = FileManager.default
         if !manager.fileExists(atPath: old.path),
@@ -5882,9 +5894,9 @@ actor ReaderLibrary {
         NSFileCoordinator().coordinate(writingItemAt: root, options: .forMerging, error: &error) { workspace in
             result = Result {
                 let legacy = try ReaderBookFolder.file("Books/Inbox", in: workspace)
-                let target = try ReaderBookFolder.file("Inbox", in: workspace)
+                let target = try ReaderBookFolder.file(name, in: workspace)
                 guard manager.fileExists(atPath: legacy.path) else {
-                    return try workSubdirectory("Inbox", in: workspace)
+                    return try workSubdirectory(name, in: workspace)
                 }
                 guard try legacy.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
                     throw ReaderBookFolder.Failure.unavailable
@@ -5894,7 +5906,7 @@ actor ReaderLibrary {
                         throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                     }
                 } else {
-                    _ = try workSubdirectory("Inbox", in: workspace)
+                    _ = try workSubdirectory(name, in: workspace)
                     if rmdir(legacy.path) != 0 {
                         guard errno == ENOTEMPTY || errno == EEXIST else {
                             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -8031,7 +8043,7 @@ actor ReaderLibrary {
         // A bookmark can follow a category moved into the primary Inbox after setup.
         if !location.isEmpty, location != ReaderBookFolder.home, let primary = try store().bookFolderBookmark(),
            let root = try? ReaderMarkdownWorkspace.resolve(primary),
-           ReaderBookFolder.conflictsWithInbox(url, primary: root, siblingInbox: try bookWorkspace()?.appending(path: "Inbox")) {
+           ReaderBookFolder.conflictsWithInbox(url, primary: root, siblingInbox: try bookWorkspace().map { $0.appending(path: Self.inboxName(in: $0)) }) {
             bookFolders[location] = nil
             throw ReaderBookFolder.Failure.unavailable
         }
