@@ -30,21 +30,56 @@ public final class PDFDocument {
         }
     }
 
-    fileprivate let source: Data
+    fileprivate private(set) var source: Data
     private let reference: CGPDFDocument
     private var reader: PDFReadingSnapshot?
     private var pages = [Int: PDFPage]()
-    // Widget changes can affect other pages and computed fields. Share the
-    // validated revision across live annotations, previews and serialization.
-    private(set) var widgetRevision: (Data, CGPDFDocument)?
+    // Rebuild pending rotations from one base so repeatedly turning a page
+    // does not accumulate incremental revisions or duplicate widget edits.
+    private var rotationBase: Data?
+    private var turns = [Int: Int]()
+
+    private func publish(_ base: Data, turns: [Int: Int]) throws {
+        let edits = turns.sorted { $0.key < $1.key }.map {
+            PDFEdit(page: $0.key, action: .rotate(quarterTurns: $0.value))
+        }
+        let bytes = try edits.isEmpty ? base : PDFEditingDocument.applying(edits, to: base, calculation: nil)
+        let snapshot = try PDFReadingSnapshot(data: bytes)
+        guard snapshot.count == pageCount else { throw PDFUnsupported("page count changed") }
+        // Resolve everything before updating live pages. Selections, links and
+        // annotations retain the original Swift page objects in user space.
+        let bindings = try pages.values.map { ($0, try snapshot.source($0.index + 1)) }
+        try Task.checkCancellation()
+        rotationBase = turns.isEmpty ? nil : base
+        self.turns = turns
+        source = bytes
+        reader = snapshot
+        for (page, ref) in bindings {
+            page.ref = ref
+            page.reader = snapshot
+            page.source = bytes
+        }
+    }
+
+    fileprivate func rotate(_ page: PDFPage, to angle: Int) throws {
+        guard angle.isMultiple(of: 90) else { throw PDFUnsupported("page rotation") }
+        let delta = ((angle % 360 + 360) % 360 - page.rotation) / 90
+        guard delta != 0 else { return }
+        guard allowsDocumentChanges else { throw PDFReadOnly() }
+        let number = page.index + 1
+        var pending = turns
+        let value = (pending[number, default: 0] + delta + 4) % 4
+        pending[number] = value == 0 ? nil : value
+        try publish(rotationBase ?? source, turns: pending)
+    }
 
     func updateWidget(_ edit: PDFEdit) throws {
         guard !isEncrypted, let reader else { throw PDFReadOnly() }
         let inspection = try PDFCatalogInspection(reader.document)
         guard inspection.allowsEditing || inspection.calculation != nil else { throw PDFReadOnly() }
-        let bytes = try PDFEditingDocument.applying([edit], to: widgetRevision?.0 ?? source,
+        let bytes = try PDFEditingDocument.applying([edit], to: rotationBase ?? source,
                                                      calculation: inspection.calculation)
-        widgetRevision = (bytes, try PDFEditingDocument.open(bytes))
+        try publish(bytes, turns: turns)
     }
     fileprivate lazy var labels = (try? PDFPageLabels.display(in: reference)) ?? []
 
@@ -188,7 +223,7 @@ public final class PDFDocument {
             try page.collect(edits: &edits, added: &added)
         }
         let outlineChanged = try replacedOutline || root?.changed(in: self) == true
-        let source = try WidgetDraft.adding(to: widgetRevision?.0 ?? self.source, pages: Array(pages.values))
+        let source = try WidgetDraft.adding(to: self.source, pages: Array(pages.values))
         if edits.isEmpty && added.isEmpty && !outlineChanged { return source }
         guard allowsDocumentChanges, edits.count <= 4096 else { throw PDFReadOnly() }
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
@@ -222,9 +257,9 @@ public enum PDFDisplayBox: Int, Sendable {
 
 public final class PDFPage: NSObject {
     public private(set) weak var document: PDFDocument?
-    let reader: PDFReadingSnapshot
-    private let ref: CGPDFPage
-    let source: Data
+    fileprivate(set) var reader: PDFReadingSnapshot
+    fileprivate var ref: CGPDFPage
+    fileprivate(set) var source: Data
     public var displaysAnnotations = true
     let index: Int
     var marks: [PDFAnnotation]?
@@ -239,7 +274,17 @@ public final class PDFPage: NSObject {
     }
 
     public var pageRef: CGPDFPage? { ref }
-    public var rotation: Int { (Int(ref.rotationAngle) % 360 + 360) % 360 }
+    public var rotation: Int {
+        get { (Int(ref.rotationAngle) % 360 + 360) % 360 }
+        set { try? setRotation(newValue) }
+    }
+
+    /// Use this form to distinguish an invalid angle or a read-only document.
+    public func setRotation(_ angle: Int) throws {
+        guard let document else { throw PDFReadOnly() }
+        try document.rotate(self, to: angle)
+    }
+
     public var label: String? {
         guard let labels = document?.labels, labels.indices.contains(index) else { return nil }
         return labels[index]

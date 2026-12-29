@@ -434,7 +434,7 @@ extension PDFAnnotation {
     // remain pending until serialization and cannot shift this index.
     private func widget<T>(_ body: (WidgetInfo, Dict) -> T) -> T? {
         guard type == "Widget", let page, let original else { return nil }
-        let doc = page.document?.widgetRevision?.1 ?? page.reader.document
+        let doc = page.reader.document
         defer { withExtendedLifetime(doc) {} }
         var entry: Dict?
         guard let fields = doc.page(at: page.index + 1)?.dictionary, let items = list(fields, "Annots"),

@@ -47,10 +47,9 @@ extension PDFPage {
         var edits = [PDFEdit]()
         var added = [PDFSnapshotAnnotation]()
         try collect(edits: &edits, added: &added)
-        let revision = document?.widgetRevision ?? (self.source, reader.document)
         let widgets = marks?.contains(where: { $0.isNewWidget }) == true
-        if edits.isEmpty && added.isEmpty && !widgets { return revision }
-        let source = try WidgetDraft.adding(to: revision.0, pages: [self])
+        if edits.isEmpty && added.isEmpty && !widgets { return (source, reader.document) }
+        let source = try WidgetDraft.adding(to: self.source, pages: [self])
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
         let data = try added.isEmpty ? base : PDFEditingDocument.snapshotting(base, removing: [:], adding: added)
         return (data, try PDFEditingDocument.open(data))

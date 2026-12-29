@@ -90,6 +90,11 @@ if bash Tests/check-pdf-host.sh "$audit" >"$out/nested-audit.log" 2>&1; then
 fi
 grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.xpc/Contents/MacOS/Worker'
 echo "Verified rejection of a nested PDFKit dependency"
+"$bin/PDFKitReference" "$out/rotation-system.pdf" --rotation
+"$bin/PDFAPIClient" "$out/rotation-system.pdf" --rotation --verify
+"$bin/PDFAPIClient" "$out/rotation-client.pdf" --rotation
+"$bin/PDFKitReference" "$out/rotation-client.pdf" --rotation --verify
+echo "Verified live PDF page rotations and reciprocal annotated document reopening"
 "$bin/PDFKitReference" "$out" --forms
 "$bin/PDFAPIClient" "$out" --forms --fill
 "$bin/PDFAPIClient" "$out" --forms --verify

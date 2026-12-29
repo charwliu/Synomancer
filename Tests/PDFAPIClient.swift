@@ -41,6 +41,35 @@ import PDFCore
         return Data(bytes: context.data!, count: 960 * 240)
     }
 
+    static func checkRotation(_ url: URL, verify: Bool) {
+        let doc = verify ? PDFDocument(url: url)! : PDFDocument(data: fixture())!
+        let first = doc.page(at: 0)!, last = doc.page(at: 1)!
+        if !verify {
+            let mark = PDFAnnotation(bounds: CGRect(x: 30, y: 24, width: 20, height: 18),
+                                     forType: .square, withProperties: nil)
+            mark.contents = "Rotation"
+            first.addAnnotation(mark)
+            for (degrees, normalized) in [(-90, 270), (360, 0), (450, 90), (180, 180)] {
+                first.rotation = degrees
+                precondition(first.rotation == normalized && first === doc.page(at: 0))
+                precondition(Int(first.pageRef!.rotationAngle) == normalized && last.rotation == 0)
+                let control = PDFDocument(data: fixture(rotation: normalized))!
+                let reference = control.page(at: 0)!
+                precondition(first.transform(for: .cropBox) == reference.transform(for: .cropBox))
+                first.displaysAnnotations = false
+                precondition(pixels(first) == pixels(reference))
+                first.displaysAnnotations = true
+                precondition(first.annotations.first === mark)
+            }
+            last.rotation = -90
+            precondition(doc.write(to: url))
+        }
+        precondition(first.rotation == 180 && last.rotation == 270)
+        precondition(first.annotations.first?.contents == "Rotation")
+        precondition(first.annotations.first?.bounds == CGRect(x: 30, y: 24, width: 20, height: 18))
+        precondition(doc.findString("Alpha", withOptions: []).count == 1)
+    }
+
     static func checkDrawing() {
         for angle in [0, 90, 180, 270] {
             let doc = PDFDocument(data: fixture(rotation: angle))!
@@ -359,6 +388,10 @@ import PDFCore
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--rotation") {
+            checkRotation(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--line") {
             checkLine(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
             return

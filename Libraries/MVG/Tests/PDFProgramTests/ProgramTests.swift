@@ -5740,6 +5740,68 @@ final class ProgramTests: XCTestCase {
     }
 
     #if os(macOS)
+    @MainActor func testSwiftPageRotation() async throws {
+        let stream = "1 0 0 rg 12 15 9 12 re f BT /G 8 Tf 18 42 Td (ABC) Tj ET"
+        let input = fixture(stream, rotation: 90, second: stream, baseFont: "Helvetica")
+        let doc = try XCTUnwrap(PDFDocument(data: input))
+        let first = try XCTUnwrap(doc.page(at: 0)), second = try XCTUnwrap(doc.page(at: 1))
+        let selection = try XCTUnwrap(doc.findString("ABC").first)
+        let initial = selection.bounds(for: first)
+        XCTAssertThrowsError(try first.setRotation(45))
+        first.rotation = Int.max
+        XCTAssertEqual(first.rotation, 90)
+        for (angle, expected) in [(-90, 270), (360, 0), (180, 180), (450, 90)] {
+            first.rotation = angle
+            XCTAssertTrue(first === doc.page(at: 0))
+            XCTAssertTrue(second === doc.page(at: 1))
+            XCTAssertEqual(first.rotation, expected)
+            XCTAssertEqual(Int(try XCTUnwrap(first.pageRef).rotationAngle), expected)
+            XCTAssertEqual(Int(try XCTUnwrap(doc.documentRef?.page(at: 1)).rotationAngle), expected)
+            XCTAssertEqual(second.rotation, 0)
+            XCTAssertEqual(selection.string, "ABC")
+            let reference = try XCTUnwrap(PDFDocument(data: fixture(stream, rotation: expected, baseFont: "Helvetica")))
+            let control = try XCTUnwrap(reference.findString("ABC").first)
+            let rect = selection.bounds(for: first)
+            XCTAssertEqual(rect, control.bounds(for: try XCTUnwrap(reference.page(at: 0))))
+            // Inverting the page transform can change the final floating point bit.
+            XCTAssertEqual(rect.integral, initial.integral)
+            XCTAssertEqual(try first.reader.geometry(1).rotation, expected)
+        }
+        XCTAssertEqual(try doc.serialized(), input)
+        let widget = PDFAnnotation(bounds: CGRect(x: 15, y: 16, width: 60, height: 16), forType: .widget, withProperties: nil)
+        widget.fieldName = "Name"
+        widget.widgetStringValue = "Amy"
+        first.addAnnotation(widget)
+        first.rotation = 180
+        second.rotation = -90
+        let saved = try XCTUnwrap(PDFDocument(data: doc.serialized()))
+        let page = try XCTUnwrap(saved.page(at: 0))
+        let field = try XCTUnwrap(page.annotations.first)
+        XCTAssertEqual(field.widgetStringValue, "Amy")
+        field.widgetStringValue = "Bob"
+        page.rotation = 0
+        let mark = PDFAnnotation(bounds: CGRect(x: 15, y: 37, width: 23, height: 12), forType: .square, withProperties: nil)
+        mark.contents = "Rotated"
+        page.addAnnotation(mark)
+        field.widgetStringValue = "Eve"
+        page.rotation = 90
+        XCTAssertTrue(page.annotations.first === field)
+        XCTAssertEqual(field.widgetStringValue, "Eve")
+        let encoded = try saved.serialized()
+        let reopened = try XCTUnwrap(PDFDocument(data: encoded))
+        let final = try XCTUnwrap(reopened.page(at: 0))
+        XCTAssertEqual(final.rotation, 90)
+        XCTAssertEqual(reopened.page(at: 1)?.rotation, 270)
+        XCTAssertEqual(final.annotations.first?.widgetStringValue, "Eve")
+        XCTAssertEqual(final.annotations.last?.contents, "Rotated")
+        XCTAssertEqual(final.annotations.last?.bounds, mark.bounds)
+        let image = try await PDFMetalDocument(data: encoded).pageImage(page: 1, width: 180)
+        XCTAssertEqual(image.height, 240)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try encoded.write(to: URL(fileURLWithPath: dir).appendingPathComponent("rotated-fields.pdf"))
+        }
+    }
+
     @MainActor func testSwiftInkMutablePathsAndRotation() async throws {
         func pixels(_ data: Data) async throws -> Data {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 180,
