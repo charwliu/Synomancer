@@ -296,6 +296,21 @@ struct ReaderCommands: Commands {
     #if os(macOS)
     private var menu: ReaderMenuActions { book?.desktop ?? ReaderMenuActions() }
 
+    // Only the static, non-interpolated reader menu labels belong in this cache.
+    // Action closures and check marks always come from the current focused book.
+    @MainActor private static var labels: [String: String] = [:]
+
+    @MainActor private func menuLabel(_ title: LocalizedStringResource) -> String {
+        let language = AppInterfaceLanguageSettings.shared.language
+        let key = language.rawValue + ":" + title.key
+        if let cached = Self.labels[key] { return cached }
+        var localized = title
+        localized.locale = language.locale
+        let label = String(localized: localized)
+        Self.labels[key] = label
+        return label
+    }
+
     @ViewBuilder
     private func item(_ title: LocalizedStringResource, _ id: ReaderMenuActions.Item,
                       check: Bool = false, key: KeyEquivalent? = nil, modifiers: EventModifiers = .command) -> some View {
@@ -303,9 +318,9 @@ struct ReaderCommands: Commands {
         let action = source[id]
         Group {
             if check {
-                Toggle(String(appLocalized: title), isOn: Binding(get: { source.checked.contains(id) }, set: { _ in action?() }))
+                Toggle(menuLabel(title), isOn: Binding(get: { source.checked.contains(id) }, set: { _ in action?() }))
             } else {
-                Button(String(appLocalized: title)) { action?() }
+                Button(menuLabel(title)) { action?() }
             }
         }
         .disabled(action == nil)

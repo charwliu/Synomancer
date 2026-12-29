@@ -569,6 +569,14 @@ actor ReaderLibrary {
             hasRecoveredNotes: database.hasRecoveredMarks())
     }
 
+    #if os(macOS)
+    func positionBook(_ scope: ReaderBookGeneration) throws -> ReaderBook? {
+        guard let book = try store().read(.book, id: scope.bookID, as: ReaderBook.self),
+              book.generation == scope, book.removedAt == nil else { return nil }
+        return book
+    }
+    #endif
+
     func readingState(for bookID: String) throws -> (book: ReaderBook, bookmarks: [ReaderBookmark])? {
         let database = try store()
         guard let book = try database.read(.book, id: bookID, as: ReaderBook.self), book.removedAt == nil

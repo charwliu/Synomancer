@@ -28,6 +28,27 @@ struct ReaderOpeningCoverPreference: PreferenceKey {
     }
 }
 
+#if os(macOS)
+struct ReaderPositionUpdate {
+    static let notification = Notification.Name("Synomancer.readerPositionSaved")
+    let account: UUID
+    let book: ReaderBook
+
+    func applying(to current: ReaderBook) -> ReaderBook? {
+        // A later save or cloud merge may have reached this window first.
+        // Only accept a snapshot that still covers both known reading positions.
+        guard current.generation == book.generation, current.removedAt == nil,
+              current.epubRevisionID == book.epubRevisionID,
+              let positions = try? ReaderPositionCandidate.reconcile(book.readingPositions + current.readingPositions),
+              positions == book.readingPositions else { return nil }
+        var next = current
+        next.setReadingPositions(positions)
+        if current.manualStatusRevision == book.manualStatusRevision { next.status = book.status }
+        return next == current ? nil : next
+    }
+}
+#endif
+
 struct ReaderBookView: View {
     private struct PendingResume {
         let request: ReaderPositionRequest
@@ -336,6 +357,14 @@ struct ReaderBookView: View {
             Text(editionError ?? "")
         }
         .onDisappear { closeReader() }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: ReaderPositionUpdate.notification)) { event in
+            guard let update = event.object as? ReaderPositionUpdate, direct == nil,
+                  update.account == loadedRevision, update.account == cloud.libraryRevision,
+                  let book, let next = update.applying(to: book) else { return }
+            self.book = next
+        }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
             if file == nil, error != nil {
                 Task { await load() }
@@ -697,6 +726,18 @@ struct ReaderBookView: View {
                 if session == loadID, branch == positionBranch {
                     positionBasis = .init(current: saved)
                 }
+                #if os(macOS)
+                // Keep both reconciled positions. A successful page turn does not
+                // change the catalog, bookmarks, highlights, or linked file state.
+                if direct == nil, book.format == .epub,
+                   let current = try? await library.positionBook(book.generation) {
+                    guard expected == cloud.libraryRevision else { return }
+                    NotificationCenter.default.post(name: ReaderPositionUpdate.notification,
+                        object: ReaderPositionUpdate(account: expected, book: current))
+                    cloud.requestSync()
+                    return
+                }
+                #endif
                 notify()
             } catch is CancellationError {
             } catch {

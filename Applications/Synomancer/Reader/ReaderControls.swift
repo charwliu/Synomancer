@@ -54,7 +54,11 @@ struct ReaderIdleImmersion: ViewModifier {
             .background {
                 if monitoring {
                     ReaderActivityObserver { active in
-                        interacting = active
+                        #if os(macOS)
+                        // Mouse down already suspended the idle timer until release.
+                        if active && interacting { return }
+                        #endif
+                        if interacting != active { interacting = active }
                         controls?.recordActivity()
                     }
                     .frame(width: 0, height: 0)
