@@ -1929,8 +1929,12 @@ struct ReaderLibraryView: View {
         #if os(macOS)
         // NSSearchToolbarItem can relayout the window while updating its initial width constraints.
         if !organizing { ToolbarItem(placement: .primaryAction) { librarySearchField } }
-        #endif
         ToolbarItem(placement: .primaryAction) { libraryInspectorButton }
+        #else
+        // Otherwise searchable appends its field (or collapsed button) after the inspector.
+        if !organizing { DefaultToolbarItem(kind: .search, placement: .topBarTrailing) }
+        ToolbarItem(placement: .topBarTrailing) { libraryInspectorButton }
+        #endif
     }
 
     private var libraryCreationItems: some View {
