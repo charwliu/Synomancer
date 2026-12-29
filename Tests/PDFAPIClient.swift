@@ -716,6 +716,53 @@ import GraphicsCoreCG
         #endif
     }
 
+    static func checkStreamRemoval(_ file: URL) throws {
+        let source = fixture(rotation: 90, entries: """
+            /Annots [<< /Type /Annot /Subtype /Square /Rect [25 30 80 60] /Contents (Review)
+                       /C [1 0 0] /AP << /N 8 0 R /D 8 0 R /R 8 0 R >> >>
+                     << /Type /Annot /Subtype /Link /Rect [25 70 80 95] /AP << /N 8 0 R >>
+                       /A << /S /URI /URI (https://example.org/) >> >> 9 0 R]
+            """, stamp: "0 0 1 rg 0 0 40 40 re f", sharedStamps: true)
+        let doc = PDFDocument(data: source)!
+        let marks = doc.page(at: 0)!.annotations
+        precondition(marks.count == 3 && marks.allSatisfy(\.hasAppearanceStream))
+        for mark in marks.prefix(2) {
+            mark.removeAllAppearanceStreams()
+            mark.removeAllAppearanceStreams()
+            precondition(!mark.hasAppearanceStream)
+        }
+        precondition(marks[2].hasAppearanceStream && marks[0].contents == "Review")
+        #if !REFERENCE_PDFKIT
+        marks[2].removeAllAppearanceStreams()
+        precondition(marks[2].hasAppearanceStream && marks[2].isHandwrittenSignature)
+        precondition(marks[0].importedAppearance == nil && marks[1].importedAppearance == nil)
+        marks[1].color = .blue
+        let bytes = try doc.serialized()
+        try bytes.write(to: file)
+        let saved = PDFDocument(data: bytes)!
+        let result = saved.page(at: 0)!.annotations
+        precondition(result[0].hasAppearanceStream && result[0].contents == "Review")
+        precondition(!result[1].hasAppearanceStream && result[1].url?.absoluteString == "https://example.org/")
+        precondition(result[2].isHandwrittenSignature && result[2].hasAppearanceStream)
+        let rollover = fixture(entries: """
+            /Annots [<< /Type /Annot /Subtype /Link /Rect [25 70 80 95] /AP << /D 8 0 R /R 8 0 R >>
+                       /A << /S /URI /URI (https://example.org/) >> >>
+                     << /Type /Annot /Subtype /Square /F 128 /Rect [25 30 80 60] /AP << /N 8 0 R >> >>
+                     << /Type /Annot /Subtype /Circle /Rect [100 30 155 60] >>]
+            """, stamp: "1 0 0 rg 0 0 40 40 re f")
+        let partial = PDFDocument(data: rollover)!
+        let annotations = partial.page(at: 0)!.annotations
+        precondition(!annotations[0].hasAppearanceStream && annotations[1].hasAppearanceStream)
+        annotations[1].removeAllAppearanceStreams()
+        annotations[2].removeAllAppearanceStreams()
+        let unchanged = try partial.serialized()
+        precondition(unchanged == rollover && annotations[1].hasAppearanceStream)
+        annotations[0].removeAllAppearanceStreams()
+        let cleaned = try partial.serialized()
+        try cleaned.write(to: file.deletingLastPathComponent().appendingPathComponent("clear-rollover.pdf"))
+        #endif
+    }
+
     static func checkLegacyAnnotation(_ file: URL, verify: Bool) throws {
         let url = URL(string: "https://example.org/review")!
         let box = CGRect(x: 25, y: 32, width: 62, height: 37)
@@ -1378,6 +1425,18 @@ import GraphicsCoreCG
         }
         let bytes = try doc.serialized()
         try bytes.write(to: directory.appendingPathComponent("appearances.pdf"))
+        let cleared = PDFDocument(data: bytes)!
+        let defaults = cleared.page(at: 0)!.annotations
+        for item in defaults {
+            item.removeAllAppearanceStreams()
+            precondition(item.appearance == nil && item.importedAppearance == nil && !item.hasAppearanceStream)
+        }
+        let regenerated = try cleared.serialized()
+        try regenerated.write(to: directory.appendingPathComponent("appearances-cleared.pdf"))
+        let regeneratedDoc = PDFDocument(data: regenerated)!
+        let regeneratedMarks = regeneratedDoc.page(at: 0)!.annotations
+        precondition(regeneratedMarks.allSatisfy { $0.hasAppearanceStream && $0.appearance == nil })
+        precondition(regeneratedMarks[2].stamp == .image(image))
         let saved = PDFDocument(data: bytes)!
         let marks = saved.page(at: 0)!.annotations
         precondition(marks.count == 3 && marks[2].stamp == .image(image))
@@ -3386,6 +3445,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--clear-streams") {
+            try! checkStreamRemoval(output)
+            return
+        }
         if args.contains("--legacy-annotation") {
             try! checkLegacyAnnotation(output, verify: args.contains("--verify"))
             return

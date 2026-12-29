@@ -131,6 +131,8 @@ for writer in PDFKitReference PDFAPIClient; do
     qpdf --check "$legacy" >/dev/null
 done
 echo "Verified legacy PDFAnnotation initialization and URL actions"
+"$bin/PDFKitReference" "$out/clear-streams.pdf" --clear-streams
+"$bin/PDFAPIClient" "$out/clear-streams.pdf" --clear-streams
 "$bin/PDFKitReference" "$out" --annotation-coding
 "$bin/PDFAPIClient" "$out" --annotation-coding
 echo "Verified system annotation archive import and standalone comment transfer"
@@ -485,6 +487,29 @@ assert updated[1][0]["/ReaddleStampText"] == "u:Signed"
 assert "/Contents" in keys[2][0] and "/Contents" not in updated[2][0]
 for (old, a), (new, b) in zip(keys, updated):
     assert old["/AP"] == new["/AP"] and a == b
+
+cleared = stamps("appearances-cleared.pdf")
+assert len(cleared) == 3
+assert all("/SynomancerAppearance" not in mark and "/SynomancerBaseAppearance" not in mark
+           for mark, _ in cleared)
+path = pathlib.Path(sys.argv[1]) / "clear-streams.pdf"
+subprocess.run(["qpdf", "--check", path], check=True, stdout=subprocess.DEVNULL)
+pdf = json.loads(subprocess.check_output(["qpdf", "--json", "--json-stream-data=inline", path]))
+objects = pdf["qpdf"][1]
+def resolved(value):
+    return objects["obj:" + value]["value"] if isinstance(value, str) else value
+square, link, signature = map(resolved, resolved(resolved(pdf["pages"][0]["object"])["/Annots"]))
+assert set(square["/AP"]) == {"/N"} and square["/AP"]["/N"] != "8 0 R"
+assert "/AP" not in link and link["/C"] == [0, 0, 1]
+assert signature["/AP"]["/N"] == "8 0 R"
+assert base64.b64decode(objects["obj:8 0 R"]["stream"]["data"]) == b"0 0 1 rg 0 0 40 40 re f"
+rollover = path.with_name("clear-rollover.pdf")
+subprocess.run(["qpdf", "--check", rollover], check=True, stdout=subprocess.DEVNULL)
+pdf = json.loads(subprocess.check_output(["qpdf", "--json", rollover]))
+objects = pdf["qpdf"][1]
+link, locked, circle = map(resolved, resolved(resolved(pdf["pages"][0]["object"])["/Annots"]))
+assert "/AP" not in link and "/AP" not in circle and locked["/AP"]["/N"] == "8 0 R"
+print("Verified removal of shared appearance overrides without changing signature artwork")
 
 initial = stamps("appearances.pdf")
 metadata = stamps("appearances-metadata.pdf")

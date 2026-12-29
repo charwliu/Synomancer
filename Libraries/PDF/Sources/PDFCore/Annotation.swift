@@ -559,7 +559,9 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
 
     fileprivate func metadataChanges() throws -> AnnotationMetadata {
         var change = AnnotationMetadata()
-        if original != nil, stampState != originalStampState {
+        if original != nil, discardStreams {
+            change.removing.formUnion(["AP", "AS", "SynomancerAppearance", "SynomancerBaseAppearance"])
+        } else if original != nil, stampState != originalStampState {
             guard let selector = importedAppearance?.selector else { throw PDFUnsupported("missing stamp state") }
             change.stampState = selector
         }
@@ -636,6 +638,8 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     public fileprivate(set) var importedAppearance: PDFImportedAppearance?
     fileprivate var originalAppearance: PDFAnnotationAppearance?
     fileprivate var forceAppearance = false
+    fileprivate var hasSourceAppearanceDictionary = false
+    private var discardStreams = false
     public fileprivate(set) var isHandwrittenSignature = false
     public var noteStyle: PDFNoteStyle?
     fileprivate var originalNoteStyle: PDFNoteStyle?
@@ -1074,6 +1078,20 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         page?.addAnnotation(self)
     }
 
+    /// Drop authored overrides only when the semantic annotation can still be drawn.
+    /// Appearance-only signatures and form controls retain their source artwork.
+    open func removeAllAppearanceStreams() {
+        guard type == "Link" || (supportsRedraw && !opaqueStamp && type != "Widget" && type != "Popup"),
+              originalFlags & (64 | 128 | 512) == 0,
+              (hasSourceAppearanceDictionary && !discardStreams) || appearance != nil || importedAppearance != nil else { return }
+        discardStreams = true
+        hasAppearanceStream = false
+        importedAppearance = nil
+        stampState = nil
+        appearance = nil
+        forceAppearance = type != "Link"
+    }
+
     open var mouseUpAction: PDFAction? {
         get { action }
         set { action = newValue }
@@ -1205,6 +1223,8 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
         textDirty = item.textDirty
         explicitOpacity = item.explicitOpacity
         forceAppearance = item.forceAppearance
+        hasSourceAppearanceDictionary = item.hasSourceAppearanceDictionary
+        discardStreams = item.discardStreams
         type = item.type
         originalMarkup = item.originalMarkup
         contents = item.contents
@@ -1772,6 +1792,7 @@ extension PDFPage {
             }
             mark.page = self
             let normal = normalAnnotationStream(item)
+            mark.hasSourceAppearanceDictionary = dict(item, "AP") != nil
             mark.hasAppearanceStream = normal != nil
             if kind == "Stamp" {
                 mark.stampState = normal?.state
