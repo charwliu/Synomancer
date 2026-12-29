@@ -230,6 +230,7 @@ final class Interpreter {
     }
     var inlineFilterBudget = 256 << 20
     var previewingAppearance = false
+    private var pathOperators = 0
     var tileCount = 0, ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
 
     func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil) throws {
@@ -517,7 +518,15 @@ final class Interpreter {
             operandStart = lexer.i
             ordinal += 1
             if ordinal % 256 == 0 { try Task.checkCancellation() }
-            guard ordinal <= 200000 else { throw PDFUnsupported("operation budget") }
+            // Bound path construction separately from paint and state changes.
+            // Dense vector diagrams can contain several points per painted shape.
+            switch op {
+            case "m", "l", "c", "v", "y", "h", "re":
+                pathOperators += 1
+                guard pathOperators <= 400_000 else { throw PDFUnsupported("path operation budget") }
+            default:
+                guard ordinal - pathOperators <= 200_000 else { throw PDFUnsupported("operation budget") }
+            }
             do {
                 if let stencil = type3Stencil {
                     switch op {

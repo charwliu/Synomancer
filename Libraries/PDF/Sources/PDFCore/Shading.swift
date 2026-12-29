@@ -221,7 +221,7 @@ extension Interpreter {
                             try stop(lo + u * (t - lo), a.indices.map { a[$0] + u * (color[$0] - a[$0]) })
                         }
                     } else if let limits = profile.limits {
-                        for u in crossings(a, color, limits) {
+                        for u in Self.crossings(a, color, limits) {
                             try stop(lo + u * (t - lo), a.indices.map { a[$0] + u * (color[$0] - a[$0]) })
                         }
                     }
@@ -315,7 +315,7 @@ extension Interpreter {
             if try integer(fn, "FunctionType") == 4 {
                 try calculatorShading(fn, data, domain: domain, channels: channels, stop: stop)
             } else {
-                try sampledShading(data, domain: domain, channels: channels, stop: stop)
+                try Self.sampledShading(data, domain: domain, channels: channels, stop: stop)
             }
         }
     }
@@ -326,12 +326,13 @@ extension Interpreter {
         enum Body {
             case power([Double], [Double], Double)
             case stitch([RampFunction], [Double])
+            case sampled(Stream)
         }
         let bounds: [Double]
         let limits: [Double]
         let body: Body
 
-        init(_ fn: Dict, limits outer: [Double], depth: Int = 0, budget: inout Int) throws {
+        init(_ fn: Dict, source: Stream? = nil, limits outer: [Double], depth: Int = 0, budget: inout Int) throws {
             try Task.checkCancellation()
             budget -= 1
             guard depth < 12, budget >= 0 else { throw PDFUnsupported("shading function depth or count") }
@@ -349,7 +350,14 @@ extension Interpreter {
                 }
             }
             limits = range
-            switch try integer(fn, "FunctionType") {
+            let type = try integer(fn, "FunctionType")
+            if let source {
+                guard type == 0 else { throw PDFUnsupported("stitching stream function") }
+                bounds = input
+                body = .sampled(source)
+                return
+            }
+            switch type {
             case 2:
                 var n: CGFloat = 0
                 guard CGPDFDictionaryGetNumber(fn, "N", &n), n > 0, n.isFinite,
@@ -368,10 +376,14 @@ extension Interpreter {
                 var children = [RampFunction]()
                 for i in 0..<count {
                     var part: Dict?
-                    guard cuts[i] < cuts[i + 1], CGPDFArrayGetDictionary(parts, i, &part), let part else {
-                        throw PDFUnsupported("stitching function")
+                    var stream: Stream?
+                    if CGPDFArrayGetStream(parts, i, &stream), let stream {
+                        part = CGPDFStreamGetDictionary(stream)
+                    } else {
+                        CGPDFArrayGetDictionary(parts, i, &part)
                     }
-                    children.append(try RampFunction(part, limits: range, depth: depth + 1, budget: &budget))
+                    guard cuts[i] < cuts[i + 1], let part else { throw PDFUnsupported("stitching function") }
+                    children.append(try RampFunction(part, source: stream, limits: range, depth: depth + 1, budget: &budget))
                 }
                 bounds = cuts
                 body = .stitch(children, encode)
@@ -392,6 +404,11 @@ extension Interpreter {
                 let right = edge == end ? hi : lo + (hi - lo) * ((edge - start) / (end - start))
                 let y = clipped(edge)
                 switch body {
+                case .sampled(let stream):
+                    try Interpreter.sampledShading(stream, domain: [x, y], channels: limits.count / 2,
+                                                   clippedTo: limits) { t, values in
+                        try stop(t == 1 ? right : left + t * (right - left), values)
+                    }
                 case .stitch(let children, let encode):
                     guard let i = bounds.dropLast().lastIndex(where: { $0 <= min(x, y) }) else {
                         throw PDFUnsupported("stitching input")
@@ -486,7 +503,7 @@ extension Interpreter {
 
     /// Insert stops where an interpolated component enters or leaves its
     /// permitted range. Clamping only the endpoints changes the slope.
-    private func crossings(_ a: [Double], _ b: [Double], _ limits: [Double]) -> [Double] {
+    private static func crossings(_ a: [Double], _ b: [Double], _ limits: [Double]) -> [Double] {
         var result = Set<Double>()
         for c in a.indices where a[c] != b[c] {
             for bound in limits[(2 * c)...(2 * c + 1)] {
@@ -497,12 +514,13 @@ extension Interpreter {
         return result.sorted()
     }
 
-    private func sampledShading(_ data: Stream, domain: [Double], channels: Int,
-                                stop: (Double, [Double]) throws -> Void) throws {
+    private static func sampledShading(_ data: Stream, domain: [Double], channels: Int,
+                                       clippedTo parent: [Double]? = nil, stop: (Double, [Double]) throws -> Void) throws {
         let fn = try require(CGPDFStreamGetDictionary(data))
         let bits = try integer(fn, "BitsPerSample")
         let input = try numbers(list(fn, "Domain"), 2)
-        let limits = try numbers(list(fn, "Range"), channels * 2)
+        let declared = try numbers(list(fn, "Range"), channels * 2)
+        let limits = parent ?? declared
         guard try integer(fn, "FunctionType") == 0, [1, 2, 4, 8, 12, 16, 24, 32].contains(bits),
               input[0] < input[1],
               let count = Int(exactly: try numbers(list(fn, "Size"), 1)[0]), (1...16384).contains(count)
@@ -510,7 +528,7 @@ extension Interpreter {
         let cubic = try PDFSampleAxis.cubic(fn) && count >= 4
         let last = Double(count - 1)
         let encode = try has(fn, "Encode") ? numbers(list(fn, "Encode"), 2) : [0, last]
-        let decode = try has(fn, "Decode") ? numbers(list(fn, "Decode"), channels * 2) : limits
+        let decode = try has(fn, "Decode") ? numbers(list(fn, "Decode"), channels * 2) : declared
         let bytes = try decoded(data)
         guard bytes.count == (count * channels * bits + 7) / 8 else { throw PDFUnsupported("shading samples") }
         let components = 0..<channels
@@ -525,6 +543,7 @@ extension Interpreter {
         let span = domain[1] - domain[0], width = input[1] - input[0], delta = encode[1] - encode[0]
         var cuts: Set<Double> = [0, 1]
         func cut(_ x: Double) {
+            guard span != 0 else { return }
             let t = (x - domain[0]) / span
             if t > 0 && t < 1 { cuts.insert(t) }
         }
@@ -569,7 +588,7 @@ extension Interpreter {
                     }
                 }
             }
-            for u in crossings(a, b, limits) {
+            for u in Self.crossings(a, b, limits) {
                 try stop(lo + u * (hi - lo), clipped(components.map { a[$0] + u * (b[$0] - a[$0]) }))
             }
             try stop(hi, clipped(b))

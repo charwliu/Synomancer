@@ -9973,6 +9973,26 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    func testEmptyBorderlessLinkAndGrayStencil() throws {
+        func sample(_ color: String, width: Int) throws -> Data {
+            let fields = "/Resources << /XObject << /Dot 10 0 R >> >> " +
+                "/Annots [<< /Subtype /Link /Rect [54 30 54 15] /Border [0 0 0] /BS << /W \(width) >> >>]"
+            return fixture("1 0 0 rg 20 0 0 20 20 20 cm /Dot Do", annotation: fields, extraObjects: [
+                """
+                << /Type /XObject /Subtype /Image /ImageMask true /Width 2 /Height 1
+                   /BitsPerComponent 1 /ColorSpace /\(color) /Filter /ASCIIHexDecode /Length 3 >>
+                stream
+                40>
+                endstream
+                """
+            ])
+        }
+        let page = try program(sample("DeviceGray", width: 0))
+        XCTAssertFalse(page.commands.isEmpty)
+        XCTAssertThrowsError(try program(sample("DeviceRGB", width: 0)))
+        XCTAssertThrowsError(try program(sample("DeviceGray", width: 1)))
+    }
+
     @MainActor func testShadingReplayEditAndReopen() async throws {
         let redBlue = "<< /FunctionType 2 /Domain [0 1] /N 1 /C0 [1 0 0] /C1 [0 0 1] >>"
         let stitched = """
@@ -9998,7 +10018,8 @@ final class ProgramTests: XCTestCase {
         let cases = [linear, radial,
             "/ShadingType 2 /Coords [25 20 58 20] /Extend [true false] /Function 11 0 R",
             "/ShadingType 3 /Coords [48 40 24 44 38 0] /Extend [true true] /Function \(redBlue)",
-            linear.replacingOccurrences(of: "/N 1", with: "/N 2")]
+            linear.replacingOccurrences(of: "/N 1", with: "/N 2"),
+            radial.replacingOccurrences(of: "\(redBlue) \(redBlue)", with: "11 0 R 11 0 R")]
         for (index, spec) in cases.enumerated() {
             for angle in [0, 90, 180, 270] {
                 let data = try sample(spec, angle: angle)

@@ -35,14 +35,17 @@ extension Interpreter {
             return rect.applying(t)
         case "Image":
             if reading { return nil }
-            let w = try integer(d, "Width")
-            let h = try integer(d, "Height")
+            var w = try integer(d, "Width")
+            var h = try integer(d, "Height")
             var mask: CGPDFBoolean = 0
             if has(d, "ImageMask") {
                 guard CGPDFDictionaryGetBoolean(d, "ImageMask", &mask) else { throw PDFUnsupported("ImageMask flag") }
             }
             if mask != 0 {
-                guard !["ColorSpace", "Mask", "SMask"].contains(where: { has(d, $0) }),
+                // Some producers retain DeviceGray on a one-bit stencil. Its
+                // samples still select coverage, never the paint color.
+                guard !has(d, "ColorSpace") || name(d, "ColorSpace") == "DeviceGray",
+                      !has(d, "Mask"), !has(d, "SMask"),
                       try !has(d, "BitsPerComponent") || integer(d, "BitsPerComponent") == 1 else {
                     throw PDFUnsupported("invalid image stencil")
                 }
@@ -64,7 +67,7 @@ extension Interpreter {
             guard type3Stencil != true else { throw PDFUnsupported("color image in Type 3 stencil") }
             let jpx = PDFJPX.applies(to: d)
             let bits = try jpx ? 8 : integer(d, "BitsPerComponent")
-            guard w > 0, h > 0, w <= (16 << 20) / h, w <= ((256 << 20) - sourcePixels) / h,
+            guard w > 0, h > 0, w <= (64 << 20) / h, w < 65536, h < 65536, w <= ((256 << 20) - sourcePixels) / h,
                   [1, 2, 4, 8, 16].contains(bits),
                   !has(d, "Mask") || has(d, "SMask") || list(d, "Mask") != nil || stream(d, "Mask") != nil
             else { throw PDFUnsupported("image mask, bits or budget") }
@@ -124,6 +127,25 @@ extension Interpreter {
                     height = Int(ceil(dy * 1.5))
                 }
             }
+            // Large lossless illustrations can exceed the entire RGBA scene
+            // budget. Select source samples before ICC or palette expansion.
+            // Semantic exports must retain the original grid.
+            let sourceCount = w * h
+            let compact = sourceCount > 16 << 20
+            if compact {
+                guard let scale, bits == 8, channels <= 3, interpolate == 0,
+                      name(d, "Filter") == "FlateDecode", !has(d, "Mask"), !has(d, "SMask") else {
+                    throw PDFUnsupported("oversized image")
+                }
+                let t = state.ctm
+                let dx = hypot(t.a * scale.width, t.b * scale.height)
+                let dy = hypot(t.c * scale.width, t.d * scale.height)
+                guard dx.isFinite, dy.isFinite else { throw PDFUnsupported("image scale") }
+                let factor = min(1, sqrt(Double((64 << 20) - imageBytes) / Double(sourceCount * 4)))
+                width = Int(min(floor(Double(w) * factor), max(1, ceil(3 * dx))))
+                height = Int(min(floor(Double(h) * factor), max(1, ceil(3 * dy))))
+                guard width > 0, height > 0 else { throw PDFUnsupported("oversized image budget") }
+            }
             // SMask takes precedence over both explicit and color-key masks.
             let soft = has(d, "SMask")
             let maskStream = try soft ? require(stream(d, "SMask"), "image soft mask") : stream(d, "Mask")
@@ -135,7 +157,8 @@ extension Interpreter {
                 try PDFImageCoverage($0, soft: soft, parentSpace: name(d, "ColorSpace"), profile: profile,
                                      width: w, height: h, budget: (256 << 20) - sourcePixels - w * h)
             }
-            let gridWidth = max(w, coverage?.width ?? 0), gridHeight = max(h, coverage?.height ?? 0)
+            let gridWidth = compact ? width : max(w, coverage?.width ?? 0)
+            let gridHeight = compact ? height : max(h, coverage?.height ?? 0)
             guard gridWidth <= (16 << 20) / gridHeight else { throw PDFUnsupported("combined mask dimensions") }
             if width == w && height == h { width = gridWidth; height = gridHeight }
             if let coverage { sourcePixels += coverage.width * coverage.height }
@@ -143,6 +166,29 @@ extension Interpreter {
             sourcePixels += w * h
             var format = CGPDFDataFormat.raw
             var decodedSamples = CGPDFStreamCopyData(s, &format)
+            if compact {
+                guard format == .raw, let raw = decodedSamples, CFDataGetLength(raw) == sourceCount * channels,
+                      let base = CFDataGetBytePtr(raw) else { throw PDFUnsupported("large image samples") }
+                var selected = Data(count: width * height * channels)
+                try withExtendedLifetime(raw) {
+                    try selected.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
+                        let offsets = (0..<width).map { ((2 * $0 + 1) * w / (2 * width)) * channels }
+                        for row in 0..<height {
+                            if row.isMultiple(of: 128) { try Task.checkCancellation() }
+                            let y = (2 * row + 1) * h / (2 * height)
+                            let src = base.advanced(by: y * w * channels)
+                            var dst = row * width * channels
+                            for offset in offsets {
+                                for c in 0..<channels { buffer[dst + c] = src[offset + c] }
+                                dst += channels
+                            }
+                        }
+                    }
+                }
+                decodedSamples = selected as CFData
+                w = width
+                h = height
+            }
             if jpx {
                 // JPX carries its own precision. OpenJPEG normalizes to eight bits.
                 guard indexed == nil, tint == nil, colorKey == nil,
@@ -338,10 +384,15 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     } else if flags & 0x22 != 0 { return nil }
     guard try layers.allows(item) else { return nil }
     if name(item, "Subtype") == "Popup", !has(item, "AP") { return nil }
-    if name(item, "Subtype") == "Link", !has(item, "AP"), !has(item, "BS"), let border = list(item, "Border"),
-        try number(border, 2) == 0
-    {
-        return nil
+    // A zero-width border is hit-only, including tab links with empty
+    // rectangles. A border style dictionary overrides the legacy array.
+    if name(item, "Subtype") == "Link", !has(item, "AP") {
+        if let style = dict(item, "BS") {
+            var width: CGFloat = 0
+            if CGPDFDictionaryGetNumber(style, "W", &width), width == 0 { return nil }
+        } else if !has(item, "BS"), let border = list(item, "Border"), try number(border, 2) == 0 {
+            return nil
+        }
     }
     // A transparent link with an empty appearance dictionary is hit-only.
     // Do not suppress a supplied appearance or synthesize a border.
