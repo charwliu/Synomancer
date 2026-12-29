@@ -33,7 +33,7 @@ public final class PDFDocument {
     }
 
     fileprivate private(set) var source: Data
-    private let reference: CGPDFDocument
+    private var reference: CGPDFDocument?
     fileprivate var reader: PDFReadingSnapshot?
     private var pages = [Int: PDFPage]()
     // A copied page keeps its single-page editing context alive until insertion.
@@ -131,7 +131,13 @@ public final class PDFDocument {
                                                      calculation: inspection.calculation)
         try publish(bytes, turns: turns, boxes: boxes)
     }
-    fileprivate lazy var labels = (try? PDFPageLabels.display(in: reference)) ?? []
+    fileprivate lazy var labels = reference.flatMap { try? PDFPageLabels.display(in: $0) } ?? []
+
+    public init() {
+        source = Data()
+    }
+
+    private var empty: Bool { reference == nil && reader == nil }
 
     public convenience init?(url: URL) {
         guard url.isFileURL, let data = try? Data(contentsOf: url) else { return nil }
@@ -153,11 +159,12 @@ public final class PDFDocument {
 
     public var documentRef: CGPDFDocument? { reader?.document ?? reference }
     public var pageCount: Int { reader?.count ?? 0 }
-    public var isLocked: Bool { reader == nil }
-    public var isEncrypted: Bool { reference.isEncrypted }
-    public var allowsCopying: Bool { reader?.allowsCopying == true }
-    public var allowsPrinting: Bool { reader?.allowsPrinting == true }
+    public var isLocked: Bool { !empty && reader == nil }
+    public var isEncrypted: Bool { reference?.isEncrypted == true }
+    public var allowsCopying: Bool { empty || reader?.allowsCopying == true }
+    public var allowsPrinting: Bool { empty || reader?.allowsPrinting == true }
     public var allowsDocumentChanges: Bool {
+        if empty { return true }
         guard !isEncrypted, let reader else { return false }
         return (try? PDFCatalogInspection(reader.document).allowsEditing) == true
     }
@@ -201,8 +208,11 @@ public final class PDFDocument {
             guard let data = page.dataRepresentation else { throw PDFUnsupported("page export") }
             incoming = data
         }
-        let bytes = try PDFEditingDocument.inserting(incoming, into: source, at: index, group: nil,
-                                                     freshAnnotationNames: true)
+        // Import through the same page-only graph copier even for the first
+        // page. Never adopt another book's catalog, actions or file history.
+        let imported = try PDFEditingDocument.inserting(incoming, into: empty ? PDFPage.blank : source,
+                                                       at: index, group: nil, freshAnnotationNames: true)
+        let bytes = try empty ? PDFEditingDocument.exportPages([1], from: imported) : imported
         var order = Array(0..<pageCount)
         order.insert(-1, at: index)
         try publishOrder(bytes, order: order, deleted: [:], inserted: page)
@@ -217,7 +227,25 @@ public final class PDFDocument {
 
     /// Incremental deletion preserves prior file revisions. Use redaction for sensitive content.
     public func removePage(at index: Int) {
-        guard pageCount > 1, (0..<pageCount).contains(index) else { return }
+        guard (0..<pageCount).contains(index) else { return }
+        if pageCount == 1 {
+            guard standalone == nil, allowsDocumentChanges, !Task.isCancelled else { return }
+            pages[0]?.document = nil
+            pages.removeAll()
+            root?.owner = nil
+            root = nil
+            loadedOutline = false
+            replacedOutline = false
+            geometryBase = nil
+            turns.removeAll()
+            boxes.removeAll()
+            labels = []
+            source = Data()
+            reference = nil
+            reader = nil
+            pageOrderVersion &+= 1
+            return
+        }
         try? organize((0..<pageCount).filter { $0 != index })
     }
 
@@ -387,6 +415,7 @@ public final class PDFDocument {
     public func dataRepresentation() -> Data? { try? serialized() }
 
     public func serialized() throws -> Data {
+        guard !empty else { throw PDFUnsupported("empty document") }
         var edits = [PDFEdit]()
         var added = [PDFSnapshotAnnotation]()
         for page in livePages.sorted(by: { $0.index < $1.index }) {
@@ -435,7 +464,38 @@ public enum PDFDisplayBox: Int, Sendable {
 }
 
 public final class PDFPage: NSObject, NSCopying {
+    // Generate the single immutable US Letter template without a drawing
+    // context. Each page receives its own reader and mutable editing state.
+    fileprivate static let blank: Data = {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources <<>> /Contents 4 0 R >>",
+            // Some readers cannot copy zero-length streams on a subsequent save.
+            "<< /Length 3 >>\nstream\nq Q\nendstream"
+        ]
+        var data = Data("%PDF-1.7\n".utf8)
+        let size = objects.count + 1
+        var xref = "xref\n0 \(size)\n0000000000 65535 f \n"
+        for (i, body) in objects.enumerated() {
+            xref += String(format: "%010lld 00000 n \n", Int64(data.count))
+            data.append(Data("\(i + 1) 0 obj\n\(body)\nendobj\n".utf8))
+        }
+        data.append(Data("\(xref)trailer\n<< /Root 1 0 R /Size \(size) >>\nstartxref\n\(data.count)\n%%EOF\n".utf8))
+        return data
+    }()
+
+    public override convenience init() {
+        let owner = PDFDocument(data: Self.blank)!
+        let reader = owner.reader!
+        self.init(document: owner, reader: reader, ref: reader.document.page(at: 1)!, index: 0)
+        context = owner
+        owner.standalone = self
+        document = nil
+    }
+
     fileprivate var context: PDFDocument?
+    var editingDocument: PDFDocument? { document ?? context }
 
     public func copy(with zone: NSZone? = nil) -> Any {
         guard let data = dataRepresentation, let owner = PDFDocument(data: data),
@@ -486,7 +546,7 @@ public final class PDFPage: NSObject, NSCopying {
 
     /// Use this form to distinguish an invalid angle or a read-only document.
     public func setRotation(_ angle: Int) throws {
-        guard let document else { throw PDFReadOnly() }
+        guard let document = editingDocument else { throw PDFReadOnly() }
         try document.rotate(self, to: angle)
     }
 
@@ -500,7 +560,7 @@ public final class PDFPage: NSObject, NSCopying {
 
     /// Unrotated PDF user coordinates. A zero rectangle removes an optional page box.
     public func setBounds(_ bounds: CGRect, for box: PDFDisplayBox) {
-        try? document?.setBounds(bounds, for: box, on: self)
+        try? editingDocument?.setBounds(bounds, for: box, on: self)
     }
 
     public func readingPage() throws -> PDFReadingPage { try reader.text(index + 1) }

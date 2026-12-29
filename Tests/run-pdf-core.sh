@@ -39,6 +39,9 @@ qpdf --check "$work/order.pdf"
 "$bin" "$work/insert.pdf" --insert
 "$bin" "$work/insert.pdf" --insert --verify
 qpdf --check "$work/insert.pdf"
+"$bin" "$work/new.pdf" --new
+"$bin" "$work/new.pdf" --new --verify
+qpdf --check "$work/new.pdf"
 "$bin" "$work/boxes.pdf" --boxes
 "$bin" "$work/boxes.pdf" --boxes --verify
 qpdf --check "$work/boxes.pdf"

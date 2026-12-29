@@ -120,6 +120,17 @@ echo "Verified named stamps, comments and escaped names with both readers"
 "$bin/PDFAPIClient" "$out/insert-system.pdf" --insert --verify
 "$bin/PDFAPIClient" "$out/insert-client.pdf" --insert
 "$bin/PDFKitReference" "$out/insert-client.pdf" --insert --verify
+"$bin/PDFKitReference" "$out/new-system.pdf" --new
+"$bin/PDFAPIClient" "$out/new-system.pdf" --new --verify
+"$bin/PDFAPIClient" "$out/new-client.pdf" --new
+CG_PDF_VERBOSE=1 "$bin/PDFKitReference" "$out/new-client.pdf" --new --verify 2>"$out/new-rewrite.log" || {
+    cat "$out/new-rewrite.log" >&2
+    exit 1
+}
+if grep -E 'CGPDFContentStreamCreate caught exception|Failed to copy object' "$out/new-rewrite.log"; then
+    echo "PDFKit failed to copy a blank page content stream" >&2
+    exit 1
+fi
 "$bin/PDFKitReference" "$out/boxes-system.pdf" --boxes
 "$bin/PDFAPIClient" "$out/boxes-system.pdf" --boxes --verify
 "$bin/PDFAPIClient" "$out/boxes-client.pdf" --boxes

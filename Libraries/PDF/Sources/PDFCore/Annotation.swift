@@ -683,7 +683,7 @@ extension PDFAnnotation {
             if isNewWidget { draft.state = newValue; return }
             guard newValue != .mixedState, let index = original?.index, let page,
                   buttonWidgetState != .mixedState, newValue != buttonWidgetState else { return }
-            try? page.document?.updateWidget(.init(page: page.index + 1,
+            try? page.editingDocument?.updateWidget(.init(page: page.index + 1,
                 action: .setChecked(index: index, value: newValue == .onState)))
         }
     }
@@ -714,7 +714,7 @@ extension PDFAnnotation {
                 buttonWidgetState = value == buttonWidgetStateString ? .onState : .offState
                 return
             } else { return }
-            try? page.document?.updateWidget(.init(page: page.index + 1, action: action))
+            try? page.editingDocument?.updateWidget(.init(page: page.index + 1, action: action))
         }
     }
 }
@@ -849,7 +849,7 @@ extension PDFPage {
     }
 
     public func addAnnotation(_ annotation: PDFAnnotation) {
-        guard annotation.page == nil, annotation.type != "Popup", document?.allowsDocumentChanges == true else { return }
+        guard annotation.page == nil, annotation.type != "Popup", editingDocument?.allowsDocumentChanges == true else { return }
         _ = annotations
         guard marks != nil else { return }
         annotation.page = self
@@ -863,7 +863,7 @@ extension PDFPage {
     }
 
     public func removeAnnotation(_ annotation: PDFAnnotation) {
-        guard annotation.page === self, document?.allowsDocumentChanges == true,
+        guard annotation.page === self, editingDocument?.allowsDocumentChanges == true,
               let i = marks?.firstIndex(where: { $0 === annotation }) else { return }
         if let parent = annotation.popupOwner { parent.popup = nil; return }
         if let original = annotation.original { removed.append(original.index) }

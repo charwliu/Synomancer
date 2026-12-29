@@ -43,6 +43,55 @@ import PDFCore
         return Data(bytes: context.data!, count: 960 * 240)
     }
 
+    static func checkNewDocument(_ url: URL, verify: Bool) {
+        let box = CGRect(x: 0, y: 0, width: 321, height: 500)
+        #if !REFERENCE_PDFKIT
+        let empty = PDFDocument()
+        let sheet = PDFPage()
+        let shifted = CGRect(x: 15, y: 23, width: 321, height: 500)
+        sheet.setBounds(shifted, for: .mediaBox)
+        empty.insert(sheet, at: 1)
+        precondition(empty.pageCount == 0 && sheet.document == nil)
+        empty.insert(sheet, at: 0)
+        let rebuilt = PDFDocument(data: empty.dataRepresentation()!)!
+        precondition(rebuilt.page(at: 0)?.bounds(for: .mediaBox) == shifted)
+        empty.removePage(at: 0)
+        precondition(!empty.write(to: url) && empty.pageCount == 0)
+        #endif
+        if !verify {
+            let doc = PDFDocument()
+            precondition(doc.pageCount == 0 && doc.page(at: 0) == nil && !doc.isLocked)
+            precondition(doc.allowsDocumentChanges && doc.allowsPrinting && doc.allowsCopying)
+            precondition(doc.dataRepresentation() == nil)
+            let page = PDFPage()
+            precondition(page.document == nil && page.bounds(for: .mediaBox) == CGRect(x: 0, y: 0, width: 612, height: 792))
+            page.setBounds(box, for: .mediaBox)
+            page.rotation = 90
+            let mark = PDFAnnotation(bounds: CGRect(x: 32, y: 54, width: 24, height: 20),
+                                     forType: .square, withProperties: nil)
+            mark.contents = "New page"
+            page.addAnnotation(mark)
+            doc.insert(page, at: 0)
+            precondition(doc.page(at: 0) === page && page.document === doc)
+            mark.contents = "After insertion"
+            doc.insert(PDFPage(), at: 1)
+            precondition(doc.write(to: url))
+        }
+        let saved = PDFDocument(url: url)!
+        precondition(saved.pageCount == 2)
+        let first = saved.page(at: 0)!
+        precondition(first.bounds(for: .mediaBox) == box && first.rotation == 90)
+        precondition(first.annotations.first?.contents == "After insertion")
+        precondition(saved.page(at: 1)?.annotations.isEmpty == true)
+        saved.removePage(at: 1)
+        saved.removePage(at: 0)
+        precondition(saved.pageCount == 0 && first.document == nil && saved.allowsDocumentChanges)
+        saved.insert(first, at: 0)
+        precondition(saved.page(at: 0) === first)
+        let restored = PDFDocument(data: saved.dataRepresentation()!)!
+        precondition(restored.pageCount == 1 && restored.page(at: 0)?.annotations.first?.contents == "After insertion")
+    }
+
     static func checkPageInsertion(_ url: URL, verify: Bool) {
         let doc = verify ? PDFDocument(url: url)! : PDFDocument(data: fixture(rotation: 0))!
         if !verify {
@@ -164,9 +213,15 @@ import PDFCore
         let reopened = PDFDocument(data: links.dataRepresentation()!)!
         precondition(reopened.page(at: 0)?.annotations.first?.contents == "After removal")
         let before = links.dataRepresentation()!
-        links.removePage(at: 0)
+        links.removePage(at: 1)
         links.exchangePage(at: -1, withPageAt: 0)
         precondition(links.dataRepresentation() == before)
+        links.removePage(at: 0)
+        precondition(links.pageCount == 0 && links.outlineRoot == nil && all.pages.isEmpty)
+        precondition(links.dataRepresentation() == nil && links.documentRef == nil)
+        links.insert(PDFPage(), at: 0)
+        precondition(links.pageCount == 1 && links.page(at: 0)?.annotations.isEmpty == true)
+        precondition(links.dataRepresentation()!.range(of: Data("Alpha".utf8)) == nil)
         #endif
     }
 
@@ -502,14 +557,8 @@ import PDFCore
         let initial = CGRect(x: 55, y: 40, width: 88, height: 48)
         let moved = CGRect(x: 70, y: 35, width: 92, height: 52)
         if !edit && !verify {
-            // The SDK incremental writer drops Popup on this existing fixture.
-            // Start its reference file with a blank page to exercise a full save.
-            #if REFERENCE_PDFKIT
             let doc = PDFDocument()
             doc.insert(PDFPage(), at: 0)
-            #else
-            let doc = PDFDocument(data: fixture(rotation: 0))!
-            #endif
             let note = PDFAnnotation(bounds: CGRect(x: 22, y: 54, width: 18, height: 18),
                                      forType: .text, withProperties: nil)
             note.contents = "Original"
@@ -626,6 +675,10 @@ import PDFCore
         }
         if args.contains("--stamp") {
             checkStamp(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
+            return
+        }
+        if args.contains("--new") {
+            checkNewDocument(output, verify: args.contains("--verify"))
             return
         }
         if args.contains("--insert") {
