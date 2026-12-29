@@ -104,6 +104,55 @@ extension ProgramTests {
         }
     }
 
+    @MainActor func testNewBodyParagraphIsNotAFreeTextAnnotation() {
+        let editor = ViewerTextEditing()
+        let paragraph = PDFViewerParagraph(text: "", frame: nil, font: nil, size: 13, color: nil) {
+            data, _, _, _, _, _, _ in data
+        }
+        let page = CGSize(width: 600, height: 800)
+        editor.begin(page: 1, size: page, at: .zero, end: .zero, callout: false, paragraph: paragraph)
+        editor.text = "增加新的文字"
+        editor.bodyMode = false
+        XCTAssertTrue(editor.bodyMode)
+        XCTAssertNotNil(editor.draft?.paragraph)
+        editor.cancel()
+        editor.begin(page: 1, size: page, at: .zero, end: .zero, callout: false)
+        XCTAssertFalse(editor.bodyMode)
+        XCTAssertNil(editor.draft?.paragraph)
+    }
+
+    @MainActor func testImportedFreeTextDefaultStyleSurvivesTextToolEdit() async throws {
+        let text = "这是一条文字批注。"
+        let data = fixture("", annotation: """
+            /Annots [<< /Subtype /FreeText /Rect [10 10 130 25] /Contents \(try stringToken(text))
+            /DA (/C1 12 Tf 0 g) /DS (font-family: 'PingFangSC-Regular'; font-size: 10pt)
+            /C [0 1 0] /BS << /W 0 >> /Q 1 >>]
+            """, pageBoxes: "/MediaBox [0 0 150 80]")
+        let editor = try PDFEditingDocument(data: data)
+        let items = try await PDFReadingDocument(data: data).annotations(1)
+        let mark = try XCTUnwrap(items.first)
+        let style = try XCTUnwrap(mark.textStyle)
+        XCTAssertEqual(style.font, "PingFangSC-Regular")
+        XCTAssertEqual(style.size, 10)
+        XCTAssertEqual(style.alignment, 1)
+        XCTAssertEqual(style.paper.color, PDFInkColor(red: 0, green: 1, blue: 0))
+        let frame = try XCTUnwrap(mark.textFrame)
+        let replacement = "修改后的文字批注。"
+        var edit = PDFEdit(page: 1, action: .comment(index: mark.id, text: replacement))
+        edit.textReplacement = .styledText(in: frame, text: replacement, style: style)
+        try await editor.apply([edit], expected: editor.revision)
+        let saved = await editor.data
+        let result = try await PDFReadingDocument(data: saved).annotations(1)
+        let updated = try XCTUnwrap(result.first)
+        XCTAssertEqual(result.count, 1)
+        XCTAssertEqual(updated.contents, replacement)
+        XCTAssertEqual(updated.textFrame, frame)
+        XCTAssertEqual(updated.textStyle?.font, style.font)
+        XCTAssertEqual(updated.textStyle?.alignment, style.alignment)
+        XCTAssertEqual(updated.textStyle?.ink.color, style.ink.color)
+        XCTAssertEqual(updated.textStyle?.paper.color, style.paper.color)
+    }
+
     @MainActor func testExternalRichTextIsNeverSilentlyFlattened() async throws {
         let original = fixture("", form: "0 0 1 rg 0 0 10 10 re f", annotation: """
             /Annots [<< /Subtype /FreeText /Contents (Old) /Rect [12 15 81 60]

@@ -49,13 +49,80 @@ struct GeneratedAppearance {
         return form
     }
 
+    // Old editors sometimes wrote a PDF name (and escaped it twice) instead of a DA string.
+    private static func legacyAppearance(_ item: Dict) -> String? {
+        guard let raw = name(item, "DA"), raw.utf8.count <= 4096 else { return nil }
+        var value = raw
+        for _ in 0..<2 where !value.contains(" Tf") {
+            let bytes = Array(value.utf8)
+            var result = [UInt8]()
+            var i = 0
+            while i < bytes.count {
+                if bytes[i] == 35, i + 2 < bytes.count,
+                   let byte = UInt8(String(decoding: bytes[(i + 1)...(i + 2)], as: UTF8.self), radix: 16) {
+                    result.append(byte)
+                    i += 3
+                } else {
+                    result.append(bytes[i])
+                    i += 1
+                }
+            }
+            value = String(decoding: result, as: UTF8.self)
+        }
+        guard value.contains(" Tf") else { return nil }
+        return value.hasPrefix("/") ? value : "/" + value
+    }
+
+    // DS describes a single default style. It is not an RC document.
+    static func freeTextStyle(_ item: Dict) throws -> (size: Double, color: [Double], font: String, alignment: Int) {
+        guard !has(item, "RC") else { throw PDFUnsupported("rich text content") }
+        var (size, color, font) = try textStyle(item, freeText: true)
+        var alignment = try has(item, "Q") ? integer(item, "Q") : 0
+        guard (0...2).contains(alignment) else { throw PDFUnsupported("text alignment") }
+        if has(item, "DS") {
+            let css = try require(string(item, "DS", limit: 8192))
+            let trim = CharacterSet.whitespacesAndNewlines
+            for declaration in css.split(separator: ";") {
+                let pair = declaration.split(separator: ":", maxSplits: 1)
+                guard pair.count == 2 else { continue }
+                let value = pair[1].trimmingCharacters(in: trim)
+                switch pair[0].trimmingCharacters(in: trim).lowercased() {
+                case "font-family":
+                    let quotes = trim.union(CharacterSet(charactersIn: "'\""))
+                    if let first = value.split(separator: ",").first {
+                        let family = first.trimmingCharacters(in: quotes)
+                        if !family.isEmpty && family.utf8.count <= 128 { font = family }
+                    }
+                case "font-size":
+                    guard value.lowercased().hasSuffix("pt"), let n = Double(value.dropLast(2)),
+                          (4...144).contains(n) else { throw PDFUnsupported("text size") }
+                    size = n
+                case "color":
+                    guard value.count == 7, value.first == "#", let rgb = UInt32(value.dropFirst(), radix: 16)
+                    else { throw PDFUnsupported("text color") }
+                    color = [16, 8, 0].map { Double((rgb >> $0) & 255) / 255 }
+                case "text-align":
+                    guard let index = ["left", "center", "right"].firstIndex(of: value.lowercased())
+                    else { throw PDFUnsupported("text alignment") }
+                    alignment = index
+                case "font-weight", "font-style", "text-decoration":
+                    guard ["normal", "400", "none"].contains(value.lowercased()) else {
+                        throw PDFUnsupported("text traits")
+                    }
+                default: throw PDFUnsupported("text style property")
+                }
+            }
+        }
+        return (size == 0 ? 12 : size, color, font, alignment)
+    }
+
     /// Parse a limited default appearance. Never replay a DA string as content.
-    static func textStyle(_ item: Dict) throws -> (size: Double, color: [Double], font: String) {
+    static func textStyle(_ item: Dict, freeText: Bool = false) throws -> (size: Double, color: [Double], font: String) {
         var font = "Helvetica"
         var size = 12.0
         var color = [0.0]
         if has(item, "DA") {
-            let spec = try require(string(item, "DA", limit: 4096))
+            let spec = try require(string(item, "DA", limit: 4096) ?? (freeText ? legacyAppearance(item) : nil))
             try Data(spec.utf8).withUnsafeBytes { bytes in
                 var lexer = Lexer(data: bytes)
                 var args = [Operand]()
@@ -327,10 +394,9 @@ struct GeneratedAppearance {
             } else { throw PDFUnsupported("widget type") }
         case "FreeText":
             let angle = try has(item, "Rotate") ? integer(item, "Rotate") : 0
-            let alignment = try has(item, "Q") ? integer(item, "Q") : 0
-            guard !has(item, "RC"), !has(item, "DS"), [0, 90, 180, 270].contains(angle),
-                  (0...2).contains(alignment) else { throw PDFUnsupported("complex free text") }
-            let style = try Self.textStyle(item)
+            guard [0, 90, 180, 270].contains(angle) else { throw PDFUnsupported("free text rotation") }
+            let style = try Self.freeTextStyle(item)
+            let alignment = style.alignment
             let text = try replacement ?? require(string(item, "Contents", limit: 32768))
             let d = try has(item, "RD") ? numbers(list(item, "RD"), 4) : [0, 0, 0, 0]
             guard d.allSatisfy({ $0 >= 0 }), box.width > d[0] + d[2] + 2 * width,

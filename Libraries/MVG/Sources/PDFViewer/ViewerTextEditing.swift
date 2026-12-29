@@ -49,9 +49,15 @@ struct ViewerTextFormat: Equatable {
     }
 
     private var otherFormat = ViewerTextFormat()
-    var bodyMode = false {
-        didSet {
-            if oldValue != bodyMode {
+    // A new page paragraph has no original frame. Its writer, not its
+    // geometry or the currently highlighted toolbar button, defines its type.
+    private var editingBody = false
+    var bodyMode: Bool {
+        get { draft.map { $0.paragraph != nil } ?? editingBody }
+        set {
+            guard draft == nil else { return }
+            if editingBody != newValue {
+                editingBody = newValue
                 let previous = format
                 format = otherFormat
                 otherFormat = previous
@@ -83,13 +89,15 @@ struct ViewerTextFormat: Equatable {
     func begin(page: Int, size: CGSize, at start: CGPoint, end: CGPoint, callout: Bool,
                item: PDFReadingAnnotation? = nil, paragraph: PDFViewerParagraph? = nil, typing: Bool = true) {
         guard draft == nil else { return }
+        bodyMode = paragraph != nil
         let area = CGRect(origin: .zero, size: size)
         if let style = item?.textStyle, let frame = item?.textFrame {
             format = ViewerTextFormat(font: style.font, size: style.size, ink: style.ink.color,
                 paper: style.paper.alpha > 0 ? style.paper.color : nil, edge: style.border.color,
                 width: style.points.isEmpty ? 1.5 : style.width, dash: style.dash, ending: style.ending,
                 rotation: style.rotation, opacity: style.border.alpha,
-                paperAlpha: style.paper.alpha > 0 ? style.paper.alpha : 1, inkAlpha: style.ink.alpha)
+                paperAlpha: style.paper.alpha > 0 ? style.paper.alpha : 1, inkAlpha: style.ink.alpha,
+                alignment: style.alignment == 1 ? "center" : style.alignment == 2 ? "right" : "left")
             box = frame
             points = style.points
         } else if let paragraph, let frame = paragraph.frame {
@@ -152,7 +160,8 @@ struct ViewerTextFormat: Equatable {
             let style = try PDFTextBoxStyle(font: format.font, size: format.size, rotation: format.rotation,
                 ink: .init(format.ink, alpha: format.inkAlpha), paper: format.paper.map { .init($0, alpha: format.paperAlpha) },
                 points: points, ending: format.ending, border: .init(format.edge, alpha: format.opacity),
-                width: format.width, dash: format.dash, autoFit: fit)
+                width: format.width, dash: format.dash, autoFit: fit,
+                alignment: format.alignment == "center" ? 1 : format.alignment == "right" ? 2 : 0)
             let action = PDFPageEdit.styledText(in: box, text: value, style: style)
             var edit = PDFEdit(page: draft.page, action: action)
             if let item = draft.original {
@@ -277,7 +286,9 @@ struct ViewerTextCanvas: View {
                     TextEditor(text: $edit.text).scrollContentBackground(.hidden).focused($focused)
                         .onAppear { focused = true }
                 } else {
-                    Text(verbatim: edit.text).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    Text(verbatim: edit.text)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: format.alignment == "center" ? .center : format.alignment == "right" ? .trailing : .leading)
                         .contentShape(Rectangle()).onTapGesture(count: 2) { edit.typing = true }
                         .gesture(drag(-1))
                 }
@@ -307,6 +318,18 @@ struct ViewerTextProperties: View {
     let callout: Bool
     let close: () -> Void
     @State private var deleting = false
+
+    private struct Change: Equatable {
+        let page, slot: Int
+        let text: String
+        let format: ViewerTextFormat
+    }
+
+    private var pendingChange: Change? {
+        guard let draft = edit.draft, let original = draft.original, !edit.text.isEmpty,
+              edit.text != (original.contents ?? "") || edit.format != draft.initial else { return nil }
+        return Change(page: draft.page, slot: original.id, text: edit.text, format: edit.format)
+    }
 
     #if os(macOS)
     private var families: [String] { NSFontManager.shared.availableFontFamilies.sorted() }
@@ -453,11 +476,10 @@ struct ViewerTextProperties: View {
                 }
             }.padding(14)
         }.disabled(model.operation)
-        .task(id: edit.format) {
-            guard let draft = edit.draft, draft.original != nil, edit.format != draft.initial else { return }
-            do { try await Task.sleep(for: .milliseconds(380)) } catch { return }
-            guard !Task.isCancelled, edit.draft?.original?.id == draft.original?.id,
-                  edit.draft?.page == draft.page, !edit.text.isEmpty else { return }
+        .task(id: pendingChange) {
+            guard let change = pendingChange else { return }
+            do { try await Task.sleep(for: .milliseconds(edit.typing ? 750 : 380)) } catch { return }
+            guard !Task.isCancelled, pendingChange == change else { return }
             edit.save(model, retain: true)
         }
     }

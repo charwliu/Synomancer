@@ -26,12 +26,13 @@ public struct PDFTextBoxStyle: Sendable {
     @_spi(PDFRendering) public let width: CGFloat
     @_spi(PDFRendering) public let dash: [CGFloat]
     @_spi(PDFRendering) public let autoFit: Bool
+    @_spi(PDFRendering) public let alignment: Int
 
     public init(font: String = "", size: CGFloat = 13, rotation: Int = 0,
                 ink: Ink = Ink(.init(red: 0, green: 0, blue: 0)), paper: Ink? = nil,
                 points: [CGPoint] = [], ending: Ending = .open, border: Ink? = nil, width: CGFloat = 1.5,
-                dash: [CGFloat] = [], autoFit: Bool = false) throws {
-        guard (4...144).contains(size), font.utf8.count <= 128, [0, 90, 180, 270].contains(rotation),
+                dash: [CGFloat] = [], autoFit: Bool = false, alignment: Int = 0) throws {
+        guard (0...2).contains(alignment), (4...144).contains(size), font.utf8.count <= 128, [0, 90, 180, 270].contains(rotation),
               [ink, paper, border].compactMap({ $0 }).flatMap(\.components).allSatisfy({ (0...1).contains($0) }),
               points.isEmpty || (!autoFit && (2...3).contains(points.count)),
               points.allSatisfy({ abs($0.x) < 1e7 && abs($0.y) < 1e7 }),
@@ -48,6 +49,7 @@ public struct PDFTextBoxStyle: Sendable {
         self.width = points.isEmpty ? 0 : width
         self.dash = dash
         self.autoFit = autoFit
+        self.alignment = alignment
     }
 
     var families: [String] { (font.isEmpty ? [] : [font]) + ["Helvetica", "PingFang SC", "SF Arabic"] }
@@ -101,6 +103,11 @@ struct StyledText {
         states = try "/Ink \(opacity(ink.alpha)) /Paper \(opacity(paper.alpha)) /Edge \(opacity(border.alpha))"
         var fields = try "/SynomancerTextStyle \(array([style.size] + ink.components + paper.components + border.components + [width]))"
         fields += try " /SynomancerFont \(stringToken(style.font)) /Rotate \(angle) /DA (/Helv \(fontSize) Tf \(rgb) rg)"
+        fields += " /Q \(style.alignment)"
+        if !style.font.isEmpty, style.font.rangeOfCharacter(from: CharacterSet(charactersIn: "';\\").union(.controlCharacters)) == nil {
+            let css = "font-family: '\(style.font)'; font-size: \(fontSize)pt"
+            fields += try " /DS \(stringToken(css))"
+        }
         var output = paper.alpha > 0 ? "q /Paper gs \(background) rg \(rect) f Q\n" : ""
         if points.isEmpty {
             bounds = box
@@ -143,7 +150,7 @@ struct StyledText {
         let inset = points.isEmpty ? min(3, max(0, (w - 6) / 2)) : width / 2
         let area = CGRect(x: inset, y: width / 2, width: w - 2 * inset, height: h - width)
         let layout = try TextAppearance(text: text, box: area, pageToUser: transform, requested: style.size,
-                                        shrink: true, multiline: true, measure: true,
+                                        shrink: true, alignment: style.alignment, multiline: true, measure: true,
                                         flexibleVerticalPadding: true, families: style.families)
         let center = layout.inkBounds
         let dx = !center.isEmpty && sideways ? box.midX - center.midX : 0
@@ -161,22 +168,21 @@ struct StyledText {
     static func read(_ entry: Dict, pageMap: CGAffineTransform = .identity) throws -> (CGRect, PDFTextBoxStyle, CGRect) {
         let values: [Double]
         let font: String
+        let alignment: Int
         if has(entry, "SynomancerTextStyle") {
+            alignment = try has(entry, "Q") ? integer(entry, "Q") : 0
             values = try numbers(list(entry, "SynomancerTextStyle"), 14)
             font = string(entry, "SynomancerFont", limit: 512) ?? ""
         } else {
             // Older authoring versions wrote standard DA/CL and a separate border tint.
-            guard has(entry, "DA"), !has(entry, "RC"),
-                  !has(entry, "DS") || string(entry, "DS", limit: 4096) == "",
-                  !has(entry, "Q") || (try? integer(entry, "Q")) == 0 else {
-                throw PDFUnsupported("complex text box")
-            }
+            guard has(entry, "DA") || has(entry, "DS") else { throw PDFUnsupported("text style") }
             // Some producers explicitly serialize the default zero insets.
             if !has(entry, "CL"), has(entry, "RD") {
                 let insets = try numbers(list(entry, "RD"), 4)
                 guard insets.allSatisfy({ $0 == 0 }) else { throw PDFUnsupported("text margins") }
             }
-            let info = try GeneratedAppearance.textStyle(entry)
+            let info = try GeneratedAppearance.freeTextStyle(entry)
+            alignment = info.alignment
             font = info.font
             let legacy = has(entry, "SynomancerText")
             let color = try PDFInkColor.read(entry, key: "C")
@@ -237,7 +243,7 @@ struct StyledText {
         guard [0, 90, 180, 270].contains(angle) else { throw PDFUnsupported("rotation") }
         let style = try PDFTextBoxStyle(font: font,
             size: values[0], rotation: (angle - turn + 360) % 360, ink: ink(1), paper: ink(5),
-            points: points.map { $0.applying(pageMap) }, ending: ending, border: ink(9), width: values[13], dash: dash)
+            points: points.map { $0.applying(pageMap) }, ending: ending, border: ink(9), width: values[13], dash: dash, alignment: alignment)
         return (frame.applying(pageMap), style, outer)
     }
 }

@@ -1060,11 +1060,12 @@ public actor PDFEditingDocument {
                         if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
                         if let replacement = edit.textReplacement {
-                            guard visible, let ref = relations.refs[i], subtype == "FreeText",
+                            guard visible, subtype == "FreeText",
                                   case .styledText(_, let value, _) = replacement, value == text,
-                                  annotation["SynomancerTextStyle"] != nil || annotation["DA"] != nil,
+                                  annotation["SynomancerTextStyle"] != nil || annotation["DA"] != nil || annotation["DS"] != nil,
                                   !["A", "AA", "AS", "RC", "Path", "Measure"].contains(where: { annotation[$0] != nil })
                             else { throw PDFUnsupported("protected text box") }
+                            let ref = try relations.refs[i] ?? store.allocate()
                             entries[i] = try writer.make(replacement, crop: CGRect(origin: .zero, size: geometry.size),
                                 toolStyle: edit, replacing: (ref, annotation, subtype))
                             continue
