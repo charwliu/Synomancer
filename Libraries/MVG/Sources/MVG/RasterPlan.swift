@@ -386,7 +386,7 @@ extension RasterPlan {
                     values[row..<(row + 4)].reduce(0.0) { $0 + abs($1) } > 1
                 }
                 if amplifies || preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
-            case .gaussian, .morphology:
+            case .gaussian, .morphology, .lighting:
                 if preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
                 preciseInputs.insert(index - 1)
@@ -545,7 +545,7 @@ extension RasterPlan {
                     Float(spacing.x), Float(spacing.y), Float(1 / units.x), Float(1 / units.y),
                     box.x, box.y, box.z, box.w
                 ]
-                try step(&self, params)
+                try step(&self, params, preciseOutput: preciseInputs.contains(index))
             case .componentTransfer(let channels, let linear):
                 guard channels.count == 4 else { throw MVGError.invalidResource }
                 // Four fixed descriptors followed by table data. Keep setBytes below 4 KiB.

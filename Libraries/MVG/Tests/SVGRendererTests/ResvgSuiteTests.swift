@@ -1963,6 +1963,47 @@ extension ResvgSuiteTests {
 
     // Additional checks only. The unmodified full PNG comparison still includes
     // the overlay and labels, and uses the same acceptance thresholds.
+    private func checkW3CDistantLights(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C lighting size") }
+        // Work in a frame whose positive x axis faces the light. Integrate
+        // the radius-40 disk across each pixel, away from the overlaid arrows.
+        func height(_ x: Double, _ y: Double) -> Double {
+            var sum = 0.0
+            for sample in 0..<256 {
+                let t = y - 0.5 + (Double(sample) + 0.5) / 256
+                sum += min(1, max(0, sqrt(1600 - t * t) - abs(x) + 0.5))
+            }
+            return 5 * sum / 256
+        }
+        let axes = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+        var peak = [0, 0, 0, 0]
+        for x in [-49.5, -43.5, -40.5, -39.5, -34.5, 34.5, 39.5, 40.5, 43.5, 49.5] {
+            for y in [-6.5, -5.5, -4.5, -3.5, 3.5, 4.5, 5.5, 6.5] {
+                var nx = 0.0, ny = 0.0
+                for d in [-1.0, 0.0, 1.0] {
+                    let weight = d == 0 ? 0.5 : 0.25
+                    nx += weight * (height(x - 1, y + d) - height(x + 1, y + d))
+                    ny += weight * (height(x + d, y - 1) - height(x + d, y + 1))
+                }
+                // Halfway direction (1/2, 0, sqrt(3)/2), filter extent ±48.
+                let cosine = max(0, (nx + sqrt(3.0)) / (2 * sqrt(1 + nx * nx + ny * ny)))
+                let intensity = abs(x) < 48 ? min(1, 100 * pow(cosine, 10)) : 0
+                let expected = Int((255 * intensity).rounded())
+                for (index, axis) in axes.enumerated() {
+                    let u = Double(axis.0), v = Double(axis.1)
+                    let px = Int(80 + 120 * Double(index) + u * x - v * y)
+                    let py = Int(200 + v * x + u * y)
+                    for c in 0..<4 {
+                        let value = pixels[4 * (480 * py + px) + c]
+                        peak[c] = max(peak[c], abs(Int(value) - expected))
+                    }
+                }
+            }
+        }
+        print("W3C distant lighting RGBA peak=\(peak)")
+        XCTAssertEqual(peak, [0, 0, 0, 0])
+    }
+
     private func checkW3CTurbulenceOctaves(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C turbulence size") }
         let reference = TurbulenceReference(seed: 1)
@@ -2337,6 +2378,7 @@ extension ResvgSuiteTests {
             if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
+            if name == "filters-light-02-f.svg" { checkW3CDistantLights(bytes) }
             if name == "filters-turb-01-f.svg" { checkW3CTurbulenceOctaves(bytes) }
             if name == "filters-turb-02-f.svg" { checkW3CTurbulenceSeeds(bytes) }
             if name == "filters-morph-01-f.svg" { checkW3CMorphology(bytes) }

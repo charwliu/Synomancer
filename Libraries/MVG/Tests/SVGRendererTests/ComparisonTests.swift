@@ -7845,6 +7845,55 @@ extension ComparisonTests {
         }
     }
 
+    func testLightingIntermediatePrecision() async throws {
+        // An integer-aligned rectangle sampled with a fractional displacement
+        // gives a known height field, independent of the rendered source.
+        func height(_ x: Int, _ y: Int) -> Double {
+            let u = Double(x) + 0.375, v = Double(y) - 0.375
+            return 5 * max(0, min(u + 1, 44) - max(u, 20)) * max(0, min(v + 1, 40) - max(v, 16))
+        }
+        for specular in [false, true] {
+            let tag = specular ? "feSpecularLighting" : "feDiffuseLighting"
+            let options = specular ? "specularConstant='0.25' specularExponent='4'" : "diffuseConstant='0.25'"
+            let drawing = try scene("""
+            <svg width="64" height="56">
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="56" color-interpolation-filters="sRGB">
+                <feFlood flood-color="red" result="control"/>
+                <feDisplacementMap in="SourceGraphic" in2="control" scale="0.75"
+                                   xChannelSelector="R" yChannelSelector="G" result="moved"/>
+                <\(tag) in="moved" surfaceScale="5" \(options) result="lit">
+                  <feDistantLight azimuth="0" elevation="30"/>
+                </\(tag)>
+                <feComposite in="lit" in2="SourceGraphic" operator="arithmetic" k2="4" k4="-0.25"/>
+              </filter>
+              <rect x="20" y="16" width="24" height="24" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "lighting gain \(tag)")
+            // The halfway vector has elevation 60 degrees for this light.
+            let angle = specular ? Double.pi / 3 : Double.pi / 6
+            var peak = [0, 0, 0, 0]
+            for i in 0..<(64 * 56) {
+                let x = i % 64, y = i / 64
+                var nx = 0.0, ny = 0.0
+                for d in -1...1 {
+                    let weight = d == 0 ? 0.5 : 0.25
+                    nx += weight * (height(x - 1, y + d) - height(x + 1, y + d))
+                    ny += weight * (height(x + d, y - 1) - height(x + d, y + 1))
+                }
+                let cosine = max(0, (nx * cos(angle) + sin(angle)) / sqrt(1 + nx * nx + ny * ny))
+                let intensity = specular ? pow(cosine, 4) : cosine
+                let gray = Int((255 * max(0, intensity - 0.25)).rounded())
+                for c in 0..<4 {
+                    let expected = c == 3 && !specular ? 255 : gray
+                    peak[c] = max(peak[c], abs(Int(pixels[4 * i + c]) - expected))
+                }
+            }
+            print("lighting gain \(tag) RGBA peak \(peak)")
+            XCTAssertEqual(peak, [0, 0, 0, 0], tag)
+        }
+    }
+
     func testSmallLightingDiskCoverage() async throws {
         // At azimuth and elevation 45 degrees, the light has equal x/y
         // components. The specular half-vector has elevation 67.5 degrees.
