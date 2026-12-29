@@ -294,6 +294,72 @@ import GraphicsCoreCG
         precondition(restored.pageCount == 1 && restored.page(at: 0)?.annotations.first?.contents == "After insertion")
     }
 
+    final class WriteEvents: NSObject {
+        var events = [String]()
+        weak var expected: PDFDocument?
+
+        @objc func record(_ note: Notification) {
+            guard let doc = note.object as? PDFDocument, doc === expected else { return }
+            let index = note.userInfo?[PDFDocumentPageIndexKey] as? Int
+            precondition(note.userInfo?.count ?? 0 == (index == nil ? 0 : 1))
+            events.append(note.name.rawValue + (index.map { ":\($0)" } ?? ""))
+            #if !REFERENCE_PDFKIT
+            if note.name == .PDFDocumentDidBeginWrite { precondition(doc.dataRepresentation() == nil) }
+            #endif
+        }
+
+        func check(_ count: Int) {
+            var order = [String]()
+            if count > 0 {
+                order.append("PDFDidBeginDocumentWrite")
+                for i in 0..<count {
+                    order += ["PDFDidBeginPageWrite:\(i)", "PDFDidEndPageWrite:\(i)"]
+                }
+                order.append("PDFDidEndDocumentWrite")
+            }
+            precondition(events == order, "\(events)")
+            events.removeAll()
+        }
+    }
+
+    static func checkWriteNotifications(_ output: URL) {
+        let observer = WriteEvents()
+        let center = NotificationCenter.default
+        for name: Notification.Name in [.PDFDocumentDidBeginWrite, .PDFDocumentDidEndWrite,
+                                        .PDFDocumentDidBeginPageWrite, .PDFDocumentDidEndPageWrite] {
+            center.addObserver(observer, selector: #selector(WriteEvents.record(_:)), name: name, object: nil)
+        }
+        defer { center.removeObserver(observer) }
+        let source = PDFDocument()
+        observer.expected = source
+        for i in 0..<3 { source.insert(PDFPage(), at: i) }
+        let data = source.dataRepresentation()!
+        observer.check(3)
+        let doc = PDFDocument(data: data)!
+        observer.expected = doc
+        let file = output.appendingPathComponent("write-progress.pdf")
+        precondition(doc.write(to: file))
+        observer.check(0)
+        let note = PDFAnnotation(bounds: CGRect(x: 10, y: 20, width: 30, height: 30), forType: .text, withProperties: nil)
+        note.contents = "Progress"
+        doc.page(at: 1)!.addAnnotation(note)
+        precondition(doc.write(toFile: file.path))
+        observer.check(0)
+        precondition(PDFDocument(url: file)?.page(at: 1)?.annotations.first?.contents == "Progress")
+        let burned = doc.dataRepresentation(options: [PDFDocumentWriteOption.burnInAnnotationsOption: true])!
+        observer.check(3)
+        precondition(PDFDocument(data: burned)?.pageCount == 3)
+        let changed = PDFDocument(data: data)!
+        observer.expected = changed
+        changed.removePage(at: 1)
+        precondition(changed.write(to: file))
+        observer.check(2)
+        precondition(PDFDocument(url: file)?.pageCount == 2)
+        changed.exchangePage(at: 0, withPageAt: 1)
+        precondition(changed.dataRepresentation() != nil)
+        observer.check(2)
+    }
+
     final class FindEvents: NSObject {
         var events = [String]()
         var onMatch: ((PDFSelection) -> Void)?
@@ -2372,6 +2438,10 @@ import GraphicsCoreCG
             return
         }
         #endif
+        if args.contains("--write-progress") {
+            checkWriteNotifications(output)
+            return
+        }
         if args.contains("--subclass") {
             checkSubclassDrawing()
             return

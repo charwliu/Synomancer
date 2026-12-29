@@ -4,6 +4,13 @@ import PDFCatalogCore
 import PDFLabelCore
 import PDFObjectStore
 
+extension Notification.Name {
+    public static let PDFDocumentDidBeginWrite = Self("PDFDidBeginDocumentWrite")
+    public static let PDFDocumentDidEndWrite = Self("PDFDidEndDocumentWrite")
+    public static let PDFDocumentDidBeginPageWrite = Self("PDFDidBeginPageWrite")
+    public static let PDFDocumentDidEndPageWrite = Self("PDFDidEndPageWrite")
+}
+
 public enum PDFDocumentPermissions: Int, Sendable {
     case none, user, owner
 }
@@ -569,7 +576,44 @@ public final class PDFDocument: NSObject, NSCopying {
         return PDFSelection(parts)
     }
 
-    public func dataRepresentation() -> Data? { try? serialized() }
+    private var reportingWrite = false
+
+    public func dataRepresentation() -> Data? { dataRepresentation(options: [:]) }
+
+    // Only page assembly and burn-in traverse every page. Incremental writes
+    // and internal snapshots do not publish document-write notifications.
+    private func export(burn: Bool) throws -> Data {
+        guard !reportingWrite else { throw PDFUnsupported("recursive document write") }
+        guard burn || pageOrderVersion != 0 else { return try serialized() }
+        let bytes = try serialized()
+        let document = try PDFEditingDocument.open(bytes)
+        guard document.numberOfPages == pageCount else { throw PDFUnsupported("export page count") }
+        reportingWrite = true
+        let center = NotificationCenter.default
+        center.post(name: .PDFDocumentDidBeginWrite, object: self)
+        defer {
+            center.post(name: .PDFDocumentDidEndWrite, object: self)
+            reportingWrite = false
+        }
+        func progress(_ index: Int, _ beginning: Bool) {
+            center.post(name: beginning ? .PDFDocumentDidBeginPageWrite : .PDFDocumentDidEndPageWrite,
+                        object: self, userInfo: [PDFDocumentPageIndexKey: index])
+        }
+        let range = 1...document.numberOfPages
+        if burn {
+            return try drawingSource(bytes, document: document, pages: range, printing: false,
+                                     displayZoom: 1, burnIn: true, progress: progress) ?? bytes
+        }
+        // Page assembly is eager. Validate the final immutable page tree before
+        // publication without populating the live document's page cache.
+        for n in range {
+            try Task.checkCancellation()
+            progress(n - 1, true)
+            defer { progress(n - 1, false) }
+            guard document.page(at: n)?.dictionary != nil else { throw PDFUnsupported("export page") }
+        }
+        return bytes
+    }
 
     /// Burn-in is a visual export. Earlier revisions can still contain editable
     /// annotations and original text. Use redaction to remove sensitive content.
@@ -589,14 +633,8 @@ public final class PDFDocument: NSObject, NSCopying {
                 return nil
             }
         }
-        guard burn == true else { return dataRepresentation() }
-        guard allowsDocumentChanges else { return nil }
-        do {
-            let bytes = try serialized()
-            let document = try PDFEditingDocument.open(bytes)
-            return try drawingSource(bytes, document: document, pages: 1...document.numberOfPages,
-                                     printing: false, displayZoom: 1, burnIn: true) ?? bytes
-        } catch { return nil }
+        guard burn != true || allowsDocumentChanges else { return nil }
+        return try? export(burn: burn == true)
     }
 
     public func serialized() throws -> Data {

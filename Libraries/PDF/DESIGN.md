@@ -717,6 +717,8 @@ import PDF
 
 [带选项保存](Sources/PDFCore/Document.swift) 提供 `dataRepresentation(options:)`、`write(to:withOptions:)` 和 `write(toFile:withOptions:)`。默认保留可编辑批注。`PDFDocumentWriteOption.burnInAnnotationsOption` 为真时，将当前修订在 1× 下可见的批注和表单外观作为矢量 Form 合入页面，清空批注数组并移除表单目录，原文档内存中的批注仍可编辑。隐藏批注和无外观的链接不会变成可交互对象。缺失彩色背景图案的印章在导出副本里使用透明图案，保留边框和文字。该操作保留历史字节，不能用于脱敏。密码、访问权限、启用 OCR 或图像重编码、未知选项或无效值会返回 nil 或 false，已有目标文件保持不变。
 
+组页后的保存和烧录导出会同步发送 `PDFDocumentDidBeginWrite`、每页配对的 `PDFDocumentDidBeginPageWrite` 与 `PDFDocumentDidEndPageWrite`、最后的 `PDFDocumentDidEndWrite`。通知对象为原文档，逐页通知的 `PDFDocumentPageIndexKey` 从 0 开始。组页时页面树已提前构建，通知覆盖对输出快照的逐页校验。烧录时通知覆盖逐页处理批注。单纯增量保存和内部 `serialized()` 快照不发进度通知。回调中对同一文档递归保存会失败。结束通知只表示页面处理结束，文件写入是否成功仍以 `write` 返回值为准。
+
 独立阅读器通过导出工具栏和 macOS 文件菜单提供 `Export Flattened Copy`。确认时锁定修订号，在后台从当前副本生成扁平化数据，重开核对页数。过期修订、未确认的输入、只读文件和计算表单不允许导出。该操作不调用原件或书库写入接口，保留未保存状态和撤销历史。要继续编辑批注或保留交互链接，请使用普通存储副本。
 
 [PDFDocument.copy()](Sources/PDFCore/Document.swift) 通过 `NSCopying` 复制内存中的编辑状态。副本保留来源 URL，保存到其他位置时请指定新 URL。副本与原件共享只读源数据，分别管理读取缓存、页面、批注、弹窗、墨迹、目录和待保存的元数据。内部链接指向副本中的对应页面。复制不要求草稿已经满足写出条件。已锁定文档的副本独立解锁，已解锁文档的副本保留当前读取权限。

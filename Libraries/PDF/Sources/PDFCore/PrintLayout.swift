@@ -102,11 +102,14 @@ func resolvedQuartzPage(_ page: CGPDFPage, annotations: AnnotationMode,
 }
 
 func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<Int>, printing: Bool,
-                   displayZoom: CGFloat? = nil, burnIn: Bool = false) throws -> Data? {
+                   displayZoom: CGFloat? = nil, burnIn: Bool = false,
+                   progress: ((Int, Bool) -> Void)? = nil) throws -> Data? {
     let defaults = document.catalog.flatMap { dict($0, "AcroForm") }
     var store: PDFObjectStore?
     for n in pages {
         try Task.checkCancellation()
+        progress?(n - 1, true)
+        defer { progress?(n - 1, false) }
         let source = try require(document.page(at: n))
         let d = try require(source.dictionary)
         guard has(d, "Annots") else { continue }
