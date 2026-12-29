@@ -7,6 +7,7 @@ import GraphicsCoreCG
 struct Type3Font {
     private let owner: CGPDFPage
     let transform: CGAffineTransform
+    let glyphBounds: CGRect
     let bounds: CGRect
     let procedures: Dict
     let resources: Dict?
@@ -14,12 +15,28 @@ struct Type3Font {
     init(_ root: Dict, page: CGPDFPage) throws {
         owner = page
         transform = try matrix(numbers(list(root, "FontMatrix"), 6))
-        guard transform.b == 0, transform.a > 0 else { throw PDFUnsupported("Type 3 advance axis") }
         let box = try numbers(list(root, "FontBBox"), 4)
-        bounds = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1]).applying(transform)
+        glyphBounds = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1])
+        bounds = glyphBounds.applying(transform)
         procedures = try require(dict(root, "CharProcs"), "Type 3 CharProcs")
         resources = dict(root, "Resources")
         guard !has(root, "Resources") || resources != nil else { throw PDFUnsupported("Type 3 resources") }
+    }
+
+    func placement(_ text: CGAffineTransform) -> CGAffineTransform {
+        transform.concatenating(CGAffineTransform(scaleX: 1, y: -1)).concatenating(text)
+    }
+
+    func selection(_ text: CGAffineTransform, width: CGFloat, visible: Bool) -> PDFTextQuad? {
+        // A zero FontBBox is permitted. Use the normal text metrics then.
+        guard glyphBounds.height > 0, width != 0 || glyphBounds.width > 0 else { return nil }
+        let t = placement(text)
+        let left = width == 0 ? glyphBounds.minX : 0
+        let right = width == 0 ? glyphBounds.maxX : width
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y).applying(t) }
+        return PDFTextQuad(topLeft: point(left, glyphBounds.maxY), topRight: point(right, glyphBounds.maxY),
+                           bottomRight: point(right, glyphBounds.minY), bottomLeft: point(left, glyphBounds.minY),
+                           visible: visible)
     }
 
     struct Body {
@@ -77,7 +94,7 @@ extension Interpreter {
             procedures[stream] = body
         }
         guard let width = font.widths[code],
-              abs(body.width * type3.transform.a * 1000 - width) < 0.01 else {
+              abs(body.width - width) * hypot(type3.transform.a, type3.transform.b) * 1000 < 0.01 else {
             throw PDFUnsupported("Type 3 width mismatch")
         }
         guard activeProcedures.insert(stream).inserted else { throw PDFUnsupported("cyclic Type 3 procedure") }
@@ -97,7 +114,7 @@ extension Interpreter {
         type3Stencil = enclosingStencil == true || body.stencil
         state.font = nil
         // Text geometry has a downward y axis. CharProcs use PDF glyph space.
-        state.ctm = type3.transform.concatenating(CGAffineTransform(scaleX: 1, y: -1)).concatenating(transform)
+        state.ctm = type3.placement(transform)
         let first = commands.count
         commands.append(.save)
         try run(body.content, type3.resources ?? resources, depth: depth + 1)

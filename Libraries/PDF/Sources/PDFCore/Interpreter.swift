@@ -337,8 +337,9 @@ final class Interpreter {
                         if hiddenAt != nil, reading || !clips { continue }
                         if reading {
                             let width = font.width(for: code) / 1000
+                            let quad = font.type3?.selection(textPlacement, width: font.widths[code] ?? 0, visible: visible)
                             records.append(try ReadingGlyph(text: font.text(code), face: font.readingFace, transform: textPlacement, width: width,
-                                ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible, vertical: metric))
+                                ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible, vertical: metric, glyphQuad: quad))
                             continue
                         }
                         // PDF widths, descriptor metrics and text advances are already in text space.

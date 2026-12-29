@@ -39,7 +39,7 @@ struct ReadingGlyph {
 
     init(
         text: String?, face: ReadingFace, transform t: CGAffineTransform, width: CGFloat, ascent: CGFloat, descent: CGFloat, visible: Bool,
-        vertical: VerticalMetrics.Entry? = nil
+        vertical: VerticalMetrics.Entry? = nil, glyphQuad: PDFTextQuad? = nil
     ) throws {
         self.text = text
         style = ReadingStyle(face: face, size: min(4096, max(0.1, hypot(t.c, t.d))))
@@ -64,7 +64,7 @@ struct ReadingGlyph {
             matrix = t
             start = CGPoint.zero.applying(t)
             end = CGPoint(x: width, y: 0).applying(t)
-            quad = PDFTextQuad(topLeft: tl, topRight: tr, bottomRight: br, bottomLeft: bl, visible: visible)
+            quad = glyphQuad ?? PDFTextQuad(topLeft: tl, topRight: tr, bottomRight: br, bottomLeft: bl, visible: visible)
         }
         guard quad.points.allSatisfy({ abs($0.x) <= 1e9 && abs($0.y) <= 1e9 }) else {
             throw PDFUnsupported("text coordinates")

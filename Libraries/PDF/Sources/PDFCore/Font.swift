@@ -200,8 +200,7 @@ final class PageFont {
             let first = try integer(root, "FirstChar")
             let a = try require(list(root, "Widths"))
             guard (0...255).contains(first), (1...(256 - first)).contains(CGPDFArrayGetCount(a)) else { throw PDFUnsupported("Widths") }
-            let factor = type3.map { $0.transform.a * 1000 } ?? 1
-            for i in 0..<CGPDFArrayGetCount(a) { widths[first + i] = try number(a, i) * factor }
+            for i in 0..<CGPDFArrayGetCount(a) { widths[first + i] = try number(a, i) }
             if let type3 {
                 guard try integer(root, "LastChar") == first + CGPDFArrayGetCount(a) - 1 else {
                     throw PDFUnsupported("Type 3 widths")

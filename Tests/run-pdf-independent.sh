@@ -392,6 +392,27 @@ for filename in ("cal-gray.pdf", "cal-rgb.pdf"):
             assert all(abs(v - expected) <= 2 for v in pixel), (filename, x, y, pixel)
 print("Verified calibrated color space resources after redaction")
 
+mirrored = Path(sys.argv[1]) / "type3-mirror.pdf"
+erased = Path(sys.argv[1]) / "type3-mirror-erased.pdf"
+raw = subprocess.check_output(["qpdf", "--json", str(mirrored)])
+assert b'"/Type3"' in raw and b'"/CharProcs"' in raw, mirrored
+raw = subprocess.check_output(["qpdf", "--json", str(erased)])
+assert all(key not in raw for key in (b'"/Type3"', b'"/CharProcs"', b'"/Prev"', b'"/Image"')), erased
+if shutil.which("pdftoppm"):
+    # Poppler drops FontMatrix translation. Compare the equivalent Td
+    # version and the native redaction of the translated original.
+    for path in (Path(sys.argv[1]) / "type3-mirror-td.pdf", erased):
+        ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(path)])
+        magic, size, depth, samples = ppm.split(b"\n", 3)
+        assert (magic, size, depth) == (b"P6", b"320 240", b"255")
+        for x, expected in ((47, (255, 0, 0)), (55, (255, 0, 0)), (27, (0, 0, 255))):
+            if path == erased and x != 27:
+                expected = (255, 255, 255)
+            offset = 3 * ((70 - 36) * 4 * 320 + (x - 8) * 4)
+            pixel = samples[offset:offset + 3]
+            assert tuple(pixel) == expected, (path, x, pixel)
+print("Verified reflected Type 3 positioning and whole-glyph redaction")
+
 for stem, expected in (("bloc", {b"bloc", b"bdat"}), ("raw-cbdt", {b"CBDT", b"CBLC"})):
     edited = Path(sys.argv[1]) / f"{stem}-edited.pdf"
     embedded = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(edited)])

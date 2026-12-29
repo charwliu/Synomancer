@@ -3808,6 +3808,76 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testType3FontMatrix() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let matrix = ".08 .06 -.06 .08 .5 0"
+        for angle in [0, 90, 180, 270] {
+            let source = type3Sample("[(A) 30 (B)] TJ", rotation: angle, matrix: matrix)
+            // The matrix projects the six-unit advance to 9.6 points.
+            // TJ subtracts 0.6, with no vertical displacement.
+            let reference = fixture("""
+                1 0 0 rg q 1.6 1.2 -1.2 1.6 26 30 cm 0 0 1 7 re f 4 0 1 7 re f Q
+                q 0 0 1 rg 1.6 1.2 -1.2 1.6 35 30 cm 0 0 5 7 re f Q 66 30 4 14 re f
+                """, rotation: angle)
+            let actual = try await pixels(source)
+            let expected = try await pixels(reference)
+            XCTAssertEqual(actual, expected)
+            let page = try PDFReadingSnapshot(data: source).text(1)
+            XCTAssertEqual(page.text, "AB")
+            if angle == 0 {
+                let a = try XCTUnwrap(page.clusters.first?.quads.first)
+                XCTAssertEqual(a.topLeft.x, 9.6, accuracy: 1e-5)
+                XCTAssertEqual(a.topLeft.y, 28.8, accuracy: 1e-5)
+                XCTAssertEqual(a.topRight.x, 19.2, accuracy: 1e-5)
+                XCTAssertEqual(a.topRight.y, 21.6, accuracy: 1e-5)
+                XCTAssertNotNil(page.position(at: CGPoint(x: 10, y: 29), tolerance: 0))
+            }
+        }
+        let quarter = "0 .1 -.1 0 1 0"
+        let rotated = type3Sample("(A) Tj", matrix: quarter)
+        let actual = try await pixels(rotated)
+        let expected = try await pixels(fixture("1 0 0 rg 22 30 14 2 re f 22 38 14 2 re f 66 30 4 14 re f"))
+        XCTAssertEqual(actual, expected)
+        let quad = try XCTUnwrap(PDFReadingSnapshot(data: rotated).text(1).clusters.first?.quads.first)
+        XCTAssertEqual(quad.topLeft.x, quad.topRight.x, accuracy: 1e-5)
+        XCTAssertEqual(quad.topLeft.y - quad.topRight.y, 12, accuracy: 1e-5)
+        XCTAssertThrowsError(try program(type3Sample("(A) Tj", first: "7 0 d0", matrix: quarter)))
+        XCTAssertThrowsError(try program(type3Sample("(A) Tj", matrix: "0 .1 0 .1 0 0")))
+        let mirrored = "-.1 0 0 .1 2 0"
+        func shorten(_ source: Data) async throws -> Data {
+            let editor = try PDFEditingDocument(data: source)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.replaceBodyText([(XCTUnwrap(runs.first), "A")])
+            return await editor.data
+        }
+        let saved = try await shorten(type3Sample("(AB) Tj (B) Tj", matrix: mirrored))
+        let shifted = try await shorten(type3Sample("40 0 Td (AB) Tj (B) Tj", matrix: "-.1 0 0 .1 0 0"))
+        let glyphs = try program(saved).glyphs
+        XCTAssertEqual(glyphs.map(\.code), [65, 66])
+        XCTAssertEqual(try XCTUnwrap(glyphs.last).transform.tx - XCTUnwrap(glyphs.first).transform.tx, -24, accuracy: 1e-5)
+        let reflected = try await pixels(saved)
+        let control = try await pixels(fixture("""
+            1 0 0 rg 54 30 2 14 re f 46 30 2 14 re f 66 30 4 14 re f
+            0 0 1 rg 22 30 10 14 re f
+            """))
+        XCTAssertEqual(reflected, control)
+        let shiftedPixels = try await pixels(shifted)
+        XCTAssertEqual(shiftedPixels, control)
+        let erased = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 54, y: 35, width: 1, height: 1)]], style: .erase).data
+        let clean = try await pixels(erased)
+        let remaining = try await pixels(fixture("1 0 0 rg 66 30 4 14 re f 0 0 1 rg 22 30 10 14 re f"))
+        XCTAssertEqual(clean, remaining)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try shifted.write(to: URL(fileURLWithPath: dir).appendingPathComponent("type3-mirror-td.pdf"))
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("type3-mirror.pdf"))
+            try erased.write(to: URL(fileURLWithPath: dir).appendingPathComponent("type3-mirror-erased.pdf"))
+        }
+    }
+
     @MainActor func testType3TextGeometryMetalAndEditing() async throws {
         for angle in [0, 90, 180, 270] {
             let source = type3Sample("[(A) 50 (B)] TJ", rotation: angle)

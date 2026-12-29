@@ -250,7 +250,8 @@ extension CorrectionIndex.Run {
             let body = try "[\(number(-leading)) <\(encoded)> \(number(advance - available))] TJ"
             return Data(display(body, text: value, codes: replacementCodes).utf8)
         }
-        guard advance > 0, available > 0 else { throw PDFUnsupported("nonpositive text width") }
+        let reflected = font.type3 != nil && advance < 0 && available < 0
+        guard reflected || (advance > 0 && available > 0) else { throw PDFUnsupported("nonpositive text width") }
         let scale = min(1, available / advance)
         guard scale >= 0.5 else { throw PDFUnsupported("replacement exceeds twice the original width") }
         var command = try "\n[\(number(-leading))] TJ\n"

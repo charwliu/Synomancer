@@ -327,7 +327,10 @@ extension PageFont {
     }
 
     func width(for code: Int) -> Double {
-        widths[cidEncoding?.cid(code) ?? code] ?? defaultWidth
+        // Type 3 widths are in glyph space. Only their horizontal projection
+        // advances a simple font, even for a rotated or reflected FontMatrix.
+        if let type3 { return (widths[code] ?? 0) * (type3.transform.a * 1000) }
+        return widths[cidEncoding?.cid(code) ?? code] ?? defaultWidth
     }
 
     func verticalMetric(for code: Int) -> VerticalMetrics.Entry? {
