@@ -237,7 +237,9 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 
 #### 命名动作
 
-链接、目录和直接按钮支持 `PDFActionResetForm()` 与 `PDFActionRemoteGoTo(pageIndex:at:fileURL:)`。仅保存动作数据，读取和显示均不会打开外部文件或清空表单。显式调用 PDFView.perform 或点击远程链接会通知 pdfViewOpenPDF(_:forRemoteGoToAction:) 代理，由宿主决定是否打开。重置动作区分缺省字段、空数组和排除列表。只允许编辑无动作链、使用字段名称的直接重置按钮，附加动作、脚本、签名和计算字段保留原保护规则。远程跳转支持文件路径和显式 XYZ 目标，页码从零开始。兼容属性 `point` 使用 CGPoint，`PDFPageEdit.actionLink(in:action:)` 使用 Rect2D 与 Point2D。显式相对文件 URL 以相对路径写入，重开时需提供源 PDF 的 URL 才能解析。绝对路径在自研客户端保留，系统 PDFKit 可能无法打开。未识别的原始目标随未修改的对象保留。
+链接、目录和直接按钮支持 `PDFActionResetForm()` 与 `PDFActionRemoteGoTo(pageIndex:at:fileURL:)`。读取和显示均不会打开外部文件或清空表单。显式调用 PDFView.perform 或点击远程链接会通知 pdfViewOpenPDF(_:forRemoteGoToAction:) 代理，由宿主决定是否打开。重置动作区分缺省字段、空数组和排除列表。只允许编辑无动作链、使用字段名称的直接重置按钮，附加动作、脚本、签名和计算字段保留原保护规则。远程跳转支持文件路径和显式 XYZ 目标，页码从零开始。兼容属性 `point` 使用 CGPoint，`PDFPageEdit.actionLink(in:action:)` 使用 Rect2D 与 Point2D。显式相对文件 URL 以相对路径写入，重开时需提供源 PDF 的 URL 才能解析。绝对路径在自研客户端保留，系统 PDFKit 可能无法打开。未识别的原始目标随未修改的对象保留。
+
+显式调用 `PDFView.perform(_:)` 或点击可用的重置按钮、链接时，`PDFDocument.resetForm(_:)` 以单个事务恢复字段默认值，返回受影响的从零开始的页索引，供页面及缩略图刷新。未指定字段时重置全部，空数组在包含模式下不作修改，排除模式下重置全部。支持按完整字段名及父级名称筛选文本、选项、复选框和跨页共享单选组。跳过只读、密码、已移除控件，签名和带计算脚本的文档不执行重置。失败时保留当前值和待保存的编辑。可通过抛错的文档接口取得失败原因。
 
 `PDFAnnotation.action` 和 `PDFOutline.action` 可以读写 `PDFActionNamed(name:)`，名称类型为 `PDFActionNamedName`。支持 SDK 的 11 个有效名称，`.none` 不可作为有效目标保存。新增 `PDFPageEdit.namedLink(in:name:)` 接受可见页坐标的 `GraphicsCore.Rect2D`。链接的原始动作未变时保留原字典，改目标时用新动作替换整个字典。读取、复制及重开都不会执行动作或跟随 `/Next`。轻量 `PDFReadingLink` 仍仅表示页码或网页，交互层自行决定允许的命令。
 

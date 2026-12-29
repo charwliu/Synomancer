@@ -47,6 +47,25 @@ struct WidgetDraft {
         }
     }
 
+    static func buttonDefault(_ group: [WidgetDraft]) throws -> String? {
+        let names = Set(group.compactMap(\.defaultValue))
+        guard let state = names.first else { return nil }
+        guard names.count == 1 else { throw PDFUnsupported("inconsistent button defaults") }
+        guard state == "Off" || group.contains(where: { $0.on == state }) else {
+            throw PDFUnsupported("unknown default state")
+        }
+        return state
+    }
+
+    func defaultChoice() throws -> String? {
+        guard let text = defaultValue else { return nil }
+        guard let choices else { throw PDFUnsupported("missing choice options") }
+        let exports = originalChoice?.options.map(\.value) ?? values ?? choices
+        guard let index = choices.firstIndex(of: text) ?? exports.firstIndex(of: text),
+              choices.indices.contains(index) else { throw PDFUnsupported("invalid choice default") }
+        return choices[index]
+    }
+
     private var radio: Bool { type == .button && control == .radioButtonControl }
     private var flags: Int {
         var n = readOnly ? 1 : 0
@@ -136,6 +155,7 @@ struct WidgetDraft {
                 throw PDFUnsupported("multiple radio selections")
             }
             body += "/FT /Btn /V " + store.buttonName(selected.first?.on ?? "Off")
+            if let state = try Self.buttonDefault(group) { body += " /DV " + store.buttonName(state) }
         default: throw PDFUnsupported("new widget type")
         }
         return body

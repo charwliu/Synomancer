@@ -171,6 +171,26 @@ for edited in (False, True):
     assert ("/A" in button) != edited
 PYTHON
 echo "Verified inert reset buttons, field exclusions and remote file destinations"
+"$bin/PDFAPIClient" "$out" --reset-form
+python3 - "$out/reset-form.pdf" "$out/reset-multi.pdf" <<'PYTHON'
+import json, subprocess, sys
+objects = json.loads(subprocess.check_output(["qpdf", "--json", sys.argv[1]]))["qpdf"][1]
+fields = {v["/T"]: v for o in objects.values() if isinstance(v := o.get("value"), dict) and "/T" in v}
+for title, value in [("Name", "u:原值"), ("City", "u:W"), ("Pending", "u:initial"),
+                     ("Accept", "/Agreed"), ("Route", "/North")]:
+    field = fields["u:" + title]
+    assert field["/DV"] == field["/V"] == value
+assert fields["u:Locked"]["/V"] == "u:protected"
+assert fields["u:City"]["/I"] == [1]
+assert fields["u:Accept"]["/AS"] == "/Agreed"
+states = [objects["obj:" + ref]["value"]["/AS"] for ref in fields["u:Route"]["/Kids"]]
+assert states == ["/North", "/Off"]
+multi = json.loads(subprocess.check_output(["qpdf", "--json", sys.argv[2]]))["qpdf"][1]
+page = next(o["value"] for o in multi.values() if isinstance(o.get("value"), dict) and "/Annots" in o["value"])
+choice = page["/Annots"][0]
+assert choice["/I"] == [0, 2] and choice["/V"] == choice["/DV"] == ["u:A", "u:C"]
+PYTHON
+echo "Verified atomic form reset, cross-page radio states and default exports"
 for writer in PDFKitReference PDFAPIClient; do
     "$bin/$writer" "$out/named-$writer.pdf" --named
     "$bin/PDFAPIClient" "$out/named-$writer.pdf" --named --verify

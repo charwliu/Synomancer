@@ -27,7 +27,7 @@ public struct PDFChoiceField: Sendable, Equatable {
     public var labels: [String] { customText.map { [$0] } ?? indices.map { options[$0].label } }
     var values: [String] { customText.map { [$0] } ?? indices.map { options[$0].value } }
 
-    init(flags: Int, owner: (String) -> Dict?) throws {
+    init(flags: Int, valueKey: String = "V", owner: (String) -> Dict?) throws {
         isCombo = flags & 131072 != 0
         isEditable = isCombo && flags & 262144 != 0
         allowsMultiple = flags & 2097152 != 0
@@ -60,14 +60,14 @@ public struct PDFChoiceField: Sendable, Equatable {
         top = try owner("TI").map { try integer($0, "TI") } ?? 0
         guard top == 0 || entries.indices.contains(top) else { throw PDFUnsupported("choice top index") }
         var current = [String]()
-        if let source = owner("V") {
-            if let items = list(source, "V") {
+        if let source = owner(valueKey) {
+            if let items = list(source, valueKey) {
                 guard CGPDFArrayGetCount(items) <= entries.count else { throw PDFUnsupported("choice values") }
                 current = try (0..<CGPDFArrayGetCount(items)).map { try text(items, $0) }
-            } else { current = [try require(string(source, "V", limit: 8192))] }
+            } else { current = [try require(string(source, valueKey, limit: 8192))] }
         }
         indices = []
-        if let source = owner("I") {
+        if valueKey == "V", let source = owner("I") {
             let items = try require(list(source, "I"))
             guard CGPDFArrayGetCount(items) <= entries.count else { throw PDFUnsupported("choice indices") }
             for i in 0..<CGPDFArrayGetCount(items) {

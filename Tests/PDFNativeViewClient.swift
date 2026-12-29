@@ -128,8 +128,69 @@ extension Overlays: PDFPageOverlayViewProvider {}
         precondition(thumbs.selectedPages == nil)
     }
 
+    @MainActor static func checkReset() {
+        let source = PDFDocument()
+        let page = PDFPage()
+        source.insert(page, at: 0)
+        for (i, name) in ["One", "Two"].enumerated() {
+            let item = PDFAnnotation(bounds: CGRect(x: 20, y: 40 + i * 30, width: 100, height: 20),
+                                     forType: .widget, withProperties: nil)
+            item.widgetFieldType = .text
+            item.fieldName = name
+            item.widgetDefaultStringValue = "default"
+            item.widgetStringValue = "edited"
+            page.addAnnotation(item)
+        }
+        let bytes = source.dataRepresentation()!
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 300, height: 250))
+        #if !REFERENCE_PDFKIT
+        let button = PDFAnnotation(bounds: CGRect(x: 20, y: 120, width: 120, height: 36), forType: .widget)
+        button.widgetFieldType = .button
+        button.widgetControlType = .pushButtonControl
+        button.fieldName = "Clear"
+        let click = PDFActionResetForm()
+        click.fields = ["One"]
+        button.action = click
+        page.addAnnotation(button)
+        let saved = PDFDocument(data: source.dataRepresentation()!)!
+        let host = NSWindow(contentRect: view.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        defer { host.close() }
+        host.contentView = view
+        view.document = saved
+        view.autoScales = true
+        view.layoutDocumentView()
+        let savedPage = saved.page(at: 0)!
+        let point = view.convert(CGPoint(x: 80, y: 138), from: savedPage)
+        view.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(point, to: nil as NSView?),
+            modifierFlags: [], timestamp: 1, windowNumber: host.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 1, pressure: 1)!)
+        precondition(savedPage.annotations.first { $0.fieldName == "One" }!.widgetStringValue == "default")
+        precondition(savedPage.annotations.first { $0.fieldName == "Two" }!.widgetStringValue == "edited")
+        #endif
+        for names: [String]? in [nil, [], ["One"]] {
+            for include in [true, false] {
+                let doc = PDFDocument(data: bytes)!
+                view.document = doc
+                let action = PDFActionResetForm()
+                action.fields = names
+                action.fieldsIncludedAreCleared = include
+                let fields = doc.page(at: 0)!.annotations
+                precondition(fields.count == 2)
+                for field in fields { field.widgetStringValue = "changed" }
+                precondition(fields.allSatisfy { $0.widgetStringValue == "changed" })
+                view.perform(action)
+                for item in fields {
+                    let cleared = names.map { $0.contains(item.fieldName!) == include } ?? true
+                    precondition(item.widgetStringValue == (cleared ? "default" : "changed"))
+                }
+            }
+        }
+    }
+
     @MainActor static func main() {
         _ = NSApplication.shared
+        checkReset()
         let doc = PDFDocument()
         for angle in [0, 90, 180, 270] {
             let page = PDFPage()

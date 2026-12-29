@@ -522,6 +522,14 @@ private final class PDFScroller: UIScrollView {
     open func perform(_ action: PDFAction) {
         if let target = action as? PDFActionGoTo { go(to: target.destination) }
         if let url = (action as? PDFActionURL)?.url { delegate?.pdfViewWillClick?(onLink: self, with: url) }
+        if let reset = action as? PDFActionResetForm {
+            if let document, let pages = try? document.resetForm(reset) {
+                for index in pages {
+                    if let page = document.page(at: index) { annotationsChanged(on: page) }
+                }
+            }
+            return
+        }
         if let remote = action as? PDFActionRemoteGoTo {
             delegate?.pdfViewOpenPDF?(self, forRemoteGoToAction: remote)
             return
@@ -546,7 +554,7 @@ private final class PDFScroller: UIScrollView {
         guard !isInMarkupMode, let page = page(for: location, nearest: false) else { return }
         let point = convert(location, to: page)
         if let annotation = page.annotation(at: point),
-           annotation.type == "Link" || (annotation.type == "Widget" && annotation.action is PDFActionRemoteGoTo),
+           annotation.type == "Link" || (annotation.type == "Widget" && annotation.widgetControlType == .pushButtonControl && !annotation.isReadOnly),
            annotation.shouldDisplay, let action = annotation.action {
             perform(action)
         } else if document?.allowsCopying == true {

@@ -611,6 +611,100 @@ import GraphicsCoreCG
         #endif
     }
 
+    #if !REFERENCE_PDFKIT
+    static func checkResetForm(_ directory: URL) throws {
+        let draft = PDFDocument(data: fixture())!
+        func field(_ title: String, _ type: PDFAnnotationWidgetSubtype, _ y: Int, page: Int = 0) -> PDFAnnotation {
+            let item = PDFAnnotation(bounds: CGRect(x: 20, y: y, width: type == .button ? 14 : 80, height: 14),
+                                     forType: .widget, withProperties: nil)
+            item.fieldName = title
+            item.widgetFieldType = type
+            draft.page(at: page)!.addAnnotation(item)
+            return item
+        }
+        let label = field("Name", .text, 108)
+        label.widgetDefaultStringValue = "原值"
+        label.widgetStringValue = "edited"
+        let locked = field("Locked", .text, 90)
+        locked.widgetStringValue = "protected"
+        locked.isReadOnly = true
+        let list = field("City", .choice, 70)
+        list.choices = ["East", "West"]
+        list.values = ["E", "W"]
+        list.widgetDefaultStringValue = "W"
+        list.widgetStringValue = "East"
+        let box = field("Accept", .button, 50)
+        box.widgetControlType = .checkBoxControl
+        box.buttonWidgetStateString = "Agreed"
+        box.widgetDefaultStringValue = "Agreed"
+        for page in 0...1 {
+            let radio = field("Route", .button, 28, page: page)
+            radio.widgetControlType = .radioButtonControl
+            radio.buttonWidgetStateString = page == 0 ? "North" : "South"
+            radio.widgetDefaultStringValue = "North"
+            radio.buttonWidgetState = page == 0 ? .offState : .onState
+            radio.allowsToggleToOff = false
+        }
+        let original = try draft.serialized()
+        let doc = PDFDocument(data: original)!
+        let page = doc.page(at: 0)!
+        let action = PDFActionResetForm()
+        action.fields = ["Route"]
+        let route = try doc.resetForm(action)
+        precondition(route == IndexSet([0, 1]))
+        func item(_ doc: PDFDocument, _ name: String, _ page: Int = 0) -> PDFAnnotation {
+            doc.page(at: page)!.annotations.first { $0.fieldName == name }!
+        }
+        precondition(item(doc, "Route").buttonWidgetState == .onState)
+        precondition(item(doc, "Route", 1).buttonWidgetState == .offState)
+        precondition(item(doc, "Name").widgetStringValue == "edited")
+        item(doc, "Name").isReadOnly = true
+        action.fields = nil
+        let changed = try doc.resetForm(action)
+        precondition(changed == IndexSet(integer: 0))
+        precondition(item(doc, "Name").widgetStringValue == "edited")
+        precondition(item(doc, "City").widgetStringValue == "West")
+        precondition(item(doc, "Accept").buttonWidgetState == .onState)
+        item(doc, "Name").isReadOnly = false
+        let extra = PDFAnnotation(bounds: CGRect(x: 110, y: 35, width: 60, height: 14), forType: .widget)
+        extra.widgetFieldType = .text
+        extra.fieldName = "Pending"
+        extra.widgetStringValue = "draft"
+        extra.widgetDefaultStringValue = "initial"
+        page.addAnnotation(extra)
+        page.rotation = 270
+        try doc.resetForm(action)
+        precondition(doc.page(at: 0) === page && page.rotation == 270 && extra.widgetStringValue == "initial")
+        let bytes = try doc.serialized()
+        try bytes.write(to: directory.appendingPathComponent("reset-form.pdf"))
+        let reopened = PDFDocument(data: bytes)!
+        precondition(item(reopened, "Name").widgetStringValue == "原值")
+        precondition(item(reopened, "Locked").widgetStringValue == "protected")
+        precondition(item(reopened, "Pending").widgetStringValue == "initial")
+        precondition(item(reopened, "City").widgetStringValue == "West")
+        precondition(item(reopened, "Accept").buttonWidgetState == .onState)
+        precondition(item(reopened, "Route").buttonWidgetState == .onState)
+        precondition(item(reopened, "Route", 1).buttonWidgetState == .offState)
+        let none = try reopened.resetForm(action)
+        precondition(none.isEmpty && (try! reopened.serialized()) == bytes)
+        let multi = PDFDocument(data: fixture(entries: """
+            /Annots [<< /Subtype /Widget /FT /Ch /Ff 2097152 /T (Options.Cities) /Rect [20 25 120 95]
+                        /Opt [(A) (B) (C)] /I [1] /V (B) /DV [(A) (C)] /DA (/Helv 10 Tf 0 g) >>]
+            """))!
+        action.fields = ["Options"]
+        try multi.resetForm(action)
+        try multi.serialized().write(to: directory.appendingPathComponent("reset-multi.pdf"))
+        action.fields = nil
+        let invalid = PDFDocument(data: fixture(entries: """
+            /Annots [<< /Subtype /Widget /FT /Tx /T (One) /Rect [20 25 90 42] /V (A) /DV (B) /DA (/Helv 10 Tf 0 g) >>
+                     << /Subtype /Widget /FT /Tx /T (Two) /Rect [20 55 90 72] /V (C) /DV (Too long) /MaxLen 2 /DA (/Helv 10 Tf 0 g) >>]
+            """))!
+        let before = try invalid.serialized()
+        precondition((try? invalid.resetForm(action)) == nil)
+        precondition(item(invalid, "One").widgetStringValue == "A" && (try! invalid.serialized()) == before)
+    }
+    #endif
+
     static func checkKeyAccess() {
         let box = CGRect(x: 30, y: 35, width: 100, height: 40)
         let note = PDFAnnotation(bounds: box, forType: .text, withProperties: nil)
@@ -2181,6 +2275,12 @@ import GraphicsCoreCG
             try! checkFileActions(output, verify: args.contains("--verify"))
             return
         }
+        #if !REFERENCE_PDFKIT
+        if args.contains("--reset-form") {
+            try! checkResetForm(output)
+            return
+        }
+        #endif
         if args.contains("--find") {
             await checkFind()
             return

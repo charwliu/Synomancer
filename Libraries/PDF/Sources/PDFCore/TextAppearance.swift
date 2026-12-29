@@ -207,7 +207,7 @@ extension PDFObjectStore {
     /// A terminal field owns V. Each of its widgets owns a distinct AP and AS,
     /// possibly on another page. Stage them together in the same revision.
     func updateField(_ value: PDFValue, item: Dict, defaults: Dict?, text: String?, checked: Bool?,
-                     indices: [Int]? = nil, validatedNumeric: Bool = false, derived: Bool = false) throws -> Data {
+                     indices: [Int]? = nil, resetting: Bool = false, validatedNumeric: Bool = false, derived: Bool = false) throws -> Data {
         let widget = try dictionary(value)
         let approved = validatedNumeric || derived
         let field = try WidgetInfo(item).field
@@ -241,7 +241,7 @@ extension PDFObjectStore {
         }
         var selection: String?
         if field.isRadioButton, let checked {
-            guard checked || (field.allowsDeselect && field.isSelected),
+            guard checked || resetting || (field.allowsDeselect && field.isSelected),
                   let index = children.firstIndex(where: { $0.reference == selected }) else {
                 throw PDFUnsupported("radio deselection")
             }

@@ -166,6 +166,7 @@ public struct PDFEdit: Sendable {
     @_spi(PDFRendering) public var taperedInk = false
     @_spi(PDFRendering) public var changeTaper: Bool?
     @_spi(PDFRendering) public var noteFont: (size: Int, style: Int)?
+    var resettingField = false
     var linkPatch = PDFLinkPatch()
     var metadata = AnnotationMetadata()
     var landing: CGPoint?
@@ -1083,7 +1084,8 @@ public actor PDFEditingDocument {
                         updated = try store.updateField(old[i], item: entry, defaults: defaults, text: nil, checked: nil,
                                                         indices: indices)
                     case .setChecked(_, let value):
-                        updated = try store.updateField(old[i], item: entry, defaults: defaults, text: nil, checked: value)
+                        updated = try store.updateField(old[i], item: entry, defaults: defaults, text: nil, checked: value,
+                                                        resetting: edit.resettingField)
                     default: throw PDFUnsupported("field action")
                     }
                     if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }

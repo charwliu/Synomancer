@@ -1697,6 +1697,14 @@ extension PDFPage {
         }
     }
 
+    var protectedResetIndices: Set<Int> {
+        var result = Set(removed)
+        for mark in marks ?? [] where mark.type == "Widget" && mark.isReadOnly {
+            if let index = mark.original?.index { result.insert(index) }
+        }
+        return result
+    }
+
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation], only: PDFAnnotation? = nil) throws {
         // A single overlay keeps source slots stable and must not serialize unrelated drafts.
         if only == nil {

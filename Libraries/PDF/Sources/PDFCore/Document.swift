@@ -181,6 +181,21 @@ public final class PDFDocument: NSObject, NSCopying {
         try publish(geometryBase ?? source, turns: turns, boxes: pending)
     }
 
+    /// Restore selected form defaults atomically. The returned page indices are zero based.
+    @discardableResult
+    public func resetForm(_ action: PDFActionResetForm) throws -> IndexSet {
+        guard !isEncrypted, accessPermissions.includes(.allowsFormFieldEntry), let reader,
+              try PDFCatalogInspection(reader.document).allowsEditing else { throw PDFReadOnly() }
+        let reset = try FormReset(action, document: reader.document, live: livePages)
+        try Task.checkCancellation()
+        if !reset.edits.isEmpty {
+            let bytes = try PDFEditingDocument.applying(reset.edits, to: geometryBase ?? source, calculation: nil)
+            try publish(bytes, turns: turns, boxes: boxes)
+        }
+        for (mark, draft) in reset.drafts { mark.draft = draft }
+        return reset.pages
+    }
+
     func updateWidget(_ edit: PDFEdit) throws {
         guard !isEncrypted, accessPermissions.includes(.allowsFormFieldEntry), let reader else { throw PDFReadOnly() }
         let inspection = try PDFCatalogInspection(reader.document)
