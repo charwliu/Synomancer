@@ -35,7 +35,8 @@ struct AllocationPlan {
     let history: ScratchHistory?
 
     init(_ plan: RasterPlan, device: any MTLDevice, growth: Int, external: Bool,
-         request: RenderRequest? = nil, history: ScratchHistory? = nil, writableTarget: Bool = false) throws {
+         request: RenderRequest? = nil, history: ScratchHistory? = nil, writableTarget: Bool = false,
+         batchGrowth: [Int: GrowthHint.Batch]? = nil) throws {
         self.history = history
         func size(_ surface: Surface) throws -> Int {
             let n = device.heapTextureSizeAndAlign(descriptor: surface.descriptor).size
@@ -100,12 +101,17 @@ struct AllocationPlan {
         }
         var scratch = [Arena]()
         var tables = [Surface]()
-        for batch in plan.batches {
+        for (index, batch) in plan.batches.enumerated() {
             let shape = ScratchCapacity.Shape(batch)
             var estimate = history?.capacity(for: shape) ?? .init()
             let pdf = directPDF && history != nil
             if pdf { estimate.tiles = max(estimate.tiles, shape.pdfTiles) }
-            let arena = try batch.arena(growth: growth, capacityHint: estimate, compactPDF: pdf)
+            let retry = batchGrowth.map { $0[index] ?? GrowthHint.Batch() }
+            if let retry {
+                estimate.blend = max(estimate.blend, retry.blend)
+            }
+            let arena = try batch.arena(growth: retry?.factor ?? growth, capacityHint: estimate, compactPDF: pdf,
+                                        stages: retry?.flags ?? .max, commandWords: retry?.commands ?? 0)
             guard arena.length <= device.maxBufferLength else { throw MVGError.capacityExceeded }
             let bytes = device.heapBufferSizeAndAlign(length: arena.length, options: .storageModeShared).size
             try add(pageAlignedAllocation(bytes))
@@ -269,7 +275,8 @@ final class MetalWork: @unchecked Sendable {
 
     var overflowMask: UInt32 {
         var mask: UInt32 = 0
-        for (buffer, counter) in zip(scratch, counters) {
+        var failed = [Int: GrowthHint.Batch]()
+        for (index, (buffer, counter)) in zip(scratch, counters).enumerated() {
             // Read only after successful command completion. See Kernels/bump.h.
             let bump = buffer.contents().advanced(by: counter.offset)
             let flags = bump.load(as: UInt32.self)
@@ -277,12 +284,21 @@ final class MetalWork: @unchecked Sendable {
             mask |= flags
             let tiles = Int(bump.load(fromByteOffset: 3 * 4, as: UInt32.self))
             let blend = Int(bump.load(fromByteOffset: 6 * 4, as: UInt32.self))
+            // Coarse failures share a flag, but the independent counters
+            // include failed allocations. ptcl excludes the fixed tile prefix.
+            var retry = GrowthHint.Batch(flags: flags)
+            if flags & 16 != 0 {
+                let dynamic = Int(bump.load(fromByteOffset: 2 * 4, as: UInt32.self))
+                retry.commands = counter.shape.columns * counter.shape.rows * 64 + dynamic
+                retry.blend = blend
+            }
+            failed[index] = retry
             // STAGE_COARSE also covers command overflow. Do not grow the
             // blend stack unless its own counter exceeded the reservation.
             history?.record(counter.shape, tiles: flags & 2 != 0 ? tiles : 0,
                             blend: flags & 16 != 0 && blend > counter.blendLimit ? blend : 0)
         }
-        if mask != 0 { hint.increase(after: growth) }
+        if mask != 0 { hint.increase(after: growth, failed: failed) }
         return mask
     }
 
@@ -372,5 +388,29 @@ final class GrowthHint: @unchecked Sendable {
     private let lock = NSLock()
     private var factor = 1
     var value: Int { lock.withLock { factor } }
-    func increase(after growth: Int) { lock.withLock { factor = max(factor, min(64, growth * 2)) } }
+    // Transparency groups have independent scratch arenas. Retrying one
+    // overflow must not multiply every successful sibling's reservation.
+    struct Batch: Equatable {
+        var factor = 1
+        var flags: UInt32 = 0
+        var commands = 0
+        var blend = 0
+    }
+    private var batches = [Int: Batch]()
+    var snapshot: (factor: Int, batches: [Int: Batch]) { lock.withLock { (factor, batches) } }
+
+    func increase(after growth: Int, failed: [Int: Batch]) {
+        lock.withLock {
+            let next = min(64, growth * 2)
+            factor = max(factor, next)
+            for (index, overflow) in failed {
+                var batch = batches[index] ?? Batch()
+                batch.factor = max(batch.factor, next)
+                batch.flags |= overflow.flags
+                batch.commands = max(batch.commands, overflow.commands)
+                batch.blend = max(batch.blend, overflow.blend)
+                batches[index] = batch
+            }
+        }
+    }
 }

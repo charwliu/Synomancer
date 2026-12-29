@@ -29,7 +29,7 @@ struct Arena {
 
     init(
         _ e: Encoding, width: Int, height: Int, background: RGBA, growth: Int = 1,
-        capacityHint: ScratchCapacity = .init(), compactPDF: Bool = false,
+        capacityHint: ScratchCapacity = .init(), compactPDF: Bool = false, stages: UInt32 = .max, commandWords: Int = 0,
         antialiasing: Antialiasing = .area, continuation: Bool = false, x: Int = 0, y: Int = 0,
         gridOffset: SIMD2<Int> = .zero
     ) throws {
@@ -57,19 +57,22 @@ struct Arena {
         // and segment slots sit idle. Start at two slots per point beyond
         // 256k points. Doubling still reaches the original allocation.
         let dense = e.points.count > (1 << 19)
-        // PDF text already lives in the atlas. Most remaining coordinates
-        // are short line segments. Keep the full reservation on any retry.
-        let capacity = e.points.count * (dense || (compactPDF && growth == 1) ? 1 : 4)
-        let lines = max(4096, capacity) * growth
-        let bins = max(4096, paths * min(16, columns * rows)) * growth
-        let tiles = max(capacityHint.tiles, max(4096, w * h * 2, paths * 8) * growth)
-        let segments = max(4096, capacity, w * h) * growth
-        // Spill slots hold float4 even for byte output. Keep the old shallow
-        // reservation in bytes when the four inline levels cannot overflow.
-        let blendSlots = max(capacityHint.blend, max(4096, clips * 256) * growth)
+        // Match Kernels/bump.h. A tile or command overflow gives no reason
+        // to enlarge the line or segment arrays of a complex PDF diagram.
+        func scale(_ bit: UInt32) -> Int { stages & bit == 0 ? 1 : growth }
+        func capacity(_ bit: UInt32) -> Int {
+            e.points.count * (dense || (compactPDF && scale(bit) == 1) ? 1 : 4)
+        }
+        let lines = max(4096, capacity(4)) * scale(4)
+        let bins = max(4096, paths * min(16, columns * rows)) * scale(1)
+        let tiles = max(capacityHint.tiles, max(4096, w * h * 2, paths * 8) * scale(2))
+        let segments = max(4096, capacity(8), w * h) * scale(8)
+        // Command and blend spill share the coarse-stage failure flag.
+        let coarse = commandWords > 0 ? 1 : scale(16)
+        let blendSlots = max(capacityHint.blend, max(4096, clips * 256) * coarse)
         let blend = !e.wide && e.clipDepth <= 4 ? blendSlots / 4 : blendSlots
         let commandSlots = max(4096, paths * 16, w * h * 8)
-        let commands = w * h * 64 + max(commandSlots, dense ? e.points.count : 0) * growth
+        let commands = max(commandWords, w * h * 64 + max(commandSlots, dense ? e.points.count : 0) * coarse)
         let sizes = [
             29 * 4, scene, reduced * 20, 256 * 20, reduced * 20, tags * 256 * 20, paths * 24, groups * 16,
             paths * 16,

@@ -98,9 +98,10 @@ struct RasterBatch: Sendable {
     let rect: PixelRect
     var gridOffset: SIMD2<Int> = .zero
 
-    func arena(growth: Int, capacityHint: ScratchCapacity = .init(), compactPDF: Bool = false) throws -> Arena {
+    func arena(growth: Int, capacityHint: ScratchCapacity = .init(), compactPDF: Bool = false,
+               stages: UInt32 = .max, commandWords: Int = 0) throws -> Arena {
         try Arena(encoding, width: rect.width, height: rect.height, background: background,
-                  growth: growth, capacityHint: capacityHint, compactPDF: compactPDF, antialiasing: aa, continuation: previous != nil, x: rect.x, y: rect.y,
+                  growth: growth, capacityHint: capacityHint, compactPDF: compactPDF, stages: stages, commandWords: commandWords, antialiasing: aa, continuation: previous != nil, x: rect.x, y: rect.y,
                   gridOffset: gridOffset)
     }
 }

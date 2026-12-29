@@ -592,6 +592,17 @@ extension SubmissionTests {
         XCTAssertGreaterThan(failed.cpuBytes, 0)
     }
 
+    func testBatchGrowthPreservesSuccessfulSiblings() {
+        let hint = GrowthHint()
+        hint.increase(after: 1, failed: [2: .init(flags: 2), 4: .init(flags: 4)])
+        let first = hint.snapshot
+        hint.increase(after: 2, failed: [4: .init(flags: 16, commands: 10240, blend: 512)])
+        hint.increase(after: 1, failed: [4: .init(flags: 4)])
+        XCTAssertEqual(first.batches, [2: .init(factor: 2, flags: 2), 4: .init(factor: 2, flags: 4)])
+        XCTAssertEqual(hint.snapshot.batches, [2: .init(factor: 2, flags: 2), 4: .init(factor: 4, flags: 20, commands: 10240, blend: 512)])
+        XCTAssertEqual(hint.value, 4)
+    }
+
     func testOwnedRetryAndHostTarget() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let renderer = try MVGRenderer(device: device)

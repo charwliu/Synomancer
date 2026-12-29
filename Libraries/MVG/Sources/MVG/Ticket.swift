@@ -140,11 +140,12 @@ extension MVGRenderer {
     private func enqueue(_ prepared: PreparedScene, _ destination: Destination) async throws -> Attempt {
         try Task.checkCancellation()
         let work = prepared.work
-        let growth = work.hint.value
+        let (growth, batches) = work.hint.snapshot
         do {
             let allocation = try backend.allocation(for: work.plan, growth: growth,
                 external: destination.texture != nil, request: prepared.request,
-                writableTarget: destination.texture.map { !$0.isFramebufferOnly && $0.usage.contains(.shaderWrite) } ?? false)
+                writableTarget: destination.texture.map { !$0.isFramebufferOnly && $0.usage.contains(.shaderWrite) } ?? false,
+                batchGrowth: prepared.request.pageAtlas == .pageLocal ? batches : nil)
             if work.plan.uploadBytes > backend.pool.budget.cpuBytes - usage().cpuBytes { trim() }
             MVGFrameTrace.current?.mark(.allocation)
             try await backend.pool.acquire(allocation.bytes, priority: .visible)

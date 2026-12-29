@@ -135,18 +135,19 @@ final class MetalSubmission: @unchecked Sendable {
     }
 
     func allocation(for plan: RasterPlan, growth: Int, external: Bool,
-                    request: RenderRequest? = nil, writableTarget: Bool = false) throws -> AllocationPlan {
+                    request: RenderRequest? = nil, writableTarget: Bool = false,
+                    batchGrowth: [Int: GrowthHint.Batch]? = nil) throws -> AllocationPlan {
         let feedback = lock.withLock { history }
         // A conservative estimate or another scene's high-water mark must
         // never displace a frame that would fit under the original policy.
         let usage = pool.usage
         let available = pool.budget.gpuBytes - (external ? usage.resident : usage.pinned)
         if let candidate = try? AllocationPlan(plan, device: device, growth: growth,
-                external: external, request: request, history: feedback, writableTarget: writableTarget), candidate.bytes <= available {
+                external: external, request: request, history: feedback, writableTarget: writableTarget, batchGrowth: batchGrowth), candidate.bytes <= available {
             return candidate
         }
         glyphCache.clear()
-        return try AllocationPlan(plan, device: device, growth: growth, external: external, request: request, writableTarget: writableTarget)
+        return try AllocationPlan(plan, device: device, growth: growth, external: external, request: request, writableTarget: writableTarget, batchGrowth: batchGrowth)
     }
 
     private func encode(_ work: MetalWork, plan: RasterPlan, allocation: AllocationPlan,
