@@ -936,6 +936,27 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testRootRelativeBaselineAndSpacing() throws {
+        let xml = """
+        <svg width="200" height="160" font-size="20">
+          <g font-size="40">
+            <text x="8" y="46"><tspan baseline-shift="1rem">AB</tspan>C</text>
+            <text x="8" y="58" letter-spacing="calc(.5em - .5rem)">AB</text>
+            <text x="8" y="90"><tspan word-spacing="1rem">A B</tspan></text>
+            <text x="8" y="122" kerning=".5rem">AB</text>
+          </g>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
+        let drawing = try doc.scene(text: NativeVerticalText())
+        let runs = layouts(drawing).flatMap(\.text.runs)
+        let xs: [Double] = runs.flatMap { run in run.glyphs.map { run.runToUser.tx + $0.position.x } }
+        let ys: [Double] = runs.flatMap { run in run.glyphs.map { run.runToUser.ty + $0.position.y } }
+        // Split the 20-unit word spacing evenly around the space glyph.
+        XCTAssertEqual(xs, [8, 18, 28, 8, 28, 8, 28, 48, 8, 28])
+        XCTAssertEqual(ys, [26, 26, 46, 58, 58, 90, 90, 90, 122, 122])
+    }
+
     func testPositionFontUnits() throws {
         let xml = """
         <svg width="200" height="160" font-size="20">

@@ -261,8 +261,7 @@ final class TextContent {
             return try lengths.context(for: units, basis: basis, viewport: viewport,
                                        verticalInlineAxis: verticalInlineAxis)
         }
-        func positionLength(_ raw: String, _ property: String, _ basis: Double) throws -> Double? {
-            guard let expression = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return nil }
+        func resolveLength(_ expression: CSSNumeric, raw: String, property: String, basis: Double) throws -> Double? {
             do {
                 // Root units need the full instance ancestry, including inline styles.
                 if !expression.fontUnits.isDisjoint(with: ["rem", "rlh"]) {
@@ -271,6 +270,10 @@ final class TextContent {
                 }
                 return try expression.resolve(in: fontContext(expression.fontUnits, basis))
             } catch CSSError.invalidEnvironment { return nil }
+        }
+        func positionLength(_ raw: String, _ property: String, _ basis: Double) throws -> Double? {
+            guard let expression = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return nil }
+            return try resolveLength(expression, raw: raw, property: property, basis: basis)
         }
         // Each inherited distance can originate on a different group or use
         // instance. Only local declarations use the current span's metrics.
@@ -283,13 +286,11 @@ final class TextContent {
             let pair = property == "kerning"
             guard pair || !raw.contains("%"),
                   let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return nil }
-            do {
-                if inherits, !length.fontUnits.isEmpty {
-                    return try outerLength(raw, property)
-                }
-                let basis = pair ? user.diagonal : resolved.size
-                return try length.resolve(in: fontContext(length.fontUnits, basis))
-            } catch CSSError.invalidEnvironment { return nil }
+            if inherits, !length.fontUnits.isEmpty {
+                do { return try outerLength(raw, property) }
+                catch CSSError.invalidEnvironment { return nil }
+            }
+            return try resolveLength(length, raw: raw, property: property, basis: pair ? user.diagonal : resolved.size)
         }
         // Keep auto distinct from zero, which disables native kerning.
         let kerning = try spacing("kerning", inherited: inheritedKerning)
@@ -308,9 +309,8 @@ final class TextContent {
                 baselineShift += parentSize / 3
             } else if let number = Double(raw), number.isFinite {
                 baselineShift += number
-            } else if let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) {
-                do { baselineShift += try length.resolve(in: fontContext(length.fontUnits, resolved.size)) }
-                catch CSSError.invalidEnvironment { }
+            } else if let shift = try positionLength(raw, "baseline-shift", resolved.size) {
+                baselineShift += shift
             }
         }
         guard baselineShift.isFinite else { throw SVGError.invalidGeometry }

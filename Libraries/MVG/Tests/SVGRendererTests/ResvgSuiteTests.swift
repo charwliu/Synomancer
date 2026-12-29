@@ -2555,6 +2555,17 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-align-06-b.svg" {
+            let body = samples.filter { $0.size == 24 }
+            guard body.count == 29 else { return XCTFail("Unexpected vertical text body") }
+            // Compare repeated glyphs to cancel their face-specific vertical bearings.
+            for (a, b, delta) in [(2, 8, 80 - 0.70 * 24 - 7), (15, 22, 80 + 24.0 / 3 + 24.0 / 5),
+                                  (3, 11, 80.0), (11, 18, 100.0), (18, 27, 80.0)] {
+                XCTAssertEqual(body[a].glyph, body[b].glyph)
+                XCTAssertEqual(body[a].face, body[b].face)
+                XCTAssertEqual(body[b].x - body[a].x, delta, accuracy: 1e-7)
+            }
+        }
         // Only the SVGFreeSansASCII body uses size 30. Its 1000-unit face
         // gives N 722 units and a -2 kerning adjustment before o.
         if name == "text-align-02-b.svg" {
@@ -2586,6 +2597,13 @@ extension ResvgSuiteTests {
         let offsets = horizontal ? [("sub", "6"), ("super", "-16"), ("baseline", "10")] :
             [("sub", "-4.8"), ("baseline", "4.8"), ("super", "8"), ("baseline", "-8")]
         var xml = source
+        if !horizontal {
+            // The root is 16px and the vertical body is 24px.
+            for (raw, equivalent) in [("7", "calc(1rem - 9px)"), ("-70%", "calc(1rem - 32.8px)")] {
+                let range = try XCTUnwrap(xml.range(of: #"baseline-shift="\#(raw)""#))
+                xml.replaceSubrange(range, with: #"baseline-shift="\#(equivalent)""#)
+            }
+        }
         for (keyword, value) in offsets {
             let range = try XCTUnwrap(xml.range(of: "baseline-shift=\"\(keyword)\""), name)
             xml.replaceSubrange(range, with: "\(horizontal ? "dy" : "dx")=\"\(value)\"")

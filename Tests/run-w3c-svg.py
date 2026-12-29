@@ -134,6 +134,7 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
+    "text-align-06-b": "vertical baseline deltas and restoration across four columns",
     "text-text-03-b": "nine explicit text origins across two font sizes",
     "text-text-01-b": "SVGFreeSans positions for natural, spaced and scaled text",
     "text-path-01-b": "straight path percentage origin",
@@ -163,7 +164,7 @@ PIXEL_PROBES = {
     "text-deco-01-b": "underline interior and outline coverage across tspan overrides",
     "text-text-08-b": "premultiplied RGBA from isolated opaque glyph masks",
     "text-align-02-b": "horizontal scripts against explicit dy",
-    "text-align-06-b": "vertical scripts against explicit dx",
+    "text-align-06-b": "vertical scripts against explicit dx and root-relative shifts",
     "paths-data-19-f": "paired stroke coverage",
     "struct-cond-03-t": "two branch interiors",
     "styling-css-04-f": "18 cell centers",

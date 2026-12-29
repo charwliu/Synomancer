@@ -10490,6 +10490,23 @@ extension ComparisonTests {
         try await checkSpacingPixels(drawing, label: "font relative textLength", rows: [(26, 8, 48), (58, 8, 32), (90, 8, 38)])
     }
 
+    func testRootRelativeBaselineAndSpacingPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-size="20" fill="blue" fill-opacity=".5">
+          <defs><font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+            <glyph unicode="A" d="M0 0V500H300V0Z"/><glyph unicode=" " horiz-adv-x="250"/>
+          </font></defs>
+          <g font-family="Boxes" font-size="40">
+            <text x="8" y="46" letter-spacing="calc(.5em - .5rem)"><tspan baseline-shift="1rem">AA</tspan></text>
+            <text x="8" y="58"><tspan word-spacing="1rem">A A</tspan></text>
+            <text x="8" y="90" kerning=".5rem">AA</text>
+          </g>
+        </svg>
+        """)
+        // A advances 20, space advances 10. Added gaps are 10, 20 and 10.
+        try await checkSpacingPixels(drawing, label: "root spacing", rows: [(26, 8, 38), (58, 8, 58), (90, 8, 38)])
+    }
+
     func testPositionFontUnitsPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-size="20" fill="blue" fill-opacity=".5">
