@@ -50,7 +50,7 @@ extension PDFReadingLink {
         fields["Type"] = Data("/Annot".utf8)
         fields["Subtype"] = Data("/Link".utf8)
         fields["P"] = page.value.raw
-        fields["NM"] = Data("(\(UUID().uuidString))".utf8)
+        if fields["NM"] == nil { fields["NM"] = Data("(\(UUID().uuidString))".utf8) }
         fields["Rect"] = Data("[\(bounds)]".utf8)
         if fields["BS"] == nil {
             fields["Border"] = Data((fields["C"] == nil ? "[0 0 0]" : "[0 0 1]").utf8)

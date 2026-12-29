@@ -119,7 +119,7 @@ struct StyledText {
     }
 
     init(_ text: String, frame: CGRect, style: PDFTextBoxStyle, map: CGAffineTransform,
-         existing: CGRect? = nil, opacity: CGFloat = 1) throws {
+         existing: CGRect? = nil, opacity: CGFloat = 1, defaultAppearance: String? = nil) throws {
         let box = frame.applying(map)
         let points = try style.points.map { try GraphicsCG.point($0).applying(map) }
         let angle = (style.rotation + Int((atan2(map.b, map.a) * 2 / .pi).rounded()) * 90 + 360) % 360
@@ -139,7 +139,12 @@ struct StyledText {
         background = paper.alpha > 0 ? try paper.rgb : ""
         states = try "/Ink \(paintAlpha(ink.alpha)) /Paper \(paintAlpha(paper.alpha)) /Edge \(paintAlpha(border.alpha))"
         var fields = try "/SynomancerTextStyle \(array([style.size] + ink.components + paper.components + border.components + [width]))"
-        fields += try " /SynomancerFont \(stringToken(style.font)) /Rotate \(angle) /DA (/Helv \(fontSize) Tf \(rgb) rg)"
+        fields += try " /SynomancerFont \(stringToken(style.font)) /Rotate \(angle) /DA "
+        if let defaultAppearance {
+            fields += "<" + defaultAppearance.utf8.map { String(format: "%02X", $0) }.joined() + ">"
+        } else {
+            fields += "(/Helv \(fontSize) Tf \(rgb) rg)"
+        }
         fields += " /Q \(style.alignment)"
         if !style.font.isEmpty, style.font.rangeOfCharacter(from: CharacterSet(charactersIn: "';\\").union(.controlCharacters)) == nil {
             let css = "font-family: '\(style.font)'; font-size: \(fontSize)pt"

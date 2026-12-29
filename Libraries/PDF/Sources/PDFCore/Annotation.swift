@@ -81,6 +81,43 @@ public enum PDFWidgetCellState: Int, Sendable {
 public struct PDFAnnotationKey: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
+    public static let appearanceDictionary = Self(rawValue: "/AP")
+    public static let appearanceState = Self(rawValue: "/AS")
+    public static let border = Self(rawValue: "/Border")
+    public static let color = Self(rawValue: "/C")
+    public static let name = Self(rawValue: "/NM")
+    public static let page = Self(rawValue: "/P")
+    public static let rect = Self(rawValue: "/Rect")
+    public static let subtype = Self(rawValue: "/Subtype")
+    public static let action = Self(rawValue: "/A")
+    public static let additionalActions = Self(rawValue: "/AA")
+    public static let borderStyle = Self(rawValue: "/BS")
+    public static let defaultAppearance = Self(rawValue: "/DA")
+    public static let destination = Self(rawValue: "/Dest")
+    public static let highlightingMode = Self(rawValue: "/H")
+    public static let inklist = Self(rawValue: "/InkList")
+    public static let interiorColor = Self(rawValue: "/IC")
+    public static let linePoints = Self(rawValue: "/L")
+    public static let lineEndingStyles = Self(rawValue: "/LE")
+    public static let open = Self(rawValue: "/Open")
+    public static let parent = Self(rawValue: "/Parent")
+    public static let popup = Self(rawValue: "/Popup")
+    public static let quadding = Self(rawValue: "/Q")
+    public static let quadPoints = Self(rawValue: "/QuadPoints")
+    public static let widgetDownCaption = Self(rawValue: "/AC")
+    public static let widgetBorderColor = Self(rawValue: "/BC")
+    public static let widgetBackgroundColor = Self(rawValue: "/BG")
+    public static let widgetCaption = Self(rawValue: "/CA")
+    public static let widgetDefaultValue = Self(rawValue: "/DV")
+    public static let widgetFieldFlags = Self(rawValue: "/Ff")
+    public static let widgetFieldType = Self(rawValue: "/FT")
+    public static let widgetAppearanceDictionary = Self(rawValue: "/MK")
+    public static let widgetMaxLen = Self(rawValue: "/MaxLen")
+    public static let widgetOptions = Self(rawValue: "/Opt")
+    public static let widgetRotation = Self(rawValue: "/R")
+    public static let widgetRolloverCaption = Self(rawValue: "/RC")
+    public static let widgetTextLabelUI = Self(rawValue: "/TU")
+    public static let widgetValue = Self(rawValue: "/V")
     public static let contents = Self(rawValue: "/Contents")
     public static let iconName = Self(rawValue: "/Name")
     public static let flags = Self(rawValue: "/F")
@@ -224,6 +261,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
     }
 
     private func resetStamp() {
+        legacyKeys.removeAll()
         vectorDesign = nil
         storedImage = nil
         imageSource = nil
@@ -386,6 +424,15 @@ public final class PDFAnnotation: NSObject, NSCopying {
     fileprivate func loadMetadata(_ item: Dict) throws {
         originalFlags = try has(item, "F") ? integer(item, "F") : 0
         annotationFlags = originalFlags
+        annotationName = PDFCore.string(item, "NM")
+        originalName = annotationName
+        if type == "Stamp" || type == "Ink" {
+            for key in ["SynoSignType", "SignType", "ReaddleSignType", "SynomancerSignature"] {
+                if let value = try? integer(item, key) { legacyKeys[key] = String(value) }
+            }
+            legacyKeys["ReaddleStampText"] = PDFCore.string(item, "ReaddleStampText")
+            originalKeys = legacyKeys
+        }
         userName = PDFCore.string(item, "T")
         var value: CGPDFStringRef?
         if CGPDFDictionaryGetString(item, "M", &value), let value, CGPDFStringGetLength(value) <= 128 {
@@ -413,6 +460,18 @@ public final class PDFAnnotation: NSObject, NSCopying {
         if type == "Stamp", original != nil, stampName != originalStampName {
             if stampName == nil { change.removing.insert("Name") }
             else { change.fields["Name"] = try Data(stampDesign().token.utf8) }
+        }
+        if original?.contents != nil, contents == nil, type != "FreeText", type != "Widget", type != "Link" {
+            change.removing.insert("Contents")
+        }
+        if annotationName != originalName {
+            if let annotationName { change.fields["NM"] = try Data(stringToken(annotationName).utf8) }
+            else { change.removing.insert("NM") }
+        }
+        for key in Set(legacyKeys.keys).union(originalKeys.keys) where legacyKeys[key] != originalKeys[key] {
+            if let value = legacyKeys[key] {
+                change.fields[key] = try Data((key == "ReaddleStampText" ? stringToken(value) : value).utf8)
+            } else { change.removing.insert(key) }
         }
         if original == nil || annotationFlags != originalFlags {
             change.restoresDisplay = originalFlags & 32 != 0 && shouldDisplay
@@ -468,12 +527,13 @@ public final class PDFAnnotation: NSObject, NSCopying {
     public var font: PDFAnnotationFont? {
         didSet {
             if oldValue != font {
+                defaultAppearance = nil
                 textDirty = true
                 requestedFont = font?.fontName ?? ""
             }
         }
     }
-    public var fontColor: PDFAnnotationColor? { didSet { if oldValue != fontColor { textDirty = true } } }
+    public var fontColor: PDFAnnotationColor? { didSet { if oldValue != fontColor { defaultAppearance = nil; textDirty = true } } }
     public var alignment: NSTextAlignment = .left { didSet { if oldValue != alignment { textDirty = true } } }
 
     public var bounds: CGRect {
@@ -853,6 +913,12 @@ public final class PDFAnnotation: NSObject, NSCopying {
     }
 
     fileprivate let name: String
+    private(set) var annotationName: String?
+    private var originalName: String?
+    fileprivate var defaultAppearance: String?
+    fileprivate var defaultStyle: String?
+    private var legacyKeys = [String: String]()
+    private var originalKeys = [String: String]()
     var draft = WidgetDraft()
     // Reader restrictions can tighten, but never relax, the source field flags.
     private var sessionReadOnly = false
@@ -887,6 +953,12 @@ public final class PDFAnnotation: NSObject, NSCopying {
         userName = (properties?[PDFAnnotationKey.textLabel] ?? properties?["/T"]) as? String
         modificationDate = (properties?[PDFAnnotationKey.date] ?? properties?["/M"]) as? Date
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
+        for key in [PDFAnnotationKey.name, .color, .interiorColor, .border, .borderStyle, .open, .quadPoints,
+                    .linePoints, .lineEndingStyles, .quadding, .defaultAppearance,
+                    .init(rawValue: "/SignType"), .init(rawValue: "/SynomancerSignature"),
+                    .init(rawValue: "/SynoSignType"), .init(rawValue: "/ReaddleSignType"), .init(rawValue: "/ReaddleStampText")] {
+            if let value = properties?[key] ?? properties?[key.rawValue] { _ = setValue(value, forAnnotationKey: key) }
+        }
     }
 
     /// A standalone copy can be inserted as a new annotation. Keep its
@@ -967,6 +1039,12 @@ public final class PDFAnnotation: NSObject, NSCopying {
         color = item.color
         assignedColor = item.assignedColor
         name = documents == nil ? UUID().uuidString : item.name
+        annotationName = documents == nil ? nil : item.annotationName
+        originalName = documents == nil ? nil : item.originalName
+        defaultAppearance = item.defaultAppearance
+        defaultStyle = item.defaultStyle
+        legacyKeys = item.legacyKeys
+        originalKeys = item.originalKeys
         draft = item.draft
         original = item.original
         paths = item.paths?.map { $0.copy() as! PDFAnnotationPath }
@@ -1143,8 +1221,10 @@ public final class PDFAnnotation: NSObject, NSCopying {
             } else { alpha = originalOpacity }
         }
         if let explicitOpacity { alpha = explicitOpacity }
-        var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
+        var result = PDFSnapshotAnnotation(page: number, name: annotationName ?? name, bounds: bounds, contents: contents ?? "",
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
+        result.defaultAppearance = defaultAppearance
+        result.legacyKeys = legacyKeys
         result.noteStyle = noteStyle
         result.appearance = appearance
         result.underlineStyle = underlineStyle
@@ -1497,6 +1577,8 @@ extension PDFPage {
             if kind == "Link", let document {
                 try mark.navigation.load(reader.target(item), in: document)
             }
+            mark.defaultAppearance = PDFCore.string(item, "DA", limit: 4096)
+            mark.defaultStyle = PDFCore.string(item, "DS", limit: 8192)
             mark.original = (i, box, mark.contents, mark.color)
             result.append(mark)
         }
@@ -1710,7 +1792,7 @@ extension PDFPage {
                 }
                 let icon = mark.type == "Text" && mark.iconType != mark.originalIcon ? mark.iconType : nil
                 let style = mark.originalMarkup == mark.markupStyle ? nil : mark.markupStyle
-                if original.contents != mark.contents || icon != nil || style != nil {
+                if (original.contents != mark.contents && !metadata.removing.contains("Contents")) || icon != nil || style != nil {
                     var edit = PDFEdit(page: index + 1, action: .comment(index: original.index, text: mark.contents ?? ""))
                     edit.metadata = metadata
                     edit.markupStyle = style
@@ -1730,6 +1812,215 @@ extension PDFPage {
             } else {
                 added.append(try mark.snapshot(index + 1))
             }
+        }
+    }
+}
+
+// The raw dictionary uses slash-prefixed names and absolute PDF coordinates.
+// Keep typed properties authoritative, including after in-place border edits.
+extension PDFAnnotation {
+    public var annotationKeyValues: [AnyHashable: Any] {
+        let keys: [PDFAnnotationKey] = [.name, .subtype, .rect, .flags, .contents, .textLabel, .date, .color,
+            .border, .interiorColor, .open, .popup, .iconName, .quadPoints, .linePoints, .lineEndingStyles,
+            .defaultAppearance, .quadding, .action, .destination, .widgetFieldType, .widgetValue,
+            .widgetDefaultValue, .widgetOptions, .widgetMaxLen, .init(rawValue: "/DS")]
+        var result = [AnyHashable: Any]()
+        for key in keys { result[key.rawValue] = value(forAnnotationKey: key) }
+        for key in legacyKeys.keys {
+            result["/" + key] = value(forAnnotationKey: .init(rawValue: "/" + key))
+        }
+        return result
+    }
+
+    public func value(forAnnotationKey key: PDFAnnotationKey) -> Any? {
+        switch key {
+        case .name: return annotationName
+        case .subtype: return type.map { "/" + $0 }
+        case .rect:
+            #if os(macOS)
+            return NSValue(rect: bounds)
+            #else
+            return NSValue(cgRect: bounds)
+            #endif
+        case .flags: return NSNumber(value: annotationFlags)
+        case .contents: return contents
+        case .textLabel: return type == "Widget" ? fieldName : userName
+        case .date: return modificationDate
+        case .color: return color
+        case .border, .borderStyle: return border
+        case .interiorColor: return interiorColor
+        case .open: return type == "Text" || type == "Popup" ? NSNumber(value: isOpen) : nil
+        case .popup: return popup
+        case .parent: return popupOwner
+        case .page: return page
+        case .action: return action
+        case .destination: return destination
+        case .iconName: return type == "Text" ? iconType.token : stampName
+        case .quadPoints:
+            guard markupStyle != nil else { return nil }
+            return try? markupPoints().map(Self.value)
+        case .linePoints:
+            guard type == "Line" else { return nil }
+            return [startPoint.x + bounds.minX, startPoint.y + bounds.minY,
+                    endPoint.x + bounds.minX, endPoint.y + bounds.minY].map { NSNumber(value: Double($0)) }
+        case .lineEndingStyles:
+            return type == "Line" || type == "PolyLine" ? [startLineStyle.token, endLineStyle.token] : nil
+        case .defaultAppearance: return defaultAppearance
+        case .quadding:
+            guard type == "FreeText" else { return nil }
+            return NSNumber(value: alignment == .right ? 2 : alignment == .center ? 1 : 0)
+        case .widgetFieldType: return type == "Widget" ? widgetFieldType.rawValue : nil
+        case .widgetValue: return type == "Widget" ? widgetStringValue : nil
+        case .widgetDefaultValue: return type == "Widget" ? widgetDefaultStringValue : nil
+        case .widgetOptions: return type == "Widget" ? choices : nil
+        case .widgetMaxLen: return type == "Widget" ? NSNumber(value: maximumLength) : nil
+        default:
+            if key.rawValue == "/DS" { return defaultStyle }
+            guard key.rawValue.hasPrefix("/") else { return nil }
+            let raw = String(key.rawValue.dropFirst())
+            guard let value = legacyKeys[raw] else { return nil }
+            if raw == "ReaddleStampText" { return value }
+            return Int(value).map { NSNumber(value: $0) }
+        }
+    }
+
+    @discardableResult
+    public func setRect(_ value: CGRect, forAnnotationKey key: PDFAnnotationKey) -> Bool {
+        guard key == .rect, !value.isEmpty, !value.isInfinite, !value.isNull,
+              value.minX.isFinite, value.minY.isFinite, value.maxX.isFinite, value.maxY.isFinite else { return false }
+        bounds = value
+        return true
+    }
+
+    @discardableResult
+    public func setBoolean(_ value: Bool, forAnnotationKey key: PDFAnnotationKey) -> Bool {
+        setValue(NSNumber(value: value), forAnnotationKey: key)
+    }
+
+    @discardableResult
+    public func setValue(_ value: Any, forAnnotationKey key: PDFAnnotationKey) -> Bool {
+        switch key {
+        case .name:
+            guard type != "Popup", let id = value as? String, (1...128).contains(id.utf8.count) else { return false }
+            annotationName = id
+        case .rect:
+            guard let rect = value as? CGRect else { return false }
+            return setRect(rect, forAnnotationKey: key)
+        case .flags:
+            guard let n = value as? NSNumber, let flags = Int(exactly: n), (0...1_000_000).contains(flags) else { return false }
+            annotationFlags = flags
+        case .contents:
+            guard let text = value as? String, text.utf8.count <= 65536 else { return false }
+            contents = text
+        case .textLabel:
+            guard let text = value as? String, text.utf8.count <= 1024, type != "Link" else { return false }
+            if isNewWidget { fieldName = text }
+            else if type == "Widget" { return false }
+            else { userName = text }
+        case .date:
+            guard let date = value as? Date, (-62135596800.0..<253402300800.0).contains(date.timeIntervalSince1970)
+            else { return false }
+            modificationDate = date
+        case .color:
+            guard let ink = value as? PDFAnnotationColor else { return false }
+            color = ink
+        case .interiorColor:
+            guard isShape, let ink = value as? PDFAnnotationColor else { return false }
+            interiorColor = ink
+        case .border, .borderStyle:
+            guard let pen = value as? PDFBorder else { return false }
+            border = pen
+        case .open:
+            guard type == "Text" || type == "Popup", let open = value as? NSNumber else { return false }
+            isOpen = open.boolValue
+        case .popup:
+            guard let panel = value as? PDFAnnotation else { return false }
+            popup = panel
+            return popup === panel
+        case .iconName:
+            guard let token = value as? String else { return false }
+            if type == "Text", let icon = PDFTextAnnotationIconType(name: token) { iconType = icon }
+            else if type == "Stamp", (1...127).contains(token.utf8.count) { stampName = token }
+            else { return false }
+        case .quadPoints:
+            guard markupStyle != nil, let array = value as? [NSValue], (4...32768).contains(array.count),
+                  array.count.isMultiple(of: 4) else { return false }
+            let encoding = String(cString: Self.value(.zero).objCType)
+            var result = [NSValue]()
+            for entry in array {
+                guard String(cString: entry.objCType) == encoding else { return false }
+                #if os(macOS)
+                let point = entry.pointValue
+                #else
+                let point = entry.cgPointValue
+                #endif
+                guard point.x.isFinite, point.y.isFinite else { return false }
+                result.append(Self.value(CGPoint(x: point.x - bounds.minX, y: point.y - bounds.minY)))
+            }
+            quadrilateralPoints = result
+        case .linePoints:
+            guard type == "Line", let n = value as? [NSNumber], n.count == 4, n.allSatisfy({ $0.doubleValue.isFinite })
+            else { return false }
+            startPoint = CGPoint(x: n[0].doubleValue - bounds.minX, y: n[1].doubleValue - bounds.minY)
+            endPoint = CGPoint(x: n[2].doubleValue - bounds.minX, y: n[3].doubleValue - bounds.minY)
+        case .lineEndingStyles:
+            guard type == "Line" || type == "PolyLine", let names = value as? [String], names.count == 2,
+                  let a = PDFLineStyle(token: names[0]), let b = PDFLineStyle(token: names[1]) else { return false }
+            startLineStyle = a
+            endLineStyle = b
+        case .quadding:
+            guard type == "FreeText", let n = value as? NSNumber, let q = Int(exactly: n), (0...2).contains(q)
+            else { return false }
+            alignment = [.left, .center, .right][q]
+        case .defaultAppearance:
+            guard type == "FreeText", let spec = value as? String else { return false }
+            if spec == defaultAppearance { return true }
+            guard !spec.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let style = try? GeneratedAppearance.defaultStyle(spec),
+                  style.size == 0 || (4...144).contains(style.size) else { return false }
+            let size = style.size == 0 ? 12 : style.size
+            let c = style.color
+            let rgb: [Double]
+            switch c.count {
+            case 1: rgb = Array(repeating: c[0], count: 3)
+            case 3: rgb = c
+            case 4: rgb = c.prefix(3).map { 1 - min(1, $0 + c[3]) }
+            default: return false
+            }
+            font = PDFAnnotationFont(name: style.font, size: size) ?? .systemFont(ofSize: size)
+            requestedFont = style.font
+            fontColor = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1)
+            defaultAppearance = spec
+            textDirty = true
+        default:
+            switch key.rawValue {
+            case "/ReaddleStampText":
+                guard type == "Stamp", let text = value as? String, text.utf8.count <= 8192 else { return false }
+                legacyKeys["ReaddleStampText"] = text
+            case "/SynoSignType", "/SignType", "/ReaddleSignType", "/SynomancerSignature":
+                guard type == "Stamp" || type == "Ink", let number = value as? NSNumber,
+                      Int(exactly: number) == 1, key.rawValue != "/ReaddleSignType" || type == "Stamp",
+                      key.rawValue != "/SynomancerSignature" || type == "Ink" else { return false }
+                legacyKeys[String(key.rawValue.dropFirst())] = "1"
+                isHandwrittenSignature = true
+            default: return false
+            }
+        }
+        return true
+    }
+
+    public func removeValue(forAnnotationKey key: PDFAnnotationKey) {
+        switch key {
+        case .name: annotationName = nil
+        case .contents: contents = nil
+        case .date: modificationDate = nil
+        case .textLabel: userName = nil
+        case .popup: popup = nil
+        case .interiorColor: interiorColor = nil
+        case .border, .borderStyle: border = nil
+        case .open: isOpen = false
+        default:
+            if key.rawValue == "/ReaddleStampText" { legacyKeys.removeValue(forKey: "ReaddleStampText") }
         }
     }
 }

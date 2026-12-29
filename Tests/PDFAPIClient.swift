@@ -294,7 +294,77 @@ import GraphicsCoreCG
         precondition(restored.pageCount == 1 && restored.page(at: 0)?.annotations.first?.contents == "After insertion")
     }
 
+    static func checkKeyAccess() {
+        let box = CGRect(x: 30, y: 35, width: 100, height: 40)
+        let note = PDFAnnotation(bounds: box, forType: .text, withProperties: nil)
+        precondition(note.setValue("note-id", forAnnotationKey: .name))
+        precondition(note.setValue("Example", forAnnotationKey: .contents))
+        precondition(note.setValue(NSNumber(value: 4), forAnnotationKey: .flags))
+        precondition(note.setBoolean(true, forAnnotationKey: .open))
+        precondition(note.setRect(box.offsetBy(dx: 4, dy: 6), forAnnotationKey: .rect))
+        let values: [AnyHashable: Any] = note.annotationKeyValues
+        precondition(values["/NM"] as? String == "note-id" && note.contents == "Example")
+        precondition((note.value(forAnnotationKey: .flags) as? NSNumber)?.intValue == 4)
+        precondition(note.bounds.origin == CGPoint(x: 34, y: 41))
+        note.removeValue(forAnnotationKey: .name)
+        precondition(note.value(forAnnotationKey: .name) == nil)
+        let highlight = PDFAnnotation(bounds: box, forType: .highlight, withProperties: nil)
+        highlight.quadrilateralPoints = [CGPoint(x: 0, y: 40), CGPoint(x: 100, y: 40),
+                                         CGPoint.zero, CGPoint(x: 100, y: 0)].map { NSValue(point: $0) }
+        let points = highlight.value(forAnnotationKey: .quadPoints) as? [NSValue]
+        precondition(points?.first?.pointValue == CGPoint(x: 30, y: 75))
+    }
+
     #if !REFERENCE_PDFKIT
+    static func checkKeyRoundTrip(in directory: URL) throws {
+        let doc = PDFDocument(data: fixture(rotation: 90))!
+        let box = CGRect(x: 30, y: 35, width: 120, height: 50)
+        let spec = "/Cour 16 Tf 1 0 0 rg"
+        let text = PDFAnnotation(bounds: box, forType: .freeText, withProperties: [
+            PDFAnnotationKey.defaultAppearance: spec, PDFAnnotationKey.name: "field-01"
+        ])
+        text.contents = "Example"
+        precondition(!text.setValue("0 0 1 1 re f", forAnnotationKey: .defaultAppearance))
+        precondition(!text.setValue("unsafe", forAnnotationKey: .init(rawValue: "/A")))
+        let stamp = PDFAnnotation(bounds: box, forType: .stamp)
+        stamp.stamp = .named("/Approved")
+        let sign = PDFAnnotationKey(rawValue: "/ReaddleSignType")
+        let label = PDFAnnotationKey(rawValue: "/ReaddleStampText")
+        precondition(stamp.setValue(1, forAnnotationKey: sign) && stamp.isHandwrittenSignature)
+        precondition(stamp.setValue("Signed", forAnnotationKey: label))
+        precondition(stamp.setValue("stamp-id", forAnnotationKey: .name))
+        let mark = PDFAnnotation(bounds: box, forType: .highlight)
+        let points = [CGPoint(x: 30, y: 85), CGPoint(x: 150, y: 85),
+                      CGPoint(x: 30, y: 35), CGPoint(x: 150, y: 35)].map { NSValue(point: $0) }
+        precondition(mark.setValue(points, forAnnotationKey: .quadPoints))
+        precondition(mark.quadrilateralPoints?.first?.pointValue == CGPoint(x: 0, y: 50))
+        mark.contents = "Remove this comment"
+        for item in [text, stamp, mark] { doc.page(at: 0)!.addAnnotation(item) }
+        let bytes = try doc.serialized()
+        try bytes.write(to: directory.appendingPathComponent("keys.pdf"))
+        let saved = PDFDocument(data: bytes)!
+        let items = saved.page(at: 0)!.annotations
+        precondition(items[0].value(forAnnotationKey: .name) as? String == "field-01")
+        precondition(items[0].value(forAnnotationKey: .defaultAppearance) as? String == spec)
+        precondition(items[0].font?.pointSize == 16)
+        precondition(items[1].isHandwrittenSignature && items[1].value(forAnnotationKey: label) as? String == "Signed")
+        precondition((items[1].value(forAnnotationKey: sign) as? NSNumber)?.intValue == 1)
+        precondition(items[2].value(forAnnotationKey: .quadPoints) as? [NSValue] == points)
+        precondition(items[0].setValue(spec, forAnnotationKey: .defaultAppearance))
+        precondition(items[0].setValue("field-01", forAnnotationKey: .name))
+        let unchanged = try saved.serialized()
+        precondition(unchanged == bytes)
+        precondition(items[0].setValue("field-02", forAnnotationKey: .name))
+        items[1].removeValue(forAnnotationKey: .name)
+        items[2].removeValue(forAnnotationKey: .contents)
+        let updated = try saved.serialized()
+        try updated.write(to: directory.appendingPathComponent("keys-updated.pdf"))
+        let reopened = PDFDocument(data: updated)!
+        let edited = reopened.page(at: 0)!.annotations
+        precondition(edited[0].value(forAnnotationKey: .name) as? String == "field-02")
+        precondition(edited[1].value(forAnnotationKey: .name) == nil && edited[1].isHandwrittenSignature)
+    }
+
     static func checkMarkupHits() throws {
         let doc = PDFDocument(data: fixture(rotation: 270))!
         let page = doc.page(at: 0)!
@@ -1790,6 +1860,7 @@ import GraphicsCoreCG
         let navigation = args.contains("--navigation")
         if args.contains("--verify") { verify(output, navigation: navigation); return }
         checkDrawing()
+        checkKeyAccess()
         checkMarkup()
         let doc = PDFDocument(data: fixture())!
         precondition(doc.pageCount == 2 && !doc.isLocked && doc.allowsCopying)
@@ -1833,6 +1904,7 @@ import GraphicsCoreCG
         precondition(line.string == "Alpha beta")
         #if !REFERENCE_PDFKIT
         checkTaggedSelection()
+        try! checkKeyRoundTrip(in: output.deletingLastPathComponent())
         try! checkMarkupHits()
         try! checkAppearances(in: output.deletingLastPathComponent())
         try! checkPens(in: output.deletingLastPathComponent())

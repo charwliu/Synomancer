@@ -242,6 +242,18 @@ def stamps(file):
     return [(mark, objects["obj:" + mark["/AP"]["/N"]]["stream"])
             for mark in map(resolve, resolve(page["/Annots"]))]
 
+keys = stamps("keys.pdf")
+updated = stamps("keys-updated.pdf")
+assert len(keys) == len(updated) == 3
+assert keys[0][0]["/NM"] == "u:field-01" and updated[0][0]["/NM"] == "u:field-02"
+assert updated[0][0]["/DA"] == "u:/Cour 16 Tf 1 0 0 rg"
+assert "/NM" not in updated[1][0] and updated[1][0]["/Name"] == "/Approved"
+assert updated[1][0]["/ReaddleSignType"] == updated[1][0]["/SynoSignType"] == 1
+assert updated[1][0]["/ReaddleStampText"] == "u:Signed"
+assert "/Contents" in keys[2][0] and "/Contents" not in updated[2][0]
+for (old, a), (new, b) in zip(keys, updated):
+    assert old["/AP"] == new["/AP"] and a == b
+
 initial = stamps("appearances.pdf")
 metadata = stamps("appearances-metadata.pdf")
 reset = stamps("appearances-reset.pdf")

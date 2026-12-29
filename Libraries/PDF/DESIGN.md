@@ -221,6 +221,14 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 | 图章与签名 | 标准章、图片章及带时间的矢量章保留放置时的内容，重开或旋转不能重新取当前时间。签名仅在 Stamp 或 Ink 上识别，沿用 `isSignatureAnnotation`。新建写 `/SynoSignType 1`，兼容两类的 `/SignType 1`、Stamp 的 `/ReaddleSignType 1` 与 `/Name /Signature`、Ink 的 `/SynomancerSignature 1`。不凭图片或文字外观推断。只有导入外观时仍须能识别签名，只读分类 `isHandwrittenSignature` 与可重建的 `signature` 数据分开。普通图章旋转与签名换色分别走已有动作，保留透明蒙版与共享资源 |
 | 笔迹 | 沿用分笔、线宽、透明度和虚线，保留原有变宽笔迹。压力数据缺失时不得伪造采样或把轮廓重绘成等宽折线。只支持外观保留时，面板只开放能保真的操作 |
 
+#### 批注键值与 Swift 属性
+
+`annotationKeyValues` 以含斜杠的字符串为键，返回已映射属性的快照。`value(forAnnotationKey:)`、`setValue(_:forAnnotationKey:)`、`setBoolean(_:forAnnotationKey:)`、`setRect(_:forAnnotationKey:)` 和 `removeValue(forAnnotationKey:)` 共用批注的类型化状态。仅允许写入支持的字段，未知键、动作注入和不接受的值返回 false。删除只覆盖可选字段。字典不提供任意 PDF 对象读写，表单和链接的编辑继续走各自的接口。
+
+- `.name` 是批注标识 `/NM`，图章和便笺图标名称使用 `.iconName`（`/Name`）。仅改标识、作者或删除普通评论时保留已有外观流。独立副本入页时生成新标识。
+- 键值接口中的 `/L` 和 `/QuadPoints` 使用未旋转 PDF 页面坐标。Swift 兼容属性继续相对批注左下角，原生几何扩展继续使用 GraphicsCore 类型。
+- FreeText 的 `/DA` 写入仅支持受限的字体与颜色操作符 Tf、g、rg、k，最多 4096 字节。原值回填保留外观。`/DS` 只读。保留旧签名标记和 `/ReaddleStampText`，通过 `isHandwrittenSignature` 判断手写签名。
+
 #### 调用示例与状态规则
 
 以下引线示例可直接使用公开接口编译。
@@ -281,7 +289,7 @@ func addCallout(to page: PDFPage) throws {
 | --- | --- | --- |
 | 1 | 建立接口清单和对照用例 | 以各平台 SDK 导入 Swift 后可见的公开声明为基准，逐项记录可用版本、签名、项目模块、编译结果和行为用例。先覆盖宿主和现有客户端调用，再补齐其余公开声明。未测试项保持未核验。 |
 | 2 | 文档、页面、选择与搜索 | `PDFDocument.copy()`、`findString(_:withOptions:)`、`PDFPage.selection(for:)` 和 `PDFSelection.numberOfTextRanges(on:)` 抽查可编译。先补 `PDFDocumentDelegate`、`delegate`、`isFinding`、`beginFindString(_:withOptions:)`、`cancelFindString()`，核对搜索结果、取消后的状态与通知顺序。 |
-| 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。补 `annotationKeyValues`、`value(forAnnotationKey:)` 及相关写入接口、`PDFAppearanceCharacteristics`、`PDFActionNamed`、`PDFActionRemoteGoTo`、`PDFActionResetForm`。用保存重开核对可观察属性和链接目标。 |
+| 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。已接入阅读器常用批注键的读写。继续补 `PDFAppearanceCharacteristics`、`PDFActionNamed`、`PDFActionRemoteGoTo`、`PDFActionResetForm`。用保存重开核对可观察属性和链接目标。 |
 | 4 | 视图与代理 | 调用方目前找不到顶层 `PDFView(frame:)`、`PDFViewDelegate`、`PDFThumbnailView` 和 `PDFPageOverlayViewProvider`。现有 `PDFViewer.PDFView` 是嵌套 SwiftUI 视图。按 AppKit 和 UIKit 分别验证初始化、文档绑定、坐标转换、导航和代理回调。 |
 | 5 | 收齐其余公开接口 | 按清单补齐写入选项、权限、通知、常量、类型别名和其余平台特有声明。核查系统可用、已弃用及明确不可用的区别。签名和表单仅按 SDK 对外公开的调用约定验收。 |
 

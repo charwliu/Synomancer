@@ -531,7 +531,8 @@ struct AnnotationWriter {
             if snapshot?.authoredStamp == true { extra += " /SynomancerStampSource /Image" }
         case .styledText(let box, let text, let style):
             let frame = try style.autoFit ? style.fitting(text, anchor: box, page: require(crop), topDown: snapshot == nil) : box
-            let appearance = try StyledText(text, frame: frame, style: style, map: map, opacity: snapshot?.opacity ?? 1)
+            let appearance = try StyledText(text, frame: frame, style: style, map: map, opacity: snapshot?.opacity ?? 1,
+                                            defaultAppearance: snapshot?.defaultAppearance)
             styled = appearance
             bounds = appearance.bounds
             margin = 0
@@ -589,6 +590,12 @@ struct AnnotationWriter {
             }
             alpha = Double(snapshot.opacity)
             identifier = try stringToken(snapshot.name)
+            if !preserveMetadata {
+                for (key, value) in snapshot.legacyKeys.sorted(by: { $0.key < $1.key }) {
+                    if key == "ReaddleStampText" { extra += try " /ReaddleStampText " + stringToken(value) }
+                    else if ["ReaddleSignType", "SignType"].contains(key), value == "1" { extra += " /" + key + " 1" }
+                }
+            }
             if !snapshot.omitAuthor { extra += try " /T \(stringToken(snapshot.author))" }
             extra += try " /CA \(numberString(snapshot.opacity))"
             if let modified = snapshot.modified {
@@ -658,6 +665,7 @@ struct AnnotationWriter {
                 "Contents": try Data(stringToken(snapshot.contents).utf8),
                 "AP": Data("<< /N \(appearance.token) >>".utf8), "P": Data(page.token.utf8)
             ]
+            if snapshot.contents.isEmpty, replacing.fields["Contents"] == nil { patch.removeValue(forKey: "Contents") }
             for (key, value) in metadata { patch[key] = value }
             if kind == "Text" { patch["Name"] = Data(snapshot.noteIcon.token.utf8) }
             if let quadPoints {
@@ -690,6 +698,9 @@ struct AnnotationWriter {
                             "SynoSignType", "SignType", "ReaddleSignType", "SynomancerStampAngle"] {
                     kept.removeValue(forKey: key)
                     patch.removeValue(forKey: key)
+                }
+                for key in ["ReaddleSignType", "SignType"] where snapshot.legacyKeys[key] == "1" {
+                    patch[key] = Data("1".utf8)
                 }
                 var updated = try PDFObjectStore.encode(kept, replacing: patch)
                 updated.removeLast(2)
@@ -1277,7 +1288,9 @@ public actor PDFEditingDocument {
                             continue
                         }
                         var changes = edit.metadata.fields
-                        changes["Contents"] = try Data(stringToken(text).utf8)
+                        if !edit.metadata.removing.contains("Contents") {
+                            changes["Contents"] = try Data(stringToken(text).utf8)
+                        }
                         if annotation["SynomancerAppearance"] == nil, subtype == "Stamp", annotation["SynomancerStampAngle"] != nil {
                             var nativeStamp: Dict?
                             guard let native, CGPDFArrayGetDictionary(native, i, &nativeStamp), let nativeStamp else {

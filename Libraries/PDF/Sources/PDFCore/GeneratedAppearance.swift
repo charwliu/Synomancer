@@ -119,39 +119,43 @@ struct GeneratedAppearance {
 
     /// Parse a limited default appearance. Never replay a DA string as content.
     static func textStyle(_ item: Dict, freeText: Bool = false) throws -> (size: Double, color: [Double], font: String) {
+        guard has(item, "DA") else { return (12, [0], "Helvetica") }
+        let spec = try require(string(item, "DA", limit: 4096) ?? (freeText ? legacyAppearance(item) : nil))
+        return try defaultStyle(spec)
+    }
+
+    static func defaultStyle(_ spec: String) throws -> (size: Double, color: [Double], font: String) {
+        guard spec.utf8.count <= 4096 else { throw PDFUnsupported("default appearance") }
         var font = "Helvetica"
         var size = 12.0
         var color = [0.0]
-        if has(item, "DA") {
-            let spec = try require(string(item, "DA", limit: 4096) ?? (freeText ? legacyAppearance(item) : nil))
-            try Data(spec.utf8).withUnsafeBytes { bytes in
-                var lexer = Lexer(data: bytes)
-                var args = [Operand]()
-                while let token = try lexer.next() {
-                    guard case .op(let op) = token else {
-                        guard args.count < 4 else { throw PDFUnsupported("text style operands") }
-                        args.append(token)
-                        continue
-                    }
-                    switch (op, args.count) {
-                    case ("Tf", 2):
-                        let key = try args[0].key()
-                        switch key {
-                        case "Helv": font = "Helvetica"
-                        case "TiRo": font = "Times-Roman"
-                        case "Cour": font = "Courier"
-                        default: font = key
-                        }
-                        size = try args[1].scalar()
-                    case ("g", 1), ("rg", 3), ("k", 4):
-                        color = try args.map { try $0.scalar() }
-                    default: throw PDFUnsupported("text style operator")
-                    }
-                    args.removeAll()
+        try Data(spec.utf8).withUnsafeBytes { bytes in
+            var lexer = Lexer(data: bytes)
+            var args = [Operand]()
+            while let token = try lexer.next() {
+                guard case .op(let op) = token else {
+                    guard args.count < 4 else { throw PDFUnsupported("text style operands") }
+                    args.append(token)
+                    continue
                 }
-                guard args.isEmpty, color.allSatisfy({ (0...1).contains($0) }) else {
-                    throw PDFUnsupported("text style")
+                switch (op, args.count) {
+                case ("Tf", 2):
+                    let key = try args[0].key()
+                    switch key {
+                    case "Helv": font = "Helvetica"
+                    case "TiRo": font = "Times-Roman"
+                    case "Cour": font = "Courier"
+                    default: font = key
+                    }
+                    size = try args[1].scalar()
+                case ("g", 1), ("rg", 3), ("k", 4):
+                    color = try args.map { try $0.scalar() }
+                default: throw PDFUnsupported("text style operator")
                 }
+                args.removeAll()
+            }
+            guard args.isEmpty, color.allSatisfy({ (0...1).contains($0) }) else {
+                throw PDFUnsupported("text style")
             }
         }
         return (size, color, font)
