@@ -34,6 +34,83 @@ extension Rect2D {
     var platformRect: CGRect { .init(x: origin.x, y: origin.y, width: size.width, height: size.height) }
 }
 
+#if os(macOS)
+import CryptoKit
+
+// A prefix of linear spine entries. Replaying the original joins also restores
+// the unfinished last spread when a later session resumes a partial index.
+private actor EBookPageIndexCache {
+    static let shared = EBookPageIndexCache()
+
+    struct Key: Encodable, Sendable {
+        let revision: String
+        let generation: Int
+        let width: Double
+        let height: Double
+        let appearance: LayoutAppearance
+        let leftPage: Int?
+        let sections: [Int]
+        let os = ProcessInfo.processInfo.operatingSystemVersionString
+        let version = 1
+    }
+
+    struct Entry: Codable, Sendable {
+        struct Illustration: Codable, Sendable {
+            let section: Int
+            let leaf: Int
+        }
+        let pages: LayoutProgress.ChapterPages
+        let illustration: Illustration?
+        let continuation: Int?
+    }
+
+    private let directory = URL.cachesDirectory.appending(path: "EPUBPageIndex")
+    private let limit = 16 * 1024 * 1024
+
+    private func digest(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func file(_ key: Key) throws -> URL {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let name = digest(Data(key.revision.utf8)) + "-" + digest(try encoder.encode(key))
+        return directory.appending(path: name)
+    }
+
+    func load(_ key: Key) -> [Entry] {
+        guard let url = try? file(key),
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              size <= limit, let data = try? Data(contentsOf: url), data.count > 32,
+              data.prefix(32).elementsEqual(SHA256.hash(data: data.dropFirst(32))),
+              let entries = try? PropertyListDecoder().decode([Entry].self, from: data.dropFirst(32)),
+              entries.count <= key.sections.count, entries.allSatisfy({
+                  $0.pages.pageEnds.count == $0.pages.pageLeaves.count &&
+                  $0.pages.pageEnds.count == $0.pages.secondLeafStarts.count
+              }) else { return [] }
+        return entries
+    }
+
+    func save(_ entries: [Entry], for key: Key) {
+        guard let url = try? file(key), let data = try? PropertyListEncoder().encode(entries),
+              data.count + 32 <= limit else { return }
+        let manager = FileManager.default
+        do {
+            try manager.createDirectory(at: directory, withIntermediateDirectories: true)
+            try (Data(SHA256.hash(data: data)) + data).write(to: url, options: .atomic)
+            let prefix = url.lastPathComponent.prefix(65)
+            let siblings = try manager.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.contentModificationDateKey])
+                .filter { $0 != url && $0.lastPathComponent.hasPrefix(prefix) }
+                .map { ($0, (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast) }
+                .sorted { $0.1 > $1.1 }
+            for (old, _) in siblings.dropFirst(3) { try? manager.removeItem(at: old) }
+        } catch {
+            // Local cache failures must never interrupt reading.
+        }
+    }
+}
+#endif
+
 @MainActor
 @Observable
 final class EBookSession: ReaderReflowSession {
@@ -290,7 +367,17 @@ final class EBookSession: ReaderReflowSession {
     private var markReloadID = UUID()
     @ObservationIgnored private var styleWrites: Task<Void, Never>?
     @ObservationIgnored private var styleRevision = UUID()
-    private var selectionDrag: SelectionDrag?
+    private var selectionDrag: SelectionDrag? {
+        didSet {
+            // Page views observe the gesture boundary, not every change of focus.
+            if (oldValue == nil) != (selectionDrag == nil) {
+                draggingSpineSelection = selectionDrag != nil
+                #if os(macOS)
+                deferBackgroundPagination()
+                #endif
+            }
+        }
+    }
     private var selectionTurning = false
     private var selectedSpine: EBookSpineSelection.Resolved?
     private var selectionPress: EBookSpineSelection.Point?
@@ -425,7 +512,7 @@ final class EBookSession: ReaderReflowSession {
     var curlsPages: Bool { appearance.pageTurnEffect != .instant }
     var supportsFixedSpreads: Bool { package?.supportsFixedSpreads == true }
     var supportsSpineSelection: Bool { package != nil && !fixed }
-    var draggingSpineSelection: Bool { selectionDrag != nil }
+    private(set) var draggingSpineSelection = false
     private var hasTextSelection: Bool { selection != nil || selectedLocation != nil }
     var hasCompletedSelection: Bool { selectedLocation != nil && selectionDrag == nil && !selectionTurning }
     var selectionBounds: EBookSpineSelection.Bounds? {
@@ -694,11 +781,26 @@ final class EBookSession: ReaderReflowSession {
         companionTask?.cancel()
         if let openingTask {
             openingTask.cancel()
-            // No neighbor or progress tasks are installed before the first layout.
-            paginationWork.cancel()
+            if !ready { paginationWork.cancel() }
             self.openingTask = nil
         }
-        if !ready, appearance.flow == .paginated, !chapter.isFixedPage,
+        #if os(macOS)
+        var reflow = false
+        if ready, usesEPUBSettings, appearance.flow == .paginated, !chapter.isFixedPage,
+           layout?.configuration != layoutConfiguration {
+            deferBackgroundPagination()
+            reflow = address.region == nil && address.panel == nil && address.spreadRegion == nil
+            if progressPagination?.configuration != progressConfiguration {
+                resetProgressPagination()
+                upcoming?.task.cancel()
+                upcoming = nil
+                paginationWork.cancel()
+            }
+        }
+        #else
+        let reflow = false
+        #endif
+        if !ready || reflow, appearance.flow == .paginated, !chapter.isFixedPage,
            address.region == nil, address.panel == nil, address.spreadRegion == nil {
             let settings = layoutConfiguration
             let token = UUID()
@@ -706,13 +808,21 @@ final class EBookSession: ReaderReflowSession {
             openingTask = Task { [weak self, paginationWork, readingLease] in
                 defer { if self?.openingID == token { self?.openingTask = nil } }
                 do {
+                    #if os(macOS)
+                    // Coalesce live resize callbacks. Keep the current spread visible until its replacement is ready.
+                    if reflow && self?.readingWindow?.inLiveResize == true {
+                        try await Task.sleep(for: .milliseconds(70))
+                    }
+                    #endif
                     let start = ContinuousClock.now
                     let prepared = try await paginationWork.load(chapter.spineIndex, chapter: chapter,
                         in: package, settings: settings, lease: readingLease)
-                    guard !Task.isCancelled, let self, openingID == token, !ready,
+                    guard !Task.isCancelled, let self, openingID == token, ready == reflow,
                           layoutConfiguration == settings else { return }
+                    // A turn during a resize may have advanced the logical address.
+                    guard let current = self.address, current.section == address.section else { return }
                     EBookTiming.record("open.pagination", since: start, section: chapter.spineIndex)
-                    finishRebuild(prepared, spread: nil, at: address, openingBook: openingBook)
+                    finishRebuild(prepared, spread: nil, at: reflow ? current : address, openingBook: openingBook)
                 } catch {
                     guard !Task.isCancelled, let self, openingID == token else { return }
                     cancelPositionRestoration()
@@ -952,6 +1062,9 @@ final class EBookSession: ReaderReflowSession {
     }
 
     private func install(_ target: EBookLayout, spread: EBookFixedSpread?, at address: Address, turnRight: Bool? = nil) {
+        #if os(macOS)
+        deferBackgroundPagination()
+        #endif
         let layout = openingHost(for: target, at: address) ?? target
         let changedChapter = chapter?.spineIndex != layout.chapter.spineIndex
         if changedChapter {
@@ -1118,6 +1231,9 @@ final class EBookSession: ReaderReflowSession {
     }
 
     private func turn(forward advance: Bool, right: Bool? = nil) {
+        #if os(macOS)
+        deferBackgroundPagination()
+        #endif
         guard ready, let layout else { return }
         if showingVirtualCover {
             if advance {
@@ -1196,6 +1312,9 @@ final class EBookSession: ReaderReflowSession {
     }
 
     func previewPageTurn(right: Bool) async throws -> PageTurnPreview? {
+        #if os(macOS)
+        deferBackgroundPagination()
+        #endif
         guard ready, !showingVirtualCover, acceptsPageArrows, !hasTextSelection, selectionDrag == nil,
               let layout, let package else { return nil }
         let source = presentation
@@ -1223,6 +1342,9 @@ final class EBookSession: ReaderReflowSession {
     }
 
     func commitPageTurn(_ preview: PageTurnPreview) -> Bool {
+        #if os(macOS)
+        deferBackgroundPagination()
+        #endif
         guard ready, !showingVirtualCover, acceptsPageArrows, !hasTextSelection, selectionDrag == nil,
               presentation == preview.source else { return false }
         if preview.panel != nil {
@@ -1401,6 +1523,9 @@ final class EBookSession: ReaderReflowSession {
 
     private func setPage(_ index: Int, reading: Bool, programmatic: Bool = true, preservingSelection: Bool = false) {
         guard let layout, layout.pages.indices.contains(index) else { return }
+        #if os(macOS)
+        deferBackgroundPagination()
+        #endif
         if !preservingSelection { clearSelection() }
         let advancing = index >= pageIndex
         pageIndex = index
@@ -1794,6 +1919,19 @@ final class EBookSession: ReaderReflowSession {
         if let origin = confirmed.origin, origin != confirmed.destination { history.recordJump(from: origin) }
     }
 
+    #if os(macOS)
+    @ObservationIgnored private var paginationIdleAfter = ContinuousClock.now
+
+    func deferBackgroundPagination() {
+        paginationIdleAfter = .now.advanced(by: .milliseconds(600))
+    }
+
+    private var paginationBusy: Bool {
+        .now < paginationIdleAfter || pendingTurns != nil || draggingSpineSelection ||
+            selectionTurning || NSEvent.pressedMouseButtons & 1 != 0
+    }
+    #endif
+
     private func resetProgressPagination() {
         progressPagination?.task.cancel()
         progressPagination = nil
@@ -1809,15 +1947,36 @@ final class EBookSession: ReaderReflowSession {
             if progressPagination != nil { resetProgressPagination() }
             return
         }
-        var progressConfiguration = layoutConfiguration
-        progressConfiguration.appearance.pageTurnEffect = nil
-        progressConfiguration.fixedMagnification = 1
         let configuration = progressConfiguration
         guard progressPagination?.configuration != configuration else { return }
         resetProgressPagination()
+        startProgressPagination(configuration, package: package, sections: Array(sections))
+    }
+
+    private var progressConfiguration: EBookLayout.Configuration {
+        var progressConfiguration = layoutConfiguration
+        progressConfiguration.appearance.pageTurnEffect = nil
+        progressConfiguration.fixedMagnification = 1
+        #if os(macOS)
+        progressConfiguration.appearance.theme = .light
+        progressConfiguration.appearance.epubDrawingBackend = nil
+        #endif
+        return progressConfiguration
+    }
+
+    private func startProgressPagination(_ configuration: EBookLayout.Configuration,
+                                         package: any ReaderReflowPublication, sections: [Int]) {
         countingPages = true
         let id = UUID()
         let titles = sectionTitleEntries
+        #if os(macOS)
+        let cacheKey = usesEPUBSettings && !revision.isEmpty ? EBookPageIndexCache.Key(
+            revision: revision, generation: book?.generation.number ?? 0,
+            width: configuration.viewport.width, height: configuration.viewport.height,
+            appearance: configuration.appearance,
+            leftPage: configuration.columnCount == 2 ? configuration.leftPageSection : nil,
+            sections: sections) : nil
+        #endif
         let task = Task(priority: .utility) { [weak self, readingLease] in
             var firstPage = 1
             var sharedLeafNumbers: [Int: Int] = [:]
@@ -1825,20 +1984,77 @@ final class EBookSession: ReaderReflowSession {
             defer {
                 if let self, progressPagination?.id == id { countingPages = false }
             }
-            for section in sections {
+            #if os(macOS)
+            var entries: [EBookPageIndexCache.Entry] = []
+            if let cacheKey { entries = await EBookPageIndexCache.shared.load(cacheKey) }
+            let restoredCount = entries.count
+            var batch: [Int: IndexedPages] = [:]
+            var starts: [Int] = []
+            var lastPublish = ContinuousClock.now
+            #endif
+            for (position, section) in sections.enumerated() {
                 guard !Task.isCancelled else { return }
                 let illustrationHost = illustrationHosts.removeValue(forKey: section)
+                #if os(macOS)
+                let pagination: EBookPageIndexCache.Entry
+                if position < restoredCount {
+                    // A warm index can contain thousands of sections. Let pointer
+                    // events run and avoid publishing it in the middle of a drag.
+                    if position.isMultiple(of: 32) { await Task.yield() }
+                    while self?.draggingSpineSelection == true {
+                        do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    }
+                    guard !Task.isCancelled else { return }
+                    pagination = entries[position]
+                } else {
+                    // Do not cancel an in-flight chapter shared with foreground navigation.
+                    while self?.paginationBusy == true {
+                        do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    }
+                    guard let result = try? await self?.readProgressPages(section, in: package, configuration: configuration,
+                        titles: titles[section] ?? [], lease: readingLease, joinedIllustration: illustrationHost != nil),
+                        !Task.isCancelled else { return }
+                    pagination = .init(pages: result.pages,
+                        illustration: result.illustration.map { .init(section: $0.section, leaf: $0.leaf) },
+                        continuation: result.continuation)
+                    entries.append(pagination)
+                    while self?.paginationBusy == true {
+                        do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+                    }
+                }
+                guard let self, progressPagination?.id == id else { return }
+                #else
                 guard let pagination = try? await self?.readProgressPages(section, in: package, configuration: configuration,
                                                                        titles: titles[section] ?? [], lease: readingLease,
                                                                        joinedIllustration: illustrationHost != nil),
                       !Task.isCancelled, let self, progressPagination?.id == id else { return }
+                #endif
                 let chapter = pagination.pages
                 let sharedLeaf = sharedLeafNumbers.removeValue(forKey: section)
                 let chapterStart = sharedLeaf ?? firstPage
-                indexedPages[section] = IndexedPages(firstPage: chapterStart, chapter: chapter, illustrationHost: illustrationHost)
-                chapterPageStarts += chapter.titles.compactMap { entry in
+                let indexed = IndexedPages(firstPage: chapterStart, chapter: chapter, illustrationHost: illustrationHost)
+                let titleStarts = chapter.titles.compactMap { entry in
                     chapter.leafIndex(at: entry.offset).map { chapterStart + $0 }
                 }.sorted()
+                #if os(macOS)
+                batch[section] = indexed
+                starts += titleStarts
+                let completed = position + 1
+                if completed == sections.count || completed == restoredCount ||
+                    (completed > restoredCount && (batch.count >= 8 || lastPublish.duration(to: .now) >= .milliseconds(500))) {
+                    indexedPages.merge(batch) { _, new in new }
+                    if !starts.isEmpty { chapterPageStarts += starts }
+                    batch.removeAll(keepingCapacity: true)
+                    starts.removeAll(keepingCapacity: true)
+                    lastPublish = .now
+                    if let cacheKey, completed > restoredCount {
+                        await EBookPageIndexCache.shared.save(entries, for: cacheKey)
+                    }
+                }
+                #else
+                indexedPages[section] = indexed
+                chapterPageStarts += titleStarts
+                #endif
                 if let image = pagination.illustration, let finalLeaves = chapter.pageLeaves.last,
                    let offset = chapter.sourceOffset(forLeaf: finalLeaves.lowerBound) {
                     sharedLeafNumbers[image.section] = chapterStart + finalLeaves.lowerBound + image.leaf
@@ -4128,6 +4344,10 @@ final class EBookSession: ReaderReflowSession {
         // Page turn animation does not affect pagination. Use the live value
         // so a job shared with navigation yields an exact configuration hit.
         settings.appearance.pageTurnEffect = appearance.pageTurnEffect
+        #if os(macOS)
+        settings.appearance.theme = appearance.theme
+        settings.appearance.epubDrawingBackend = appearance.epubDrawingBackend
+        #endif
         let layout: EBookLayout
         if let existing = recentPageLayouts.first(where: {
             $0.chapter.spineIndex == section && $0.configuration == settings

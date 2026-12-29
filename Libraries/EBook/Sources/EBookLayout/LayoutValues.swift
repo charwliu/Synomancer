@@ -281,11 +281,11 @@ public enum LayoutProgress {
     /**
      * @brief 记录单个章节的分页边界、双页书叶映射、表格覆盖范围与标题锚点。
      */
-    public struct ChapterPages: Sendable {
+    public struct ChapterPages: Codable, Sendable {
         /**
          * @brief 跨页或独立分页表格在章节中的文本范围映射。
          */
-        public struct Table: Sendable {
+        public struct Table: Codable, Sendable {
             /// @brief 该表格片段所在的页面索引。
             let page: Int
             /// @brief 表格在章节源码文本中的完整 UTF-16 范围。
@@ -368,7 +368,7 @@ public enum LayoutProgress {
     /**
      * @brief 表示章节内部的标题锚点及其文本偏移。
      */
-    public struct ChapterTitle: Sendable {
+    public struct ChapterTitle: Codable, Sendable {
         /**
          * @brief 创建一个章节标题锚点记录。
          *

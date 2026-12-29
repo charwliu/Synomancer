@@ -66,6 +66,9 @@ struct EBookPageView: View {
     var readingCaret: CGRect?
     var readingOffset: Int?
     var onReadingCursor: ((Int, ReaderPagePoint?) -> Void)?
+    #if os(macOS)
+    var spineDragActive: (() -> Bool)?
+    #endif
     var onLinkPointer: (([Int]?, Bool) -> Void)?
     var onTextHit: ((EBookLayout.Hit, ReaderPagePoint?) -> Void)?
     var onGraphicalLink: ((EBookChapter.Link, ReaderPagePoint?) -> Void)?
@@ -636,6 +639,17 @@ private struct EBookPlatformPage: NSViewRepresentable {
         }
 
         override func mouseDragged(with event: NSEvent) {
+            // The window monitor already queued this drag for the next display tick.
+            if page?.spineDragActive?() == true {
+                cancelLookup()
+                if pressedLink != nil || currentLink != nil { page?.onLinkPointer?(nil, false) }
+                pressedLink = nil
+                currentLink = nil
+                anchor = nil
+                origin = nil
+                selecting = true
+                return
+            }
             trackLink(event)
             let point = convert(event.locationInWindow, from: nil)
             guard !lookupConsumedPress, let origin, hypot(point.x - origin.x, point.y - origin.y) >= 3 else { return }

@@ -472,7 +472,14 @@ struct EBookReadingSurface: View {
             } ?? true
             let next = sheet.index + (forward ? 1 : -1)
             let token = metalWindow.generation
+            #if os(macOS)
+            // Give input and the first visible frame priority over synchronous snapshot capture.
+            try await Task.sleep(for: .milliseconds(32))
+            while session.draggingSpineSelection { try await Task.sleep(for: .milliseconds(60)) }
+            guard token == metalWindow.generation, published?.request == request else { return }
+            #else
             await Task.yield()
+            #endif
             let target: (EBookLayout, Int)
             if sheet.layout.pages.indices.contains(next), next != 0 || sheet.layout.openingLeaf == nil {
                 target = (sheet.layout, next)
@@ -983,7 +990,7 @@ struct EBookReadingSurface: View {
             page.tableFocus = start.offset
         }
         if let cursor = session.readingCursor, cursor.section == layout.chapter.spineIndex,
-           page.selection == nil, layout.logicalRange(onPage: index)?.contains(cursor.offset) == true {
+           page.selection == nil, !session.draggingSpineSelection, layout.logicalRange(onPage: index)?.contains(cursor.offset) == true {
             page.readingOffset = cursor.offset
             if layout.pages[index].table == nil,
                let caret = layout.selectionCaret(at: cursor.offset, edge: .start, onPage: index) {
@@ -1013,6 +1020,7 @@ struct EBookReadingSurface: View {
         }
         #if os(macOS)
         if !session.fixed && !continuous {
+            page.spineDragActive = { session.draggingSpineSelection }
             page.onLinkPointer = { path, active in
                 guard path != nil || linkPointer?.address == address else { return }
                 let next = path.map { LinkPointer(address: address, path: $0, active: active) }
@@ -1181,7 +1189,9 @@ struct EBookReadingSurface: View {
             .overlay {
                 if page.overlaysSelection || page.readingCaret != nil {
                     EBookSelectionOverlay(address: address, crop: crop, layout: layout, index: index,
-                                          range: page.overlaysSelection ? markup.selection : nil, pencil: pencilPreview,
+                                          storedRange: page.overlaysSelection ? markup.selection : nil,
+                                          liveSession: page.overlaysSelection && session.draggingSpineSelection ? session : nil,
+                                          pencil: pencilPreview,
                                           highlights: page.highlights, caret: page.readingCaret,
                                           tableOffset: tableOffset(for: address, in: layout) ?? 0)
                         .allowsHitTesting(false)
@@ -1265,7 +1275,11 @@ struct EBookReadingSurface: View {
 
     private func pageMarkup(in layout: EBookLayout, index: Int? = nil)
         -> (selection: Range<Int>?, highlights: [EBookLayout.Highlight]) {
+        #if os(macOS)
+        let selection = !session.fixed && session.draggingSpineSelection ? nil : session.selectionRange(in: layout)
+        #else
         var selection = session.selectionRange(in: layout)
+        #endif
         var highlights = session.displayedHighlights(in: layout)
         #if os(iOS)
         if let color = padPencilColor, let range = selection, index == nil || session.fixed {
@@ -1534,6 +1548,7 @@ struct EBookReadingSurface: View {
     }
 
     private func beginMouseSelection(insideSelection: Bool) {
+        session.deferBackgroundPagination()
         if !insideSelection, session.selection != nil || session.selectedLocation != nil {
             session.dismissSelection()
         }
@@ -3458,7 +3473,8 @@ private struct EBookSelectionOverlay: View {
     let crop: CGRect?
     let layout: EBookLayout
     let index: Int
-    let range: Range<Int>?
+    let storedRange: Range<Int>?
+    let liveSession: EBookSession?
     let pencil: ReaderTextMark.Color?
     let highlights: [EBookLayout.Highlight]
     let caret: CGRect?
@@ -3466,6 +3482,11 @@ private struct EBookSelectionOverlay: View {
     @Environment(\.ebookMetalOutput) private var output
 
     var body: some View {
+        #if os(macOS)
+        let range = liveSession?.selectionRange(in: layout) ?? storedRange
+        #else
+        let range = storedRange
+        #endif
         let previous = output?.bridgingMarks[address]
         if range != nil || previous != nil {
             let ink = pencil.map { color in
