@@ -883,6 +883,56 @@ private final class PDFScroller: UIScrollView {
         operation.run()
     }
 
+    private var registeredFileDrop = false
+    public var acceptsDraggedFiles = false {
+        didSet {
+            guard oldValue != acceptsDraggedFiles else { return }
+            let types = registeredDraggedTypes
+            if acceptsDraggedFiles {
+                registeredFileDrop = !types.contains(.fileURL)
+                if registeredFileDrop { registerForDraggedTypes(types + [.fileURL]) }
+            } else if registeredFileDrop {
+                unregisterDraggedTypes()
+                let remaining = types.filter { $0 != .fileURL }
+                if !remaining.isEmpty { registerForDraggedTypes(remaining) }
+                registeredFileDrop = false
+            }
+        }
+    }
+
+    @available(macOS, deprecated: 10.13, renamed: "acceptsDraggedFiles")
+    public var allowsDragging: Bool {
+        get { acceptsDraggedFiles }
+        set { acceptsDraggedFiles = newValue }
+    }
+
+    private func droppedPDF(_ sender: NSDraggingInfo) -> URL? {
+        guard acceptsDraggedFiles, sender.draggingSourceOperationMask.contains(.copy),
+              let items = sender.draggingPasteboard.pasteboardItems, items.count == 1,
+              let value = items[0].string(forType: .fileURL),
+              let url = URL(string: value), url.isFileURL,
+              url.pathExtension.lowercased() == "pdf" else { return nil }
+        return url
+    }
+
+    open override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        droppedPDF(sender) == nil ? [] : .copy
+    }
+
+    open override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        draggingEntered(sender)
+    }
+
+    open override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        droppedPDF(sender) != nil
+    }
+
+    open override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard let url = droppedPDF(sender), let replacement = PDFDocument(url: url) else { return false }
+        document = replacement
+        return true
+    }
+
     private var pendingHit: PDFAnnotation?
     private var pressed: PDFAnnotation?
 

@@ -115,6 +115,30 @@ extension Overlays: PDFPageOverlayViewProvider {}
     @objc func edited(_ event: Notification) { edits += 1 }
 }
 
+@MainActor private final class FileDrag: NSObject, NSDraggingInfo {
+    let draggingPasteboard = NSPasteboard.withUniqueName()
+    var draggingDestinationWindow: NSWindow? { nil }
+    var draggingSourceOperationMask: NSDragOperation = .copy
+    var draggingLocation: NSPoint { .zero }
+    var draggedImageLocation: NSPoint { .zero }
+    nonisolated var draggedImage: NSImage? { nil }
+    var draggingSource: Any? { nil }
+    var draggingSequenceNumber: Int { 1 }
+    var draggingFormation: NSDraggingFormation = .default
+    var animatesToDestination = false
+    var numberOfValidItemsForDrop = 1
+    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    func resetSpringLoading() {}
+    func slideDraggedImage(to screenPoint: NSPoint) {}
+    func enumerateDraggingItems(options: NSDraggingItemEnumerationOptions, for view: NSView?,
+                                classes: [AnyClass], searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
+                                using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
+    func load(_ urls: URL...) {
+        draggingPasteboard.clearContents()
+        precondition(draggingPasteboard.writeObjects(urls.map { $0 as NSURL }))
+    }
+}
+
 @main struct NativeViewClient {
     @MainActor static func checkThumbnails(_ view: PDFView, document: PDFDocument) {
         let thumbs = PDFThumbnailView(frame: CGRect(x: 0, y: 0, width: 210, height: 580))
@@ -643,6 +667,53 @@ extension Overlays: PDFPageOverlayViewProvider {}
         return doc
     }
 
+    @MainActor static func checkFileDrops() {
+        let view = PDFView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+        precondition(!view.acceptsDraggedFiles && !view.allowsDragging)
+        view.registerForDraggedTypes([.string])
+        view.allowsDragging = true
+        precondition(view.acceptsDraggedFiles)
+        view.acceptsDraggedFiles = false
+        precondition(!view.allowsDragging)
+        #if !REFERENCE_PDFKIT
+        guard let path = CommandLine.arguments.dropFirst().first else { return }
+        let url = URL(fileURLWithPath: path).absoluteURL
+        let drag = FileDrag()
+        defer { drag.draggingPasteboard.releaseGlobally() }
+        drag.load(url)
+        let original = PDFDocument(url: url)!
+        view.document = original
+        view.currentSelection = original.page(at: 0)!.selection(for: NSRange(location: 0, length: 1))
+        precondition(view.draggingEntered(drag).isEmpty && !view.performDragOperation(drag))
+        view.acceptsDraggedFiles = true
+        precondition(view.registeredDraggedTypes.contains(.fileURL) && view.registeredDraggedTypes.contains(.string))
+        precondition(view.draggingEntered(drag) == .copy)
+        drag.draggingSourceOperationMask = .move
+        precondition(view.draggingUpdated(drag).isEmpty && !view.performDragOperation(drag))
+        drag.draggingSourceOperationMask = .copy
+        drag.load(url, url.appendingPathExtension("pdf"))
+        precondition(!view.prepareForDragOperation(drag) && !view.performDragOperation(drag))
+        drag.load(url.deletingPathExtension().appendingPathExtension("txt"))
+        precondition(view.draggingEntered(drag).isEmpty)
+        let broken = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".PDF")
+        try! Data("invalid".utf8).write(to: broken)
+        defer { try? FileManager.default.removeItem(at: broken) }
+        drag.load(broken)
+        precondition(view.prepareForDragOperation(drag) && !view.performDragOperation(drag))
+        precondition(view.document === original && view.currentSelection != nil)
+        drag.load(url)
+        precondition(view.prepareForDragOperation(drag) && view.performDragOperation(drag))
+        precondition(view.document !== original && view.document?.documentURL == url)
+        precondition(view.currentPage === view.document?.page(at: 0) && view.currentSelection == nil)
+        view.acceptsDraggedFiles = false
+        precondition(view.registeredDraggedTypes == [.string])
+        view.registerForDraggedTypes([.fileURL])
+        view.acceptsDraggedFiles = true
+        view.acceptsDraggedFiles = false
+        precondition(view.registeredDraggedTypes.contains(.fileURL))
+        #endif
+    }
+
     @MainActor static func main() {
         _ = NSApplication.shared
         precondition(Notification.Name.PDFViewAnnotationWillHit.rawValue == "PDFViewAnnotationWillHit")
@@ -676,6 +747,7 @@ extension Overlays: PDFPageOverlayViewProvider {}
         }
         #endif
         if CommandLine.arguments.contains("--rows") { checkRows(); return }
+        checkFileDrops()
         checkViewAppearance()
         // PDFKit can finish a queued area redraw after the test window closes.
         let areaDocument = checkAreas()

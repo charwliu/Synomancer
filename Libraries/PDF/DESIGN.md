@@ -357,6 +357,8 @@ python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived
 
 `rowSize(for:)` 返回应用当前缩放及页间距后的行尺寸。连续布局共享列宽，单页水平连续模式返回整行宽度。页面顺序、旋转或裁切框改变后调用 `layoutDocumentView()` 重算列宽。五页混合尺寸文档在两种方向、四种布局、封面、间距和缩放组合下与系统客户端逐行对照，覆盖 48 组行尺寸及适配比例。
 
+macOS 的 `PDFView.acceptsDraggedFiles` 默认关闭，旧属性 `allowsDragging` 共用此开关。开启后接受允许复制的单个本地 PDF 文件（扩展名忽略大小写）。悬停只检查拖放信息，释放时才用 `PDFDocument(url:)` 读取，成功后通过 `document` 切换并清理旧导航和选区。读取失败保留原文档。关闭时保留宿主原有的拖放类型。此接口不负责询问是否保存，管理未保存编辑的宿主应自行控制开关。
+
 [原生视图客户端](../../Tests/PDFNativeViewClient.swift) 与系统 PDFKit 分别编译并验证页面坐标往返。独立侧另外检查封面双页、RTL、导航历史、选区、覆盖视图和旋转页的离屏 Metal 像素。iPad 只编译。尚未验证真实设备触摸、鼠标拖选或窗口合成。当前使用同步绘制，设置选区时立即刷新，未实现动画。宿主继续负责原阅读器交互和界面迁移。
 
 `areaOfInterest(for:)` 和 `areaOfInterest(forMouse:)` 将视图坐标转回页面坐标。文字、图像与最上层可见批注可以同时命中。图像沿用阅读索引记录变换及裁切包围框，逆变换后检查单位方形，不持有解码像素。非矩形裁切和图像透明像素不做逐像素判断。复制受限时只提供页面及批注区域。文本控件的 `isActivatableTextField` 要求可见且可编辑。macOS 的 `setCursorFor(_:)` 按区域选择链接、控件、文字和便签光标。弹出窗口由宿主单独显示，页面本身不把弹窗字典当作命中区域。
