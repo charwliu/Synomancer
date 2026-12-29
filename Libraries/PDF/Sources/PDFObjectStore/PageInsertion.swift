@@ -80,22 +80,30 @@ extension PDFObjectStore {
               let parent = try object(pages[index]).dictionary?["Parent"]?.reference else { throw PDFObjectError.invalid }
         let catalog = try dictionary(root)
         let source = try other.dictionary(incoming)
-        // Combining two structure trees requires remapping ParentTree keys
-        // and resolving role/class conflicts. Keep that operation separate.
-        guard catalog["StructTreeRoot"] == nil else { throw PDFObjectError.unsupported }
         let copier = PageImporter(source: other, destination: self)
         copier.freshAnnotationNames = freshAnnotationNames
         try copier.readDestinations(source)
         let added = try other.pages.map { try copier.assign($0) }
         var patch = [String: Data]()
         if let structure = source["StructTreeRoot"] {
-            guard intoEmptyDocument, pages.count == 1, slot == 0 else {
-                throw PDFObjectError.unsupported
-            }
             copier.copyStructure = true
-            patch["StructTreeRoot"] = try copier.copy(structure)
-            if let mark = source["MarkInfo"] { patch["MarkInfo"] = try copier.copy(mark) }
-            if let lang = source["Lang"] { patch["Lang"] = try copier.copy(lang) }
+            if let resident = catalog["StructTreeRoot"] {
+                // A middle splice may split a paragraph across documents.
+                guard slot == 0 || slot == pages.count else { throw PDFObjectError.unsupported }
+                try copier.mergeStructure(structure, into: resident, prepend: slot == 0,
+                                          language: source["Lang"])
+            } else {
+                patch["StructTreeRoot"] = try copier.copy(structure)
+                if intoEmptyDocument {
+                    if let mark = source["MarkInfo"] { patch["MarkInfo"] = try copier.copy(mark) }
+                    if let lang = source["Lang"] { patch["Lang"] = try copier.copy(lang) }
+                } else {
+                    patch["MarkInfo"] = try partialTags(catalog)
+                    try copier.inheritLanguage(structure, source["Lang"])
+                }
+            }
+        } else if catalog["StructTreeRoot"] != nil {
+            patch["MarkInfo"] = try partialTags(catalog)
         }
         if !labels.isEmpty { patch["PageLabels"] = try encodeLabels(labels) }
         if let form = source["AcroForm"] {
@@ -138,6 +146,9 @@ private final class PageImporter {
     let standalone: Bool
     var freshAnnotationNames = false
     var copyStructure = false
+    var classNames = [String: String]()
+    var parentKeys: [Int: Int]?
+    var inheritedLanguages = [Ref: Data]()
     var mapping = [Ref: Ref]()
     let pages: Set<Ref>
     var pending = [Ref]()
@@ -258,6 +269,20 @@ private final class PageImporter {
     func encode(_ fields: PDFDictionary, patch: [String: Data] = [:]) throws -> Data {
         if let font = fields["FontFile2"]?.reference { trueTypeFonts.insert(font) }
         var updates = patch
+        if !classNames.isEmpty, let classes = fields["C"],
+           fields["Type"]?.name == "StructElem" ||
+           (fields["Type"] == nil && fields["S"]?.name != nil && fields["P"]?.reference != nil) {
+            updates["C"] = try mappedClasses(classes)
+        }
+        if let parentKeys {
+            for key in ["StructParent", "StructParents"] {
+                guard let value = fields[key] else { continue }
+                guard let index = try source.resolve(value).integer, let new = parentKeys[index] else {
+                    throw PDFObjectError.unsupported
+                }
+                updates[key] = Data(String(new).utf8)
+            }
+        }
         // A page duplicate can return to a document whose live annotations
         // still use these names. Popup and reply references follow the graph.
         if freshAnnotationNames, fields["NM"] != nil, fields["Rect"] != nil, fields["Subtype"] != nil {
@@ -316,6 +341,7 @@ private final class PageImporter {
                 }
                 var patch = [String: Data]()
                 patch["T"] = renamed[ref]
+                patch["Lang"] = inheritedLanguages[ref]
                 let stream = try source.encodedStream(ref, value: value, trueType: trueTypeFonts.contains(ref))
                 if let stream { patch["Length"] = Data(String(stream.count).utf8) }
                 data = try encode(fields, patch: patch)
@@ -328,5 +354,167 @@ private final class PageImporter {
             if let write { try write(output, data) }
             else { try destination.replace(output, with: data) }
         }
+    }
+}
+
+private extension PDFObjectStore {
+    func partialTags(_ catalog: PDFDictionary) throws -> Data {
+        let mark = try catalog["MarkInfo"].map(dictionary) ?? [:]
+        return try Self.encode(mark, replacing: ["Marked": Data("false".utf8)])
+    }
+
+    func structureChildren(_ root: PDFValue) throws -> [PDFValue] {
+        guard let kids = try dictionary(root)["K"] else { throw PDFObjectError.unsupported }
+        let result = try resolve(kids).array ?? [kids]
+        for item in result {
+            guard item.reference != nil, try dictionary(item)["P"]?.reference == root.reference else {
+                throw PDFObjectError.invalid
+            }
+        }
+        return result
+    }
+
+    func parentEntries(_ root: PDFDictionary) throws -> [Int: PDFValue] {
+        guard let tree = root["ParentTree"] else { throw PDFObjectError.unsupported }
+        var pending = [tree], seen = Set<PDFObjectReference>()
+        var entries = [Int: PDFValue]()
+        var budget = 250_000
+        while let value = pending.popLast() {
+            try Task.checkCancellation()
+            budget -= 1
+            guard budget >= 0 else { throw PDFObjectError.limit }
+            if let id = value.reference, !seen.insert(id).inserted { throw PDFObjectError.invalid }
+            let node = try dictionary(value)
+            if let kids = node["Kids"] {
+                guard node["Nums"] == nil, let children = try resolve(kids).array,
+                      children.count + pending.count <= budget else { throw PDFObjectError.invalid }
+                pending += children
+            } else {
+                guard let nums = node["Nums"], let items = try resolve(nums).array,
+                      items.count.isMultiple(of: 2) else { throw PDFObjectError.invalid }
+                for i in stride(from: 0, to: items.count, by: 2) {
+                    guard let key = items[i].integer, key >= 0, key < Int(Int32.max),
+                          entries[key] == nil, entries.count < 250_000 else { throw PDFObjectError.invalid }
+                    entries[key] = items[i + 1]
+                }
+            }
+        }
+        return entries
+    }
+}
+
+private extension PageImporter {
+    func mappedClasses(_ value: PDFValue) throws -> Data {
+        func mapped(_ item: PDFValue) throws -> Data {
+            let token = try source.resolve(item)
+            if let key = token.name {
+                return classNames[key].map { Data("/\($0)".utf8) } ?? token.raw
+            }
+            guard token.integer != nil else { throw PDFObjectError.invalid }
+            return token.raw
+        }
+        guard let items = try source.resolve(value).array else { return try mapped(value) }
+        var array = Data([91])
+        for item in items {
+            array.append(try mapped(item))
+            array.append(32)
+            guard array.count < 32 << 20 else { throw PDFObjectError.limit }
+        }
+        array.append(93)
+        return array
+    }
+
+    func inheritLanguage(_ root: PDFValue, _ language: PDFValue?) throws {
+        guard let language else { return }
+        let token = try copy(language)
+        for item in try source.structureChildren(root) {
+            if let id = item.reference, try source.dictionary(item)["Lang"] == nil {
+                inheritedLanguages[id] = token
+            }
+        }
+    }
+
+    /// Reuse the resident root so imported /P references point back to it.
+    /// MCIDs stay local to their page or stream. Only ParentTree keys move.
+    func mergeStructure(_ incoming: PDFValue, into resident: PDFValue, prepend: Bool,
+                        language: PDFValue?) throws {
+        let host = try destination.dictionary(resident)
+        let other = try source.dictionary(incoming)
+        let supported: Set<String> = ["Type", "K", "ParentTree", "ParentTreeNextKey", "RoleMap", "ClassMap"]
+        guard let old = incoming.reference, let target = resident.reference, mapping[old] == nil,
+              Set(other.keys).isSubset(of: supported), Set(host.keys).isSubset(of: supported)
+        else { throw PDFObjectError.unsupported }
+        mapping[old] = target
+        let current = try destination.parentEntries(host)
+        let incomingEntries = try source.parentEntries(other)
+        var next = max((current.keys.max() ?? -1) + 1, host["ParentTreeNextKey"]?.integer ?? 0)
+        guard next <= Int(Int32.max) - incomingEntries.count else { throw PDFObjectError.limit }
+        var remap = [Int: Int]()
+        for key in incomingEntries.keys.sorted() {
+            remap[key] = next
+            next += 1
+        }
+        parentKeys = remap
+        try inheritLanguage(incoming, language)
+        var patch = [String: Data]()
+        for name in ["RoleMap", "ClassMap"] {
+            guard let value = other[name] else { continue }
+            // A dictionary value of null is equivalent to an absent entry.
+            // Some producers explicitly null out all standard roles.
+            let null = Data("null".utf8)
+            let existing = try (host[name].map(destination.dictionary) ?? [:]).filter {
+                try destination.resolve($0.value).raw != null
+            }
+            var additions = [String: Data]()
+            let incomingMap = try source.dictionary(value)
+            var suffix = 0
+            for key in incomingMap.keys.sorted() {
+                guard let item = incomingMap[key] else { throw PDFObjectError.invalid }
+                if try source.resolve(item).raw == null { continue }
+                if name == "ClassMap", existing[key] != nil {
+                    // Class dictionaries can contain indirect references. Keep
+                    // both definitions even when their serialized bytes match.
+                    var fresh: String
+                    repeat {
+                        fresh = "ImportedClass\(suffix)"
+                        suffix += 1
+                    } while existing[fresh] != nil || incomingMap[fresh] != nil
+                    classNames[key] = fresh
+                    additions[fresh] = try copy(item)
+                    continue
+                }
+                if let prior = existing[key] {
+                    guard let role = try destination.resolve(prior).name, role == (try source.resolve(item).name) else { throw PDFObjectError.unsupported }
+                } else { additions[key] = try copy(item) }
+            }
+            patch[name] = try PDFObjectStore.encode(existing, replacing: additions)
+        }
+        let local = try destination.structureChildren(resident).map(\.raw)
+        let imported = try source.structureChildren(incoming).map(copy)
+        var kids = Data([91])
+        for item in (prepend ? imported + local : local + imported) {
+            kids.append(item)
+            kids.append(32)
+        }
+        kids.append(93)
+        patch["K"] = kids
+        var tree = Data("<< /Nums [".utf8)
+        for (index, entries) in [current, incomingEntries].enumerated() {
+            // The same key may occur in both trees.
+            for key in entries.keys.sorted() {
+                guard let value = entries[key] else { throw PDFObjectError.invalid }
+                let newKey = index == 0 ? key : remap[key]
+                guard let newKey else { throw PDFObjectError.invalid }
+                tree.append(Data(" \(newKey) ".utf8))
+                tree.append(index == 0 ? value.raw : try copy(value))
+                guard tree.count < 32 << 20 else { throw PDFObjectError.limit }
+            }
+        }
+        tree.append(Data(" ] >>".utf8))
+        let parent = try destination.allocate()
+        try destination.replace(parent, with: tree)
+        patch["ParentTree"] = Data(parent.token.utf8)
+        patch["ParentTreeNextKey"] = Data(String(next).utf8)
+        try destination.replace(target, with: PDFObjectStore.encode(host, replacing: patch))
     }
 }
