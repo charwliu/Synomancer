@@ -1720,7 +1720,7 @@ struct ReaderLibraryView: View {
                         HStack(spacing: 10) {
                             Text(book.format.rawValue.uppercased()).font(.caption.monospaced())
                             Text(ByteCountFormatter.string(fromByteCount: book.bytes, countStyle: .file))
-                            downloadIndicator(book)
+                            inspectorFileWarning(book)
                         }
                         .foregroundStyle(.secondary)
                         inspectorProgress(book)
@@ -2209,6 +2209,21 @@ struct ReaderLibraryView: View {
             ProgressView(value: min(1, max(0, progress)))
                 .frame(maxWidth: 120)
                 .accessibilityLabel("Reading progress")
+        }
+    }
+
+    @ViewBuilder
+    private func inspectorFileWarning(_ book: ReaderBook) -> some View {
+        if book.removedAt == nil, !isDownloading(book), let state = fileStates[book.generation] {
+            switch state {
+            case .missing, .changed, .permission, .offline, .ambiguous:
+                Image(systemName: "folder.badge.questionmark")
+                    .foregroundStyle(.orange)
+                    .accessibilityLabel(Text(verbatim: state.displayName))
+                    .help(Text(verbatim: state.displayName))
+            case .verified, .pending, .download:
+                EmptyView()
+            }
         }
     }
 
