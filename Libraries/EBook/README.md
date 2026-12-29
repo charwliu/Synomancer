@@ -25,7 +25,7 @@ Swift 6 本地包，支持 macOS 14 和 iOS 17 及以上版本，需保留相邻
 
 使用 `RasterDecoder.decode(data, maxSize: 1024, frameIndex: 1)` 可读取 GIF、动画 WebP、APNG 的第二帧或 TIFF 的第二页。省略 `maxSize` 只读取元数据，包括 `frameCount` 和 `durationMilliseconds`。`animationPlays` 表示总播放次数，0 表示无限循环，静态图与多页 TIFF 返回 `nil`。单个文件最多 4096 帧，一次动画解码最多累计处理 2.56 亿个画布像素。
 
-单个输入限制为 48 MiB、单边 32768 像素、总计 3200 万像素，ICC 上限 4 MiB。TIFF 支持无压缩、LZW、Deflate、PackBits、CCITT 和 JPEG 等压缩方式。详见[内置源码和许可](../GraphicsCore/Sources/CRasterCodec/SOURCE.md)。
+单个输入限制为 48 MiB、单边 32768 像素、总计 3200 万像素，ICC 上限 4 MiB。TIFF 支持无压缩、LZW、Deflate、PackBits、CCITT 和 JPEG 等压缩方式。详见[内置源码和许可](../GraphicsCore/Sources/CImageCodec/SOURCE.md)。
 
 ### 阅读器动画
 

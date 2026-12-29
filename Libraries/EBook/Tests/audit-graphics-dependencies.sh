@@ -20,7 +20,7 @@ withoutFontBridge() {
         BEGIN { n=split(ENVIRON["VENDOR"],a,"\n"); for(i=1;i<=n;i++) allowed[a[i]]=1 }
         !($0 in allowed) && $0 !~ api'
 }
-for module in CRasterCodec BookCompression PublicationCore EPUBCore KindleCore KindleMOBI KindleKF8 EBookStyles \
+for module in CImageCodec BookCompression PublicationCore EPUBCore KindleCore KindleMOBI KindleKF8 EBookStyles \
               EBookRenderer EBookMVGRenderer GraphicsCore GraphicsCoreHB SwiftMathCore CSS SVG SVGHBText EBook EBookLayout MVG SVGRenderer; do
     symbols=$(nm -u "$bin/$module.o")
     if [[ $module == GraphicsCoreHB ]]; then

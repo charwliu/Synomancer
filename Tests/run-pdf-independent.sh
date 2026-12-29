@@ -26,12 +26,12 @@ build=$PWD/$pkg/.build
 bin=$build/release
 # Compile the client independently of the Quartz/PDFKit comparison executable.
 # Link only current targets, even when SwiftPM leaves objects from a renamed module.
-core=("$bin"/{CHarfBuzz,CRasterCodec,CTextBoundary,GraphicsCore,GraphicsCoreCG,GraphicsCoreHB,PDFCatalogCore,PDFLabelCore,PDFObjectStore,PDFCore}.o)
+core=("$bin"/{CHarfBuzz,CImageCodec,CTextBoundary,GraphicsCore,GraphicsCoreCG,GraphicsCoreHB,PDFCatalogCore,PDFLabelCore,PDFObjectStore,PDFCore}.o)
 viewer=("${core[@]}" "$bin"/{MVG,PDFRenderer,PDFViewer}.o)
 flags=()
 for path in "$build"/out/Intermediates.noindex/GeneratedModuleMaps/*.modulemap; do
     case "$(basename "$path")" in
-        CRasterCodec.modulemap|CHarfBuzz.modulemap|CTextBoundary.modulemap)
+        CImageCodec.modulemap|CHarfBuzz.modulemap|CTextBoundary.modulemap)
             flags+=(-Xcc "-fmodule-map-file=$path") ;;
     esac
 done

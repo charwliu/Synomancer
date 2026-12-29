@@ -1,4 +1,4 @@
-internal import CRasterCodec
+internal import CImageCodec
 import Foundation
 
 public struct RasterInput: Sendable {

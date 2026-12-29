@@ -292,10 +292,8 @@ def graph_fingerprint(graph):
 def clang_imports(work):
     clang = work / "hb-imports"
     clang.mkdir()
-    for name in ("CHarfBuzz", "CTextBoundary", "CRasterCodec"):
+    for name in ("CHarfBuzz", "CTextBoundary", "CImageCodec"):
         header = LIB / "GraphicsCore" / "Sources" / name / "include" / f"{name}.h"
-        if name == "CRasterCodec":
-            header = header.with_name("GCRaster.h")
         (clang / name).mkdir()
         (clang / name / "module.modulemap").write_text(f'module {name} {{ header "{header}" export * }}\n')
     return clang

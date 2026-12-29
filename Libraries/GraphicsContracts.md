@@ -32,7 +32,7 @@
 
 ## 边界与冻结范围
 
-GraphicsCore 的声明模型包含 RGBColor、RasterPixels、RasterInput、RasterDecoder 和 RasterAnimationDecoder。CRasterCodec 保持内部依赖。SwiftText 核心指纹覆盖 PDFTextSegmenter，SwiftTextPDF 的类型别名、PDFCore 提取实现及依赖清单由 swiftTextFiles 逐文件记录。行为测试验证两个模块入口共享同一段落类型和原文坐标。
+GraphicsCore 的声明模型包含 RGBColor、RasterPixels、RasterInput、RasterDecoder 和 RasterAnimationDecoder。CImageCodec 保持内部依赖。SwiftText 核心指纹覆盖 PDFTextSegmenter，SwiftTextPDF 的类型别名、PDFCore 提取实现及依赖清单由 swiftTextFiles 逐文件记录。行为测试验证两个模块入口共享同一段落类型和原文坐标。
 
 颜色值、图像资源、画刷插值及 MVG 输出共享 `GraphicsCore.ColorSpace`。跨包客户端核验该类型的传递，边界测试禁止通过别名重新导出旧名称。
 

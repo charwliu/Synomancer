@@ -1,7 +1,7 @@
 # Raster codec sources
 
-Only GCRaster.h is exported. The C adapters consume bounded in-memory inputs.
-All codec sources are built into CRasterCodec for macOS and iOS. Deflate uses
+Only CImageCodec.h is exported. The C adapters consume bounded in-memory inputs.
+All codec sources are built into CImageCodec for macOS and iOS. Deflate uses
 the SDK zlib. No external codec installation is needed.
 
 - [OpenJPEG 2.5.4](https://github.com/uclouvain/openjpeg/archive/refs/tags/v2.5.4.tar.gz)

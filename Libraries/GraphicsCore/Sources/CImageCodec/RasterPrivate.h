@@ -1,5 +1,5 @@
 #pragma once
-#include "GCRaster.h"
+#include "CImageCodec.h"
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>

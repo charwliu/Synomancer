@@ -12,7 +12,7 @@ public struct PDFStampImage: Sendable {
     let rgb: Data
     let mask: Data?
 
-    /// Import the oriented first frame directly from CRasterCodec's packed sRGB pixels.
+    /// Import the oriented first frame directly from CImageCodec's packed sRGB pixels.
     @_spi(PDFRendering) public static func decode(_ data: Data) throws -> (image: Self, size: CGSize) {
         try Task.checkCancellation()
         guard let pixels = RasterDecoder.decode(data, maxSize: 2048)?.pixels else {

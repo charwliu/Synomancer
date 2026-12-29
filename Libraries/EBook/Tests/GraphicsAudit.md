@@ -29,7 +29,7 @@ nonblank output and an actual MVG result on the Metal path.
 - Layout geometry uses Point2D, Size2D, Rect2D and Affine2D. Curves are
   flattened at 0.01 layout units for boolean operations. The sweep splits
   at edge crossings and rejects excessive work or output complexity.
-- Layout and SVG share GraphicsCore.RasterDecoder. CRasterCodec uses
+- Layout and SVG share GraphicsCore.RasterDecoder. CImageCodec uses
   stb_image, libwebp, libjpeg-turbo and LibTIFF. Little CMS converts RGB, gray and CMYK
   profiles before premultiplication and downsampling. The device profile
   command also runs synthetic tests independently of the book timings.

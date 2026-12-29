@@ -466,7 +466,7 @@ import PDF
 
 [矢量印章](Sources/PDFCore/VectorStamp.swift) 通过 HarfBuzz 排版文字并按字形轮廓边界缩放，保存标准名称和矢量外观。支持普通印章、勾叉符号、标签、修订日期、键入签名和四分之一圈旋转。独立窗口新建的自定义文字章和键入签名将标签放在 Contents，使用 SynomancerStampAngle 记录相对 PDF 用户空间的角度，重开改字时同时更新外观。标准章、书库快照和其他阅读器生成的印章将备注与外观分开，编辑备注不覆盖原有图案。字形轮廓不计入页面正文，字库缺失可能影响重新编辑时的字形。
 
-[图片印章和图像签名](Sources/PDFCore/StampImage.swift) 使用 Stamp 批注、Form 外观和 Flate 压缩的 RGB 图像。透明度单独写入同尺寸的 8 位灰度 SMask。MVG 解析 Decode 后将颜色预乘，拒绝嵌套蒙版、Matte 和不同尺寸的蒙版。签名图像按比例居中，保留透明背景、着色及四分之一圈旋转。此功能只添加可见签名图案，不创建证书签名。独立阅读器的工具菜单可在当前页插入图片或签名，随后进入移动模式。PDFViewer 通过 GraphicsCore 的 RasterDecoder 调用 CRasterCodec，支持 PNG、JPEG、TIFF、GIF、BMP、WebP、JP2 和 J2K，暂不支持 HEIC。文件上限为 32 MiB，首帧按方向校正并缩至最长边不超过 2048 像素，直接从预乘 sRGB RGBA8 拆出 RGB 和软蒙版。
+[图片印章和图像签名](Sources/PDFCore/StampImage.swift) 使用 Stamp 批注、Form 外观和 Flate 压缩的 RGB 图像。透明度单独写入同尺寸的 8 位灰度 SMask。MVG 解析 Decode 后将颜色预乘，拒绝嵌套蒙版、Matte 和不同尺寸的蒙版。签名图像按比例居中，保留透明背景、着色及四分之一圈旋转。此功能只添加可见签名图案，不创建证书签名。独立阅读器的工具菜单可在当前页插入图片或签名，随后进入移动模式。PDFViewer 通过 GraphicsCore 的 RasterDecoder 调用 CImageCodec，支持 PNG、JPEG、TIFF、GIF、BMP、WebP、JP2 和 J2K，暂不支持 HEIC。文件上限为 32 MiB，首帧按方向校正并缩至最长边不超过 2048 像素，直接从预乘 sRGB RGBA8 拆出 RGB 和软蒙版。
 
 书库的[链接编辑](Sources/PDFCore/LinkEditing.swift)在恢复队列时按稳定页标识、PDF 用户空间矩形和同位置序号找到原链接。新建页内链接按目标页旋转方向和裁切框左上角写入 XYZ，网址只接受不带凭据的 HTTP 或 HTTPS。改写目标时保留批注位置和层叠次序，移动或缩放同步调整 Rect 与 QuadPoints，保持原始动作和命名目标。锁定、隐藏、带附加动作或结构树关联的链接拒绝修改。无需分离批注或保存表单时，窗口直接提交已核对身份的源文件。运行 `bash Tests/run-reader-library-tests.sh --pdf-editing-gaps` 核对重叠链接，`bash Tests/run-pdf-independent.sh` 逐页核对样书链接和重开结果。
 

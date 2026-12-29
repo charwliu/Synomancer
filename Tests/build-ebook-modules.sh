@@ -24,18 +24,16 @@ build_reader_hb_dependencies() {
         esac
         shift
     done
-    for module in CHarfBuzz CTextBoundary; do
+    for module in CHarfBuzz CTextBoundary CImageCodec; do
         mkdir -p "$out/$module"
         printf 'module %s { header "%s" export * }\n' "$module" "$root/$module/include/$module.h" \
             > "$out/$module/module.modulemap"
     done
-    local raster="$root/CRasterCodec" objects
-    mkdir -p "$out/CRasterCodec"
-    printf 'module CRasterCodec { header "%s" export * }\n' "$raster/include/GCRaster.h" > "$out/CRasterCodec/module.modulemap"
-    objects=$(mktemp -d "$out/CRasterCodec/objects.XXXXXX")
-    (cd "$objects" && xcrun clang "${flags[@]}" -DWEBP_USE_THREAD -I "$raster/include" -I "$raster/webp" -I "$raster/lcms" -I "$raster/tiff" -I "$raster/jpeg" \
-        -c "$raster"/*.c "$raster"/webp/src/{dec,demux,dsp,utils}/*.c "$raster"/{lcms,tiff,jpeg,jpeg/wrapper}/*.c &&
-        xcrun libtool -static -o ../../libCRasterCodec.a ./*.o && rm -- ./*.o)
+    local codec="$root/CImageCodec" objects
+    objects=$(mktemp -d "$out/CImageCodec/objects.XXXXXX")
+    (cd "$objects" && xcrun clang "${flags[@]}" -DWEBP_USE_THREAD -I "$codec/include" -I "$codec/webp" -I "$codec/lcms" -I "$codec/tiff" -I "$codec/jpeg" \
+        -c "$codec"/*.c "$codec"/webp/src/{dec,demux,dsp,utils}/*.c "$codec"/{lcms,tiff,jpeg,jpeg/wrapper,openjpeg}/*.c &&
+        xcrun libtool -static -o ../../libCImageCodec.a ./*.o && rm -- ./*.o)
     rmdir "$objects"
     xcrun clang++ "${flags[@]}" -std=c++17 -DHAVE_CORETEXT -I "$root/CHarfBuzz/include" \
         -c "$root/CHarfBuzz/upstream/harfbuzz.cc" -o "$out/CHarfBuzz.o"
@@ -48,7 +46,7 @@ build_ebook_modules() {
     shift
     mkdir -p "$out"
     build_reader_hb_dependencies "$out" "$@"
-    ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" "$out/libCRasterCodec.a" -lz -lc++ -licucore -framework CoreText -framework CoreGraphics)
+    ebook_flags=(-I "$out" "$out/CHarfBuzz.o" "$out/CTextBoundary.o" "$out/libCImageCodec.a" -lz -lc++ -licucore -framework CoreText -framework CoreGraphics)
     local package
     for module in GraphicsCore GraphicsCoreCG GraphicsCoreHB GraphicsCoreHBCG CSS SwiftMathCore SwiftMath SVG SVGHBText; do
         case "$module" in

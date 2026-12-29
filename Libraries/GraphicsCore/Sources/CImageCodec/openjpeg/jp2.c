@@ -1189,7 +1189,7 @@ static OPJ_BOOL opj_jp2_read_pclr(opj_jp2_t *jp2,
     opj_read_bytes(p_pclr_header_data, &l_value, 1);    /* NPC */
     ++p_pclr_header_data;
     nr_channels = (OPJ_UINT16) l_value;
-    /* CRasterCodec: bound expanded image planes before palette allocation. */
+    /* CImageCodec: bound expanded image planes before palette allocation. */
     if (nr_channels > 4U) {
         return OPJ_FALSE;
     }

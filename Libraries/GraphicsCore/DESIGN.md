@@ -8,7 +8,7 @@
 
 ## 包边界
 
-包提供五个独立产品及同名 Target。GraphicsCore 公开接口使用 Swift 标准库及 Foundation 的 Data，通过内部 CRasterCodec 解码图像。源码按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
+包提供五个独立产品及同名 Target。GraphicsCore 公开接口使用 Swift 标准库及 Foundation 的 Data，通过内部 CImageCodec 解码图像。源码按 Color、Geometry、Paint、Image、Resource、Font、Text、TextMapping、TextGeometry 分目录。GraphicsCoreCG → GraphicsCore、CoreGraphics，集中管理 Apple 图形类型转换。GraphicsCoreCT 在这两个 Target 之上提供字体和文字桥接。公共值不可变、Sendable，无设备、缓存和全局颜色环境。下表也是九包的目标依赖清单，每行列直接本地包依赖。
 
 GraphicsCoreHBCG 集中提供 [CGFont 桥接](Sources/GraphicsCoreHBCG/FontBridge.swift)。GraphicsCoreHB 提供字体数据和身份，PDF 搜索字体与可见绘制字体分别解析。字体族映射通过 synthesizeBold 显式控制合成粗体，默认关闭。
 
