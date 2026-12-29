@@ -284,6 +284,8 @@ for mode in none low full; do
     "$bin/PDFAPIClient" "$protected" --permissions > "$protected.actual"
     diff -u "$protected.reference" "$protected.actual"
 done
+"$bin/NativeViewClient" --denied "$out/access-none.pdf"
+echo "Verified PDF view copy and print permission notifications"
 for writer in PDFKitReference PDFAPIClient; do
     "$bin/$writer" "$out/burn-$writer.pdf" --write-options
     "$bin/PDFAPIClient" "$out/burn-$writer.pdf" --write-options --verify

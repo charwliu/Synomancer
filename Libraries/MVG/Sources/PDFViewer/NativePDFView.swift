@@ -13,6 +13,10 @@ public typealias PDFEdgeInsets = UIEdgeInsets
 public enum PDFDisplayDirection: Int, Sendable { case vertical, horizontal }
 
 extension Notification.Name {
+    public static let PDFViewAnnotationWillHit = Self("PDFViewAnnotationWillHit")
+    public static let PDFViewAnnotationHit = Self("PDFViewAnnotationHit")
+    public static let PDFViewCopyPermission = Self("PDFViewCopyPermission")
+    public static let PDFViewPrintPermission = Self("PDFViewPrintPermission")
     public static let PDFViewDocumentChanged = Self("PDFViewChangedDocument")
     public static let PDFViewPageChanged = Self("PDFViewChangedPage")
     public static let PDFViewVisiblePagesChanged = Self("PDFViewVisiblePagesChanged")
@@ -652,7 +656,9 @@ private final class PDFScroller: UIScrollView {
         case .find: delegate?.pdfViewPerformFind?(self)
         case .goToPage: delegate?.pdfViewPerformGo?(toPage: self)
         #if os(macOS)
-        case .print: delegate?.pdfViewPerformPrint?(self)
+        case .print:
+            if document?.allowsPrinting == false { post(.PDFViewPrintPermission) }
+            else { delegate?.pdfViewPerformPrint?(self) }
         #endif
         default: break
         }
@@ -685,19 +691,41 @@ private final class PDFScroller: UIScrollView {
 
     private var selectionAnchor: (PDFPage, CGPoint, PDFSelectionGranularity)?
 
+    private func reportHit(_ name: Notification.Name, mark: PDFAnnotation, page: PDFPage) -> Bool {
+        guard let document, page.document === document else { return false }
+        NotificationCenter.default.post(name: name, object: self,
+                                        userInfo: ["PDFAnnotation": mark, "PDFPage": page])
+        // Observers can synchronously close the document or remove the target.
+        return self.document === document && page.document === document && mark.page === page
+            && page.displaysAnnotations && mark.shouldDisplay && !isInMarkupMode
+    }
+
+    private func canActivate(_ mark: PDFAnnotation) -> Bool {
+        mark.action != nil && (mark.type == "Link" ||
+            (mark.type == "Widget" && mark.widgetControlType == .pushButtonControl && !mark.isReadOnly))
+    }
+
     private func activate(at location: CGPoint, clicks: Int) {
         guard !isInMarkupMode, let page = page(for: location, nearest: false) else { return }
         let point = convert(location, to: page)
-        if page.displaysAnnotations, let annotation = page.annotation(at: point),
-           annotation.type == "Link" || (annotation.type == "Widget" && annotation.widgetControlType == .pushButtonControl && !annotation.isReadOnly),
-           annotation.shouldDisplay, annotation.action != nil {
+        if page.displaysAnnotations, let annotation = page.annotation(at: point), annotation.shouldDisplay {
+            guard reportHit(.PDFViewAnnotationWillHit, mark: annotation, page: page) else { return }
             #if os(macOS)
-            pressed = annotation
-            updatePress(annotation, inside: true)
+            pendingHit = annotation
+            if canActivate(annotation) {
+                pressed = annotation
+                updatePress(annotation, inside: true)
+                return
+            }
             #else
-            if let action = annotation.action { perform(action) }
+            guard reportHit(.PDFViewAnnotationHit, mark: annotation, page: page) else { return }
+            if canActivate(annotation), let action = annotation.action {
+                perform(action)
+                return
+            }
             #endif
-        } else if document?.allowsCopying == true {
+        }
+        if document?.allowsCopying == true {
             let granularity: PDFSelectionGranularity = clicks >= 3 ? .line : (clicks == 2 ? .word : .character)
             selectionAnchor = (page, point, granularity)
             switch granularity {
@@ -718,6 +746,26 @@ private final class PDFScroller: UIScrollView {
     #if os(macOS)
     open override var acceptsFirstResponder: Bool { true }
 
+    open override func printView(_ sender: Any?) {
+        print(with: .shared, autoRotate: true)
+    }
+
+    open func print(with printInfo: NSPrintInfo, autoRotate: Bool) {
+        print(with: printInfo, autoRotate: autoRotate, pageScaling: .pageScaleNone)
+    }
+
+    open func print(with printInfo: NSPrintInfo, autoRotate: Bool, pageScaling: PDFPrintScalingMode) {
+        guard let document else { return }
+        guard document.allowsPrinting else { post(.PDFViewPrintPermission); return }
+        guard let operation = document.printOperation(for: printInfo, scalingMode: pageScaling,
+                                                      autoRotate: autoRotate) else { return }
+        if let title = delegate?.pdfViewPrintJobTitle?(self) { operation.jobTitle = title }
+        guard document === self.document else { return }
+        operation.printPanel.options.insert(.showsPageRange)
+        operation.run()
+    }
+
+    private var pendingHit: PDFAnnotation?
     private var pressed: PDFAnnotation?
 
     private func updatePress(_ mark: PDFAnnotation, inside: Bool) {
@@ -731,12 +779,13 @@ private final class PDFScroller: UIScrollView {
     private func cancelPress() {
         if let pressed { updatePress(pressed, inside: false) }
         pressed = nil
+        pendingHit = nil
     }
 
     private func insidePress(_ mark: PDFAnnotation, event: NSEvent) -> Bool {
         let location = convert(event.locationInWindow, from: nil as NSView?)
         guard !isInMarkupMode, bounds.contains(location), let page = page(for: location, nearest: false),
-              mark.page === page, page.displaysAnnotations, !mark.isReadOnly else { return false }
+              mark.page === page, page.displaysAnnotations, mark.shouldDisplay else { return false }
         return page.annotation(at: convert(location, to: page)) === mark
     }
 
@@ -759,10 +808,12 @@ private final class PDFScroller: UIScrollView {
 
     open override func mouseUp(with event: NSEvent) {
         selectionAnchor = nil
-        guard let pressed else { return }
-        let action = insidePress(pressed, event: event) ? pressed.action : nil
+        let target = pendingHit
+        let actionable = pressed != nil
         cancelPress()
-        if let action { perform(action) }
+        guard let target, let page = target.page, insidePress(target, event: event),
+              reportHit(.PDFViewAnnotationHit, mark: target, page: page) else { return }
+        if actionable, canActivate(target), let action = target.action { perform(action) }
     }
     #else
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
@@ -800,14 +851,18 @@ private final class PDFScroller: UIScrollView {
     #if os(macOS)
     open override func selectAll(_ sender: Any?) { currentSelection = document?.selectionForEntireDocument }
     @objc open func copy(_ sender: Any?) {
-        guard document?.allowsCopying == true, let string = currentSelection?.string else { return }
+        guard let document else { return }
+        guard document.allowsCopying else { post(.PDFViewCopyPermission); return }
+        guard let string = currentSelection?.string else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(string, forType: .string)
     }
     #else
     open override func selectAll(_ sender: Any?) { currentSelection = document?.selectionForEntireDocument }
     open override func copy(_ sender: Any?) {
-        guard document?.allowsCopying == true, let string = currentSelection?.string else { return }
+        guard let document else { return }
+        guard document.allowsCopying else { post(.PDFViewCopyPermission); return }
+        guard let string = currentSelection?.string else { return }
         UIPasteboard.general.string = string
     }
     #endif

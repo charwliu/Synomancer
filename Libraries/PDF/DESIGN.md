@@ -319,13 +319,13 @@ func addCallout(to page: PDFPage) throws {
 
 以本机 macOS 和 iPhoneOS SDK，arm64 macOS 14 和 iOS 17 部署目标导出 `PDFKit`、`PDFCore` 和 `PDFViewer` 的 Swift 符号图。按路径筛选候选缺口后，使用同一段调用分别编译。符号图里的重载、继承及导入名称可能不同，不能按路径统计行为覆盖率。macOS SDK 导出报告 `NSAccessibilityElement` 歧义，辅助功能声明仍需单独核查。iPad 仅编译。
 
-在两平台分别构建 PDFViewer Release 后，运行 [接口清单脚本](../../Tests/audit-pdf-swift-api.py)。两个参数分别指向 `xcodebuild -derivedDataPath` 使用的目录。输出保留 SDK 声明、可用性、符号标识与自研模块中的全部同路径候选，区分重载。脚本还对系统与自研模块分别执行 Swift 6 选区、批注和页面代理客户端的类型检查，不启动应用。
+在两平台分别构建 PDFViewer Release 后，运行 [接口清单脚本](../../Tests/audit-pdf-swift-api.py)。两个参数分别指向 `xcodebuild -derivedDataPath` 使用的目录。输出保留 SDK 声明、可用性、符号标识与自研模块中的全部同路径候选，区分重载。脚本还对系统与自研模块分别执行 Swift 6 选区、批注、页面代理、通知和打印客户端的类型检查，不启动应用。
 
 ```sh
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 191 条没有同路径候选。iOS 记录 601 条，其中 75 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查批注命中通知和复制、打印权限通知。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 185 条没有同路径候选。iOS 记录 601 条，其中 71 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查批注高亮模式、线端样式及边框字典。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -364,6 +364,12 @@ python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived
 `PDFThumbnailView.pdfView` 弱引用主视图，选中当前物理页并在导航后滚动到该页。默认缩略图为 80 × 100 点。只为可见行或列保留图像，复用主视图已注册的 Metal 驱动和 `PDFPage.thumbnail(of:for:)`。通过 `annotationsChanged(on:)` 更新对应页的缩略图，即使该页当前不在主视口内。更换文档、页序或显示框后重新生成可见项。
 
 macOS 默认单列，`maximumNumberOfColumns = 0` 自动适配可用宽度。可选的 Shift 连选、Command 切换选中和拖动重排沿用页面对象身份。拖动只在允许组装文档时调用 `applyPageOrder`，成功后发送 `.PDFThumbnailViewDocumentEdited`，保存由调用方负责。macOS 对照客户端验证属性、翻页联动，独立侧还模拟点击、多选、拖动、保存重开及非当前页的批注增删。iPad 支持横排、竖排和 `contentInset`，仅做编译验证。
+
+### 视图命中、复制与打印
+
+`PDFView` 使用 SDK 的四个通知名称。macOS 按下可见批注时发送 `PDFViewAnnotationWillHit`，在同一批注内松开后、执行动作前发送 `PDFViewAnnotationHit`。拖出后在外面松开或切换文档会取消命中。iPad 轻点时依次发送，当前仅验证编译。两条通知的对象均为视图，项目在 `userInfo` 中用 `PDFAnnotation` 和 `PDFPage` 字符串键提供目标。观察者可同步关闭文档，此时不再执行旧动作。系统 PDFKit 离屏点击探针没有收到这两条通知，触发顺序和附带信息仅验证了自研行为。
+
+复制或打印被权限拒绝时分别发送 `PDFViewCopyPermission` 和 `PDFViewPrintPermission`，拒绝后不写入剪贴板、不提交打印作业。macOS 的 `printView(_:)` 和两个 `print(with:autoRotate:)`、`print(with:autoRotate:pageScaling:)` 重载通过文档打印操作处理页范围、旋转、缩放和代理标题。省略缩放参数等同 `.pageScaleNone`。命名打印动作仅在权限允许时交给代理。回归测试检查加密文档的四个拒绝入口和默认缩放转发，未向打印机发送作业。
 
 ### 页面子类与解锁通知
 

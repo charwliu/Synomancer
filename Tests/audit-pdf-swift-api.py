@@ -34,6 +34,12 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
 
 @available(macOS 15, iOS 18, *)
 @MainActor func check(_ document: PDFDocument, _ first: PDFPage, _ last: PDFPage, _ view: PDFView) {
+    let _: [Notification.Name] = [.PDFViewAnnotationWillHit, .PDFViewAnnotationHit,
+                                  .PDFViewCopyPermission, .PDFViewPrintPermission]
+    #if os(macOS)
+    view.print(with: .shared, autoRotate: true)
+    view.print(with: .shared, autoRotate: false, pageScaling: .pageScaleToFit)
+    #endif
     let _: AnyClass = document.pageClass
     let point = CGPoint(x: 3, y: 4)
     let _: PDFAreaOfInterest = view.areaOfInterest(for: point)

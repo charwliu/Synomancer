@@ -76,6 +76,40 @@ extension Overlays: PDFPageOverlayViewProvider {}
     }
 }
 
+#if !REFERENCE_PDFKIT
+@MainActor private final class PrintProbe: PDFView {
+    var calls = 0
+    override func print(with printInfo: NSPrintInfo, autoRotate: Bool, pageScaling: PDFPrintScalingMode) {
+        precondition(!autoRotate && pageScaling == .pageScaleNone)
+        calls += 1
+    }
+}
+#endif
+
+@MainActor private final class ViewObserver: NSObject {
+    weak var owner: PDFView?
+    var names = [Notification.Name]()
+    var closeOn: Notification.Name?
+    init(_ view: PDFView) {
+        owner = view
+        super.init()
+        for name in [Notification.Name.PDFViewAnnotationWillHit, .PDFViewAnnotationHit,
+                     .PDFViewCopyPermission, .PDFViewPrintPermission] {
+            NotificationCenter.default.addObserver(self, selector: #selector(receive(_:)), name: name, object: view)
+        }
+    }
+    @objc func receive(_ event: Notification) {
+        precondition(event.object as? PDFView === owner)
+        if event.name == .PDFViewAnnotationWillHit || event.name == .PDFViewAnnotationHit {
+            let mark = event.userInfo?["PDFAnnotation"] as! PDFAnnotation
+            let page = event.userInfo?["PDFPage"] as! PDFPage
+            precondition(mark.page === page && page.document === owner?.document)
+        }
+        names.append(event.name)
+        if event.name == closeOn { owner?.document = nil }
+    }
+}
+
 @MainActor private final class ThumbnailObserver: NSObject {
     var edits = 0
     @objc func edited(_ event: Notification) { edits += 1 }
@@ -196,6 +230,8 @@ extension Overlays: PDFPageOverlayViewProvider {}
                 eventNumber: 0, clickCount: 1, pressure: 1)!
         }
         let reset = savedPage.annotations.first { $0.fieldName == "Clear" }!
+        let observer = ViewObserver(view)
+        defer { NotificationCenter.default.removeObserver(observer) }
         let outside = CGPoint(x: -10, y: -10)
         view.mouseDown(with: event(.leftMouseDown, at: point))
         precondition(reset.isHighlighted)
@@ -205,17 +241,46 @@ extension Overlays: PDFPageOverlayViewProvider {}
         precondition(reset.isHighlighted)
         view.mouseUp(with: event(.leftMouseUp, at: outside))
         precondition(!reset.isHighlighted)
+        precondition(observer.names == [.PDFViewAnnotationWillHit])
         precondition(savedPage.annotations.first { $0.fieldName == "One" }!.widgetStringValue == "edited")
+        observer.closeOn = .PDFViewAnnotationHit
+        view.mouseDown(with: event(.leftMouseDown, at: point))
+        view.mouseUp(with: event(.leftMouseUp, at: point))
+        precondition(view.document == nil && !reset.isHighlighted)
+        precondition(savedPage.annotations.first { $0.fieldName == "One" }!.widgetStringValue == "edited")
+        observer.closeOn = nil
+        observer.names.removeAll()
+        view.document = saved
+        view.layoutDocumentView()
         view.mouseDown(with: event(.leftMouseDown, at: point))
         view.mouseUp(with: event(.leftMouseUp, at: point))
         precondition(!reset.isHighlighted)
         precondition(savedPage.annotations.first { $0.fieldName == "One" }!.widgetStringValue == "default")
         precondition(savedPage.annotations.first { $0.fieldName == "Two" }!.widgetStringValue == "edited")
+        precondition(observer.names == [.PDFViewAnnotationWillHit, .PDFViewAnnotationHit])
         let currentButton = savedPage.annotations.first { $0.fieldName == "Clear" }!
         view.mouseDown(with: event(.leftMouseDown, at: point))
         precondition(currentButton.isHighlighted)
         view.document = nil
         precondition(!currentButton.isHighlighted)
+        view.mouseUp(with: event(.leftMouseUp, at: point))
+        precondition(observer.names.last == .PDFViewAnnotationWillHit)
+        view.document = saved
+        view.layoutDocumentView()
+        observer.names.removeAll()
+        observer.closeOn = .PDFViewAnnotationWillHit
+        view.mouseDown(with: event(.leftMouseDown, at: point))
+        view.mouseUp(with: event(.leftMouseUp, at: point))
+        precondition(view.document == nil && !currentButton.isHighlighted)
+        precondition(observer.names == [.PDFViewAnnotationWillHit])
+        observer.closeOn = nil
+        observer.names.removeAll()
+        view.document = saved
+        view.layoutDocumentView()
+        let field = view.convert(CGPoint(x: 50, y: 50), from: savedPage)
+        view.mouseDown(with: event(.leftMouseDown, at: field))
+        view.mouseUp(with: event(.leftMouseUp, at: field))
+        precondition(observer.names == [.PDFViewAnnotationWillHit, .PDFViewAnnotationHit])
         #endif
         for names: [String]? in [nil, [], ["One"]] {
             for include in [true, false] {
@@ -448,6 +513,33 @@ extension Overlays: PDFPageOverlayViewProvider {}
 
     @MainActor static func main() {
         _ = NSApplication.shared
+        precondition(Notification.Name.PDFViewAnnotationWillHit.rawValue == "PDFViewAnnotationWillHit")
+        precondition(Notification.Name.PDFViewAnnotationHit.rawValue == "PDFViewAnnotationHit")
+        precondition(Notification.Name.PDFViewCopyPermission.rawValue == "PDFViewCopyPermission")
+        precondition(Notification.Name.PDFViewPrintPermission.rawValue == "PDFViewPrintPermission")
+        #if !REFERENCE_PDFKIT
+        let probe = PrintProbe(frame: .zero)
+        probe.print(with: .shared, autoRotate: false)
+        precondition(probe.calls == 1)
+        if CommandLine.arguments.contains("--denied") {
+            let doc = PDFDocument(url: URL(fileURLWithPath: CommandLine.arguments.last!))!
+            precondition(doc.unlock(withPassword: "reader") && !doc.allowsCopying && !doc.allowsPrinting)
+            let view = PDFView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+            view.document = doc
+            let observer = ViewObserver(view)
+            defer { NotificationCenter.default.removeObserver(observer) }
+            let listener = LinkListener()
+            view.delegate = listener
+            view.copy(nil)
+            view.printView(nil)
+            view.print(with: .shared, autoRotate: false)
+            view.print(with: .shared, autoRotate: true, pageScaling: .pageScaleToFit)
+            view.perform(PDFActionNamed(name: .print))
+            precondition(observer.names == [.PDFViewCopyPermission] + Array(repeating: .PDFViewPrintPermission, count: 4))
+            precondition(listener.requests.isEmpty && NSPrintOperation.current == nil)
+            return
+        }
+        #endif
         if CommandLine.arguments.contains("--rows") { checkRows(); return }
         checkAreas()
         checkReset()
