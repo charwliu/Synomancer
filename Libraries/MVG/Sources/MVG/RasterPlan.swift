@@ -354,11 +354,11 @@ extension RasterPlan {
         var preciseInputs = Set<Int>()
         for index in layer.filters.indices.reversed() where layer.filterInputs[index] == nil {
             switch layer.filters[index] {
-            // A shadow composites the saved foreground over a tinted
-            // copy of its own alpha. Rounding either operand to bytes
-            // before source-over changes fractional edge coverage.
-            case .blend(let foreground, _, _, true):
-                preciseInputs.insert(foreground)
+            // Shadows always retain both inputs. For ordinary blends,
+            // propagate a downstream precision request through both the
+            // saved operand and the current one, including named aliases.
+            case .blend(let saved, _, _, let savedIsFront) where savedIsFront || preciseInputs.contains(index):
+                preciseInputs.insert(saved)
                 preciseInputs.insert(index - 1)
             case .displace(let pass, _):
                 // Map values are coordinates. Even a half-LSB rounding error

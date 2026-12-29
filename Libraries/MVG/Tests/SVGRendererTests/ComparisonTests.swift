@@ -9079,6 +9079,46 @@ extension ComparisonTests {
         XCTAssertLessThanOrEqual(peak, 1)
     }
 
+    func testBlendFeedingArithmeticPrecision() async throws {
+        for mode in ["multiply", "screen"] {
+            for reversed in [false, true] {
+                let inputs = reversed ? #"in="half" in2="SourceGraphic""# : #"in="SourceGraphic" in2="half""#
+                let drawing = try scene("""
+                <svg width="384" height="12">
+                  <linearGradient id="g">
+                    <stop stop-color="red" stop-opacity="0"/>
+                    <stop offset="1" stop-color="red"/>
+                  </linearGradient>
+                  <filter id="f" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+                    <feFlood flood-color="magenta" flood-opacity=".5" result="half"/>
+                    <feBlend \(inputs) mode="\(mode)" result="mixed"/>
+                    <feComposite operator="arithmetic" in="mixed" in2="SourceAlpha" k2="4" k4="-1.75"/>
+                  </filter>
+                  <rect width="384" height="12" fill="url(#g)" filter="url(#f)"/>
+                </svg>
+                """)
+                let label = "blend-arithmetic-\(mode)-\(reversed)"
+                let bytes = try await compare(drawing, label: label)
+                var peak = [0, 0, 0, 0]
+                func byte(_ v: Double) -> Int { Int((255 * min(1, max(0, v))).rounded()) }
+                for x in 0..<384 {
+                    let t = (Double(x) + 0.5) / 384
+                    // Red covers the union. Only multiply removes blue from the overlap.
+                    let alpha = byte(0.25 + 2*t)
+                    let blue = byte(mode == "multiply" ? 0.25 - 2*t : 0.25)
+                    let expected = [alpha, 0, blue, alpha]
+                    for y in 0..<12 {
+                        for c in 0..<4 {
+                            peak[c] = max(peak[c], abs(Int(bytes[4 * (y * 384 + x) + c]) - expected[c]))
+                        }
+                    }
+                }
+                print("\(label) peak=\(peak)")
+                XCTAssertEqual(peak, [0, 0, 0, 0], label)
+            }
+        }
+    }
+
     func testArithmeticGradientPrecision() async throws {
         // Both operand orders produce the same premultiplied red and alpha.
         // The flood has exactly half coverage before storage.

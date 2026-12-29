@@ -2012,6 +2012,37 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkW3CBlend(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected blend image size") }
+        // Opaque blue over half-green, then element opacity 0.5. In the
+        // middle group the blue and yellow are already half-transparent.
+        let bands: [SIMD4<Double>] = [
+            .init(0, 0, 1, 0.5), .init(0, 0, 0.5, 0.5),
+            .init(0, 1.0/3, 1.0/3, 0.75), .init(1.0/3, 1, 0, 0.75),
+            .init(0, 0.5, 1, 0.5), .init(0, 0, 0.5, 0.5), .init(0, 0.5, 1, 0.5)
+        ]
+        for (band, color) in bands.enumerated() {
+            let expected = (0..<4).map { c -> Int in
+                let v = color[c]
+                let encoded = v == 0 ? 0 : 1.055 * pow(v, 1 / 2.4) - 0.055
+                return Int(((c == 3 ? 1 : encoded) * color.w * 255).rounded())
+            }
+            var peak = [0, 0, 0, 0]
+            // At 3x scale the background bitmap ends at x=420 and the
+            // rectangles at x=450. The full PNG comparison includes both.
+            for y in (30 + 39*band)..<(60 + 39*band) {
+                for x in 420..<450 {
+                    for c in 0..<4 {
+                        let i = 4 * (y * 480 + x) + c
+                        peak[c] = max(peak[c], abs(Int(pixels[i]) - expected[c]))
+                    }
+                }
+            }
+            print("W3C blend band=\(band) peak=\(peak)")
+            XCTAssertLessThanOrEqual(peak.max() ?? 255, 1)
+        }
+    }
+
     private func checkW3CArithmetic(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected arithmetic image size") }
         // Identical reds cancel over lime. The second square retains half
@@ -2188,6 +2219,7 @@ extension ResvgSuiteTests {
                 try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
             }
+            if name == "filters-blend-01-b.svg" { checkW3CBlend(bytes) }
             if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
