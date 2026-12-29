@@ -3,6 +3,7 @@ import CoreText
 import PDFKit
 #else
 import PDFCore
+import GraphicsCoreCG
 #if os(macOS)
 import AppKit
 #else
@@ -759,6 +760,29 @@ extension ReaderPDFAnnotations {
         } else {
             annotation = PDFAnnotation(bounds: bounds, forType: subtype, withProperties: nil)
         }
+        #if !READER_LIBRARY_TESTS
+        // Store geometry on the base annotation as well as the drawing subclass.
+        // These properties use absolute, unrotated PDF points, unlike paths.
+        do {
+            if let callout = mark.callout?.attached(to: mark.bounds) {
+                let ending: PDFLineStyle = switch callout.ending {
+                case .none: .none
+                case .openArrow: .openArrow
+                case .closedArrow: .closedArrow
+                }
+                annotation.callout = try PDFCallout(textBounds: GraphicsCG.rect(mark.bounds),
+                                                    tip: GraphicsCG.point(callout.tip),
+                                                    knee: GraphicsCG.point(callout.knee),
+                                                    anchor: GraphicsCG.point(callout.attachment), ending: ending)
+            }
+            if let shape = mark.vertexShape {
+                annotation.vertices = try shape.points.map(GraphicsCG.point)
+            }
+            if mark.kind == .signature, let strokes = mark.paths {
+                annotation.signature = .handwritten(try strokes.map { try $0.map(GraphicsCG.point) })
+            }
+        } catch { return nil }
+        #endif
         if mark.isHandwrittenSignature {
             guard annotation.setValue(NSNumber(value: 1), forAnnotationKey: PDFAnnotationKey(rawValue: "/SynoSignType")) else { return nil }
         }
@@ -781,6 +805,10 @@ extension ReaderPDFAnnotations {
             if mark.signatureAppearance == nil {
                 annotation.border = border(width: mark.penStyle?.width ?? (mark.kind == .signature ? 1.8 : 2.2))
             }
+            #if !READER_LIBRARY_TESTS
+            // The handwritten setter has already populated relative InkList paths.
+            if mark.kind == .signature { break }
+            #endif
             for stroke in mark.paths ?? [] {
                 let path = AnnotationPath()
                 path.move(to: local(stroke[0], in: mark.bounds))
