@@ -162,6 +162,7 @@ final class PageFont {
         }
         let font: Dict
         var symbolic = false
+        var builtIn = false
         if simple {
             font = root
             if subtype == "Type3" {
@@ -182,9 +183,7 @@ final class PageFont {
                     CGPDFDictionaryGetInteger(descriptor, "Flags", &flags)
                 }
                 symbolic = flags & 0x24 == 4
-                guard symbolic || simpleNames != nil || (metricsOnly && stream(root, "ToUnicode") != nil) else {
-                    throw PDFUnsupported("TrueType built-in encoding")
-                }
+                builtIn = !has(root, "Encoding")
                 mappedOnly = true
             case nil where simpleNames != nil: mappedOnly = true
             case "MacExpertEncoding": mappedOnly = true
@@ -364,21 +363,28 @@ final class PageFont {
         darkFace = darkened?.fonts.first
         let face = try require(fonts.fonts.first, "embedded face")
         source = (fonts, face)
-        if symbolic {
-            // Use a single symbol block for the whole font. HarfBuzz also
-            // maps low bytes to F000 in Windows symbol cmaps. Do not use
-            // ToUnicode here: it describes text, not the glyph selection.
+        if symbolic || builtIn {
+            let cmap = try TrueTypeEncoding(bytes)
+            guard cmap != nil || symbolic else { throw PDFUnsupported("TrueType built-in encoding") }
+            // Use a single symbol block for the whole font. Only fall back
+            // to the face's nominal map for existing symbolic subsets without
+            // either PDF byte subtable. ToUnicode never selects outlines.
             // Prefer the block covering the most declared widths, but retain
             // out-of-range glyphs from that same block for MissingWidth.
             let codes = (0...255).filter { [simpleNames] in simpleNames?[$0] == nil }
             var bestCoverage = -1
-            for base in [0, 0xf000, 0xf100, 0xf200] {
+            for base in cmap?.symbol == false ? [0] : [0, 0xf000, 0xf100, 0xf200] {
                 var glyphs = [Int: UInt32]()
                 var coverage = 0
                 for code in codes {
-                    guard let scalar = Unicode.Scalar(base + code),
-                          let glyph = try? fonts.embeddedGlyph(face, scalar: scalar, index: 0) else { continue }
-                    glyphs[code] = glyph.value
+                    if let cmap {
+                        guard let gid = try cmap.glyph(base + code) else { continue }
+                        glyphs[code] = gid
+                    } else {
+                        guard let scalar = Unicode.Scalar(base + code),
+                              let glyph = try? fonts.embeddedGlyph(face, scalar: scalar, index: 0) else { continue }
+                        glyphs[code] = glyph.value
+                    }
                     if widths[code] != nil { coverage += 1 }
                 }
                 if coverage > bestCoverage || (coverage == bestCoverage && glyphs.count > builtInGlyphs.count) {

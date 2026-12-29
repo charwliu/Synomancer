@@ -266,6 +266,14 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
+mac_map = Path(sys.argv[1]) / "mac-byte-map.pdf"
+raw = subprocess.check_output(["qpdf", "--json", str(mac_map)])
+assert b'"/FontFile2"' in raw and b'"/ToUnicode"' in raw, mac_map
+if shutil.which("pdftotext"):
+    text = subprocess.check_output(["pdftotext", "-enc", "UTF-8", str(mac_map), "-"])
+    assert text.strip() == b"YX", text
+print("Verified edited TrueType byte encoding with a separate ToUnicode stream")
+
 agl = Path(sys.argv[1]) / "agl-edited.pdf"
 raw = subprocess.check_output(["qpdf", "--json", str(agl)])
 assert all(key in raw for key in (b'"/alpha"', b'"/beta"', b'"/gamma"', b'"/FontFile2"')), agl

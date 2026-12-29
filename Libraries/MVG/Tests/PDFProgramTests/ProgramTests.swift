@@ -6965,13 +6965,14 @@ final class ProgramTests: XCTestCase {
         let tables = stride(from: 12, to: 12 + 16 * read(4, 2), by: 16)
         let record = try XCTUnwrap(tables.first { read($0, 4) == 0x636d6170 })
         let start = read(record + 8, 4)
-        func sample(_ prefix: Int, unicode: Bool, encoding: String = "", partial: Bool = false) -> Data {
+        func sample(_ prefix: Int, unicode: Bool, encoding: String = "", partial: Bool = false,
+                    flags: Int = 4, custom: [UInt8]? = nil) -> Data {
             // The symbol cmap maps byte codes A/B to the outlines of B/C.
             // The PDF text layer deliberately uses unrelated characters X/Y.
             let words = [0, 1, 3, 0, 0, 12,
                          4, 32, 0, 4, 4, 1, 0, prefix + 66, 65535, 0,
                          prefix + 65, 65535, (37 - prefix - 65) & 65535, 1, 0, 0]
-            let cmap = words.flatMap { [UInt8($0 >> 8), UInt8(truncatingIfNeeded: $0)] }
+            let cmap = custom ?? words.flatMap { [UInt8($0 >> 8), UInt8(truncatingIfNeeded: $0)] }
             var font = arial
             font.replaceSubrange(start..<(start + cmap.count), with: cmap)
             let text = "2 beginbfchar <41> <0058> <42> <0059> endbfchar"
@@ -6981,7 +6982,7 @@ final class ProgramTests: XCTestCase {
                     << /Type /Font /Subtype /TrueType /BaseFont /ArialMT /FirstChar 65
                     \(partial ? "/LastChar 65 /Widths [600]" : "/LastChar 66 /Widths [600 600]")
                     \(encoding) \(unicode ? "/ToUnicode 11 0 R" : "")
-                    /FontDescriptor << /Type /FontDescriptor /FontName /ArialMT /Flags 4 /MissingWidth 600 /FontBBox [-665 -325 2000 1040]
+                    /FontDescriptor << /Type /FontDescriptor /FontName /ArialMT /Flags \(flags) /MissingWidth 600 /FontBBox [-665 -325 2000 1040]
                     /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 /FontFile2 7 0 R >> >>
                     """,
                     "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream"
@@ -7014,6 +7015,46 @@ final class ProgramTests: XCTestCase {
             if prefix == 0xf000, let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
                 try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("symbol-ttf.pdf"))
             }
+        }
+        func words(_ values: [Int]) -> [UInt8] {
+            values.flatMap { [UInt8($0 >> 8), UInt8(truncatingIfNeeded: $0)] }
+        }
+        // These Unicode and Macintosh subtables deliberately disagree. The
+        // Unicode subtable maps A/B to A/B while the PDF byte map gives B/C.
+        let unicode = words([4, 32, 0, 4, 4, 1, 0, 66, 65535, 0, 65, 65535, 65507, 1, 0, 0])
+        func dual(_ mac: [UInt8]) -> [UInt8] {
+            words([0, 2, 1, 0, 0, 20, 3, 1, 0, 20 + mac.count]) + mac + unicode
+        }
+        var bytes = [UInt8](repeating: 0, count: 256)
+        bytes[65] = 37
+        bytes[66] = 38
+        let mac0 = words([0, 262, 0]) + bytes
+        let mac6 = words([6, 14, 0, 65, 2, 37, 38])
+        let mac4 = words([4, 36, 0, 4, 4, 1, 0, 66, 65535, 0, 65, 65535, 1, 1, 4, 0, 36, 37])
+        let mac12 = words([12, 0, 0, 28, 0, 0, 0, 1, 0, 65, 0, 66, 0, 37])
+        let mac13 = words([13, 0, 0, 40, 0, 0, 0, 2, 0, 65, 0, 65, 0, 37, 0, 66, 0, 66, 0, 38])
+        for map in [mac0, mac4, mac6, mac12, mac13] {
+            let source = sample(0, unicode: false, flags: 32, custom: dual(map))
+            XCTAssertEqual(try program(source).glyphs.map { $0.id.value }, [37, 38])
+            XCTAssertEqual(try PDFReadingSnapshot(data: source).text(1).text, "BC")
+            let actual = try await pixels(source)
+            XCTAssertEqual(actual, expected)
+        }
+        let both = words([0, 2, 1, 0, 0, 20, 3, 0, 0, 34]) + mac6 + unicode
+        XCTAssertEqual(try program(sample(0, unicode: false, custom: both)).glyphs.map { $0.id.value }, [36, 37])
+        let mac = sample(0, unicode: true, flags: 32, custom: dual(mac0))
+        let macEditor = try PDFEditingDocument(data: mac)
+        let macRuns = try await macEditor.bodyRuns(page: 1)
+        try await macEditor.correct(XCTUnwrap(macRuns.first), text: "YX")
+        let savedMac = await macEditor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: savedMac).text(1).text, "YX")
+        XCTAssertEqual(try program(savedMac).glyphs.map { $0.id.value }, [38, 37])
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try savedMac.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mac-byte-map.pdf"))
+        }
+        for bad in [words([0, 6, 0]), words([6, 10, 0, 65, 65535]), words([12, 0, 0, 16, 0, 0, 0, 1]),
+                    words([4, 32, 0, 4, 4, 1, 0, 66, 65535, 0, 65, 65535, 1, 1, 65534, 0])] {
+            XCTAssertThrowsError(try program(sample(0, unicode: false, flags: 32, custom: dual(bad))))
         }
         XCTAssertEqual(try PDFReadingSnapshot(data: sample(0xf000, unicode: false)).text(1).text, "BC")
         XCTAssertThrowsError(try program(sample(0xf000, unicode: true, encoding: "/Encoding /Unknown")))

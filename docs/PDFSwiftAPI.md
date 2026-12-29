@@ -50,6 +50,7 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - 竖排识别 `WMode 1`，按 `DW2`、`W2` 计算每个字形的原点和纵向位移。搜索和选区沿列定位。替换较短的竖排正文会保留后续文字位置，超出原列长度的替换会被拒绝。移动竖排文字对象时，若同一行混排造成游标同时偏离两轴，无法安全恢复行矩阵时会拒绝写入。
 - 简单字体缺少对应的 `ToUnicode` 映射时，支持按 [Adobe 字形名规则](https://github.com/adobe-type-tools/agl-specification)解析 `Differences` 和内嵌字形名。识别点号后缀、下划线组合、`uni00660069` 这类连续的 BMP 码位和 `u1F600` 这类补充平面字符。保留单个 `uniXXXX` 的小写十六进制兼容性，以及专家字体中数字、小型大写等已有的文字映射。多字符字形在选区中保持完整。绘制 Type 3 字形时继续使用原始名称查找绘制程序。
 - `PDFCore/CMaps/glyphlist.txt` 随包提供 [Adobe Glyph List 2.0](https://github.com/adobe-type-tools/agl-aglfn)，共 4281 条。数据取自 TeX Live 2026 的原始文件，版权声明保留在文件头，许可全文见同目录 `Apache-2.0.txt`。
+- 内嵌简单 TrueType 省略 `Encoding` 时，先查字体内的 Windows 符号子表 (3, 0)，其次查 Macintosh Roman 子表 (1, 0)。支持 cmap 格式 0、4、6、12 和 13。Windows 符号表按声明字宽的覆盖情况选择 00、F0、F1 或 F2 前缀，Macintosh 表直接使用原始字节。即使有 Unicode 子表，绘制也按选定的字形编号取轮廓。提取时优先使用 `ToUnicode`，缺失时尝试字形名。两种字节表都不存在时，仅对已有的符号字体兼容路径保留 HarfBuzz 默认映射。
 - 内嵌简单 TrueType 和标准 Helvetica、Times、Courier 系列支持编码字典中的 `BaseEncoding` 和 `Differences`。已知字形名可通过 Unicode 字符表定位轮廓，内嵌字体还可按原始字形名查找。提取文字优先使用 `ToUnicode`，绘制时独立解析字形。TrueType 编码字典未指定基础编码时，仅解码显式映射的字符，不推测其余字符的编码。
 - 非标准的 Type 1 和 TrueType 简单字体未嵌入字体程序时，PDFCore 可通过 HBSystemFonts 按 PostScript 名匹配已安装字体。要求提供字体描述符、明确的基础编码和完整的字宽范围。字形使用本机轮廓，字符映射采用 PDF 的编码和 `Differences`，推进采用 PDF 字宽。编辑保存保留原字体引用，不把本机字体嵌入文件。跨设备显示仍取决于字体是否安装。仅有家族名、描述符名称冲突或嵌入程序损坏时不走此路径。
 - Type 1 和 TrueType 简单字体中，字符码超出宽度表范围时使用字体描述符的 `MissingWidth`，未提供时按 0 推进。文字定位、绘制和正文编辑使用同一宽度。字形仍须能通过原字体编码解析。符号字体的表外字形沿用同一映射区段。复合字体仍使用 `W` 和 `DW`。
