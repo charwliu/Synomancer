@@ -69,6 +69,7 @@ public actor PDFMetalDocument {
         let pixels: CGSize
         let annotations: AnnotationMode
         let displayZoom: CGFloat?
+        let excluding: Int?
     }
     private var last: (Key, CompiledScene)?
     private var prepared: PreparedScene?
@@ -170,7 +171,7 @@ public actor PDFMetalDocument {
 
     private func preparePage(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
                              pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
-                             displayZoom: CGFloat?) async throws -> PreparedScene {
+                             displayZoom: CGFloat?, excluding: Int? = nil) async throws -> PreparedScene {
         try Task.checkCancellation()
         guard annotations != .print || document.allowsPrinting else { throw PDFUnsupported("printing denied") }
         guard number > 0, number <= document.numberOfPages, let page = document.page(at: number) else {
@@ -183,7 +184,7 @@ public actor PDFMetalDocument {
         // Keep fixed-size notes at their nominal size in page points.
         let zoom = annotations == .screen ? (displayZoom ?? 1) : displayZoom
         let key = Key(page: number, box: box.rawValue, angle: rotation ?? page.rotationAngle,
-                      pixels: pixels, annotations: annotations, displayZoom: zoom)
+                      pixels: pixels, annotations: annotations, displayZoom: zoom, excluding: excluding)
         let bounds = CGRect(origin: .zero, size: pixels)
         let rect = region ?? bounds
         guard pixels.width > 0, pixels.height > 0, max(pixels.width, pixels.height) < 1e7,
@@ -208,7 +209,7 @@ public actor PDFMetalDocument {
             try Task.checkCancellation()
             let list = try autoreleasepool {
                 try Self.record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
-                                       annotations: annotations, displayZoom: zoom), pixels: pixels)
+                                       annotations: annotations, displayZoom: zoom, excludingAnnotation: excluding), pixels: pixels)
             }
             try Task.checkCancellation()
             scene = try await driverTask.value.compilePDF(list)
@@ -611,7 +612,7 @@ extension PDFMetalDocument {
     }
 
     package func annotationLayer(page number: Int, width: CGFloat, size: CGSize, displayScale: CGFloat,
-                                 previous: AnnotationLayer?, changedSlots: Set<Int>) async throws -> AnnotationLayer {
+                                 previous: AnnotationLayer?, changedSlots: Set<Int>, excluding: Int? = nil) async throws -> AnnotationLayer {
         guard let page = document.page(at: number), size.width > 0, size.height > 0,
               displayScale.isFinite, displayScale > 0 else { throw PDFUnsupported("annotation viewport") }
         let pixels = try pagePixels(width: width, size: size, annotations: .screen)
@@ -623,7 +624,7 @@ extension PDFMetalDocument {
         defer { releaseSnapshot() }
         try Task.checkCancellation()
         let program = try PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
-                                      annotations: .screen, displayZoom: zoom, appearancesOnly: true)
+                                      annotations: .screen, displayZoom: zoom, appearancesOnly: true, excludingAnnotation: excluding)
         // Multiply and other PDF blend modes must see the original backdrop.
         // Replay that composite only in the occupied windows, never into the body surface.
         let backdrop = program.commands.contains {
@@ -701,7 +702,7 @@ extension PDFMetalDocument {
                 let work: PreparedScene
                 if backdrop {
                     work = try await preparePage(page: number, pixels: pixels, region: region,
-                                                 annotations: .screen, displayZoom: zoom)
+                                                 annotations: .screen, displayZoom: zoom, excluding: excluding)
                 } else {
                     if scene == nil {
                         let list = try Self.record(program, pixels: pixels, opaque: false)

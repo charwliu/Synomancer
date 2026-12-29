@@ -8,8 +8,8 @@ import PDFObjectStore
 public struct PDFTextBoxStyle: Sendable {
     public enum Ending: String, Sendable { case none = "None", open = "OpenArrow", closed = "ClosedArrow" }
     public struct Ink: Sendable {
-        let color: PDFInkColor
-        let alpha: CGFloat
+        @_spi(PDFRendering) public let color: PDFInkColor
+        @_spi(PDFRendering) public let alpha: CGFloat
         public init(_ color: PDFInkColor, alpha: CGFloat = 1) {
             self.color = color
             self.alpha = alpha
@@ -17,15 +17,15 @@ public struct PDFTextBoxStyle: Sendable {
         var components: [CGFloat] { [color.r, color.g, color.b, alpha] }
         var rgb: String { get throws { try components.dropLast().map(numberString).joined(separator: " ") } }
     }
-    let font: String
-    let size: CGFloat
-    let rotation: Int
-    let ink, paper, border: Ink
-    let points: [CGPoint]
-    let ending: Ending
-    let width: CGFloat
-    let dash: [CGFloat]
-    let autoFit: Bool
+    @_spi(PDFRendering) public let font: String
+    @_spi(PDFRendering) public let size: CGFloat
+    @_spi(PDFRendering) public let rotation: Int
+    @_spi(PDFRendering) public let ink, paper, border: Ink
+    @_spi(PDFRendering) public let points: [CGPoint]
+    @_spi(PDFRendering) public let ending: Ending
+    @_spi(PDFRendering) public let width: CGFloat
+    @_spi(PDFRendering) public let dash: [CGFloat]
+    @_spi(PDFRendering) public let autoFit: Bool
 
     public init(font: String = "", size: CGFloat = 13, rotation: Int = 0,
                 ink: Ink = Ink(.init(red: 0, green: 0, blue: 0)), paper: Ink? = nil,
@@ -154,12 +154,52 @@ struct StyledText {
     }
 
     init(_ entry: Dict, text: String) throws {
-        let values = try numbers(list(entry, "SynomancerTextStyle"), 14)
+        let (frame, style, outer) = try Self.read(entry)
+        try self.init(text, frame: frame, style: style, map: .identity, existing: outer)
+    }
+
+    static func read(_ entry: Dict, pageMap: CGAffineTransform = .identity) throws -> (CGRect, PDFTextBoxStyle, CGRect) {
+        let values: [Double]
+        let font: String
+        if has(entry, "SynomancerTextStyle") {
+            values = try numbers(list(entry, "SynomancerTextStyle"), 14)
+            font = string(entry, "SynomancerFont", limit: 512) ?? ""
+        } else {
+            // Older authoring versions wrote standard DA/CL and a separate border tint.
+            guard has(entry, "DA"), !has(entry, "RC"), !has(entry, "DS"),
+                  !has(entry, "Q") || (try? integer(entry, "Q")) == 0,
+                  has(entry, "CL") || !has(entry, "RD") else { throw PDFUnsupported("complex text box") }
+            let info = try GeneratedAppearance.textStyle(entry)
+            font = info.font
+            let legacy = has(entry, "SynomancerText")
+            let color = try PDFInkColor.read(entry, key: "C")
+            var ink = info.color
+            if ink.count == 1 { ink = Array(repeating: ink[0], count: 3) }
+            if legacy, let color { ink = [color.r, color.g, color.b] }
+            guard ink.count == 3 else { throw PDFUnsupported("text color") }
+            var paper = [0.0, 0, 0, 0]
+            if !legacy, let color { paper = [color.r, color.g, color.b, 1] }
+            let stroke = try has(entry, "SynomancerBorderColor")
+                ? numbers(list(entry, "SynomancerBorderColor"), 4) : ink + [1]
+            var width: CGFloat = has(entry, "CL") ? 1 : 0
+            if let bs = dict(entry, "BS"), has(bs, "W") {
+                guard CGPDFDictionaryGetNumber(bs, "W", &width) else { throw PDFUnsupported("text border") }
+            }
+            guard has(entry, "CL") || width == 0 else { throw PDFUnsupported("bordered text box") }
+            var fields = [info.size]
+            fields.append(contentsOf: ink)
+            fields.append(1)
+            fields.append(contentsOf: paper)
+            fields.append(contentsOf: stroke)
+            fields.append(Double(width))
+            values = fields
+        }
         func ink(_ n: Int) -> PDFTextBoxStyle.Ink {
             .init(.init(red: values[n], green: values[n + 1], blue: values[n + 2]), alpha: values[n + 3])
         }
         let rect = try numbers(list(entry, "Rect"), 4)
         let outer = CGRect(x: rect[0], y: rect[1], width: rect[2] - rect[0], height: rect[3] - rect[1])
+        guard !outer.isEmpty else { throw PDFUnsupported("text bounds") }
         var frame = outer
         var points = [CGPoint](), dash = [CGFloat]()
         var ending = PDFTextBoxStyle.Ending.none
@@ -184,9 +224,13 @@ struct StyledText {
                 dash = try numbers(d, CGPDFArrayGetCount(d)).map { CGFloat($0) }
             }
         }
-        let style = try PDFTextBoxStyle(font: string(entry, "SynomancerFont", limit: 512) ?? "",
-            size: values[0], rotation: integer(entry, "Rotate"), ink: ink(1), paper: ink(5),
-            points: points, ending: ending, border: ink(9), width: values[13], dash: dash)
-        try self.init(text, frame: frame, style: style, map: .identity, existing: outer)
+        let inverse = pageMap.inverted()
+        let turn = Int((atan2(inverse.b, inverse.a) * 2 / .pi).rounded()) * 90
+        let angle = try has(entry, "Rotate") ? integer(entry, "Rotate") : 0
+        guard [0, 90, 180, 270].contains(angle) else { throw PDFUnsupported("rotation") }
+        let style = try PDFTextBoxStyle(font: font,
+            size: values[0], rotation: (angle - turn + 360) % 360, ink: ink(1), paper: ink(5),
+            points: points.map { $0.applying(pageMap) }, ending: ending, border: ink(9), width: values[13], dash: dash)
+        return (frame.applying(pageMap), style, outer)
     }
 }

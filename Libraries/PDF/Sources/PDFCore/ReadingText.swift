@@ -299,3 +299,47 @@ public struct PDFTextFragment: Sendable {
     public let text: String
     public let quads: [PDFTextQuad]
 }
+
+// Only presentation and new highlights use bands. Keep individual glyphs
+// for text extraction, hit testing, redaction and baseline decorations.
+extension PDFTextFragment {
+    @_spi(PDFRendering) public var highlightBands: [PDFTextQuad] {
+        var result = [PDFTextQuad]()
+        var band = CGRect.null
+        var anchor = CGRect.null
+        func flush() {
+            guard !band.isNull else { return }
+            result.append(.init(topLeft: band.origin, topRight: CGPoint(x: band.maxX, y: band.minY),
+                                bottomRight: CGPoint(x: band.maxX, y: band.maxY),
+                                bottomLeft: CGPoint(x: band.minX, y: band.maxY), visible: true))
+            band = .null
+            anchor = .null
+        }
+        for quad in quads {
+            let a = quad.topLeft, b = quad.topRight, c = quad.bottomRight, d = quad.bottomLeft
+            guard quad.visible, b.x > a.x, d.y > a.y,
+                  abs(a.y - b.y) < 0.01, abs(d.y - c.y) < 0.01,
+                  abs(a.x - d.x) < 0.01, abs(b.x - c.x) < 0.01 else {
+                flush()
+                result.append(quad)
+                continue
+            }
+            let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: d.y - a.y)
+            if !band.isNull {
+                // Compare against the tallest run, not the expanding union.
+                // This keeps subscripts from joining two successive lines.
+                let gap = max(box.minX - band.maxX, band.minX - box.maxX)
+                let overlap = min(anchor.maxY, box.maxY) - max(anchor.minY, box.minY)
+                let height = max(anchor.height, box.height)
+                if gap > height * 0.65 || overlap < min(anchor.height, box.height) * 0.45 ||
+                    abs(anchor.midY - box.midY) > height * 0.48 {
+                    flush()
+                }
+            }
+            if anchor.isNull || box.height > anchor.height { anchor = box }
+            band = band.union(box)
+        }
+        flush()
+        return result
+    }
+}

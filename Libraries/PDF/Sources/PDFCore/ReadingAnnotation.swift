@@ -138,6 +138,8 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let annotationColor: PDFInkColor?
     public let annotationOpacity: Double?
     public let annotationStroke: PDFAnnotationStroke?
+    @_spi(PDFRendering) public let textFrame: CGRect?
+    @_spi(PDFRendering) public let textStyle: PDFTextBoxStyle?
     @_spi(PDFRendering) public let signaturePaths: [[CGPoint]]
     @_spi(PDFRendering) public let stampName: String?
     @_spi(PDFRendering) public let stampRotation: Int?
@@ -404,10 +406,13 @@ extension PDFReadingDocument {
             let alpha = ink == nil ? nil : opacity("CA", default: kind == "Highlight" ? 0.32 : 1)
             let fill = PDFInteriorEdit.supported(kind) ? try? PDFInkColor.read(annotation, key: "IC") : nil
             let fillAlpha = fill == nil ? nil : opacity("ca", default: alpha ?? 1)
+            let styled = kind == "FreeText"
+                ? try? StyledText.read(annotation, pageMap: geometry.userToPage) : nil
             result.append(
                 .init(
                     id: index, kind: kind,
                     annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke,
+                    textFrame: styled?.0, textStyle: styled?.1,
                     signaturePaths: (try? signaturePaths()) ?? [],
                     stampName: kind == "Stamp" ? name(annotation, "Name") :
                         (signatureInk ? "Signature" : nil),

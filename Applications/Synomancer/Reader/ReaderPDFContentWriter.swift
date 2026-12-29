@@ -4,6 +4,12 @@ import CoreText
 import Foundation
 import ImageIO
 import PDFCore
+import PDFViewer
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 import class PDFRenderer.PDFMetalDocument
 
 indirect enum PDFAppearanceValue {
@@ -695,9 +701,54 @@ extension ReaderPDFBodyText {
         return (stripped, shows.first?.origin.y, bounds, remaining)
     }
 
+    static func inlineTarget(_ source: Data, index: Int, location: CGPoint) throws -> PDFViewerParagraph {
+        guard let document = PDFCore.PDFDocument(data: source), let page = document.page(at: index),
+              let ref = page.pageRef, page.rotation == 0 else { throw ReaderFailure.unsupportedPDFBodyText }
+        defer { withExtendedLifetime(document) {} }
+        let map = try PageGeometry(ref).userToPage
+        let point = location.applying(map.inverted())
+        let paragraph = paragraphs(on: page).first { $0.bounds.insetBy(dx: -1, dy: -1).contains(point) }
+        let selection = paragraph?.selection(at: point, on: page)
+        guard selection != nil || (paragraph == nil && Self.selection(at: point, on: page) == nil)
+        else { throw ReaderFailure.unsupportedPDFBodyText }
+        let original = selection?.source
+        var fontName: String?
+        var size: CGFloat = 13
+        var foreground: PDFInkColor?
+        if let first = selection?.lines.first {
+            if let attributes = first.attributedString, attributes.length > 0 {
+                #if os(macOS)
+                let font = attributes.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+                #else
+                let font = attributes.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
+                #endif
+                fontName = font?.fontName
+                size = min(144, max(4, font?.pointSize ?? 13))
+            }
+            if let color = try? PDFBodyTextShows(pageContent(ref), page: ref)
+                .line(near: first.bounds(for: page)).first?.foreground {
+                foreground = PDFInkColor(red: color.red, green: color.green, blue: color.blue)
+            }
+        }
+        return PDFViewerParagraph(text: original?.string ?? "", frame: paragraph?.bounds.applying(map),
+                                  font: fontName, size: size, color: foreground) { data, text, box, face, size, ink, alignment in
+            let style = ReaderPDFTextStyle(fontName: face.isEmpty ? nil : face, size: size,
+                foreground: .init(red: ink.r, green: ink.g, blue: ink.b, alpha: 1))
+            let edit = Edit(pageID: String(index), original: original, text: text,
+                            frame: box.applying(map.inverted()), style: style,
+                            alignment: Alignment(rawValue: alignment) ?? .left)
+            return try replacing(edit, on: index, source: data)
+        }
+    }
+
     static func write(_ edit: Edit, on index: Int, into file: URL) throws {
-        guard edit.isValid else { throw ReaderFailure.unsupportedPDFBodyText }
         let source = try Data(contentsOf: file, options: .mappedIfSafe)
+        let bytes = try replacing(edit, on: index, source: source)
+        if bytes != source { try bytes.write(to: file, options: .atomic) }
+    }
+
+    private static func replacing(_ edit: Edit, on index: Int, source: Data) throws -> Data {
+        guard edit.isValid else { throw ReaderFailure.unsupportedPDFBodyText }
         guard let document = PDFCore.PDFDocument(data: source), document.allowsDocumentChanges,
               let target = document.page(at: index), let pageRef = target.pageRef
         else { throw ReaderFailure.unsupportedPDFBodyText }
@@ -718,7 +769,7 @@ extension ReaderPDFBodyText {
         }
 
         let added = comparable(edit.text)
-        guard edit.original != nil || !added.isEmpty else { return }
+        guard edit.original != nil || !added.isEmpty else { return source }
         let generated = try added.isEmpty ? nil : typeset(edit, baseline: baseline, page: crop)
         var output = try IncrementalPDF(source: source)
         try output.replaceBodyContent(content, generated: generated, on: index)
@@ -740,7 +791,7 @@ extension ReaderPDFBodyText {
             }
             guard matched else { throw ReaderFailure.unsupportedPDFBodyText }
         }
-        try bytes.write(to: file, options: .atomic)
+        return bytes
     }
 
     static func pageContent(_ page: CGPDFPage) throws -> Data {

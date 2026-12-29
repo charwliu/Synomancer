@@ -262,6 +262,7 @@ struct ViewerRevision: Sendable {
     }
     var draft = ""
     var linkBox: (Int, CGRect)?
+    let inlineEdit = ViewerTextEditing()
     var textBox: (Int, CGRect)?
     var note: (Int, CGPoint)?
     var searchTask: Task<Void, Never>?
@@ -296,6 +297,8 @@ struct ViewerRevision: Sendable {
         note = nil
         linkBox = nil
         textBox = nil
+        inlineEdit.cancel()
+        inlineEdit.bodyMode = false
         selection = []
         hits = []
         error = nil
@@ -328,7 +331,7 @@ struct ViewerRevision: Sendable {
 
     func canClose(revision: UUID, discarding: Bool) -> Bool {
         current?.id == revision && !operation && active == nil && note == nil && linkBox == nil
-            && textBox == nil && (discarding || !dirty)
+            && inlineEdit.draft == nil && textBox == nil && (discarding || !dirty)
     }
 
     /// A confirmation belongs to the revision visible when it was presented.
@@ -555,7 +558,8 @@ struct ViewerRevision: Sendable {
         edit(
             fragments.map {
                 PDFEdit(
-                    page: $0.page, action: .markup(style, quads: $0.quads, color: color ?? style.defaultColor))
+                    page: $0.page, action: .markup(style, quads: style == .highlight ? $0.highlightBands : $0.quads,
+                                                   color: color ?? style.defaultColor))
             })
     }
 

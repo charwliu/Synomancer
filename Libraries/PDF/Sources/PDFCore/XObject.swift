@@ -314,13 +314,13 @@ extension Interpreter {
     /// Map a static normal appearance's transformed BBox into the annotation Rect.
     /// A page-level clip or color must not leak into the annotation layer.
     func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool, defaults: Dict?,
-                     displayZoom: CGFloat?, collectBounds: Bool) throws -> [Int: CGRect] {
+                     displayZoom: CGFloat?, collectBounds: Bool, excluding: Int?) throws -> [Int: CGRect] {
         var bounds = [Int: CGRect]()
         previewingAppearance = !printing && displayZoom != nil
         defer { previewingAppearance = false }
         let viewport = displayZoom.map { (geometry, $0) }
         guard CGPDFArrayGetCount(annotations) <= 4096 else { throw PDFUnsupported("annotation count") }
-        for i in 0..<CGPDFArrayGetCount(annotations) {
+        for i in 0..<CGPDFArrayGetCount(annotations) where i != excluding {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
             guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,

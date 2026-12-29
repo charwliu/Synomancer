@@ -435,7 +435,7 @@ private struct ViewerScroll: Equatable {
         if let item = model.active?.1 {
             return item.field == nil && item.kind != "Link" && usesReviewPanel
         }
-        return model.textBox != nil || stampTarget != nil
+        return model.inlineEdit.draft != nil || model.textBox != nil || stampTarget != nil
     }
 
     @ViewBuilder private func pageInspector(_ request: PageInspector) -> some View {
@@ -455,6 +455,12 @@ private struct ViewerScroll: Equatable {
 
     private var properties: AnyView? {
         if let inspector { return AnyView(pageInspector(inspector)) }
+        let edit = model.inlineEdit
+        if workspace != nil, edit.draft != nil || edit.bodyMode || (tools != nil && (tool == .freeText || tool == .callout) && !editingProperties) {
+            return AnyView(ViewerTextProperties(model: model, edit: edit,
+                callout: edit.draft == nil ? tool == .callout : !edit.points.isEmpty,
+                close: { choose(.scroll) }).accessibilityIdentifier("ReaderPDFAnnotationProperties"))
+        }
         if editingProperties {
             return AnyView(ScrollView { notePanel }.accessibilityIdentifier("ReaderPDFAnnotationProperties"))
         }
@@ -634,6 +640,14 @@ private struct ViewerScroll: Equatable {
         public let panelContent: (Panel, @escaping () -> Void) -> AnyView
     }
 
+    private var paragraphLookup: PDFViewerParagraph.Lookup?
+
+    public func paragraphEditor(_ lookup: @escaping PDFViewerParagraph.Lookup) -> Self {
+        var viewer = self
+        viewer.paragraphLookup = lookup
+        return viewer
+    }
+
     private var workspace: ((Workspace) -> AnyView)?
 
     public func readerWorkspace<Content: View>(@ViewBuilder _ layout: @escaping (Workspace) -> Content) -> Self {
@@ -803,6 +817,7 @@ private struct ViewerScroll: Equatable {
         .onChange(of: model.current?.id) { previous, _ in
             if previous != nil {
                 speech?.stop()
+                model.inlineEdit.clear()
                 closeNote()
                 if placement == .oneTimeSignature { placement = nil }
                 replacingPlacement = false
@@ -967,7 +982,7 @@ private struct ViewerScroll: Equatable {
                     guard let tools else { return AnyView(EmptyView()) }
                     return AnyView(viewer.actionBar(tools, revision, vertical: vertical))
                 }, properties: properties, editingProperties: editingProperties || inspector != nil || floatingTarget != nil,
-                allowsPageInteraction: movableSelection || floatingTarget != nil, document: document, isFinding: finding, sidebar: $sidebar,
+                allowsPageInteraction: model.inlineEdit.draft != nil || movableSelection || floatingTarget != nil, document: document, isFinding: finding, sidebar: $sidebar,
                 panel: $panel, hasBookmarks: bookmarks != nil,
                 panelContent: { AnyView(panelContent(revision, section: $0, didNavigate: $1)) }
             ))
@@ -1129,6 +1144,7 @@ private struct ViewerScroll: Equatable {
     }
 
     private func choose(_ next: ViewerTool) {
+        model.inlineEdit.bodyMode = false
         placement = nil
         replacingPlacement = false
         model.dragTask?.cancel()
@@ -1511,7 +1527,14 @@ private struct ViewerScroll: Equatable {
             case .edit:
                 if revision.canEditPages {
                     Button {
-                        inspector = PageInspector(kind: .corrections, page: model.displayPage, id: revision.id)
+                        if paragraphLookup != nil {
+                            let enable = !model.inlineEdit.bodyMode
+                            choose(.scroll)
+                            model.selection = []
+                            model.inlineEdit.bodyMode = enable
+                        } else {
+                            inspector = PageInspector(kind: .corrections, page: model.displayPage, id: revision.id)
+                        }
                     } label: {
                         Label("Edit body text", systemImage: "character.cursor.ibeam")
                     }
@@ -1698,7 +1721,7 @@ private struct ViewerScroll: Equatable {
                 model.navigate(to: page, point: point)
             }
         case .annotations:
-            ViewerAnnotations(model: model, revision: revision, didNavigate: didNavigate).id(revision.bodyID)
+            ViewerAnnotations(model: model, revision: revision, didNavigate: didNavigate, inlineEnabled: workspace != nil).id(revision.bodyID)
         case .search:
             VStack {
                 HStack {
@@ -1869,6 +1892,7 @@ private struct ViewerScroll: Equatable {
                                         let page = offset + 1
                                         ViewerPage(
                                             model: model, revision: revision, page: page, width: width, tool: tool, scope: scope,
+                                            inlineEnabled: workspace != nil, paragraphLookup: paragraphLookup,
                                             placement: placementAction, shapeStyle: styles[tool] ?? ViewerToolStyle(),
                                             penWidth: styles[tool]?.width ?? 2, penColor: styles[tool]?.color ?? tool.defaultColor,
                                             eraseTolerance: eraseTolerance,
@@ -1937,6 +1961,7 @@ private struct ViewerScroll: Equatable {
                 })
                 #if os(macOS)
                 .gesture(selectionGesture(revision), including: placementAction == nil && tool == .scroll && !panOnly &&
+                    !model.inlineEdit.bodyMode && model.inlineEdit.draft == nil &&
                     revision.reader.allowsCopying && model.active == nil ? .all : .subviews)
                 #endif
             }

@@ -153,6 +153,7 @@ public struct PDFEdit: Sendable {
     @_spi(PDFRendering) public var noteIcon: PDFTextAnnotationIconType?
     var commentTranslation: CGSize?
     var redraw: PDFSnapshotAnnotation?
+    @_spi(PDFRendering) public var textReplacement: PDFPageEdit?
     @_spi(PDFRendering) public var stampReplacement: PDFPageEdit?
     @_spi(PDFRendering) public var signatureInk = false
     @_spi(PDFRendering) public var taperedInk = false
@@ -632,7 +633,7 @@ struct AnnotationWriter {
         if snapshot == nil, let original = replacing?.fields["NM"] { encoded.append(original.raw) }
         else { encoded.append(Data(identifier.utf8)) }
         if let replacing {
-            let placement = snapshot == nil && (kind == "Stamp" || (kind == "Ink" && signatureInk))
+            let placement = snapshot == nil && (styled != nil || kind == "Stamp" || (kind == "Ink" && signatureInk))
             guard (placement || (replacing.subtype == kind && snapshot != nil)), reply == nil else {
                 throw PDFUnsupported("annotation redraw type")
             }
@@ -763,6 +764,19 @@ public actor PDFEditingDocument {
         else { throw PDFUnsupported("protected or invalid document") }
         return doc
     }
+    // The reader's paragraph writer has already verified the changed page text.
+    // History stores byte offsets, so only accept an incremental update.
+    @_spi(PDFRendering) public func editParagraph(expected: UUID,
+        transform: @Sendable (Data) throws -> Data) throws {
+        guard revision == expected, formInputs == nil else { throw PDFReadOnly() }
+        let result = try transform(source)
+        guard result.count > source.count, result.prefix(source.count) == source,
+              try PDFObjectStore(result).pages == PDFObjectStore(source).pages,
+              try Self.open(result).numberOfPages == Self.open(source).numberOfPages
+        else { throw PDFUnsupported("invalid paragraph update") }
+        try publish(result)
+    }
+
     public var data: Data { source }
     public var canUndo: Bool { !history.isEmpty }
     public var canRedo: Bool { !redoStack.isEmpty }
@@ -1023,6 +1037,16 @@ public actor PDFEditingDocument {
                                                                 metadata: edit.metadata.fields)
                         if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
+                        if let replacement = edit.textReplacement {
+                            guard visible, let ref = relations.refs[i], subtype == "FreeText",
+                                  case .styledText(_, let value, _) = replacement, value == text,
+                                  annotation["SynomancerTextStyle"] != nil || annotation["DA"] != nil,
+                                  !["A", "AA", "AS", "RC", "Path", "Measure"].contains(where: { annotation[$0] != nil })
+                            else { throw PDFUnsupported("protected text box") }
+                            entries[i] = try writer.make(replacement, crop: CGRect(origin: .zero, size: geometry.size),
+                                toolStyle: edit, replacing: (ref, annotation, subtype))
+                            continue
+                        }
                         if let replacement = edit.stampReplacement {
                             guard visible, let ref = relations.refs[i],
                                   subtype == "Stamp" || (subtype == "Ink" && annotation["SynomancerSignature"]?.integer == 1),

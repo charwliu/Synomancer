@@ -82,6 +82,7 @@ struct ViewerAnnotations: View {
     let model: ViewerModel
     let revision: ViewerRevision
     let didNavigate: () -> Void
+    let inlineEnabled: Bool
 
     private struct Mark: Identifiable {
         let page: Int
@@ -276,8 +277,14 @@ struct ViewerAnnotations: View {
         let point = CGPoint(x: box.midX, y: box.midY)
             .applying(revision.geometries[mark.page - 1].userToPage.inverted())
         model.navigate(to: mark.page, point: point)
-        model.draft = mark.item.contents ?? ""
-        model.active = (mark.page, mark.item)
+        if inlineEnabled, mark.item.textStyle != nil, mark.item.supportsEditing, revision.canEditPages {
+            model.inlineEdit.bodyMode = false
+            model.inlineEdit.begin(page: mark.page, size: revision.sizes[mark.page - 1], at: .zero, end: .zero,
+                                   callout: false, item: mark.item, typing: false)
+        } else {
+            model.draft = mark.item.contents ?? ""
+            model.active = (mark.page, mark.item)
+        }
         didNavigate()
     }
 

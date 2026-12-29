@@ -49,7 +49,7 @@ struct GeneratedAppearance {
     }
 
     /// Parse a limited default appearance. Never replay a DA string as content.
-    private static func textStyle(_ item: Dict) throws -> (size: Double, color: [Double], font: String) {
+    static func textStyle(_ item: Dict) throws -> (size: Double, color: [Double], font: String) {
         var font = "Helvetica"
         var size = 12.0
         var color = [0.0]

@@ -59,6 +59,8 @@ struct ViewerPage: View {
     let width: CGFloat
     let tool: ViewerTool
     let scope: UUID
+    let inlineEnabled: Bool
+    let paragraphLookup: PDFViewerParagraph.Lookup?
     let placement: ((Int, CGPoint, CGSize) -> Void)?
     let shapeStyle: ViewerToolStyle
     let penWidth: CGFloat
@@ -66,6 +68,8 @@ struct ViewerPage: View {
     let eraseTolerance: CGFloat
     let previewInk: PDFInkColor?
     private var tint: Color { Color(red: penColor.r, green: penColor.g, blue: penColor.b) }
+    @State private var hoveredLine: CGRect?
+    @State private var bodyLines = [CGRect]()
     @State private var eraseTarget: PDFReadingAnnotation?
     var spoken: [CGRect] = []
     @Environment(\.displayScale) var displayScale
@@ -133,7 +137,11 @@ struct ViewerPage: View {
         guard model.current?.id == revision.id, !model.operation, hitKey == layerKey else { return }
         model.dragTask?.cancel()
         model.selection = []
-        if case .page(let target) = item.link {
+        if inlineEnabled, item.textStyle != nil, item.supportsEditing, revision.canEditPages {
+            model.active = nil
+            model.inlineEdit.begin(page: page, size: revision.sizes[page - 1], at: .zero, end: .zero,
+                                   callout: false, item: item, typing: inline)
+        } else if case .page(let target) = item.link {
             model.navigate(to: target, point: item.destinationPoint)
         } else {
             model.inlineText = inline && item.kind == "FreeText" && item.supportsEditing && revision.canEditPages
@@ -235,9 +243,12 @@ struct ViewerPage: View {
         let id: UUID
         let width: CGFloat
         let scale: CGFloat
+        var excluding: Int? = nil
     }
     private var layerKey: Key {
-        Key(id: revision.overlays[page]?.current ?? revision.bodyID, width: width, scale: displayScale)
+        let draft = model.inlineEdit.draft
+        return Key(id: revision.overlays[page]?.current ?? revision.bodyID, width: width, scale: displayScale,
+                   excluding: draft?.page == page ? draft?.original?.id : nil)
     }
 
     @ViewBuilder private var appearanceLayer: some View {
@@ -280,7 +291,7 @@ struct ViewerPage: View {
                 }.fill(Color.orange.opacity(0.35)).allowsHitTesting(false)
             }
             if let selected = model.selection.first(where: { $0.page == page }) {
-                ViewerSelectionOverlay(quads: selected.quads, factor: factor,
+                ViewerSelectionOverlay(quads: selected.highlightBands, factor: factor,
                     color: previewInk.map { Color(red: $0.r, green: $0.g, blue: $0.b) } ?? .blue)
             }
             if tool == .link {
@@ -401,6 +412,11 @@ struct ViewerPage: View {
                         guard box.width > 2, box.height > 2 else { return }
                         addShape(.square(box, width: penWidth, color: penColor))
                     } else if tool == .freeText || tool == .callout {
+                        if inlineEnabled {
+                            model.inlineEdit.begin(page: page, size: revision.sizes[page - 1], at: a, end: b,
+                                                   callout: tool == .callout)
+                            return
+                        }
                         guard box.width >= 16, box.height >= 20 else {
                             model.error = String(localized: "Drag to create a larger text box.")
                             return
@@ -417,12 +433,61 @@ struct ViewerPage: View {
                     model.note = (page, local(v.location))
                 default: break
                 }
-            }, including: tool == .scroll || tool == .move || tool == .select ? .subviews : .gesture
+            }, including: model.inlineEdit.draft != nil || tool == .scroll || tool == .move || tool == .select ? .subviews : .gesture
         )
         .overlay {
             if vertexTool, let last = vertices.last {
                 shapeControls.position(x: min(max(75, last.x * factor), max(75, width - 75)),
                                        y: last.y * factor + (last.y * factor > 64 ? -42 : 42))
+            }
+        }
+        .overlay {
+            let edit = model.inlineEdit
+            if let draft = edit.draft {
+                ZStack {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { edit.save(model) }
+                    if page == draft.page {
+                        ViewerTextCanvas(model: model, edit: edit, size: revision.sizes[page - 1],
+                                         scale: factor, scope: scope)
+                    }
+                }
+            } else if edit.bodyMode, let paragraphLookup, let editor = revision.editor {
+                if let line = hoveredLine {
+                    Rectangle().stroke(.blue.opacity(0.7), lineWidth: 1)
+                        .frame(width: line.width * factor, height: line.height * factor)
+                        .position(x: line.midX * factor, y: line.midY * factor).allowsHitTesting(false)
+                }
+                Color.clear.contentShape(Rectangle())
+                    .task(id: revision.bodyID) {
+                        let lines = try? await revision.reader.lines(page)
+                        guard !Task.isCancelled else { return }
+                        let map = revision.geometries[page - 1].userToPage
+                        bodyLines = lines?.map { $0.bounds.applying(map) } ?? []
+                    }
+                    .onContinuousHover { phase in
+                        if case .active(let location) = phase {
+                            let point = CGPoint(x: location.x / factor, y: location.y / factor)
+                            hoveredLine = bodyLines.first { $0.contains(point) }
+                        } else { hoveredLine = nil }
+                    }
+                    .onDisappear { hoveredLine = nil; bodyLines = [] }
+                    .onTapGesture(coordinateSpace: .local) { location in
+                        guard !model.operation, !edit.loading, model.current?.id == revision.id else { return }
+                        let point = CGPoint(x: location.x / factor, y: location.y / factor)
+                        edit.loading = true
+                        let index = page - 1
+                        Task {
+                            defer { edit.loading = false }
+                            do {
+                                let paragraph = try await Task.detached(priority: .userInitiated) {
+                                    try paragraphLookup(await editor.data, index, point)
+                                }.value
+                                guard edit.bodyMode, model.current?.id == revision.id, !model.operation else { return }
+                                edit.begin(page: page, size: revision.sizes[index], at: point, end: point,
+                                           callout: false, paragraph: paragraph)
+                            } catch { model.error = String(describing: error) }
+                        }
+                    }
             }
         }
         .confirmationDialog("Delete annotation?", isPresented: Binding(
@@ -452,7 +517,7 @@ struct ViewerPage: View {
                     page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale)
                 try Task.checkCancellation()
                 frame = rendered
-                if overlayKey == layerKey, let overlay {
+                if layerKey.excluding == nil, overlayKey == layerKey, let overlay {
                     model.remember(.init(page: page, body: rendered, annotations: overlay), revision: revision.id)
                 }
             } catch is CancellationError { return } catch {
@@ -464,6 +529,7 @@ struct ViewerPage: View {
             if !Task.isCancelled { text = pageText }
         }
         .task(id: layerKey) {
+            let key = layerKey
             let update = revision.overlays[page]
             let prior = overlayKey == Key(id: update?.previous ?? revision.bodyID, width: width, scale: displayScale)
                 ? overlay : nil
@@ -471,11 +537,11 @@ struct ViewerPage: View {
             do {
                 let next = try await revision.renderer.annotationLayer(
                     page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale,
-                    previous: prior, changedSlots: update?.slots ?? [])
+                    previous: prior, changedSlots: update?.slots ?? [], excluding: key.excluding)
                 try Task.checkCancellation()
                 overlay = next
-                overlayKey = layerKey
-                if let frame, frame.pixels == next.pixels {
+                overlayKey = key
+                if key.excluding == nil, let frame, frame.pixels == next.pixels {
                     model.remember(.init(page: page, body: frame, annotations: next), revision: revision.id)
                 }
             } catch {
@@ -487,7 +553,7 @@ struct ViewerPage: View {
             let items = try? await revision.reader.annotations(page, displayWidth: width)
             if !Task.isCancelled {
                 hitItems = items ?? []
-                hitKey = layerKey
+                hitKey = key
             }
         }
         .onDisappear {
