@@ -1057,6 +1057,29 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(ends, [68, 48, 64, 48])
     }
 
+    func testOutlineFontStretch() throws {
+        let drawing = try scene("""
+        <g font-family="Widths" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Widths" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H400V0Z"/></font>
+            <font horiz-adv-x="300"><font-face font-family="Widths" font-stretch="condensed" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H200V0Z"/></font>
+            <font horiz-adv-x="700"><font-face font-family="Widths" font-stretch="expanded" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H600V0Z"/></font>
+            <text id="wide" x="48" y="90">A</text>
+          </defs>
+          <text x="48" y="26">A</text>
+          <text x="48" y="58" font-stretch="semi-condensed" font-weight="bold">A</text>
+          <use href="#wide" style="font-stretch:112.5%"/>
+        </g>
+        """)
+        let runs = layouts(drawing).flatMap(\.text.runs)
+        XCTAssertEqual(runs.map { $0.glyphs[0].advance.x }, [20, 12, 28])
+        XCTAssertEqual(runs.map { $0.runToUser.tx + $0.glyphs[0].position.x }, [38, 42, 34])
+        XCTAssertEqual(Set(runs.map { $0.font }).count, 3)
+    }
+
     func testRootLigatureFeatures() throws {
         let drawing = try scene("""
         <g font-family="Boxes" font-size="40" text-anchor="middle">

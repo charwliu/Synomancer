@@ -33,7 +33,7 @@ extension CSSSyntax {
         "semi-condensed": 0.875, "normal": 1, "semi-expanded": 1.125, "expanded": 1.25,
         "extra-expanded": 1.5, "ultra-expanded": 2]
 
-    static func fontWidth(_ value: String) -> Double? {
+    @_spi(Parsing) public static func fontWidth(_ value: String) -> Double? {
         if let width = widths[value.lowercased()] { return width }
         guard value.hasSuffix("%"), let percentage = Double(value.dropLast()),
               percentage.isFinite, percentage > 0 else { return nil }

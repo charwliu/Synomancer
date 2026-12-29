@@ -10568,6 +10568,39 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testOutlineFontStretchPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-family="Widths" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Widths" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H400V0Z"/></font>
+            <font horiz-adv-x="300"><font-face font-family="Widths" font-stretch="condensed" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H200V0Z"/></font>
+            <font horiz-adv-x="700"><font-face font-family="Widths" font-stretch="expanded" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H600V0Z"/></font>
+            <text id="wide" x="48" y="90">A</text>
+          </defs>
+          <text x="48" y="26">A</text>
+          <text x="48" y="58" font-stretch="semi-condensed" font-weight="bold">A</text>
+          <use href="#wide" style="font-stretch:112.5%"/>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "outline font stretch")
+        // Center each advance on x=48. Ink stops four units before its end.
+        var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+        for (baseline, ink) in [(26, 38..<54), (58, 42..<50), (90, 34..<58)] {
+            for y in (baseline - 20)..<baseline {
+                for x in ink {
+                    let index = (y * 96 + x) * 4
+                    expected[index + 2] = 128
+                    expected[index + 3] = 128
+                }
+            }
+        }
+        XCTAssertEqual(pixels.count, expected.count)
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testRootLigaturePixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-family="Boxes" font-size="40" text-anchor="middle"

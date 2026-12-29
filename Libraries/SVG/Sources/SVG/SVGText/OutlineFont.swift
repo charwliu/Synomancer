@@ -1,5 +1,6 @@
 import Foundation
 import GraphicsCore
+@_spi(Parsing) import CSS
 
 // SVG 1.1 path glyphs use a y-up coordinate system. Keep their resources local
 // to this scene, including when two documents declare the same family.
@@ -156,11 +157,13 @@ struct SVGOutlineFont: FontResources {
 struct OutlineRequest: Hashable {
     enum Slant { case normal, italic, oblique }
     let family: String
+    let width: Double
     let weight: Double
     let slant: Slant
 
     init(_ font: FontRequest) {
         family = font.descriptor.families.first?.lowercased() ?? ""
+        width = font.descriptor.width
         weight = font.descriptor.weight
         switch font.style {
         case .normal: slant = .normal
@@ -173,12 +176,15 @@ struct OutlineRequest: Hashable {
 struct OutlineDeclaration {
     let node: Int
     let range: ClosedRange<UInt32>
+    let width: Double
     let weight: Double
     let slant: OutlineRequest.Slant
 
-    // Match style before weight. Between 400 and 500 search up to 500
+    // Match width before style and weight. Between 400 and 500 search up to 500
     // first, then lighter faces, then weights above 500.
-    func rank(for request: OutlineRequest) -> (Int, Int, Double) {
+    func rank(for request: OutlineRequest) -> (Int, Double, Int, Int, Double) {
+        // At or below normal, prefer narrower faces. Above normal, prefer wider.
+        let preferred = request.width <= 1 ? width <= request.width : width >= request.width
         let alternative: OutlineRequest.Slant = request.slant == .oblique ? .italic : .oblique
         let style = slant == request.slant ? 0 : (slant == alternative ? 1 : 2)
         let target = request.weight
@@ -190,7 +196,7 @@ struct OutlineDeclaration {
         } else {
             group = weight > 500 ? 2 : (weight < target ? 1 : 0)
         }
-        return (style, group, abs(weight - target))
+        return (preferred ? 0 : 1, abs(width - request.width), style, group, abs(weight - target))
     }
 }
 
@@ -236,6 +242,8 @@ extension SceneBuilder {
                 let attrs = node.attributes
                 guard let family = attrs["font-family"]?.lowercased(),
                       let range = Self.scalarRange(attrs["unicode-range"]) else { continue }
+                let stretch = attrs["font-stretch"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? "normal"
+                guard let width = CSSSyntax.fontWidth(stretch == "all" ? "normal" : stretch) else { continue }
                 let weight: Double
                 switch attrs["font-weight"]?.lowercased() {
                 case "bold": weight = 700
@@ -253,7 +261,7 @@ extension SceneBuilder {
                 }
                 func add(_ id: Int) {
                     declarations[family, default: []].append(OutlineDeclaration(
-                        node: id, range: range, weight: weight, slant: slant))
+                        node: id, range: range, width: width, weight: weight, slant: slant))
                 }
                 if let parent = node.parent, document.nodes[parent].name == "font" {
                     add(parent)
