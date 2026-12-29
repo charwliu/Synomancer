@@ -136,6 +136,14 @@ public actor PDFMetalDocument {
     func render(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
                 pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
                 displayZoom: CGFloat? = nil) async throws -> RenderedTile {
+        let work = try await preparePage(page: number, box: box, rotation: rotation, pixels: pixels,
+                                         region: region, annotations: annotations, displayZoom: displayZoom)
+        return try await submit(work)
+    }
+
+    private func preparePage(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
+                             pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
+                             displayZoom: CGFloat?) async throws -> PreparedScene {
         try Task.checkCancellation()
         guard annotations != .print || document.allowsPrinting else { throw PDFUnsupported("printing denied") }
         guard number > 0, number <= document.numberOfPages, let page = document.page(at: number) else {
@@ -161,7 +169,7 @@ public actor PDFMetalDocument {
         generation &+= 1
         let current = generation
         if last?.0 == key, let prepared, prepared.request.region == request.region {
-            return try await submit(prepared)
+            return prepared
         }
         prepared = nil
         let scene: CompiledScene
@@ -185,7 +193,7 @@ public actor PDFMetalDocument {
             last = (key, scene)
             prepared = work
         }
-        return try await submit(work)
+        return work
     }
 
     private func submit(_ work: PreparedScene) async throws -> PDFReplayTile {
@@ -510,20 +518,56 @@ extension PDFMetalDocument {
         context.draw(try snapshot(tile, width: w, height: h), in: target)
     }
 
-    package func pageImage(page number: Int, width: CGFloat, size: CGSize, annotations: AnnotationMode,
-                           displayScale: CGFloat? = nil) async throws -> CGImage {
+    /// Prepare the scene before acquiring a scarce layer drawable.
+    package struct DisplayFrame: Sendable {
+        package let id = UUID()
+        package let pixels: CGSize
+        fileprivate let driver: MVGRenderer
+        fileprivate let work: PreparedScene
+        package var device: any MTLDevice { driver.displayDevice }
+
+        @MainActor package func draw(into target: any MTLTexture) async throws {
+            let ticket = try await driver.submit(work, target: target)
+            _ = try await withTaskCancellationHandler {
+                try await ticket.result()
+            } onCancel: {
+                ticket.cancel()
+            }
+            try Task.checkCancellation()
+        }
+    }
+
+    package func displayFrame(page number: Int, width: CGFloat, size: CGSize,
+                              displayScale: CGFloat) async throws -> DisplayFrame {
+        guard size.width > 0, size.height > 0, displayScale.isFinite, displayScale > 0 else {
+            throw PDFUnsupported("display dimensions")
+        }
+        let pixels = try pagePixels(width: width, size: size, annotations: .screen)
+        await acquireSnapshot()
+        defer { releaseSnapshot() }
+        let work = try await preparePage(page: number, pixels: pixels, annotations: .screen,
+                                         displayZoom: width / displayScale / size.width)
+        return try await DisplayFrame(pixels: pixels, driver: driverTask.value, work: work)
+    }
+
+    private func pagePixels(width: CGFloat, size: CGSize, annotations: AnnotationMode) throws -> CGSize {
         try Task.checkCancellation()
         guard width.isFinite, width > 0 else { throw PDFUnsupported("image width") }
         let scale = min(
             width / size.width, sqrt(12_000_000 / (size.width * size.height)), 8192 / max(size.width, size.height))
+        let rounding: FloatingPointRoundingRule = annotations == .print ? .down : .up
+        let w = max(1, Int((size.width * scale).rounded(rounding)))
+        let h = max(1, Int((size.height * scale).rounded(rounding)))
+        return CGSize(width: w, height: h)
+    }
+
+    package func pageImage(page number: Int, width: CGFloat, size: CGSize, annotations: AnnotationMode,
+                           displayScale: CGFloat? = nil) async throws -> CGImage {
+        let pixels = try pagePixels(width: width, size: size, annotations: annotations)
         let screen = annotations == .screen
         if screen { await acquireSnapshot() }
         defer { if screen { releaseSnapshot() } }
         try Task.checkCancellation()
-        let rounding: FloatingPointRoundingRule = annotations == .print ? .down : .up
-        let w = max(1, Int((size.width * scale).rounded(rounding)))
-        let h = max(1, Int((size.height * scale).rounded(rounding)))
-        let pixels = CGSize(width: w, height: h)
         return try await pageRegion(page: number, size: size, pixels: pixels,
             region: CGRect(origin: .zero, size: pixels), annotations: annotations,
             displayZoom: displayScale.map { width / $0 / size.width })

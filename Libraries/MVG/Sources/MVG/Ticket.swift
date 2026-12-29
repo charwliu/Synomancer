@@ -74,6 +74,8 @@ private final class Attempt {
 }
 
 extension MVGRenderer {
+    package nonisolated var displayDevice: any MTLDevice { backend.device }
+
     public func prepare(_ scene: CompiledScene, request: RenderRequest) async throws -> PreparedScene {
         do {
             return try prepareVector(scene, request: request)
@@ -141,7 +143,8 @@ extension MVGRenderer {
         let growth = work.hint.value
         do {
             let allocation = try backend.allocation(for: work.plan, growth: growth,
-                external: destination.texture != nil, request: prepared.request)
+                external: destination.texture != nil, request: prepared.request,
+                writableTarget: destination.texture.map { !$0.isFramebufferOnly && $0.usage.contains(.shaderWrite) } ?? false)
             if work.plan.uploadBytes > backend.pool.budget.cpuBytes - usage().cpuBytes { trim() }
             MVGFrameTrace.current?.mark(.allocation)
             try await backend.pool.acquire(allocation.bytes, priority: .visible)

@@ -6,7 +6,8 @@ enum ViewerTool: String, CaseIterable {
     case scroll = "hand.draw"
     case select = "selection.pin.in.out"
     case move = "arrow.up.and.down.and.arrow.left.and.right"
-    case ink = "pencil"
+    case ink = "pencil.tip.crop.circle"
+    case eraser = "eraser"
     case square = "rectangle"
     case ellipse = "oval"
     case line = "line.diagonal"
@@ -22,6 +23,7 @@ enum ViewerTool: String, CaseIterable {
         case .select: "Select text"
         case .move: "Move annotation"
         case .ink: "Draw"
+        case .eraser: "Eraser"
         case .square: "Rectangle"
         case .ellipse: "Ellipse"
         case .line: "Line"
@@ -49,9 +51,12 @@ struct ViewerPage: View {
     let width: CGFloat
     let tool: ViewerTool
     let scope: UUID
+    let penWidth: CGFloat
+    let penColor: PDFInkColor
+    @State private var eraseTarget: PDFReadingAnnotation?
     var spoken: [CGRect] = []
     @Environment(\.displayScale) var displayScale
-    @State private var image: CGImage?
+    @State private var frame: PDFMetalDocument.DisplayFrame?
     @State private var error: String?
     @State private var text: PDFReadingPage?
     @State private var annotations = [PDFReadingAnnotation]()
@@ -101,8 +106,13 @@ struct ViewerPage: View {
     var body: some View {
         ZStack {
             Color.white
-            if let image {
-                Image(decorative: image, scale: 1).resizable()
+            if let frame {
+                ViewerPageSurface(frame: frame) { [id = frame.id] in
+                    guard self.frame?.id == id else { return }
+                    self.frame = nil
+                    error = String(localized: "Unable to display PDF page.")
+                }
+                .allowsHitTesting(false)
             } else if let error {
                 Text(verbatim: error).foregroundStyle(.red)
             } else {
@@ -164,7 +174,8 @@ struct ViewerPage: View {
                         }
                     default: p.addLines(path)
                     }
-                }.stroke(.red, style: StrokeStyle(lineWidth: factor * 2, lineCap: .round, lineJoin: .round))
+                }.stroke(tool == .ink ? Color(red: penColor.r, green: penColor.g, blue: penColor.b) : Color.red,
+                         style: StrokeStyle(lineWidth: factor * (tool == .ink ? penWidth : 2), lineCap: .round, lineJoin: .round))
                     .allowsHitTesting(false)
             }
             if tool == .scroll {
@@ -209,9 +220,13 @@ struct ViewerPage: View {
                     if let (item, delta) = movement(v.startLocation, v.location), delta != .zero {
                         model.edit([.init(page: page, action: .move(index: item.id, by: delta))])
                     }
+                case .eraser:
+                    eraseTarget = annotations.last {
+                        $0.kind == "Ink" && $0.supportsEditing && $0.bounds.contains(local(v.location))
+                    }
                 case .ink:
                     if path.count > 1 {
-                        model.edit([PDFEdit(page: page, action: .ink(paths: [path.map(local)], width: 2, color: .red))])
+                        model.edit([PDFEdit(page: page, action: .ink(paths: [path.map(local)], width: penWidth, color: penColor))])
                     }
                 case .polyline, .polygon:
                     let point = local(v.location)
@@ -258,7 +273,15 @@ struct ViewerPage: View {
                                        y: last.y * factor + (last.y * factor > 64 ? -42 : 42))
             }
         }
-        .onChange(of: tool) { path = []; vertices = [] }
+        .confirmationDialog("Delete annotation?", isPresented: Binding(
+            get: { eraseTarget != nil }, set: { if !$0 { eraseTarget = nil } }
+        ), presenting: eraseTarget) { item in
+            Button("Delete", role: .destructive) {
+                guard model.current?.id == revision.id, revision.canEditPages else { return }
+                model.edit([.init(page: page, action: .remove(index: item.id))])
+            }
+        }
+        .onChange(of: tool) { path = []; vertices = []; eraseTarget = nil }
         .onChange(of: revision.id) { path = []; vertices = [] }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Page \(page)"))
@@ -270,13 +293,14 @@ struct ViewerPage: View {
                 text = nil
             } else if text?.size != revision.sizes[page - 1] { text = nil }
             do {
-                let rendered = try await revision.displayImage(page, width: width * displayScale, displayScale: displayScale)
+                let rendered = try await revision.renderer.displayFrame(
+                    page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale)
                 try Task.checkCancellation()
-                image = rendered
+                frame = rendered
             } catch is CancellationError { return } catch {
                 guard !Task.isCancelled else { return }
                 self.error = String(describing: error)
-                image = nil
+                frame = nil
             }
             let items = try? await revision.reader.annotations(page, displayWidth: width)
             let pageText = try? await revision.reader.text(page, displayWidth: width)
@@ -286,7 +310,7 @@ struct ViewerPage: View {
             }
         }
         .onDisappear {
-            image = nil
+            frame = nil
             text = nil
             annotations = []
             vertices = []

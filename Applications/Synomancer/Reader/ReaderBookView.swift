@@ -234,7 +234,8 @@ struct ReaderBookView: View {
                     }.padding(.top, 8)
                 }
                 .savingExcerpts(excerptHandler(book: book, file: file))
-            let configured = preview ? viewer : viewer.hostedInTab(
+            let configured = preview ? viewer : viewer.readerWorkspace { ReaderPDFWorkspace(content: $0) }
+                .hostedInTab(
                 menu: comparisonMenu, comparison: pdfPane?.synchronization, focused: isActive)
             #if os(macOS)
             let narrated = ReaderNarratedPDF(viewer: configured.printCommand(\.readerPrint, active: isActive))

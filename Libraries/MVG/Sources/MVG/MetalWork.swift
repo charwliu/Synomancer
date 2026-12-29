@@ -35,7 +35,7 @@ struct AllocationPlan {
     let history: ScratchHistory?
 
     init(_ plan: RasterPlan, device: any MTLDevice, growth: Int, external: Bool,
-         request: RenderRequest? = nil, history: ScratchHistory? = nil) throws {
+         request: RenderRequest? = nil, history: ScratchHistory? = nil, writableTarget: Bool = false) throws {
         self.history = history
         func size(_ surface: Surface) throws -> Int {
             let n = device.heapTextureSizeAndAlign(descriptor: surface.descriptor).size
@@ -44,7 +44,7 @@ struct AllocationPlan {
         self.request = request
         // The sRGB resolve is an identity copy. Metal maps RGBA writes to
         // BGRA storage, so the final fine pass can own the published texture.
-        directPDF = !external && request?.pageAtlas == .pageLocal && request?.output == .sRGB
+        directPDF = (!external || writableTarget) && request?.pageAtlas == .pageLocal && request?.output == .sRGB
             && request?.format == .bgra8Unorm && plan.textPass == nil
         let surface = plan.output
         let output: Int

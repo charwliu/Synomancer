@@ -328,11 +328,17 @@ private struct ViewerScroll: Equatable {
     @State private var showRedaction = false
     @State private var resizeRequest: ViewerPaperRequest?
     private enum Panel { case contents, bookmarks, annotations, thumbnails }
-    private enum Tools: String, CaseIterable {
+    public enum Tools: String, CaseIterable {
         case annotate = "a.square", edit = "text.cursor", sign = "signature", export = "square.and.arrow.up"
+        #if os(macOS)
+        case scan = "text.viewfinder"
+        #endif
 
-        var title: LocalizedStringKey {
+        public var title: LocalizedStringKey {
             switch self {
+            #if os(macOS)
+            case .scan: "Scan"
+            #endif
             case .annotate: "Annotate"
             case .edit: "Edit"
             case .sign: "Fill & Sign"
@@ -343,6 +349,33 @@ private struct ViewerScroll: Equatable {
     @State private var panel = Panel.contents
     @State private var sidebar = false
     @State private var tools: Tools?
+    @State private var markupTool: PDFMarkupStyle?
+    @State private var penWidth: CGFloat = 2
+    @State private var penColor = PDFInkColor.red
+
+    /// The host owns the reader layout while the open revision owns its commands.
+    @MainActor public struct Workspace {
+        public let navigation: AnyView
+        public let reading: AnyView
+        public let modes: [Tools]
+        public let selected: Tools?
+        public let toggle: (Tools) -> Void
+        public let pan: Bool
+        public let selectPan: () -> Void
+        public let actions: (Bool) -> AnyView
+        public let document: PDFView
+        public let sidebar: Binding<Bool>
+        public let navigationPanel: (Bool) -> AnyView
+    }
+
+    private var workspace: ((Workspace) -> AnyView)?
+
+    public func readerWorkspace<Content: View>(@ViewBuilder _ layout: @escaping (Workspace) -> Content) -> Self {
+        var viewer = self
+        viewer.workspace = { AnyView(layout($0)) }
+        return viewer
+    }
+
     private var bookmarks: AnyView?
 
     public func bookmarkSidebar<Content: View>(@ViewBuilder content: () -> Content) -> Self {
@@ -435,37 +468,11 @@ private struct ViewerScroll: Equatable {
 
     public var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                #if os(iOS)
-                if !showsClose {
-                    leadingControl
-                    if model.current == nil { Spacer() }
-                }
-                #endif
-                if showsClose {
-                    Button {
-                        if model.dirty { confirming = true } else { onClose(model.displayPage) }
-                    } label: {
-                        Label("Close", systemImage: "xmark")
-                    }.disabled(model.operation)
-                }
-                if let revision = model.current {
-                    controls(revision).disabled(model.operation)
-                    if model.operation { ProgressView().controlSize(.small) }
-                }
-            }.padding(.horizontal, 10).padding(.vertical, 5)
-            if let revision = model.current, let tools {
-                Divider()
-                ScrollView(.horizontal, showsIndicators: false) {
-                    actionBar(tools, revision).disabled(model.operation)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(height: 44)
+            if workspace == nil || model.current == nil {
+                standaloneHeader
             }
-            Divider()
             if let revision = model.current {
-                readingArea(revision)
-                    .id(revision.id)
+                documentWorkspace(revision)
                     .disabled(model.operation)
                     .fileImporter(isPresented: $importingFile, allowedContentTypes: importTypes) { result in
                         guard let target = importTarget, target.revision == model.current?.id else { return }
@@ -477,7 +484,7 @@ private struct ViewerScroll: Equatable {
                                 model.insertPDF(url, after: target.page, revision: target.revision)
                             case .image(let signature):
                                 model.insertImage(url, page: target.page, signature: signature)
-                                tool = .move
+                                choose(.move)
                             }
                         case .failure(let error): model.error = error.localizedDescription
                         }
@@ -523,14 +530,15 @@ private struct ViewerScroll: Equatable {
             if model.current == nil { handledRequest = nil; settled = nil; focus = nil }
             unlockTask?.cancel()
             password = ""
-            tool = .scroll
+            choose(.scroll)
+            tools = nil
             await model.open(file, initial: initialPage, access: access)
         }
         .onChange(of: model.current?.id) { previous, _ in
             if previous != nil { speech?.stop() }
-            if model.current?.canEditPages != true, tools != .export {
-                tools = nil
-                tool = .scroll
+            if let tools, model.current.map({ availableModes($0).contains(tools) }) != true {
+                self.tools = nil
+                choose(.scroll)
             }
         }
         .onChange(of: speech?.highlight) { _, highlight in
@@ -642,6 +650,70 @@ private struct ViewerScroll: Equatable {
                     model.organize(action, pages: pages, revision: revision.id)
                 }
             }
+        }
+    }
+
+    private var standaloneHeader: some View {
+        VStack(spacing: 0) {
+            HStack {
+                #if os(iOS)
+                if !showsClose {
+                    leadingControl
+                    if model.current == nil { Spacer() }
+                }
+                #endif
+                if showsClose {
+                    Button {
+                        if model.dirty { confirming = true } else { onClose(model.displayPage) }
+                    } label: {
+                        Label("Close", systemImage: "xmark")
+                    }.disabled(model.operation)
+                }
+                if let revision = model.current {
+                    controls(revision).disabled(model.operation)
+                    if model.operation { ProgressView().controlSize(.small) }
+                }
+            }.padding(.horizontal, 10).padding(.vertical, 5)
+            if let revision = model.current, let tools {
+                Divider()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    actionBar(tools, revision).disabled(model.operation)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: 44)
+            }
+            Divider()
+        }
+    }
+
+    @ViewBuilder private func documentWorkspace(_ revision: ViewerRevision) -> some View {
+        let document = PDFView(viewer: self, revision: revision)
+        if let workspace {
+            workspace(Workspace(
+                navigation: AnyView(HStack(spacing: 8) {
+                    #if os(iOS)
+                    leadingControl
+                    #endif
+                    navigationTools(revision, compact: true)
+                }),
+                reading: AnyView(ScrollViewReader { proxy in
+                    readingTools(revision, compact: true)
+                        .onChange(of: finding) { _, active in
+                            if active { proxy.scrollTo("viewer-find", anchor: .center) }
+                        }
+                }),
+                modes: availableModes(revision), selected: tools, toggle: toggleMode,
+                pan: tool == .scroll, selectPan: { choose(.scroll) },
+                actions: { vertical in
+                    AnyView(Group {
+                        if let tools { actionBar(tools, revision, vertical: vertical) }
+                    })
+                }, document: document, sidebar: $sidebar,
+                navigationPanel: { AnyView(navigationPanel(revision, compact: $0)) }
+            ))
+            .overlay { if model.operation { ProgressView() } }
+        } else {
+            readingArea(document, revision).id(revision.id)
         }
     }
 
@@ -778,30 +850,49 @@ private struct ViewerScroll: Equatable {
         }
     }
 
+    private func availableModes(_ revision: ViewerRevision) -> [Tools] {
+        Tools.allCases.filter { mode in
+            switch mode {
+            case .annotate: revision.canEditPages || revision.reader.allowsCopying
+            case .export: revision.editor != nil || revision.reader.allowsPrinting
+            case .sign, .edit: revision.canEditPages
+            #if os(macOS)
+            case .scan: recognize != nil && revision.canEditPages && revision.reader.allowsCopying
+            #endif
+            }
+        }
+    }
+
+    private func toggleMode(_ mode: Tools) {
+        tools = tools == mode ? nil : mode
+        choose(.scroll)
+    }
+
+    private func choose(_ next: ViewerTool) {
+        markupTool = nil
+        tool = next
+    }
+
     private func modeButtons(_ revision: ViewerRevision, compact: Bool) -> some View {
         HStack(spacing: 2) {
-            ForEach(Tools.allCases, id: \.self) { mode in
-                if revision.canEditPages || (mode == .annotate && revision.reader.allowsCopying)
-                    || (mode == .export && revision.editor != nil) {
-                    Button {
-                        tools = tools == mode ? nil : mode
-                        if tools != .annotate { tool = .scroll }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: mode.rawValue)
-                            if !compact { Text(mode.title) }
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: 34)
-                        .background(tools == mode ? Color.accentColor.opacity(0.16) : .clear, in: Capsule())
-                        .contentShape(Rectangle())
+            ForEach(availableModes(revision), id: \.self) { mode in
+                Button {
+                    toggleMode(mode)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: mode.rawValue)
+                        if !compact { Text(mode.title) }
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(mode.title))
-                    .accessibilityAddTraits(tools == mode ? .isSelected : [])
-                    .help(mode.title)
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+                    .background(tools == mode ? Color.accentColor.opacity(0.16) : .clear, in: Capsule())
+                    .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text(mode.title))
+                .accessibilityAddTraits(tools == mode ? .isSelected : [])
+                .help(mode.title)
             }
         }
         #if os(iOS)
@@ -860,76 +951,165 @@ private struct ViewerScroll: Equatable {
         }
     }
 
-    private func actionBar(_ mode: Tools, _ revision: ViewerRevision) -> some View {
-        HStack(spacing: 14) {
+    private func toolButton(_ item: ViewerTool) -> some View {
+        let selected = tool == item && markupTool == nil
+        return Button {
+            choose(selected ? .scroll : item)
+        } label: {
+            Label(item.title, systemImage: item.rawValue)
+                .frame(width: 36, height: 34)
+                .contentShape(Rectangle())
+                .background(selected ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 6))
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(item.title)
+    }
+
+    private func markupButton(_ style: PDFMarkupStyle, _ title: LocalizedStringKey, _ icon: String) -> some View {
+        let selected = markupTool == style
+        return Button {
+            choose(selected ? .scroll : .select)
+            if !selected {
+                markupTool = style
+                if !model.selection.isEmpty { model.mark(style) }
+            }
+        } label: {
+            Label(title, systemImage: icon)
+                .frame(width: 36, height: 34)
+                .contentShape(Rectangle())
+                .background(selected ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 6))
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(title)
+    }
+
+    private var penSettings: some View {
+        Menu("Pen Settings", systemImage: "slider.horizontal.3") {
+            Picker("Width", selection: $penWidth) {
+                ForEach([1, 2, 3, 5, 8], id: \.self) { width in
+                    Text(verbatim: "\(width) pt").tag(CGFloat(width))
+                }
+            }
+            Button("Red") { penColor = .red }
+            Button("Blue") { penColor = PDFInkColor(red: 0, green: 0.35, blue: 0.9) }
+            Button("Black") { penColor = PDFInkColor(red: 0, green: 0, blue: 0) }
+        }.help("Pen Settings")
+    }
+
+    private func stampMenu(_ revision: ViewerRevision, signature: Bool) -> some View {
+        let title: LocalizedStringKey = signature ? "New Signature" : "Stamp"
+        return Menu {
+            Button(signature ? LocalizedStringKey("Type signature…") : "Text stamp…") {
+                model.draft = ""
+                stampTarget = (revision.id, model.displayPage, signature)
+            }
+            Button(signature ? LocalizedStringKey("Signature image…") : "Image stamp…") {
+                importTarget = (revision.id, model.displayPage, .image(signature: signature))
+                importingFile = true
+            }
+        } label: { Label(title, systemImage: signature ? "signature" : "seal") }
+        .help(title)
+    }
+
+    @ViewBuilder private func annotationActions(_ revision: ViewerRevision) -> some View {
+        if revision.canEditPages {
+            if revision.reader.allowsCopying {
+                markupButton(.highlight, "Highlight", "highlighter")
+                markupButton(.underline, "Underline", "underline")
+                markupButton(.squiggly, "Squiggly", "waveform.path")
+                markupButton(.strikeOut, "Strikeout", "strikethrough")
+                if let markupTool, !model.selection.isEmpty {
+                    Button("Apply Markup to Selection", systemImage: "checkmark") { model.mark(markupTool) }
+                }
+            }
+            toolButton(.ink)
+            toolButton(.eraser)
+            penSettings
+            toolButton(.freeText)
+            Menu("Shapes", systemImage: "square.on.circle") {
+                ForEach([ViewerTool.square, .ellipse, .line, .arrow, .polyline, .polygon], id: \.self) { item in
+                    Button { choose(tool == item ? .scroll : item) } label: {
+                        Label(item.title, systemImage: tool == item ? "checkmark" : item.rawValue)
+                    }
+                }
+            }.help("Shapes")
+            toolButton(.note)
+            stampMenu(revision, signature: false)
+            stampMenu(revision, signature: true)
+            toolButton(.move)
+            toolButton(.link)
+        }
+        if revision.reader.allowsCopying {
+            toolButton(.select)
+            selectionMenu(revision)
+        }
+        Button("Annotations", systemImage: "list.bullet") {
+            panel = .annotations
+            sidebar = true
+        }.help("Annotations")
+    }
+
+    private func selectionMenu(_ revision: ViewerRevision) -> some View {
+        Menu {
+            if revision.canEditPages {
+                Button("Redact in a Copy…") { showRedaction = true }
+            }
+            if excerpt != nil, revision.reader.allowsCopying, !revision.reader.isEncrypted {
+                Button("Save Excerpt…") { saveExcerpt(revision, inbox: false) }
+                Button("Send to Inbox") { saveExcerpt(revision, inbox: true) }
+            }
+            Button("Copy") {
+                let value = model.selection.map(\.text).joined(separator: "\n")
+                #if os(macOS)
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(value, forType: .string)
+                #else
+                    UIPasteboard.general.string = value
+                #endif
+            }
+        } label: {
+            Label("Selection", systemImage: "ellipsis.circle")
+        }.disabled(model.selection.isEmpty)
+    }
+
+    private func actionBar(_ mode: Tools, _ revision: ViewerRevision, vertical: Bool = false) -> some View {
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+        return layout {
+            if workspace == nil { toolButton(.scroll) }
             switch mode {
             case .annotate:
-                Menu {
-                    Picker("Tool", selection: $tool) {
-                        ForEach(ViewerTool.allCases.filter {
-                            $0 == .scroll || ($0 == .select ? revision.reader.allowsCopying : revision.canEditPages)
-                        }, id: \.self) { item in
-                            Label(item.title, systemImage: item.rawValue).tag(item)
-                        }
-                    }
-                } label: {
-                    Label(tool.title, systemImage: tool.rawValue)
-                }
-                Menu {
-                    if revision.canEditPages {
-                        Button("Highlight") { model.mark(.highlight) }
-                        Button("Underline") { model.mark(.underline) }
-                        Button("Squiggly underline") { model.mark(.squiggly) }
-                        Button("Strike through") { model.mark(.strikeOut) }
-                        if revision.reader.allowsCopying {
-                            Button("Redact in a Copy…") { showRedaction = true }
-                        }
-                    }
-                    if excerpt != nil, revision.reader.allowsCopying, !revision.reader.isEncrypted {
-                        Button("Save Excerpt…") { saveExcerpt(revision, inbox: false) }
-                        Button("Send to Inbox") { saveExcerpt(revision, inbox: true) }
-                    }
-                    Button("Copy") {
-                        let value = model.selection.map(\.text).joined(separator: "\n")
-                        #if os(macOS)
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(value, forType: .string)
-                        #else
-                            UIPasteboard.general.string = value
-                        #endif
-                    }
-                } label: {
-                    Label("Selection", systemImage: "highlighter")
-                }.disabled(model.selection.isEmpty)
-                Button("Annotations", systemImage: "list.bullet") {
-                    panel = .annotations
-                    sidebar = true
-                }
+                annotationActions(revision)
             case .sign:
                 if revision.canEditPages {
-                    Menu {
-                        Button("Text stamp…") {
-                            model.draft = ""
-                            stampTarget = (revision.id, model.displayPage, false)
-                        }
-                        Button("Type signature…") {
-                            model.draft = ""
-                            stampTarget = (revision.id, model.displayPage, true)
-                        }
-                        Button("Image stamp…") {
-                            importTarget = (revision.id, model.displayPage, .image(signature: false))
-                            importingFile = true
-                        }
-                        Button("Signature image…") {
-                            importTarget = (revision.id, model.displayPage, .image(signature: true))
-                            importingFile = true
-                        }
-                    } label: {
-                        Label("Stamps and signatures", systemImage: "signature")
+                    toolButton(.freeText)
+                    stampMenu(revision, signature: true)
+                    stampMenu(revision, signature: false)
+                    if access != nil {
+                        Button("Save Form Changes", systemImage: "checkmark.square") { confirmingWrite = true }
+                            .disabled(!model.canWrite)
                     }
                 }
+            #if os(macOS)
+            case .scan:
+                if let recognize {
+                    Button("Recognize page text", systemImage: "text.viewfinder") {
+                        model.recognizePage(using: recognize)
+                    }
+                }
+            #endif
             case .edit:
                 if revision.canEditPages {
+                    Button {
+                        showCorrections = true
+                    } label: {
+                        Label("Edit body text", systemImage: "character.cursor.ibeam")
+                    }
+                    toolButton(.link)
+                    if revision.reader.allowsCopying {
+                        toolButton(.select)
+                        Button("Redact in a Copy…", systemImage: "eraser.line.dashed") { showRedaction = true }
+                            .disabled(model.selection.isEmpty)
+                    }
                     Button {
                         showObjects = true
                     } label: {
@@ -939,11 +1119,6 @@ private struct ViewerScroll: Equatable {
                         showImages = true
                     } label: {
                         Label("Edit page images", systemImage: "photo")
-                    }
-                    Button {
-                        showCorrections = true
-                    } label: {
-                        Label("Edit body text", systemImage: "character.cursor.ibeam")
                     }
                     Button {
                         model.edit([PDFEdit(page: model.displayPage, action: .rotate(quarterTurns: 1))])
@@ -977,6 +1152,9 @@ private struct ViewerScroll: Equatable {
                     }
                 }
             case .export:
+                if revision.reader.allowsPrinting {
+                    Button("Print…", systemImage: "printer") { printRevision(revision) }
+                }
                 if revision.editor != nil {
                     if access != nil {
                         Button {
@@ -998,7 +1176,7 @@ private struct ViewerScroll: Equatable {
                 }
             }
             if revision.editor != nil {
-                Divider()
+                Divider().frame(width: vertical ? 24 : 1, height: vertical ? 1 : 24)
                 Button {
                     model.change { editor, _ in await editor.undo() }
                 } label: {
@@ -1011,18 +1189,44 @@ private struct ViewerScroll: Equatable {
                     Label("Redo", systemImage: "arrow.uturn.forward")
                 }
                 .disabled(!revision.canRedo)
-                if mode != .export, access != nil {
+                if mode != .export, mode != .sign, access != nil {
                     Button("Save PDF", systemImage: "square.and.arrow.down") { confirmingWrite = true }
                         .disabled(!model.canWrite)
                 }
             }
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 14)
-        .frame(height: 44)
+        .menuIndicator(.hidden)
+        .labelStyle(.iconOnly)
+        .padding(vertical ? .vertical : .horizontal, 8)
+        .frame(width: vertical ? 44 : nil, height: vertical ? nil : 44)
     }
 
-    private func readingArea(_ revision: ViewerRevision) -> some View {
+    /// Page viewport only. The surrounding workspace owns navigation and tools.
+    @MainActor public struct PDFView: View {
+        fileprivate let viewer: PDFViewer
+        fileprivate let revision: ViewerRevision
+
+        @GestureState private var magnification: CGFloat = 1
+
+        public var body: some View {
+            viewer.pages(revision)
+                .id(revision.id)
+                .scaleEffect(magnification)
+                .clipped()
+                .simultaneousGesture(
+                    MagnifyGesture()
+                        .updating($magnification) { value, scale, _ in
+                            scale = min(4, max(0.5, viewer.zoom * value.magnification)) / viewer.zoom
+                        }
+                        .onEnded { value in
+                            viewer.zoom = min(4, max(0.5, viewer.zoom * value.magnification))
+                        }
+                )
+        }
+    }
+
+    private func readingArea(_ document: PDFView, _ revision: ViewerRevision) -> some View {
         GeometryReader { proxy in
             let compact = proxy.size.width < 650
             HStack(spacing: 0) {
@@ -1030,7 +1234,7 @@ private struct ViewerScroll: Equatable {
                     navigationPanel(revision, compact: false).frame(width: 288)
                     Divider()
                 }
-                pages(revision)
+                document
             }
             .overlay(alignment: .leading) {
                 if sidebar && compact {
@@ -1219,6 +1423,7 @@ private struct ViewerScroll: Equatable {
                                         let page = offset + 1
                                         ViewerPage(
                                             model: model, revision: revision, page: page, width: width, tool: tool, scope: scope,
+                                            penWidth: penWidth, penColor: penColor,
                                             spoken: speech?.highlight?.page == page ? speech?.highlight?.regions ?? [] : []
                                         )
                                     }
@@ -1624,7 +1829,7 @@ private struct ViewerScroll: Equatable {
                         let stamp = try PDFVectorStamp(name: target.signature ? "Signature" : "Custom", label: model.draft,
                             color: target.signature ? PDFInkColor(red: 0.07, green: 0.07, blue: 0.07) : .red)
                         model.edit([.init(page: target.page, action: .vectorStamp(in: box, stamp: stamp))])
-                        tool = .move
+                        choose(.move)
                         closeNote()
                     } catch {
                         closeNote()
