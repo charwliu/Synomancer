@@ -4,6 +4,22 @@ import Foundation
 struct ScratchCapacity: Sendable {
     var tiles = 0
     var blend = 0
+    var required = GeometryDemand()
+
+    // Per-batch high-water marks. Never copy these into the renderer-wide shape cache.
+    struct GeometryDemand: Equatable, Sendable {
+        var bins = 0
+        var tiles = 0
+        var lines = 0
+        var segments = 0
+
+        mutating func merge(_ other: Self) {
+            bins = max(bins, other.bins)
+            tiles = max(tiles, other.tiles)
+            lines = max(lines, other.lines)
+            segments = max(segments, other.segments)
+        }
+    }
 
     /// The same viewport can be re-recorded with a new root UUID on every frame.
     /// A collision can only change a reservation, never the contents of a frame.

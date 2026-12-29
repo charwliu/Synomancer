@@ -109,6 +109,7 @@ struct AllocationPlan {
             let retry = batchGrowth.map { $0[index] ?? GrowthHint.Batch() }
             if let retry {
                 estimate.blend = max(estimate.blend, retry.blend)
+                estimate.required = retry.required
             }
             let arena = try batch.arena(growth: retry?.factor ?? growth, capacityHint: estimate, compactPDF: pdf,
                                         stages: retry?.flags ?? .max, commandWords: retry?.commands ?? 0)
@@ -287,6 +288,12 @@ final class MetalWork: @unchecked Sendable {
             // Coarse failures share a flag, but the independent counters
             // include failed allocations. ptcl excludes the fixed tile prefix.
             var retry = GrowthHint.Batch(flags: flags)
+            // Each atomic allocator counts attempted slots, including failed writes.
+            // seg_counts is complete on PATH_COUNT failure; segments is still zero.
+            if flags & 1 != 0 { retry.required.bins = Int(bump.load(fromByteOffset: 4, as: UInt32.self)) }
+            if flags & 2 != 0 { retry.required.tiles = tiles }
+            if flags & 4 != 0 { retry.required.lines = Int(bump.load(fromByteOffset: 7 * 4, as: UInt32.self)) }
+            if flags & 8 != 0 { retry.required.segments = Int(bump.load(fromByteOffset: 4 * 4, as: UInt32.self)) }
             if flags & 16 != 0 {
                 let dynamic = Int(bump.load(fromByteOffset: 2 * 4, as: UInt32.self))
                 retry.commands = counter.shape.columns * counter.shape.rows * 64 + dynamic
@@ -395,6 +402,7 @@ final class GrowthHint: @unchecked Sendable {
         var flags: UInt32 = 0
         var commands = 0
         var blend = 0
+        var required = ScratchCapacity.GeometryDemand()
     }
     private var batches = [Int: Batch]()
     var snapshot: (factor: Int, batches: [Int: Batch]) { lock.withLock { (factor, batches) } }
@@ -407,6 +415,7 @@ final class GrowthHint: @unchecked Sendable {
                 var batch = batches[index] ?? Batch()
                 batch.factor = max(batch.factor, next)
                 batch.flags |= overflow.flags
+                batch.required.merge(overflow.required)
                 batch.commands = max(batch.commands, overflow.commands)
                 batch.blend = max(batch.blend, overflow.blend)
                 batches[index] = batch

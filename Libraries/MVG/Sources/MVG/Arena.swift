@@ -60,13 +60,19 @@ struct Arena {
         // Match Kernels/bump.h. A tile or command overflow gives no reason
         // to enlarge the line or segment arrays of a complex PDF diagram.
         func scale(_ bit: UInt32) -> Int { stages & bit == 0 ? 1 : growth }
-        func capacity(_ bit: UInt32) -> Int {
-            e.points.count * (dense || (compactPDF && scale(bit) == 1) ? 1 : 4)
+        // PDF retries know the required count for each failed stage. Do not
+        // multiply it by the retry factor of a later, unrelated overflow.
+        func slots(_ bit: UInt32, _ initial: Int, _ required: Int) -> Int {
+            required > 0 ? max(initial, required) : initial * scale(bit)
         }
-        let lines = max(4096, capacity(4)) * scale(4)
-        let bins = max(4096, paths * min(16, columns * rows)) * scale(1)
-        let tiles = max(capacityHint.tiles, max(4096, w * h * 2, paths * 8) * scale(2))
-        let segments = max(4096, capacity(8), w * h) * scale(8)
+        func capacity(_ bit: UInt32, _ required: Int) -> Int {
+            e.points.count * (dense || (compactPDF && (scale(bit) == 1 || required > 0)) ? 1 : 4)
+        }
+        let needed = capacityHint.required
+        let lines = slots(4, max(4096, capacity(4, needed.lines)), needed.lines)
+        let bins = slots(1, max(4096, paths * min(16, columns * rows)), needed.bins)
+        let tiles = max(capacityHint.tiles, slots(2, max(4096, w * h * 2, paths * 8), needed.tiles))
+        let segments = slots(8, max(4096, capacity(8, needed.segments), w * h), needed.segments)
         // Command and blend spill share the coarse-stage failure flag.
         let coarse = commandWords > 0 ? 1 : scale(16)
         let blendSlots = max(capacityHint.blend, max(4096, clips * 256) * coarse)

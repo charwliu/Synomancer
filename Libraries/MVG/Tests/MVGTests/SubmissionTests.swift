@@ -188,6 +188,91 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(fold(split: true).draws.count, 8)
     }
 
+    func testPDFGeometryRetryKeepsIndependentStageCounts() throws {
+        let hint = GrowthHint()
+        hint.increase(after: 1, failed: [0: .init(flags: 4, required: .init(lines: 12_345))])
+        hint.increase(after: 2, failed: [0: .init(flags: 1, required: .init(bins: 8_765))])
+        hint.increase(after: 4, failed: [0: .init(flags: 2, required: .init(tiles: 16_789))])
+        hint.increase(after: 8, failed: [0: .init(flags: 8, required: .init(segments: 22_222))])
+        // A late completion from the first attempt cannot shrink a later reservation.
+        hint.increase(after: 1, failed: [0: .init(flags: 4, required: .init(lines: 9_000))])
+        let retry = try XCTUnwrap(hint.snapshot.batches[0])
+        var scene = Scene()
+        scene.fill(.rect(0, 0, 32, 32), with: .solid(.white))
+        let encoding = try Encoding(scene, images: [])
+        let arena = try Arena(encoding, width: 32, height: 32, background: .clear,
+                              growth: retry.factor, capacityHint: .init(required: retry.required),
+                              compactPDF: true, stages: retry.flags)
+        XCTAssertEqual(Array(arena.config[15...19]), [12_345, 8_765, 16_789, 22_222, 22_222])
+        XCTAssertThrowsError(try Arena(encoding, width: 32, height: 32, background: .clear,
+                                       capacityHint: .init(required: .init(segments: 20_000_000)),
+                                       compactPDF: true)) { error in
+            guard case VectorError.capacityExceeded = error else { return XCTFail("Expected workspace limit") }
+        }
+    }
+
+    func testPDFLongChartUsesGPUCounts() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let size = 1536
+        let bounds = Rect2D(x: 0, y: 0, width: Double(size), height: Double(size))
+        let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+        var bars = [PathElement2D]()
+        for x in stride(from: 1, to: size, by: 3) {
+            bars += Rect2D(x: Double(x), y: 1, width: 1, height: Double(size - 2)).mvgPath
+        }
+        try recorder.fill(bars, paint: .solid(.white), rule: .nonZero)
+        let renderer = try MVGRenderer(device: device, budget: .init(gpuBytes: 16 << 20, inFlight: 1, maxRetries: 1))
+        let compiled = try await renderer.compilePDF(recorder.finish())
+        let request = try RenderRequest.pdfPage(pageToPixels: .identity,
+                                               region: .init(x: 0, y: 0, width: size, height: size))
+        let prepared = try await renderer.prepare(compiled, request: request)
+        func allocation() throws -> AllocationPlan {
+            let (growth, batches) = prepared.work.hint.snapshot
+            return try renderer.backend.allocation(for: prepared.work.plan, growth: growth,
+                external: false, request: request, batchGrowth: batches)
+        }
+        let cold = try allocation()
+        func render() async throws -> [UInt32] {
+            let output = try await renderer.submit(prepared).result()
+            return pixels(output.texture)
+        }
+        let first = try await render()
+        let warm = try allocation()
+        let feedback = prepared.work.hint.snapshot
+        let demand = try XCTUnwrap(feedback.batches[0]?.required)
+        XCTAssertEqual(feedback.factor, 2)
+        XCTAssertGreaterThan(demand.segments, Int(cold.arenas[0].config[18]))
+        XCTAssertEqual(Int(warm.arenas[0].config[18]), demand.segments)
+        XCTAssertEqual(warm.arenas[0].config[15], cold.arenas[0].config[15])
+        XCTAssertLessThanOrEqual(warm.bytes, 16 << 20)
+        let repeated = try await render()
+        XCTAssertTrue(repeated == first)
+        XCTAssertEqual(prepared.work.hint.value, 2)
+
+        // Independent integer geometry: opaque white bars, transparent gutters.
+        let mismatch = first.indices.first { pixel in
+            let y = pixel / size
+            let inside = y > 0 && y < size - 1 && pixel % size % 3 == 1
+            return first[pixel] != (inside ? UInt32.max : 0)
+        }
+        XCTAssertNil(mismatch)
+        // A new visible region must not inherit the full page's segment count.
+        let region = try PixelRegion(x: 275, y: 113, width: 256, height: 192)
+        let viewport = try RenderRequest.pdfPage(pageToPixels: .identity, region: region)
+        let local = try await renderer.prepare(compiled, request: viewport)
+        XCTAssertTrue(local.work.hint.snapshot.batches.isEmpty)
+        let tile = try await renderer.submit(local).result()
+        let crop = pixels(tile.texture)
+        XCTAssertNil(crop.indices.first { i in
+            crop[i] != first[(region.y + i / region.width) * size + region.x + i % region.width]
+        })
+        let localPlan = try renderer.backend.allocation(for: local.work.plan, growth: local.work.hint.value,
+            external: false, request: viewport, batchGrowth: local.work.hint.snapshot.batches)
+        XCTAssertLessThan(localPlan.bytes, warm.bytes)
+        print("PDF visible chart bytes=\(localPlan.bytes)")
+        print("PDF chart bytes cold=\(cold.bytes) warm=\(warm.bytes) scratch=\(warm.arenas.map(\.length)) growth=\(prepared.work.hint.value)")
+    }
+
     func testPDFCoverReservesEnoughTilesOnFirstSubmission() async throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         let renderer = try MVGRenderer(device: device, budget: .init(gpuBytes: 32 << 20, inFlight: 1, maxRetries: 0))
