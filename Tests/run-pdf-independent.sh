@@ -136,6 +136,13 @@ echo "Verified named stamps, comments and escaped names with both readers"
 "$bin/PDFKitReference" "$out/hybrid.pdf" --hybrid --verify
 qpdf --check "$out/hybrid.source.pdf"
 qpdf --check "$out/hybrid.pdf"
+for mode in none low full; do
+    protected="$out/access-$mode.pdf"
+    qpdf --encrypt reader owner 256 --print="$mode" --extract=n --modify=none -- "$out/hybrid.pdf" "$protected"
+    "$bin/PDFKitReference" "$protected" --permissions > "$protected.reference"
+    "$bin/PDFAPIClient" "$protected" --permissions > "$protected.actual"
+    diff -u "$protected.reference" "$protected.actual"
+done
 for writer in PDFKitReference PDFAPIClient; do
     "$bin/$writer" "$out/burn-$writer.pdf" --write-options
     "$bin/PDFAPIClient" "$out/burn-$writer.pdf" --write-options --verify
@@ -200,7 +207,10 @@ for file in "${files[@]}"; do
     "$bin/PDFViewerSmoke" --shapes "$out/${file##*/}"
 done
 for edited in "$out"/*.pdf; do
-    qpdf --check "$edited"
+    case "${edited##*/}" in
+        access-none.pdf|access-low.pdf|access-full.pdf) qpdf --password=reader --check "$edited" ;;
+        *) qpdf --check "$edited" ;;
+    esac
 done
 python3 - "$out" "${files[@]}" <<'CHECK'
 import json

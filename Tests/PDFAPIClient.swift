@@ -962,6 +962,48 @@ import PDFCore
         #endif
     }
 
+    static func checkPermissions(_ file: URL) {
+        let bits: [PDFAccessPermissions] = [
+            .allowsLowQualityPrinting, .allowsHighQualityPrinting, .allowsDocumentChanges,
+            .allowsDocumentAssembly, .allowsContentCopying, .allowsContentAccessibility,
+            .allowsCommenting, .allowsFormFieldEntry
+        ]
+        precondition(bits.map(\.rawValue) == [1, 2, 4, 8, 16, 32, 64, 128])
+        func report(_ document: PDFDocument, _ expected: PDFDocumentPermissions) {
+            precondition(document.permissionsStatus == expected)
+            let mask: UInt = document.accessPermissions.rawValue
+            precondition(PDFAccessPermissions(rawValue: mask)?.rawValue == mask)
+            print(document.majorVersion, document.minorVersion, document.permissionsStatus.rawValue,
+                  mask, document.allowsPrinting, document.allowsCopying, document.allowsContentAccessibility)
+        }
+        let empty = PDFDocument()
+        report(empty, .owner)
+        precondition(empty.majorVersion == 0 && empty.minorVersion == 0)
+        let plain = PDFDocument(data: fixture())!
+        report(plain, .owner)
+        precondition(plain.allowsCommenting && plain.allowsFormFieldEntry && plain.allowsDocumentAssembly)
+        let protected = PDFDocument(url: file)!
+        report(protected, .none)
+        precondition(protected.isLocked && !protected.allowsDocumentChanges && !protected.allowsCommenting)
+        precondition(!protected.allowsFormFieldEntry && !protected.allowsDocumentAssembly)
+        precondition(!protected.unlock(withPassword: "incorrect"))
+        report(protected, .none)
+        precondition(protected.unlock(withPassword: "reader"))
+        report(protected, .user)
+        #if !REFERENCE_PDFKIT
+        precondition(!protected.allowsDocumentChanges && !protected.allowsCommenting)
+        precondition(!protected.allowsFormFieldEntry && !protected.allowsDocumentAssembly)
+        let page = protected.page(at: 0)!
+        let rotation = page.rotation
+        page.rotation += 90
+        let count = page.annotations.count
+        page.addAnnotation(PDFAnnotation(bounds: CGRect(x: 5, y: 5, width: 30, height: 30),
+                                         forType: .square, withProperties: nil))
+        precondition(page.rotation == rotation && page.annotations.count == count)
+        precondition(protected.dataRepresentation(options: [PDFDocumentWriteOption.burnInAnnotationsOption: true]) == nil)
+        #endif
+    }
+
     static func main() {
         #if METAL_PDF_CLIENT
         PDFMetalDocument.installPageDrawing()
@@ -970,6 +1012,10 @@ import PDFCore
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--permissions") {
+            checkPermissions(output)
+            return
+        }
         if args.contains("--write-options") {
             checkWriteOptions(output, verify: args.contains("--verify"))
             return

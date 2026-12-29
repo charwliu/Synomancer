@@ -4,6 +4,35 @@ import PDFCatalogCore
 import PDFLabelCore
 import PDFObjectStore
 
+public enum PDFDocumentPermissions: Int, Sendable {
+    case none, user, owner
+}
+
+/// The file's permission bits are separate from the editor's ability to
+/// preserve encryption, signatures and form semantics when saving.
+public struct PDFAccessPermissions: RawRepresentable, Hashable, Sendable {
+    public let rawValue: UInt
+    public init?(rawValue: UInt) { self.rawValue = rawValue }
+    private init(_ bits: UInt) { rawValue = bits }
+
+    public static let allowsLowQualityPrinting = Self(1 << 0)
+    public static let allowsHighQualityPrinting = Self(1 << 1)
+    public static let allowsDocumentChanges = Self(1 << 2)
+    public static let allowsDocumentAssembly = Self(1 << 3)
+    public static let allowsContentCopying = Self(1 << 4)
+    public static let allowsContentAccessibility = Self(1 << 5)
+    public static let allowsCommenting = Self(1 << 6)
+    public static let allowsFormFieldEntry = Self(1 << 7)
+
+    static let unrestricted = Self(0xff)
+    static let locked = Self(0)
+    init(document: CGPDFDocument) {
+        self.init(document.isUnlocked ? UInt(document.accessPermissions.rawValue & 0xff) : 0)
+    }
+
+    func includes(_ bit: Self) -> Bool { rawValue & bit.rawValue != 0 }
+}
+
 public struct PDFDocumentWriteOption: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
@@ -126,7 +155,7 @@ public final class PDFDocument {
         guard angle.isMultiple(of: 90) else { throw PDFUnsupported("page rotation") }
         let delta = ((angle % 360 + 360) % 360 - page.rotation) / 90
         guard delta != 0 else { return }
-        guard allowsDocumentChanges else { throw PDFReadOnly() }
+        guard allowsDocumentAssembly else { throw PDFReadOnly() }
         let number = page.index + 1
         var pending = turns
         let value = (pending[number, default: 0] + delta + 4) % 4
@@ -135,7 +164,7 @@ public final class PDFDocument {
     }
 
     fileprivate func setBounds(_ rect: CGRect, for box: PDFDisplayBox, on page: PDFPage) throws {
-        guard allowsDocumentChanges else { throw PDFReadOnly() }
+        guard allowsDocumentAssembly else { throw PDFReadOnly() }
         if rect == .zero {
             guard box != .mediaBox else { throw PDFUnsupported("required media box") }
         } else {
@@ -149,7 +178,7 @@ public final class PDFDocument {
     }
 
     func updateWidget(_ edit: PDFEdit) throws {
-        guard !isEncrypted, let reader else { throw PDFReadOnly() }
+        guard !isEncrypted, accessPermissions.includes(.allowsFormFieldEntry), let reader else { throw PDFReadOnly() }
         let inspection = try PDFCatalogInspection(reader.document)
         guard inspection.allowsEditing || inspection.calculation != nil else { throw PDFReadOnly() }
         let bytes = try PDFEditingDocument.applying([edit], to: geometryBase ?? source,
@@ -183,14 +212,43 @@ public final class PDFDocument {
     }
 
     public var documentRef: CGPDFDocument? { reader?.document ?? reference }
+    private var version: (Int, Int) {
+        var major: Int32 = 0, minor: Int32 = 0
+        documentRef?.getVersion(majorVersion: &major, minorVersion: &minor)
+        return (Int(major), Int(minor))
+    }
+    public var majorVersion: Int { version.0 }
+    public var minorVersion: Int { version.1 }
     public var pageCount: Int { reader?.count ?? 0 }
     public var isLocked: Bool { !empty && reader == nil }
     public var isEncrypted: Bool { reference?.isEncrypted == true }
+    public var permissionsStatus: PDFDocumentPermissions {
+        if isLocked { return .none }
+        // Core Graphics does not identify the credential used. An unrestricted
+        // user password must not be interpreted as proof of ownership.
+        return isEncrypted ? .user : .owner
+    }
+    public var accessPermissions: PDFAccessPermissions {
+        empty ? .unrestricted : reader?.accessPermissions ?? .locked
+    }
+    public var allowsContentAccessibility: Bool { accessPermissions.includes(.allowsContentAccessibility) }
+    public var allowsDocumentAssembly: Bool {
+        accessPermissions.includes(.allowsDocumentAssembly) && allowsDocumentChanges
+    }
+    public var allowsCommenting: Bool {
+        accessPermissions.includes(.allowsCommenting) && allowsDocumentChanges
+    }
+    public var allowsFormFieldEntry: Bool {
+        if empty { return true }
+        guard !isEncrypted, accessPermissions.includes(.allowsFormFieldEntry), let reader,
+              let inspection = try? PDFCatalogInspection(reader.document) else { return false }
+        return inspection.allowsEditing || inspection.calculation != nil
+    }
     public var allowsCopying: Bool { empty || reader?.allowsCopying == true }
     public var allowsPrinting: Bool { empty || reader?.allowsPrinting == true }
     public var allowsDocumentChanges: Bool {
         if empty { return true }
-        guard !isEncrypted, let reader else { return false }
+        guard !isEncrypted, accessPermissions.includes(.allowsDocumentChanges), let reader else { return false }
         return (try? PDFCatalogInspection(reader.document).allowsEditing) == true
     }
 
@@ -223,7 +281,7 @@ public final class PDFDocument {
     }
 
     public func insertPage(_ page: PDFPage, at index: Int) throws {
-        guard standalone == nil, (0...pageCount).contains(index), allowsDocumentChanges,
+        guard standalone == nil, (0...pageCount).contains(index), allowsDocumentAssembly,
               !page.snapshotOnly, page.reader.allowsCopying, !page.reader.document.isEncrypted else { throw PDFReadOnly() }
         let incoming: Data
         if page.context != nil {
@@ -255,7 +313,7 @@ public final class PDFDocument {
     public func removePage(at index: Int) {
         guard (0..<pageCount).contains(index) else { return }
         if pageCount == 1 {
-            guard standalone == nil, allowsDocumentChanges, !Task.isCancelled else { return }
+            guard standalone == nil, allowsDocumentAssembly, !Task.isCancelled else { return }
             if pendingAttributes == nil { pendingAttributes = PDFInfo.read(documentRef, source: source) }
             pages[0]?.document = nil
             pages.removeAll()
@@ -277,7 +335,7 @@ public final class PDFDocument {
     }
 
     private func organize(_ order: [Int]) throws {
-        guard allowsDocumentChanges else { throw PDFReadOnly() }
+        guard allowsDocumentAssembly else { throw PDFReadOnly() }
         let removing = order.count < pageCount
         let bytes: Data
         let deleted: [Int: IndexSet]

@@ -33,12 +33,14 @@ public final class PDFReadingSnapshot {
     fileprivate let usesZoom: Bool
 
     public let isEncrypted: Bool
+    public let accessPermissions: PDFAccessPermissions
     public let allowsPrinting: Bool
     public let allowsCopying: Bool
 
     public init(data: Data, password: String? = nil) throws {
         let source = try openReadingSource(data, password: password)
         isEncrypted = source.isEncrypted
+        accessPermissions = PDFAccessPermissions(document: source)
         allowsPrinting = source.allowsPrinting
         allowsCopying = source.allowsCopying
         document = source
@@ -89,6 +91,7 @@ public actor PDFReadingDocument {
 
     @_spi(PDFRendering) public nonisolated let usesZoomLayers: Bool
     public nonisolated let isEncrypted: Bool
+    public nonisolated let accessPermissions: PDFAccessPermissions
     public nonisolated let allowsPrinting: Bool
     public nonisolated let allowsCopying: Bool
 
@@ -96,6 +99,7 @@ public actor PDFReadingDocument {
         let snapshot = try PDFReadingSnapshot(data: data, password: password)
         usesZoomLayers = snapshot.usesZoom
         isEncrypted = snapshot.isEncrypted
+        accessPermissions = snapshot.accessPermissions
         allowsPrinting = snapshot.allowsPrinting
         allowsCopying = snapshot.allowsCopying
         document = snapshot.document

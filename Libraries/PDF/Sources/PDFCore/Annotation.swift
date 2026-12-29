@@ -849,7 +849,7 @@ extension PDFPage {
     }
 
     public func addAnnotation(_ annotation: PDFAnnotation) {
-        guard annotation.page == nil, annotation.type != "Popup", editingDocument?.allowsDocumentChanges == true else { return }
+        guard annotation.page == nil, annotation.type != "Popup", editingDocument?.allowsCommenting == true else { return }
         _ = annotations
         guard marks != nil else { return }
         annotation.page = self
@@ -863,7 +863,7 @@ extension PDFPage {
     }
 
     public func removeAnnotation(_ annotation: PDFAnnotation) {
-        guard annotation.page === self, editingDocument?.allowsDocumentChanges == true,
+        guard annotation.page === self, editingDocument?.allowsCommenting == true,
               let i = marks?.firstIndex(where: { $0 === annotation }) else { return }
         if let parent = annotation.popupOwner { parent.popup = nil; return }
         if let original = annotation.original { removed.append(original.index) }

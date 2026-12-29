@@ -358,6 +358,10 @@ import PDF
 
 [增量写入器](Sources/PDFObjectStore/ObjectStore.swift) 根据最后一次 `startxref` 实际指向的表或流选择追加格式。线性化文件的首页目录可向后指向主目录，需核对首对象位置、文件长度和主目录偏移，并保留循环检查。Flate 交叉引用流支持单通道 8 位 PNG 预测器和五种逐行滤波。
 
+[文档权限](Sources/PDFCore/Document.swift) 提供 `majorVersion`、`minorVersion`、`permissionsStatus` 和 `accessPermissions`。新建空文档的版本为 0.0。未加密文档报告 owner，锁定时报告 none 和零权限。Core Graphics 未公开解锁凭证的类型，所以加密文件解锁后统一报告 user，即使输入的是所有者密码。不会用全部权限位推定所有权。
+
+`PDFAccessPermissions` 保留底层报告的八个权限位，供文档、阅读快照和异步阅读器查询。编辑相关的 `allowsDocumentChanges`、`allowsDocumentAssembly`、`allowsCommenting` 和 `allowsFormFieldEntry` 还受独立写入器能力约束。加密文件始终只读，受支持的计算表单仍可单独填写。辅助功能权限不会授予复制权限。低质量打印文件的系统权限可能同时包含两个打印位，实际打印继续核对文件中的打印权限并限制分辨率。
+
 [带选项保存](Sources/PDFCore/Document.swift) 提供 `dataRepresentation(options:)`、`write(to:withOptions:)` 和 `write(toFile:withOptions:)`。默认保留可编辑批注。`PDFDocumentWriteOption.burnInAnnotationsOption` 为真时，将当前修订在 1× 下可见的批注和表单外观作为矢量 Form 合入页面，清空批注数组并移除表单目录，原文档内存中的批注仍可编辑。隐藏批注和无外观的链接不会变成可交互对象。缺失彩色背景图案的印章在导出副本里使用透明图案，保留边框和文字。该操作保留历史字节，不能用于脱敏。密码、访问权限、启用 OCR 或图像重编码、未知选项或无效值会返回 nil 或 false，已有目标文件保持不变。
 
 独立阅读器通过导出工具栏和 macOS 文件菜单提供 `Export Flattened Copy`。确认时锁定修订号，在后台从当前副本生成扁平化数据，重开核对页数。过期修订、未确认的输入、只读文件和计算表单不允许导出。该操作不调用原件或书库写入接口，保留未保存状态和撤销历史。要继续编辑批注或保留交互链接，请使用普通存储副本。
