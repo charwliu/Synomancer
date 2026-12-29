@@ -2555,6 +2555,22 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-intro-05-t.svg" {
+            for y in [80.0, 160, 240] {
+                let row = samples.filter { $0.y == y }
+                let last = try XCTUnwrap(row.last)
+                XCTAssertEqual(last.x + last.dx, 460, accuracy: 1e-7)
+                let first = try XCTUnwrap(row.first)
+                XCTAssertEqual(first.x, 460 - row.reduce(0.0) { $0 + $1.dx }, accuracy: 1e-7)
+            }
+        }
+        if name == "text-intro-02-b.svg" || name == "text-intro-09-b.svg" {
+            // LTR start and RTL end both denote the left edge.
+            for y in [80.0, 180, 280] {
+                let first = try XCTUnwrap(samples.first { $0.y == y })
+                XCTAssertEqual(first.x, 10, accuracy: 1e-7)
+            }
+        }
         if name == "text-fonts-01-t.svg" {
             // The paired family lists and generic names share size and advances,
             // including the final two CJK fallback glyphs.
@@ -2677,6 +2693,27 @@ extension ResvgSuiteTests {
 
     private func positioningControl(_ data: Data, name: String) throws -> Data? {
         switch name {
+        case "text-intro-02-b.svg", "text-intro-05-t.svg", "text-intro-09-b.svg":
+            // Anchor at the midpoint using the fixed test fonts' advance sums.
+            // Keep the same direction and shaping for both renderings.
+            var xml = String(decoding: data, as: UTF8.self)
+            let arabic = name == "text-intro-05-t.svg"
+            let width = name == "text-intro-02-b.svg" ? 423.517078125 : 446.562
+            let rows = arabic ? [80, 160, 240] : [180, 280]
+            for y in rows {
+                let advance = y == 160 ? 417.287109375 : 347.7392578125
+                let middle = arabic ? 460 - advance / 2 : 10 + width / 2
+                let prefix = #"<text x="\#(arabic ? 460 : 10)" y="\#(y)""#
+                let start = try XCTUnwrap(xml.range(of: prefix))
+                let end = try XCTUnwrap(xml[start.upperBound...].firstIndex(of: ">"))
+                let anchor = arabic ? "start" : "end"
+                let tag = xml[start.lowerBound..<end]
+                    .replacingOccurrences(of: prefix, with: #"<text x="\#(middle)" y="\#(y)""#)
+                    .replacingOccurrences(of: #"text-anchor="\#(anchor)""#, with: #"text-anchor="middle""#)
+                XCTAssertTrue(tag.contains(#"text-anchor="middle""#))
+                xml.replaceSubrange(start.lowerBound..<end, with: tag)
+            }
+            return Data(xml.utf8)
         case "text-fonts-01-t.svg":
             // Derive the same 24-unit size from the outer group instead.
             var xml = String(decoding: data, as: UTF8.self)

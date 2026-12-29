@@ -325,6 +325,26 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(start.y, 3.1 * 48 * (metrics.xHeight ?? 0.5), accuracy: 0.01)
     }
 
+    func testHorizontalRTLAnchorsUseTheChunkDirection() throws {
+        let drawing = try scene("""
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+            <text id="pair" x="8" y="58" text-anchor="end">AA</text>
+          </defs>
+          <g font-family="Boxes" font-size="40" direction="rtl">
+            <text x="48" y="26">A<tspan direction="ltr">A</tspan></text>
+            <use href="#pair"/>
+            <text x="28" y="90" text-anchor="middle">AA</text>
+          </g>
+        """)
+        let origins: [Double] = layouts(drawing).flatMap(\.text.runs).flatMap { run in
+            run.glyphs.map { run.runToUser.tx + $0.position.x }
+        }
+        XCTAssertEqual(origins, [8, 28, 8, 28, 8, 28])
+    }
+
     func testRelativeTextSizeUsesInstanceAncestry() throws {
         struct SizeCheck: SVGTextProvider {
             func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {

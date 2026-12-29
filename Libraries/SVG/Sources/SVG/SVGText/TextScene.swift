@@ -147,11 +147,13 @@ extension SceneBuilder {
         var anchorShift: [Int: (amount: Double, anchor: SVGTextAnchor)] = [:]
         var anchorContinuation: [Int: Double] = [:]
         func textAnchor(_ part: TextPart) -> SVGTextAnchor {
-            let verticalRTL = part.font.orientation != .horizontal && part.style["direction"]?.tokens.lowercased() == "rtl"
+            // Both axes position the shaped chunk from its low-coordinate edge.
+            // RTL swaps the logical edges without reversing the shaped runs.
+            let rtl = part.style["direction"]?.tokens.lowercased() == "rtl"
             switch part.style["text-anchor"]?.tokens.lowercased() {
             case "middle": return .middle
-            case "end": return verticalRTL ? .start : .end
-            default: return verticalRTL ? .end : .start
+            case "end": return rtl ? .start : .end
+            default: return rtl ? .end : .start
             }
         }
         let shaper = text as? any SVGTextShaper

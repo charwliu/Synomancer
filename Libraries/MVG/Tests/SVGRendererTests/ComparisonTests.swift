@@ -10490,6 +10490,26 @@ extension ComparisonTests {
         try await checkSpacingPixels(drawing, label: "font relative textLength", rows: [(26, 8, 48), (58, 8, 32), (90, 8, 38)])
     }
 
+    func testHorizontalRTLAnchorPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+            <text id="pair" x="8" y="58" text-anchor="end">AA</text>
+          </defs>
+          <g font-family="Boxes" font-size="40" direction="rtl">
+            <text x="48" y="26">A<tspan direction="ltr">A</tspan></text>
+            <use href="#pair"/>
+            <text x="28" y="90" text-anchor="middle">AA</text>
+          </g>
+        </svg>
+        """)
+        // A 40-unit chunk has right, left and middle anchors at 48, 8 and 28.
+        try await checkSpacingPixels(drawing, label: "horizontal rtl", rows: [(26, 8, 28), (58, 8, 28), (90, 8, 28)])
+    }
+
     func testRelativeSizePixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-size="20" font-family="Boxes" fill="blue" fill-opacity=".5">
