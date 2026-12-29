@@ -30,6 +30,7 @@ final class PagePlan: Sendable {
     private let lease: CPULease
     let id: UUID
     let commandCount: Int
+    let chartWeight: Int
     let spatial: SpatialIndex
     let bounds: Rect2D
     let recording: Recording
@@ -40,6 +41,19 @@ final class PagePlan: Sendable {
          outlines: [GlyphKey: RecordedPath], pageLocal: Bool) throws {
         id = list.id
         commandCount = list.commandCount
+        // Only partition self-contained vector pages. Duplicating image, text
+        // or effect surfaces for every strip can cost more than the geometry.
+        var weight = 0
+        if pageLocal {
+            scan: for command in recording.commands {
+                switch command {
+                case .shape(let path, .solid, _, _, _): weight += max(8, path.path.count)
+                case .clip, .end: continue
+                default: weight = 0; break scan
+                }
+            }
+        }
+        chartWeight = weight
         spatial = try SpatialIndex(bounds: list.bounds, commands: recording.commands, outlines: outlines,
                                    pageLocal: pageLocal)
         var bytes = MemoryLayout<SpatialIndex>.stride + spatial.storageBytes

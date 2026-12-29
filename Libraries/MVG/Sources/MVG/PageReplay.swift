@@ -271,8 +271,12 @@ final class PageReplay {
                 try replay(next, transform: transform.compose(matrix).checked(), opacity: alpha, blend: mode,
                            visibility: visible)
             case .shape(let shape, let brush, let rule, let stroke, let state):
-                try paint(shape, brush: brush, rule: rule, stroke: stroke, state: state,
-                          matrix: transform.compose(state.transform).checked(), plan: plan)
+                let matrix = try transform.compose(state.transform).checked()
+                let visibleShape = options.textRasterization == .pageLocalAtlas && shape.path.count > 8192
+                    ? try shape.chartSlice(in: canvas, matrix: matrix, stroke: stroke) : shape
+                guard !visibleShape.path.isEmpty else { continue }
+                try paint(visibleShape, brush: brush, rule: rule, stroke: stroke, state: state,
+                          matrix: matrix, plan: plan)
             case .image(let id, let rect, let state):
                 let matrix = try transform.compose(state.transform).checked()
                 guard rect.applying(matrix).intersects(canvas) else { continue }

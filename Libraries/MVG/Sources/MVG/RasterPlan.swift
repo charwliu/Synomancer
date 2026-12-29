@@ -157,36 +157,47 @@ struct RasterPlan: Sendable {
         let rows = 256 / columns
         guard rows > 0 else { throw MVGError.capacityExceeded }
         let step = rows * 256 - (phase.y == 0 ? 0 : 16)
+        // Partition output pixels rather than splitting the draw stream: two
+        // contours may cancel, and joins and translucent clips must be applied once.
+        let chart = options.textRasterization == .pageLocalAtlas && page.chartWeight > 8192
+        let across = sample.width >= sample.height
+        let extent = max(sample.width, sample.height)
+        let parts = min(8, max(2, (page.chartWeight + 32767) / 32768))
+        let span = max(256, ((extent + parts - 1) / parts + 15) / 16 * 16)
+        let dx = chart && across ? span : sample.width
+        let dy = chart && !across ? min(step, span) : step
         let patternFallbackBudget = PatternFallbackBudget()
-        for y in stride(from: 0, to: sample.height, by: step) {
-            try Task.checkCancellation()
-            let part = PixelRect(x: sample.x, y: sample.y + y, width: sample.width,
-                                 height: min(step, sample.height - y))
-            var local = RenderOptions(canvas: options.canvas, pageToPixels: options.pageToPixels,
-                                      region: part, background: options.background,
-                                      antialiasing: options.antialiasing, textRasterization: options.textRasterization,
-                                      textAntialiasing: options.textAntialiasing, priority: options.priority)
-            local.gridOffset = options.gridOffset
-            let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas),
-                                    wide: wide, atlas: atlas,
-                                    patternFallbackBudget: patternFallbackBudget)
-            try replay.record(page)
-            if directText, !wide, part == sample,
-               let pass = DirectText(replay.scene, sources: replay.textures, width: part.width, height: part.height) {
-                textPass = pass
-                for source in replay.textures {
-                    guard case .atlas(let page) = source else { throw MVGError.invalidState }
-                    atlases.append((page, -1, surfaces.count))
-                    surfaces.append(.init(width: page.width, height: page.height, coverageOnly: !page.color))
+        for y in stride(from: 0, to: sample.height, by: dy) {
+            for x in stride(from: 0, to: sample.width, by: dx) {
+                try Task.checkCancellation()
+                let part = PixelRect(x: sample.x + x, y: sample.y + y, width: min(dx, sample.width - x),
+                                     height: min(dy, sample.height - y))
+                var local = RenderOptions(canvas: options.canvas, pageToPixels: options.pageToPixels,
+                                          region: part, background: options.background,
+                                          antialiasing: options.antialiasing, textRasterization: options.textRasterization,
+                                          textAntialiasing: options.textAntialiasing, priority: options.priority)
+                local.gridOffset = options.gridOffset
+                let replay = PageReplay(options: local, indexed: indexed ?? (part != options.canvas),
+                                        wide: wide, atlas: atlas,
+                                        patternFallbackBudget: patternFallbackBudget)
+                try replay.record(page)
+                if directText, !wide, part == sample,
+                   let pass = DirectText(replay.scene, sources: replay.textures, width: part.width, height: part.height) {
+                    textPass = pass
+                    for source in replay.textures {
+                        guard case .atlas(let page) = source else { throw MVGError.invalidState }
+                        atlases.append((page, -1, surfaces.count))
+                        surfaces.append(.init(width: page.width, height: page.height, coverageOnly: !page.color))
+                    }
+                    MVGFrameTrace.current?.directDraws(atlases.count)
+                    return
                 }
-                MVGFrameTrace.current?.directDraws(atlases.count)
-                return
+                if options.textRasterization == .pageLocalAtlas && !wide {
+                    DirectText.foldPaper(&replay.scene, width: part.width, height: part.height)
+                }
+                try append(replay.scene, sources: replay.textures, aa: options.antialiasing,
+                           target: -1, rect: .init(x: x, y: y, width: part.width, height: part.height))
             }
-            if options.textRasterization == .pageLocalAtlas && !wide {
-                DirectText.foldPaper(&replay.scene, width: part.width, height: part.height)
-            }
-            try append(replay.scene, sources: replay.textures, aa: options.antialiasing,
-                       target: -1, rect: .init(x: 0, y: y, width: part.width, height: part.height))
         }
     }
 

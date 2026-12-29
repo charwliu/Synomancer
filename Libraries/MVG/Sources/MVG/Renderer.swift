@@ -110,13 +110,21 @@ public final class VectorRenderer {
 extension Arena {
     func encode(_ command: any MTLCommandBuffer, pipelines: inout Pipelines, scratch: any MTLBuffer,
                 output: any MTLTexture, palette: any MTLTexture, previous: (any MTLTexture)?,
-                images: [any MTLTexture], antialiasing: Antialiasing) throws {
+                images: [any MTLTexture], antialiasing: Antialiasing, serialPDF: Bool = false) throws {
+        // One serial encoder per PDF batch preserves producer/consumer order
+        // without reopening an encoder and rebinding the arena for every pass.
+        let shared = serialPDF ? command.makeComputeCommandEncoder(dispatchType: .serial) : nil
+        defer { shared?.endEncoding() }
+        shared?.label = "MVG PDF batch"
+        shared?.setBuffer(scratch, offset: base, index: 0)
         for pass in passes {
             let state = try pipelines.state(for: pass.name)
-            guard let encoder = command.makeComputeCommandEncoder() else { throw VectorError.allocation }
-            encoder.label = pass.name
+            guard let encoder = shared ?? command.makeComputeCommandEncoder() else { throw VectorError.allocation }
+            if shared == nil {
+                encoder.label = pass.name
+                encoder.setBuffer(scratch, offset: base, index: 0)
+            }
             encoder.setComputePipelineState(state)
-            encoder.setBuffer(scratch, offset: 0, index: 0)
             let fine = pass.name == antialiasing.kernel
             if fine {
                 encoder.setTexture(output, index: 0)
@@ -130,14 +138,14 @@ extension Arena {
                 fine ? MTLSize(width: 4, height: 16, depth: 1) : MTLSize(width: 256, height: 1, depth: 1)
             if pass.indirect {
                 encoder.dispatchThreadgroups(
-                    indirectBuffer: scratch, indirectBufferOffset: offset(.indirect),
+                    indirectBuffer: scratch, indirectBufferOffset: base + offset(.indirect),
                     threadsPerThreadgroup: threads)
             } else {
                 encoder.dispatchThreadgroups(
                     MTLSize(width: pass.x, height: pass.y, depth: 1),
                     threadsPerThreadgroup: threads)
             }
-            encoder.endEncoding()
+            if shared == nil { encoder.endEncoding() }
         }
     }
 }

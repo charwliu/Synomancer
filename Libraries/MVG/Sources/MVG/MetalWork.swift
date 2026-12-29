@@ -23,6 +23,7 @@ func pageAlignedAllocation(_ n: Int) throws -> Int {
 
 struct AllocationPlan {
     let arenas: [Arena]
+    let sharedLength: Int?
     let palettes: [Surface]
     let bytes: Int
     let outputBytes: Int
@@ -114,12 +115,15 @@ struct AllocationPlan {
             let arena = try batch.arena(growth: retry?.factor ?? growth, capacityHint: estimate, compactPDF: pdf,
                                         stages: retry?.flags ?? .max, commandWords: retry?.commands ?? 0)
             guard arena.length <= device.maxBufferLength else { throw MVGError.capacityExceeded }
-            let bytes = device.heapBufferSizeAndAlign(length: arena.length, options: .storageModeShared).size
-            try add(pageAlignedAllocation(bytes))
             let palette = Surface(width: 512, height: max(1, batch.encoding.rampRows), floating: plan.wide)
             try add(size(palette))
             scratch.append(arena)
             tables.append(palette)
+        }
+        sharedLength = directPDF ? Arena.pack(&scratch, limit: device.maxBufferLength) : nil
+        for length in sharedLength.map({ [$0] }) ?? scratch.map(\.length) {
+            let bytes = device.heapBufferSizeAndAlign(length: length, options: .storageModeShared).size
+            try add(pageAlignedAllocation(bytes))
         }
         bytes = total
         outputBytes = output
@@ -245,11 +249,18 @@ final class MetalWork: @unchecked Sendable {
         var tables = [any MTLTexture]()
         for (i, arena) in allocation.arenas.enumerated() {
             let encoding = plan.batches[i].encoding
-            guard let buffer = device.makeBuffer(length: arena.length, options: .storageModeShared) else {
-                throw MVGError.capacityExceeded
+            let buffer: any MTLBuffer
+            if allocation.sharedLength != nil, let shared = buffers.first {
+                buffer = shared
+            } else {
+                guard let storage = device.makeBuffer(length: allocation.sharedLength ?? arena.length,
+                                                      options: .storageModeShared) else {
+                    throw MVGError.capacityExceeded
+                }
+                try charge(storage.allocatedSize)
+                buffer = storage
             }
-            try charge(buffer.allocatedSize)
-            arena.upload(encoding, to: buffer.contents())
+            arena.upload(encoding, to: buffer.contents().advanced(by: arena.base))
             buffers.append(buffer)
             let palette = try make(allocation.palettes[i])
             if !encoding.ramps.isEmpty {
@@ -264,7 +275,7 @@ final class MetalWork: @unchecked Sendable {
         palettes = tables
         history = allocation.history
         counters = zip(allocation.arenas, plan.batches).map { arena, batch in
-            Counters(offset: arena.offset(.bump), blendLimit: Int(arena.config[20]), shape: .init(batch))
+            Counters(offset: arena.base + arena.offset(.bump), blendLimit: Int(arena.config[20]), shape: .init(batch))
         }
         unused = hasMeasurements ? remaining : 0
         let retainedBytes = output.buffer?.allocatedSize ?? output.allocatedSize
@@ -372,7 +383,8 @@ final class MetalWork: @unchecked Sendable {
             try allocation.arenas[i].encode(command, pipelines: &pipelines, scratch: scratch[i],
                                             output: batch.target == -1 ? working : textures[batch.target],
                                             palette: palettes[i], previous: batch.previous.map { textures[$0] },
-                                            images: batch.inputs.map { textures[$0] }, antialiasing: batch.aa)
+                                            images: batch.inputs.map { textures[$0] }, antialiasing: batch.aa,
+                                            serialPDF: allocation.directPDF)
         }
         if !allocation.directPDF, let request = allocation.request {
             let pipeline = try pipelines.outputState(request.format)
@@ -395,7 +407,7 @@ final class GrowthHint: @unchecked Sendable {
     private let lock = NSLock()
     private var factor = 1
     var value: Int { lock.withLock { factor } }
-    // Transparency groups have independent scratch arenas. Retrying one
+    // Transparency groups have independent completion counters. Retrying one
     // overflow must not multiply every successful sibling's reservation.
     struct Batch: Equatable {
         var factor = 1

@@ -84,3 +84,56 @@ extension RecordedPath {
         return try RecordedPath(output)
     }
 }
+
+extension RecordedPath {
+    // A chain in one exterior half-plane can follow its chord. Keep the
+    // boundary vertices so that visible segments retain both join tangents.
+    func chartSlice(in canvas: Rect2D, matrix: Affine2D, stroke: StrokeStyle?) throws -> RecordedPath {
+        let reach = (stroke?.width ?? 0) * max(2, stroke?.miterLimit ?? 0) *
+            max(abs(matrix.a) + abs(matrix.c), abs(matrix.b) + abs(matrix.d))
+        let safe = canvas.insetBy(dx: -reach - 16, dy: -reach - 16)
+        if safe.contains(bounds.applying(matrix)) { return self }
+        func outside(_ point: Point2D) -> Int {
+            let p = matrix.mapPoint(point)
+            return (p.x < safe.minX ? 1 : p.x > safe.maxX ? 2 : 0)
+                | (p.y < safe.minY ? 4 : p.y > safe.maxY ? 8 : 0)
+        }
+        var output = [PathElement2D]()
+        var contour = 0, common = 0, previous = 0, chain = 0
+        for (i, element) in path.enumerated() {
+            if i.isMultiple(of: 4096) { try Task.checkCancellation() }
+            switch element {
+            case .move(let p):
+                if common != 0 { output.removeSubrange(contour...) }
+                contour = output.count
+                previous = outside(p)
+                common = previous
+                chain = 0
+            case .line(let p):
+                let mask = outside(p)
+                common &= mask
+                if chain & mask != 0 {
+                    chain &= mask
+                    output.removeLast()
+                } else {
+                    chain = previous & mask
+                }
+                previous = mask
+            case .quad(let a, let p):
+                previous = outside(p)
+                common &= previous & outside(a)
+                chain = 0
+            case .cubic(let a, let b, let p):
+                previous = outside(p)
+                common &= previous & outside(a) & outside(b)
+                chain = 0
+            case .close:
+                previous = 0
+                chain = 0
+            }
+            output.append(element)
+        }
+        if common != 0 { output.removeSubrange(contour...) }
+        return try RecordedPath(output, flattenedCurve: flattenedCurve, circularDash: circularDash)
+    }
+}

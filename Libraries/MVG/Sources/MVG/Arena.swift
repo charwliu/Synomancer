@@ -21,7 +21,30 @@ struct Arena {
         }
     }
 
-    let offsets: [UInt32]
+    private(set) var offsets: [UInt32]
+    private(set) var base = 0
+
+    // Keep the upload and zero-padded reduction prefix private. The following
+    // 256 bytes hold the batch's completion counters until CPU readback.
+    // Serial compute encoders can alias every other producer-written slot.
+    static func pack(_ arenas: inout [Arena], limit: Int) -> Int? {
+        guard arenas.count > 1 else { return nil }
+        let prefix = arenas.reduce(0) { $0 + $1.offset(.reduced2) + 256 }
+        let tail = arenas.map { $0.length - $0.offset(.reduced2) }.max()!
+        guard prefix + tail <= min(limit, 512 << 20) else { return nil }
+        var cursor = 0
+        for i in arenas.indices {
+            let end = arenas[i].offset(.reduced2)
+            arenas[i].base = cursor
+            let shift = UInt32(prefix - cursor - end)
+            for slot in Slot.reduced2.rawValue..<Slot.allCases.count {
+                arenas[i].offsets[slot] += shift
+            }
+            arenas[i].offsets[Slot.bump.rawValue] = UInt32(end)
+            cursor += end + 256
+        }
+        return prefix + tail
+    }
     let config: [UInt32]
     let length: Int
     let passes: [Pass]
@@ -151,7 +174,7 @@ struct Arena {
         // All other scratch slots are written by their producer kernels.
         memset(buffer.advanced(by: offset(.bump)), 0, 32)
         if e.tags.count > 256 * 1024 {
-            memset(buffer.advanced(by: offset(.reduced)), 0, offset(.reduced2) - offset(.reduced))
+            memset(buffer.advanced(by: offset(.reduced)), 0, min(offset(.bump), offset(.reduced2)) - offset(.reduced))
         }
     }
 }

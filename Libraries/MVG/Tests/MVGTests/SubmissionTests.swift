@@ -1,3 +1,4 @@
+import QuartzCore
 import struct GraphicsCore.ColorStop
 import enum GraphicsCore.Brush
 import enum GraphicsCore.ColorSpace
@@ -208,6 +209,123 @@ final class SubmissionTests: XCTestCase, @unchecked Sendable {
                                        capacityHint: .init(required: .init(segments: 20_000_000)),
                                        compactPDF: true)) { error in
             guard case VectorError.capacityExceeded = error else { return XCTFail("Expected workspace limit") }
+        }
+    }
+
+    func testVerticalPDFChartKeepsEarlierOverflow() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let renderer = try MVGRenderer(device: device)
+        let bounds = Rect2D(x: 0, y: 0, width: 1024, height: 2048)
+        let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+        try recorder.save()
+        try recorder.clip(Rect2D(x: 4, y: 8, width: 1016, height: 2032).mvgPath, rule: .nonZero)
+        var bars = [PathElement2D]()
+        for y in stride(from: 0, to: 1024, by: 2) {
+            bars += Rect2D(x: 0, y: Double(y), width: 1024, height: 1).mvgPath
+        }
+        try recorder.fill(bars, paint: .solid(.white), rule: .nonZero)
+        var path: [PathElement2D] = [.move(.init(512, 0))]
+        for i in 1...10240 { path.append(.line(.init(512, Double(i) / 5))) }
+        try recorder.stroke(path, paint: .solid(.white), style: .init(width: 2))
+        try recorder.restore()
+        let compiled = try await renderer.compilePDF(recorder.finish())
+        let request = try RenderRequest.pdfPage(pageToPixels: .identity,
+            region: PixelRegion(x: 0, y: 0, width: 1024, height: 2048))
+        let prepared = try await renderer.prepare(compiled, request: request)
+        XCTAssertEqual(prepared.work.plan.batches.count, 2)
+        let output = try await renderer.submit(prepared).result()
+        let data = pixels(output.texture)
+        let feedback = prepared.work.hint.snapshot.batches
+        XCTAssertGreaterThan(feedback[0]?.required.segments ?? 0, 0)
+        XCTAssertNil(data.indices.first { i in
+            let x = i % 1024, y = i / 1024
+            let painted = (511...512).contains(x) || (y < 1024 && y.isMultiple(of: 2))
+            let inside = (4..<1020).contains(x) && (8..<2040).contains(y)
+            return data[i] != (inside && painted ? UInt32.max : 0)
+        })
+    }
+
+    func testPDFChartBandsShareScratchAndPreservePixels() async throws {
+        let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
+        let width = 2048, height = 768
+        let bounds = Rect2D(x: 0, y: 0, width: Double(width), height: Double(height))
+        for separate in [false, true] {
+            let recorder = try MVGRecorder(bounds: bounds, resources: testResources())
+            var path = [PathElement2D]()
+            for y in [0, 384] {
+                for x in stride(from: 0, to: width, by: 2) {
+                    let bar = Rect2D(x: Double(x), y: Double(y + 8), width: 1, height: 368).mvgPath
+                    if separate { try recorder.fill(bar, paint: .solid(.white), rule: .nonZero) }
+                    else { path += bar }
+                }
+            }
+            if !separate { try recorder.fill(path, paint: .solid(.white), rule: .nonZero) }
+            // A single continuous contour crosses every band. Its even-odd
+            // hole must not turn into a second opaque draw when partitioned.
+            var band: [PathElement2D] = [.move(.init(0, 378))]
+            for x in 1...16384 { band.append(.line(.init(Double(x) / 8, 378))) }
+            band += [.line(.init(2048, 390)), .line(.init(0, 390)), .close]
+            band += Rect2D(x: 170, y: 382, width: 1700, height: 4).mvgPath
+            try recorder.fill(band, paint: .solid(.white), rule: .evenOdd)
+            let list = try recorder.finish()
+            let request = try RenderRequest.pdfPage(pageToPixels: .identity,
+                region: PixelRegion(x: 0, y: 0, width: width, height: height))
+            func measure(_ split: Bool) async throws -> ([UInt32], Int) {
+                let driver = try MVGRenderer(device: device)
+                let compiled = try await (split ? driver.compilePDF(list) : driver.compile(list))
+                let preparing = CACurrentMediaTime()
+                let prepared = try await driver.prepare(compiled, request: request)
+                let prepareMS = (CACurrentMediaTime() - preparing) * 1000
+                let plan = prepared.work.plan
+                XCTAssertEqual(plan.batches.count > 1, split)
+                let first = try await driver.submit(prepared).result()
+                let peak = await driver.usage().peakGPUBytes
+                let bytes = pixels(first.texture)
+                let feedback = prepared.work.hint.snapshot
+                let allocation = try driver.backend.allocation(for: plan, growth: feedback.factor, external: false,
+                    request: request, batchGrowth: feedback.batches)
+                if split {
+                    let shared = try XCTUnwrap(allocation.sharedLength)
+                    XCTAssertLessThan(shared, allocation.arenas.reduce(0) { $0 + $1.length })
+                    let counts = allocation.arenas.map { $0.base + $0.offset(.bump) }
+                    XCTAssertEqual(Set(counts).count, counts.count)
+                    XCTAssertEqual(Set(allocation.arenas.map { $0.base + $0.offset(.reduced2) }).count, 1)
+                }
+                var times = [Double]()
+                for _ in 0..<5 {
+                    let start = CACurrentMediaTime()
+                    let repeatTile = try await driver.submit(prepared).result()
+                    times.append((CACurrentMediaTime() - start) * 1000)
+                    XCTAssertTrue(pixels(repeatTile.texture) == bytes)
+                }
+                print("chart stage3 separate=\(separate) split=\(split) batches=\(plan.batches.count) bytes=\(allocation.bytes) scratch=\(allocation.sharedLength ?? allocation.arenas[0].length) peak=\(peak) prepare_ms=\(prepareMS) median_ms=\(times.sorted()[2])")
+                if split {
+                    let r = try PixelRegion(x: 293, y: 81, width: 1357, height: 621)
+                    let local = try await driver.prepare(compiled, request: .pdfPage(pageToPixels: .identity, region: r))
+                    let tile = try await driver.submit(local).result()
+                    let crop = pixels(tile.texture)
+                    XCTAssertNil(crop.indices.first { crop[$0] != bytes[($0 / r.width + r.y) * width + $0 % r.width + r.x] })
+                }
+                return (bytes, allocation.bytes)
+            }
+            let single = try await measure(false)
+            let grouped = try await measure(true)
+            XCTAssertLessThan(grouped.1, single.1)
+            let limit = 11 << 20
+            XCTAssertGreaterThan(single.1, limit)
+            let bounded = try MVGRenderer(device: device, budget: .init(gpuBytes: limit, inFlight: 1, maxRetries: 6))
+            let compact = try await bounded.prepare(bounded.compilePDF(list), request: request)
+            let result = try await bounded.submit(compact).result()
+            let usage = await bounded.usage()
+            XCTAssertLessThanOrEqual(usage.peakGPUBytes, limit)
+            XCTAssertTrue(pixels(result.texture) == grouped.0)
+            XCTAssertTrue(grouped.0 == single.0)
+            XCTAssertNil(grouped.0.indices.first { i in
+                let x = i % width, y = i / width
+                let inBar = x.isMultiple(of: 2) && (8..<376).contains(y % 384)
+                let inBand = (378..<390).contains(y) && !((170..<1870).contains(x) && (382..<386).contains(y))
+                return grouped.0[i] != (inBar || inBand ? UInt32.max : 0)
+            })
         }
     }
 
