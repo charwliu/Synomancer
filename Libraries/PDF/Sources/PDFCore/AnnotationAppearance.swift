@@ -32,6 +32,21 @@ public final class PDFImportedAppearance: Sendable, Equatable {
         lhs === rhs
     }
 
+    /// Apply pending edits to an isolated source revision. Only the resulting
+    /// normal Form and its dependencies enter the destination object store.
+    func stampArtwork(bounds: CGRect, degrees: Int, tint: PDFInkColor?) throws -> PDFImportedAppearance {
+        guard degrees != 0 || tint != nil else { return self }
+        var edit = PDFEdit(page: page + 1, action: .comment(index: index, text: ""))
+        if degrees != 0 {
+            let document = try PDFEditingDocument.open(source)
+            guard let original = document.page(at: page + 1) else { throw PDFUnsupported("stamp source page") }
+            edit.stampTurn = (bounds.applying(try PageGeometry(original).userToPage), degrees)
+        }
+        edit.signatureTint = tint
+        let updated = try PDFEditingDocument.applying([edit], to: source, calculation: nil)
+        return PDFImportedAppearance(source: updated, page: page, index: index)
+    }
+
     func write(to destination: PDFObjectStore) throws -> PDFObjectReference {
         let input = try source == destination.source ? destination : PDFObjectStore(source)
         return try destination.normalAppearance(from: input, page: page, index: index)

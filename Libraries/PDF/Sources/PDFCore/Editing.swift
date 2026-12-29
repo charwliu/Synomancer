@@ -500,6 +500,14 @@ struct AnnotationWriter {
             margin = 0
             bounds = box.applying(map)
             let angle = (stamp.rotation + Int((atan2(map.b, map.a) * 2 / .pi).rounded()) * 90 + 360) % 360
+            if let snapshot, snapshot.importedStamp != nil {
+                // This is original stamp artwork, not a replaceable appearance
+                // override. Preserve the ability to rotate or tint after reopen.
+                if let token = snapshot.stampToken { extra = "/Name \(token)" }
+                if snapshot.isHandwrittenSignature { extra += " /SynoSignType 1" }
+                extra += " /SynomancerDesignRotation \(stamp.rotation)"
+                break
+            }
             body = try stamp.paint(in: bounds, angle: angle, signatureFont: snapshot?.signatureFont)
             if let token = snapshot?.stampToken {
                 extra = "/Name \(token) /SynomancerNamedStamp true"
@@ -623,7 +631,9 @@ struct AnnotationWriter {
         let states = try styled?.states ?? snapshot?.drawing?.resources ?? hatch.state(alpha: alpha)
         let appearance: PDFObjectReference
         var overrideFields = [String: Data]()
-        if let custom = snapshot?.appearance, custom.overridesDefault {
+        if let imported = snapshot?.importedStamp {
+            appearance = try imported.write(to: store)
+        } else if let custom = snapshot?.appearance, custom.overridesDefault {
             switch custom {
             case .image(let image):
                 let imageBody = try image.paint(in: bounds, signature: false, rotation: 0, transform: .identity)

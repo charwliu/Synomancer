@@ -22,6 +22,7 @@ public struct PDFSnapshotAnnotation: Sendable {
     var openNote = false
     var stampToken: String?
     var authoredStamp = false
+    var importedStamp: PDFImportedAppearance?
     var defaultAppearance: String?
     var legacyKeys = [String: String]()
     var signatureFont: String?

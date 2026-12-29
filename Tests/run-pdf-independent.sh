@@ -388,7 +388,7 @@ for wave, width, segments in [(first_wave, b"0.800000", 66), (second_wave, b"1.2
     assert operators.count(b" c ") == segments
 print("Verified wave periods, widths, quad preservation and style reset")
 
-def stamps(file):
+def stamps(file, page_index=0):
     path = pathlib.Path(sys.argv[1]) / file
     subprocess.run(["qpdf", "--check", path], check=True, stdout=subprocess.DEVNULL)
     pdf = json.loads(subprocess.check_output(["qpdf", "--json", "--json-stream-data=inline", path]))
@@ -397,9 +397,12 @@ def stamps(file):
     def resolve(value):
         return objects["obj:" + value]["value"] if isinstance(value, str) else value
 
-    page = resolve(pdf["pages"][0]["object"])
-    return [(mark, objects["obj:" + mark["/AP"]["/N"]]["stream"])
-            for mark in map(resolve, resolve(page["/Annots"]))]
+    page_id = pdf["pages"][page_index]["object"]
+    page = resolve(page_id)
+    marks = list(map(resolve, resolve(page["/Annots"])))
+    if page_index:
+        assert all(mark["/P"] == page_id for mark in marks)
+    return [(mark, objects["obj:" + mark["/AP"]["/N"]]["stream"]) for mark in marks]
 
 keys = stamps("keys.pdf")
 updated = stamps("keys-updated.pdf")
@@ -482,6 +485,19 @@ assert half[0][1]["dict"]["/Matrix"] == [0, -1, 1, 0, 0, 0]
 def mask_ref(pair):
     return pair[0][1]["dict"]["/Resources"]["/ExtGState"]["/SynoTint"]["/SMask"]["/G"]
 assert mask_ref(combined) == mask_ref(retinted) == mask_ref(half)
+for path in ("stamp-detached.pdf", "stamp-detached-mask.pdf"):
+    detached = stamps(path)
+    assert len(detached) == 2 and detached[0][0]["/NM"] != detached[1][0]["/NM"]
+    assert all("/SynomancerAppearance" not in m and "/SynomancerStampSource" not in m for m, _ in detached)
+    assert all("/Name" not in m and m["/ReaddleSignType"] == 1 for m, _ in detached)
+    assert detached[0][1]["dict"]["/Matrix"] == [0, 1, -1, 0, 0, 0]
+    assert detached[1][1]["data"] == shared[1][1]["data"]
+    assert mask_ref(detached)
+seal, stream = stamps("stamp-seal.pdf", page_index=1)[0]
+assert seal["/NM"] != "u:old-seal" and seal["/Name"] == "/Office Seal"
+assert "/A" not in seal and "/SynoSignType" not in seal and "/SynomancerNamedStamp" not in seal
+assert seal["/Rect"] == [75, 40, 145, 85] and base64.b64decode(stream["data"]) == b"0 0 1 rg 0 0 16 36 re f"
+assert b"original-only" not in (pathlib.Path(sys.argv[1]) / "stamp-seal.pdf").read_bytes()
 before = stamps("stamp-content.pdf")
 after = stamps("stamp-content-edited.pdf")
 assert all(before[i][0]["/NM"] == after[i][0]["/NM"] for i in range(5))

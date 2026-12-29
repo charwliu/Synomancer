@@ -337,6 +337,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
     fileprivate var stampDirty = false
     private var incompatibleStamp = false
     fileprivate var opaqueStamp = false
+    fileprivate var stampOrigin: (bounds: CGRect, color: PDFAnnotationColor)?
     fileprivate var sourceRotation = 0
 
     private func imageDesign() throws -> PDFStampImage? {
@@ -352,6 +353,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         typedFont = nil
         stampDirty = true
         opaqueStamp = false
+        stampOrigin = nil
         isHandwrittenSignature = false
         namedStamp = false
         stampName = nil
@@ -1111,6 +1113,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         stampDirty = item.stampDirty
         incompatibleStamp = item.incompatibleStamp
         opaqueStamp = item.opaqueStamp
+        stampOrigin = item.stampOrigin
         sourceRotation = item.sourceRotation
         namedStamp = item.namedStamp
         iconType = item.iconType
@@ -1254,7 +1257,12 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         guard !incompatibleStamp, [0, 90, 180, 270].contains(rotation) else { throw PDFUnsupported("stamp content or rotation") }
         if type == "Stamp" {
             if opaqueStamp {
-                guard original != nil else { throw PDFUnsupported("preserve imported stamp") }
+                if original == nil {
+                    guard let stampOrigin, importedAppearance != nil, appearance == originalAppearance,
+                          !forceAppearance, explicitOpacity == nil, stampName == originalStampName,
+                          isHandwrittenSignature || color == stampOrigin.color,
+                          !bounds.isEmpty, !bounds.isInfinite else { throw PDFUnsupported("preserve imported stamp") }
+                }
                 return
             }
             if imageSource != nil { _ = try imageDesign() }
@@ -1347,9 +1355,17 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         result.penStyle = penStyle
         result.isHandwrittenSignature = isHandwrittenSignature
         if type == "Stamp" {
-            result.authoredStamp = true
-            result.signatureFont = typedFont
-            if vectorDesign == nil && storedImage == nil && imageSource == nil { result.stampToken = try stampDesign().token }
+            if opaqueStamp {
+                guard let stampOrigin, let importedAppearance else { throw PDFUnsupported("missing stamp artwork") }
+                let turn = (rotation - sourceRotation + 360) % 360
+                result.importedStamp = try importedAppearance.stampArtwork(bounds: stampOrigin.bounds,
+                    degrees: turn == 270 ? -90 : turn, tint: color == stampOrigin.color ? nil : ink)
+                result.stampToken = stampName == nil ? nil : try stampDesign().token
+            } else {
+                result.authoredStamp = true
+                result.signatureFont = typedFont
+                if vectorDesign == nil && storedImage == nil && imageSource == nil { result.stampToken = try stampDesign().token }
+            }
         }
         if original == nil, case .write(let window) = try popupChange() { result.popup = window }
         if type == "Text" { result.openNote = panel?.isOpen ?? isOpen }
@@ -1772,6 +1788,7 @@ extension PDFPage {
             mark.defaultAppearance = PDFCore.string(item, "DA", limit: 4096)
             mark.defaultStyle = PDFCore.string(item, "DS", limit: 8192)
             mark.original = (i, box, mark.contents, mark.color)
+            if mark.opaqueStamp { mark.stampOrigin = (box, mark.color) }
             if kind == "Widget", has(item, "MK") {
                 do {
                     mark.widgetLook = try PDFAppearanceCharacteristics.read(require(dict(item, "MK")), control: mark.widgetControlType)

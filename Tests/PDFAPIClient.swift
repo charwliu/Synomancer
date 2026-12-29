@@ -1469,6 +1469,63 @@ import GraphicsCoreCG
         precondition(shiftedFile.page(at: 0)!.annotations[0].bounds == shifted.bounds)
         shifted.bounds = CGRect(x: 190, y: 40, width: 10, height: 10)
         do { _ = try resizeFile.serialized(); preconditionFailure() } catch is PDFUnsupported {}
+        // The two original stamps share a Form. Transfer them after the
+        // document goes away, including unsaved changes to only one of them.
+        weak var released: PDFDocument?
+        func detachedPair(_ data: Data, edit: Bool) -> [PDFAnnotation] {
+            let source = PDFDocument(data: data)!
+            released = source
+            let items = source.page(at: 0)!.annotations
+            if edit {
+                items[0].rotation = 90
+                items[0].color = .red
+                items[0].contents = "Detached"
+                items[0].userName = "Reviewer"
+            }
+            return items.map { $0.copy() as! PDFAnnotation }
+        }
+        for (input, edit) in [(shared, true), (combined, false)] {
+            let copies = detachedPair(input, edit: edit)
+            precondition(released == nil && copies.allSatisfy { $0.page == nil })
+            let target = PDFDocument(data: fixture())!
+            let destination = target.page(at: 0)!
+            for copy in copies {
+                try copy.validate()
+                destination.addAnnotation(copy)
+            }
+            let bytes = try target.serialized()
+            let path = edit ? "stamp-detached.pdf" : "stamp-detached-mask.pdf"
+            try bytes.write(to: directory.appendingPathComponent(path))
+            let saved = PDFDocument(data: bytes)!
+            let restored = saved.page(at: 0)!.annotations
+            precondition(restored.count == 2 && restored.allSatisfy { $0.isHandwrittenSignature && $0.signature == nil })
+            precondition(restored[0].userName == "Reviewer" && restored[0].contents == copies[0].contents)
+            precondition(restored[0].rotation == 90 && restored[1].rotation == 0)
+            precondition(pixels(saved.page(at: 0)!) == redPixels)
+            restored[0].color = .blue
+            let changed = PDFDocument(data: try saved.serialized())!
+            precondition(pixels(changed.page(at: 0)!) == bluePixels)
+        }
+        let seal = fixture(rotation: 0, entries: """
+            /Annots [<< /Subtype /Stamp /Name /Office#20Seal /NM (old-seal) /P 3 0 R
+            /Rect [25 30 80 60] /AP << /N 8 0 R >> /Contents (Approved)
+            /A << /S /URI /URI (https://example.org/original-only) >> >>]
+            """, stamp: "0 0 1 rg 0 0 16 36 re f")
+        let sealCopy = detachedPair(seal, edit: false)[0]
+        precondition(released == nil && !sealCopy.isHandwrittenSignature)
+        sealCopy.bounds = CGRect(x: 75, y: 40, width: 70, height: 45)
+        let archive = PDFDocument(data: fixture())!
+        archive.page(at: 1)!.addAnnotation(sealCopy)
+        let sealBytes = try archive.serialized()
+        try sealBytes.write(to: directory.appendingPathComponent("stamp-seal.pdf"))
+        let sealDoc = PDFDocument(data: sealBytes)!
+        let restoredSeal = sealDoc.page(at: 1)!.annotations[0]
+        precondition(restoredSeal.stampName == "/Office Seal" && restoredSeal.contents == "Approved")
+        precondition(restoredSeal.bounds == sealCopy.bounds && !restoredSeal.isHandwrittenSignature)
+        precondition(restoredSeal.importedAppearance != nil && restoredSeal.stamp == nil)
+        let missing = PDFDocument(data: fixture(entries: "/Annots [<< /Subtype /Stamp /Rect [25 30 80 60] >>]"))!
+        let unavailable = missing.page(at: 0)!.annotations[0].copy() as! PDFAnnotation
+        do { try unavailable.validate(); preconditionFailure() } catch is PDFUnsupported {}
         final[0].rotation = 13
         do { _ = try tintedFile.serialized(); preconditionFailure() } catch is PDFUnsupported {}
     }
