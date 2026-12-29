@@ -11210,6 +11210,41 @@ extension ComparisonTests {
         try await checkPatternGlyphPixels(stretch: true)
     }
 
+    func testTranslucentTileGlyphPixels() async throws {
+        for stroke in [false, true] {
+            let ink = stroke ? "fill='none' stroke='url(#ink)' stroke-width='4'" : "fill='url(#ink)'"
+            let drawing = try scene("""
+            <svg width="96" height="96">
+              <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>
+                <glyph unicode="A" d="M0 0H6V6H0Z"/></font>
+                <pattern id="ink" width="8" height="8" patternUnits="userSpaceOnUse">
+                  <rect width="8" height="8" fill="blue" fill-opacity="0.3333333333333333"/>
+                </pattern>
+              </defs>
+              <text font-family="Boxes" font-size="30" \(ink)><tspan x="26" y="51">AA</tspan></text>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "translucent tile stroke=\(stroke)")
+            var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+            for y in 31..<53 {
+                for x in 24..<55 {
+                    var alpha = 0.0
+                    for left in [26, 35] {
+                        let fill = (left..<(left + 18)).contains(x) && (33..<51).contains(y)
+                        let outer = ((left - 2)..<(left + 20)).contains(x)
+                        let inner = ((left + 2)..<(left + 16)).contains(x) && (35..<49).contains(y)
+                        if stroke ? (outer && !inner) : fill { alpha += (1 - alpha) / 3 }
+                    }
+                    let i = (y * 96 + x) * 4
+                    expected[i + 2] = UInt8((alpha * 255).rounded())
+                    expected[i + 3] = expected[i + 2]
+                }
+            }
+            XCTAssertEqual(pixels.count, expected.count)
+            XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 }, "stroke=\(stroke)")
+        }
+    }
+
     func testPatternGlyphPixels() async throws {
         try await checkPatternGlyphPixels(stretch: false)
     }

@@ -602,14 +602,21 @@ extension SceneBuilder {
         // Fixed strokes index only vector outlines. If a run includes bitmap
         // glyphs, keep the glyph mask below instead of painting their boxes.
         var splitPattern = false
-        if tiled, glyphEnds.count > 1, glyphEnds.last == path.count {
+        var preparedTile: SVGInstance?
+        if !warped, tiled, glyphEnds.count > 1, glyphEnds.last == path.count {
             // Preserve glyph rasterization for a single full-opacity paint.
             // Two passes must interleave, and fractional paint opacity must
             // apply separately to each glyph before source-over.
             if paint.fill != nil && paint.stroke != nil {
                 splitPattern = true
             } else {
-                splitPattern = try style.opacity(paint.fill != nil ? "fill-opacity" : "stroke-opacity") < 1
+                let name = paint.fill != nil ? "fill" : "stroke"
+                splitPattern = try style.opacity(name + "-opacity") < 1
+                if !splitPattern, case .tile(let tile)? = patterns[name] {
+                    let content = try preparePatternContent(tile, world: world)
+                    preparedTile = content
+                    splitPattern = try !opaquePatternCell(content, tile: tile.tile)
+                }
             }
         }
         if glyphEnds.count > 1, warped || splitPattern {
@@ -624,7 +631,7 @@ extension SceneBuilder {
                                         : Paint(fill: paint.fill, rule: paint.rule)
                 var pattern: TilePass?
                 if case .tile(let tile)? = patterns[name] {
-                    pattern = (tile, try preparePatternContent(tile, world: world), try style.opacity(name + "-opacity"))
+                    pattern = (tile, try preparedTile ?? preparePatternContent(tile, world: world), try style.opacity(name + "-opacity"))
                 }
                 passes.append((single, stroke && fixedStroke != nil, pattern))
             }
@@ -694,7 +701,7 @@ extension SceneBuilder {
                 guard !fixedStroke.isEmpty else { continue }
                 if case .tile(let tile)? = patterns[name] {
                     let commands = try patternCommands(tile, path: fixedStroke, paint: single, fixed: true,
-                        opacity: style.opacity("stroke-opacity"), space: space, world: world)
+                        opacity: style.opacity("stroke-opacity"), space: space, world: world, prepared: preparedTile)
                     output.commands += commands
                 } else {
                     output.commands.append(.path(fixedStroke, paint: single, nonScalingStroke: true))
@@ -705,7 +712,7 @@ extension SceneBuilder {
                 // never become solid areas painted with a pattern.
                 let commands = try patternCommands(tile, path: path, paint: single, fixed: false,
                                                    opacity: style.opacity(name + "-opacity"), space: space, world: world,
-                                                   paintArea: area, coverage: command(single))
+                                                   paintArea: area, coverage: command(single), prepared: preparedTile)
                 output.commands += commands
             } else {
                 output.commands.append(command(single))

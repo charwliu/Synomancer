@@ -118,6 +118,21 @@ extension SVGScene {
     }
 }
 
+extension SceneBuilder {
+    // A full-opacity text paint can still sample translucent ink or gaps.
+    // Reuse the bounded rectangle analysis to prove a cell is fully opaque.
+    func opaquePatternCell(_ id: SVGInstance, tile: Rect2D) throws -> Bool {
+        var geometry = PatternGeometry(definitions: table, remaining: 4096)
+        guard let fills = try geometry.tiles(id, cell: tile, mapping: .identity, target: tile, depth: 0) else {
+            return false
+        }
+        let area = tile.size.width * tile.size.height
+        return area.isFinite && area > 0 && fills.reduce(0.0) {
+            $0 + $1.rect.size.width * $1.rect.size.height
+        } == area
+    }
+}
+
 private struct PatternGeometry {
     typealias Fill = (rect: Rect2D, paint: Paint)
     let definitions: [SVGInstance: [SVGCommand]]

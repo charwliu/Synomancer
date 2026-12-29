@@ -2366,13 +2366,21 @@ extension TextTests {
         XCTAssertEqual(masks.count, 2)
     }
 
-    private func checkPatternGlyphs(_ content: String) throws {
+    func testTranslucentPatternContentKeepsSeparateGlyphs() throws {
+        try checkPatternGlyphs("<tspan x='26' y='51'>A A</tspan>", tileOpacity: 0.5, inkWidth: 0.5)
+    }
+
+    func testPartialPatternCellKeepsSeparateGlyphs() throws {
+        try checkPatternGlyphs("<tspan x='26' y='51'>A A</tspan>")
+    }
+
+    private func checkPatternGlyphs(_ content: String, tileOpacity: Double = 1, inkWidth: Double = 0.25) throws {
         let result = try scene("""
         <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>
           <glyph unicode="A" d="M0 0H6V6H0Z M1 1V5H5V1Z"/>
           <glyph unicode=" " horiz-adv-x="1"/></font>
           <pattern id="ink" width=".5" height=".5" patternContentUnits="objectBoundingBox">
-            <rect width=".25" height=".5" fill="red"/>
+            <rect width="\(inkWidth)" height=".5" fill="red" fill-opacity="\(tileOpacity)"/>
           </pattern>
         </defs>
         <text font-family="Boxes" font-size="30" fill="url(#ink)">\(content)</text>
