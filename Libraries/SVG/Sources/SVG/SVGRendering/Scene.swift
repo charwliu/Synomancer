@@ -1494,16 +1494,16 @@ final class SceneBuilder {
         return styles
     }
 
-    func styleLengthResolver(_ id: Int, style: CSSComputedStyle, user: Size2D,
+    func styleLengthResolver(_ id: Int, style: CSSComputedStyle, user: Size2D, basis: Double? = nil,
                       inlineStyles: [Int: CSSComputedStyle] = [:]) -> (String?, String) throws -> Double {
         var ancestry: [CSSComputedStyle]?
         var measurements: [Int: ShapeFontLengths] = [:]
-        // Percentages follow the local normalized diagonal. CSS viewport
+        // Percentages default to the local diagonal unless a guide supplies its length. CSS viewport
         // units use the initial viewport even inside a nested viewBox.
         let viewport = self.viewport.size
         let vertical = style.verticalViewportInlineAxis
         return { token, property in
-            try svgLength(token, basis: user.diagonal, viewport: viewport, fallback: property == "stroke-width" ? 1 : 0,
+            try svgLength(token, basis: basis ?? user.diagonal, viewport: viewport, fallback: property == "stroke-width" ? 1 : 0,
                           verticalInlineAxis: vertical) { units, basis in
                 let styles = try ancestry ?? self.fontStyles(id, style: style, usingSceneAncestry: true, inlineStyles: inlineStyles)
                 ancestry = styles

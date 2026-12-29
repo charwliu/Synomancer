@@ -76,7 +76,11 @@ private struct PositionList {
     init(_ node: Element, user: Size2D, start: Int,
          fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws {
         func lengths(_ key: String, _ basis: Double) throws -> [Double] {
-            let tokens = (node.attributes[key] ?? "").split { $0.isWhitespace || $0 == "," }
+            guard let raw = node.attributes[key] else { return [] }
+            // Only top-level separators start a new character position.
+            let tokens = raw.contains("(")
+                ? CSSSyntax.components(raw[...], separatedBy: ",").flatMap { CSSSyntax.words(in: $0) }
+                : raw.split { $0.isWhitespace || $0 == "," }
             guard tokens.count <= 100_000 else { throw SVGError.limitExceeded }
             var result: [Double] = []
             for token in tokens {

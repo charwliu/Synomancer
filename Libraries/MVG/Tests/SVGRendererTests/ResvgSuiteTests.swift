@@ -2469,6 +2469,18 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-path-01-b.svg" {
+            // M113 233 L413 233, 33% along a 300-unit guide.
+            let line = samples.filter { $0.size == 24 && $0.y == 233 }
+            XCTAssertEqual(try XCTUnwrap(line.first).x, 212, accuracy: 1e-8)
+        }
+        if name == "text-path-02-b.svg" {
+            // The two guides use SVGFreeSans ASCII glyphs. A negative
+            // displacement clips the first phrase, a positive one the last.
+            let codes = samples.filter { $0.size == 36 }.map { Int($0.glyph) }
+            let visible = "Negative offsetNegative offsetPositive offset Positive offset "
+            XCTAssertEqual(codes, visible.utf8.map(Int.init))
+        }
         if name == "text-align-04-b.svg" {
             // SVGFreeSans regular and bold advances after hkern. Each styled
             // span preserves its leading space after the preceding space.
@@ -2558,6 +2570,20 @@ extension ResvgSuiteTests {
         switch name {
         case "text-align-02-b.svg", "text-align-06-b.svg": return try scriptControl(data, name: name)
         case "text-spacing-01-b.svg": return try spacingControl(data)
+        case "text-path-01-b.svg":
+            var xml = String(decoding: data, as: UTF8.self)
+            let range = try XCTUnwrap(xml.range(of: #"startOffset="33%""#))
+            xml.replaceSubrange(range, with: #"startOffset="4.125em""#)
+            return Data(xml.utf8)
+        case "text-path-02-b.svg":
+            var xml = String(decoding: data, as: UTF8.self)
+            for (offset, expression) in [("-240", "calc(-6em - 24px)"), ("60", "calc(2em - 12px)")] {
+                let range = try XCTUnwrap(xml.range(of: "startOffset=\"\(offset)\""))
+                xml.replaceSubrange(range, with: "startOffset=\"\(expression)\"")
+                let span = try XCTUnwrap(xml.range(of: "dx=\"\(offset)\""))
+                xml.replaceSubrange(span, with: "dx=\"\(expression)\"")
+            }
+            return Data(xml.utf8)
         case "text-align-04-b.svg":
             var xml = String(decoding: data, as: UTF8.self)
             // The horizontal path starts at -5, so the start offset is

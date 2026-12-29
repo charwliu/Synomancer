@@ -134,6 +134,8 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
+    "text-path-01-b": "straight path percentage origin",
+    "text-path-02-b": "visible glyphs after signed path offsets",
     "text-align-04-b": "styled spans, tref and path origins and advances",
     "text-align-03-b": "SVGFreeSans pair adjustments, advances and three anchor origins",
     "text-tspan-01-b": "FreeSerif advances, inherited em offset and cumulative baselines",
@@ -148,6 +150,8 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "text-path-01-b": "percentage offset against font-relative distance",
+    "text-path-02-b": "signed dx and startOffset against mixed lengths",
     "text-align-04-b": "explicit start coordinates, literal reference text and path offset",
     "text-align-03-b": "end and middle anchors against explicit start coordinates",
     "text-tspan-01-b": "relative tspan offsets against explicit x and y positions",

@@ -10451,6 +10451,25 @@ extension ComparisonTests {
         try await checkSpacingPixels(drawing, label: "relative anchor", rows: [(26, 8, 32), (58, 8, 36), (90, 8, 60)])
     }
 
+    func testPathFontOffsetPixels() async throws {
+        let drawing = try scene("""
+        <svg version="1.1" width="96" height="96" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+            <path id="rail" d="M4 26H84"/>
+          </defs>
+          <g font-family="Boxes" font-size="40">
+            <text><textPath href="#rail" startOffset=".5em">AA</textPath></text>
+            <text><textPath path="M4 58H84" font-size="24" startOffset="calc(25% + .5em)"><tspan font-size="40" dx="calc(1em - 36px), -4">AA</tspan></textPath></text>
+            <text><textPath path="M4 90H84" font-size="32" startOffset="calc(75% - .5em)"><tspan font-size="40">AA</tspan></textPath></text>
+          </g>
+        </svg>
+        """)
+        try await checkSpacingPixels(drawing, label: "path font offset", rows: [(26, 24, 44), (58, 40, 56), (90, 48, 68)])
+    }
+
     private func checkSpacingPixels(_ drawing: SVGScene, label: String, rows: [(Int, Int, Int)]) async throws {
         let pixels = try await compare(drawing, label: label)
         // 12 by 20 ink. At 40px the A and space advance 20 and 10.

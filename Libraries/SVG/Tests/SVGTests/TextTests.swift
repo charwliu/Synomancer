@@ -936,6 +936,39 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testTextPathOffsetUsesGuideFontAndMeasuredLength() throws {
+        let drawing = try scene("""
+        <defs>
+          <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+            <glyph unicode="A" d="M0 0V500H300V0Z"/>
+          </font>
+          <path id="rail" d="M4 26H84"/>
+        </defs>
+        <g font-family="Boxes" font-size="40">
+          <text><textPath href="#rail" startOffset=".5em">AA</textPath></text>
+          <text><textPath path="M4 58H84" font-size="24" startOffset="calc(25% + .5em)"><tspan font-size="40" dx="calc(1em - 36px), -4">AA</tspan></textPath></text>
+          <text><textPath path="M4 90H84" font-size="32" startOffset="calc(75% - .5em)"><tspan font-size="40">AA</tspan></textPath></text>
+        </g>
+        """)
+        let origins: [Double] = layouts(drawing).flatMap(\.text.runs).flatMap { run in
+            run.glyphs.map { run.runToUser.tx + $0.position.x }
+        }
+        // All guides start at 4 and span 80. Only the glyphs share size 40.
+        XCTAssertEqual(origins, [24, 44, 40, 56, 48, 68])
+    }
+
+    func testPathOffsetSeparatesRootAndLocalFontSizes() throws {
+        let xml = """
+        <svg width="200" height="100" font-size="20">
+          <text font-size="40"><textPath path="M10 40H170" startOffset="calc(25% + 1rem + .5em)">A</textPath></text>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
+        let drawing = try doc.scene(text: NativeVerticalText())
+        let first = try XCTUnwrap(layouts(drawing).first?.geometry.mapping.carets.first)
+        XCTAssertEqual(first.position.x, 10 + 40 + 20 + 20, accuracy: 1e-8)
+    }
+
     func testTextPathViewportOffsetUsesInitialViewportAndPathPercentage() throws {
         for (mode, x) in [("horizontal-tb", 70.0), ("vertical-rl", 62)] {
             let drawing = try scene("""
