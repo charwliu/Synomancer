@@ -42395,6 +42395,53 @@ struct ReaderLibraryTests {
         print("PASS replacement preview, stale content, atomic path handoff, independent bookmarks, original recovery, duplicate and revocation")
     }
 
+    private static func checkInspectorRelocation(in root: URL) async throws {
+        let fm = FileManager.default
+        let home = root.appending(path: "Library")
+        let shelf = root.appending(path: "Shelf")
+        let category = root.appending(path: "Category")
+        let nested = category.appending(path: "Nested")
+        try fm.createDirectory(at: shelf, withIntermediateDirectories: true)
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        let library = ReaderLibrary(root: home)
+        try await library.linkBookFolder(shelf, writable: true)
+        try await library.addBookCategory("Other", folder: category)
+        let original = shelf.appending(path: "Initial.pdf")
+        try makePDF(original, pages: 2)
+        let book = try await library.importBook(from: original)
+        try await library.updateMetadata(book.id, title: book.title, author: "New Author",
+                                         expectedGeneration: book.generation.number)
+        func inspect() async throws -> ReaderBookFolder.Availability {
+            try await library.fileAvailability(book.generation, reuseVerified: true, searchMissingOriginal: true)
+        }
+        let moved = nested.appending(path: "Renamed.pdf")
+        let outside = root.appending(path: "NotAuthorized.pdf")
+        try fm.moveItem(at: original, to: outside)
+        var wrong = try Data(contentsOf: outside)
+        wrong[10] ^= 1
+        try wrong.write(to: moved)
+        let missing = try await inspect()
+        precondition(missing.original.state == .missing)
+        try fm.removeItem(at: moved)
+        try fm.copyItem(at: outside, to: moved)
+        let duplicate = shelf.appending(path: "Copy.pdf")
+        try fm.copyItem(at: outside, to: duplicate)
+        let ambiguous = try await inspect()
+        precondition(ambiguous.original.state == .ambiguous && ambiguous.original.bindingKey == missing.original.bindingKey)
+        try fm.removeItem(at: duplicate)
+        let found = try await inspect()
+        precondition(found.ready && found.original.url?.lastPathComponent == "Renamed.pdf")
+        let reopened = ReaderLibrary(root: home)
+        let restored = try await reopened.fileAvailability(book.generation, reuseVerified: true)
+        precondition(restored.ready && restored.original.bindingKey == found.original.bindingKey)
+        precondition(restored.book.author == "New Author" && restored.book.title == book.title)
+        try fm.copyItem(at: outside, to: duplicate)
+        try wrong.write(to: moved)
+        let changed = try await inspect()
+        precondition(changed.original.state == .changed && changed.original.bindingKey == found.original.bindingKey)
+        print("PASS inspector author, missing, wrong hash, ambiguity, nested relocation, restart and changed original")
+    }
+
     private static func checkExternalChanges(in root: URL) async throws {
         let fm = FileManager.default
         let shelf = root.appending(path: "Shelf")
@@ -43265,6 +43312,7 @@ struct ReaderLibraryTests {
         try await checkFolderCoverReuse(in: root.appending(path: "Covers"))
         try await checkShelfRenewal(in: root.appending(path: "Renewal"))
         try await checkChangedBookPreview(in: root.appending(path: "Replaced"))
+        try await checkInspectorRelocation(in: root.appending(path: "Inspector"))
         try await checkExternalChanges(in: root.appending(path: "External"))
         try await checkFolderPDFEdits(in: root.appending(path: "FolderEdits"))
         try await checkFileAvailability(in: root.appending(path: "Peer"))

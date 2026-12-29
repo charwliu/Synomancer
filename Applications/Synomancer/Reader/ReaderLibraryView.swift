@@ -435,6 +435,10 @@ struct ReaderLibraryView: View {
     @State private var collectionsExpanded = false
     @State private var collectionToRename: ReaderCollection?
     @State private var collectionName = ""
+    private enum MetadataField { case title, author }
+    @FocusState private var metadataFocus: MetadataField?
+    @State private var initialMetadataFocus: MetadataField = .title
+    @State private var metadataFrame = CGRect.zero
     @State private var editingDetails: ReaderBookGeneration?
     @State private var bookTitle = ""
     @State private var bookAuthor = ""
@@ -1598,19 +1602,22 @@ struct ReaderLibraryView: View {
         }
     }
 
-    private func editMetadata(_ book: ReaderBook) {
+    private func editMetadata(_ book: ReaderBook, field: MetadataField = .title) {
         inspect(book, section: .details)
         bookTitle = book.title
         bookAuthor = book.author
+        initialMetadataFocus = field
         editingDetails = book.generation
     }
 
     private func saveMetadata(_ book: ReaderBook) {
-        let title = bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        let author = bookAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !title.isEmpty, editingDetails == book.generation, book.removedAt == nil,
-              let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else { return }
+        guard editingDetails == book.generation else { return }
         editingDetails = nil
+        guard book.removedAt == nil, let library = snapshotLibrary,
+              let account = snapshotRevision, account == cloud.libraryRevision else { return }
+        let trimmedTitle = bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = trimmedTitle.isEmpty ? book.title : trimmedTitle
+        let author = bookAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
         guard title != book.title || author != book.author else { return }
         perform {
             guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
@@ -1622,18 +1629,27 @@ struct ReaderLibraryView: View {
     private func inspectorMetadata(_ book: ReaderBook) -> some View {
         if editingDetails == book.generation, book.removedAt == nil {
             VStack(alignment: .leading, spacing: 8) {
-                TextField("Title", text: $bookTitle, axis: .vertical)
-                    .lineLimit(1...5)
+                TextField("Title", text: $bookTitle)
+                    .focused($metadataFocus, equals: .title)
                 TextField("Author", text: $bookAuthor)
-                    .onSubmit { saveMetadata(book) }
-                HStack {
-                    Button("Cancel", role: .cancel) { editingDetails = nil }
-                    Button("Save") { saveMetadata(book) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(bookTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+                    .focused($metadataFocus, equals: .author)
             }
             .textFieldStyle(.roundedBorder)
+            .onAppear { metadataFocus = initialMetadataFocus }
+            .onSubmit { saveMetadata(book) }
+            .onChange(of: metadataFocus) { previous, current in
+                if previous != nil && current == nil { saveMetadata(book) }
+            }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { metadataFrame = $0 }
+            .onDisappear { saveMetadata(book) }
+            #if os(macOS)
+            .onExitCommand { editingDetails = nil }
+            #else
+            .onKeyPress(.escape) {
+                editingDetails = nil
+                return .handled
+            }
+            #endif
         } else {
             HStack(alignment: .top) {
                 Text(book.title)
@@ -1652,12 +1668,21 @@ struct ReaderLibraryView: View {
             }
             let author = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
             let displayAuthor = author.isEmpty ? String(appLocalized: "Anonymous") : author
-            Text(verbatim: displayAuthor)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .help(Text(verbatim: displayAuthor))
+            HStack {
+                Text(verbatim: displayAuthor)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(Text(verbatim: displayAuthor))
+                if book.removedAt == nil {
+                    Spacer(minLength: 4)
+                    Button("Edit Author", systemImage: "pencil") { editMetadata(book, field: .author) }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Edit Author")
+                }
+            }
         }
     }
 
@@ -1733,10 +1758,11 @@ struct ReaderLibraryView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityIdentifier("LibraryBookInspector")
-        .onChange(of: book?.generation) { _, generation in
-            if editingDetails != generation { editingDetails = nil }
-        }
-        .onDisappear { editingDetails = nil }
+        .simultaneousGesture(SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
+            if let book, editingDetails == book.generation, !metadataFrame.contains(tap.location) {
+                saveMetadata(book)
+            }
+        }, isEnabled: editingDetails != nil)
     }
 
     private func openSavedNote(_ id: UUID) {

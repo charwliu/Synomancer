@@ -6439,7 +6439,7 @@ actor ReaderLibrary {
 
     private func checkFile(_ expected: ExpectedFile, book: ReaderBook, partition: UUID,
                            locations: [ReaderBookFolder.Location], search: Bool,
-                           materialize: Bool = false, cache: VerificationCache = .bypass) async throws -> Availability.File {
+                           searchIfMissing: Bool = false, materialize: Bool = false, cache: VerificationCache = .bypass) async throws -> Availability.File {
         var bindingKey = expected.reference?.key
         var state: Availability.State = .missing
         var url: URL?
@@ -6457,7 +6457,9 @@ actor ReaderLibrary {
         } else if expected.cloud { state = .download }
         try checkTarget(book, partition: partition)
         let needsRevisionBinding = expected.folderBacked && expected.reference == nil
-        if (search || needsRevisionBinding) && state != .verified {
+        let automatic = searchIfMissing && !search && state == .missing
+        let scanFolders = search || automatic
+        if (scanFolders || needsRevisionBinding) && state != .verified {
             typealias Candidate = (location: ReaderBookFolder.Location, path: String, url: URL)
             var matches = [String: Candidate]()
             var placeholders = [String: Candidate]()
@@ -6469,7 +6471,7 @@ actor ReaderLibrary {
                 }
                 let root = folder.access.url
                 var files = [ReaderBookFolder.Entry]()
-                if search {
+                if scanFolders {
                     do {
                         files = try ReaderBookFolder.list(in: root, siblingInbox: folder.siblingInbox,
                                                           checkCancellation: { try Task.checkCancellation() }).entries
@@ -6489,7 +6491,8 @@ actor ReaderLibrary {
                     guard let candidate = try? folder.file(file.relativePath),
                           let size = try? candidate.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                           Int64(size) == expected.identity.bytes, matches[candidate.path] == nil else { continue }
-                    let checked = try await verifyCandidate(candidate, expected: expected, access: folder.access)
+                    let checked = try await verifyCandidate(candidate, expected: expected, access: folder.access,
+                                                            cache: automatic ? .reuse : .bypass)
                     try checkTarget(book, partition: partition)
                     if checked == .verified { matches[candidate.path] = (location, file.relativePath, candidate) }
                     if (materialize || needsRevisionBinding) && checked == .download {
@@ -6509,7 +6512,14 @@ actor ReaderLibrary {
                 }
             }
             if matches.count == 1, let (location, path, candidate) = matches.values.first {
-                try bindFile(expected, book: book, partition: partition, location: location, path: path)
+                try Task.checkCancellation()
+                // A provider may have restored the old file while we were scanning.
+                if automatic, let url, FileManager.default.fileExists(atPath: url.path) {
+                    return try await checkFile(expected, book: book, partition: partition, locations: locations,
+                                               search: false, cache: cache)
+                }
+                try bindFile(expected, book: book, partition: partition, location: location, path: path,
+                             reuseVerified: automatic)
                 bindingKey = ReaderBookFolder.Reference(location.id, path).key
                 state = .verified
                 url = candidate
@@ -6536,11 +6546,12 @@ actor ReaderLibrary {
     }
 
     private func bindFile(_ expected: ExpectedFile, book: ReaderBook, partition: UUID,
-                          location: ReaderBookFolder.Location, path: String) throws {
+                          location: ReaderBookFolder.Location, path: String, reuseVerified: Bool = false) throws {
         guard let folder = try linkedBookFolder(location.id), folder.bookmark == location.bookmark,
               folder.access.url == location.url else { throw ReaderBookFolder.Failure.unavailable }
         let url = try folder.file(path)
-        try Self.verifyBookFile(url, expected.identity)
+        if reuseVerified { try verifyForReading(url, expected.identity) }
+        else { try Self.verifyBookFile(url, expected.identity) }
         let database = try store()
         try database.transaction {
             try checkTarget(book, partition: partition)
@@ -6560,7 +6571,7 @@ actor ReaderLibrary {
     }
 
     func fileAvailability(_ scope: ReaderBookGeneration, search: Bool = false,
-                          reuseVerified: Bool = false) async throws -> ReaderBookFolder.Availability {
+                          reuseVerified: Bool = false, searchMissingOriginal: Bool = false) async throws -> ReaderBookFolder.Availability {
         let cache: VerificationCache = reuseVerified && !search ? .reuse : .refresh
         let partition = partitionRevision
         let book = try offlineBook(scope, partition: partition)
@@ -6569,7 +6580,8 @@ actor ReaderLibrary {
             locations.append(.init(id: "", name: "只读书架", bookmark: bookmark, url: try? ReaderMarkdownWorkspace.resolve(bookmark), writable: false))
         }
         guard let original = try expectedFile(book, revision: false) else { throw ReaderFailure.missingBook }
-        let source = try await checkFile(original, book: book, partition: partition, locations: locations, search: search, cache: cache)
+        let source = try await checkFile(original, book: book, partition: partition, locations: locations,
+                                         search: search, searchIfMissing: searchMissingOriginal, cache: cache)
         let sourceIdentity = try source.state == .verified ? source.url.map(ReaderBookFolder.FileIdentity.init) : nil
         var revision: Availability.File?
         if let target = try expectedFile(book, revision: true) {

@@ -5909,6 +5909,16 @@
         }
       }
     },
+    "Edit Author" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑作者"
+          }
+        }
+      }
+    },
     "Edit Book Details" : {
       "localizations" : {
         "zh-Hans" : {

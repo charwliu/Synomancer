@@ -828,6 +828,10 @@ struct ReaderFileAvailabilityView: View {
         }
         .onAppear { run { try await refresh(previewUpdate: true, reuseVerified: true) } }
         .onChange(of: phase) { if phase == .active && !selecting { run { try await refresh(reuseVerified: true) } } }
+        .onReceive(NotificationCenter.default.publisher(for: ReaderBookFolder.changed)) { _ in
+            guard inline, phase == .active, !selecting, changedBook == nil else { return }
+            run { try await refresh(previewUpdate: true, reuseVerified: true) }
+        }
         .onChange(of: cloud.libraryRevision) { if !inline { dismiss() } }
         .onDisappear { work?.cancel() }
         .fileImporter(isPresented: $selecting, allowedContentTypes: ReaderFormat.allCases.map(\.contentType)) { result in
@@ -912,7 +916,7 @@ struct ReaderFileAvailabilityView: View {
 
     private func showsLocateIcon(_ file: Report.File, revision: Bool) -> Bool {
         #if os(macOS)
-        !revision && file.state == .missing
+        !revision && (file.state == .missing || file.state == .ambiguous)
         #else
         false
         #endif
@@ -946,12 +950,15 @@ struct ReaderFileAvailabilityView: View {
         .disabled(report?.locations.isEmpty != false)
     }
 
+    @ViewBuilder
     private var locateOriginalIcon: some View {
-        locateButton(revision: false)
-            .labelStyle(.iconOnly)
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .help("定位原件…")
+        if work == nil {
+            locateButton(revision: false)
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .help("定位原件…")
+        }
     }
 
     private func fileSummary(_ file: Report.File, revision: Bool) -> some View {
@@ -1114,7 +1121,9 @@ struct ReaderFileAvailabilityView: View {
 
     private func refresh(search: Bool = false, previewUpdate: Bool = false, reuseVerified: Bool = false) async throws {
         changedBook = nil
-        let latest = try await ReaderLibrary.shared.fileAvailability(scope, search: search, reuseVerified: reuseVerified)
+        let latest = try await ReaderLibrary.shared.fileAvailability(
+            scope, search: search, reuseVerified: reuseVerified, searchMissingOriginal: inline
+        )
         let editions = latest.ready ? [] : try await ReaderLibrary.shared.offlineEditions(latest)
         try Task.checkCancellation()
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
