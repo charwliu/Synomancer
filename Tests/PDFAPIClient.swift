@@ -716,6 +716,56 @@ import GraphicsCoreCG
         #endif
     }
 
+    static func checkLegacyAnnotation(_ file: URL, verify: Bool) throws {
+        let url = URL(string: "https://example.org/review")!
+        let box = CGRect(x: 25, y: 32, width: 62, height: 37)
+        if verify {
+            let doc = PDFDocument(url: file)!
+            let marks = doc.page(at: 0)!.annotations
+            let link = marks.first { $0.type == "Link" }!
+            precondition((link.mouseUpAction as? PDFActionURL)?.url == url && link.bounds == box)
+            precondition(marks.contains { $0.type == "Square" && $0.contents == "Review" })
+            return
+        }
+        let doc = PDFDocument(data: fixture())!
+        let page = doc.page(at: 0)!
+        let blank = PDFAnnotation(bounds: box)
+        precondition(blank.type == nil && blank.bounds == box)
+        precondition(blank.setValue("/Underline", forAnnotationKey: .subtype) && blank.type == "Underline")
+        #if !REFERENCE_PDFKIT
+        precondition(!blank.setValue("/Text", forAnnotationKey: .subtype))
+        let destination = PDFDestination(page: doc.page(at: 1)!, at: CGPoint(x: 22, y: 38))
+        let local = PDFAnnotation(dictionary: [PDFAnnotationKey.subtype: PDFAnnotationSubtype.link,
+                                               PDFAnnotationKey.rect: NSValue(rect: box),
+                                               PDFAnnotationKey.destination: destination], for: nil)
+        precondition(local.destination === destination && local.mouseUpAction is PDFActionGoTo)
+        precondition(local.page == nil && local.toolTip == destination.page?.label.map { "Go to page \($0)" })
+        #endif
+        for fields: [AnyHashable: Any] in [[:], ["/Rect": NSValue(rect: box)], ["/Subtype": "/Link"]] {
+            let invalid = PDFAnnotation(dictionary: fields, for: page)
+            precondition(invalid.type == nil && invalid.page == nil && page.annotations.isEmpty)
+        }
+        let target = PDFActionURL(url: url)
+        let link = PDFAnnotation(dictionary: ["/Rect": NSValue(rect: box), "/Subtype": "/Link", "/A": target], for: page)
+        precondition(link.page === page && link.action === target && link.mouseUpAction === target)
+        precondition(link.toolTip == url.absoluteString)
+        link.contents = ""
+        precondition(link.toolTip == "")
+        link.contents = nil
+        link.mouseUpAction = PDFActionNamed(name: .nextPage)
+        precondition((link.action as? PDFActionNamed)?.name == .nextPage && link.toolTip?.isEmpty == false)
+        link.action = nil
+        precondition(link.mouseUpAction == nil && link.toolTip == nil)
+        link.mouseUpAction = target
+        let square = PDFAnnotation(dictionary: [PDFAnnotationKey.rect: NSValue(rect: box.offsetBy(dx: 75, dy: 0)),
+                                                PDFAnnotationKey.subtype: PDFAnnotationSubtype.square,
+                                                PDFAnnotationKey.contents: "Review"], for: page)
+        precondition(square.type == "Square" && square.toolTip == "Review" && page.annotations.count == 2)
+        let detached = PDFAnnotation(dictionary: square.annotationKeyValues, for: nil)
+        precondition(detached.page == nil && detached.bounds == square.bounds && detached.contents == "Review")
+        try doc.dataRepresentation()!.write(to: file)
+    }
+
     static func checkAnnotationCoding(_ directory: URL) throws {
         let box = CGRect(x: 25, y: 32, width: 62, height: 37)
         for kind in [PDFAnnotationSubtype.square, .circle, .text] {
@@ -3336,6 +3386,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--legacy-annotation") {
+            try! checkLegacyAnnotation(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--annotation-coding") {
             try! checkAnnotationCoding(output)
             return

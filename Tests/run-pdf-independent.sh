@@ -123,6 +123,14 @@ if bash Tests/check-pdf-host.sh "$audit" >"$out/nested-audit.log" 2>&1; then
 fi
 grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.xpc/Contents/MacOS/Worker'
 echo "Verified rejection of a nested PDFKit dependency"
+for writer in PDFKitReference PDFAPIClient; do
+    legacy="$out/legacy-$writer.pdf"
+    "$bin/$writer" "$legacy" --legacy-annotation
+    "$bin/PDFKitReference" "$legacy" --legacy-annotation --verify
+    "$bin/PDFAPIClient" "$legacy" --legacy-annotation --verify
+    qpdf --check "$legacy" >/dev/null
+done
+echo "Verified legacy PDFAnnotation initialization and URL actions"
 "$bin/PDFKitReference" "$out" --annotation-coding
 "$bin/PDFAPIClient" "$out" --annotation-coding
 echo "Verified system annotation archive import and standalone comment transfer"

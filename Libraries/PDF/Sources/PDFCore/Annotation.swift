@@ -1055,13 +1055,67 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     var isNewWidget: Bool { type == "Widget" && original == nil }
     fileprivate var original: (index: Int, bounds: CGRect, contents: String?, color: PDFAnnotationColor)?
 
+    #if os(macOS)
+    public convenience init(bounds: CGRect) {
+        self.init(bounds: bounds, forType: .init(rawValue: ""))
+        type = nil
+    }
+
+    public convenience init(dictionary: [AnyHashable: Any], for page: PDFPage?) {
+        func field(_ key: PDFAnnotationKey) -> Any? { dictionary[key] ?? dictionary[key.rawValue] }
+        let value = field(.subtype)
+        guard let token = (value as? PDFAnnotationSubtype)?.rawValue ?? value as? String,
+              !token.drop(while: { $0 == "/" }).isEmpty,
+              let rect = field(.rect) as? CGRect, !rect.isEmpty, !rect.isInfinite else {
+            self.init(bounds: .zero)
+            return
+        }
+        self.init(bounds: rect, forType: .init(rawValue: token), withProperties: dictionary)
+        page?.addAnnotation(self)
+    }
+
+    open var mouseUpAction: PDFAction? {
+        get { action }
+        set { action = newValue }
+    }
+
+    open var toolTip: String? {
+        if let contents { return contents }
+        if let url { return url.absoluteString }
+        if let label = destination?.page?.label { return "Go to page \(label)" }
+        guard let named = action as? PDFActionNamed else { return nil }
+        switch named.name {
+        case .nextPage: return "Go to next page"
+        case .previousPage: return "Go to previous page"
+        case .firstPage: return "Go to first page"
+        case .lastPage: return "Go to last page"
+        case .goBack: return "Go back"
+        case .goForward: return "Go forward"
+        case .find: return "Find"
+        case .print: return "Print"
+        default: return nil
+        }
+    }
+    #endif
+
     public required init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]? = nil) {
         name = UUID().uuidString
         self.frame = bounds
         type = String(subtype.rawValue.drop(while: { $0 == "/" }))
         super.init()
+        configureSubtype(properties: properties)
+        if let value = properties?[PDFAnnotationKey.action] ?? properties?["/A"] {
+            _ = setValue(value, forAnnotationKey: .action)
+        } else if let target = (properties?[PDFAnnotationKey.destination] ?? properties?["/Dest"]) as? PDFDestination,
+                  type == "Link" {
+            destination = target
+        }
+        readProperties(properties)
+    }
+
+    private func configureSubtype(properties: [AnyHashable: Any]?) {
         originalMarkup = markupStyle
-        if subtype == .redact { color = .red; assignedColor = false }
+        if type == "Redact" { color = .red; assignedColor = false }
         if type == "Stamp" {
             stampName = (properties?[PDFAnnotationKey.iconName] ?? properties?["/Name"]) as? String
             color = .black
@@ -1077,6 +1131,9 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             startPoint = CGPoint(x: 0.5, y: 0.5)
             endPoint = CGPoint(x: bounds.width - 0.5, y: bounds.height - 0.5)
         }
+    }
+
+    private func readProperties(_ properties: [AnyHashable: Any]?) {
         if let value = (properties?[PDFAnnotationKey.flags] ?? properties?["/F"]) as? NSNumber,
            let flags = Int(exactly: value), (0...1_000_000).contains(flags) {
             annotationFlags = flags
@@ -2225,6 +2282,15 @@ extension PDFAnnotation {
     @discardableResult
     public func setValue(_ value: Any, forAnnotationKey key: PDFAnnotationKey) -> Bool {
         switch key {
+        #if os(macOS)
+        case .subtype:
+            guard type == nil, original == nil,
+                  let token = (value as? PDFAnnotationSubtype)?.rawValue ?? value as? String else { return false }
+            let kind = String(token.drop(while: { $0 == "/" }))
+            guard !kind.isEmpty else { return false }
+            type = kind
+            configureSubtype(properties: nil)
+        #endif
         case .appearanceState:
             guard type == "Stamp", opaqueStamp, let current = stampState, let token = value as? String,
                   appearance == nil, let importedAppearance else { return false }

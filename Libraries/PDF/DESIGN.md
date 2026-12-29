@@ -357,6 +357,8 @@ python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived
 
 `rowSize(for:)` 返回应用当前缩放及页间距后的行尺寸。连续布局共享列宽，单页水平连续模式返回整行宽度。页面顺序、旋转或裁切框改变后调用 `layoutDocumentView()` 重算列宽。五页混合尺寸文档在两种方向、四种布局、封面、间距和缩放组合下与系统客户端逐行对照，覆盖 48 组行尺寸及适配比例。
 
+macOS 的 `PDFAnnotation(dictionary:for:)` 接受类型化键或带斜杠的 PDF 键。有有效矩形和子类型时通过 `addAnnotation` 加入指定页面，遵守页面权限。`init(bounds:)` 创建未指定类型的批注，按 SDK 头文件约定只允许首次通过 `.subtype` 赋值。本机系统版本允许再次改写类型，自研库不依赖这一行为。`mouseUpAction` 与 `action` 共享状态，`toolTip` 优先返回内容，其次使用 URL、页面标签或常见命名动作的英文说明。缺少页面标签时不生成空目标提示。
+
 macOS 兼容使用 `NSGraphicsContext.current` 的 `PDFPage.draw(with:)`、`transformContext(for:)`、`PDFAnnotation.draw(with:)`、`PDFView.draw(_:)` 和 `drawPagePost(_:)`。显式上下文入口可调用只重写旧方法的 Swift 子类。调用期间临时绑定目标上下文，返回时恢复之前的 AppKit 上下文，页面变换仍作用于指定目标。无当前上下文时旧入口直接返回。页面和批注仍由已安装的 Metal 驱动绘制。
 
 macOS 的 `PDFView.acceptsDraggedFiles` 默认关闭，旧属性 `allowsDragging` 共用此开关。开启后接受允许复制的单个本地 PDF 文件（扩展名忽略大小写）。悬停只检查拖放信息，释放时才用 `PDFDocument(url:)` 读取，成功后通过 `document` 切换并清理旧导航和选区。读取失败保留原文档。关闭时保留宿主原有的拖放类型。此接口不负责询问是否保存，管理未保存编辑的宿主应自行控制开关。
