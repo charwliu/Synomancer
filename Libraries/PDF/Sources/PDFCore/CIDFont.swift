@@ -16,6 +16,8 @@ struct CIDFont {
     private(set) var subfonts: Subfonts?
     private var charset = 0
     private var glyphCount = 0
+    private var maxpCount: Int?
+    private(set) var indexedCount: Int?
     mutating func read(_ length: Int = 1) throws -> Int {
         guard offset >= 0, offset <= data.count - length, (1...4).contains(length) else {
             throw PDFUnsupported("CFF offset")
@@ -36,7 +38,11 @@ struct CIDFont {
     }
     /// Preserve the original OpenType metrics and cmap. Parse the CFF charset
     /// separately since a PDF CID is not necessarily a glyph index.
-    static func openTypeTable(_ bytes: Data, indexed: Bool = false) throws -> Data {
+    static func openTypeTable(_ bytes: Data) throws -> Data {
+        try openType(bytes).data
+    }
+
+    static func openType(_ bytes: Data, indexed: Bool = false) throws -> CIDFont {
         var file = CIDFont(data: bytes)
         guard try file.read(4) == 0x4f54_544f else { throw PDFUnsupported("OpenType CFF signature") }
         let count = try file.read(2)
@@ -65,18 +71,18 @@ struct CIDFont {
             guard table == nil, bytes[offset] == version else { throw PDFUnsupported("ambiguous CFF version") }
             table = offset..<(offset + length)
         }
-        let result = bytes.subdata(in: try require(table, "missing CFF table"))
+        var cff = CIDFont(data: bytes.subdata(in: try require(table, "missing CFF table")))
+        cff.maxpCount = glyphs
         if version == 2 {
-            var cff = CIDFont(data: result)
             try cff.validateCFF2(glyphs: require(glyphs, "CFF2 maxp"))
         } else if indexed {
             // A TrueType PDF binding selects by cmap or GID, even when
             // the embedded OpenType outlines use a CID-keyed CFF charset.
-            var cff = CIDFont(data: result)
             _ = try cff.readCharStrings(wrapped: true)
             guard cff.glyphCount == glyphs else { throw PDFUnsupported("CFF maxp mismatch") }
         }
-        return result
+        cff.offset = 0
+        return cff
     }
 
     // CFF2 has no charset or Encoding. Its Top DICT follows the header
@@ -269,6 +275,14 @@ struct CIDFont {
 
     mutating func unpack(simple: Bool = false, container: Data? = nil) throws -> (Data, [UInt16: UInt16]?) {
         let fields = try readCharStrings(wrapped: container != nil)
+        if !simple, !fields.cid, let container {
+            // Some Type0 producers embed name-keyed OpenType CFF. Its
+            // charset contains string IDs, never CIDs. Use glyph indices
+            // only after checking both counts in the same SFNT.
+            guard glyphCount == maxpCount else { throw PDFUnsupported("CFF maxp mismatch") }
+            indexedCount = glyphCount
+            return (container, nil)
+        }
         guard fields.cid != simple else { throw PDFUnsupported("CFF font type") }
         let map = simple ? nil : try charsetMap()
         if let container { return (container, map) }

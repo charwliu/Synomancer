@@ -17,6 +17,7 @@ final class PageFont {
     private(set) var indexedSimpleCFF = false
     private(set) var simpleCFF2: Data?
     private var cffIDs: [UInt16: UInt16]?
+    private var indexedCount: Int?
     private var cidMap: Data?
     var cidEncoding: CIDEncoding?
     var cidCollection: String?
@@ -320,13 +321,14 @@ final class PageFont {
             }
             let data = try decoded(file)
             let container = type == "OpenType" ? data : nil
-            var cff = try CIDFont(data: container.map { try CIDFont.openTypeTable($0) } ?? data)
+            var cff = try container.map { try CIDFont.openType($0) } ?? CIDFont(data: data)
             if let container, cff.data.first == 2 {
                 cff2 = true
                 if simple { simpleCFF2 = container }
                 bytes = container
             } else {
                 (bytes, cffIDs) = try cff.unpack(simple: simple, container: container)
+                indexedCount = cff.indexedCount
                 outlineTransform = cff.outlineTransform
                 subfonts = cff.subfonts
                 if simple, simpleNames?.base == nil, cff.encoding != 0 {
@@ -341,12 +343,11 @@ final class PageFont {
                name(fields, "Subtype") == "OpenType" {
                 bytes = try decoded(openType)
                 if bytes.starts(with: "OTTO".utf8) {
-                    let table = try CIDFont.openTypeTable(bytes, indexed: true)
-                    cff2 = table.first == 2
+                    var cff = try CIDFont.openType(bytes, indexed: true)
+                    cff2 = cff.data.first == 2
                     if simple, !cff2, !symbolic, namedEncoding {
                         // CID-keyed CFF can be read by index but cannot be
                         // rebound as a simple name-keyed Type1 font.
-                        var cff = CIDFont(data: table)
                         indexedSimpleCFF = (try? cff.unpack(simple: true, container: bytes)) != nil
                     }
                 } else if !bytes.starts(with: [0, 1, 0, 0]) && !bytes.starts(with: "true".utf8) {
@@ -356,7 +357,7 @@ final class PageFont {
                 bytes = try decoded(require(stream(descriptor, "FontFile2"), "embedded TrueType"))
             }
         }
-        if !simple, cff2 || name(font, "Subtype") == "CIDFontType2" {
+        if !simple, cff2 || indexedCount != nil || name(font, "Subtype") == "CIDFontType2" {
             if let s = stream(font, "CIDToGIDMap") {
                 let m = try decoded(s)
                 guard m.count <= 131072, m.count % 2 == 0 else { throw PDFUnsupported("CIDToGIDMap length") }
@@ -370,7 +371,8 @@ final class PageFont {
         let fonts = try HBFonts(files: [], embedded: [bytes])
         // CID CFF body fonts benefit from symmetric stem darkening.
         // Use a separate face so the original instance and PDF metrics stay intact.
-        darkened = name(font, "Subtype") == "CIDFontType0" ? try fonts.darkenedPDFOutlines(strength: 0.013) : nil
+        darkened = name(font, "Subtype") == "CIDFontType0" && indexedCount == nil
+            ? try fonts.darkenedPDFOutlines(strength: 0.013) : nil
         darkFace = darkened?.fonts.first
         let face = try require(fonts.fonts.first, "embedded face")
         source = (fonts, face)
@@ -456,6 +458,7 @@ final class PageFont {
         } else {
             index = code
         }
+        if let indexedCount, index >= indexedCount { throw PDFUnsupported("CFF glyph index") }
         let (fonts, face) = try require(self.source, "missing glyph outlines")
         let glyph: GlyphID
         if let gid = builtInGlyphs[code], simpleNames?[code] == nil {

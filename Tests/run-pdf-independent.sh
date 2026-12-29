@@ -454,7 +454,8 @@ for stem, expected in (("bloc", {b"bloc", b"bdat"}), ("raw-cbdt", {b"CBDT", b"CB
         assert subprocess.check_output(["pdftotext", str(edited), "-"]).strip() == b"BA"
 print("Verified legacy and raw CBDT bitmap font editing and removal of redacted bitmap resources")
 
-indexed_files = [Path(sys.argv[1]) / f"indexed-cff-{kind}.pdf" for kind in ("simple", "direct", "mapped")]
+indexed_files = [Path(sys.argv[1]) / f"indexed-cff-{kind}.pdf"
+                 for kind in ("simple", "direct", "mapped", "type0-direct", "type0-mapped")]
 original = Path("Applications/Synomancer/Reader/ReaderMathFonts.bundle/cmunrm.otf").read_bytes()
 for path in indexed_files:
     embedded = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(path)])
@@ -464,15 +465,26 @@ for path in indexed_files:
     font = objects["obj:" + binding]["value"]
     if path == indexed_files[0]:
         assert font["/Subtype"] == "/Type1" and font["/FontDescriptor"]["/FontFile3"] == "7 0 R", font
-        if shutil.which("pdftoppm"):
-            rendered = subprocess.run(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(path)],
-                                      check=True, capture_output=True)
-            assert not rendered.stderr, rendered.stderr
-            pixels = rendered.stdout.split(b"\n", 3)[3]
-            for left in (16, 76):
-                assert sum(pixels[(320*y+left)*3:(320*y+left+60)*3].count(0) for y in range(45, 112)) > 150
+    elif path in indexed_files[3:]:
+        descendant = font["/DescendantFonts"][0]
+        assert descendant["/Subtype"] == "/CIDFontType0", font
+        assert descendant.get("/CIDToGIDMap") == ("12 0 R" if path == indexed_files[4] else None)
     else:
         assert font["/DescendantFonts"][0]["/Subtype"] == "/CIDFontType2", font
+    if shutil.which("pdftoppm"):
+        rendered = subprocess.run(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(path)],
+                                  check=True, capture_output=True)
+        if path in indexed_files[1:3] and rendered.stderr:
+            assert rendered.stderr.splitlines() == [b"Syntax Warning: Mismatch between font type and embedded font file"]
+        else:
+            assert not rendered.stderr, (path, rendered.stderr)
+        if path == indexed_files[0]:
+            reference_cff = rendered.stdout
+            pixels = reference_cff.split(b"\n", 3)[3]
+            for left in (16, 76):
+                assert sum(pixels[(320*y+left)*3:(320*y+left+60)*3].count(0) for y in range(45, 112)) > 150
+        else:
+            assert rendered.stdout == reference_cff, path
 print("Verified unchanged indexed OpenType CFF programs after body edits")
 
 cff2_files = [Path(sys.argv[1]) / f"cff2-{kind}.pdf" for kind in ("Type1", "CIDFontType0", "CIDFontType2")]
@@ -555,8 +567,8 @@ if shutil.which("pdftotext"):
     for path in indexed_files:
         result = subprocess.run(["pdftotext", str(path), "-"], check=True, capture_output=True)
         assert result.stdout.strip() == b"AB", (path, result.stdout, result.stderr)
-        # Only the CID descendants still require indexed addressing.
-        if path == indexed_files[0]:
+        # Only the two original CIDFontType2 declarations have a subtype mismatch.
+        if path not in indexed_files[1:3]:
             assert not result.stderr, result.stderr
         elif result.stderr:
             assert result.stderr.splitlines() == [b"Syntax Warning: Mismatch between font type and embedded font file"], (path, result.stderr)

@@ -2460,26 +2460,30 @@ final class ProgramTests: XCTestCase {
             /FontBBox [-1000 -500 2000 1200] /ItalicAngle 0 /Ascent 900 /Descent -200
             /CapHeight 690 /StemV 80 /FontFile3 7 0 R >>
             """
-        func sample(_ kind: String, _ otf: Data, extra: String = "", tail: String = "", reversed: Bool = false) -> Data {
+        func sample(_ kind: String, _ otf: Data, extra: String = "", tail: String = "",
+                    reversed: Bool = false, onlyB: Bool = false, gids: String = "000000230022") -> Data {
             let simple = kind == "simple" || kind == "reference"
-            let direct = kind == "direct"
+            let direct = kind == "direct" || kind == "type0-direct"
+            let subtype = kind.hasPrefix("type0-") ? "CIDFontType0" : "CIDFontType2"
+            let mapping = direct ? (kind == "direct" ? "/CIDToGIDMap /Identity" : "") : "/CIDToGIDMap 12 0 R"
             let font = simple ? """
                 << /Type /Font /Subtype /\(kind == "reference" ? "Type1" : "TrueType")
                 /BaseFont /CMUSerif-Roman /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /B /A \(extra)] >>
                 /FirstChar 65 /LastChar 66 /Widths [750 750] \(descriptor) >>
                 """ : """
                 << /Type /Font /Subtype /Type0 /BaseFont /CMUSerif-Roman /Encoding /Identity-H /ToUnicode 11 0 R
-                /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /CMUSerif-Roman /DW 750
+                /DescendantFonts [<< /Type /Font /Subtype /\(subtype) /BaseFont /CMUSerif-Roman /DW 750
                 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
-                /CIDToGIDMap \(direct ? "/Identity" : "12 0 R") \(descriptor) >>] >>
+                \(mapping) \(descriptor) >>] >>
                 """
             let map = direct ? "1 beginbfrange <0022> <0023> <0041> endbfrange"
                              : "2 beginbfchar <0001> <0042> <0002> <0041> endbfchar"
-            let codes = simple ? (reversed ? "(BA)" : "(AB)") : direct ? "<00230022>" : "<00010002>"
-            return fixture("BT /T 20 Tf 12 42 Td \(codes) Tj \(tail) ET",
+            let codes = onlyB ? "[-750 (A)]" : simple ? (reversed ? "(BA)" : "(AB)") : direct ? "<00230022>" : "<00010002>"
+            let op = onlyB ? "TJ" : "Tj"
+            return fixture("BT /T 20 Tf 12 42 Td \(codes) \(op) \(tail) ET",
                 annotation: "/Resources << /Font << /T 10 0 R >> >>", font: otf, openType: true, extraObjects: [
                     font, "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream",
-                    "<< /Filter /ASCIIHexDecode /Length 13 >>\nstream\n000000230022>\nendstream"
+                    "<< /Filter /ASCIIHexDecode /Length \(gids.utf8.count + 1) >>\nstream\n\(gids)>\nendstream"
                 ])
         }
         func pixels(_ data: Data) async throws -> Data {
@@ -2494,7 +2498,7 @@ final class ProgramTests: XCTestCase {
         }
         let reference = try await pixels(sample("reference", bytes))
         XCTAssertGreaterThan(reference.filter { $0 < 128 }.count, 200)
-        for kind in ["simple", "direct", "mapped"] {
+        for kind in ["simple", "direct", "mapped", "type0-direct", "type0-mapped"] {
             let source = sample(kind, bytes)
             XCTAssertEqual(try program(source).glyphs.map { $0.id.value }, [35, 34])
             let rendered = try await pixels(source)
@@ -2508,16 +2512,42 @@ final class ProgramTests: XCTestCase {
             let saved = await editor.data
             XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "AB")
             XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [34, 35])
+            let corrected = try await pixels(saved)
+            let comparison = try await pixels(sample("reference", bytes, reversed: true))
+            XCTAssertEqual(corrected, comparison, kind)
             if kind == "simple" {
                 XCTAssertEqual(try binding(saved), "Type1")
-                let corrected = try await pixels(saved)
-                let comparison = try await pixels(sample("reference", bytes, reversed: true))
-                XCTAssertEqual(corrected, comparison)
                 let reopened = try PDFEditingDocument(data: saved)
                 let revised = try await reopened.bodyRuns(page: 1)
                 try await reopened.replaceBodyText([(XCTUnwrap(revised.first), "BA")])
                 let restored = try await pixels(reopened.data)
                 XCTAssertEqual(restored, reference)
+            }
+            if kind.hasPrefix("type0-") {
+                let reopened = try PDFEditingDocument(data: saved)
+                let targets = try await reopened.bodyRuns(page: 1)
+                try await reopened.replaceBodyText([(XCTUnwrap(targets.first), "BA")])
+                let restored = try await pixels(reopened.data)
+                XCTAssertEqual(restored, reference, kind)
+                let cut = CGRect(x: 12, y: 40, width: 14, height: 18)
+                let erased = try PDFRedactedCopy(source: saved, pageCount: 1, regions: [1: [cut]], style: .erase).data
+                let remaining = try await pixels(erased)
+                // Sanitized copies emit paths. Outline a separate page containing
+                // only B with a cut in the blank margin for a like-for-like control.
+                let blank = CGRect(x: 80, y: 15, width: 1, height: 1)
+                let control = try PDFRedactedCopy(source: sample("reference", bytes, onlyB: true),
+                    pageCount: 1, regions: [1: [blank]], style: .erase).data
+                let expected = try await pixels(control)
+                XCTAssertEqual(remaining, expected, kind)
+                XCTAssertTrue(try program(erased).glyphs.isEmpty)
+                func ink(_ range: Range<Int>) -> Int {
+                    (0..<120).reduce(0) { count, y in
+                        let start = (320 * y + range.lowerBound) * 4
+                        return count + remaining[start..<(start + range.count * 4)].filter { $0 < 255 }.count
+                    }
+                }
+                XCTAssertEqual(ink(0..<75), 0)
+                XCTAssertGreaterThan(ink(76..<136), 200)
             }
             if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
                 try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("indexed-cff-\(kind).pdf"))
@@ -2545,6 +2575,10 @@ final class ProgramTests: XCTestCase {
         let offset = bytes[(maxp.lowerBound + 8)..<(maxp.lowerBound + 12)].reduce(0) { $0 * 256 + Int($1) }
         broken[offset + 5] ^= 1
         XCTAssertThrowsError(try program(sample("mapped", broken)))
+        XCTAssertThrowsError(try program(sample("type0-direct", broken)))
+        for gids in ["00000023FFFF", "00000023", "0000002300"] {
+            XCTAssertThrowsError(try program(sample("type0-mapped", bytes, gids: gids)), gids)
+        }
     }
 
     @MainActor func testEmbeddedCFFNamesAndOpenTypeRoundTrip() async throws {
