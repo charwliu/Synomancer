@@ -1,6 +1,6 @@
 import XCTest
 import class GraphicsCore.RasterAnimationDecoder
-@_spi(Rendering) import enum GraphicsCore.RasterDecoder
+@_spi(Rendering) @_spi(PDFRendering) import enum GraphicsCore.RasterDecoder
 import struct GraphicsCore.ImageID
 import struct GraphicsCore.RGBColor
 import class GraphicsCore.RasterPixels
@@ -64,6 +64,23 @@ final class RasterDecoderTests: XCTestCase {
         XCTAssertEqual(Array(rgba.bytes), [128, 0, 0, 128, 0, 255, 0, 255])
         let small = try XCTUnwrap(RasterDecoder.decode(alpha, maxSize: 1)?.pixels)
         XCTAssertEqual(Array(small.bytes), [64, 128, 0, 192])
+    }
+
+    func testPDFJPEG2000Samples() throws {
+        let gray = try XCTUnwrap(Data(base64Encoded: grayJP2, options: .ignoreUnknownCharacters))
+        let alpha = try XCTUnwrap(Data(base64Encoded: alphaJP2, options: .ignoreUnknownCharacters))
+        let ink = try XCTUnwrap(Data(base64Encoded: cmykJP2, options: .ignoreUnknownCharacters))
+        func samples(_ bytes: Data, _ count: Int?) -> Data? {
+            RasterDecoder.jpeg2000Samples(bytes, width: 2, height: 1, components: count)
+        }
+        XCTAssertEqual(samples(gray, 1), Data([128, 255]))
+        XCTAssertEqual(samples(gray, nil), Data([128, 128, 128, 255, 255, 255]))
+        XCTAssertEqual(samples(ink, nil), Data([0, 255, 255, 0, 0, 0]))
+        XCTAssertEqual(samples(ink, 4)?.prefix(4), Data([255, 0, 0, 0]))
+        XCTAssertNil(samples(ink, 3))
+        XCTAssertNil(samples(alpha, nil))
+        XCTAssertNil(samples(alpha, 4))
+        XCTAssertNil(samples(Data(gray.prefix(42)), 1))
     }
 
     func testJPEG2000ColorModels() throws {

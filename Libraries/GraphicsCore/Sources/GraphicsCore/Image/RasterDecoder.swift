@@ -101,6 +101,19 @@ public final class RasterAnimationDecoder: @unchecked Sendable {
 }
 
 extension RasterDecoder {
+    /// Preserve explicit PDF color components, or use embedded color to produce RGB.
+    @_spi(PDFRendering) public static func jpeg2000Samples(_ data: Data, width: Int, height: Int,
+                                                          components: Int?) -> Data? {
+        guard !Task.isCancelled, (1...32768).contains(width), (1...32768).contains(height),
+              components == nil || [1, 3, 4].contains(components) else { return nil }
+        let pixels = data.withUnsafeBytes {
+            gc_pdf_jpx($0.bindMemory(to: UInt8.self).baseAddress, $0.count,
+                       Int32(width), Int32(height), Int32(components ?? 0))
+        }
+        guard let pixels else { return nil }
+        return Data(bytesNoCopy: pixels, count: width * height * (components ?? 3), deallocator: .free)
+    }
+
     /// PDF owns orientation, color conversion and the remaining content bytes.
     @_spi(PDFRendering) public static func jpegSamples(_ input: UnsafeRawBufferPointer, width: Int, height: Int,
         components: Int, transform: Int?) -> (samples: Data, consumed: Int)? {

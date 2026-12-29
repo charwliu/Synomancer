@@ -80,7 +80,7 @@ static uint8_t sample(const opj_image_comp_t *c, uint32_t x, uint32_t y) {
 
 static uint8_t clamp8(int v) { return v < 0 ? 0 : v > 255 ? 255 : (uint8_t)v; }
 
-static void convert(GCRaster *r, const opj_image_t *image, int maximum) {
+static void convert(GCRaster *r, const opj_image_t *image, int maximum, int pdf) {
     unsigned count = image->numcomps;
     if (!count || count > 4) return;
     const opj_image_comp_t *c = image->comps;
@@ -92,6 +92,7 @@ static void convert(GCRaster *r, const opj_image_t *image, int maximum) {
     size_t len = image->icc_profile_len;
     bool cmyk = image->color_space == OPJ_CLRSPC_CMYK ||
         (icc && len >= 20 && !memcmp(icc + 16, "CMYK", 4));
+    if (pdf == 4 && image->color_space == OPJ_CLRSPC_UNSPECIFIED && !icc) cmyk = true;
     bool gray = count <= 2;
     bool alpha = count == 2 || (count == 4 && !cmyk);
     bool ycc = image->color_space == OPJ_CLRSPC_SYCC;
@@ -99,6 +100,7 @@ static void convert(GCRaster *r, const opj_image_t *image, int maximum) {
         (image->color_space == OPJ_CLRSPC_GRAY && !gray) ||
         ((image->color_space == OPJ_CLRSPC_SRGB || ycc) && gray) ||
         image->color_space == OPJ_CLRSPC_EYCC || (icc && !len)) return;
+    if (pdf >= 0 && (alpha || c[count-1].alpha || (pdf && count != (unsigned)pdf))) return;
     size_t pixels = (size_t)r->width * r->height;
     uint8_t *raw = malloc(pixels * 4);
     if (!raw) return;
@@ -120,13 +122,25 @@ static void convert(GCRaster *r, const opj_image_t *image, int maximum) {
                 for (int k = 0; k < 3; ++k) q[k] = clamp8((q[k] * 255 + q[3] / 2) / q[3]);
         }
     }
-    if (cmyk) gc_cmyk(raw, pixels, icc, len);
-    else gc_apply_profile(raw, pixels, icc, len);
+    if (pdf <= 0) {
+        if (cmyk) gc_cmyk(raw, pixels, icc, len);
+        else gc_apply_profile(raw, pixels, icc, len);
+    }
+    if (pdf >= 0) {
+        // Compact in place. The PDF caller owns the returned allocation.
+        int stride = pdf ? pdf : 3;
+        if (stride != 4)
+            for (size_t i = 0; i < pixels; ++i)
+                memmove(raw + i * stride, raw + i * 4, stride);
+        r->pixels = raw;
+        return;
+    }
     gc_finish(r, raw, maximum);
     free(raw);
 }
 
-GCRaster gc_jpeg2000(const uint8_t *p, size_t n, int maximum, bool boxed) {
+static GCRaster decode(const uint8_t *p, size_t n, int maximum, bool boxed,
+                       int width, int height, int pdf) {
     GCRaster r = {0};
     if (!bounded(p, n, boxed)) return r;
     JPInput input = {p, n, 0};
@@ -146,11 +160,24 @@ GCRaster gc_jpeg2000(const uint8_t *p, size_t n, int maximum, bool boxed) {
         !valid_extent(image->x1 - image->x0, image->y1 - image->y0)) goto done;
     r = (GCRaster){.width=image->x1 - image->x0, .height=image->y1 - image->y0,
                    .orientation=1, .frameCount=1, .mime=boxed ? "image/jp2" : "image/j2k"};
+    if (pdf >= 0 && (r.width != width || r.height != height)) goto done;
     if (maximum && opj_decode(codec, stream, image) && opj_end_decompress(codec, stream))
-        convert(&r, image, maximum);
+        convert(&r, image, maximum, pdf);
 done:
     if (image) opj_image_destroy(image);
     if (stream) opj_stream_destroy(stream);
     if (codec) opj_destroy_codec(codec);
     return r;
+}
+
+GCRaster gc_jpeg2000(const uint8_t *p, size_t n, int maximum, bool boxed) {
+    return decode(p, n, maximum, boxed, 0, 0, -1);
+}
+
+uint8_t *gc_pdf_jpx(const uint8_t *data, size_t n, int width, int height, int components) {
+    if (!data || n < 12 || n > (32u << 20) || !valid_extent(width, height) ||
+        (size_t)width * height > (16u << 20) ||
+        (components != 0 && components != 1 && components != 3 && components != 4)) return NULL;
+    bool boxed = !memcmp(data, "\0\0\0\x0cjP  \r\n\x87\n", 12);
+    return decode(data, n, 1, boxed, width, height, components).pixels;
 }
