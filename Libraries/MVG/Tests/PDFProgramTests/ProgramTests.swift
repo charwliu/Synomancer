@@ -2780,7 +2780,7 @@ final class ProgramTests: XCTestCase {
         func map(_ body: String, base: String = "") -> String {
             "<< \(base) /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
         }
-        func sample(_ codes: String) -> Data {
+        func sample(_ codes: String, vertical: Bool = false) -> Data {
             fixture("BT /T 10 Tf 12 42 Td \(codes) ET", annotation: "/Resources << /Font << /T 10 0 R >> >>",
                     font: font, extraObjects: [
                 """
@@ -2789,7 +2789,7 @@ final class ProgramTests: XCTestCase {
                 /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>
                 /FontDescriptor << /FontFile2 7 0 R >> >>] >>
                 """,
-                map("1 begincidchar <FFFFFFFF> 41 endcidchar", base: "/UseCMap 13 0 R"),
+                map((vertical ? "/WMode 1 def " : "") + "1 begincidchar <FFFFFFFF> 41 endcidchar", base: "/UseCMap 13 0 R"),
                 map("1 beginbfchar <FFFFFFFF> <D83DDE00> endbfchar", base: "/UseCMap 14 0 R"),
                 map("""
                     4 begincodespacerange <41> <41> <8100> <81FF> <000000> <0000FF> <00010000> <00FFFFFF> endcodespacerange
@@ -2823,6 +2823,35 @@ final class ProgramTests: XCTestCase {
         if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
             try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("wide-cmap.pdf"))
         }
+        let moving = try PDFEditingDocument(data: saved)
+        let movable = try await moving.pageObjects(page: 1)
+        try await moving.moveObjects([XCTUnwrap(movable.first)], by: CGSize(width: 5, height: 2))
+        let moved = await moving.data
+        let movedPage = try PDFReadingSnapshot(data: moved).text(1)
+        XCTAssertEqual(movedPage.text, "😀ECBA")
+        XCTAssertEqual(movedPage.clusters.count, 5)
+        let reedit = try PDFEditingDocument(data: moved)
+        let movedRuns = try await reedit.bodyRuns(page: 1)
+        XCTAssertEqual(movedRuns.map(\.text), ["😀ECBA"])
+        try await reedit.correct(XCTUnwrap(movedRuns.first), text: "ABCDE")
+        let corrected = await reedit.data
+        let correctedPage = try PDFReadingSnapshot(data: corrected).text(1)
+        XCTAssertEqual(correctedPage.text, "ABCDE")
+        XCTAssertEqual(correctedPage.clusters.flatMap(\.quads), movedPage.clusters.flatMap(\.quads))
+        let correctedGlyphs = try program(corrected).glyphs
+        XCTAssertEqual(correctedGlyphs.map { $0.id.value }, [36, 37, 38, 39, 40])
+        for (old, new) in zip(changed.glyphs, correctedGlyphs) {
+            XCTAssertEqual(new.transform.tx, old.transform.tx + 5, accuracy: 0.00001)
+            XCTAssertEqual(new.transform.ty, old.transform.ty + 2, accuracy: 0.00001)
+        }
+        let movedReader = try PDFReadingDocument(data: corrected)
+        let hits = try await movedReader.find("BCD")
+        let middle = try XCTUnwrap(hits.first)
+        let selected = try await movedReader.selection(from: middle.start, to: middle.end)
+        XCTAssertEqual(selected.flatMap(\.quads), Array(correctedPage.clusters[1...3]).flatMap(\.quads))
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try corrected.write(to: URL(fileURLWithPath: dir).appendingPathComponent("wide-moved.pdf"))
+        }
         let reopened = try PDFEditingDocument(data: saved)
         let second = try await reopened.bodyRuns(page: 1)
         XCTAssertEqual(second.map(\.text), ["😀ECBA"])
@@ -2847,12 +2876,37 @@ final class ProgramTests: XCTestCase {
         let quoteRuns = try await quoted.bodyRuns(page: 1)
         XCTAssertEqual(quoteRuns.map(\.text), ["B", "C", "😀"])
         try await quoted.correct(XCTUnwrap(quoteRuns.first), text: "A")
+        let lines = try await quoted.pageObjects(page: 1)
+        XCTAssertEqual(lines.count, 3)
+        try await quoted.moveObjects(Array(lines.suffix(2)), by: CGSize(width: 3, height: 1))
         let wrapped = try await quoted.bodyRuns(page: 1)
         XCTAssertEqual(wrapped.map(\.text), ["A", "C", "😀"])
         try await quoted.replaceBodyText([(wrapped[1], "E"), (wrapped[2], "D")])
         let unquoted = try await quoted.bodyRuns(page: 1)
         XCTAssertEqual(unquoted.map(\.text), ["A", "E", "D"])
-        XCTAssertEqual(unquoted.map(\.bounds), quoteRuns.map(\.bounds))
+        for (i, run) in unquoted.enumerated() {
+            let expected = i == 0 ? quoteRuns[i].bounds : quoteRuns[i].bounds.offsetBy(dx: 3, dy: 1)
+            XCTAssertEqual(run.bounds.minX, expected.minX, accuracy: 0.00001)
+            XCTAssertEqual(run.bounds.minY, expected.minY, accuracy: 0.00001)
+        }
+
+        let column = try PDFEditingDocument(data: sample("<0000418141> Tj <8141> Tj", vertical: true))
+        let verticalRuns = try await column.bodyRuns(page: 1)
+        try await column.correct(XCTUnwrap(verticalRuns.first), text: "😀E")
+        let prior = try await column.pageObjects(page: 1)
+        XCTAssertEqual(prior.count, 2)
+        for delta in [CGSize(width: 4, height: 1), CGSize(width: -2, height: -1)] {
+            let objects = try await column.pageObjects(page: 1)
+            try await column.moveObjects([XCTUnwrap(objects.first)], by: delta)
+        }
+        let verticalSave = await column.data
+        let verticalEditor = try PDFEditingDocument(data: verticalSave)
+        let verticalTargets = try await verticalEditor.bodyRuns(page: 1)
+        XCTAssertEqual(verticalTargets.map(\.text), ["😀E", "B"])
+        try await verticalEditor.replaceBodyText([(XCTUnwrap(verticalTargets.first), "C")])
+        let verticalResult = try await verticalEditor.pageObjects(page: 1)
+        XCTAssertEqual(try XCTUnwrap(verticalResult.first).bounds.minX, try XCTUnwrap(prior.first).bounds.minX + 2, accuracy: 0.00001)
+        XCTAssertEqual(try XCTUnwrap(verticalResult.last).bounds.minY, try XCTUnwrap(prior.last).bounds.minY, accuracy: 0.00001)
 
         let fragments = sample("<41> Tj <8141> Tj % adjacent\n[<000041> 25 <FFFFFFFF>] TJ")
         let fragmented = try PDFEditingDocument(data: fragments)
@@ -2893,6 +2947,13 @@ final class ProgramTests: XCTestCase {
             let protected = try PDFEditingDocument(data: sample(content))
             let protectedRuns = try await protected.bodyRuns(page: 1)
             XCTAssertTrue(protectedRuns.isEmpty)
+            let originalText = try PDFReadingSnapshot(data: await protected.data).text(1).text
+            let items = try await protected.pageObjects(page: 1)
+            try await protected.moveObjects(items, by: CGSize(width: 1, height: 1))
+            let kept = try await protected.bodyRuns(page: 1)
+            XCTAssertTrue(kept.isEmpty)
+            let movedData = await protected.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: movedData).text(1).text, originalText)
         }
         let sparse = try program(sample("<00004341000041> Tj"))
         XCTAssertEqual(sparse.glyphs.map(\.code), [0x43, 0x41, 0x41])

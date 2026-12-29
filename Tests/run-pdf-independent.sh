@@ -817,6 +817,22 @@ if shutil.which("pdftoppm"):
     assert quote_pixels(quoted) == quote_pixels(control)
 print("Verified edited PDF quote operators against explicit line and spacing commands")
 
+moved = Path(sys.argv[1]) / "wide-moved.pdf"
+doc = json.loads(subprocess.check_output(["qpdf", "--json", str(moved)]))
+stream = b" ".join(decoded(moved, ref) for ref in doc["pages"][0]["contents"])
+assert stream.count(b"/SynomancerText 1") == 1 and b"/ActualText <FEFF00410042004300440045>" in stream, stream
+before, marked = stream.split(b"BDC")
+body, after = marked.split(b"EMC")
+assert body.strip() == b"[<418141000041> 50.000000 <0001FFFF00020000>] TJ", body
+assert b" Ts" in before and b" Ts" in after and b" TJ" in before and b" TJ" in after, stream
+if shutil.which("pdftotext"):
+    result = subprocess.run(["pdftotext", "-enc", "UTF-8", str(moved), "-"], check=True, capture_output=True)
+    assert result.stdout.strip() == b"ABCDE", (result.stdout, result.stderr)
+    if result.stderr:
+        assert set(result.stderr.splitlines()) == {b"Syntax Warning: Invalid entry in bfchar block in ToUnicode CMap"}, result.stderr
+        print(moved.name, "Poppler diagnostics:", len(result.stderr.splitlines()), result.stderr.splitlines()[0])
+print("Verified mixed-width selection and re-edit after moving marked text")
+
 for stem, expected, mirrors in (("neighbors", "AEC😀", 3), ("neighbors-again", "DBC😀", 2), ("short", "AB", 1)):
     path = Path(sys.argv[1]) / f"wide-{stem}.pdf"
     doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))

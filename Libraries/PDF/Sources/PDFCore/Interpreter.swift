@@ -748,6 +748,7 @@ final class Interpreter {
                            actual.dropFirst(2).elementsEqual(decoded) {
                             spans[index] = PageSpan(tag: "Span", mcid: nil, actualText: nil, glyphRange: range)
                             if depth == 0, state.affectsPage, state.size > 0, state.horizontal != 0 {
+                                try movement?.includeMirror(pending.start..<lexer.i, glyphs: range)
                                 corrections?.record(operand, resource: state.fontResource, font: font,
                                     bytes: pending.start..<lexer.i, start: range.lowerBound,
                                     quote: pending.quote, mirrored: true, size: state.size,

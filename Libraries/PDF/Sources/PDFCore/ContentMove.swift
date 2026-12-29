@@ -25,6 +25,9 @@ final class MovementIndex {
 
     struct Item {
         let bytes: Range<Int>
+        // The interpreter supplies this only after validating a complete,
+        // single-operator SynomancerText span against the decoded glyphs.
+        var mirror: Range<Int>?
         let glyphs: Range<Int>
         let matrix: CGAffineTransform
         let bounds: CGRect
@@ -71,6 +74,15 @@ final class MovementIndex {
     }
     var source = Data()
     var items = [Item]()
+
+    func includeMirror(_ span: Range<Int>, glyphs: Range<Int>) throws {
+        guard let last = items.indices.last, items[last].glyphs == glyphs,
+              case .text = items[last].kind, span.lowerBound < items[last].bytes.lowerBound,
+              span.upperBound > items[last].bytes.upperBound else {
+            throw PDFUnsupported("mismatched text span")
+        }
+        items[last].mirror = span
+    }
 
     func add(bytes: Range<Int>, glyphs: Range<Int>, matrix: CGAffineTransform, bounds: CGRect,
              kind: PDFPageObject.Kind, advance: CGFloat = 0, rise: CGFloat = 0,
@@ -119,13 +131,17 @@ extension PDFEditingDocument {
             try Task.checkCancellation()
             let item = index.items[id]
             let box = item.bounds.offsetBy(dx: offset.width, dy: offset.height)
-            guard frame.intersects(box), item.bytes.lowerBound >= cursor else {
+            let extent = item.mirror ?? item.bytes
+            guard frame.intersects(box), extent.lowerBound >= cursor else {
                 throw PDFUnsupported("object outside page or overlapping operators")
             }
             let (prefix, suffix) = try item.wrap(offset)
-            result.append(index.source[cursor..<item.bytes.lowerBound])
+            result.append(index.source[cursor..<extent.lowerBound])
             item.quote?.appendState(to: &result, source: index.source)
+            // Keep positioning outside BDC/EMC so the next edit can still
+            // verify and replace the single text command inside the span.
             result.append(contentsOf: prefix.utf8)
+            result.append(index.source[extent.lowerBound..<item.bytes.lowerBound])
             if let quote = item.quote {
                 // Apply the translation after T* so the new line cannot reset it.
                 result.append(index.source[quote.stringStart..<(item.bytes.upperBound - 1)])
@@ -133,8 +149,9 @@ extension PDFEditingDocument {
             } else {
                 result.append(index.source[item.bytes])
             }
+            result.append(index.source[item.bytes.upperBound..<extent.upperBound])
             result.append(contentsOf: suffix.utf8)
-            cursor = item.bytes.upperBound
+            cursor = extent.upperBound
             moved.insert(integersIn: item.glyphs)
         }
         result.append(index.source[cursor...])
@@ -153,6 +170,7 @@ extension PDFEditingDocument {
         for (id, old) in index.items.enumerated() {
             let new = proof.items[id]
             guard old.kind == new.kind, old.glyphs == new.glyphs,
+                  (old.mirror == nil) == (new.mirror == nil),
                   matches(old.bounds.origin, new.bounds.origin, ids.contains(id)),
                   abs(old.bounds.width - new.bounds.width) < 0.001,
                   abs(old.bounds.height - new.bounds.height) < 0.001 else { throw PDFUnsupported("object placement") }
