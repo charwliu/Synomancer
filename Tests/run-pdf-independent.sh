@@ -26,6 +26,11 @@ if [[ -z ${SYNOMANCER_QA_DIR:-} ]]; then
     exec python3 Scripts/build.py pdf "$@"
 fi
 out="$SYNOMANCER_QA_DIR"
+xcrun swiftc -parse-as-library -swift-version 6 -O Applications/Synomancer/Reader/ReaderMacWindowSlot.swift \
+    Tests/ReaderPDFWindowTests.swift -o "$out/ReaderPDFWindowTests"
+"$out/ReaderPDFWindowTests" | tee "$out/window-close.log"
+# A premature successful Quit also exits with status 0.
+grep -q '^PASS clean PDF closes$' "$out/window-close.log"
 PDF_PRINT_SAMPLES="$(cd output/pdf && pwd -P)" PDF_PRINT_OUTPUT="$out" \
     swift test --package-path "$pkg" -c release --jobs 5 --filter PDFProgramTests
 swift build --package-path "$pkg" -c release --jobs 5

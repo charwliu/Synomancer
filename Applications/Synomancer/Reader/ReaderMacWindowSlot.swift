@@ -2,6 +2,28 @@
 import AppKit
 import SwiftUI
 
+/// Window dismissal and Quit must leave all panes mounted until the
+/// revision-checked tab action has saved or explicitly discarded the edits.
+struct ReaderPDFWindowProtection: ViewModifier {
+    enum State { case clean, modified, busy }
+    let state: State
+    let review: () -> Void
+
+    func body(content: Content) -> some View {
+        content.dismissalConfirmationDialog("Review PDF Before Closing", shouldPresent: state != .clean) {
+            // Every non-cancel action authorizes immediate dismissal, even
+            // if its asynchronous save later fails.
+            Button("Review PDF", role: .cancel, action: review)
+        } message: {
+            if state == .modified {
+                Text("Save the PDF or close its tab to discard changes before closing this window.")
+            } else {
+                Text("Finish the current PDF operation before closing.")
+            }
+        }
+    }
+}
+
 /// Resolve the host after SwiftUI has installed this branch of the scene.
 struct ReaderMacWindowAttachment: NSViewRepresentable {
     var preparing = false

@@ -563,6 +563,16 @@ struct ReaderLibraryView: View {
             handoff: incomingReading != nil, showingError: error != nil)
     }
 
+    private var pdfWindowProtection: ReaderPDFWindowProtection {
+        let editor = pdfEditors.first { !$0.canClose(false) }
+        let state: ReaderPDFWindowProtection.State = editor.map { $0.canClose(true) ? .modified : .busy } ?? .clean
+        return ReaderPDFWindowProtection(state: state) {
+            if let current = pdfEditors.first(where: { !$0.canClose(false) }) {
+                readingTabs.select(.book(current.tab))
+            }
+        }
+    }
+
     private func closeEmptyReaderIfNeeded() {
         guard shouldCloseEmptyReader, let readingWindowID,
               ReaderLibraryPresentation.existingReader(readingWindowID) === presentation,
@@ -676,6 +686,7 @@ struct ReaderLibraryView: View {
         libraryContent
             #if os(macOS)
             .modifier(EBookMediaWindow())
+            .modifier(pdfWindowProtection)
             #endif
             .sheet(item: $pdfMergeRequest, onDismiss: beginPDFMerge) { request in
                 ReaderPDFMergeOrder(books: request.books) { ordered in
