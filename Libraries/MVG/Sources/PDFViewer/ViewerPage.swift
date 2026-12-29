@@ -125,7 +125,6 @@ struct ViewerPage: View {
                     guard self.overlay?.patches.contains(where: { $0.frame.id == id }) == true else { return }
                     overlayError = String(localized: "Unable to display PDF annotations.")
                 }
-                .id(patch.frame.id)
                 .frame(width: patch.region.width * scaleX, height: patch.region.height * scaleY)
                 .position(x: patch.region.midX * scaleX, y: patch.region.midY * scaleY)
                 .allowsHitTesting(false)
@@ -317,6 +316,10 @@ struct ViewerPage: View {
         .accessibilityValue(Text(text?.text ?? ""))
         .task(id: Key(id: revision.bodyID, width: width, scale: displayScale)) {
             error = nil
+            if frame == nil, let preview = model.previews.first(where: { $0.page == page }) {
+                frame = preview.body
+                if overlay == nil { overlay = preview.annotations }
+            }
             if revision.reader.usesZoomLayers {
                 text = nil
             } else if text?.size != revision.sizes[page - 1] { text = nil }
@@ -325,6 +328,9 @@ struct ViewerPage: View {
                     page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale)
                 try Task.checkCancellation()
                 frame = rendered
+                if overlayKey == layerKey, let overlay {
+                    model.remember(.init(page: page, body: rendered, annotations: overlay), revision: revision.id)
+                }
             } catch is CancellationError { return } catch {
                 guard !Task.isCancelled else { return }
                 self.error = String(describing: error)
@@ -345,6 +351,9 @@ struct ViewerPage: View {
                 try Task.checkCancellation()
                 overlay = next
                 overlayKey = layerKey
+                if let frame, frame.pixels == next.pixels {
+                    model.remember(.init(page: page, body: frame, annotations: next), revision: revision.id)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 overlay = nil

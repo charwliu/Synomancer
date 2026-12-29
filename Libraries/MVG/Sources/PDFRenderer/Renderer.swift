@@ -78,6 +78,26 @@ public actor PDFMetalDocument {
     // snapshots so a thumbnail grid cannot exhaust the Metal resource pool.
     private var availableSnapshots = 2
     private var snapshotWaiters: [CheckedContinuation<Void, Never>] = []
+    private let displayQueue = DisplayQueue()
+
+    // A cached frame must be able to present while this document actor is
+    // interpreting the replacement at a higher resolution.
+    @MainActor fileprivate final class DisplayQueue {
+        private var available = 2
+        private var waiting = [CheckedContinuation<Void, Never>]()
+
+        nonisolated init() {}
+
+        func acquire() async {
+            if available > 0 { available -= 1 }
+            else { await withCheckedContinuation { waiting.append($0) } }
+        }
+
+        func release() {
+            if waiting.isEmpty { available += 1 }
+            else { waiting.removeFirst().resume() }
+        }
+    }
 
     private func acquireSnapshot() async {
         if availableSnapshots > 0 {
@@ -529,7 +549,7 @@ extension PDFMetalDocument {
     package struct DisplayFrame: Sendable {
         package let id = UUID()
         package let pixels: CGSize
-        fileprivate let owner: PDFMetalDocument
+        fileprivate let queue: DisplayQueue
         fileprivate let driver: MVGRenderer
         fileprivate let work: PreparedScene
         package var device: any MTLDevice { driver.displayDevice }
@@ -537,8 +557,8 @@ extension PDFMetalDocument {
         @MainActor package func draw(into target: any MTLTexture) async throws {
             // All visible patches may request a drawable in the same run loop.
             // Bound submission through completion, not just scene preparation.
-            await owner.acquireSnapshot()
-            defer { Task { await owner.releaseSnapshot() } }
+            await queue.acquire()
+            defer { queue.release() }
             try Task.checkCancellation()
             let ticket = try await driver.submit(work, target: target)
             _ = try await withTaskCancellationHandler {
@@ -560,7 +580,7 @@ extension PDFMetalDocument {
         defer { releaseSnapshot() }
         let work = try await preparePage(page: number, pixels: pixels, annotations: .omitted,
                                          displayZoom: width / displayScale / size.width)
-        return try await DisplayFrame(pixels: pixels, owner: self, driver: driverTask.value, work: work)
+        return try await DisplayFrame(pixels: pixels, queue: displayQueue, driver: driverTask.value, work: work)
     }
 
     /// Sparse, non-overlapping windows. Empty cells do not allocate a drawable.
@@ -632,7 +652,22 @@ extension PDFMetalDocument {
         let driver = try await driverTask.value
         var scene: CompiledScene?
         var patches = [AnnotationLayer.Patch]()
-        let side = 512
+        // A dense page can otherwise replay its text and images dozens of
+        // times for blended annotations. Keep a single stable surface across
+        // zoom levels when the occupied cells cover most of the page.
+        let side: Int
+        if bounds.count >= 8 {
+            let grid = CGSize(width: pixels.width / 4, height: pixels.height / 4)
+            var occupied = 0
+            for row in 0..<4 {
+                for column in 0..<4 {
+                    let cell = CGRect(x: CGFloat(column) * grid.width, y: CGFloat(row) * grid.height,
+                                      width: grid.width, height: grid.height)
+                    if bounds.values.contains(where: { $0.intersects(cell) }) { occupied += 1 }
+                }
+            }
+            side = occupied >= 12 ? Int(max(pixels.width, pixels.height)) : 512
+        } else { side = 512 }
         let columns = (Int(pixels.width) + side - 1) / side
         for y in stride(from: 0, to: Int(pixels.height), by: side) {
             for x in stride(from: 0, to: Int(pixels.width), by: side) {
@@ -665,7 +700,7 @@ extension PDFMetalDocument {
                                             width: Int(region.width), height: Int(region.height)))
                     work = try await driver.prepare(scene, request: request)
                 }
-                let frame = DisplayFrame(pixels: region.size, owner: self, driver: driver, work: work)
+                let frame = DisplayFrame(pixels: region.size, queue: displayQueue, driver: driver, work: work)
                 patches.append(.init(id: id, region: region, frame: frame))
             }
         }

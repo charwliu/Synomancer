@@ -198,7 +198,24 @@ struct ViewerRevision: Sendable {
 }
 
 @MainActor @Observable final class ViewerModel {
-    var current: ViewerRevision?
+    var current: ViewerRevision? {
+        didSet {
+            if oldValue?.id != current?.id { previews.removeAll() }
+        }
+    }
+    struct Preview {
+        let page: Int
+        let body: PDFMetalDocument.DisplayFrame
+        let annotations: PDFMetalDocument.AnnotationLayer
+    }
+    @ObservationIgnored private(set) var previews = [Preview]()
+
+    func remember(_ preview: Preview, revision: UUID) {
+        guard current?.id == revision else { return }
+        previews.removeAll { $0.page == preview.page }
+        previews.insert(preview, at: 0)
+        if previews.count > 2 { previews.removeLast() }
+    }
     private var openedFile: URL?
     private var opening = UUID()
     var error: String?

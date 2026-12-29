@@ -1526,6 +1526,9 @@ private struct ViewerScroll: Equatable {
             // The same row index denotes different pages after regrouping.
             // Discard the old lazy stack's measured positions before restoring the bookmark.
             .id(ViewerGrouping(mode: mode, cover: cover))
+            // Old estimated row heights otherwise move the restored page as
+            // LazyVStack measures its neighbours at the new zoom.
+            .id(width)
         }
     }
 
