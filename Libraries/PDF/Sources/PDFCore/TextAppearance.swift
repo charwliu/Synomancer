@@ -13,6 +13,7 @@ struct TextAppearance {
 
     init(text: String, box: CGRect, pageToUser: CGAffineTransform, requested: CGFloat, shrink: Bool,
          alignment: Int = 0, multiline: Bool = false, measure: Bool = false,
+         flexibleVerticalPadding: Bool = false,
          families: [String] = ["Helvetica", "PingFang SC", "SF Arabic"]) throws {
         guard box.width > 4, box.height > 4, box.width < 1e6, box.height < 1e6,
             (4...144).contains(requested), text.utf8.count <= 8192
@@ -27,13 +28,20 @@ struct TextAppearance {
         let input = try TextIndexMap(text).range(0..<text.utf8.count, in: .utf8)
         var pointSize = requested
         var lines: [HBLine]
+        var verticalInset: CGFloat = 2
         while true {
             try Task.checkCancellation()
             let request = try FontRequest(
                 descriptor: FontDescriptor(families: families), size: pointSize, style: .normal,
                 language: nil, script: nil, features: FontFeatures([:]), orientation: .horizontal)
             lines = try fonts.layout(input, request: request, extent: box.width - 4)
-            if lines.allSatisfy({ $0.origin.y + $0.descent <= box.height - 4 && $0.advance <= box.width - 4 }),
+            // Imported FreeText boxes can be only one line high. Use the spare
+            // vertical space before shrinking text, keeping the original rectangle.
+            if flexibleVerticalPadding {
+                let height = lines.map { $0.origin.y + $0.descent }.max() ?? 0
+                verticalInset = min(2, max(0, (box.height - height) / 2))
+            }
+            if lines.allSatisfy({ $0.origin.y + $0.descent <= box.height - 2 * verticalInset && $0.advance <= box.width - 4 }),
                 !shrink || multiline || lines.count == 1
             {
                 break
@@ -62,7 +70,7 @@ struct TextAppearance {
                         let t = run.runToUser
                         return CGPoint(
                             x: box.minX + 2 + offset + line.origin.x + t.a * u + t.c * v + t.tx,
-                            y: box.minY + 2 + line.origin.y + t.b * u + t.d * v + t.ty
+                            y: box.minY + verticalInset + line.origin.y + t.b * u + t.d * v + t.ty
                         ).applying(pageToUser)
                     }
                     var current = CGPoint.zero

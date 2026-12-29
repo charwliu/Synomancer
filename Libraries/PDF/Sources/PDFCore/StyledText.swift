@@ -143,7 +143,8 @@ struct StyledText {
         let inset = points.isEmpty ? min(3, max(0, (w - 6) / 2)) : width / 2
         let area = CGRect(x: inset, y: width / 2, width: w - 2 * inset, height: h - width)
         let layout = try TextAppearance(text: text, box: area, pageToUser: transform, requested: style.size,
-                                        shrink: true, multiline: true, measure: true, families: style.families)
+                                        shrink: true, multiline: true, measure: true,
+                                        flexibleVerticalPadding: true, families: style.families)
         let center = layout.inkBounds
         let dx = !center.isEmpty && sideways ? box.midX - center.midX : 0
         let dy = !center.isEmpty && !sideways ? box.midY - center.midY : 0

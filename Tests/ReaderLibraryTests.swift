@@ -10066,6 +10066,26 @@ struct ReaderLibraryTests {
             precondition(refused.issue?.code == "p1-note-geometry" && refused.state == nil && refused.data == bytes)
         }
         let stage = directory.appending(path: "Unindexed.pdf")
+        // Some imported FreeText rectangles have room for one line but not four points of padding.
+        do {
+            let frame = CGRect(x: 60, y: 90, width: 48.236, height: 8.658)
+            let style = try PDFTextBoxStyle(font: "HannotateSC-W5", size: 6)
+            func snapshot(_ text: String) throws -> Data {
+                let item = PDFSnapshotAnnotation(page: 1, name: "compact", bounds: frame, contents: text,
+                    author: "Reviewer", modified: nil, opacity: 1, action: .styledText(in: frame, text: text, style: style))
+                return try PDFEditingDocument.snapshotting(original, removing: [:], adding: [item])
+            }
+            let bytes = try snapshot("中文便笺")
+            let entries = try await PDFReadingDocument(data: bytes).annotations(1)
+            let note = try expect(entries.first { $0.identifier == "compact" })
+            precondition(note.contents == "中文便笺" && abs(note.bounds.height - frame.height) < 0.001)
+            do {
+                _ = try snapshot(String(repeating: "中文便笺", count: 20))
+                preconditionFailure("Accepted text taller than the original rectangle")
+            } catch let error as PDFUnsupported {
+                precondition(error.description == "text does not fit")
+            }
+        }
         // A conflict copy keeps the note's appearance without claiming its original PDF object.
         do {
             let root = directory.appending(path: "Detached note")
