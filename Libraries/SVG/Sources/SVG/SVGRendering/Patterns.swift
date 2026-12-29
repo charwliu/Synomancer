@@ -340,9 +340,7 @@ extension SceneBuilder {
         return (size, mapping)
     }
 
-    func patternCommands(_ pattern: PatternTile, path: [PathElement2D], paint: Paint, fixed: Bool, opacity: Double,
-                         space: EffectSpace, world: Affine2D, paintArea: Rect2D? = nil,
-                         coverage: SVGCommand? = nil) throws -> [SVGCommand] {
+    func preparePatternContent(_ pattern: PatternTile, world: Affine2D) throws -> SVGInstance {
         let tile = pattern.tile
         let placement = try Geometry64.compose(world, pattern.toUser)
         try reserve(tile, in: placement)
@@ -352,6 +350,14 @@ extension SceneBuilder {
                               placement: placement, target: tile).commands
         if builder !== self { try adoptExternal(builder) }
         table[k] = commands
+        return k
+    }
+
+    func patternCommands(_ pattern: PatternTile, path: [PathElement2D], paint: Paint, fixed: Bool, opacity: Double,
+                         space: EffectSpace, world: Affine2D, paintArea: Rect2D? = nil,
+                         coverage: SVGCommand? = nil, prepared: SVGInstance? = nil) throws -> [SVGCommand] {
+        let tile = pattern.tile
+        let k = try prepared ?? preparePatternContent(pattern, world: world)
         var mask: SVGInstance?
         var area = paintArea ?? space.bounds
         if let coverage {

@@ -2343,6 +2343,34 @@ extension TextTests {
                        [1, 2, 3, 4, 5, 6])
     }
 
+    func testStretchPatternUsesSharedPlacementAndSeparateGlyphs() throws {
+        let result = try scene("""
+        <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>
+          <glyph unicode="A" d="M0 0H6V6H0Z M1 1V5H5V1Z"/>
+          <glyph unicode=" " horiz-adv-x="1"/></font>
+          <pattern id="ink" width=".5" height=".5" patternContentUnits="objectBoundingBox">
+            <rect width=".25" height=".5" fill="red"/>
+          </pattern>
+        </defs>
+        <text font-family="Boxes" font-size="30" fill="url(#ink)"><textPath
+          path="M26 51H90" method="stretch">A A</textPath></text>
+        """)
+        var ids = Set<SVGInstance>(), placements = [Affine2D](), starts = [Double]()
+        for command in result.commands {
+            guard case .pattern(let path, _, let id, _, let placement) = command else { continue }
+            ids.insert(id)
+            placements.append(placement)
+            let box = try PathMeasure(path, tolerance: 0.01).bounds
+            starts.append(box.origin.x)
+            XCTAssertEqual(box.size.width, 18, accuracy: 1e-8)
+            XCTAssertEqual(path.filter { if case .move = $0 { return true }; return false }.count, 2)
+        }
+        XCTAssertEqual(starts, [26, 38])
+        XCTAssertEqual(ids.count, 1)
+        XCTAssertEqual(placements.first, placements.last)
+        XCTAssertEqual(result.accessibility.first?.label, "A A")
+    }
+
     func testStretchPreservesGlyphContours() throws {
         let body = """
         <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>

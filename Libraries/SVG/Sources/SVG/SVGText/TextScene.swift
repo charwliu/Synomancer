@@ -595,22 +595,53 @@ extension SceneBuilder {
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let tiled = patterns.values.contains { if case .tile = $0 { return true }; return false }
         let strokeFirst = order.first(where: { $0 != "markers" }) == "stroke"
-        if warped, !tiled, glyphEnds.count > 1 {
-            // Keep selection and brush bounds at run scope. Only the warped
-            // paths are composited per glyph, including translucent fills.
-            var passes: [(Paint, Bool)] = []
-            if let fill = paint.fill { passes.append((try Paint(fill: fill, rule: paint.rule), false)) }
-            if let stroke = paint.stroke {
-                passes.append((try Paint(fill: nil, stroke: stroke, style: paint.style), fixedStroke != nil))
+        if warped, glyphEnds.count > 1 {
+            // Resolve each tile once against the run. Only coverage and paint
+            // order belong to individual glyphs, including their counters.
+            typealias TilePass = (tile: PatternTile, content: SVGInstance, opacity: Double)
+            var passes: [(paint: Paint, fixed: Bool, pattern: TilePass?)] = []
+            for name in order where name != "markers" {
+                let stroke = name == "stroke"
+                guard (stroke ? paint.stroke : paint.fill) != nil else { continue }
+                let single = try stroke ? Paint(fill: nil, stroke: paint.stroke, style: paint.style)
+                                        : Paint(fill: paint.fill, rule: paint.rule)
+                var pattern: TilePass?
+                if case .tile(let tile)? = patterns[name] {
+                    pattern = (tile, try preparePatternContent(tile, world: world), try style.opacity(name + "-opacity"))
+                }
+                passes.append((single, stroke && fixedStroke != nil, pattern))
             }
-            if strokeFirst { passes.reverse() }
             var start = 0
             for end in glyphEnds {
                 guard end > start else { continue }
                 try Task.checkCancellation()
                 let glyph = Array(path[start..<end])
-                for (ink, fixed) in passes {
-                    output.commands.append(.path(glyph, paint: ink, nonScalingStroke: fixed))
+                for pass in passes {
+                    guard let pattern = pass.pattern else {
+                        output.commands.append(.path(glyph, paint: pass.paint, nonScalingStroke: pass.fixed))
+                        continue
+                    }
+                    let area: Rect2D
+                    if pass.fixed, let pen = pass.paint.style {
+                        let device = try PathMeasure(glyph.map { $0.mapped(world) }, tolerance: 0.05)
+                        area = try Geometry64.inverse(world).enclosing(device.strokeBounds(pen))
+                    } else {
+                        let local = try PathMeasure(glyph, tolerance: 0.05)
+                        area = try pass.paint.style.map { try local.strokeBounds($0) } ?? local.bounds
+                    }
+                    // The glyph already clips its ink. Keep the opacity layer's
+                    // rectangular clip outside the edge pixels.
+                    var region = area
+                    if pattern.opacity < 1 {
+                        let inverse = try Geometry64.inverse(world)
+                        let dx = abs(inverse.a) + abs(inverse.c)
+                        let dy = abs(inverse.b) + abs(inverse.d)
+                        region = Rect2D(origin: Point2D(area.origin.x - dx, area.origin.y - dy),
+                            size: Size2D(width: area.size.width + 2 * dx, height: area.size.height + 2 * dy))
+                    }
+                    output.commands += try patternCommands(pattern.tile, path: glyph, paint: pass.paint,
+                        fixed: pass.fixed, opacity: pattern.opacity, space: space, world: world,
+                        paintArea: region, prepared: pattern.content)
                 }
                 start = end
             }

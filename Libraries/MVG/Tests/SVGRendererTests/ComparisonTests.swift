@@ -11206,6 +11206,69 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testStretchedPatternGlyphPixels() async throws {
+        for mode in ["fill-only", "normal", "stroke", "fixed"] {
+            let fixed = mode == "fixed"
+            let attributes = mode == "fill-only" ? "fill-opacity='.5'" :
+                "stroke='url(#pen)' stroke-width='4' opacity='.5' paint-order='\(mode == "stroke" ? "stroke" : "normal")'"
+            let guide = fixed ? "M13 25.5H45" : "M26 51H90"
+            let effect = fixed ? "vector-effect='non-scaling-stroke'" : ""
+            let drawing = try scene("""
+            <svg width="96" height="96">
+              <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>
+                <glyph unicode="A" d="M0 0H6V6H0Z"/></font>
+                <pattern id="ink" width="8" height="8" patternUnits="userSpaceOnUse">
+                  <rect width="4" height="8" fill="red"/><rect x="4" width="4" height="8" fill="blue"/>
+                </pattern>
+                <pattern id="pen" width="8" height="8" patternUnits="userSpaceOnUse">
+                  <rect width="8" height="8" fill="lime"/>
+                </pattern>
+              </defs>
+              <text font-family="Boxes" font-size="\(fixed ? 15 : 30)" fill="url(#ink)"
+                transform="scale(\(fixed ? 2 : 1))" \(attributes)><textPath
+                path="\(guide)" method="stretch" \(effect)>AA</textPath></text>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "stretch pattern \(mode)")
+            if mode == "fill-only" {
+                let control = try scene("""
+                <svg width="96" height="96">
+                  <g opacity=".5"><rect x="26" y="33" width="18" height="18"/></g>
+                  <g opacity=".5"><rect x="35" y="33" width="18" height="18"/></g>
+                </svg>
+                """)
+                let boxes = try await compare(control, label: "independent pattern opacity groups")
+                XCTAssertTrue(stride(from: 3, to: boxes.count, by: 4).allSatisfy { boxes[$0] == pixels[$0] })
+            }
+            var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+            for left in [26, 35] {
+                for y in 31..<53 {
+                    for x in (left - 2)..<(left + 20) {
+                        let i = (y * 96 + x) * 4
+                        let inside = (33..<51).contains(y) && (left..<(left + 18)).contains(x)
+                        let stripe = (x / (fixed ? 8 : 4)).isMultiple(of: 2) ? 0 : 2
+                        if mode == "fill-only" {
+                            guard inside else { continue }
+                            // Pattern opacity is a floating group multiplier. Quantize only the final composite.
+                            let layers = (35..<44).contains(x) ? 2 : 1
+                            let alpha = UInt8(((1 - pow(0.5, Double(layers))) * 255).rounded())
+                            expected[i + stripe] = alpha
+                            expected[i + 3] = alpha
+                        } else {
+                            let inner = (35..<49).contains(y) && ((left + 2)..<(left + 16)).contains(x)
+                            let fill = mode == "stroke" ? inside : inner
+                            expected[i + stripe] = fill ? 128 : 0
+                            expected[i + 1] = fill ? 0 : 128
+                            expected[i + 3] = 128
+                        }
+                    }
+                }
+            }
+            XCTAssertEqual(pixels.count, expected.count)
+            XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 }, mode)
+        }
+    }
+
     func testStretchedGlyphPairPixels() async throws {
         for mode in ["fill-only", "normal", "stroke", "fixed"] {
             let attributes = mode == "fill-only" ? "fill-opacity='.5'" :
