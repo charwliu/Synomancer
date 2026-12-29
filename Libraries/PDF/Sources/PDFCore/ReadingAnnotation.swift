@@ -146,6 +146,7 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     /// Persistent /NM identity, distinct from the revision-local index.
     public let identifier: String?
     public let author: String?
+    @_spi(PDFRendering) public let modificationDate: Date?
     public let isLocked: Bool
     /// Parent index in the same revision's /Annots array.
     public let replyTo: Int?
@@ -157,6 +158,13 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let link: PDFReadingLink?
     /// Unrotated PDF user coordinates on the destination page.
     public let destinationPoint: CGPoint?
+}
+
+private func annotationDate(_ annotation: Dict, _ key: String) -> Date? {
+    var value: CGPDFStringRef?
+    guard CGPDFDictionaryGetString(annotation, key, &value), let value,
+          CGPDFStringGetLength(value) <= 128 else { return nil }
+    return CGPDFStringCopyDate(value) as Date?
 }
 
 func string(_ d: Dict, _ key: String, limit: Int = 1 << 20) -> String? {
@@ -357,6 +365,7 @@ extension PDFReadingDocument {
                     bounds: bounds,
                     contents: field?.password == true ? nil : string(annotation, "Contents"),
                     identifier: string(annotation, "NM", limit: 1024), author: string(annotation, "T", limit: 4096),
+                    modificationDate: annotationDate(annotation, "M") ?? annotationDate(annotation, "CreationDate"),
                     isLocked: flags & 0x2c0 != 0 || has(annotation, "StateModel") || has(annotation, "StructParent"),
                     replyTo: dict(annotation, "IRT").flatMap { indices[$0] }, reviewHistory: reviews[index] ?? [],
                     popupBounds: popupBounds, popupIsOpen: popupOpen != 0,

@@ -7,11 +7,14 @@ struct ViewerSelectionOverlay: View {
     let quads: [PDFTextQuad]
     let factor: CGFloat
 
+    var color: Color = .blue
+
     private struct Cell: Hashable {
         let x, y: Int
     }
 
     private struct Tile: View, Equatable {
+        let color: Color
         let rect: CGRect
         let factor: CGFloat
         let quads: [PDFTextQuad]
@@ -25,7 +28,7 @@ struct ViewerSelectionOverlay: View {
                     path.closeSubpath()
                 }
             }
-            .fill(Color.blue.opacity(0.28))
+            .fill(color.opacity(0.28))
             .frame(width: rect.width, height: rect.height)
             .clipped(antialiased: false)
             .position(x: rect.midX, y: rect.midY)
@@ -54,7 +57,7 @@ struct ViewerSelectionOverlay: View {
             let cells = tiles(in: geometry.size)
             let ordered = cells.keys.sorted { ($0.y, $0.x) < ($1.y, $1.x) }
             ForEach(ordered, id: \.self) { cell in
-                Tile(rect: CGRect(x: cell.x * 256, y: cell.y * 128, width: 256, height: 128),
+                Tile(color: color, rect: CGRect(x: cell.x * 256, y: cell.y * 128, width: 256, height: 128),
                      factor: factor, quads: cells[cell] ?? []).equatable()
             }
         }

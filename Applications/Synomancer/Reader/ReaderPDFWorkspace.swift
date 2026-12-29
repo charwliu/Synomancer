@@ -52,18 +52,11 @@ struct ReaderPDFWorkspace: View {
             ApplicationEntry(chatDetailOnly: true, readBookContext: readChatContext)
                 .environment(\.closeReaderChat, CloseReaderChatAction(isPresented: $showsAI))
             #else
-            VStack(spacing: 0) {
-                HStack {
-                    Text("AI").font(.headline)
-                    Spacer()
-                    Button("Close", systemImage: "xmark") { showsAI = false }.labelStyle(.iconOnly)
-                }.padding(10)
                 ReaderBookAIPanel(book: book, revisionID: book.pdfRevisionID, pdfAccess: ReaderAIPDFAccess(isEncrypted: reader.isEncrypted,
                     isLocked: false, allowsCopying: reader.allowsCopying), readSelection: {
                         guard isActive, let selection = content.selectedText, !selection.isEmpty else { return nil }
                         return ReaderAITextPassage(text: String(selection.prefix(ReaderAICurrentText.maximumCharacters)))
                     }, readCurrentText: { isActive && pageText?.0 == pageKey ? pageText?.1 : nil })
-            }
             #endif
         }
             .task(id: isActive ? key : nil) {
@@ -80,41 +73,100 @@ struct ReaderPDFWorkspace: View {
     }
 
     #if os(macOS)
-    @Environment(\.readerPDFUsesSharedToolbar) private var sharedToolbar
-    @Environment(\.readerPDFToolbarVisible) private var toolbarVisible
     @AppStorage("reader.pdf.pinsToolbar") private var pinned = true
     @AppStorage("reader.pdf.toolbarPosition") private var toolbarPosition: ReaderPDFToolbarPosition = .top
-    private var chatWidth = ReaderChatSidebarWidth()
+    @State private var insets = PDFSidebarInsets()
     #endif
 
-    private var topBar: some View {
-        VStack(spacing: 0) {
-            documentToolbar.frame(height: 54)
-            Divider()
-        }.background(.bar)
+    private var sections: [ReaderSidebarSection] {
+        #if os(macOS)
+        var result: [ReaderSidebarSection] = [.contents, .annotations, .pages]
+        if content.hasBookmarks { result.insert(.bookmarks, at: 0) }
+        return result
+        #else
+        var result: [ReaderSidebarSection] = [.contents, .annotations, .pages]
+        if content.hasBookmarks { result.insert(.bookmarks, at: 1) }
+        if canShowAI { result.append(.ai) }
+        return result
+        #endif
+    }
+
+    private var section: Binding<ReaderSidebarSection?> {
+        Binding(get: {
+            guard !immersive, content.sidebar.wrappedValue else { return nil }
+            #if os(iOS)
+            if showsAI && canShowAI { return .ai }
+            #endif
+            switch content.panel.wrappedValue {
+            case .contents: return .contents
+            case .bookmarks: return .bookmarks
+            case .annotations: return .annotations
+            case .thumbnails: return .pages
+            case .search: return .search
+            }
+        }, set: { value in
+            #if os(iOS)
+            showsAI = value == .ai
+            #endif
+            content.sidebar.wrappedValue = value != nil
+            switch value {
+            case .contents: content.panel.wrappedValue = .contents
+            case .bookmarks: content.panel.wrappedValue = .bookmarks
+            case .annotations: content.panel.wrappedValue = .annotations
+            case .pages: content.panel.wrappedValue = .thumbnails
+            case .search: content.panel.wrappedValue = .search
+            default: break
+            }
+        })
+    }
+
+    private var rightSidebar: AnyView? {
+        #if os(macOS)
+        guard !immersive, pane?.isReading != false else { return nil }
+        if showsAI {
+            return AnyView(VStack(spacing: 0) {
+                chat
+                if let properties = content.properties {
+                    Divider()
+                    properties
+                }
+            })
+        }
+        return content.properties
+        #else
+        return nil
+        #endif
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            #if os(macOS)
-            if !sharedToolbar && !immersive && toolbarVisible { topBar }
+        ReaderSidebarLayout(section: section, sections: sections,
+                            usesFullReader: ReaderPresentation.usesFullReader && pane == nil,
+                            usesGroupedDocumentToolbar: true,
+                            documentToolOptions: content.selected == nil || immersive ? nil :
+                                AnyView(documentModeToolbar.disabled(content.editingProperties)),
+                            documentProperties: rightSidebar) {
             readingArea
-                .padding(toolbarPosition.edge, content.selected == nil || immersive ? 0 : ReaderPDFToolbarPosition.thickness)
-                .overlay { if !immersive && content.selected != nil { documentModeToolbar.disabled(content.editingProperties) } }
-            #else
-            if !immersive {
-                topBar
-                if content.selected != nil { documentModeToolbar.frame(height: 44).disabled(content.editingProperties) }
-            }
-            readingArea
-            #endif
+        } panel: { current, didNavigate in
+            Group {
+                switch current {
+                case .contents: content.panelContent(.contents, didNavigate)
+                case .annotations: content.panelContent(.annotations, didNavigate)
+                case .pages: content.panelContent(.thumbnails, didNavigate)
+                case .bookmarks: content.panelContent(.bookmarks, didNavigate)
+                case .ai: chat
+                case .search: content.panelContent(.search, didNavigate)
+                }
+            }.disabled(content.editingProperties)
+        } tools: {
+            documentToolbar
         }
+        #if os(macOS)
+        .reportingPDFSidebarInsets(to: { insets = $0 }, toolbarPosition: toolbarPosition)
+        #endif
         .onChange(of: canImmerse) { _, allowed in
             if isActive && !allowed { controls?.show() }
         }
         #if os(macOS)
-        .preference(key: ReaderPDFSplitToolbar.self, value: sharedToolbar && isActive && !immersive
-                    ? [(pane?.side ?? .primary): AnyView(topBar)] : [:])
         .preference(key: ReaderPDFToolbarHeld.self, value: isActive && (content.isFinding || content.selected != nil))
         #else
         .modifier(ReaderIdleImmersion(enabled: UIDevice.current.userInterfaceIdiom == .pad && isActive &&
@@ -126,109 +178,61 @@ struct ReaderPDFWorkspace: View {
     }
 
     private var readingArea: some View {
+        #if os(macOS)
+        pages.padding(.leading, insets.leading).padding(.trailing, insets.trailing)
+        #else
         GeometryReader { proxy in
-            let withChat = showsAI && !immersive && canShowAI
-            #if os(macOS)
-            let width = chatWidth.width(in: proxy.size.width)
-            #else
-            let width = min(350, proxy.size.width * 0.6)
-            #endif
-            let bottom = !withChat && proxy.size.width < 650
-            let height = content.editingProperties
-                ? min(proxy.size.height, max(360, proxy.size.height * 0.65))
-                : min(260, proxy.size.height * 0.45)
-            let reserved = bottom || (!withChat && content.properties == nil) ? 0 : width + 1
-            let compact = proxy.size.width - reserved < 650
+            let bottom = proxy.size.width < 650
             let layout = bottom ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
             layout {
-                pages(compact: compact, width: proxy.size.width - reserved)
-                    .disabled(content.editingProperties)
-                if withChat || content.properties != nil {
-                    let column = GeometryReader { panel in
-                        let split = withChat && content.properties != nil
-                        let half = max(0, panel.size.height - 1) / 2
-                        let available = split ? half : panel.size.height
-                        VStack(spacing: 0) {
-                            if withChat {
-                                chat.frame(width: panel.size.width, height: available).clipped()
-                            }
-                            if let properties = content.properties {
-                                if split { Divider().frame(height: 1) }
-                                Group {
-                                    if content.editingProperties && available < 360 {
-                                        ScrollView { properties.frame(height: 480) }
-                                    } else {
-                                        properties
-                                    }
-                                }
-                                .frame(width: panel.size.width, height: available, alignment: .top)
-                                .clipped()
-                            }
-                        }
-                    }
-                    #if os(macOS)
-                    if !bottom {
-                        chatWidth.column(in: proxy.size.width) { column }
-                    } else {
-                        Divider()
-                        column.frame(height: height)
-                    }
-                    #else
+                pages
+                if let properties = content.properties {
                     Divider()
-                    column
-                        .frame(width: bottom ? nil : width, height: bottom ? height : nil)
-                        .frame(maxWidth: bottom ? .infinity : nil, maxHeight: bottom ? nil : .infinity, alignment: .top)
-                        .background(.background)
-                    #endif
+                    properties.frame(width: bottom ? nil : min(350, proxy.size.width * 0.45),
+                                     height: bottom ? proxy.size.height * 0.45 : nil)
                 }
             }
         }
+        .padding(.top, !immersive && ReaderPresentation.usesFullReader ?
+            ReaderPresentation.toolbarHeight + (content.selected == nil ? 0 : 44) + (tabBar == nil ? 0 : ReaderTabBar.height) : 0)
+        .onChange(of: content.sidebar.wrappedValue) { _, visible in if !visible { showsAI = false } }
+        .onChange(of: content.panel.wrappedValue) { _, _ in showsAI = false }
+        #endif
     }
 
-    private func pages(compact: Bool, width: CGFloat) -> some View {
-        HStack(spacing: 0) {
-            if !immersive && content.sidebar.wrappedValue && !compact {
-                content.navigationPanel(false).frame(width: 288)
-                Divider()
-            }
-            content.document
-                #if os(iOS)
-                .simultaneousGesture(TapGesture().onEnded {
-                    guard isActive else { return }
-                    if immersive {
-                        controls?.show()
-                    } else if canImmerse && !showsAI && !content.sidebar.wrappedValue {
-                        controls?.hide()
-                    }
-                })
-                #endif
-                .overlay(alignment: .trailing) {
-                    if !immersive && content.selected == nil && content.readingDocument.count > 1 {
-                        ReaderPDFPositionRail(fraction: content.progress, visibleFraction: nil,
-                            pageLabel: { Text(verbatim: content.pageLabel(at: $0)) },
-                            seek: { content.seek(to: $0) }, step: { content.step(forward: $0) }, visible: true)
-                            .frame(width: ReaderPDFPositionRail.width)
-                            .padding(.vertical, 12)
-                    }
+    #if os(iOS)
+    @Environment(\.readerTabBar) private var tabBar
+    #endif
+
+    private var pages: some View {
+        content.document
+            #if os(iOS)
+            .simultaneousGesture(TapGesture().onEnded {
+                guard isActive else { return }
+                if immersive {
+                    controls?.show()
+                } else if canImmerse && !showsAI && !content.sidebar.wrappedValue {
+                    controls?.hide()
                 }
-                .overlay(alignment: .bottom) {
-                    if !immersive && content.selected == nil {
-                        Text(verbatim: content.pageLabel(at: nil)).font(.caption.monospacedDigit())
-                            .padding(.horizontal, 10).padding(.vertical, 4).background(.regularMaterial, in: Capsule())
-                            .padding(.bottom, 8).allowsHitTesting(false)
-                    }
-                }
-        }
-        .overlay(alignment: .leading) {
-            if !immersive && content.sidebar.wrappedValue && compact {
-                ZStack(alignment: .leading) {
-                    Color.black.opacity(0.15).onTapGesture { content.sidebar.wrappedValue = false }
-                    content.navigationPanel(true)
-                        .frame(width: min(288, width))
-                        .background(.background)
+            })
+            #endif
+            .overlay(alignment: .trailing) {
+                if !immersive && content.selected == nil && content.readingDocument.count > 1 {
+                    ReaderPDFPositionRail(fraction: content.progress, visibleFraction: nil,
+                        pageLabel: { Text(verbatim: content.pageLabel(at: $0)) },
+                        seek: { content.seek(to: $0) }, step: { content.step(forward: $0) }, visible: true)
+                        .frame(width: ReaderPDFPositionRail.width)
+                        .padding(.vertical, 12)
                 }
             }
-        }
+            .overlay(alignment: .bottom) {
+                if !immersive && content.selected == nil {
+                    Text(verbatim: content.pageLabel(at: nil)).font(.caption.monospacedDigit())
+                        .padding(.horizontal, 10).padding(.vertical, 4).background(.regularMaterial, in: Capsule())
+                        .padding(.bottom, 8).allowsHitTesting(false)
+                }
+            }
+            .disabled(content.editingProperties && !content.allowsPageInteraction)
     }
 
     private var documentToolbar: some View {
@@ -238,10 +242,17 @@ struct ReaderPDFWorkspace: View {
         let reading = HStack(spacing: 8) {
             content.reading.disabled(content.editingProperties)
             if canShowAI {
-                Button { showsAI.toggle() } label: {
+                Button {
+                    #if os(macOS)
+                    showsAI.toggle()
+                    #else
+                    section.wrappedValue = showsAI ? nil : .ai
+                    #endif
+                } label: {
                     Label("AI", systemImage: "sparkles")
                         .foregroundStyle(showsAI ? Color.accentColor : .primary)
                 }
+                .disabled(content.editingProperties)
                 .help("AI")
                 .accessibilityIdentifier("ReaderPDFAI")
             }
@@ -281,6 +292,29 @@ struct ReaderPDFWorkspace: View {
         .padding(.horizontal, 12)
     }
 
+    private func annotationButton(_ button: PDFViewer.AnnotationButton) -> AnyView {
+        #if os(macOS)
+        let ink = Color(red: button.ink.r, green: button.ink.g, blue: button.ink.b)
+        #endif
+        return AnyView(ReaderPDFAnnotationToolButton(title: button.title, selected: button.selected,
+                                                      action: button.action) { styled in
+            #if os(macOS)
+            if let markup = button.markup {
+                WorkspaceMarkupIcon(kind: markup, color: styled ? ink : nil)
+            } else if button.icon == "pencil.tip.crop.circle" {
+                ReaderPDFPenToolIcon(color: styled ? ink : nil)
+            } else if button.icon == "eraser" {
+                ReaderPDFEraserToolIcon(color: styled ? ink : nil)
+            } else {
+                Image(systemName: button.icon).font(.body)
+                    .foregroundStyle(button.icon == "note.text" ? ink : Color.primary)
+            }
+            #else
+            Image(systemName: button.icon).font(.body)
+            #endif
+        })
+    }
+
     private var documentModeToolbar: some View {
         #if os(macOS)
         ReaderPDFModeToolbar(position: $toolbarPosition) {
@@ -289,13 +323,13 @@ struct ReaderPDFWorkspace: View {
             }
             .accessibilityIdentifier("ReaderPDFPan")
         } actions: { vertical in
-            content.actions(vertical)
+            content.actions(vertical, annotationButton)
         }
         #else
         HStack(spacing: 12) {
             ViewThatFits(in: .horizontal) {
-                content.actions(false).fixedSize(horizontal: true, vertical: false)
-                ScrollView(.horizontal) { content.actions(false) }
+                content.actions(false, annotationButton).fixedSize(horizontal: true, vertical: false)
+                ScrollView(.horizontal) { content.actions(false, annotationButton) }
                     .scrollIndicators(.hidden)
                     .scrollBounceBehavior(.basedOnSize)
             }
@@ -378,3 +412,50 @@ struct ReaderPDFWorkspace: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 }
+
+#if os(macOS)
+private struct WorkspaceMarkupLine: Shape {
+    let wavy: Bool
+
+    func path(in rect: CGRect) -> Path {
+        Path { path in
+            path.move(to: CGPoint(x: rect.minX, y: rect.midY))
+            if wavy {
+                let waves = max(1, Int((rect.width / 10).rounded()))
+                let steps = waves * 8
+                for step in 1...steps {
+                    let progress = CGFloat(step) / CGFloat(steps)
+                    path.addLine(to: CGPoint(x: rect.minX + rect.width * progress,
+                                             y: rect.midY + rect.height * 0.3 * sin(progress * CGFloat(waves) * 2 * .pi)))
+                }
+            } else {
+                path.addLine(to: CGPoint(x: rect.maxX, y: rect.midY))
+            }
+        }
+    }
+}
+
+private struct WorkspaceMarkupIcon: View {
+    let kind: PDFCore.PDFMarkupStyle
+    var color: Color?
+
+    var body: some View {
+        ZStack {
+            if kind == .highlight {
+                RoundedRectangle(cornerRadius: 3).fill(color ?? .primary.opacity(0.8)).frame(width: 20, height: 20)
+            }
+            Text(verbatim: "A")
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(kind == .highlight ? Color(nsColor: .windowBackgroundColor) : .primary)
+            if kind != .highlight {
+                WorkspaceMarkupLine(wavy: kind == .squiggly)
+                    .stroke(color ?? .primary, style: StrokeStyle(lineWidth: 1.3, lineCap: .round))
+                    .frame(width: 19, height: 5)
+                    .offset(y: kind == .strikeOut ? -0.8 : 9.5)
+            }
+        }
+        .frame(width: 23, height: 23)
+        .accessibilityHidden(true)
+    }
+}
+#endif

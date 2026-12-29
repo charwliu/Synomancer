@@ -11,6 +11,10 @@ enum ViewerTool: String, CaseIterable {
     case square = "rectangle"
     case ellipse = "oval"
     case line = "line.diagonal"
+    case doubleArrow = "arrow.up.right.and.arrow.down.left"
+    case cloud = "cloud"
+    case freeformCloud = "cloud.fill"
+    case callout = "text.bubble"
     case arrow = "arrow.up.right"
     case polyline = "point.topleft.down.to.point.bottomright.curvepath"
     case polygon = "pentagon"
@@ -27,6 +31,10 @@ enum ViewerTool: String, CaseIterable {
         case .square: "Rectangle"
         case .ellipse: "Ellipse"
         case .line: "Line"
+        case .doubleArrow: "Double Arrow"
+        case .cloud: "Cloud"
+        case .freeformCloud: "Freeform Cloud"
+        case .callout: "Callout"
         case .arrow: "Arrow"
         case .polyline: "Polyline"
         case .polygon: "Polygon"
@@ -54,6 +62,7 @@ struct ViewerPage: View {
     let penWidth: CGFloat
     let penColor: PDFInkColor
     let eraseTolerance: CGFloat
+    let previewInk: PDFInkColor?
     private var tint: Color { Color(red: penColor.r, green: penColor.g, blue: penColor.b) }
     @State private var eraseTarget: PDFReadingAnnotation?
     var spoken: [CGRect] = []
@@ -72,12 +81,42 @@ struct ViewerPage: View {
     @State private var path = [CGPoint]()
     @State private var vertices = [CGPoint]()
 
-    private var vertexTool: Bool { tool == .polyline || tool == .polygon }
+    private var vertexTool: Bool { tool == .polyline || tool == .polygon || tool == .freeformCloud }
+
+    // Keep the scallops in PDF page space so zoom, the preview and export agree.
+    private func cloud(_ corners: [CGPoint]) -> [CGPoint] {
+        guard corners.count >= 3 else { return corners }
+        let edges = zip(corners, corners.dropFirst() + [corners[0]])
+        let area = edges.reduce(CGFloat.zero) { $0 + $1.0.x * $1.1.y - $1.1.x * $1.0.y }
+        let direction: CGFloat = area < 0 ? -1 : 1
+        var result = [CGPoint]()
+        let size = revision.sizes[page - 1]
+        let limit = max(1, 1024 / corners.count)
+        for (a, b) in edges {
+            let dx = b.x - a.x, dy = b.y - a.y
+            let length = hypot(dx, dy)
+            guard length > 0 else { continue }
+            let count = max(1, Int(min(CGFloat(limit), (length / max(12, penWidth * 4)).rounded())))
+            for i in 0..<(count * 8) {
+                let t = CGFloat(i) / CGFloat(count * 8)
+                let h = direction * sin(CGFloat(i % 8) * .pi / 8) * 0.4 / CGFloat(count)
+                let x = a.x + dx * t + dy * h
+                let y = a.y + dy * t - dx * h
+                result.append(CGPoint(x: min(size.width, max(0, x)), y: min(size.height, max(0, y))))
+            }
+        }
+        return result
+    }
+
+    private func cloudBox(_ box: CGRect) -> [CGPoint] {
+        cloud([box.origin, CGPoint(x: box.maxX, y: box.minY),
+               CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)])
+    }
 
     private func finishShape() {
-        let closed = tool == .polygon
+        let closed = tool != .polyline
         guard vertexTool, vertices.count >= (closed ? 3 : 2) else { return }
-        model.edit([.init(page: page, action: .polyline(points: vertices, closed: closed, width: penWidth, color: penColor))])
+        model.edit([.init(page: page, action: .polyline(points: tool == .freeformCloud ? cloud(vertices) : vertices, closed: closed, width: penWidth, color: penColor))])
         vertices = []
     }
 
@@ -88,22 +127,102 @@ struct ViewerPage: View {
                 Label("Remove last point", systemImage: "arrow.uturn.backward")
             }
             Button(action: finishShape) { Label("Finish shape", systemImage: "checkmark") }
-                .disabled(vertices.count < (tool == .polygon ? 3 : 2))
+                .disabled(vertices.count < (tool == .polyline ? 2 : 3))
         }
         .labelStyle(.iconOnly).buttonStyle(.bordered)
         .padding(6).background(.regularMaterial, in: Capsule())
     }
 
-    private func movement(_ start: CGPoint, _ end: CGPoint) -> (PDFReadingAnnotation, CGSize)? {
+    @GestureState private var moving: (Int, CGSize)?
+
+    private func activate(_ item: PDFReadingAnnotation, inline: Bool = false) {
+        guard model.current?.id == revision.id, !model.operation, hitKey == layerKey else { return }
+        model.dragTask?.cancel()
+        model.selection = []
+        if case .page(let target) = item.link {
+            model.navigate(to: target, point: item.destinationPoint)
+        } else {
+            model.inlineText = inline && item.kind == "FreeText" && item.supportsEditing && revision.canEditPages
+            model.draft = item.field?.value ?? item.contents ?? ""
+            model.active = (page, item)
+        }
+    }
+
+    private func movement(_ item: PDFReadingAnnotation, _ translation: CGSize) -> CGSize {
         let size = revision.sizes[page - 1]
-        let hit = CGPoint(x: start.x / factor, y: start.y / factor)
-        guard let item = annotations.last(where: {
-            $0.supportsEditing
-                && $0.bounds.contains(hit)
-        }), item.bounds.width <= size.width, item.bounds.height <= size.height else { return nil }
-        let dx = min(size.width - item.bounds.maxX, max(-item.bounds.minX, (end.x - start.x) / factor))
-        let dy = min(size.height - item.bounds.maxY, max(-item.bounds.minY, (end.y - start.y) / factor))
-        return (item, CGSize(width: dx, height: dy))
+        let box = item.bounds
+        guard box.width <= size.width, box.height <= size.height else { return .zero }
+        return CGSize(width: min(size.width - box.maxX, max(-box.minX, translation.width / factor)),
+                      height: min(size.height - box.maxY, max(-box.minY, translation.height / factor)))
+    }
+
+    private func moveGesture(_ item: PDFReadingAnnotation) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(scope))
+            .updating($moving) { value, state, _ in state = (item.id, value.translation) }
+            .onChanged { _ in
+                model.dragTask?.cancel()
+                model.selection = []
+                model.movingAnnotation = true
+            }
+            .onEnded { value in
+                defer { model.movingAnnotation = false }
+                guard model.current?.id == revision.id, hitKey == layerKey, !model.operation,
+                      item.supportsEditing, revision.canEditPages else { return }
+                let delta = movement(item, value.translation)
+                if delta != .zero {
+                    model.edit([.init(page: page, action: .move(index: item.id, by: delta))])
+                }
+            }
+    }
+
+    @ViewBuilder private func hitTarget(_ item: PDFReadingAnnotation) -> some View {
+        let box = item.bounds
+        let selected = model.active?.0 == page && model.active?.1.id == item.id
+        let editable = item.supportsEditing && revision.canEditPages
+        #if os(iOS)
+        let draggable = editable && (selected || tool == .move)
+        #else
+        let draggable = editable
+        #endif
+        let double = TapGesture(count: 2).onEnded { activate(item, inline: true) }
+        let single = TapGesture().onEnded { activate(item) }
+        let target = Color.clear.contentShape(Rectangle())
+            .frame(width: max(1, box.width * factor), height: max(1, box.height * factor))
+            .accessibilityElement()
+            .accessibilityLabel(Text(item.field?.name ?? item.contents ?? item.kind))
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { activate(item) }
+        Group {
+            if editable && item.kind == "FreeText" {
+                target.gesture(double.exclusively(before: single))
+            } else {
+                target.gesture(single)
+            }
+        }
+        .highPriorityGesture(moveGesture(item), including: draggable ? .all : .subviews)
+        .position(x: box.midX * factor, y: box.midY * factor)
+        if selected || moving?.0 == item.id {
+            let offset = movement(item, moving?.0 == item.id ? moving?.1 ?? .zero : .zero)
+            Rectangle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+                .frame(width: box.width * factor, height: box.height * factor)
+                .position(x: (box.midX + offset.width) * factor, y: (box.midY + offset.height) * factor)
+                .allowsHitTesting(false)
+        }
+    }
+
+    private var annotationTargets: some View {
+        ZStack {
+            Color.clear.contentShape(Rectangle()).onTapGesture {
+                model.dragTask?.cancel()
+                model.selection = []
+                model.active = nil
+            }
+            ForEach(annotations) { item in hitTarget(item) }
+        }
+        .onChange(of: moving?.0) { _, slot in
+            if slot == nil { model.movingAnnotation = false }
+        }
+        .onDisappear { if moving != nil { model.movingAnnotation = false } }
     }
 
     private var factor: CGFloat { width / revision.sizes[page - 1].width }
@@ -156,7 +275,8 @@ struct ViewerPage: View {
                 }.fill(Color.orange.opacity(0.35)).allowsHitTesting(false)
             }
             if let selected = model.selection.first(where: { $0.page == page }) {
-                ViewerSelectionOverlay(quads: selected.quads, factor: factor)
+                ViewerSelectionOverlay(quads: selected.quads, factor: factor,
+                    color: previewInk.map { Color(red: $0.r, green: $0.g, blue: $0.b) } ?? .blue)
             }
             if tool == .link {
                 ForEach(annotations.filter { $0.kind == "Link" }) { item in
@@ -166,20 +286,14 @@ struct ViewerPage: View {
                         .position(x: r.midX * factor, y: r.midY * factor)
                 }.allowsHitTesting(false)
             }
-            if tool == .move {
-                if let first = path.first, let last = path.last, let (item, delta) = movement(first, last) {
-                    let box = item.bounds.offsetBy(dx: delta.width, dy: delta.height)
-                    Rectangle().stroke(.blue, lineWidth: 2)
-                        .frame(width: box.width * factor, height: box.height * factor)
-                        .position(x: box.midX * factor, y: box.midY * factor)
-                        .allowsHitTesting(false)
-                }
+            if tool == .scroll || tool == .move {
+                annotationTargets
             } else if vertexTool {
-                let points = vertices.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
+                let points = (tool == .freeformCloud ? cloud(vertices) : vertices).map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
                 Path { p in
                     p.addLines(points)
                     if let last = path.last, !points.isEmpty { p.addLine(to: last) }
-                    if tool == .polygon && points.count >= 3 { p.closeSubpath() }
+                    if tool != .polyline && points.count >= 3 { p.closeSubpath() }
                 }.stroke(tint, lineWidth: factor * penWidth).allowsHitTesting(false)
                 Path { p in
                     for point in points {
@@ -193,11 +307,19 @@ struct ViewerPage: View {
                 Path { p in
                     let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
                     switch tool {
-                    case .square, .freeText, .link: p.addRect(box)
+                    case .square, .freeText, .callout, .link: p.addRect(box)
+                    case .cloud:
+                        let scaled = box.applying(CGAffineTransform(scaleX: 1 / factor, y: 1 / factor))
+                        p.addLines(cloudBox(scaled).map { CGPoint(x: $0.x * factor, y: $0.y * factor) })
+                        p.closeSubpath()
                     case .ellipse: p.addEllipse(in: box)
-                    case .line, .arrow:
+                    case .line, .arrow, .doubleArrow:
                         p.addLines([a, b])
-                        if tool == .arrow {
+                        if tool == .doubleArrow {
+                            let reverse = arrowWings(from: b, to: a, width: penWidth * factor)
+                            if reverse.count == 2 { p.addLines([reverse[0], a, reverse[1]]) }
+                        }
+                        if tool != .line {
                             let wings = arrowWings(from: a, to: b, width: penWidth * factor)
                             if wings.count == 2 { p.addLines([wings[0], b, wings[1]]) }
                         }
@@ -205,25 +327,6 @@ struct ViewerPage: View {
                     }
                 }.stroke(tint, style: StrokeStyle(lineWidth: factor * penWidth, lineCap: .round, lineJoin: .round))
                     .allowsHitTesting(false)
-            }
-            if tool == .scroll {
-                ForEach(annotations) { item in
-                    let r = item.bounds
-                    Button {
-                        if case .page(let target) = item.link {
-                            model.navigate(to: target, point: item.destinationPoint)
-                        } else {
-                            model.draft = item.field?.value ?? item.contents ?? ""
-                            model.active = (page, item)
-                        }
-                    } label: {
-                        Color.clear.contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(Text(item.field?.name ?? item.contents ?? item.kind))
-                    .frame(width: max(1, r.width * factor), height: max(1, r.height * factor))
-                    .position(x: r.midX * factor, y: r.midY * factor)
-                }
             }
         }
         .frame(width: width, height: revision.sizes[page - 1].height * factor)
@@ -241,13 +344,10 @@ struct ViewerPage: View {
                 if path.count < 65536 { path.append(v.location) }
             }.onEnded { v in
                 defer { path = [] }
+                guard model.current?.id == revision.id, !model.operation else { return }
                 let scale = factor
                 func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x / scale, y: p.y / scale) }
                 switch tool {
-                case .move:
-                    if let (item, delta) = movement(v.startLocation, v.location), delta != .zero {
-                        model.edit([.init(page: page, action: .move(index: item.id, by: delta))])
-                    }
                 case .eraser:
                     eraseTarget = annotations.last {
                         $0.kind == "Ink" && $0.supportsEditing && $0.bounds.insetBy(dx: -eraseTolerance, dy: -eraseTolerance).contains(local(v.location))
@@ -258,15 +358,23 @@ struct ViewerPage: View {
                     }
                 case .polyline, .polygon:
                     let point = local(v.location)
-                    guard vertices.count < 8192, !vertices.contains(point),
+                    guard vertices.count < (tool == .freeformCloud ? 1024 : 8192), !vertices.contains(point),
                           CGRect(origin: .zero, size: revision.sizes[page - 1]).contains(point) else { return }
                     vertices.append(point)
-                case .line, .arrow:
+                case .line, .arrow, .doubleArrow:
                     let a = local(v.startLocation), b = local(v.location)
                     guard hypot(b.x - a.x, b.y - a.y) >= 2 else { return }
+                    if tool == .doubleArrow {
+                        let first = arrowWings(from: b, to: a, width: penWidth)
+                        let last = arrowWings(from: a, to: b, width: penWidth)
+                        guard first.count == 2, last.count == 2 else { return }
+                        let paths = [[a, b], [first[0], a, first[1]], [last[0], b, last[1]]]
+                        model.edit([.init(page: page, action: .ink(paths: paths, width: penWidth, color: penColor))])
+                        return
+                    }
                     model.edit([.init(page: page, action: .line(from: a, to: b, arrow: tool == .arrow,
                                                                 width: penWidth, color: penColor))])
-                case .square, .ellipse, .freeText, .link:
+                case .square, .ellipse, .freeText, .callout, .cloud, .link:
                     let a = local(v.startLocation)
                     let b = local(v.location)
                     let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
@@ -276,7 +384,11 @@ struct ViewerPage: View {
                         } else if let item = annotations.last(where: { $0.kind == "Link" && $0.bounds.contains(a) }) {
                             model.active = (page, item)
                         }
-                    } else if tool == .freeText {
+                    } else if tool == .cloud {
+                        guard box.width > 2, box.height > 2 else { return }
+                        model.edit([.init(page: page, action: .polyline(points: cloudBox(box), closed: true,
+                                                                       width: penWidth, color: penColor))])
+                    } else if tool == .freeText || tool == .callout {
                         guard box.width >= 16, box.height >= 20 else {
                             model.error = String(localized: "Drag to create a larger text box.")
                             return
@@ -293,7 +405,7 @@ struct ViewerPage: View {
                     model.note = (page, local(v.location))
                 default: break
                 }
-            }, including: tool == .scroll || tool == .select ? .subviews : .gesture
+            }, including: tool == .scroll || tool == .move || tool == .select ? .subviews : .gesture
         )
         .overlay {
             if vertexTool, let last = vertices.last {

@@ -26,6 +26,7 @@ struct ViewerNumbering: Sendable {
 struct ViewerPages: View {
     let revision: ViewerRevision
     let current: Int
+    var embedded = false
     let jump: (Int) -> Void
     let organize: (PDFPageBatchOperation, Set<Int>) -> Void
     @State private var selecting = false
@@ -50,12 +51,12 @@ struct ViewerPages: View {
             if !selection.insert(page).inserted { selection.remove(page) }
             return
         }
-        dismiss()
+        if !embedded { dismiss() }
         jump(page)
     }
 
     private func apply(_ operation: PDFPageBatchOperation) {
-        dismiss()
+        if !embedded { dismiss() }
         organize(operation, selection)
     }
 
@@ -115,7 +116,7 @@ struct ViewerPages: View {
                 TextField("Page number or printed label", text: $query)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit { if pages.count == 1, let page = pages.first { choose(page) } }
-                Button("Close") { dismiss() }
+                if !embedded { Button("Close") { dismiss() } }
             }
             if revision.canEditPages {
                 HStack {
@@ -163,6 +164,9 @@ struct ViewerPages: View {
                         }
                     }
                     .onAppear { if query.isEmpty { scroll.scrollTo(current, anchor: .center) } }
+                    .onChange(of: current) { _, page in
+                        if embedded && query.isEmpty && !selecting { scroll.scrollTo(page, anchor: .center) }
+                    }
                     .onChange(of: query) {
                         if let first = pages.first { scroll.scrollTo(query.isEmpty ? current : first, anchor: .center) }
                     }
@@ -210,7 +214,8 @@ struct ViewerPages: View {
             Text(verbatim: exportError ?? "")
         }
         #if os(macOS)
-        .frame(minWidth: 360, idealWidth: 600, minHeight: 360, idealHeight: 580)
+        .frame(minWidth: embedded ? nil : 360, idealWidth: embedded ? nil : 600,
+               minHeight: embedded ? nil : 360, idealHeight: embedded ? nil : 580)
         #endif
     }
 }

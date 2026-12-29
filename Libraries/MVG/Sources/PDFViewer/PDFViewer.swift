@@ -331,7 +331,7 @@ private struct ViewerScroll: Equatable {
     @State private var showPages = false
     @State private var showRedaction = false
     @State private var resizeRequest: ViewerPaperRequest?
-    private enum Panel { case contents, bookmarks, annotations, thumbnails }
+    public enum Panel { case contents, bookmarks, annotations, thumbnails, search }
     public enum Tools: String, CaseIterable {
         case annotate = "a.square", edit = "text.cursor", sign = "signature", export = "square.and.arrow.up"
         #if os(macOS)
@@ -362,12 +362,47 @@ private struct ViewerScroll: Equatable {
         Binding(get: { styles[item] ?? ViewerToolStyle() }, set: { styles[item] = $0 })
     }
 
+    @State private var detailedNote = false
+    @State private var panOnly = false
+
+    private var floatingTarget: ViewerFloatingTarget? {
+        if let (page, point) = model.note {
+            return .init(page: page, bounds: CGRect(origin: point, size: .zero), item: nil,
+                         isNote: true, color: styles[.note]?.color ?? .yellow)
+        }
+        guard !detailedNote, let (page, item) = model.active,
+              item.kind == "Text" || (item.kind == "FreeText" && model.inlineText) else { return nil }
+        return .init(page: page, bounds: item.bounds, item: item, isNote: item.kind == "Text",
+                     color: item.annotationColor ?? .yellow)
+    }
+
+    @ViewBuilder private func floatingEditor(_ revision: ViewerRevision) -> some View {
+        if let target = floatingTarget, revision.sizes.indices.contains(target.page - 1) {
+            let anchor = frames[target.page].map { frame in
+                let k = frame.width / revision.sizes[target.page - 1].width
+                return target.bounds.applying(CGAffineTransform(scaleX: k, y: k))
+                    .offsetBy(dx: frame.minX, dy: frame.minY)
+            }
+            ViewerFloatingEditor(model: model, revision: revision.id, target: target, anchor: anchor,
+                                 close: closeNote, details: { detailedNote = true; model.inlineText = false })
+        }
+    }
+
+    // A clean selection can still be moved or dismissed. Once the user edits
+    // the inspector, its Update/Close controls own the draft.
+    private var movableSelection: Bool {
+        guard let item = model.active?.1, item.supportsEditing, floatingTarget == nil,
+              !detailedNote, tool == .scroll || tool == .move else { return false }
+        return !paintDraft.changed && reviewDraft == nil && replyDraft == nil &&
+            markupDraft == nil && noteIcon == nil && model.draft == (item.contents ?? "")
+    }
+
     private var editingProperties: Bool {
-        guard workspace != nil else { return false }
+        guard workspace != nil, floatingTarget == nil else { return false }
         if let item = model.active?.1 {
             return item.field == nil && item.kind != "Link" && usesReviewPanel
         }
-        return model.textBox != nil || model.note != nil || stampTarget != nil
+        return model.textBox != nil || stampTarget != nil
     }
 
     @ViewBuilder private func pageInspector(_ request: PageInspector) -> some View {
@@ -403,6 +438,18 @@ private struct ViewerScroll: Equatable {
             .accessibilityIdentifier("ReaderPDFAnnotationProperties"))
     }
 
+    public struct AnnotationButton {
+        public let title: LocalizedStringKey
+        public let icon: String
+        public let selected: Bool
+        public let markup: PDFMarkupStyle?
+        public let ink: PDFInkColor
+        public let action: () -> Void
+    }
+
+    public typealias ButtonRenderer = @MainActor (AnnotationButton) -> AnyView
+    private var renderButton: ButtonRenderer?
+
     /// The host owns the reader layout while the open revision owns its commands.
     @MainActor public struct Workspace {
         public let navigation: AnyView
@@ -412,9 +459,10 @@ private struct ViewerScroll: Equatable {
         public let toggle: (Tools) -> Void
         public let pan: Bool
         public let selectPan: () -> Void
-        public let actions: (Bool) -> AnyView
+        public let actions: (Bool, @escaping ButtonRenderer) -> AnyView
         public let properties: AnyView?
         public let editingProperties: Bool
+        public let allowsPageInteraction: Bool
         public let document: PDFView
         public var readingDocument: PDFReadingDocument { document.revision.reader }
         public var readingPage: Int { document.viewer.model.displayPage }
@@ -447,7 +495,9 @@ private struct ViewerScroll: Equatable {
             if let page = stops.nextPage(from: readingPage - 1, forward: forward) { viewer.model.jump = page + 1 }
         }
         public let sidebar: Binding<Bool>
-        public let navigationPanel: (Bool) -> AnyView
+        public let panel: Binding<Panel>
+        public let hasBookmarks: Bool
+        public let panelContent: (Panel, @escaping () -> Void) -> AnyView
     }
 
     private var workspace: ((Workspace) -> AnyView)?
@@ -617,7 +667,7 @@ private struct ViewerScroll: Equatable {
             await model.open(file, initial: initialPage, access: access)
         }
         .onChange(of: model.current?.id) { previous, _ in
-            if previous != nil { speech?.stop() }
+            if previous != nil { speech?.stop(); closeNote() }
             if inspector?.id != model.current?.id { inspector = nil }
             if let tools, model.current.map({ availableModes($0).contains(tools) }) != true {
                 self.tools = nil
@@ -690,7 +740,7 @@ private struct ViewerScroll: Equatable {
         }
         .sheet(
             isPresented: Binding(
-                get: { !editingProperties && (model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil || stampTarget != nil) },
+                get: { floatingTarget == nil && !editingProperties && (model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil || stampTarget != nil) },
                 set: { if !$0 { closeNote() } })
         ) {
             if usesReviewPanel {
@@ -772,13 +822,16 @@ private struct ViewerScroll: Equatable {
                         }
                 }),
                 modes: availableModes(revision), selected: tools, toggle: toggleMode,
-                pan: tool == .scroll, selectPan: { choose(.scroll) },
-                actions: { vertical in
-                    AnyView(Group {
-                        if let tools { actionBar(tools, revision, vertical: vertical) }
-                    })
-                }, properties: properties, editingProperties: editingProperties || inspector != nil, document: document, isFinding: finding, sidebar: $sidebar,
-                navigationPanel: { AnyView(navigationPanel(revision, compact: $0)) }
+                pan: tool == .scroll && panOnly, selectPan: { let next = !panOnly; choose(.scroll); panOnly = next },
+                actions: { vertical, renderer in
+                    var viewer = self
+                    viewer.renderButton = renderer
+                    guard let tools else { return AnyView(EmptyView()) }
+                    return AnyView(viewer.actionBar(tools, revision, vertical: vertical))
+                }, properties: properties, editingProperties: editingProperties || inspector != nil || floatingTarget != nil,
+                allowsPageInteraction: movableSelection || floatingTarget != nil, document: document, isFinding: finding, sidebar: $sidebar,
+                panel: $panel, hasBookmarks: bookmarks != nil,
+                panelContent: { AnyView(panelContent(revision, section: $0, didNavigate: $1)) }
             ))
             .overlay { if model.operation { ProgressView() } }
         } else {
@@ -938,6 +991,8 @@ private struct ViewerScroll: Equatable {
     }
 
     private func choose(_ next: ViewerTool) {
+        model.dragTask?.cancel()
+        panOnly = false
         markupTool = nil
         tool = next
     }
@@ -1002,7 +1057,13 @@ private struct ViewerScroll: Equatable {
                 Label("Read-only", systemImage: "lock")
             }
             TextField("Find", text: $query).disabled(!revision.reader.allowsCopying).textFieldStyle(.roundedBorder).frame(width: compact ? 84 : 150)
-                .id("viewer-find").focused($finding).onSubmit { model.search(query) }
+                .id("viewer-find").focused($finding).onSubmit {
+                    if workspace != nil {
+                        panel = .search
+                        sidebar = true
+                    }
+                    model.search(query)
+                }
             if model.searching { ProgressView().controlSize(.small) }
             if !model.hits.isEmpty {
                 Text("\(model.hitIndex+1)/\(model.hits.count)")
@@ -1020,36 +1081,39 @@ private struct ViewerScroll: Equatable {
         }
     }
 
+    @ViewBuilder private func annotationButton(_ button: AnnotationButton) -> some View {
+        if let renderButton {
+            renderButton(button)
+        } else {
+            Button(action: button.action) {
+                Label(button.title, systemImage: button.icon)
+                    .frame(width: 36, height: 34)
+                    .contentShape(Rectangle())
+                    .background(button.selected ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 6))
+            }
+            .accessibilityAddTraits(button.selected ? .isSelected : [])
+            .help(button.title)
+        }
+    }
+
     private func toolButton(_ item: ViewerTool) -> some View {
         let selected = tool == item && markupTool == nil
-        return Button {
+        return annotationButton(.init(title: item.title, icon: item.rawValue, selected: selected,
+                                      markup: nil, ink: styles[item]?.color ?? item.defaultColor) {
             choose(selected ? .scroll : item)
-        } label: {
-            Label(item.title, systemImage: item.rawValue)
-                .frame(width: 36, height: 34)
-                .contentShape(Rectangle())
-                .background(selected ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 6))
-        }
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(item.title)
+        })
     }
 
     private func markupButton(_ style: PDFMarkupStyle, _ title: LocalizedStringKey, _ icon: String) -> some View {
         let selected = markupTool == style
-        return Button {
+        return annotationButton(.init(title: title, icon: icon, selected: selected, markup: style,
+                                      ink: markupColors[style] ?? style.defaultColor) {
             choose(selected ? .scroll : .select)
             if !selected {
                 markupTool = style
                 if !model.selection.isEmpty { model.mark(style, color: markupColors[style]) }
             }
-        } label: {
-            Label(title, systemImage: icon)
-                .frame(width: 36, height: 34)
-                .contentShape(Rectangle())
-                .background(selected ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 6))
-        }
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .help(title)
+        })
     }
 
     private var penSettings: some View {
@@ -1084,19 +1148,34 @@ private struct ViewerScroll: Equatable {
         if revision.canEditPages {
             if revision.reader.allowsCopying {
                 markupButton(.highlight, "Highlight", "highlighter")
+                #if os(macOS)
+                if workspace != nil {
+                    if markupTool == .squiggly { markupButton(.squiggly, "Squiggly", "waveform.path") }
+                    else { markupButton(.underline, "Underline", "underline") }
+                } else {
+                    markupButton(.underline, "Underline", "underline")
+                    markupButton(.squiggly, "Squiggly", "waveform.path")
+                }
+                #else
                 markupButton(.underline, "Underline", "underline")
                 markupButton(.squiggly, "Squiggly", "waveform.path")
+                #endif
                 markupButton(.strikeOut, "Strikeout", "strikethrough")
-                if let markupTool, !model.selection.isEmpty {
-                    Button("Apply Markup to Selection", systemImage: "checkmark") { model.mark(markupTool, color: markupColors[markupTool]) }
-                }
             }
             toolButton(.ink)
             toolButton(.eraser)
+            #if os(iOS)
+            penSettings
+            #else
             if workspace == nil { penSettings }
+            #endif
             toolButton(.freeText)
+            #if os(macOS)
+            toolButton(.callout)
+            toolButton(.cloud)
+            #endif
             Menu("Shapes", systemImage: "square.on.circle") {
-                ForEach([ViewerTool.square, .ellipse, .line, .arrow, .polyline, .polygon], id: \.self) { item in
+                ForEach([ViewerTool.square, .ellipse, .line, .arrow, .doubleArrow, .polyline, .polygon, .cloud, .freeformCloud, .callout], id: \.self) { item in
                     Button { choose(tool == item ? .scroll : item) } label: {
                         Label(item.title, systemImage: tool == item ? "checkmark" : item.rawValue)
                     }
@@ -1280,6 +1359,8 @@ private struct ViewerScroll: Equatable {
 
         public var body: some View {
             viewer.pages(revision)
+                .disabled(viewer.floatingTarget != nil)
+                .overlay { viewer.floatingEditor(revision) }
                 .id(revision.bodyID)
                 .scaleEffect(magnification)
                 .clipped()
@@ -1334,49 +1415,56 @@ private struct ViewerScroll: Equatable {
                 #endif
             }.padding(10)
             Divider()
-            switch panel {
-            case .bookmarks:
-                bookmarks
-                    .onChange(of: navigation?.request) { _, request in
-                        if compact, request != nil { sidebar = false }
-                    }
-            case .contents:
-                ViewerOutline(reader: revision.reader, page: model.displayPage) { page, point in
-                    if compact { sidebar = false }
-                    model.navigate(to: page, point: point)
-                }
-            case .annotations:
-                ViewerAnnotations(model: model, revision: revision, page: model.displayPage)
-                    .id(model.displayPage)
-                    .id(revision.id)
-            case .thumbnails:
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 12) {
-                            ForEach(1..<(revision.reader.count + 1), id: \.self) { page in
-                                Button {
-                                    if compact { sidebar = false }
-                                    model.jump = page
-                                } label: {
-                                    VStack {
-                                        ViewerThumbnail(revision: revision, page: page)
-                                            .frame(width: 106, height: 140)
-                                        Text(verbatim: revision.numbering.title(page))
-                                            .monospacedDigit().lineLimit(1)
-                                    }
-                                    .padding(8)
-                                    .background(page == model.displayPage ? Color.accentColor.opacity(0.18) : .clear,
-                                                in: .rect(cornerRadius: 8))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }.padding(8)
-                    }
-                    .onChange(of: model.displayPage, initial: true) { _, page in proxy.scrollTo(page, anchor: .center) }
-                }
+            panelContent(revision, section: panel) {
+                if compact { sidebar = false }
             }
         }
         .frame(maxHeight: .infinity, alignment: .top)
+    }
+
+    @ViewBuilder private func panelContent(_ revision: ViewerRevision, section: Panel,
+                                           didNavigate: @escaping () -> Void) -> some View {
+        switch section {
+        case .bookmarks:
+            bookmarks.onChange(of: navigation?.request) { _, request in
+                if request != nil { didNavigate() }
+            }
+        case .contents:
+            ViewerOutline(reader: revision.reader, page: model.displayPage) { page, point in
+                didNavigate()
+                model.navigate(to: page, point: point)
+            }
+        case .annotations:
+            ViewerAnnotations(model: model, revision: revision, didNavigate: didNavigate).id(revision.bodyID)
+        case .search:
+            VStack {
+                HStack {
+                    TextField("Find", text: $query).textFieldStyle(.roundedBorder).onSubmit { model.search(query) }
+                    Button("Close", systemImage: "xmark") { sidebar = false }.labelStyle(.iconOnly)
+                }.padding(10)
+                if model.searching { ProgressView() }
+                List(model.hits.indices, id: \.self) { index in
+                    let match = model.hits[index]
+                    Button {
+                        model.show(index)
+                        didNavigate()
+                    } label: {
+                        ViewerSearchResult(revision: revision, match: match, width: model.layerWidth)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .listRowBackground(index == model.hitIndex ? Color.accentColor.opacity(0.16) : Color.clear)
+                }
+            }
+        case .thumbnails:
+            ViewerPages(revision: revision, current: model.displayPage, embedded: true, jump: { page in
+                didNavigate()
+                model.jump = page
+            }) { action, pages in
+                model.organize(action, pages: pages, revision: revision.id)
+            }.id(revision.bodyID)
+        }
     }
 
     private func restore(_ command: ViewerScroll, revision: ViewerRevision, scroll: ScrollViewProxy) async {
@@ -1494,6 +1582,7 @@ private struct ViewerScroll: Equatable {
                                             model: model, revision: revision, page: page, width: width, tool: tool, scope: scope,
                                             penWidth: styles[tool]?.width ?? 2, penColor: styles[tool]?.color ?? tool.defaultColor,
                                             eraseTolerance: eraseTolerance,
+                                            previewInk: markupTool.map { markupColors[$0] ?? $0.defaultColor },
                                             spoken: speech?.highlight?.page == page ? speech?.highlight?.regions ?? [] : []
                                         )
                                     }
@@ -1552,6 +1641,14 @@ private struct ViewerScroll: Equatable {
                 }
                 .task(id: command) { await restore(command, revision: revision, scroll: scroll) }
                 .highPriorityGesture(selectionGesture(revision), including: tool == .select ? .gesture : .subviews)
+                .simultaneousGesture(SpatialTapGesture(count: 2, coordinateSpace: .named(scope)).onEnded { value in
+                    guard tool == .select else { return }
+                    selectText(revision, from: value.location, to: value.location, commit: true)
+                })
+                #if os(macOS)
+                .gesture(selectionGesture(revision), including: tool == .scroll && !panOnly &&
+                    revision.reader.allowsCopying && model.active == nil ? .all : .subviews)
+                #endif
             }
             // The same row index denotes different pages after regrouping.
             // Discard the old lazy stack's measured positions before restoring the bookmark.
@@ -1563,37 +1660,57 @@ private struct ViewerScroll: Equatable {
     }
 
     private func selectionGesture(_ revision: ViewerRevision) -> some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .named(scope)).onChanged { value in
-            guard model.current?.id == revision.id else { return }
-            let visible = frames
-            func point(_ p: CGPoint) -> (Int, CGPoint)? {
-                guard let (n, r) = visible.first(where: { $0.value.contains(p) }),
-                    (1...revision.reader.count).contains(n), r.width > 0 else { return nil }
-                let k = revision.sizes[n - 1].width / r.width
-                return (n, CGPoint(x: (p.x - r.minX) * k, y: (p.y - r.minY) * k))
+        DragGesture(minimumDistance: 4, coordinateSpace: .named(scope))
+            .onChanged { value in
+                selectText(revision, from: value.startLocation, to: value.location, commit: false)
             }
-            guard let a = point(value.startLocation), let b = point(value.location) else { return }
-            model.dragTask?.cancel()
-            model.dragTask = Task {
-                do {
-                    let first = try await revision.reader.text(a.0, displayWidth: model.layerWidth)
-                    let last = try await revision.reader.text(b.0, displayWidth: model.layerWidth)
-                    try Task.checkCancellation()
-                    guard let start = first.position(at: a.1, tolerance: 15),
-                        let end = last.position(at: b.1, tolerance: 30)
-                    else {
-                        model.selection = []
-                        return
-                    }
-                    let items: [PDFTextFragment]
-                    if start == end, let word = try await revision.reader.word(at: start) {
-                        items = [word]
-                    } else {
-                        items = try await revision.reader.selection(from: start, to: end)
-                    }
-                    try Task.checkCancellation()
-                    model.selection = items
-                } catch is CancellationError {} catch { model.error = String(describing: error) }
+            .onEnded { value in
+                selectText(revision, from: value.startLocation, to: value.location, commit: true)
+            }
+    }
+
+    private func selectText(_ revision: ViewerRevision, from startPoint: CGPoint, to endPoint: CGPoint, commit: Bool) {
+        guard model.current?.id == revision.id, revision.reader.allowsCopying, !model.operation,
+              model.active == nil, !model.movingAnnotation, floatingTarget == nil else { return }
+        model.dragTask?.cancel()
+        func point(_ p: CGPoint) -> (Int, CGPoint)? {
+            guard let (n, r) = frames.first(where: { $0.value.contains(p) }),
+                  revision.sizes.indices.contains(n - 1), r.width > 0 else { return nil }
+            let k = revision.sizes[n - 1].width / r.width
+            return (n, CGPoint(x: (p.x - r.minX) * k, y: (p.y - r.minY) * k))
+        }
+        guard let a = point(startPoint), let b = point(endPoint) else {
+            if commit { model.selection = [] }
+            return
+        }
+        let style = markupTool
+        let width = model.layerWidth
+        model.dragTask = Task {
+            do {
+                let first = try await revision.reader.text(a.0, displayWidth: width)
+                try Task.checkCancellation()
+                let last = a.0 == b.0 ? first : try await revision.reader.text(b.0, displayWidth: width)
+                try Task.checkCancellation()
+                guard let start = first.position(at: a.1, tolerance: 15),
+                      let end = last.position(at: b.1, tolerance: 30) else {
+                    model.selection = []
+                    return
+                }
+                let items: [PDFTextFragment]
+                if start == end, let word = try await revision.reader.word(at: start) {
+                    items = [word]
+                } else {
+                    items = try await revision.reader.selection(from: start, to: end)
+                }
+                try Task.checkCancellation()
+                guard model.current?.id == revision.id, !model.operation, model.active == nil,
+                      !model.movingAnnotation, style == markupTool else { return }
+                model.selection = items
+                if commit, let style, revision.canEditPages {
+                    model.mark(style, color: markupColors[style])
+                }
+            } catch is CancellationError {} catch {
+                if !Task.isCancelled { model.error = String(describing: error) }
             }
         }
     }
@@ -1721,6 +1838,7 @@ private struct ViewerScroll: Equatable {
     }
 
     private func closeNote() {
+        detailedNote = false
         paintDraft = PaintDraft()
         markupDraft = nil
         noteIcon = nil
@@ -1912,17 +2030,8 @@ private struct ViewerScroll: Equatable {
                            model.draft.utf8.count > 1024)
             } else if let (page, box) = model.textBox, let revision = model.current,
                       revision.sizes.indices.contains(page - 1) {
-                ViewerTextBox(model: model, page: page, box: box, size: revision.sizes[page - 1], close: closeNote, style: styleBinding(.freeText))
-            } else if let (page, point) = model.note {
-                Text("Note").font(.headline)
-                iconPicker(.note)
-                TextEditor(text: $model.draft).frame(minHeight: 100)
-                Button("Add") {
-                    var edit = PDFEdit(page: page, action: .note(at: point, text: model.draft, color: styles[.note]?.color ?? .yellow))
-                    edit.noteIcon = noteIcon
-                    model.edit([edit])
-                    closeNote()
-                }.disabled(model.draft.isEmpty)
+                ViewerTextBox(model: model, page: page, box: box, size: revision.sizes[page - 1], close: closeNote,
+                              style: styleBinding(tool == .callout ? .callout : .freeText), startsWithLeader: tool == .callout)
             }
             Button("Close") { closeNote() }
         }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: usesReviewPanel || editingProperties ? nil : (model.textBox == nil ? 260 : 460))
@@ -1936,6 +2045,7 @@ private struct ViewerTextBox: View {
     let size: CGSize
     let close: () -> Void
     @Binding var style: ViewerToolStyle
+    let startsWithLeader: Bool
     @State private var callout = false
     @State private var dashed = false
     @State private var closed = false
@@ -1964,6 +2074,7 @@ private struct ViewerTextBox: View {
         PDFViewer.AnnotationColorPicker(title: "Color", initial: ViewerTool.freeText.defaultColor, draft: $style.color)
         Toggle("Yellow background", isOn: $style.highlight)
         Toggle("Callout", isOn: $callout).disabled(leader.isEmpty)
+            .onAppear { if startsWithLeader && !leader.isEmpty { callout = true } }
         if callout {
             HStack {
                 Toggle("Dashed line", isOn: $dashed)
@@ -2044,41 +2155,30 @@ private extension PDFReviewState {
     }
 }
 
-private struct ViewerAnnotations: View {
-    let model: ViewerModel
+private struct ViewerSearchResult: View {
     let revision: ViewerRevision
-    let page: Int
-    @State private var items = [PDFReadingAnnotation]()
+    let match: PDFTextMatch
+    let width: CGFloat?
+    @State private var snippet = ""
+
     var body: some View {
-        VStack {
-            Text("Page \(page)").font(.headline)
-            List(items) { item in
-                Button {
-                    model.draft = item.field?.value ?? item.contents ?? ""
-                    model.active = (page, item)
-                } label: {
-                    VStack(alignment: .leading) {
-                        if let id = item.replyTo, let parent = items.first(where: { $0.id == id }) {
-                            Label(parent.contents ?? parent.kind, systemImage: "arrowshape.turn.up.left")
-                                .font(.caption).lineLimit(1)
-                        }
-                        Text((item.author?.isEmpty == false ? item.author : nil) ?? item.kind)
-                            .font(.caption)
-                        Text(item.field?.name ?? item.contents ?? item.kind)
-                        if let review = item.review { Text(review.state.label).font(.caption).foregroundStyle(.secondary) }
-                    }
-                }
-            }
-        }.padding(.top, 8)
-            .task(id: model.layerWidth) {
-                items = []
-                do {
-                    let visible = try await revision.reader.annotations(page, displayWidth: model.layerWidth)
-                    if !Task.isCancelled { items = visible }
-                } catch {
-                    if !Task.isCancelled { model.error = String(describing: error) }
-                }
-            }
+        VStack(alignment: .leading, spacing: 4) {
+            Text(verbatim: revision.numbering.title(match.start.page)).font(.caption.bold())
+            Text(verbatim: snippet).lineLimit(3)
+        }
+        .task(id: match) {
+            snippet = ""
+            guard revision.reader.allowsCopying,
+                  let page = try? await revision.reader.text(match.start.page, displayWidth: width),
+                  !Task.isCancelled else { return }
+            let bytes = page.text.utf8
+            let start = max(0, match.start.offset - 64)
+            let end = min(bytes.count, match.start.offset + 144)
+            guard start < end else { return }
+            let range = bytes.index(bytes.startIndex, offsetBy: start)..<bytes.index(bytes.startIndex, offsetBy: end)
+            snippet = String(decoding: bytes[range], as: UTF8.self)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\u{FFFD}").union(.whitespacesAndNewlines))
+        }
     }
 }
 

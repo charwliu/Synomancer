@@ -13,7 +13,7 @@ extension ViewerTool {
     var defaultColor: PDFInkColor {
         switch self {
         case .note: .yellow
-        case .freeText: .init(red: 0, green: 0, blue: 0)
+        case .freeText, .callout: .init(red: 0, green: 0, blue: 0)
         default: .red
         }
     }
@@ -94,11 +94,12 @@ struct ViewerToolProperties: View {
                 }
         } else {
             switch tool {
-            case .freeText:
+            case .freeText, .callout:
                 Text("Sample").font(.system(size: CGFloat(style.fontSize))).minimumScaleFactor(0.2)
                     .foregroundStyle(tint).background(style.highlight ? Color.yellow.opacity(0.35) : .clear)
                     .rotationEffect(.degrees(Double(style.rotation))).frame(maxWidth: 180, maxHeight: 72).clipped()
             case .note: Image(systemName: "note.text").font(.largeTitle).foregroundStyle(tint)
+            case .cloud, .freeformCloud: Image(systemName: "cloud").font(.largeTitle).foregroundStyle(tint)
             case .ellipse: Ellipse().stroke(tint, lineWidth: style.width).frame(width: 95, height: 48)
             case .square: Rectangle().stroke(tint, lineWidth: style.width).frame(width: 95, height: 48)
             default:
@@ -111,7 +112,10 @@ struct ViewerToolProperties: View {
                         if tool == .polyline || tool == .polygon { path.addLine(to: CGPoint(x: 65, y: 0)) }
                         path.addLine(to: CGPoint(x: 120, y: 24))
                         if tool == .polygon { path.closeSubpath() }
-                        if tool == .arrow {
+                        if tool == .doubleArrow {
+                            path.addLines([CGPoint(x: 16, y: 9), CGPoint(x: 0, y: 24), CGPoint(x: 16, y: 39)])
+                        }
+                        if tool == .arrow || tool == .doubleArrow {
                             path.addLines([CGPoint(x: 104, y: 9), CGPoint(x: 120, y: 24), CGPoint(x: 104, y: 39)])
                         }
                     }
@@ -141,7 +145,7 @@ struct ViewerToolProperties: View {
                             Text("Underline").tag(Optional(PDFMarkupStyle.underline))
                             Text("Squiggly").tag(Optional(PDFMarkupStyle.squiggly))
                         }.pickerStyle(.segmented)
-                    } else if tool == .freeText {
+                    } else if tool == .freeText || tool == .callout {
                         Stepper("Size \(style.fontSize) pt", value: $style.fontSize, in: 4...144)
                         Picker("Rotation", selection: $style.rotation) {
                             ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }

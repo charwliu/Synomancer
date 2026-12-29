@@ -1,0 +1,533 @@
+@_spi(PDFRendering) import PDFCore
+import SwiftUI
+
+private struct ReaderPDFMarkupStyle: Hashable {
+    let kind: PDFMarkupStyle
+    let color: Color
+}
+
+@available(macOS 15, iOS 18, *)
+private struct ReaderPDFMarkupPreview: TextRenderer {
+    let style: ReaderPDFMarkupStyle?
+
+    init(kind: PDFMarkupStyle, color: Color) { style = .init(kind: kind, color: color) }
+    init() { style = nil }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout {
+            for run in line {
+                let styles = (style.map { [$0] } ?? [])
+                for style in styles where style.kind == .highlight {
+                    context.fill(Path(run.typographicBounds.rect), with: .color(style.color))
+                }
+            }
+            for run in line {
+                context.draw(run)
+                let styles = (style.map { [$0] } ?? [])
+                for style in styles where style.kind != .highlight {
+                    stroke(style, in: run.typographicBounds.rect, context: &context)
+                }
+            }
+        }
+    }
+
+    private func stroke(_ style: ReaderPDFMarkupStyle, in bounds: CGRect, context: inout GraphicsContext) {
+        let y = style.kind == .strikeOut ? bounds.midY : bounds.maxY - 1
+        let path = Path { path in
+            path.move(to: CGPoint(x: bounds.minX, y: y))
+            if style.kind == .squiggly {
+                for x in stride(from: bounds.minX + 1, to: bounds.maxX, by: 1) {
+                    path.addLine(to: CGPoint(x: x, y: y + sin((x - bounds.minX) * .pi / 3)))
+                }
+            }
+            path.addLine(to: CGPoint(x: bounds.maxX, y: y))
+        }
+        context.stroke(path, with: .color(style.color), lineWidth: 1.1)
+    }
+}
+
+private struct ReaderPDFAnnotationStatusButton: View {
+    let completed: Bool
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+    @State private var hovered = false
+
+    var body: some View {
+        let highlighted = hovered && enabled
+        let color: Color = completed ? .green : highlighted ? .primary : .secondary
+        let shape = RoundedRectangle(cornerRadius: 4)
+        let actionLabel: LocalizedStringKey = completed ? "Mark as Incomplete" : "Mark as Completed"
+        let stateLabel: LocalizedStringKey = completed ? "Completed" : "Incomplete"
+        Button(action: action) {
+            Text("COMPLETED")
+                .font(.caption2.weight(.medium))
+                .tracking(0.5)
+                .foregroundStyle(color)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(highlighted ? color.opacity(0.12) : .clear, in: shape)
+                .overlay { shape.strokeBorder(color.opacity(completed || highlighted ? 0.85 : 0.55)) }
+                .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(actionLabel)
+        .accessibilityLabel(Text(actionLabel))
+        .accessibilityValue(Text(stateLabel))
+        .accessibilityIdentifier("ReaderPDFAnnotationStatus")
+    }
+}
+
+struct ViewerAnnotations: View {
+    let model: ViewerModel
+    let revision: ViewerRevision
+    let didNavigate: () -> Void
+
+    private struct Mark: Identifiable {
+        let page: Int
+        let item: PDFReadingAnnotation
+        let excerpt: String
+        let parent: String?
+        var id: String { "\(page):\(item.id)" }
+        var displayAuthor: String? { item.author?.isEmpty == false ? item.author : nil }
+        var completed: Bool { item.review?.state == .completed }
+        var rgb: Int? {
+            guard let color = item.annotationColor else { return nil }
+            func byte(_ value: Double) -> Int { Int((min(1, max(0, value)) * 255).rounded()) }
+            return byte(color.r) << 16 | byte(color.g) << 8 | byte(color.b)
+        }
+    }
+
+    private struct PageMarks: Identifiable {
+        let id: Int
+        let generation: UUID
+        let entries: [Mark]
+    }
+
+    private struct Key: Equatable {
+        let revision: UUID
+        let width: CGFloat?
+    }
+
+    private struct Deletion {
+        let request: Key
+        let marks: [Mark]
+        let isEntireDocument: Bool
+    }
+
+    @State private var pages = [PageMarks]()
+    @State private var loaded: Key?
+    @State private var unavailable = Set<Int>()
+    @State private var annotationQuery = ""
+    @State private var markFilter: String?
+    @State private var annotationColorFilter: Int?
+    @State private var annotationAuthorFilter: String?
+    @State private var annotationStatusFilter: Bool?
+    @State private var showsAnnotationFilters = false
+    @State private var isSelectingAnnotations = false
+    @State private var selectedAnnotationIDs = Set<String>()
+    @State private var annotationDeletion: Deletion?
+    @AppStorage("reader.pdf.showAnnotationMetadata") private var showsAnnotationMetadata = true
+    @AppStorage("reader.pdf.showAnnotationStatus") private var showsAnnotationStatus = true
+    private var key: Key { Key(revision: revision.id, width: model.layerWidth) }
+    private var marks: [Mark] { pages.flatMap(\.entries) }
+
+    private func load(_ request: Key) async {
+        selectedAnnotationIDs.removeAll()
+        annotationDeletion = nil
+        isSelectingAnnotations = false
+        var result = [PageMarks]()
+        var failures = Set<Int>()
+        do {
+            for index in revision.sizes.indices {
+                try Task.checkCancellation()
+                let page = index + 1
+                let generation = revision.overlays[page]?.current ?? revision.bodyID
+                if loaded?.width == request.width, !unavailable.contains(page), pages.indices.contains(index),
+                   pages[index].generation == generation {
+                    result.append(pages[index])
+                    continue
+                }
+                let items: [PDFReadingAnnotation]
+                do {
+                    items = try await revision.reader.annotations(page, displayWidth: request.width)
+                        .filter { $0.link == nil && $0.field == nil && !["Widget", "Link", "Popup"].contains($0.kind) }
+                } catch {
+                    try Task.checkCancellation()
+                    failures.insert(page)
+                    result.append(PageMarks(id: page, generation: generation, entries: []))
+                    continue
+                }
+                let slots = Set(items.filter { PDFMarkupStyle(rawValue: $0.kind) != nil }.map(\.id))
+                var excerpts = [Int: String]()
+                if !slots.isEmpty {
+                    excerpts = (try? await revision.reader.markupExcerpts(page, displayWidth: request.width, slots: slots)) ?? [:]
+                }
+                let parents = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.contents ?? $0.kind) })
+                let entries = items.map { item in
+                    Mark(page: page, item: item, excerpt: excerpts[item.id] ?? "", parent: item.replyTo.flatMap { parents[$0] })
+                }
+                result.append(PageMarks(id: page, generation: generation, entries: entries))
+            }
+            guard !Task.isCancelled, request == key else { return }
+            pages = result
+            unavailable = failures
+            loaded = request
+        } catch {
+            if !Task.isCancelled { model.error = String(describing: error) }
+        }
+    }
+
+    private func matches(_ mark: Mark) -> Bool {
+        if let markFilter, markFilter != mark.item.kind { return false }
+        if let annotationColorFilter, annotationColorFilter != mark.rgb { return false }
+        if let annotationAuthorFilter, annotationAuthorFilter != mark.displayAuthor { return false }
+        if let annotationStatusFilter, annotationStatusFilter != mark.completed { return false }
+        let term = annotationSearchTerm
+        return term.isEmpty || [mark.excerpt, mark.item.contents ?? "", mark.displayAuthor ?? "", mark.item.kind]
+            .contains { $0.localizedCaseInsensitiveContains(term) }
+    }
+
+    private func kindName(_ kind: String) -> LocalizedStringKey {
+        switch kind {
+        case "Text": "Note"
+        case "FreeText": "Text box"
+        case "Ink": "Pen"
+        case "Square": "Rectangle"
+        case "Circle": "Ellipse"
+        case "StrikeOut": "Strikeout"
+        case "PolyLine": "Polyline"
+        default: LocalizedStringKey(kind)
+        }
+    }
+
+    private var annotationTypeOptions: some View {
+        Picker("Type", selection: $markFilter) {
+            Text("All Types").tag(nil as String?)
+            ForEach(Set(marks.map(\.item.kind)).sorted(), id: \.self) { kind in
+                Text(kindName(kind)).tag(Optional(kind))
+            }
+        }
+    }
+
+    var body: some View {
+        let request = key
+        VStack(spacing: 0) {
+            annotationFilters.padding(10)
+            Divider()
+            if loaded != request {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                if !unavailable.isEmpty {
+                    Label("Could not read annotations on \(unavailable.count) pages.", systemImage: "exclamationmark.triangle")
+                        .font(.caption).foregroundStyle(.secondary).padding(8)
+                }
+                if !pages.contains(where: { page in page.entries.contains { matches($0) } }) {
+                    Text("No annotations").font(.callout).foregroundStyle(.secondary).padding()
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 9) {
+                        ForEach(pages) { page in
+                            let rows = page.entries.filter(matches)
+                            if !rows.isEmpty {
+                                Text(verbatim: revision.numbering.title(page.id))
+                                    .font(.caption.bold()).foregroundStyle(.secondary)
+                                ForEach(rows) { mark in row(mark) }
+                            }
+                        }
+                    }.padding(10)
+                }
+            }
+        }
+        .task(id: request) { await load(request) }
+        .confirmationDialog("Remove Annotations?", isPresented: Binding(
+            get: { annotationDeletion != nil }, set: { if !$0 { annotationDeletion = nil } }
+        ), presenting: annotationDeletion) { deletion in
+            Button("Remove \(deletion.marks.count) Annotations", role: .destructive) {
+                guard deletion.request == key, canManageAnnotations, !deletion.marks.isEmpty else { return }
+                model.edit(deletion.marks.map { PDFEdit(page: $0.page, action: .remove(index: $0.item.id)) })
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { deletion in
+            if deletion.isEntireDocument { Text("Remove all editable annotations in this document?") }
+            else { Text("Remove the selected annotations?") }
+        }
+    }
+
+    private func open(_ mark: Mark) {
+        guard loaded == key, model.current?.id == revision.id, !model.operation else { return }
+        if isSelectingAnnotations {
+            guard mark.item.supportsEditing else { return }
+            if !selectedAnnotationIDs.insert(mark.id).inserted { selectedAnnotationIDs.remove(mark.id) }
+            return
+        }
+        model.dragTask?.cancel()
+        model.selection = []
+        let box = mark.item.bounds
+        let point = CGPoint(x: box.midX, y: box.midY)
+            .applying(revision.geometries[mark.page - 1].userToPage.inverted())
+        model.navigate(to: mark.page, point: point)
+        model.draft = mark.item.contents ?? ""
+        model.active = (mark.page, mark.item)
+        didNavigate()
+    }
+
+    private func row(_ mark: Mark) -> some View {
+        let item = mark.item
+        let color = mark.rgb.map(annotationFilterColor) ?? Color.accentColor
+        return annotationCard {
+            HStack {
+                if isSelectingAnnotations {
+                    Image(systemName: selectedAnnotationIDs.contains(mark.id) ? "checkmark.circle.fill" : "circle")
+                }
+                Circle().fill(color).frame(width: 10, height: 10)
+                Text(kindName(item.kind)).font(.subheadline.bold())
+                Spacer(minLength: 0)
+                if showsAnnotationStatus && !isSelectingAnnotations {
+                    ReaderPDFAnnotationStatusButton(completed: mark.completed) {
+                        guard canManageAnnotations, item.supportsEditing else { return }
+                        model.edit([PDFEdit(page: mark.page, action: .review(index: item.id,
+                            state: mark.completed ? .reset : .completed, author: nil))])
+                    }.disabled(!canManageAnnotations || !item.supportsEditing)
+                }
+            }
+            if let parent = mark.parent {
+                Label(parent, systemImage: "arrowshape.turn.up.left").font(.caption).lineLimit(1)
+            }
+            if !mark.excerpt.isEmpty {
+                let text = Text(verbatim: mark.excerpt)
+                if #available(macOS 15, iOS 18, *), let style = PDFMarkupStyle(rawValue: item.kind) {
+                    text.textRenderer(ReaderPDFMarkupPreview(kind: style, color: color.opacity(style == .highlight ? 0.38 : 1)))
+                } else { text }
+            }
+            if let contents = item.contents, !contents.isEmpty, contents != mark.excerpt {
+                Text(verbatim: contents)
+            }
+            if showsAnnotationMetadata {
+                HStack {
+                    annotationListAuthor(mark.displayAuthor.map { [$0] } ?? []).lineLimit(1)
+                    Spacer(minLength: 0)
+                    annotationListDate(item.modificationDate)
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .onTapGesture { open(mark) }
+        .accessibilityAction { open(mark) }
+        .contextMenu {
+            if !isSelectingAnnotations {
+                Button("Go to Annotation") { open(mark) }
+                if item.supportsEditing && canManageAnnotations {
+                    Button("Remove Annotation", role: .destructive) {
+                        annotationDeletion = Deletion(request: key, marks: [mark], isEntireDocument: false)
+                    }
+                }
+            }
+        }
+    }
+
+    private var annotationFiltersAreActive: Bool {
+        hasAnnotationFilters || !annotationSearchTerm.isEmpty
+    }
+
+    private var hasAnnotationFilters: Bool {
+        #if os(macOS)
+        if annotationAuthorFilter != nil || annotationStatusFilter != nil { return true }
+        #endif
+        return markFilter != nil || annotationColorFilter != nil
+    }
+
+    private var annotationSearchTerm: String { annotationQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var annotationFilterColors: [Int] { Set(marks.compactMap(\.rgb)).sorted() }
+    private var canManageAnnotations: Bool { revision.canEditPages && !model.operation && loaded == key && model.current?.id == revision.id }
+
+    private func clearAnnotationFilters() {
+        markFilter = nil
+        annotationColorFilter = nil
+        annotationQuery = ""
+        #if os(macOS)
+        annotationAuthorFilter = nil
+        annotationStatusFilter = nil
+        #endif
+    }
+
+    private func annotationFilterColor(_ rgb: Int) -> Color {
+        Color(.sRGB, red: Double(rgb >> 16) / 255,
+              green: Double((rgb >> 8) & 255) / 255, blue: Double(rgb & 255) / 255)
+    }
+
+    private var annotationFilters: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            #if os(macOS)
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                    TextField("Start searching…", text: $annotationQuery)
+                        .textFieldStyle(.plain)
+                        .accessibilityLabel("Search Annotations")
+                        .accessibilityIdentifier("ReaderPDFAnnotationSearch")
+                    if !annotationQuery.isEmpty {
+                        Button("Clear Search", systemImage: "xmark.circle.fill") { annotationQuery = "" }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .frame(minHeight: 28)
+                .background(.quaternary, in: .rect(cornerRadius: 5))
+                Button {
+                    showsAnnotationFilters.toggle()
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 13))
+                        .foregroundStyle(hasAnnotationFilters ? Color(nsColor: .systemBlue) : Color.primary)
+                        .frame(width: 28, height: 28)
+                        .background(.quaternary, in: .circle)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Filter Annotations")
+                .accessibilityAddTraits(hasAnnotationFilters ? .isSelected : [])
+                .help("Filter Annotations")
+                .accessibilityIdentifier("ReaderPDFAnnotationFilters")
+                .popover(isPresented: $showsAnnotationFilters, arrowEdge: .bottom) {
+                    annotationFilterPopover
+                }
+                Menu("Manage Annotations", systemImage: "ellipsis.circle") {
+                    annotationManagementActions
+                    Divider()
+                    Toggle("Show Date and Author", isOn: $showsAnnotationMetadata)
+                    Toggle("Show Status", isOn: $showsAnnotationStatus)
+                }.labelStyle(.iconOnly).menuIndicator(.hidden)
+            }
+            if isSelectingAnnotations { annotationSelectionControls }
+            #else
+            TextField("Search Annotations", text: $annotationQuery)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("ReaderPDFAnnotationSearch")
+            HStack(spacing: 8) {
+                Menu("Filter Annotations", systemImage: "line.3.horizontal.decrease") {
+                    annotationTypeOptions
+                    Picker("Annotation Color", selection: $annotationColorFilter) {
+                        Text("All Colors").tag(nil as Int?)
+                        ForEach(annotationFilterColors, id: \.self) { rgb in
+                            Label {
+                                Text(verbatim: String(format: "#%06X", rgb))
+                            } icon: {
+                                Image(systemName: "circle.fill").foregroundStyle(annotationFilterColor(rgb))
+                            }
+                            .tag(Optional(rgb))
+                        }
+                    }
+                    Button("Clear Filters", action: clearAnnotationFilters).disabled(!annotationFiltersAreActive)
+                }
+                .labelStyle(.iconOnly)
+                .menuIndicator(.hidden)
+                .accessibilityIdentifier("ReaderPDFAnnotationFilters")
+                if isSelectingAnnotations {
+                    annotationSelectionControls
+                } else {
+                    Spacer(minLength: 0)
+                    Menu("Manage Annotations", systemImage: "ellipsis.circle") { annotationManagementActions }
+                        .labelStyle(.iconOnly)
+                        .menuIndicator(.hidden)
+                        .disabled(!canManageAnnotations || marks.isEmpty)
+                        .accessibilityIdentifier("ReaderPDFManageAnnotations")
+                }
+            }
+            #endif
+        }
+    }
+
+    private var annotationSelectionControls: some View {
+        HStack(spacing: 8) {
+            Text("\(selectedAnnotationIDs.count) selected").font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Button("Remove Selected Annotations", systemImage: "trash") {
+                annotationDeletion = .init(request: key, marks: marks.filter { selectedAnnotationIDs.contains($0.id) },
+                                           isEntireDocument: false)
+            }
+            .labelStyle(.iconOnly)
+            .disabled(!canManageAnnotations || selectedAnnotationIDs.isEmpty)
+            Button("Done") {
+                isSelectingAnnotations = false
+                selectedAnnotationIDs.removeAll()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var annotationManagementActions: some View {
+        Button("Select Annotations", systemImage: "checkmark.circle") { isSelectingAnnotations = true }
+            .disabled(!canManageAnnotations || marks.isEmpty)
+        Button("Remove All Editable Annotations", systemImage: "trash", role: .destructive) {
+            annotationDeletion = .init(request: key, marks: marks.filter { $0.item.supportsEditing }, isEntireDocument: true)
+        }
+        .disabled(!canManageAnnotations || !unavailable.isEmpty || !marks.contains { $0.item.supportsEditing })
+    }
+
+    #if os(macOS)
+    private var annotationFilterPopover: some View {
+        let authors = Set(marks.compactMap(\.displayAuthor)).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Author").font(.caption).foregroundStyle(.secondary)
+            Picker("Author", selection: $annotationAuthorFilter) {
+                Text("All Authors").tag(nil as String?)
+                ForEach(authors, id: \.self) { Text(verbatim: $0).tag(Optional($0)) }
+            }
+            .labelsHidden()
+            if !annotationFilterColors.isEmpty {
+                Divider()
+                Text("Color").font(.caption).foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 27), spacing: 4)], alignment: .leading, spacing: 4) {
+                    ForEach(annotationFilterColors, id: \.self) { rgb in
+                        let selected = annotationColorFilter == rgb
+                        Button {
+                            annotationColorFilter = selected ? nil : rgb
+                        } label: {
+                            Circle().fill(annotationFilterColor(rgb)).frame(width: 17, height: 17)
+                                .padding(4)
+                                .background { Circle().strokeBorder(selected ? Color.accentColor : .clear) }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(String(format: "#%06X", rgb))
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                    }
+                }
+            }
+            Divider()
+            Text("Status").font(.caption).foregroundStyle(.secondary)
+            Picker("Status", selection: $annotationStatusFilter) {
+                Text("All Statuses").tag(nil as Bool?)
+                Text("Completed").tag(Optional(true))
+                Text("None").tag(Optional(false))
+            }
+            .labelsHidden()
+            Divider()
+            annotationTypeOptions
+            Divider()
+            Button("Clear All", action: clearAnnotationFilters)
+                .disabled(!annotationFiltersAreActive)
+        }
+        .padding(12)
+        .frame(width: 210)
+    }
+    #endif
+
+    private func annotationCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 9, content: content)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(10)
+            .background(.quaternary.opacity(0.45), in: .rect(cornerRadius: 8))
+            .contentShape(.rect)
+    }
+
+    private func annotationListAuthor(_ authors: [String]) -> Text {
+        if !authors.isEmpty { return Text("by \(authors.formatted(.list(type: .and)))") }
+        return Text("Unknown Author")
+    }
+
+    private func annotationListDate(_ date: Date?) -> Text {
+        if let date { return Text(date, format: .dateTime.month(.abbreviated).day().hour().minute()) }
+        return Text("Unknown Date")
+    }
+}

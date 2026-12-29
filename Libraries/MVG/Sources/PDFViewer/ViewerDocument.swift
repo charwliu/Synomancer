@@ -255,7 +255,11 @@ struct ViewerRevision: Sendable {
     }
 
     var displayPage = 1
-    var active: (Int, PDFReadingAnnotation)?
+    var inlineText = false
+    var movingAnnotation = false
+    var active: (Int, PDFReadingAnnotation)? {
+        didSet { if active == nil { inlineText = false } }
+    }
     var draft = ""
     var linkBox: (Int, CGRect)?
     var textBox: (Int, CGRect)?
@@ -288,6 +292,7 @@ struct ViewerRevision: Sendable {
         canWrite = false
         dirty = false
         active = nil
+        movingAnnotation = false
         note = nil
         linkBox = nil
         textBox = nil
@@ -545,8 +550,10 @@ struct ViewerRevision: Sendable {
     }
 
     func mark(_ style: PDFMarkupStyle, color: PDFInkColor?) {
+        let fragments = selection.filter { !$0.quads.isEmpty }
+        guard !fragments.isEmpty else { return }
         edit(
-            selection.map {
+            fragments.map {
                 PDFEdit(
                     page: $0.page, action: .markup(style, quads: $0.quads, color: color ?? style.defaultColor))
             })

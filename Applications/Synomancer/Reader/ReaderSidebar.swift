@@ -993,7 +993,7 @@ struct ReaderSidebarLayout<Reader: View, Panel: View, Tools: View>: View {
                     Label(current.title, systemImage: current.icon).font(.headline)
                 }
                 Spacer()
-                if current != .ai || showsPublicationNavigationButtons {
+                if (current != .ai || showsPublicationNavigationButtons) && (!usesGroupedDocumentToolbar || placesDocumentToolbarAboveColumns) {
                     Button("Close Reader Sidebar", systemImage: "xmark", action: close)
                         .labelStyle(.iconOnly)
                         .buttonStyle(.borderless)
