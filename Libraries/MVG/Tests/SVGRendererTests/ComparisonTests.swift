@@ -10470,6 +10470,26 @@ extension ComparisonTests {
         try await checkSpacingPixels(drawing, label: "path font offset", rows: [(26, 24, 44), (58, 40, 56), (90, 48, 68)])
     }
 
+    func testFontRelativeTextLengthPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-size="20" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+              <glyph unicode="B" d="M0 0V500H200V0Z"/>
+            </font>
+          </defs>
+          <g font-family="Boxes" font-size="40">
+            <text x="8" y="26" textLength="3rem">AA</text>
+            <text x="8" y="58"><tspan textLength="calc(25% + 1rem)">AA</tspan></text>
+            <text x="8" y="90" textLength="3rem" lengthAdjust="spacingAndGlyphs">BB</text>
+          </g>
+        </svg>
+        """)
+        // Spacing adds 20 or 4. Scaling stretches 8-unit B ink to 12 and advances to 30.
+        try await checkSpacingPixels(drawing, label: "font relative textLength", rows: [(26, 8, 48), (58, 8, 32), (90, 8, 38)])
+    }
+
     private func checkSpacingPixels(_ drawing: SVGScene, label: String, rows: [(Int, Int, Int)]) async throws {
         let pixels = try await compare(drawing, label: label)
         // 12 by 20 ink. At 40px the A and space advance 20 and 10.

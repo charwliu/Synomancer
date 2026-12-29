@@ -936,6 +936,26 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testTextLengthUsesDeclaredRootAndFontMetrics() throws {
+        let xml = """
+        <svg width="200" height="160" font-size="20">
+          <g font-size="40">
+            <text x="8" y="30" textLength="3rem">AB</text>
+            <text x="8" y="60" textLength="4ch">AB</text>
+            <text x="8" y="90"><tspan textLength="2cap">AB</tspan></text>
+            <text x="8" y="120" textLength="calc(10% + 1rem)" lengthAdjust="spacingAndGlyphs">AB</text>
+          </g>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
+        let drawing = try doc.scene(text: NativeVerticalText())
+        // Root 20, zero advance 10, cap height 0.7 × 40, viewport width 200.
+        let ends = try layouts(drawing).map { layout in
+            try XCTUnwrap(layout.geometry.mapping.carets.map(\.position.x).max())
+        }
+        XCTAssertEqual(ends, [68, 48, 64, 48])
+    }
+
     func testTextPathOffsetUsesGuideFontAndMeasuredLength() throws {
         let drawing = try scene("""
         <defs>

@@ -400,8 +400,8 @@ final class TextContent {
             }
         }
         if resolved.size > 0, start < positions.count,
-           let length = try textLength(node.attributes["textLength"], font: font,
-                                       verticalInlineAxis: verticalInlineAxis, fontContext: fontContext) {
+           let length = try textLength(node.attributes["textLength"], id: id, style: style, font: font,
+                                       fontContext: fontContext) {
             let mode = node.attributes["lengthAdjust"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             lengths.append(TextLengthScope(range: start..<positions.count, length: length,
                                            scalesGlyphs: mode == "spacingAndGlyphs"))
@@ -461,7 +461,7 @@ final class TextContent {
         }
     }
 
-    private func textLength(_ raw: String?, font: FontRequest, verticalInlineAxis: Bool,
+    private func textLength(_ raw: String?, id: Int, style: CSSComputedStyle, font: FontRequest,
                             fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws -> Double? {
         guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         let length: Double
@@ -469,14 +469,16 @@ final class TextContent {
             length = number
         } else {
             guard let expression = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return nil }
-            let em = font.size
             let basis = font.orientation == .horizontal ? user.width : user.height
             do {
-                let ex = try expression.fontUnits.contains("ex") ? fontContext(["ex"], basis).ex : em / 2
-                let context = try CSSLengthContext(basis: basis, em: em, rem: 16,
-                                                   ex: ex, ch: em / 2, viewport: builder.viewport.size,
-                                                   verticalInlineAxis: verticalInlineAxis)
-                length = try expression.resolve(in: context)
+                // Root-relative units need the instance ancestry. Other units
+                // share the span's measured metrics with its position lists.
+                if !expression.fontUnits.isDisjoint(with: ["rem", "rlh"]) {
+                    let resolve = builder.styleLengthResolver(id, style: style, user: user, basis: basis, inlineStyles: styles)
+                    length = try resolve(raw, "textLength")
+                } else {
+                    length = try expression.resolve(in: fontContext(expression.fontUnits, basis))
+                }
             } catch CSSError.invalidEnvironment { return nil }
         }
         return length.isFinite && length >= 0 ? length : nil

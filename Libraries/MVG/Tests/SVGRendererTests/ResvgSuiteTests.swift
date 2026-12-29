@@ -2469,6 +2469,26 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-text-01-b.svg" {
+            let body = samples.filter { $0.size == 8 && $0.y == 30 }
+            let count = lengthRows.reduce(0) { $0 + $1.widths.count }
+            XCTAssertEqual(body.count, 4 * count)
+            guard body.count == 4 * count else { return }
+            var index = 0
+            for mode in 0..<4 {
+                for row in lengthRows {
+                    let width = Double(row.widths.reduce(0, +)) * 0.008
+                    let scale = mode == 3 ? 65 / width : 1
+                    let gap = mode == 1 || mode == 2 ? (65 - width) / Double(row.widths.count - 1) : 0
+                    var x = Double(row.x)
+                    for advance in row.widths {
+                        XCTAssertEqual(body[index].x, x, accuracy: 1e-8, "glyph \(index)")
+                        x += Double(advance) * 0.008 * scale + gap
+                        index += 1
+                    }
+                }
+            }
+        }
         if name == "text-path-01-b.svg" {
             // M113 233 L413 233, 33% along a 300-unit guide.
             let line = samples.filter { $0.size == 24 && $0.y == 233 }
@@ -2566,10 +2586,37 @@ extension ResvgSuiteTests {
         return Data(xml.utf8)
     }
 
+    // Independent SVGFreeSans glyph advances minus hkern in 1000-unit ems.
+    private var lengthRows: [(x: Int, widths: [Int])] {
+        [(3, [556, 222, 556, 556, 278, 266, 556, 278, 664, 278, 322, 546, 278, 501, 556]),
+         (75, [275, 556, 222, 500, 278, 222, 500, 278, 556, 278, 222, 222, 556,
+               556, 278, 266, 556, 278, 500, 560, 556, 556, 556, 500, 556])]
+    }
+
+    private func lengthControl(_ data: Data) throws -> Data {
+        var xml = String(decoding: data, as: UTF8.self)
+        for row in lengthRows {
+            let natural = Double(row.widths.reduce(0, +)) * 0.008
+            let gap = (65 - natural) / Double(row.widths.count - 1)
+            let offsets = String(repeating: " " + String(gap), count: row.widths.count - 1)
+            let origin = "x=\"\(row.x)\" y=\"30\""
+            for mode in ["", "spacing", "spacingAndGlyphs"] {
+                let suffix = mode.isEmpty ? "" : " lengthAdjust=\"\(mode)\""
+                let range = try XCTUnwrap(xml.range(of: origin + " textLength=\"65\"" + suffix + ">"))
+                let control = mode == "spacingAndGlyphs"
+                    ? "x=\"0\" y=\"30\" transform=\"translate(\(row.x) 0) scale(\(65 / natural) 1)\">"
+                    : origin + " dx=\"0\(offsets)\">"
+                xml.replaceSubrange(range, with: control)
+            }
+        }
+        return Data(xml.utf8)
+    }
+
     private func positioningControl(_ data: Data, name: String) throws -> Data? {
         switch name {
         case "text-align-02-b.svg", "text-align-06-b.svg": return try scriptControl(data, name: name)
         case "text-spacing-01-b.svg": return try spacingControl(data)
+        case "text-text-01-b.svg": return try lengthControl(data)
         case "text-path-01-b.svg":
             var xml = String(decoding: data, as: UTF8.self)
             let range = try XCTUnwrap(xml.range(of: #"startOffset="33%""#))

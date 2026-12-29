@@ -134,6 +134,7 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
+    "text-text-01-b": "SVGFreeSans positions for natural, spaced and scaled text",
     "text-path-01-b": "straight path percentage origin",
     "text-path-02-b": "visible glyphs after signed path offsets",
     "text-align-04-b": "styled spans, tref and path origins and advances",
@@ -150,6 +151,7 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "text-text-01-b": "textLength against explicit dx lists and horizontal scaling",
     "text-path-01-b": "percentage offset against font-relative distance",
     "text-path-02-b": "signed dx and startOffset against mixed lengths",
     "text-align-04-b": "explicit start coordinates, literal reference text and path offset",
