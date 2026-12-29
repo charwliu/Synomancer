@@ -7436,3 +7436,12 @@ W3C Metal 验收区分字体环境与绘制精度。Tests/run-w3c-svg.py 默认�
 原 46 项非文字分类中 13 项改善，coords-units-03-b、filters-composite-02-b、filters-example-01-b 和 painting-fill-02-t 转为匹配。原 22 项文字分类中 8 项改善，text-fonts-02-t 和 text-intro-01-t 转为匹配。text-align-06-b 均差从 3.942 升至 4.233，text-intro-02-b 从 3.873 升至 4.084，均仍未匹配。保留按声明选面，不按参考图误差逐例择优。此次未修改 Metal 实现或重写基线。
 
 复测时在同一平台分别运行 `python3 Tests/run-w3c-svg.py --fonts pinned --pixels` 和 `python3 Tests/run-w3c-svg.py --fonts requested --pixels`，模拟器两次均加 `--ipad <模拟器 UDID>`。使用安装了 NumPy、Pillow 的 Python 运行 `python3 Tests/compare-w3c-fonts.py <固定字体结果目录> <指定字体结果目录> .build/W3C-380`。报告从 Tests/w3c-svg11-font-review.json 按文件名加载第 380 阶段的归因线索。生成的 HTML、CSV、图片和字体摘要仅保存在本地。
+
+### 第 381 阶段 · W3C 逐字符字面与扩展字体对照
+
+沿用第 380 阶段的双端运行方式。requested 追加本机可用的 Times、Courier、Helvetica、Geneva 和 Monaco。可重复传入 `--font-dir <本地目录>` 补充指定文件名的字体，按实际名称表匹配，不安装或打包。每次输出 font-trace、font-characters.csv、font-summary.json 和字体摘要。固定配置保持原验收，requested 额外保护第 380 阶段新增的六个匹配。按用户要求 text-fonts-202-t 继续记录原始结果并写入 ignored.json，退出匹配统计和专项断言。其余 271 项使用原参考 PNG 和原像素阈值。
+
+隔离并行改动后，macOS 和 iPad 模拟器各跑完 272 项，25 项场景和 34 项像素抽检通过。三种配置分别在两端逐项核对预乘 RGBA、字体跟踪和场景。271 项有文字，struct-frag-01-t 无可见文字。共 22959 条标量记录，未见编号零或空字形簇。SVG 包 275 项通过。
+
+- 系统补充字体配置与另加六款 ZalamanderCaps 的配置均为 210 匹配、61 差异、1 忽略。未计入的 text-fonts-202-t 在使用六个字重后均差从 7.2639 降至 0.6083，超差像素比例为 1.359%，原始结果转为匹配。
+- 再显式加入 Office 字体的独立对照为 209 匹配、62 差异、1 忽略。text-fonts-01-t 的“画像”按列表选中 MS PMincho、MS PGothic 和 MS Gothic。text-fonts-04-t 均差由 1.641 降至 1.396。text-intro-01-t 中文行和日文行从 Arial Unicode MS 变为声明中顺序更早的 SimHei 和 MS Gothic，超差比例达 7.019%，触发第 380 阶段匹配保护。保留这一失败，不按图像误差选择字体。

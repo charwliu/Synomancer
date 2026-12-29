@@ -1946,6 +1946,44 @@ final class ResvgSuiteTests: XCTestCase {
 // W3C SVG 1.1 uses the same renderers, PNG decoder and raw RGBA comparison
 // as resvg. No resvg-specific equivalence checks or expected failures apply.
 extension ResvgSuiteTests {
+    private final class FontTrace: @unchecked Sendable {
+        struct Cluster: Encodable {
+            let fragment, start, end: Int
+            let scalars: [UInt32]
+            let requested, names: [String]
+            let outline: Bool
+            let glyphs: [UInt32]
+        }
+        private let lock = NSLock()
+        private var clusters = [Cluster]()
+        private var fragment = 0
+
+        func append(_ families: [String], _ blob: TextBlob, _ outline: String?) throws {
+            lock.lock()
+            defer { lock.unlock() }
+            defer { fragment += 1 }
+            let mapping = try XCTUnwrap(blob.mapping)
+            let scalars = mapping.coverage.source.text.unicodeScalars
+            let hb = blob.fonts as? HBFonts
+            for cluster in mapping.clusters {
+                let run = blob.runs[cluster.runIndex]
+                let bounds = cluster.source.bounds
+                let lower = scalars.index(scalars.startIndex, offsetBy: bounds.lowerBound)
+                let upper = scalars.index(lower, offsetBy: bounds.count)
+                let names = try hb?.names(for: run.font) ?? [outline ?? ""]
+                clusters.append(Cluster(fragment: fragment, start: bounds.lowerBound, end: bounds.upperBound,
+                    scalars: scalars[lower..<upper].map(\.value), requested: families, names: names,
+                    outline: hb == nil, glyphs: run.glyphs[cluster.glyphRange].map { $0.id.value }))
+            }
+        }
+
+        func write(to url: URL) throws {
+            lock.lock()
+            defer { lock.unlock() }
+            try JSONEncoder().encode(clusters).write(to: url, options: .atomic)
+        }
+    }
+
     private struct W3CSelection: Decodable {
         let root: URL
         let cases, resources: [String]
@@ -2665,7 +2703,9 @@ extension ResvgSuiteTests {
             // named faces, check Latin positions against direct HB shaping.
             let named = [80.0: ("Georgia.ttf", "Georgia", "A serifed face "),
                          160.0: ("Arial.ttf", "Arial", "A sans-serif face "),
-                         240.0: ("Courier New.ttf", "Courier New", "A mono (iW) face ")]
+                         240.0: suite.localFaces?.contains("Lucida Console.ttf") == true
+                            ? ("Lucida Console.ttf", "Lucida Console", "A mono (iW) face ")
+                            : ("Courier New.ttf", "Courier New", "A mono (iW) face ")]
             for y in [80.0, 160, 240] {
                 let listed = samples.filter { $0.y == y }
                 let generic = samples.filter { $0.y == y - 30 }
@@ -2688,7 +2728,16 @@ extension ResvgSuiteTests {
                         XCTAssertEqual(sample.dx, glyph.advance.x, accuracy: 1e-7)
                         XCTAssertEqual(sample.x, 20 + glyph.position.x, accuracy: 1e-7)
                     }
-                    XCTAssertEqual(listed.suffix(2).map(\.glyph), generic.suffix(2).map(\.glyph))
+                    let cjk = y == 80 ? ("msmincho.ttc", "ms pmincho") :
+                        y == 160 ? ("msgothic.ttc", "ms pgothic") : ("msgothic.ttc", "ms gothic")
+                    if suite.localFaces?.contains(cjk.0) == true {
+                        for glyph in listed.suffix(2) {
+                            XCTAssertTrue(glyph.face.components(separatedBy: "|").contains(cjk.1), glyph.face)
+                            XCTAssertNotEqual(glyph.glyph, 0)
+                        }
+                    } else {
+                        XCTAssertEqual(listed.suffix(2).map(\.glyph), generic.suffix(2).map(\.glyph))
+                    }
                     continue
                 }
                 for (a, b) in zip(listed, generic) {
@@ -2701,7 +2750,7 @@ extension ResvgSuiteTests {
                 }
             }
         }
-        if ["text-fonts-02-t.svg", "text-fonts-202-t.svg", "text-fonts-203-t.svg"].contains(name) {
+        if ["text-fonts-02-t.svg", "text-fonts-203-t.svg"].contains(name) {
             if name == "text-fonts-203-t.svg" {
                 // ZCR.svg gives B 436 units per 1000 em. ZCL.svg gives it 434.
                 let first = try XCTUnwrap(samples.first { $0.size == 30 && $0.y == 230 })
@@ -2810,7 +2859,9 @@ extension ResvgSuiteTests {
             var xml = String(decoding: data, as: UTF8.self)
             let arabic = name == "text-intro-05-t.svg"
             // Forced RTL changes the Latin pair advances on the second row.
-            var widths = name == "text-intro-02-b.svg" ? (424.765125, 423.517078125) : (447.462, 446.562)
+            // Heb.svg: 56 scalar advances sum to 53188 font units in either order.
+            let hebrew = 53188.0 * 18 / 2048
+            var widths = name == "text-intro-02-b.svg" ? (424.765125, 423.517078125) : (hebrew, hebrew)
             if name == "text-intro-02-b.svg", suite.localFaces?.contains("Arial Unicode.ttf") == true {
                 let phrase = "Text \"אני יכול לאכול זכוכית וזה לא מזיק לי\" is in Hebrew"
                 let input = try TextIndexMap(phrase).range(0..<phrase.unicodeScalars.count, in: .unicodeScalar)
@@ -2848,7 +2899,7 @@ extension ResvgSuiteTests {
                 xml.replaceSubrange(range, with: #"font-size="\#(replacement)""#)
             }
             return Data(xml.utf8)
-        case "text-fonts-02-t.svg", "text-fonts-202-t.svg", "text-fonts-203-t.svg":
+        case "text-fonts-02-t.svg", "text-fonts-203-t.svg":
             var xml = String(decoding: data, as: UTF8.self)
             for (relative, absolute) in [("bolder", "700"), ("lighter", "400")] {
                 let range = try XCTUnwrap(xml.range(of: #"font-weight="\#(relative)""#))
@@ -3092,8 +3143,13 @@ extension ResvgSuiteTests {
             do {
                 let data = try Data(contentsOf: suite.root.appendingPathComponent(source))
                 let document = try SVGDocument(data: data, source: source, limits: SVGLimits())
-                scene = try document.scene(viewport: .init(width: 480, height: 360),
-                    resources: resources, text: text, preferredLanguages: ["en"])
+                let trace = FontTrace()
+                scene = try SVGFontTrace.$observer.withValue({ try trace.append($0, $1, $2) }) {
+                    try document.scene(viewport: .init(width: 480, height: 360),
+                        resources: resources, text: text, preferredLanguages: ["en"])
+                }
+                try trace.write(to: suite.root.deletingLastPathComponent()
+                    .appendingPathComponent("font-trace").appendingPathComponent(name + ".json"))
             } catch {
                 XCTFail("SVG scene \(name) failed: \(error)")
                 continue

@@ -7,6 +7,13 @@ import Foundation
 @_spi(Values) @_spi(Parsing) import CSS
 import GraphicsCore
 
+// Capture final placement, including text subsequently converted to paths.
+// Ignore shaping probes and geometry-only passes for <use>.
+@_spi(Testing) public enum SVGFontTrace {
+    public typealias Observer = @Sendable ([String], TextBlob, String?) throws -> Void
+    @TaskLocal public static var observer: Observer?
+}
+
 private struct TextGuide {
     let measure: PathMeasure
     // No finite start for a nonzero distance on a zero-calibrated guide.
@@ -464,7 +471,11 @@ extension SceneBuilder {
             }
             if cells != nil, output.useGeometry != nil { continue }
             let visible = (part.style["visibility"]?.tokens ?? "visible") == "visible"
-            if visible, warp == nil, output.useGeometry == nil { try fonts.retain(layout.text) }
+            if visible, output.useGeometry == nil {
+                try SVGFontTrace.observer?(request.font.descriptor.families, layout.text,
+                                           (layout.text.fonts as? SVGOutlineFont)?.declaredFamily)
+                if warp == nil { try fonts.retain(layout.text) }
+            }
             let fixed = part.style["vector-effect"]?.tokens == "non-scaling-stroke"
             let patterned = ["fill", "stroke"].contains { channel in
                 let token = part.style[channel]?.tokens

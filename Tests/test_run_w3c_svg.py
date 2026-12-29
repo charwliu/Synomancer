@@ -29,6 +29,67 @@ class W3CStaticTests(unittest.TestCase):
         self.assertTrue(set(baseline["difference"]).issubset(notes))
         self.assertLessEqual(set(notes), set(baseline["match"]) | set(baseline["difference"]))
 
+    def test_scalar_trace_preserves_ligatures_and_fallback(self):
+        import csv
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            trace = folder / "font-trace"
+            trace.mkdir()
+            cases = ["with.svg", "empty.svgz"]
+            cluster = dict(fragment=3, start=2, end=4, scalars=[102, 105], requested=["Absent", "Other"],
+                           names=["other"], glyphs=[33], outline=False)
+            (trace / "with.svg.json").write_text(json.dumps([cluster]))
+            (trace / "empty.svgz.json").write_text("[]")
+            RUNNER["font_evidence"](folder, cases)
+            with (folder / "font-characters.csv").open(encoding="utf-8-sig") as source:
+                rows = list(csv.DictReader(source))
+            self.assertEqual([r["character"] for r in rows], ["f", "i"])
+            self.assertEqual([r["scalarIndex"] for r in rows], ["2", "3"])
+            for item in rows:
+                self.assertEqual((item["clusterStart"], item["clusterEnd"], item["glyphIDs"]), ("2", "4", "33"))
+                self.assertEqual(item["selection"], "listed-fallback")
+            self.assertEqual(json.loads((folder / "font-summary.json").read_text())["empty.svgz"], {})
+            self.assertEqual(RUNNER["font_choice"](dict(cluster, glyphs=[0])), "missing-glyph")
+            self.assertEqual(RUNNER["font_choice"](dict(cluster, names=["third"])), "unlisted-fallback")
+            with self.assertRaises(FileNotFoundError):
+                RUNNER["font_evidence"](folder, ["missing.svg"])
+
+    def test_supplemental_font_allowlist(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name in ["ZalamanderCaps-Regular.otf", "msgothic.ttc", "Other.ttf", "JAF_Zalamander.pdf"]:
+                (folder / name).touch()
+            fonts = RUNNER["supplemental_fonts"](folder)
+            self.assertEqual({p.name for p in fonts}, {"ZalamanderCaps-Regular.otf", "msgothic.ttc"})
+            self.assertEqual(set(RUNNER["IGNORED"]), {"text-fonts-202-t.svg"})
+
+    def test_requested_profile_protects_previous_matches_and_records_optional_case(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from tempfile import TemporaryDirectory
+
+        baseline = json.loads(Path(__file__).with_name("w3c-svg11-baseline.json").read_text())
+        cases = baseline["match"] + baseline["difference"]
+        rows = [dict(name=name, backend="metal", status="match") for name in cases]
+        optional = "text-fonts-202-t.svg"
+        guarded = "text-intro-01-t.svg"
+        for row in rows:
+            if row["name"] in (optional, guarded):
+                row.update(status="difference", mean=5, alphaMean=4, meanOnWhite=3, outliers=0.1)
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            folder = Path(tmp)
+            RUNNER["report"](folder, cases, rows, requested=False)
+            with self.assertRaisesRegex(SystemExit, guarded):
+                RUNNER["report"](folder, cases, rows, requested=True)
+            self.assertEqual(len(json.loads((folder / "results.json").read_text())), len(cases))
+            ignored = json.loads((folder / "ignored.json").read_text())
+            self.assertEqual([row["name"] for row in ignored], [optional])
+            self.assertEqual(ignored[0]["status"], "difference")
+
     def test_selection(self):
         exclude = RUNNER["exclude"]
         self.assertIsNone(exclude("shapes-rect-01-t.svg", b"<defs><font-face/></defs><!-- <set/> -->"))

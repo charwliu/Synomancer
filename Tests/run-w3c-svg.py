@@ -2,6 +2,7 @@
 """Survey the approved static subset of W3C SVG 1.1 Second Edition."""
 import argparse
 from collections import Counter
+import csv
 import gzip
 import hashlib
 import json
@@ -142,7 +143,6 @@ SCENE_PROBES = {
     "text-fonts-01-t": "listed and generic faces, advances and inherited size",
     "text-fonts-203-t": "ZC regular face advance under a bold parent",
     "text-fonts-02-t": "relative and absolute weight face and advance pairs",
-    "text-fonts-202-t": "relative and absolute weight face and advance pairs",
     "text-align-06-b": "vertical baseline deltas and restoration across four columns",
     "text-text-03-b": "nine explicit text origins across two font sizes",
     "text-text-01-b": "SVGFreeSans positions for natural, spaced and scaled text",
@@ -170,7 +170,6 @@ PIXEL_PROBES = {
     "text-fonts-01-t": "absolute group size against inherited 2em",
     "text-fonts-203-t": "ZC relative weights against explicit 700 and 400",
     "text-fonts-02-t": "relative weights against explicit 700 and 400",
-    "text-fonts-202-t": "relative weights against explicit 700 and 400",
     "text-text-03-b": "absolute positions against equivalent root-relative expressions",
     "text-text-01-b": "textLength against explicit dx lists and horizontal scaling",
     "text-path-01-b": "percentage offset against font-relative distance",
@@ -255,12 +254,74 @@ def text_evidence(lines, cases):
     return records
 
 
-def report(folder, cases, rows):
+IGNORED = {"text-fonts-202-t.svg": "Optional ZalamanderCaps comparison"}
+GENERIC = {"serif": "noto serif", "sans-serif": "noto sans",
+           "monospace": "noto mono", "system-ui": "noto sans"}
+
+
+def font_choice(cluster):
+    if 0 in cluster["glyphs"]:
+        return "missing-glyph"
+    if not cluster["glyphs"]:
+        return "no-glyph"
+    if cluster["outline"]:
+        return "svg-outline"
+    names = {name.lower() for name in cluster["names"]}
+    for index, family in enumerate(cluster["requested"]):
+        key = family.lower()
+        if GENERIC.get(key, key) in names:
+            if key in GENERIC:
+                return "generic-fallback" if index else "generic"
+            return "listed-fallback" if index else "primary"
+    return "unlisted-fallback" if cluster["requested"] else "default"
+
+
+def font_evidence(folder, cases):
+    """One row per Unicode scalar, retaining the complete shaped cluster."""
+    summary = {}
+    with (folder / "font-characters.csv").open("w", encoding="utf-8-sig", newline="") as output:
+        csv_rows = csv.writer(output)
+        csv_rows.writerow(["case", "fragment", "scalarIndex", "character", "codePoint", "clusterStart",
+                           "clusterEnd", "requested", "faceNames", "glyphIDs", "selection"])
+        for name in cases:
+            counts = Counter()
+            clusters = json.loads((folder / "font-trace" / (name + ".json")).read_text())
+            for cluster in clusters:
+                start, end = cluster["start"], cluster["end"]
+                if end - start != len(cluster["scalars"]):
+                    raise ValueError(f"Invalid cluster range in {name}")
+                choice = font_choice(cluster)
+                for index, value in enumerate(cluster["scalars"], start):
+                    counts[choice] += 1
+                    csv_rows.writerow([name, cluster["fragment"], index, chr(value), f"U+{value:04X}",
+                                       start, end, "|".join(cluster["requested"]), "|".join(cluster["names"]),
+                                       "|".join(map(str, cluster["glyphs"])), choice])
+            summary[name] = dict(counts)
+    (folder / "font-summary.json").write_text(json.dumps(summary, indent=2))
+    print("font trace", len(summary), "cases,", sum(bool(s) for s in summary.values()), "with text")
+
+
+# The pinned baseline predates the six matches gained with named fonts.
+REQUESTED_MATCHES = {"coords-units-03-b.svg", "filters-composite-02-b.svg",
+                     "filters-example-01-b.svg", "painting-fill-02-t.svg",
+                     "text-fonts-02-t.svg", "text-intro-01-t.svg"}
+
+
+def report(folder, cases, rows, requested=False):
     for row in rows:
         row["triage"] = classify(row)
     (folder / "results.json").write_text(json.dumps(rows, indent=2))
+    ignored = [dict(r, reason=IGNORED[r["name"]]) for r in rows if r["name"] in IGNORED]
+    (folder / "ignored.json").write_text(json.dumps(ignored, indent=2))
+    print("ignored", [r["name"] for r in ignored])
+    rows = [r for r in rows if r["name"] not in IGNORED]
     print("metal", Counter(r["status"] for r in rows), Counter(r["triage"] for r in rows))
     baseline = json.loads(Path(__file__).with_name("w3c-svg11-baseline.json").read_text())
+    if requested:
+        for name in sorted(REQUESTED_MATCHES):
+            if name in baseline["difference"]:
+                baseline["difference"].remove(name)
+                baseline["match"].append(name)
     failures = check_baseline(cases, rows, baseline)
     evidence = difference_evidence(rows)
     (folder / "differences.json").write_text(json.dumps(evidence, indent=2))
@@ -276,7 +337,18 @@ def requested_fonts(directory=Path("/System/Library/Fonts")):
     files += ["Arial Unicode.ttf", "Impact.ttf", "Tahoma.ttf", "Tahoma Bold.ttf"]
     candidates = [directory / "Supplemental" / name for name in sorted(files)]
     candidates.append(directory / "ArialHB.ttc")
+    candidates.extend(directory / name for name in ("Times.ttc", "Courier.ttc", "Helvetica.ttc",
+                                                     "Geneva.ttf", "Monaco.ttf"))
     return [p for p in candidates if p.is_file()]
+
+
+def supplemental_fonts(directory):
+    names = ["Lucida Console.ttf", "Lucida Sans Unicode.ttf", "msgothic.ttc", "msmincho.ttc",
+             "mangal.ttf", "MangalB.ttf", "latha.ttf", "Lathab.ttf", "gulim.ttc", "batang.ttc",
+             "mingliu.ttc", "cordia.ttc", "SimHei.ttf", "Simsun.ttc", "Haettenschweiler.ttf"]
+    for weight in ("Extralight", "Light", "Regular", "Semibold", "Bold", "Extrabold"):
+        names.append(f"ZalamanderCaps-{weight}.otf")
+    return [directory / name for name in names if (directory / name).is_file()]
 
 
 def main():
@@ -286,6 +358,7 @@ def main():
     parser.add_argument("--inventory", action="store_true")
     parser.add_argument("--fonts", choices=("requested", "pinned"), default="requested",
                         help="Add local W3C named faces or reproduce the original pinned font set")
+    parser.add_argument("--font-dir", type=Path, action="append", default=[], help="Additional local directory of licensed W3C faces")
     parser.add_argument("--pixels", action="store_true", help="Save premultiplied RGBA and text proximity masks")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--scene-only", action="store_true",
@@ -297,6 +370,13 @@ def main():
     folder = Path(tempfile.mkdtemp(prefix=f"w3c11-{platform}-", dir=BUILD))
     manifest, cases = prepare(folder, args.fetch)
     extra = requested_fonts() if args.fonts == "requested" else []
+    for directory in args.font_dir:
+        if args.fonts != "requested" or not directory.is_dir():
+            parser.error("--font-dir needs the requested profile and an existing directory")
+        extra.extend(supplemental_fonts(directory.resolve()))
+    if len({font.name for font in extra}) != len(extra):
+        parser.error("Duplicate font file names in supplied directories")
+    (folder / "font-trace").mkdir()
     selection = json.loads(manifest.read_text())
     selection["fonts"].extend(f.as_uri() for f in extra)
     selection["localFaces"] = [f.name for f in extra]
@@ -327,6 +407,7 @@ def main():
     scenes = [line.split("W3C_SCENE ", 1)[1].strip() for line in lines if "W3C_SCENE " in line]
     if Counter(scenes) != Counter(cases):
         raise SystemExit(f"Incomplete scene checks, see {log}")
+    font_evidence(folder, cases)
     text = text_evidence(lines, cases)
     (folder / "text-scenes.json").write_text(json.dumps(text, sort_keys=True, indent=2))
     if args.scene_only:
@@ -340,7 +421,7 @@ def main():
             (name, "metal") for name in cases):
         raise SystemExit(f"Incomplete results, see {log}")
     print("scene construction", len(scenes), "semantic probes", len(SCENE_PROBES), "pixel probes", len(PIXEL_PROBES))
-    report(folder, cases, rows)
+    report(folder, cases, rows, requested=args.fonts == "requested")
 
 
 if __name__ == "__main__":

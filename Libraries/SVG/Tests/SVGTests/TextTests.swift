@@ -1313,6 +1313,27 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(ends, [68, 48, 64, 48])
     }
 
+    func testHebrewOutlineDirectionAndSourceRanges() throws {
+        let svg = """
+        <defs><font horiz-adv-x="500"><font-face font-family="Letters" units-per-em="1000"/>
+          <glyph unicode="א" d="M0 0V500H200V0Z"/>
+          <glyph unicode="ב" horiz-adv-x="700" d="M0 0V500H300V0Z"/>
+          <glyph unicode="A" d="M0 0V500H400V0Z"/>
+        </font></defs>
+        <g font-family="Letters" font-size="20">
+          <text x="80" y="30" direction="rtl">אב</text>
+          <text x="80" y="60" unicode-bidi="bidi-override" direction="ltr">אב</text>
+          <text x="80" y="90">Aאב</text>
+        </g>
+        """
+        let rows = layouts(try scene(svg))
+        XCTAssertEqual(rows.map { $0.text.runs.flatMap(\.glyphs).map(\.id.value) },
+                       [[0x5D1, 0x5D0], [0x5D0, 0x5D1], [65, 0x5D1, 0x5D0]])
+        XCTAssertEqual(rows.map { $0.geometry.mapping.clusters.map { $0.source.bounds.lowerBound } },
+                       [[1, 0], [0, 1], [0, 2, 1]])
+        XCTAssertEqual(rows.first?.text.runs.flatMap(\.glyphs).map(\.advance.x), [14, 10])
+    }
+
     func testOutlineKerningRangeAndBudget() throws {
         let xml = """
         <svg width="100" height="50">

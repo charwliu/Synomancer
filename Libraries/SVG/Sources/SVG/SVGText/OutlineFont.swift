@@ -5,6 +5,10 @@ import GraphicsCore
 // SVG 1.1 path glyphs use a y-up coordinate system. Keep their resources local
 // to this scene, including when two documents declare the same family.
 struct SVGOutlineFont: FontResources {
+    let declaredFamily: String?
+    // Only scripts with simple, independent glyphs. Pointed Hebrew and
+    // contextual scripts still go through the host shaper.
+    private static let repertoire: [ClosedRange<UInt32>] = [0...127, 0x05D0...0x05EA]
     private let faceInfo: FontFace
     let underlineOffset: Double?
     let underlineThickness: Double
@@ -44,6 +48,7 @@ struct SVGOutlineFont: FontResources {
         guard let metrics = try? FontMetrics(unitsPerEm: units, ascent: ascent / em, descent: descent / em,
                                             leading: 0, capHeight: nil, xHeight: nil) else { return nil }
         let id = FontID(scope: scope, instance: SIMD2(.random(in: 0...UInt64.max), .random(in: 0...UInt64.max)))
+        declaredFamily = attrs["font-family"]
         faceInfo = FontFace(id: id, metrics: metrics)
         let scale = Affine2D(scaleX: 1 / em, y: -1 / em)
         var names = [String: UInt32]()
@@ -60,7 +65,7 @@ struct SVGOutlineFont: FontResources {
             let synthetic = UInt32(0x110000) + UInt32(child)
             let code: UInt32
             var pair: SIMD2<UInt32>?
-            if scalars.count == 1, let first = scalars.first?.value, first < 128,
+            if scalars.count == 1, let first = scalars.first?.value, Self.repertoire.contains(where: { $0.contains(first) }),
                range.contains(first), shapes[first] == nil {
                 code = first
             } else if scalars.count == 2, scalars.allSatisfy({ $0.value < 128 && range.contains($0.value) }),
@@ -93,7 +98,7 @@ struct SVGOutlineFont: FontResources {
         alternates = ids
         ligatures = combinations
         // Resolve both selectors against admitted glyphs. Bound ranges by the
-        // ASCII repertoire before expansion, even for a full Unicode interval.
+        // supported repertoire before expansion, even for a full Unicode interval.
         func selected(_ glyphNames: String?, _ unicode: String?) throws -> Set<UInt32> {
             var result = Set<UInt32>()
             for item in (glyphNames ?? "").split(separator: ",") {
@@ -104,12 +109,14 @@ struct SVGOutlineFont: FontResources {
             for item in (unicode ?? "").split(separator: ",") {
                 let token = item == " " ? " " : item.trimmingCharacters(in: .whitespacesAndNewlines)
                 if token.unicodeScalars.count == 1, let code = token.unicodeScalars.first?.value,
-                   code < 128, shapes[code] != nil {
+                   shapes[code] != nil {
                     result.insert(code)
-                } else if let interval = SceneBuilder.scalarRange(token), interval.lowerBound < 128 {
-                    let codes = interval.lowerBound...min(127, interval.upperBound)
-                    try budget.gradients.charge(codes.count)
-                    for code in codes where shapes[code] != nil { result.insert(code) }
+                } else if let interval = SceneBuilder.scalarRange(token) {
+                    for block in Self.repertoire where interval.overlaps(block) {
+                        let codes = interval.clamped(to: block)
+                        try budget.gradients.charge(codes.count)
+                        for code in codes where shapes[code] != nil { result.insert(code) }
+                    }
                 }
             }
             return result
@@ -148,7 +155,8 @@ struct SVGOutlineFont: FontResources {
     }
 
     func shape(_ input: GraphicsCore.TextRange, font: FontRequest, alternate: Int? = nil,
-               following: UInt32? = nil) throws -> TextBlob? {
+               following: UInt32? = nil, policy: SVGTextBidi? = nil,
+               shaper: (any SVGTextShaper)? = nil) throws -> TextBlob? {
         guard font.orientation == .horizontal, input.unit == .unicodeScalar else { return nil }
         let codes = input.source.text.unicodeScalars.dropFirst(input.bounds.lowerBound).prefix(input.bounds.count).map(\.value)
         guard !codes.isEmpty else { return nil }
@@ -170,6 +178,25 @@ struct SVGOutlineFont: FontResources {
                 i += 1
             }
         }
+        var rtl = Set<Int>()
+        if alternate == nil, codes.contains(where: { $0 >= 128 }) || policy?.rightToLeft == true {
+            guard items.allSatisfy({ glyphs[$0.id] != nil }) else { return nil }
+            if policy?.overrideDirection == true {
+                if policy?.rightToLeft == true {
+                    items.reverse()
+                    rtl.formUnion(items.map { $0.range.lowerBound })
+                }
+            } else {
+                let text = String(String.UnicodeScalarView(codes.compactMap { Unicode.Scalar($0) }))
+                guard let order = try shaper?.bidiOrder(text, rtl: policy?.rightToLeft ?? false),
+                      order.count == codes.count else { return nil }
+                let base = input.bounds.lowerBound
+                items.sort { order[$0.range.lowerBound - base].slot < order[$1.range.lowerBound - base].slot }
+                for item in items where order[item.range.lowerBound - base].level % 2 == 1 {
+                    rtl.insert(item.range.lowerBound)
+                }
+            }
+        }
         var pen = 0.0
         for (i, item) in items.enumerated() {
             let code = item.id
@@ -183,10 +210,10 @@ struct SVGOutlineFont: FontResources {
             positioned.append(PositionedGlyph(id: GlyphID(code), position: origin, advance: Point2D(x: dx, y: 0)))
             clusters.append(GlyphCluster(source: span, runIndex: 0, glyphRange: i..<(i + 1)))
             carets.append(TextCaret(point: try input.source.range(start..<start, in: .unicodeScalar),
-                                    affinity: .downstream, position: origin))
+                                    affinity: .downstream, position: rtl.contains(start) ? Point2D(x: pen + dx, y: 0) : origin))
             pen += dx
             carets.append(TextCaret(point: try input.source.range(end..<end, in: .unicodeScalar),
-                                    affinity: .upstream, position: Point2D(x: pen, y: 0)))
+                                    affinity: .upstream, position: rtl.contains(start) ? origin : Point2D(x: pen, y: 0)))
         }
         let run = try GlyphRun(font: faceInfo.id, fontSize: font.size, glyphs: positioned,
                                orientation: .horizontal, runToUser: .identity)
@@ -261,7 +288,7 @@ private struct DocumentText: SVGTextProvider, SVGTextShaper {
         if let (face, glyph) = substitutions[input.bounds],
            let blob = try face.shape(input, font: font, alternate: glyph) { return blob }
         if let face = faces[OutlineRequest(font)],
-           let blob = try face.shape(input, font: font) { return blob }
+           let blob = try face.shape(input, font: font, policy: policy, shaper: fallback) { return blob }
         if let policy { return try fallback.shape(input, font: font, bidi: policy) }
         return try fallback.shape(input, font: font)
     }
@@ -300,7 +327,7 @@ extension TextContent {
                 }
             }
             let input = try map.range(part.range, in: .unicodeScalar)
-            guard let blob = try face.shape(input, font: part.font, following: glyph),
+            guard let blob = try face.shape(input, font: part.font, following: glyph, policy: part.bidi, shaper: document.fallback),
                   let first = blob.runs.first?.glyphs.first else { continue }
             parts[index].joined = blob
             following = (index, first.id.value)
@@ -429,7 +456,7 @@ extension SceneBuilder {
     }
 
     fileprivate static func scalarRange(_ value: String?) -> ClosedRange<UInt32>? {
-        guard let value else { return 0...127 }
+        guard let value else { return 0...0x10FFFF }
         guard value.uppercased().hasPrefix("U+") else { return nil }
         let ends = value.dropFirst(2).split(separator: "-", omittingEmptySubsequences: false)
         guard (1...2).contains(ends.count), let first = UInt32(ends[0], radix: 16),
