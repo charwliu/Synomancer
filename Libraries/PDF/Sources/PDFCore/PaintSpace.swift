@@ -61,16 +61,29 @@ struct PDFTint {
     }
 }
 
+func isNonmarkingSeparation(_ array: List?) -> Bool {
+    var tag: UnsafePointer<CChar>?, ink: UnsafePointer<CChar>?
+    guard let array, CGPDFArrayGetCount(array) == 4,
+          CGPDFArrayGetName(array, 0, &tag), let tag, strcmp(tag, "Separation") == 0,
+          CGPDFArrayGetName(array, 1, &ink), let ink else { return false }
+    return strcmp(ink, "None") == 0
+}
+
 /// Fill and stroke have distinct color spaces in the graphics state.
 /// Conversion only produces paint components. MVG still rasterizes the path.
 enum PaintSpace {
-    case gray, rgb, profile(PDFColorProfile)
+    case gray, rgb, nonmarking, profile(PDFColorProfile)
     indirect case separation(PDFTint)
     indirect case indexed(base: PaintSpace, lookup: [UInt8])
 
+    var marks: Bool {
+        if case .nonmarking = self { return false }
+        return true
+    }
+
     var count: Int {
         switch self {
-        case .gray, .indexed, .separation: 1
+        case .gray, .nonmarking, .indexed, .separation: 1
         case .rgb: 3
         case .profile(let profile): profile.space.numberOfComponents
         }
@@ -82,6 +95,8 @@ enum PaintSpace {
         }
         let v = values
         switch self {
+        // Ordinary images inherit opacity even when the current ink is /None.
+        case .nonmarking: return .solid(try SRGBA(0, 0, 0, alpha))
         case .separation(let tint):
             return try tint.alternate.brush(tint.components(v[0]), alpha: alpha, intent: intent)
         case .indexed(let base, let lookup):
@@ -194,7 +209,10 @@ extension Interpreter {
             var tag: UnsafePointer<CChar>?
             if forPainting, CGPDFArrayGetName(array, 0, &tag), let tag {
                 if strcmp(tag, "Indexed") == 0 { return try indexedPaint(array) }
-                if strcmp(tag, "Separation") == 0 { return .separation(try separation(array)) }
+                if strcmp(tag, "Separation") == 0 {
+                    if isNonmarkingSeparation(array) { return .nonmarking }
+                    return .separation(try separation(array))
+                }
             }
             return .profile(try colorProfile(array))
         }

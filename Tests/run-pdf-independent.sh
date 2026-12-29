@@ -266,6 +266,19 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
+edited = Path(sys.argv[1]) / "none-edited.pdf"
+clean = Path(sys.argv[1]) / "none-clean.pdf"
+original = subprocess.check_output(["qpdf", "--json", str(edited)])
+assert all(key in original for key in (b'"/Separation"', b'"/None"', b'"/Ghost"')), edited
+raw = subprocess.check_output(["qpdf", "--json", str(clean)])
+assert all(key not in raw for key in (b'"/Separation"', b'"/Ghost"', b'"/Prev"', b'"/FontFile2"')), clean
+images = {key: item["stream"]["dict"] for key, item in json.loads(raw)["qpdf"][1].items()
+          if item.get("stream", {}).get("dict", {}).get("/Subtype") == "/Image"}
+assert len(images) == 2, clean
+color, = [image for image in images.values() if "/SMask" in image]
+assert images["obj:" + color["/SMask"]]["/ColorSpace"] == "/DeviceGray", clean
+print("Verified nonmarking ink is retained on edit and omitted from the redacted copy")
+
 spot = Path(sys.argv[1]) / "spot-edited.pdf"
 clean = Path(sys.argv[1]) / "spot-clean.pdf"
 original = subprocess.check_output(["qpdf", "--json", str(spot)])

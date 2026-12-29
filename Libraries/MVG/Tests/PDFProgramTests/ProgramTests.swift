@@ -2724,6 +2724,75 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testNonmarkingSeparation() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        let none = "[/Separation /None /DeviceGray << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [0] /N 1 >>]"
+        let resources = """
+            /Resources << /Font << /F 6 0 R >> /ColorSpace << /N \(none) >>
+            /ExtGState << /Half << /ca .5 >> >> /XObject << /Ghost 10 0 R /Mask 11 0 R >> >>
+            """
+        func page(_ reference: Bool, _ letter: String) -> Data {
+            let hidden = """
+                q /N cs 16 0 0 10 20 32 cm /Ghost Do /Mask Do
+                BI /W 1 /H 1 /BPC 8 /CS /N /F /AHx ID FF> EI
+                BI /W 1 /H 1 /IM true /F /AHx ID 00> EI Q
+                """
+            return fixture("""
+                0 1 0 rg 8 10 80 60 re f
+                q \(reference ? "" : "/N cs 1 scn") 14 54 12 10 re W \(reference ? "n" : "f")
+                1 0 0 rg 8 44 80 26 re f Q
+                q \(reference ? "" : "/N cs") 0 0 1 RG 2 w 30 54 12 10 re \(reference ? "S" : "B") Q
+                q \(reference ? "" : "/N CS") 1 0 0 rg 46 54 12 10 re \(reference ? "f" : "B") Q
+                q \(reference ? "/Half gs" : "/N cs /Half gs 8 10 80 60 re f") 0 0 1 rg 62 54 12 10 re f Q
+                \(reference ? "" : hidden)
+                q \(reference ? "" : "/N cs") /Half gs 16 0 0 10 50 32 cm
+                BI /W 1 /H 1 /BPC 8 /CS /RGB /F /AHx ID FF0000> EI Q
+                BT /F 16 Tf 20 14 Td \(reference ? "3 Tr" : "/N cs") (A) Tj 0 Tr 0 0 1 rg (\(letter)) Tj ET
+                q BT /F 16 Tf 55 14 Td \(reference ? "7 Tr" : "/N cs 4 Tr") (A) Tj ET
+                1 0 0 rg 50 10 30 20 re f Q
+                """, annotation: resources, font: font, extraObjects: ["""
+                << /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace \(none)
+                /Filter /ASCIIHexDecode /Length 3 >>
+                stream
+                FF>
+                endstream
+                """, """
+                << /Type /XObject /Subtype /Image /Width 1 /Height 1 /ImageMask true /Filter /ASCIIHexDecode /Length 3 >>
+                stream
+                00>
+                endstream
+                """])
+        }
+        let source = page(false, "B")
+        XCTAssertEqual(try program(source).glyphs.map(\.visible), [false, true, false])
+        let editor = try PDFEditingDocument(data: source)
+        let images = try await editor.pageImages(page: 1)
+        XCTAssertEqual(images.count, 1)
+        let runs = try await editor.bodyRuns(page: 1)
+        XCTAssertEqual(runs.first?.text, "B")
+        try await editor.replaceBodyText([(XCTUnwrap(runs.first), "A")])
+        let saved = await editor.data
+        func erase(_ data: Data) throws -> Data {
+            try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 16, y: 56, width: 6, height: 6)]], style: .erase).data
+        }
+        let clean = try erase(saved)
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for (data, reference) in [(source, page(true, "B")), (saved, page(true, "A")), (clean, try erase(page(true, "A")))] {
+            let actual = try await pixels(data)
+            let expected = try await pixels(reference)
+            XCTAssertEqual(actual, expected)
+        }
+        XCTAssertThrowsError(try program(fixture("/N cs 1 1 scn", annotation: "/Resources << /ColorSpace << /N \(none) >> >>")))
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("none-edited.pdf"))
+            try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("none-clean.pdf"))
+        }
+    }
+
     @MainActor func testSeparationRoundTrip() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         let blue = "[/Separation /InkBlue /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0 0 1] /N 2 >>]"

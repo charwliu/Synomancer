@@ -68,7 +68,7 @@ extension Interpreter {
 
     /// Use row stride or a self-terminating filter to consume the precise
     /// payload length, even when its bytes spell an operator or whitespace.
-    func inlineImage(_ lexer: inout Lexer, resources: Dict?, paint: Bool) throws {
+    func inlineImage(_ lexer: inout Lexer, resources: Dict?, paint: Bool) throws -> Bool {
         var width = 0, height = 0
         var filters = [String]()
         var parameters: [Operand]?
@@ -120,6 +120,7 @@ extension Interpreter {
         }
         let maskLength = try reserveStencil(width, height)
         var profile: PDFColorProfile?
+        var nonmarking = false
         var tint: PDFTint?
         let raster: PDFDeviceRaster?
         let length: Int
@@ -138,7 +139,8 @@ extension Interpreter {
                 if strcmp(tag, "Indexed") == 0 {
                     resolved = try indexedImageSpace(array, intent: intent)
                 } else if strcmp(tag, "Separation") == 0 {
-                    tint = try separation(array)
+                    nonmarking = isNonmarkingSeparation(array)
+                    if !nonmarking { tint = try separation(array) }
                     resolved = .name("DeviceGray")
                 } else {
                     let base = try colorProfile(array)
@@ -152,7 +154,7 @@ extension Interpreter {
                 resolved = try colorProfile(array).indexedPalette(last: last, bytes: bytes, intent: intent)
             }
             let layout = try PDFDeviceRaster(width: width, bits: require(bits), space: resolved,
-                                             decode: decode ?? profile?.limits, resources: profile == nil && tint == nil ? resources : nil)
+                                             decode: decode ?? profile?.limits, resources: profile == nil && tint == nil && !nonmarking ? resources : nil)
             raster = layout
             length = layout.rowBytes * height
             guard length <= 64 << 20, reading || width * height * 4 <= (64 << 20) - imageBytes else {
@@ -169,10 +171,11 @@ extension Interpreter {
         guard lexer.space(terminator), case .op("EI") = try lexer.next() else {
             throw PDFUnsupported("inline image terminator")
         }
-        guard paint, !reading else { return }
+        guard !nonmarking, !mask || state.fillSpace.marks else { return false }
+        guard paint, !reading else { return true }
         guard let raster else {
             try stencil(width: width, height: height, samples: samples, decode: decode ?? [0, 1], smooth: smooth)
-            return
+            return true
         }
         guard case .solid(let color) = state.fill else { throw PDFUnsupported("inline image opacity") }
         imageBytes += width * height * 4
@@ -187,6 +190,7 @@ extension Interpreter {
             format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: rgba))
         let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: 1).concatenating(state.ctm)
         try appendPaint(.image(id, try GraphicsCG.transform(transform), !smooth), opacity: color.components.w)
+        return true
     }
 }
 

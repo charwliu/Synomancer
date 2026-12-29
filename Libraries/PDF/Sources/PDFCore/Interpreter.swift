@@ -106,8 +106,11 @@ struct State {
     var fontResource = FontResource(kind: .font, name: "")
     var size = 0.0, spacing = 0.0, word = 0.0, horizontal = 1.0, rise = 0.0, leading = 0.0
     var textMode = 0
-    var paintsText: Bool { textMode & 3 != 3 }
-    var strokesText: Bool { textMode & 3 == 1 || textMode & 3 == 2 }
+    var fillsText: Bool { fillSpace.marks && (textMode & 3 == 0 || textMode & 3 == 2) }
+    var strokesText: Bool { strokeSpace.marks && (textMode & 3 == 1 || textMode & 3 == 2) }
+    // A colored Type 3 procedure can select its own ink.
+    var paintsText: Bool { font?.type3 != nil ? textMode != 3 : fillsText || strokesText }
+    var affectsPage: Bool { paintsText || clipsText }
     var clipsText: Bool { textMode >= 4 }
 }
 
@@ -238,7 +241,7 @@ final class Interpreter {
             // System faces share a scope, embedded subsets each own a distinct scope.
             let instance = darken ? try require(font.darkFace).instance : font.instance
             let face = FontID(scope: scope, instance: instance)
-            let visible = hiddenAt == nil && (state.paintsText || font.type3 != nil && state.clipsText)
+            let visible = hiddenAt == nil && state.paintsText
                 && state.size != 0 && state.horizontal != 0
             let batch: OutlineBatch?
             // A knockout group can need outlines at group close, before the
@@ -261,7 +264,7 @@ final class Interpreter {
                     runToUser: Affine2D(a: 1, b: 0, c: 0, d: 1, tx: 0, ty: 0))
                 let stroke = state.strokesText
                 let pen = stroke ? try strokeStyle() : nil
-                var fill = state.textMode & 3 == 1 ? nil : state.fill
+                var fill = state.fillsText ? state.fill : nil
                 if state.insideKnockout, stroke, let brush = fill {
                     try appendDrawing(.text(run, Paint(fill: brush)), space: nil)
                     fill = nil
@@ -311,8 +314,8 @@ final class Interpreter {
                             glyphs.append(PageGlyph(code: code, id: GlyphID(UInt32(code)), transform: t, visible: visible))
                             continue
                         }
-                        if font.source == nil || (state.textMode == 3 && font.hasNamedOutlines) {
-                            guard state.textMode == 3 else { throw PDFUnsupported("visible text requires glyph outlines") }
+                        if font.source == nil || (!state.affectsPage && font.hasNamedOutlines) {
+                            guard !state.affectsPage else { throw PDFUnsupported("visible text requires glyph outlines") }
                             glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: GlyphID(UInt32(font.cidEncoding?.cid(code) ?? code)), transform: t, visible: false))
                             continue
                         }
@@ -347,7 +350,7 @@ final class Interpreter {
                             let first = commands.count
                             let placement = bitmap.placement.concatenating(t)
                             bitmapBounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(placement)
-                            if visible, state.textMode & 3 != 1 {
+                            if visible, state.fillsText {
                                 guard case .solid(let color) = state.fill else { throw PDFUnsupported("bitmap fill") }
                                 try appendPaint(.image(bitmap.image, GraphicsCG.transform(placement), false),
                                                 opacity: color.components.w)
@@ -446,7 +449,7 @@ final class Interpreter {
                 continue
             }
             if hiddenAt == nil, depth == 0, let corrections, let font = state.font,
-                state.textMode != 3, state.size > 0, state.horizontal != 0, args.count == 1,
+                state.affectsPage, state.size > 0, state.horizontal != 0, args.count == 1,
                 marked.allSatisfy({ spans[$0.span].actualText == nil }) {
                 if op == "Tj" || op == "TJ" {
                     corrections.record(args[0], resource: state.fontResource, font: font, bytes: operandStart..<lexer.i, start: glyphCount,
@@ -566,9 +569,9 @@ final class Interpreter {
                     try arity(0)
                     if op.hasPrefix("b") || op == "s" { path.closeSubpath() }
                     let elements = try GraphicsCG.path(path)
-                    if hiddenAt == nil, op != "n", !elements.isEmpty {
-                        let stroke = !op.lowercased().hasPrefix("f")
-                        let fill = op.lowercased() != "s"
+                    let stroke = state.strokeSpace.marks && !op.lowercased().hasPrefix("f")
+                    let fill = state.fillSpace.marks && op.lowercased() != "s"
+                    if hiddenAt == nil, op != "n", !elements.isEmpty, fill || stroke {
                         let pen = stroke ? try strokeStyle() : nil
                         let rule: FillRule = op.hasSuffix("*") ? .evenOdd : .nonZero
                         // Reserve separate command slots before recording clip
@@ -707,7 +710,7 @@ final class Interpreter {
                            let decoded = records[range].compactMap(\.text).joined().data(using: .utf16BigEndian),
                            actual.dropFirst(2).elementsEqual(decoded) {
                             spans[index] = PageSpan(tag: "Span", mcid: nil, actualText: nil, glyphRange: range)
-                            if depth == 0, state.textMode != 3, state.size > 0, state.horizontal != 0 {
+                            if depth == 0, state.affectsPage, state.size > 0, state.horizontal != 0 {
                                 corrections?.record(operand, resource: state.fontResource, font: font,
                                     bytes: pending.start..<lexer.i, start: range.lowerBound, size: state.size,
                                     spacing: state.spacing, word: state.word, horizontal: state.horizontal)
@@ -721,8 +724,12 @@ final class Interpreter {
                     let resource = try require(stream(table, args[0].key()))
                     let info = try require(CGPDFStreamGetDictionary(resource))
                     if has(info, "OC"), try !layerVisible(require(dict(info, "OC"))) { break }
-                    if depth == 0, let corrections, name(info, "Subtype") == "Image" {
-                        corrections.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm))
+                    if name(info, "Subtype") == "Image" {
+                        var mask: CGPDFBoolean = 0
+                        if CGPDFDictionaryGetBoolean(info, "ImageMask", &mask), mask != 0 {
+                            if !state.fillSpace.marks { break }
+                        } else if isNonmarkingSeparation(list(info, "ColorSpace")) { break }
+                        if depth == 0 { corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm)) }
                     }
                     let form = try object(resource, resources, depth)
                     if depth == 0, let movement {
@@ -733,8 +740,8 @@ final class Interpreter {
                 case "BI":
                     try arity(0)
                     guard !inside else { throw PDFUnsupported("inline image in text") }
-                    try inlineImage(&lexer, resources: resources, paint: hiddenAt == nil)
-                    if hiddenAt == nil, depth == 0 {
+                    let marks = try inlineImage(&lexer, resources: resources, paint: hiddenAt == nil)
+                    if marks, hiddenAt == nil, depth == 0 {
                         corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm))
                         movement?.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
                                       matrix: state.ctm, bounds: CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm),
@@ -765,7 +772,7 @@ final class Interpreter {
                 let label = op.count <= 4 ? op : "?"
                 throw PDFUnsupported("#\(ordinal) \(label): \(error)")
             }
-            if depth == 0, let movement, op == "Tj" || op == "TJ", state.textMode != 3, firstGlyph < glyphCount,
+            if depth == 0, let movement, op == "Tj" || op == "TJ", state.affectsPage, firstGlyph < glyphCount,
                state.size > 0, state.horizontal != 0 {
                 // Showing text changes only the translation of the text matrix.
                 let range = firstGlyph..<glyphCount
