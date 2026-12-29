@@ -815,8 +815,8 @@ struct ReaderFileAvailabilityView: View {
         .frame(minWidth: inline ? nil : 500, idealWidth: inline ? nil : 580,
                minHeight: inline ? nil : 390, idealHeight: inline ? nil : 500)
         #endif
-        .onAppear { run { try await refresh(previewUpdate: true) } }
-        .onChange(of: phase) { if phase == .active && !selecting { run { try await refresh() } } }
+        .onAppear { run { try await refresh(previewUpdate: true, reuseVerified: true) } }
+        .onChange(of: phase) { if phase == .active && !selecting { run { try await refresh(reuseVerified: true) } } }
         .onChange(of: cloud.libraryRevision) { if !inline { dismiss() } }
         .onDisappear { work?.cancel() }
         .fileImporter(isPresented: $selecting, allowedContentTypes: ReaderFormat.allCases.map(\.contentType)) { result in
@@ -1031,9 +1031,9 @@ struct ReaderFileAvailabilityView: View {
         }
     }
 
-    private func refresh(search: Bool = false, previewUpdate: Bool = false) async throws {
+    private func refresh(search: Bool = false, previewUpdate: Bool = false, reuseVerified: Bool = false) async throws {
         changedBook = nil
-        let latest = try await ReaderLibrary.shared.fileAvailability(scope, search: search)
+        let latest = try await ReaderLibrary.shared.fileAvailability(scope, search: search, reuseVerified: reuseVerified)
         let editions = latest.ready ? [] : try await ReaderLibrary.shared.offlineEditions(latest)
         try Task.checkCancellation()
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }

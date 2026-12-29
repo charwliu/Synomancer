@@ -913,6 +913,10 @@ struct ReaderLibraryTests {
         try FileManager.default.createDirectory(at: temporary, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temporary) }
 
+        if CommandLine.arguments.dropFirst().first == "--verification-cache" {
+            try await checkVerificationCache(in: temporary)
+            return
+        }
         if CommandLine.arguments.dropFirst().first == "--move-to-trash" {
             let library = ReaderLibrary(root: temporary.appending(path: "Library"))
             let first = temporary.appending(path: "First.pdf")
@@ -43105,6 +43109,56 @@ struct ReaderLibraryTests {
         print("PASS restart", diskStart.duration(to: diskEnd), "corruption fallback, revocation and reauthorization")
         print("PASS 1000 local filenames, eager", start.duration(to: scan), "browse", scan.duration(to: reopen),
               "cached", reopen.duration(to: end), "scope isolation, refresh and revocation")
+    }
+
+    private static func checkVerificationCache(in root: URL) async throws {
+        let fm = FileManager.default
+        let home = root.appending(path: "Library")
+        let shelf = root.appending(path: "Shelf")
+        try fm.createDirectory(at: shelf, withIntermediateDirectories: true)
+        let input = shelf.appending(path: "Source.pdf")
+        try makePDF(input, pages: 2)
+        let setup = ReaderLibrary(root: home)
+        try await setup.linkBookFolder(shelf, writable: true)
+        let listing = try await setup.bookFolderListing()
+        let entry = try expect(listing?.entries.first { $0.filename == "Source.pdf" })
+        let book = try await setup.openBookFolderEntry(entry)
+        let pages = ReaderPDFAnchor.originalPages(count: 2)
+        let edit = try await setup.queuePDFEdit(.rotate([pages[0]], 90), input: input, inserted: nil,
+                                                scope: book.generation, expectedParent: nil, pages: pages)
+        let result = try await setup.commitPDFEdit(edit)
+        precondition(result.selected)
+
+        let library = ReaderLibrary(root: home)
+        func verify(reuse: Bool = true, ready: Bool, hashes: Int) async throws -> ReaderBookFolder.Availability {
+            let before = await library.candidateHashes
+            let report = try await library.fileAvailability(book.generation, reuseVerified: reuse)
+            let count = await library.candidateHashes - before
+            precondition(report.ready == ready && count == hashes, "ready=\(report.ready), hashes=\(count), expected \(hashes)")
+            return report
+        }
+        let initial = try await verify(ready: true, hashes: 2)
+        let revision = try expect(initial.revision?.url)
+        _ = try await verify(ready: true, hashes: 0)
+        _ = try await verify(reuse: false, ready: true, hashes: 2)
+        _ = try await verify(ready: true, hashes: 0)
+
+        // Rewrite a revision in place and restore mtime. The original remains a cache hit.
+        let data = try Data(contentsOf: revision)
+        let date = try expect(fm.attributesOfItem(atPath: revision.path)[.modificationDate] as? Date)
+        let handle = try FileHandle(forWritingTo: revision)
+        try handle.write(contentsOf: Data([data[0] ^ 1]))
+        try handle.close()
+        try fm.setAttributes([.modificationDate: date], ofItemAtPath: revision.path)
+        let changed = try await verify(ready: false, hashes: 1)
+        precondition(changed.revision?.state == .changed)
+        try data.write(to: revision, options: .atomic)
+        _ = try await verify(ready: true, hashes: 1)
+        _ = try await verify(ready: true, hashes: 0)
+        try fm.removeItem(at: input)
+        let missing = try await verify(ready: false, hashes: 0)
+        precondition(missing.original.state == .missing)
+        print("PASS verification cache: cold 2, warm 0, forced 2, revision change 1, replacement 1, missing 0")
     }
 
     private static func checkFolderCoverReuse(in root: URL) async throws {
