@@ -85,8 +85,10 @@ public final class PDFAnnotation: NSObject, NSCopying {
     public var callout: PDFCallout?
     public var stamp: PDFStamp?
     public var signature: PDFSignatureAppearance?
+    public var isHandwrittenSignature: Bool { get }
     public var vertices: [CGPoint]?
     public var shapeStyle: PDFShapeStyle?
+    public var noteStyle: PDFNoteStyle?
     public var penStyle: PDFPenStyle?
     public var underlineStyle: PDFUnderlineStyle?
     public var appearance: PDFAnnotationAppearance?
@@ -98,7 +100,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
 
 #### 外观与几何类型
 
-下列结构体提供与所列字段同名的公开初始化参数。几何采用未旋转的 PDF 页面用户坐标，长度单位为点。引线的点序从箭头尖端指向文字框。签名只表达可见外观，不提供证书签署或验证。
+下列结构体提供与所列字段同名的公开初始化参数。新增的页面几何采用未旋转的 PDF 用户坐标，长度单位为点。已有相对坐标接口保持原义，见下方坐标表。引线的点序从箭头尖端指向文字框。签名只表达可见外观，不提供证书签署或验证。
 
 ```swift
 public struct PDFCallout: Sendable {
@@ -129,6 +131,14 @@ public struct PDFShapeStyle: Sendable {
     public var borderEffect: BorderEffect
     public var cornerRadius: CGFloat
     public var fillOpacity: CGFloat
+    public var hatch: PDFAnnotationHatch
+    public var strokeHidden: Bool
+}
+
+public struct PDFNoteStyle: Sendable {
+    public enum Weight: Sendable { case regular, medium, bold, italic }
+    public var size: CGFloat
+    public var weight: Weight
 }
 
 public struct PDFPenStyle: Sendable {
@@ -162,11 +172,31 @@ public enum PDFAnnotationAppearance {
 | ReaderPDFCalloutAnnotation | `.freeText` | `callout` 与 `textBoxStyle` |
 | ReaderPDFImageOrTypedSignature | `.stamp` | `signature`，手写分笔可用 `.ink` 保存 |
 | ReaderPDFRubberStamp | `.stamp` | `stamp` 与 `stampName` |
-| ReaderPDFStickyNote | `.text` | `iconType`、`isOpen`、`popup` |
+| ReaderPDFStickyNote | `.text` | `iconType`、`isOpen`、`popup`、`noteStyle`，便笺颜色沿用 `color` |
 | ReaderPDFStyledShape | `.square`、`.circle`、`.line` | `shapeStyle`、边框、填充与端点 |
 | ReaderPDFVertexAnnotation | `.polygon`、`.polyLine` | `vertices` 与 `shapeStyle` |
 | ReaderPDFStyledPen | `.ink` | `paths` 与 `penStyle` |
 | ReaderPDFWavyUnderline | `.squiggly` | `quadrilateralPoints` 与 `underlineStyle` |
+
+#### 阅读器与 PDFCore 的交接约定
+
+本节是迁移验收要求。表中能力按实现进度逐项验证，不以 API 声明或能编译代替重开验证。现有 [ReaderPDFMarks](../../Applications/Synomancer/Reader/ReaderPDFMarks.swift) 的书库记录继续可读。Reader 负责工具预设、面板和书库映射，PDFCore 负责类型识别、坐标转换、外观和文件序列化，PDFViewer 负责命中、预览与编辑事务。公开对象与 [PDFReadingAnnotation](Sources/PDFCore/ReadingAnnotation.swift) 共用解析规则，Reader 无需重新解析私有键。
+
+| 输入或输出 | 坐标与转换责任 |
+| --- | --- |
+| `bounds`、`callout` 全部点和正文框、新增 `vertices` 与手写签名分笔、`PDFSnapshotAnnotation` | 未旋转的 PDF 页面用户坐标。手写签名与 Ink 共用一份分笔，访问 `paths` 时转换为相对坐标 |
+| 兼容属性 `startPoint`、`endPoint`、`paths`、`quadrilateralPoints` | 相对 `bounds` 左下角。序列化加一次原点，读回减一次。每组四点按左上、右上、左下、右下保存，保留倾斜与跨行分组 |
+| `PDFViewer` 命中及 `PDFEdit` 编辑动作 | 裁切旋转后左上角为原点的可见页坐标。仅在页面边界使用 `PageGeometry` 正逆变换。缩放和屏幕像素倍率不写入文件 |
+
+同一个 `PDFTextBoxStyle.points` 随容器解释。公开批注与书库快照使用页面用户坐标，编辑动作使用可见页坐标。移动只平移一次，改变尺寸时从拖动前的几何计算，避免连续更新累积误差。不能仅变换外接矩形来代替变换各顶点。跨页复制需独立复制可变路径、边框、弹窗和外观资源，分配新标识，不能让副本的后续修改影响来源。
+
+| 对象 | 面板编辑与保存重开要求 |
+| --- | --- |
+| FreeText 与引出线 | `color` 对应底色，`fontColor` 对应文字，引线颜色取样式的 `border`。保留字号、字体名、对齐、旋转、透明度、虚线与二点或三点引线。只改字体或颜色不能清空 `/CL`。整体替换样式时明确是否含引线，移除引线保留正文框。缺字体时保留原字体名和字号。正文编辑、便笺与 FreeText 独立分派 |
+| 形状与线 | 复用 [PDFAnnotationStroke](Sources/PDFCore/Border.swift) 和 [PDFAnnotationHatch](Sources/PDFCore/AnnotationHatch.swift)。闭合形状支持图案及其 0、45、90、135 度方向，独立于批注旋转。区分保持原填充、清除、设色。隐藏描边写零宽并保留恢复宽度。云线保留强度 0 至 2 和内缩量。矩形与椭圆互换采用一次原位编辑，保留标识、评论与图案。线段和折线的首尾端点分别设置，允许双向箭头 |
+| 便笺与文字标记 | 便笺字号 6 至 48 点，字重与图标、弹窗、打开状态分别保存。历史高亮的同行等高与消缝仅用于显示。命中和选择边框按各组四点处理，不能误选跨行包围框内的其他批注。左侧段落聚合不合并文件中的批注对象 |
+| 图章与签名 | 标准章、图片章及带时间的矢量章保留放置时的内容，重开或旋转不能重新取当前时间。签名仅在 Stamp 或 Ink 上识别，沿用 `isSignatureAnnotation`。新建写 `/SynoSignType 1`，兼容两类的 `/SignType 1`、Stamp 的 `/ReaddleSignType 1` 与 `/Name /Signature`、Ink 的 `/SynomancerSignature 1`。不凭图片或文字外观推断。只有导入外观时仍须能识别签名，只读分类 `isHandwrittenSignature` 与可重建的 `signature` 数据分开。普通图章旋转与签名换色分别走已有动作，保留透明蒙版与共享资源 |
+| 笔迹 | 沿用分笔、线宽、透明度和虚线，保留原有变宽笔迹。压力数据缺失时不得伪造采样或把轮廓重绘成等宽折线。只支持外观保留时，面板只开放能保真的操作 |
 
 #### 调用示例与状态规则
 
@@ -201,6 +231,13 @@ func addCallout(to page: PDFPage) throws {
 优先用引线文本框验证这条路径。保留 `PDFAnnotation(bounds:forType:withProperties:)`、`contents`、`color` 和 `border`，新增的样式只描述额外布局与引线几何。写入时使用 `/Subtype /FreeText`、`/IT /FreeTextCallout`、`/CL` 和 `/LE`。修改正文或拖动折点后，屏幕与保存使用同一份新外观。只修改作者时保留原外观。签名复用现有 `/SynoSignType` 标记，避免增加另一套识别规则。
 
 引线文本框区分正文框和整条批注的 `bounds`。按 [StyledText](Sources/PDFCore/StyledText.swift) 的几何计算，外框应包住正文、引线、箭头两翼及描边，用 `/RD` 记录正文框与外框的差值。折点或端点变更时重新计算 `/Rect` 和外观流的 `/BBox`，同时刷新新旧范围。回归用例包括箭头越过旧边界、不同倍率和跨瓦片显示。
+
+#### 提交边界与验收
+
+- 公开对象的 setter 修改草稿，`validate()` 不改文档。`regenerateAppearance()` 请求重建并报告错误，不能单独产生一次保存或撤销。读回后原值回填不应触发外观重建。字体、填充、文字、描边各自的透明度与整个批注透明度只合成一次。
+- 编辑已有批注按文档修订、页和批注槽位核对目标，保留 `/NM`、回复关系、审阅状态及无关扩展键。槽位不能跨修订复用。拖动和属性预览只刷新新旧范围，结束时一次提交。批注锁定、权限不足、资源损坏或修订过期时保留原件并报告失败。兼容的 `addAnnotation` 无返回值，调用方需核对归属，不能据此判定保存成功。
+- 与阅读器的保存流程共用同一修订。显式保存先提交草稿并等待编辑完成。另存为期间暂停会写回原件的延时任务，取消后恢复，成功后在新文件上继续编辑。导出副本不切换文件或清除原件的未保存状态。只浏览及只做显示修正时不得写回。
+- 首批用偏移裁切框、90 度旋转页及非零批注原点验证引出线。检查改色后引线仍在、撤销后原外观可用、另存重开后折点未漂移。再覆盖同页共享外观的两个图章、仅有外观的第三方签名、无描边图案形状和跨行删除线。对只改作者的样本比较原外观流及资源引用，对拒绝写入和另存样本比较来源文件字节。
 
 逐类验证新建、复制、移动、撤销、重做、保存、重开及再次编辑。用旋转页、偏移裁切框和跨页复制核对几何，对比 MVG 屏幕、打印和第三方阅读器显示结果。现有底层动作或快照支持某种外观，不代表 `PDFAnnotation` 的公开读写与重开已经覆盖。
 
