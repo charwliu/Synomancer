@@ -1057,6 +1057,51 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(ends, [68, 48, 64, 48])
     }
 
+    func testOutlineKerningRangeAndBudget() throws {
+        let xml = """
+        <svg width="100" height="50">
+          <defs><font horiz-adv-x="500"><font-face font-family="Range" units-per-em="1000"/>
+            <glyph unicode="A" glyph-name="a, alias" d="M0 0V500H200V0Z"/>
+            <glyph unicode="B" glyph-name="b" d="M0 0V500H200V0Z"/>
+            <hkern g1="alias" u2="B" k="100"/>
+            <hkern u1="U+0000-10FFFF" u2="U+0041-0042" k="50"/>
+          </font></defs>
+          <text font-family="Range" font-size="40" y="30">ABA</text>
+        </svg>
+        """
+        func build(_ visits: Int) throws -> SVGScene {
+            let doc = try SVGDocument(data: Data(xml.utf8), source: "range.svg", limits: SVGLimits(visits: visits))
+            return try doc.scene(text: SVGHarfBuzzProvider())
+        }
+        let runs = layouts(try build(512)).flatMap(\.text.runs)
+        XCTAssertEqual(runs.map { $0.glyphs[0].advance.x }, [16, 18, 20])
+        XCTAssertThrowsError(try build(100)) { error in
+            guard case SVGError.limitExceeded = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+    }
+
+    func testOutlineKerningSelectors() throws {
+        let drawing = try scene("""
+        <g font-family="Pairs" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Pairs" units-per-em="1000"/>
+              <glyph unicode="A" glyph-name="a" d="M0 0V500H200V0Z"/>
+              <glyph unicode="B" glyph-name="b" d="M0 0V500H200V0Z"/>
+              <glyph unicode="C" glyph-name="c" d="M0 0V500H200V0Z"/>
+              <hkern u1="A, C" u2="U+0042" k="100"/>
+              <hkern g1="b, c" g2="a, c" k="-100"/>
+            </font>
+          </defs>
+          <text x="48" y="26">AB</text>
+          <text x="48" y="58">BC</text>
+          <text x="48" y="90" style="font-feature-settings:'kern' 0">CB</text>
+        </g>
+        """)
+        let runs = layouts(drawing).flatMap(\.text.runs)
+        XCTAssertEqual(runs.map { $0.glyphs[0].advance.x }, [16, 20, 24, 20, 20, 20])
+        XCTAssertEqual(runs.map { $0.runToUser.tx + $0.glyphs[0].position.x }, [30, 46, 26, 50, 28, 48])
+    }
+
     func testOutlineFontStretch() throws {
         let drawing = try scene("""
         <g font-family="Widths" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">

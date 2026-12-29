@@ -78,18 +78,52 @@ struct SVGOutlineFont: FontResources {
             shapes[code] = (width / em, path.map { $0.mapped(scale) })
             if let pair, combinations[pair] == nil { combinations[pair] = code }
             if a["id"] != nil { ids[child] = code }
-            if let name = a["glyph-name"] { names[name] = code }
+            for name in (a["glyph-name"] ?? "").split(separator: ",") {
+                let key = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !key.isEmpty { names[key] = code }
+            }
         }
         guard !shapes.isEmpty else { return nil }
         glyphs = shapes
         alternates = ids
         ligatures = combinations
+        // Resolve both selectors against admitted glyphs. Bound ranges by the
+        // ASCII repertoire before expansion, even for a full Unicode interval.
+        func selected(_ glyphNames: String?, _ unicode: String?) throws -> Set<UInt32> {
+            var result = Set<UInt32>()
+            for item in (glyphNames ?? "").split(separator: ",") {
+                if let code = names[item.trimmingCharacters(in: .whitespacesAndNewlines)] {
+                    result.insert(code)
+                }
+            }
+            for item in (unicode ?? "").split(separator: ",") {
+                let token = item == " " ? " " : item.trimmingCharacters(in: .whitespacesAndNewlines)
+                if token.unicodeScalars.count == 1, let code = token.unicodeScalars.first?.value,
+                   code < 128, shapes[code] != nil {
+                    result.insert(code)
+                } else if let interval = SceneBuilder.scalarRange(token), interval.lowerBound < 128 {
+                    let codes = interval.lowerBound...min(127, interval.upperBound)
+                    try budget.gradients.charge(codes.count)
+                    for code in codes where shapes[code] != nil { result.insert(code) }
+                }
+            }
+            return result
+        }
         var kern = [SIMD2<UInt32>: Double]()
         for child in node.children {
             let entry = source.nodes[child], a = entry.attributes
-            guard entry.name == "hkern", let left = names[a["g1"] ?? ""], let right = names[a["g2"] ?? ""],
-                  let k = Double(a["k"] ?? ""), k.isFinite else { continue }
-            kern[SIMD2(left, right)] = k / em
+            guard entry.name == "hkern", let k = Double(a["k"] ?? ""), k.isFinite else { continue }
+            let left = try selected(a["g1"], a["u1"])
+            guard !left.isEmpty else { continue }
+            let right = try selected(a["g2"], a["u2"])
+            guard !right.isEmpty else { continue }
+            try budget.gradients.charge(left.count * right.count)
+            for first in left {
+                for second in right {
+                    let pair = SIMD2(first, second)
+                    if kern[pair] == nil { kern[pair] = k / em }
+                }
+            }
         }
         pairs = kern
     }
@@ -351,7 +385,7 @@ extension SceneBuilder {
         return try SVGOutlineFont(source, index: index, range: declaration.range, scope: scope, budget: self)
     }
 
-    private static func scalarRange(_ value: String?) -> ClosedRange<UInt32>? {
+    fileprivate static func scalarRange(_ value: String?) -> ClosedRange<UInt32>? {
         guard let value else { return 0...127 }
         guard value.uppercased().hasPrefix("U+") else { return nil }
         let ends = value.dropFirst(2).split(separator: "-", omittingEmptySubsequences: false)

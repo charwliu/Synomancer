@@ -2598,7 +2598,9 @@ extension ResvgSuiteTests {
             // SVGFreeSans regular and bold advances after hkern. Each styled
             // span preserves its leading space after the preceding space.
             let lines: [(Double, Int, Double, Int)] = [
-                (140, 22, 220, 4096 + 4836), (180, 23, 136.752, 5072 + 5334),
+                (140, 22, 220, 4096 + 4836),
+                // SVGFreeSansBold groups ts, sp and an in g1/g2 lists, k=10 each.
+                (180, 23, 136.992, 5072 + 5334 - 3 * 10),
                 (220, 13, 136.336, 5229), (260, 29, 13.984, 12876)
             ]
             for (y, count, start, units) in lines {
@@ -2847,7 +2849,7 @@ extension ResvgSuiteTests {
             // The horizontal path starts at -5, so the start offset is
             // 225 - 206.016 rather than the absolute first glyph position.
             for (original, control) in [
-                (#"x="220" y="180" text-anchor="middle""#, #"x="136.752" y="180" text-anchor="start""#),
+                (#"x="220" y="180" text-anchor="middle""#, #"x="136.992" y="180" text-anchor="start""#),
                 (#"x="220" y="220" text-anchor="end""#, #"x="136.336" y="220" text-anchor="start""#),
                 (##"<tref xlink:href="#tref-internal-reference"/>"##, "end text tref"),
                 (#"text-anchor="end" startOffset="100%""#, #"text-anchor="start" startOffset="18.984""#)

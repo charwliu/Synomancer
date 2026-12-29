@@ -10568,6 +10568,41 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testOutlineKerningPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-family="Pairs" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Pairs" units-per-em="1000"/>
+              <glyph unicode="A" glyph-name="a" d="M0 0V500H200V0Z"/>
+              <glyph unicode="B" glyph-name="b" d="M0 0V500H200V0Z"/>
+              <glyph unicode="C" glyph-name="c" d="M0 0V500H200V0Z"/>
+              <hkern u1="A, C" u2="U+0042" k="100"/>
+              <hkern g1="b, c" g2="a, c" k="-100"/>
+            </font>
+          </defs>
+          <text x="48" y="26">AB</text>
+          <text x="48" y="58">BC</text>
+          <text x="48" y="90" style="font-feature-settings:'kern' 0">CB</text>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "outline kerning selectors")
+        // Pair widths 36, 44 and 40 centered at 48. Each glyph inks 8x20.
+        var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+        for (bottom, starts) in [(26, [30, 46]), (58, [26, 50]), (90, [28, 48])] {
+            for x0 in starts {
+                for y in (bottom - 20)..<bottom {
+                    for x in x0..<(x0 + 8) {
+                        let i = (y * 96 + x) * 4
+                        expected[i + 2] = 128
+                        expected[i + 3] = 128
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(pixels.count, expected.count)
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testOutlineFontStretchPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-family="Widths" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">
