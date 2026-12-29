@@ -112,6 +112,10 @@ for writer in PDFKitReference PDFAPIClient; do
     "$bin/PDFKitReference" "$out/stamp-$writer.edited.pdf" --stamp --verify
 done
 echo "Verified named stamps, comments and escaped names with both readers"
+"$bin/PDFKitReference" "$out/order-system.pdf" --order
+"$bin/PDFAPIClient" "$out/order-system.pdf" --order --verify
+"$bin/PDFAPIClient" "$out/order-client.pdf" --order
+"$bin/PDFKitReference" "$out/order-client.pdf" --order --verify
 "$bin/PDFKitReference" "$out/boxes-system.pdf" --boxes
 "$bin/PDFAPIClient" "$out/boxes-system.pdf" --boxes --verify
 "$bin/PDFAPIClient" "$out/boxes-client.pdf" --boxes

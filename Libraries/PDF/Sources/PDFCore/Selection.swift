@@ -6,18 +6,32 @@ public final class PDFSelection: NSObject, NSCopying {
         let page: PDFPage
         let range: NSRange
     }
-    private(set) var parts: [Part]
+    private var storedParts: [Part]
+    private var pageOrderVersion: UInt64
+    private(set) var parts: [Part] {
+        get {
+            if let document, document.pageOrderVersion != pageOrderVersion {
+                storedParts.removeAll { $0.page.document !== document }
+                storedParts.sort { $0.page.index < $1.page.index }
+                pageOrderVersion = document.pageOrderVersion
+            }
+            return storedParts
+        }
+        set { storedParts = newValue }
+    }
     private(set) weak var document: PDFDocument?
     public var color: PDFAnnotationColor?
 
     public init(document: PDFDocument) {
         self.document = document
-        parts = []
+        storedParts = []
+        pageOrderVersion = document.pageOrderVersion
     }
 
     init(_ parts: [Part]) {
-        self.parts = parts
+        storedParts = parts
         document = parts.first?.page.document
+        pageOrderVersion = parts.first?.page.document?.pageOrderVersion ?? 0
     }
 
     public func copy(with zone: NSZone? = nil) -> Any {

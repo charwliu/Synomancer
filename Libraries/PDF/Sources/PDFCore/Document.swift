@@ -9,6 +9,7 @@ import PDFObjectStore
 public final class PDFDocument {
     public private(set) var documentURL: URL?
     let identity = UUID()
+    private(set) var pageOrderVersion: UInt64 = 0
     private var root: PDFOutline?
     private var loadedOutline = false
     private var replacedOutline = false
@@ -176,6 +177,78 @@ public final class PDFDocument {
         page.document === self ? page.index : NSNotFound
     }
 
+    public func exchangePage(at indexA: Int, withPageAt indexB: Int) {
+        guard indexA != indexB, (0..<pageCount).contains(indexA), (0..<pageCount).contains(indexB) else { return }
+        var order = Array(0..<pageCount)
+        order.swapAt(indexA, indexB)
+        try? organize(order)
+    }
+
+    /// Incremental deletion preserves prior file revisions. Use redaction for sensitive content.
+    public func removePage(at index: Int) {
+        guard pageCount > 1, (0..<pageCount).contains(index) else { return }
+        try? organize((0..<pageCount).filter { $0 != index })
+    }
+
+    private func organize(_ order: [Int]) throws {
+        guard allowsDocumentChanges else { throw PDFReadOnly() }
+        let removing = order.count < pageCount
+        let bytes: Data
+        let deleted: [Int: IndexSet]
+        if removing {
+            // Pruning can change outline ordinals. Apply any pending edits before
+            // the writer removes obsolete destinations, then reload on demand.
+            let dirty = try replacedOutline || root?.changed(in: self) == true
+            let base = try dirty ? PDFEditingDocument.savingOutline(root, in: self, data: source) : source
+            (bytes, deleted) = try PDFEditingDocument.retainingWithLinks(base, pages: order.map { $0 + 1 })
+        } else {
+            bytes = try PDFEditingDocument.reordering(source, pages: order.map { $0 + 1 })
+            deleted = [:]
+        }
+        let snapshot = try PDFReadingSnapshot(data: bytes)
+        guard snapshot.count == order.count else { throw PDFUnsupported("page order") }
+        let indices = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
+        let bindings = try pages.compactMap { old, page -> (Int, PDFPage, CGPDFPage)? in
+            guard let index = indices[old] else { return nil }
+            return (index, page, try snapshot.source(index + 1))
+        }
+        let newLabels = (try? PDFPageLabels.display(in: snapshot.document)) ?? []
+        try Task.checkCancellation()
+
+        // Resolve all old destinations before changing the first page index.
+        for (_, page, _) in bindings {
+            page.remapAnnotations(indices, deleting: deleted[page.index] ?? [])
+        }
+        if removing {
+            root?.owner = nil
+            root = nil
+            loadedOutline = false
+            replacedOutline = false
+            for (old, page) in pages where indices[old] == nil { page.document = nil }
+        } else if let root {
+            var pending = [root]
+            while let node = pending.popLast() {
+                node.navigation.remap(indices)
+                pending.append(contentsOf: node.children)
+            }
+        }
+        pages.removeAll(keepingCapacity: true)
+        for (index, page, ref) in bindings {
+            page.index = index
+            page.ref = ref
+            page.reader = snapshot
+            page.source = bytes
+            pages[index] = page
+        }
+        geometryBase = nil
+        turns.removeAll()
+        boxes.removeAll()
+        pageOrderVersion &+= 1
+        labels = newLabels
+        source = bytes
+        reader = snapshot
+    }
+
     public var string: String? {
         guard allowsCopying else { return nil }
         var result = [String]()
@@ -308,12 +381,12 @@ public enum PDFDisplayBox: Int, Sendable {
 }
 
 public final class PDFPage: NSObject {
-    public private(set) weak var document: PDFDocument?
+    public fileprivate(set) weak var document: PDFDocument?
     fileprivate(set) var reader: PDFReadingSnapshot
     fileprivate var ref: CGPDFPage
     fileprivate(set) var source: Data
     public var displaysAnnotations = true
-    let index: Int
+    fileprivate(set) var index: Int
     var marks: [PDFAnnotation]?
     var removed = [Int]()
 

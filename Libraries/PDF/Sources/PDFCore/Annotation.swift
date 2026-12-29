@@ -875,6 +875,34 @@ extension PDFPage {
         annotation.page = nil
     }
 
+    // Page removal prunes links before pending annotation edits are written.
+    // Original indices refer to the old /Annots array, including popup entries.
+    func remapAnnotations(_ indices: [Int: Int], deleting links: IndexSet) {
+        func surviving(_ i: Int) -> Int? {
+            links.contains(i) ? nil : i - links.count(in: 0..<i)
+        }
+        removed = removed.compactMap(surviving)
+        marks?.removeAll { mark in
+            let prior = mark.original?.index
+            let current = prior.flatMap(surviving)
+            if mark.type == "Link" {
+                if let target = mark.destination?.page, target.document === document, indices[target.index] == nil {
+                    if let current { removed.append(current) }
+                    mark.page = nil
+                    return true
+                }
+                if prior != nil, current == nil {
+                    // A retargeted link may outlive the original destination.
+                    guard mark.action != nil else { mark.page = nil; return true }
+                    mark.original = nil
+                }
+                mark.navigation.remap(indices)
+            }
+            if let current { mark.original?.index = current }
+            return false
+        }
+    }
+
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation]) throws {
         for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
         for mark in marks ?? [] where !mark.isNewWidget && mark.popupOwner == nil {

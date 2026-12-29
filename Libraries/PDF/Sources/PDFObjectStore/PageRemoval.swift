@@ -29,11 +29,12 @@ extension PDFObjectStore {
 
     /// Unlike a single interactive delete, the book journal also prunes
     /// navigation to the discarded pages. Keep all surviving page identities.
-    package func retainPages(_ kept: Set<PDFObjectReference>) throws -> [PDFObjectReference] {
+    package func retainPages(_ kept: Set<PDFObjectReference>) throws
+        -> (pages: [PDFObjectReference], deletedLinks: [PDFObjectReference: IndexSet]) {
         let removed = Set(pages).subtracting(kept)
         guard !kept.isEmpty, kept.count + removed.count == pages.count,
               let root = trailer["Root"], let id = root.reference else { throw PDFObjectError.invalid }
-        if removed.isEmpty { return pages }
+        if removed.isEmpty { return (pages, [:]) }
         var catalog = try dictionary(root)
         guard catalog["StructTreeRoot"] == nil, let tree = catalog["Pages"] else { throw PDFObjectError.unsupported }
         let order = pages.filter(kept.contains)
@@ -51,7 +52,7 @@ extension PDFObjectStore {
         try pruning.pruneForm(&catalog, patch: &patch)
         patch["PageLabels"] = try labelTree(catalog, order: order, duplicateOf: nil)
         try replace(id, with: Self.encode(catalog, replacing: patch))
-        return order
+        return (order, pruning.deletedLinks)
     }
 }
 
@@ -62,6 +63,7 @@ private final class Removal {
     var names = Set<Data>()
     var legacy = Set<String>()
     var visited = Set<Ref>()
+    var deletedLinks = [Ref: IndexSet]()
     var discardedWidgets = Set<Ref>()
     var fieldNodes = Set<Ref>()
     var needsTextAppearance = false
@@ -104,7 +106,7 @@ private final class Removal {
             if let annots = fields["Annots"] {
                 let items = try array(annots)
                 var kept = [Data]()
-                for item in items {
+                for (index, item) in items.enumerated() {
                     try step(depth)
                     let annotation = try store.dictionary(item)
                     guard let kind = annotation["Subtype"]?.name else { throw PDFObjectError.invalid }
@@ -119,7 +121,10 @@ private final class Removal {
                     if kind == "Widget", !needsTextAppearance {
                         needsTextAppearance = try missingTextAppearance(annotation)
                     }
-                    if kind == "Link", try removesLink(annotation) { continue }
+                    if kind == "Link", try removesLink(annotation) {
+                        deletedLinks[ref, default: IndexSet()].insert(index)
+                        continue
+                    }
                     kept.append(item.raw)
                 }
                 if !discarded && kept.count != items.count {

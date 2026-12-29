@@ -69,6 +69,12 @@ extension PDFPage {
         try draw(page, box.box, displaysAnnotations ? .screen : .omitted, context)
     }
 
+    /// Export a fresh one-page graph, including local annotation drafts.
+    public var dataRepresentation: Data? {
+        guard reader.allowsCopying, !reader.document.isEncrypted else { return nil }
+        return try? PDFEditingDocument.exportPages([index + 1], from: drawingRevision().0)
+    }
+
     // Limit the preview to this page so a pending edit elsewhere cannot affect it.
     private func drawingRevision() throws -> (Data, CGPDFDocument) {
         var edits = [PDFEdit]()

@@ -66,6 +66,13 @@ final class NavigationAction {
         original = try value(in: document)
     }
 
+    // Compare edited links against the new page numbers without rewriting
+    // untouched named destinations or changing their fit mode.
+    func remap(_ indices: [Int: Int]) {
+        guard let prior = original, case .page(let number) = prior.link else { return }
+        original = indices[number - 1].map { NavigationValue(link: .page($0 + 1), point: prior.point, zoom: prior.zoom) }
+    }
+
     func value(in document: PDFDocument) throws -> NavigationValue? {
         guard let action else { return nil }
         if let destination {

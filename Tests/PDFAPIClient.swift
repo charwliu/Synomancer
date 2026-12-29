@@ -9,13 +9,13 @@ import PDFCore
 
 // Keep all calls below identical for the system and independent clients.
 @main struct PDFAPIClient {
-    static func fixture(rotation: Int = 90) -> Data {
+    static func fixture(rotation: Int = 90, entries: String = "") -> Data {
         let text = "0 0 5 5 re f 30 27 8 8 re f BT /F 13 Tf 30 90 Td (Alpha beta) Tj 0 -26 Td (Gamma) Tj ET"
         let other = "BT /F 13 Tf 30 90 Td (Delta) Tj ET"
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 200 150] /Resources << /Font << /F 5 0 R >> >> >>",
-            "<< /Type /Page /Parent 2 0 R /CropBox [10 15 190 130] /Rotate \(rotation) /Contents 6 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /CropBox [10 15 190 130] /Rotate \(rotation) /Contents 6 0 R \(entries) >>",
             "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream",
@@ -41,6 +41,74 @@ import PDFCore
         page.draw(with: box, to: context)
         precondition(context.ctm == initial && context.boundingBoxOfClipPath == clip)
         return Data(bytes: context.data!, count: 960 * 240)
+    }
+
+    static func checkPageOrder(_ url: URL, verify: Bool) {
+        let doc = verify ? PDFDocument(url: url)! : PDFDocument(data: fixture(rotation: 0))!
+        if !verify {
+            let first = doc.page(at: 0)!, second = doc.page(at: 1)!
+            let mark = PDFAnnotation(bounds: CGRect(x: 25, y: 38, width: 25, height: 20),
+                                     forType: .square, withProperties: nil)
+            mark.contents = "Draft"
+            first.addAnnotation(mark)
+            first.rotation = 90
+            doc.exchangePage(at: 0, withPageAt: 1)
+            precondition(doc.page(at: 1) === first && doc.page(at: 0) === second)
+            precondition(doc.index(for: first) == 1 && first.annotations.first === mark)
+            let standalone = first.dataRepresentation!
+            let single = PDFDocument(data: standalone)!
+            #if !REFERENCE_PDFKIT
+            precondition(single.page(at: 0)?.annotations.first?.contents == "Draft")
+            precondition(standalone.range(of: Data("(Delta)".utf8)) == nil)
+            #endif
+            precondition(single.pageCount == 1 && single.page(at: 0)?.string?.contains("Alpha") == true)
+            precondition(doc.write(to: url))
+        }
+        let kept = doc.page(at: 1)!
+        precondition(kept.rotation == 90 && kept.annotations.first?.contents == "Draft")
+        precondition(doc.page(at: 0)?.string?.contains("Delta") == true)
+        doc.removePage(at: 0)
+        precondition(doc.pageCount == 1 && doc.page(at: 0) === kept)
+        kept.annotations.first?.contents = "Survivor"
+        let result = PDFDocument(data: doc.dataRepresentation()!)!
+        precondition(result.pageCount == 1 && result.page(at: 0)?.annotations.first?.contents == "Survivor")
+        #if !REFERENCE_PDFKIT
+        let links = PDFDocument(data: fixture(entries: """
+            /Annots [<< /Subtype /Link /Rect [30 30 60 50] /Dest [4 0 R /Fit] >>
+                     << /Subtype /Text /Rect [70 50 90 70] /Contents (Keep) /NM (Original) >>]
+            """))!
+        let page = links.page(at: 0)!, removed = links.page(at: 1)!
+        let link = page.annotations[0], note = page.annotations[1]
+        precondition(link.destination?.page === removed)
+        let root = PDFOutline()
+        for target in [removed, page] {
+            let item = PDFOutline()
+            item.label = target === page ? "Retain" : "Discard"
+            item.destination = PDFDestination(page: target, at: CGPoint(x: 40, y: 40))
+            root.insertChild(item, at: root.numberOfChildren)
+        }
+        links.outlineRoot = root
+        let all = links.selectionForEntireDocument!
+        let selection = links.findString("Alpha", withOptions: []).first!
+        note.contents = "Before removal"
+        links.exchangePage(at: 0, withPageAt: 1)
+        precondition(link.destination?.page === removed && selection.pages.first === page)
+        precondition(all.pages == [removed, page] && all.string?.hasPrefix("Delta") == true)
+        links.removePage(at: 0)
+        precondition(all.pages == [page] && all.string?.contains("Delta") == false)
+        precondition(removed.document == nil && links.index(for: removed) == NSNotFound)
+        precondition(page.annotations.count == 1 && page.annotations.first === note && link.page == nil)
+        precondition(links.outlineRoot?.numberOfChildren == 1)
+        precondition(links.outlineRoot?.child(at: 0)?.destination?.page === page)
+        precondition(links.outlineRoot?.child(at: 0)?.label == "Retain")
+        note.contents = "After removal"
+        let reopened = PDFDocument(data: links.dataRepresentation()!)!
+        precondition(reopened.page(at: 0)?.annotations.first?.contents == "After removal")
+        let before = links.dataRepresentation()!
+        links.removePage(at: 0)
+        links.exchangePage(at: -1, withPageAt: 0)
+        precondition(links.dataRepresentation() == before)
+        #endif
     }
 
     static func checkBoxes(_ url: URL, verify: Bool) {
@@ -499,6 +567,10 @@ import PDFCore
         }
         if args.contains("--stamp") {
             checkStamp(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
+            return
+        }
+        if args.contains("--order") {
+            checkPageOrder(output, verify: args.contains("--verify"))
             return
         }
         if args.contains("--boxes") {

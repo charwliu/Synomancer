@@ -1263,16 +1263,24 @@ public actor PDFEditingDocument {
     /// Keep selected physical pages in source order. This is an incremental
     /// revision and does not erase the removed content from file history.
     public static func retaining(_ data: Data, pages: [Int]) throws -> Data {
+        try retainingWithLinks(data, pages: pages).data
+    }
+
+    static func retainingWithLinks(_ data: Data, pages: [Int]) throws
+        -> (data: Data, deletedLinks: [Int: IndexSet]) {
         let doc = try open(data)
         guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
         let store = try PDFObjectStore(data)
         guard !pages.isEmpty, doc.numberOfPages == store.pages.count, Set(pages).count == pages.count,
               pages.allSatisfy({ (1...doc.numberOfPages).contains($0) }) else { throw PDFUnsupported("page selection") }
         let kept = Set(pages.map { store.pages[$0 - 1] })
-        if kept.count == store.pages.count { return data }
-        let order = try store.retainPages(kept)
+        if kept.count == store.pages.count { return (data, [:]) }
+        let (order, deleted) = try store.retainPages(kept)
         let removed = Set(store.pages).subtracting(kept)
-        return try verifiedOrder(store, doc, order, operation: nil, page: 1, removed: removed)
+        let bytes = try verifiedOrder(store, doc, order, operation: nil, page: 1, removed: removed)
+        var links = [Int: IndexSet]()
+        for (index, ref) in store.pages.enumerated() where deleted[ref] != nil { links[index] = deleted[ref] }
+        return (bytes, links)
     }
 
     /// Match the library's blank-page tool, including media-box origin and rotation.

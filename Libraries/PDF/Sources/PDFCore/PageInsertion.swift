@@ -19,6 +19,10 @@ extension PDFEditingDocument {
     public func exportPages(_ pages: Set<Int>, expected: UUID) throws -> Data {
         guard revision == expected, calculation == nil else { throw PDFUnsupported("stale edit") }
         try Task.checkCancellation()
+        return try Self.exportPages(pages, from: data)
+    }
+
+    static func exportPages(_ pages: Set<Int>, from data: Data) throws -> Data {
         let retained = try Self.retaining(data, pages: pages.sorted())
         let copy = try Self.exportWithTextAppearances(retained)
         let document = try Self.open(copy)
