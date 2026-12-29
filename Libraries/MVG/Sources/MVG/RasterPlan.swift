@@ -363,6 +363,9 @@ extension RasterPlan {
                 // Map values are coordinates. Even a half-LSB rounding error
                 // is magnified by scale before the source is sampled.
                 preciseInputs.insert(pass.map)
+                // A reduced source texel can contain fractional coverage.
+                // Preserve it until the displacement's four taps are mixed.
+                preciseInputs.insert(pass.source)
             case .matrix, .componentTransfer, .gaussian:
                 if preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:

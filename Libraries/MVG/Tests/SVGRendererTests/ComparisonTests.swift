@@ -4139,6 +4139,48 @@ extension ComparisonTests {
         }
     }
 
+    func testReducedCheckerDisplacement() async throws {
+        // A 48x48 checker of opaque red and transparent 3x3 squares.
+        let checker = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAiElEQVR4nO3PIRIAMQDCwP7/0z1bj0huQGBWhXPPuc/Os1+4LqjyAB6R+A7QrohIXBdUeQCPSHwHaFdEJK4LqjyARyS+A7QrIhLXBVUewCMS3wHaFRGJ64IqD+ARie8A7YqIxHVBlQfwiMR3gHZFROK6oMoDeETiO0C7IiJxXVDlATwi8R2g/QPcTHNErQ3KLAAAAABJRU5ErkJggg=="
+        let map = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAABGdBTUEAAYagMeiWXwAAAAxJREFUeJxjaJjJAAACtgEaTN8ZVwAAAABJRU5ErkJggg=="
+        let xml = """
+        <svg width="24" height="24">
+          <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="24" height="24">
+            <feImage href="map.png" result="map"/>
+            <feImage href="checker.png" result="source"/>
+            <feDisplacementMap in="source" in2="map" scale="64" xChannelSelector="R" yChannelSelector="G"/>
+          </filter>
+          <rect width="24" height="24" filter="url(#f)"/>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "test.svg", limits: SVGLimits())
+        let drawing = try doc.scene(resources: [
+            "checker.png": SVGResource(bytes: try XCTUnwrap(Data(base64Encoded: checker)), revision: "1"),
+            "map.png": SVGResource(bytes: try XCTUnwrap(Data(base64Encoded: map)), revision: "1")
+        ], text: SVGHarfBuzzProvider())
+        let actual = try await compare(drawing, label: "reduced-checker")
+        // Integrate the 2x2 footprint, then interpolate at (x + 32/255, y + 6.4).
+        func tap(_ x: Int, _ y: Int) -> Double {
+            guard x < 24, y < 24 else { return 0 }
+            var sum = 0.0
+            for j in 0...1 {
+                for i in 0...1 where ((2*x+i)/3 + (2*y+j)/3).isMultiple(of: 2) { sum += 0.25 }
+            }
+            return sum
+        }
+        var mismatches = 0
+        for y in 0..<24 {
+            for x in 0..<24 {
+                func row(_ j: Int) -> Double { 223 * tap(x, j) + 32 * tap(x + 1, j) }
+                let a = UInt8((0.6 * row(y + 6) + 0.4 * row(y + 7)).rounded())
+                let index = 4 * (24 * y + x)
+                if !actual[index..<index+4].elementsEqual([a, 0, 0, a]) { mismatches += 1 }
+            }
+        }
+        XCTAssertEqual(Array(actual.prefix(4)), [194, 0, 0, 194])
+        XCTAssertEqual(mismatches, 0)
+    }
+
     func testLinearPNGDisplacementCoordinates() async throws {
         // External 1x1 PNGs with gAMA=100000, straight R=128, G=153.
         // The selected RGB components must be independent of map opacity.

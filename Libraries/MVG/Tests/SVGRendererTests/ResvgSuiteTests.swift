@@ -1,5 +1,5 @@
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 @_spi(FontTables) import GraphicsCoreHB
 import ImageIO
 import Metal
@@ -1961,6 +1961,57 @@ extension ResvgSuiteTests {
         FileHandle.standardOutput.write(line)
     }
 
+    // Additional checks only. The unmodified full PNG comparison still includes
+    // the overlay and labels, and uses the same acceptance thresholds.
+    private func checkW3CDisplacement(_ pixels: [UInt8], resources: [String: SVGResource]) throws {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C displacement size") }
+        func checker(_ x: Int, _ y: Int) -> SIMD4<Double> {
+            guard (0..<128).contains(x), (0..<128).contains(y) else { return .zero }
+            // The 256px source has aligned 16px squares. Every 2x2 footprint
+            // is constant, so the reduced checker is exactly 8px per square.
+            let value = (x / 8 + y / 8).isMultiple(of: 2) ? 255.0 : 0
+            return SIMD4(value, value, value, 255)
+        }
+        let angle = 20 * Double.pi / 180
+        for (name, top) in [("rotate20", 15), ("sphere", 200)] {
+            let data = try XCTUnwrap(resources["images/\(name).png"]?.bytes)
+            let id = try ImageID(scope: .zero, key: name, revision: 1)
+            let map = try XCTUnwrap(RasterDecoder.linearPNG(data, id: id, maxPixels: 128 * 128))
+            guard map.width == 128, map.height == 128 else { return XCTFail("unexpected map size") }
+            var peak = 0, checked = 0
+            for y in 0..<128 {
+                for x in 0..<128 {
+                    if top == 15 {
+                        if y < 97 {
+                            let k = 4 * ((y + 15) * 480 + x + 15)
+                            let texel = checker(x, y)
+                            for c in 0..<4 { peak = max(peak, abs(Int(pixels[k+c]) - Int(texel[c]))) }
+                        }
+                        // The top result includes an independent rotated blue square.
+                        let dx = Double(x) - 63.5, dy = Double(y) - 63.5
+                        if abs(dx*cos(angle) + dy*sin(angle)) < 33 &&
+                           abs(dy*cos(angle) - dx*sin(angle)) < 33 { continue }
+                    }
+                    let i = 4 * (y * 128 + x)
+                    let u = Double(x) + 64 * (Double(map.bytes[i]) / 255 - 0.5)
+                    let v = Double(y) + 64 * (Double(map.bytes[i+1]) / 255 - 0.5)
+                    let a = Int(floor(u)), b = Int(floor(v))
+                    let fx = u - floor(u), fy = v - floor(v)
+                    let upper = checker(a, b) * (1 - fx) + checker(a+1, b) * fx
+                    let lower = checker(a, b+1) * (1 - fx) + checker(a+1, b+1) * fx
+                    let expected = upper * (1 - fy) + lower * fy
+                    let j = 4 * ((top + y) * 480 + 301 + x)
+                    for c in 0..<4 {
+                        peak = max(peak, abs(Int(pixels[j+c]) - Int(expected[c].rounded())))
+                    }
+                    checked += 1
+                }
+            }
+            print("W3C displacement \(name) checked=\(checked) peak=\(peak)")
+            XCTAssertLessThanOrEqual(peak, 1, name)
+        }
+    }
+
     func testW3CStaticImages() async throws {
         guard let path = ProcessInfo.processInfo.environment["MVG_W3C_MANIFEST"] else {
             throw XCTSkip("External W3C suite requires Tests/run-w3c-svg.py")
@@ -2006,6 +2057,9 @@ extension ResvgSuiteTests {
                 try Task.checkCancellation()
                 try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
+            }
+            if name == "filters-displace-01-f.svg" {
+                try checkW3CDisplacement(bytes, resources: resources)
             }
             do {
                 let hidden = try document.scene(
