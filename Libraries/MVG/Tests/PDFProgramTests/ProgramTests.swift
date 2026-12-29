@@ -1728,6 +1728,64 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try CIDEncoding(Data("/GBK-EUC-H usecmap 1 begincodespacerange <81> <81> endcodespacerange".utf8)))
     }
 
+    @MainActor func testPartialToUnicodeRoundTrip() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        var gids = [String](repeating: "0000", count: 4560)
+        gids[4559] = "0024"
+        gids[3795] = "0025"
+        let hex = gids.joined() + ">"
+        func sample(_ encoding: String, _ first: String, _ second: String, collection: String = "GB1",
+                    child: String = "/UniGB-UTF8-H usecmap 1 begincidchar <f0a08287> 4559 endcidchar") -> Data {
+            let resource = encoding == "child" ? "13 0 R" : "/" + encoding
+            let unicode = "1 beginbfchar <\(second)> <0058> endbfchar"
+            return fixture("BT /T 10 Tf 42 54 Td <\(first)\(second)> Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type0 /BaseFont /ArialMT /Encoding \(resource) /ToUnicode 12 0 R
+                    /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ArialMT /DW 600 /CIDToGIDMap 11 0 R
+                    /CIDSystemInfo << /Registry (Adobe) /Ordering (\(collection)) /Supplement 5 >>
+                    /FontDescriptor << /Type /FontDescriptor /FontName /ArialMT /Flags 4 /FontBBox [-665 -325 2000 1040]
+                    /ItalicAngle 0 /Ascent 905 /Descent -212 /CapHeight 716 /StemV 80 /FontFile2 7 0 R >> >>] >>
+                    """,
+                    "<< /Filter /ASCIIHexDecode /Length \(hex.utf8.count) >>\nstream\n\(hex)\nendstream",
+                    "<< /Length \(unicode.utf8.count) >>\nstream\n\(unicode)\nendstream",
+                    "<< /Length \(child.utf8.count) >>\nstream\n\(child)\nendstream"
+                ])
+        }
+        for (key, a, b, first) in [("Identity-H", "11cf", "0ed3", "中"), ("GBK-EUC-H", "d6d0", "cec4", "中"),
+                                   ("UniGB-UCS2-V", "4e2d", "6587", "中"), ("child", "f0a08287", "e69687", "𠂇")] {
+            let data = sample(key, a, b)
+            let original = first + "X"
+            let reader = try PDFReadingDocument(data: data)
+            let hits = try await reader.find(original)
+            XCTAssertEqual(hits.count, 1, key)
+            let editor = try PDFEditingDocument(data: data)
+            let runs = try await editor.bodyRuns(page: 1)
+            XCTAssertEqual(runs.map(\.text), [original], key)
+            try await editor.correct(XCTUnwrap(runs.first), text: "X" + first)
+            let saved = await editor.data
+            XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [37, 36], key)
+            XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "X" + first, key)
+            let reopened = try PDFEditingDocument(data: saved)
+            let edited = try await reopened.bodyRuns(page: 1)
+            try await reopened.correct(XCTUnwrap(edited.first), text: original)
+            let again = await reopened.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: again).text(1).text, original, key)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("partial-\(key).pdf"))
+            }
+        }
+        let unknown = sample("Identity-H", "11cf", "0ed3", collection: "Identity")
+        let missing = sample("child", "41", "42", child: """
+            1 begincodespacerange <41> <42> endcodespacerange
+            1 beginnotdefchar <41> 4559 endnotdefchar
+            1 begincidchar <42> 3795 endcidchar
+            """)
+        for data in [unknown, missing] {
+            XCTAssertFalse(try PDFReadingSnapshot(data: data).text(1).text.contains("中"))
+        }
+    }
+
     @MainActor func testPredefinedCIDEditingWithoutToUnicode() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         // Synthetic subset maps the two Chinese CIDs to distinct known outlines.

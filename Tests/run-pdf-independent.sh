@@ -316,13 +316,19 @@ if shutil.which("pdftotext"):
     direct = Path(sys.argv[1]) / "direct-unicode.pdf"
     assert subprocess.check_output(["pdftotext", "-enc", "UTF-8", str(direct), "-"]).strip() == "文中".encode()
     print("Verified inherited and named ToUnicode CMap extraction with Poppler")
-    for filename, expected in (("utf-inherited.pdf", "文𠂇"), ("wide-cmap.pdf", "😀ECBA")):
+    for filename, expected in (("utf-inherited.pdf", "文𠂇"), ("wide-cmap.pdf", "😀ECBA"),
+                               ("partial-child.pdf", "X𠂇")):
         # Some versions diagnose source codes longer than two bytes in ToUnicode.
         result = subprocess.run(["pdftotext", "-enc", "UTF-8", str(Path(sys.argv[1]) / filename), "-"],
                                 check=True, capture_output=True)
         assert result.stdout.strip() == expected.encode("utf-8"), (filename, result.stdout)
         if result.stderr:
             print(filename, "Poppler diagnostics:", len(result.stderr.splitlines()), result.stderr.splitlines()[0])
+    for key in ("Identity-H", "GBK-EUC-H", "UniGB-UCS2-V"):
+        path = Path(sys.argv[1]) / f"partial-{key}.pdf"
+        result = subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"], check=True, capture_output=True)
+        assert result.stdout.strip() == "X中".encode() and not result.stderr, (key, result.stdout, result.stderr)
+    print("Verified edited partial ToUnicode extraction with Poppler")
     print("Verified edited wide CMap extraction with Poppler")
     for encoding in ("UniGB-UCS2-H", "UniGB-UCS2-V", "GBK-EUC-H", "GBK2K-H", "Identity-H"):
         path = Path(sys.argv[1]) / f"named-{encoding}.pdf"
@@ -514,6 +520,29 @@ for entry in (b"<9141> 36", b"<92318131> 37", b"<9342> 38", b"<9241> 39"):
 content = b" ".join(decoded(path, ref) for ref in page["contents"])
 assert b"<9241923181319141> Tj" in content
 print("Verified rectangular CMap prefixes, inherited CIDs and edited source bytes")
+
+# Check explicit overrides and recovered text in the actual font resource,
+# independently of marked-content ActualText and the PDFCore reader.
+for name, first, second in (("Identity-H", b"11CF", b"0ED3"), ("GBK-EUC-H", b"D6D0", b"CEC4"),
+                            ("UniGB-UCS2-V", b"4E2D", b"6587"), ("child", b"F0A08287", b"E69687")):
+    path = Path(sys.argv[1]) / f"partial-{name}.pdf"
+    doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+    page, = doc["pages"]
+    objects = doc["qpdf"][1]
+    ref = objects["obj:" + page["object"]]["value"]["/Resources"]["/Font"]["/T"]
+    font = objects["obj:" + ref]["value"]
+    entries = decoded(path, font["/ToUnicode"]).splitlines()
+    value = b"D840DC87" if name == "child" else b"4E2D"
+    assert b"<%s> <%s>" % (first, value) in entries, name
+    assert b"<%s> <0058>" % second in entries, name
+    if name == "child":
+        # Unused 中 and the edited 𠂇 share CID 4559. Flattening must
+        # retain both source spellings even when only one occurs on the page.
+        assert b"<E4B880> <E4B8BF> <4E00>" in entries, name
+        assert b"<F0A08287> 4559" in decoded(path, font["/Encoding"]).splitlines(), name
+    content = b" ".join(decoded(path, item) for item in page["contents"])
+    assert b"<%s%s>" % (second, first) in content, name
+print("Verified partial ToUnicode recovery, explicit overrides and saved source bytes")
 
 # Inspect exact source bytes independently of PDFCore's own decoder. A
 # single-byte 41 and three-byte 000041 have distinct glyphs and text.

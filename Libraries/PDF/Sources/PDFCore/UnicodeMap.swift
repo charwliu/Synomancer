@@ -141,7 +141,10 @@ extension PageFont {
                 layers = try CMapLayer.resolve(require(stream(root, "ToUnicode")))
             }
             let map = try UnicodeMap(layers: layers, width: simple ? 1 : cidEncoding == nil ? 2 : 0)
-            inheritedUnicode = map.inherited
+            if let collection = cidCollection, cidEncoding?.sourceEncoding == nil {
+                supplementalCIDs = try PredefinedCMap.unicode(collection)
+            }
+            inheritedUnicode = map.inherited || (cidEncoding?.inherited == true && cidEncoding?.sourceEncoding != nil)
             unicode = map.values
         } else if let collection = cidCollection {
             if let encoding = cidEncoding, let source = encoding.sourceEncoding {
@@ -169,6 +172,32 @@ extension PageFont {
 
     func text(_ code: Int) -> String? {
         if let value = unicode?[code] { return value }
-        return simple ? decodedCharacter(code) : nil
+        if simple { return decodedCharacter(code) }
+
+        // A partial ToUnicode overrides individual source codes. Only
+        // ordinary mappings can supply missing text, never .notdef ranges
+        // or the implicit CID 0 for an unassigned code.
+        let cid: Int
+        if let mapped = cidEncoding?.cids[code] {
+            cid = mapped
+        } else if cidEncoding == nil || cidEncoding?.identity == true {
+            cid = code
+        } else {
+            return nil
+        }
+        guard cid != 0 else { return nil }
+        let value: String?
+        if let source = cidEncoding?.sourceEncoding {
+            value = source.text(code)
+        } else {
+            value = supplementalCIDs?[cid]
+        }
+        // Keep the explicit alphabet intact. Materialize only encountered
+        // gaps so edits also work in readers that require a complete map.
+        if let value, let count = unicode?.count, count < 262_144 {
+            unicode?[code] = value
+            inheritedUnicode = true
+        }
+        return value
     }
 }

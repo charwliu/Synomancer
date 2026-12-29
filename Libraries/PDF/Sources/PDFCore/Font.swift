@@ -23,6 +23,7 @@ final class PageFont {
     var inheritedUnicode = false
     var systemInfo = "<< /Registry (Adobe) /Ordering (Identity) /Supplement 0 >>"
     var unicode: [Int: String]?
+    var supplementalCIDs: [Int: String]?
     var encoding = String.Encoding.windowsCP1252
     var outlines = [Int: (GlyphID, [PathElement2D])]()
     let metrics: FontMetrics

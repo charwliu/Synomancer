@@ -141,7 +141,16 @@ extension PDFObjectStore {
             "<\(font.encodedHex($0.lowerBound))> <\(font.encodedHex($0.upperBound))>"
         }
         if unicode {
-            let values = try require(font.unicode)
+            var values = try require(font.unicode)
+            // Flattening the encoding drops its Unicode base. Preserve even
+            // unused source codes for subsequent edits and hidden layers.
+            if let encoding = font.cidEncoding, encoding.inherited, let source = encoding.sourceEncoding {
+                for (code, cid) in encoding.cids where cid != 0 && values[code] == nil {
+                    guard let text = source.text(code) else { continue }
+                    guard values.count < 262_144 else { throw PDFUnsupported("ToUnicode entry limit") }
+                    values[code] = text
+                }
+            }
             try mappings("bf", values.sorted { $0.key < $1.key }, follows: { a, b in
                 // Leave ligatures and surrogate pairs explicit. Avoid relying
                 // on readers carrying increments into the preceding byte.
