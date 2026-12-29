@@ -44180,7 +44180,49 @@ extension ReaderLibraryTests {
         print("PASS independent knowledge and PARA sidebar entries, rename, archive, restore and removal")
     }
 
+    private static func checkBatchBookActions() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = ReaderLibrary(root: root)
+        let scope = try await library.researchLocation().scope
+        var books = [ReaderBookGeneration]()
+        for count in 1...3 {
+            let file = root.appending(path: "Batch-\(count).pdf")
+            try makePDF(file, pages: count)
+            let book = try await library.importBook(from: file)
+            books.append(book.generation)
+        }
+        try await library.setStatus(.finished, for: [books[0]], scope: scope)
+        let before = try await library.snapshot().books.first { $0.generation == books[0] }
+        try await library.setStatus(.finished, for: books, scope: scope)
+        let after = try await library.snapshot().books
+        precondition(after.count == 3 && after.allSatisfy { $0.status == .finished })
+        precondition(after.first { $0.generation == books[0] }?.manualStatusRevision == before?.manualStatusRevision)
+        let stale = ReaderBookGeneration(bookID: books[2].bookID, number: books[2].number + 1)
+        do {
+            try await library.setStatus(.reading, for: [books[0], stale], scope: scope)
+            preconditionFailure("Partial batch status write")
+        } catch ReaderFailure.missingBook {}
+        let unchanged = try await library.snapshot().books
+        precondition(unchanged.allSatisfy { $0.status == .finished })
+        let group = try await library.addBooksToPARA([books[1]], scope: scope, category: .area, groupID: nil, name: "Batch")
+        let saved = try await library.addBooksToPARA(books + books, scope: scope, category: .area, groupID: group.id, name: "Batch")
+        precondition(saved.members == [1, 0, 2].map { .book(books[$0]) })
+        let repeated = try await library.addBooksToPARA(books, scope: scope, category: .area, groupID: group.id, name: "Batch")
+        precondition(repeated == saved)
+        var archive = saved
+        archive.details.archived = true
+        try await library.savePARA(scope: scope, group: archive, expected: saved.details.version)
+        do {
+            try await library.addBooksToPARA(books, scope: scope, category: .area, groupID: group.id, name: "Batch")
+            preconditionFailure("Archived group accepted a batch")
+        } catch is ReaderKnowledgeError {}
+        print("PASS batch status, rollback, ordered PARA adds, duplicates and archives")
+    }
+
     private static func checkPARA() async throws {
+        try await checkBatchBookActions()
         try await checkOrganizationSidebar()
         try await checkPARAEditorExit()
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

@@ -402,6 +402,8 @@ struct ReaderLibraryView: View {
     @State private var selectingBooks = false
     @State private var selectedBooks: Set<String> = []
     @State private var selectionRange: ReaderSelectionRange?
+    @State private var newBatchGroup: ReaderPARA.Category?
+    @State private var batchGroupName = ""
     @State private var pdfScriptRequest: ReaderPDFScriptRequest?
     @State private var query = ""
     @AppStorage("readerLibraryGrid") private var thumbnails = true
@@ -1980,6 +1982,68 @@ struct ReaderLibraryView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+        .onChange(of: selectedBooks) { newBatchGroup = nil }
+        .alert("新建\(newBatchGroup?.label ?? "分组")", isPresented: Binding(
+            get: { newBatchGroup != nil }, set: { if !$0 { newBatchGroup = nil } }
+        ), presenting: newBatchGroup) { category in
+            TextField("分组名称", text: $batchGroupName)
+            Button("创建并加入") {
+                addSelection(books, to: category, groupID: nil, name: batchGroupName)
+            }.disabled(batchGroupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func applySelection(_ books: [ReaderBook], sync: Bool,
+                                action: @escaping @Sendable (ReaderLibrary, UUID, [ReaderBookGeneration]) async throws -> Void) {
+        guard let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else { return }
+        let selection = books.filter { selectedBooks.contains($0.id) }.map(\.generation)
+        guard !selection.isEmpty, selection.count == selectedBooks.count else { return }
+        perform(sync: sync) {
+            let scope = try await library.researchLocation().scope
+            guard account == cloud.libraryRevision else { return }
+            try await action(library, scope, selection)
+        }
+    }
+
+    private func addSelection(_ books: [ReaderBook], to category: ReaderPARA.Category, groupID: UUID?, name: String) {
+        applySelection(books, sync: false) { library, scope, selection in
+            try await library.addBooksToPARA(selection, scope: scope, category: category, groupID: groupID, name: name)
+        }
+    }
+
+    @ViewBuilder
+    private func batchOrganizationMenus(_ books: [ReaderBook]) -> some View {
+        let selection = books.filter { selectedBooks.contains($0.id) }
+        let unavailable = selection.isEmpty || snapshotLibrary == nil || snapshotRevision != cloud.libraryRevision
+        Menu("阅读状态") {
+            ForEach(ReaderStatus.allCases) { status in
+                let current = selection.allSatisfy { $0.status == status }
+                Button {
+                    applySelection(books, sync: true) { library, scope, generations in
+                        try await library.setStatus(status, for: generations, scope: scope)
+                    }
+                } label: {
+                    if current { Label(status.name, systemImage: "checkmark") }
+                    else { Text(status.name) }
+                }.disabled(current)
+            }
+        }.disabled(unavailable)
+        Menu("加入 PARA 分组") {
+            ForEach(ReaderPARA.Category.allCases, id: \.self) { category in
+                Section(category.label) {
+                    ForEach(organization.groups[category] ?? []) { group in
+                        Button(group.name) {
+                            addSelection(books, to: category, groupID: group.id, name: group.name)
+                        }
+                    }
+                    Button("新建\(category.label)…", systemImage: "plus") {
+                        batchGroupName = ""
+                        newBatchGroup = category
+                    }
+                }
+            }
+        }.disabled(unavailable || selection.contains { $0.requiresPassword || $0.pdfEncrypted == true })
     }
 
     @ViewBuilder
@@ -1993,6 +2057,7 @@ struct ReaderLibraryView: View {
             Text("\(selectedBooks.count) / \(books.count)").monospacedDigit().foregroundStyle(.secondary)
         }
         if filter != .deleted {
+            batchOrganizationMenus(books)
             Button {
                 runPDFScript(on: pdfs)
             } label: {

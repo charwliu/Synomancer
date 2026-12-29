@@ -3553,6 +3553,20 @@ actor ReaderLibrary {
         try changeBook(bookID, expectedGeneration: expectedGeneration) { try $0.markStatus(status) }
     }
 
+    func setStatus(_ status: ReaderStatus, for books: [ReaderBookGeneration], scope: UUID) throws {
+        let database = try knowledgeDatabase(scope)
+        try database.transaction {
+            for generation in books {
+                let id = generation.bookID
+                guard var book = try database.read(.book, id: id, as: ReaderBook.self),
+                      book.generation == generation, book.removedAt == nil else { throw ReaderFailure.missingBook }
+                guard book.status != status else { continue }
+                try book.markStatus(status)
+                try database.save(book, kind: .book, id: id)
+            }
+        }
+    }
+
     func setRemoved(_ removed: Bool, for bookID: String) throws {
         try setRemoved(removed, for: [bookID])
     }
@@ -8289,6 +8303,29 @@ extension ReaderLibrary {
         guard current == preview else { throw ReaderKnowledgeError("材料清单已变化，请重新预览后导出。") }
         try Task.checkCancellation()
         return try current.json()
+    }
+
+    @discardableResult
+    func addBooksToPARA(_ books: [ReaderBookGeneration], scope: UUID, category: ReaderPARA.Category,
+                        groupID: UUID?, name: String) throws -> ReaderPARA.Group {
+        guard !books.isEmpty else { throw ReaderFailure.missingBook }
+        let db = try knowledgeDatabase(scope)
+        var group: ReaderPARA.Group
+        if let groupID {
+            guard let current = try db.paraGroups().first(where: { $0.id == groupID }),
+                  current.details.category == category, current.details.name == name, !current.details.archived else {
+                throw ReaderKnowledgeError("分组已变化，请刷新后重试。")
+            }
+            group = current
+        } else {
+            group = .init(details: .init(id: UUID(), category: category, name: name))
+        }
+        let expected = groupID == nil ? nil : group.details.version
+        var existing = Set(group.members)
+        let additions = books.map(ReaderPARA.Member.book).filter { existing.insert($0).inserted }
+        guard !additions.isEmpty else { return group }
+        group.members.append(contentsOf: additions)
+        return try savePARA(scope: scope, group: group, expected: expected)
     }
 
     @discardableResult
