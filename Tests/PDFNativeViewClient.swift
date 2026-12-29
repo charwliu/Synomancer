@@ -27,6 +27,15 @@ extension Overlays: PDFPageOverlayViewProvider {}
 #endif
 
 @MainActor private final class NativeReader: PDFView {
+    #if !REFERENCE_PDFKIT
+    var postCount = 0
+    override func drawPagePost(_ page: PDFPage, to context: CGContext) {
+        postCount += 1
+        super.drawPagePost(page, to: context)
+        context.setFillColor(red: 0, green: 1, blue: 0, alpha: 1)
+        context.fill(convert(CGRect(x: 25, y: 75, width: 8, height: 8), from: page))
+    }
+    #endif
     nonisolated override func draw(_ page: PDFPage, to context: CGContext) {
         page.draw(with: .cropBox, to: context)
     }
@@ -40,6 +49,24 @@ extension Overlays: PDFPageOverlayViewProvider {}
 
 @MainActor private final class LinkListener: NSObject, PDFViewDelegate {
     var last: URL?
+    var restrictScale = false
+    var proposed: CGFloat = 0
+    var requests = [String]()
+    nonisolated func pdfViewWillChangeScaleFactor(_ sender: PDFView, toScale value: CGFloat) -> CGFloat {
+        MainActor.assumeIsolated {
+            proposed = value
+            return restrictScale ? 1.35 : value
+        }
+    }
+    nonisolated func pdfViewPerformGo(toPage sender: PDFView) {
+        MainActor.assumeIsolated { requests.append("go") }
+    }
+    nonisolated func pdfViewPerformFind(_ sender: PDFView) {
+        MainActor.assumeIsolated { requests.append("find") }
+    }
+    nonisolated func pdfViewPerformPrint(_ sender: PDFView) {
+        MainActor.assumeIsolated { requests.append("print") }
+    }
     nonisolated func pdfViewOpenPDF(_ sender: PDFView, forRemoteGoToAction action: PDFActionRemoteGoTo) {
         let url = action.url
         MainActor.assumeIsolated { last = url }
@@ -188,8 +215,83 @@ extension Overlays: PDFPageOverlayViewProvider {}
         }
     }
 
+    @MainActor static func checkRows() {
+        let source = PDFDocument()
+        for (i, width) in [110, 150, 210, 240, 130].enumerated() {
+            let page = PDFPage()
+            let rect = CGRect(x: 0, y: 0, width: CGFloat(width) + 0.25, height: CGFloat(300 - i * 20) + 0.125)
+            page.setBounds(rect, for: .mediaBox)
+            page.setBounds(rect, for: .cropBox)
+            page.rotation = i == 1 ? 90 : 0
+            source.insert(page, at: i)
+        }
+        let doc = PDFDocument(data: source.dataRepresentation()!)!
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 760, height: 600))
+        view.document = doc
+        view.displayBox = .mediaBox
+        view.pageBreakMargins = NSEdgeInsets(top: 2, left: 3, bottom: 5, right: 7)
+        for direction: PDFDisplayDirection in [.vertical, .horizontal] {
+            view.displayDirection = direction
+            for mode: PDFDisplayMode in [.singlePage, .singlePageContinuous, .twoUp, .twoUpContinuous] {
+                view.displayMode = mode
+                for book in [false, true] where !book || mode.rawValue > 1 {
+                    view.displaysAsBook = book
+                    for breaks in [false, true] {
+                        view.displaysPageBreaks = breaks
+                        for zoom: CGFloat in [1, 1.5] {
+                            view.scaleFactor = zoom
+                            view.layoutDocumentView()
+                            let sizes = (0..<doc.pageCount).map { i in
+                                let size = view.rowSize(for: doc.page(at: i)!)
+                                return "\(size.width)x\(size.height)"
+                            }
+                            print(direction.rawValue, mode.rawValue, book, breaks, zoom, sizes.joined(separator: " "),
+                                  String(format: "%.8f", view.scaleFactorForSizeToFit))
+                        }
+                    }
+                }
+            }
+        }
+        view.displayDirection = .vertical
+        view.displayMode = .singlePage
+        let listener = LinkListener()
+        view.delegate = listener
+        listener.restrictScale = true
+        view.scaleFactor = 2
+        precondition(listener.proposed == 2 && view.scaleFactor == 1.35)
+        view.zoomIn(nil)
+        precondition(abs(listener.proposed - 1.60542) < 0.00001 && view.scaleFactor == 1.35)
+        view.zoomOut(nil)
+        precondition(abs(listener.proposed - 1.35 / 1.1892) < 0.00001 && view.scaleFactor == 1.35)
+        view.autoScales = true
+        precondition(abs(listener.proposed - view.scaleFactorForSizeToFit) < 0.00001 && view.scaleFactor == 1.35)
+        for name: PDFActionNamedName in [.goToPage, .find, .print] { view.perform(PDFActionNamed(name: name)) }
+        precondition(listener.requests == ["go", "find", "print"])
+        view.delegate = nil
+        view.autoScales = false
+        view.displayBox = .cropBox
+        view.displaysAsBook = true
+        view.displaysPageBreaks = true
+        view.pageBreakMargins = NSEdgeInsets(top: 4, left: 4, bottom: 4, right: 4)
+        for file in CommandLine.arguments.dropFirst(2) {
+            let sample = PDFDocument(url: URL(fileURLWithPath: file))!
+            view.document = sample
+            for mode: PDFDisplayMode in [.singlePage, .singlePageContinuous, .twoUp, .twoUpContinuous] {
+                view.displayMode = mode
+                view.scaleFactor = 1.25
+                view.layoutDocumentView()
+                for index in 0..<sample.pageCount {
+                    let size = view.rowSize(for: sample.page(at: index)!)
+                    print("sample", sample.pageCount, mode.rawValue, index,
+                          String(format: "%.6f %.6f", size.width, size.height))
+                }
+            }
+        }
+    }
+
     @MainActor static func main() {
         _ = NSApplication.shared
+        if CommandLine.arguments.contains("--rows") { checkRows(); return }
         checkReset()
         let doc = PDFDocument()
         for angle in [0, 90, 180, 270] {
@@ -257,6 +359,8 @@ extension Overlays: PDFPageOverlayViewProvider {}
         surface.draw(surface.bounds)
         NSGraphicsContext.restoreGraphicsState()
         let rgba = ctx.data!.assumingMemoryBound(to: UInt8.self)
+        let green = (0..<(416 * 300)).filter { rgba[4 * $0 + 1] > 240 && rgba[4 * $0] < 16 }.count
+        precondition(view.postCount > 0 && (80...110).contains(green), "post-page drawing failed")
         let red = (0..<(416 * 300)).filter { rgba[4 * $0] > 240 && rgba[4 * $0 + 2] < 16 }.count
         precondition((1300...1700).contains(red), "unexpected overlay area \(red)")
         precondition(provider.mounted == [ObjectIdentifier(doc.page(at: 3)!)] && provider.removed >= 3)

@@ -26,7 +26,17 @@ extension Notification.Name {
 @MainActor @objc public protocol PDFViewDelegate: NSObjectProtocol {
     @objc(PDFViewOpenPDF:forRemoteGoToAction:)
     optional func pdfViewOpenPDF(_ sender: PDFView, forRemoteGoToAction action: PDFActionRemoteGoTo)
-    @objc optional func pdfViewWillClick(onLink sender: PDFView, with url: URL)
+    @objc(PDFViewPerformFind:) optional func pdfViewPerformFind(_ sender: PDFView)
+    @objc(PDFViewPerformGoToPage:) optional func pdfViewPerformGo(toPage sender: PDFView)
+    #if os(macOS)
+    @objc(PDFViewPerformPrint:) optional func pdfViewPerformPrint(_ sender: PDFView)
+    @objc(PDFViewPrintJobTitle:) optional func pdfViewPrintJobTitle(_ sender: PDFView) -> String
+    @objc(PDFViewWillChangeScaleFactor:toScale:)
+    optional func pdfViewWillChangeScaleFactor(_ sender: PDFView, toScale proposed: CGFloat) -> CGFloat
+    #else
+    @objc(PDFViewParentViewController) optional func pdfViewParentViewController() -> UIViewController
+    #endif
+    @objc(PDFViewWillClickOnLink:withURL:) optional func pdfViewWillClick(onLink sender: PDFView, with url: URL)
 }
 
 @MainActor @objc public protocol PDFPageOverlayViewProvider: NSObjectProtocol {
@@ -143,18 +153,32 @@ private final class PDFScroller: UIScrollView {
             if scaleFactor < minScaleFactor { scaleFactor = minScaleFactor }
         }
     }
-    public var maxScaleFactor: CGFloat = 20 {
+    public var maxScaleFactor: CGFloat = 100 {
         didSet {
             guard maxScaleFactor.isFinite, maxScaleFactor >= minScaleFactor else { maxScaleFactor = oldValue; return }
             if scaleFactor > maxScaleFactor { scaleFactor = maxScaleFactor }
         }
     }
+    private var askingScaleDelegate = false
+    private func adjustedScale(_ proposed: CGFloat) -> CGFloat {
+        var result = proposed
+        #if os(macOS)
+        if !askingScaleDelegate {
+            askingScaleDelegate = true
+            defer { askingScaleDelegate = false }
+            result = delegate?.pdfViewWillChangeScaleFactor?(self, toScale: proposed) ?? proposed
+        }
+        #endif
+        guard result.isFinite, result > 0 else { return scale }
+        return min(maxScaleFactor, max(minScaleFactor, result))
+    }
+
     private var scale: CGFloat = 1
     public var scaleFactor: CGFloat {
         get { scale }
         set {
-            guard newValue.isFinite, newValue > 0 else { return }
-            let next = min(maxScaleFactor, max(minScaleFactor, newValue))
+            guard !askingScaleDelegate, newValue.isFinite, newValue > 0 else { return }
+            let next = adjustedScale(newValue)
             guard next != scale else { return }
             let anchor = centerDestination()
             if autoScales { autoScales = false }
@@ -240,22 +264,84 @@ private final class PDFScroller: UIScrollView {
     private func row(_ pages: ClosedRange<Int>) -> [(Int, CGSize)] {
         let order = displaysRTL ? Array(pages.reversed()) : Array(pages)
         return order.compactMap { i in
+            if let measured = columns.sizes[i] { return (i, measured) }
             guard let page = document?.page(at: i) else { return nil }
             return (i, size(page))
         }
     }
 
-    public var scaleFactorForSizeToFit: CGFloat {
-        guard let document, let range = displayMode.pageStops(pageCount: document.pageCount,
-                displaysAsBook: displaysAsBook).pages(containing: index) else { return 1 }
-        let sizes = row(range).map { $0.1 }
-        let width = sizes.reduce(CGFloat.zero) { $0 + $1.width }
-        let height = sizes.map { $0.height }.max() ?? 0
-        guard width > 0, height > 0 else { return 1 }
+    // Store unscaled measurements. Continuous spreads share columns even
+    // when consecutive pages have different crop boxes or quarter turns.
+    private struct Columns {
+        var sizes = [Int: CGSize]()
+        var widest: CGFloat = 0
+        var tallest: CGFloat = 0
+        var trailing: CGFloat = 0
+        var total: CGFloat = 0
+    }
+    private var columns = Columns()
+    private var horizontal: Bool { displayDirection == .horizontal && displayMode == .singlePageContinuous }
+    private var fixedSpread: Bool { displayMode == .twoUpContinuous && (document?.pageCount ?? 0) > 2 }
+
+    private func measureColumns() {
+        columns = Columns()
+        guard displayMode.isContinuous, let document else { return }
+        for number in 0..<document.pageCount {
+            guard let page = document.page(at: number) else { continue }
+            let s = size(page)
+            columns.sizes[number] = s
+            columns.widest = max(columns.widest, s.width)
+            columns.tallest = max(columns.tallest, s.height)
+            columns.total += s.width
+            if number > 0 && number.isMultiple(of: 2) == displaysAsBook {
+                columns.trailing = max(columns.trailing, s.width)
+            }
+        }
+    }
+
+    private func rowExtent(_ pages: [(Int, CGSize)]) -> CGSize {
+        guard !pages.isEmpty else { return .zero }
         let m = margins
-        let x = (bounds.width - CGFloat(sizes.count) * (m.left + m.right)) / width
-        let y = (bounds.height - m.top - m.bottom) / height
-        let fit = displayMode.isContinuous ? (displayDirection == .vertical ? x : y) : min(x, y)
+        let x = m.left + m.right, y = m.top + m.bottom
+        let height = pages.map { $0.1.height }.max() ?? 0
+        // PDFKit rounds the complete row before zooming. Continuous row
+        // heights keep fractional points so long documents do not drift.
+        if fixedSpread {
+            // First column centered in the widest slot, last column
+            // ending at the outer edge of the widest trailing page.
+            return CGSize(width: ceil(columns.widest * 1.5 + columns.trailing / 2 + 2 * x), height: height + y)
+        }
+        if displayMode.isContinuous && pages.count == 1 {
+            let width = horizontal ? columns.total + CGFloat(document?.pageCount ?? 0) * x : columns.widest + x
+            return CGSize(width: ceil(width), height: height + y)
+        }
+        let width = pages.reduce(CGFloat.zero) { $0 + $1.1.width }
+        // Facing pages share a one-point seam at the spine.
+        return CGSize(width: ceil(width + CGFloat(pages.count + 1) * x - CGFloat(pages.count - 1)),
+                      height: ceil(height + 2 * y))
+    }
+
+    private func rowExtent(for page: PDFPage) -> CGSize {
+        guard let document, page.document === document,
+              let range = displayMode.pageStops(pageCount: document.pageCount, displaysAsBook: displaysAsBook)
+                .pages(containing: document.index(for: page)) else { return .zero }
+        return rowExtent(row(range))
+    }
+
+    @objc(rowSizeForPage:) open func rowSize(for page: PDFPage) -> CGSize {
+        let extent = rowExtent(for: page)
+        return CGSize(width: extent.width * scale, height: extent.height * scale)
+    }
+
+    public var scaleFactorForSizeToFit: CGFloat {
+        guard let currentPage else { return 1 }
+        let extent = rowExtent(for: currentPage)
+        guard extent.width > 0, extent.height > 0 else { return 1 }
+        let x = bounds.width / extent.width
+        let y = bounds.height / extent.height
+        let fit: CGFloat
+        if horizontal { fit = bounds.height / max(1, ceil(columns.tallest + margins.top + margins.bottom)) }
+        else { fit = displayMode.isContinuous ? x : min(x, y) }
         return min(maxScaleFactor, max(minScaleFactor, fit))
     }
 
@@ -268,46 +354,52 @@ private final class PDFScroller: UIScrollView {
         guard !positioning else { return }
         positioning = true
         let oldScale = scale
-        if autoScales { scale = scaleFactorForSizeToFit }
+
         let count = document?.pageCount ?? 0
         if currentPage?.document !== document { currentPage = document?.page(at: 0) }
+        measureColumns()
+        if autoScales { scale = adjustedScale(scaleFactorForSizeToFit) }
         let stops = displayMode.pageStops(pageCount: count, displaysAsBook: displaysAsBook)
         let selected = stops.stop(for: index)
         let m = margins
-        let vertical = displayDirection == .vertical
+        let vertical = !horizontal
         var cursor: CGFloat = 0
         var across: CGFloat = 0
         frames.removeAll(keepingCapacity: true)
+        let gap = m.left + m.right
         for number in 0..<stops.count where displayMode.isContinuous || number == selected {
-            let stop = !vertical && displaysRTL && displayMode.isContinuous ? stops.count - number - 1 : number
+            let stop = horizontal && displaysRTL ? stops.count - number - 1 : number
             guard let range = stops.pages(inRow: stop) else { continue }
             let pages = row(range)
-            let height = (pages.map { $0.1.height }.max() ?? 0) * scale
-            var x = m.left
-            let y = (vertical ? cursor : 0) + m.top
-            for (i, size) in pages {
+            let extent = rowExtent(pages)
+            let width = (horizontal ? (pages.first?.1.width ?? 0) + gap : extent.width) * scale
+            let height = extent.height * scale
+            let top = (vertical ? cursor : 0) + height / 2
+            var x = (vertical ? 0 : cursor) + m.left * scale
+            if !displayMode.isContinuous { x += gap * scale / 2 }
+            for (position, pair) in pages.enumerated() {
+                let (i, size) = pair
                 let w = size.width * scale, h = size.height * scale
-                frames[i] = CGRect(x: (vertical ? 0 : cursor) + x, y: y + (height - h) / 2, width: w, height: h)
-                x += w + m.left + m.right
+                if fixedSpread {
+                    let column: CGFloat = pages.count == 1 ? 0.5 : CGFloat(displaysRTL ? 1 - position : position)
+                    let middle = (column + 0.5) * columns.widest + column * gap + m.left
+                    x = (displaysRTL ? width - middle * scale : middle * scale) - w / 2
+                } else if vertical && displayMode.isContinuous && pages.count == 1 {
+                    x += (columns.widest - size.width) * scale / 2
+                }
+                frames[i] = CGRect(x: x, y: top - h / 2, width: w, height: h)
+                x += w + (gap - 1) * scale
             }
-            let width = x - m.left
-            let total = height + m.top + m.bottom
-            cursor += vertical ? total : width
-            across = max(across, vertical ? width : total)
+            cursor += vertical ? height : width
+            across = max(across, vertical ? width : height)
         }
         let extent = CGSize(width: max(viewport.width, vertical ? across : cursor),
                             height: max(viewport.height, vertical ? cursor : across))
-        // Center each spread as a unit, retaining the relative placement of unequal pages.
-        if displayMode.isContinuous || stops.count > 0 {
-            for i in Array(frames.keys) {
-                guard let range = stops.pages(containing: i), i == range.lowerBound else { continue }
-                let boxes = range.compactMap { frames[$0] }
-                let outer = boxes.reduce(CGRect.null) { $0.union($1) }
-                guard !outer.isNull else { continue }
-                let dx = vertical || !displayMode.isContinuous ? extent.width / 2 - outer.midX : 0
-                let dy = !vertical || !displayMode.isContinuous ? extent.height / 2 - outer.midY : 0
-                for j in range { frames[j] = frames[j]?.offsetBy(dx: dx, dy: dy) }
-            }
+        let dx = vertical ? (extent.width - across) / 2 : 0
+        for i in Array(frames.keys) {
+            guard let frame = frames[i] else { continue }
+            let dy = horizontal || !displayMode.isContinuous ? extent.height / 2 - frame.midY : 0
+            frames[i] = frame.offsetBy(dx: dx, dy: dy)
         }
         canvas.frame = CGRect(origin: .zero, size: extent)
         #if !os(macOS)
@@ -316,7 +408,7 @@ private final class PDFScroller: UIScrollView {
         if let center, let page = center.page, let point = canvasPoint(center.point, on: page) {
             move(to: CGPoint(x: point.x - viewport.width / 2, y: point.y - viewport.height / 2))
         } else if let target = frames[index] {
-            move(to: CGPoint(x: target.minX - m.left, y: target.minY - m.top))
+            move(to: CGPoint(x: target.minX - m.left * scale, y: target.minY - m.top * scale))
         } else { move(to: .zero) }
         positioning = false
         refreshVisible()
@@ -475,7 +567,7 @@ private final class PDFScroller: UIScrollView {
         if !displayMode.isContinuous || frames[index] == nil { layoutDocumentView() }
         guard let frame = frames[index] else { return }
         positioning = true
-        let origin = CGPoint(x: frame.minX - margins.left, y: frame.minY - margins.top)
+        let origin = CGPoint(x: frame.minX - margins.left * scale, y: frame.minY - margins.top * scale)
         move(to: point.flatMap { canvasPoint($0, on: page) } ?? origin)
         positioning = false
         refreshVisible()
@@ -516,8 +608,8 @@ private final class PDFScroller: UIScrollView {
 
     public var canZoomIn: Bool { scale < maxScaleFactor }
     public var canZoomOut: Bool { scale > minScaleFactor }
-    @objc open func zoomIn(_ sender: Any?) { scaleFactor = scale * 1.2 }
-    @objc open func zoomOut(_ sender: Any?) { scaleFactor = scale / 1.2 }
+    @objc open func zoomIn(_ sender: Any?) { scaleFactor = scale * 1.1892 }
+    @objc open func zoomOut(_ sender: Any?) { scaleFactor = scale / 1.1892 }
 
     open func perform(_ action: PDFAction) {
         if let target = action as? PDFActionGoTo { go(to: target.destination) }
@@ -544,6 +636,11 @@ private final class PDFScroller: UIScrollView {
         case .goForward: goForward(nil)
         case .zoomIn: zoomIn(nil)
         case .zoomOut: zoomOut(nil)
+        case .find: delegate?.pdfViewPerformFind?(self)
+        case .goToPage: delegate?.pdfViewPerformGo?(toPage: self)
+        #if os(macOS)
+        case .print: delegate?.pdfViewPerformPrint?(self)
+        #endif
         default: break
         }
     }
@@ -646,6 +743,17 @@ private final class PDFScroller: UIScrollView {
         page.draw(with: displayBox, to: context)
     }
 
+    /// Post-page content uses view coordinates, including the current scroll offset.
+    @objc(drawPagePost:toContext:) open func drawPagePost(_ page: PDFPage, to context: CGContext) {
+        let selections = (highlightedSelections ?? []) + (currentSelection.map { [$0] } ?? [])
+        for selection in selections where selection.pages.contains(page) {
+            context.setFillColor((selection.color ?? .systemBlue).withAlphaComponent(0.3).cgColor)
+            for line in selection.selectionsByLine() where line.pages.contains(page) {
+                context.fill(convert(line.bounds(for: page), from: page))
+            }
+        }
+    }
+
     fileprivate func paint(_ dirty: CGRect, _ context: CGContext) {
         guard let document else { return }
         for page in visiblePages {
@@ -654,17 +762,17 @@ private final class PDFScroller: UIScrollView {
             context.clip(to: frame.intersection(dirty))
             context.setFillColor(gray: 1, alpha: 1)
             context.fill(frame)
+            context.saveGState()
             context.translateBy(x: frame.minX, y: frame.maxY)
             context.scaleBy(x: scale, y: -scale)
             draw(page, to: context)
-            page.transform(context, for: displayBox)
-            let selections = (highlightedSelections ?? []) + (currentSelection.map { [$0] } ?? [])
-            for selection in selections where selection.pages.contains(page) {
-                context.setFillColor((selection.color ?? .systemBlue).withAlphaComponent(0.3).cgColor)
-                for line in selection.selectionsByLine() where line.pages.contains(page) {
-                    context.fill(line.bounds(for: page))
-                }
-            }
+            context.restoreGState()
+            let origin = canvas.convert(CGPoint.zero, from: self)
+            let x = canvas.convert(CGPoint(x: 1, y: 0), from: self)
+            let y = canvas.convert(CGPoint(x: 0, y: 1), from: self)
+            context.concatenate(CGAffineTransform(a: x.x - origin.x, b: x.y - origin.y,
+                c: y.x - origin.x, d: y.y - origin.y, tx: origin.x, ty: origin.y))
+            drawPagePost(page, to: context)
             context.restoreGState()
         }
     }

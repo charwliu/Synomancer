@@ -333,7 +333,9 @@ func addCallout(to page: PDFPage) throws {
 
 ### 原生视图交接
 
-导入 `PDFCore` 和 `PDFViewer` 后，顶层 `PDFView` 可由阅读器继承。原有 `PDFViewer.PDFView` 仍用于 SwiftUI。原生入口在主执行器安装 Metal 页面驱动，按 `PDFDisplayMode.pageStops` 分组，只为视口创建绘制表面，为可见页提供 `PDFPageOverlayViewProvider` 生命周期回调。点和矩形转换由平台视图处理滚动、缩放、页面框和旋转。外部链接仅转交弱引用代理，不自动打开，命名动作只执行页面、历史和缩放命令。
+导入 `PDFCore` 和 `PDFViewer` 后，顶层 `PDFView` 可由阅读器继承。原有 `PDFViewer.PDFView` 仍用于 SwiftUI。原生入口在主执行器安装 Metal 页面驱动，按 `PDFDisplayMode.pageStops` 分组，只为视口创建绘制表面，为可见页提供 `PDFPageOverlayViewProvider` 生命周期回调。点和矩形转换由平台视图处理滚动、缩放、页面框和旋转。外部链接仅转交弱引用代理，不自动打开，命名动作执行页面、历史和缩放命令，查找、跳页及 macOS 打印请求转交代理。macOS 可通过 `pdfViewWillChangeScaleFactor(_:toScale:)` 调整手动及自动缩放。页面绘制后，`drawPagePost(_:to:)` 在视图坐标中绘制选区和自定义内容，调用方可重写并调用父类实现。
+
+`rowSize(for:)` 返回应用当前缩放及页间距后的行尺寸。连续布局共享列宽，单页水平连续模式返回整行宽度。页面顺序、旋转或裁切框改变后调用 `layoutDocumentView()` 重算列宽。五页混合尺寸文档在两种方向、四种布局、封面、间距和缩放组合下与系统客户端逐行对照，覆盖 48 组行尺寸及适配比例。
 
 [原生视图客户端](../../Tests/PDFNativeViewClient.swift) 与系统 PDFKit 分别编译并验证页面坐标往返。独立侧另外检查封面双页、RTL、导航历史、选区、覆盖视图和旋转页的离屏 Metal 像素。iPad 只编译。尚未验证真实设备触摸、鼠标拖选或窗口合成。当前使用同步绘制，设置选区时立即刷新，未实现动画。宿主继续负责原阅读器交互和界面迁移。
 

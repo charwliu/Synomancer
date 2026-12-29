@@ -93,6 +93,12 @@ xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
     Tests/PDFNativeViewClient.swift -o "$bin/NativeViewReference"
 xcrun swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Tests/PDFNativeViewClient.swift "${viewer[@]}" -lc++ -licucore -lz -o "$bin/NativeViewClient"
+"$bin/NativeViewReference" --rows "${files[@]}" > "$out/sdk-rows.txt"
+"$bin/NativeViewClient" --rows "${files[@]}" > "$out/core-rows.txt"
+diff -u "$out/sdk-rows.txt" "$out/core-rows.txt"
+test "$(grep -vc '^sample ' "$out/core-rows.txt")" -eq 48
+grep -q '^sample ' "$out/core-rows.txt"
+echo "Verified row sizes, fit scales and delegate requests for mixed page sizes"
 "$bin/NativeViewReference"
 "$bin/NativeViewClient" "${files[@]}"
 echo "Verified subclassed native PDF view, page transforms, overlays, Metal and navigation"
