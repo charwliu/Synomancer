@@ -45,6 +45,10 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
     let _: PDFAreaOfInterest = view.areaOfInterest(for: point)
     let _: Bool? = first.annotation(at: point)?.isActivatableTextField
     if let annotation = first.annotation(at: point) {
+        let _: Any? = annotation.border?.borderKeyValues[PDFBorderKey.lineWidth]
+        let ends: [PDFAnnotationLineEndingStyle] = [.diamond, .closedArrow]
+        _ = annotation.setValue(ends, forAnnotationKey: .lineEndingStyles)
+        _ = annotation.setValue(PDFAnnotationHighlightingMode.push, forAnnotationKey: .highlightingMode)
         annotation.caption = "Submit"
         annotation.backgroundColor = .red
         annotation.isHighlighted = true

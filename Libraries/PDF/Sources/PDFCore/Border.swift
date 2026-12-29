@@ -1,6 +1,15 @@
 import CoreGraphics
 import Foundation
 
+public struct PDFBorderKey: RawRepresentable, Hashable, Sendable, _HasCustomAnyHashableRepresentation {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public func _toCustomAnyHashable() -> AnyHashable? { AnyHashable(rawValue) }
+    public static let lineWidth = Self(rawValue: "W")
+    public static let style = Self(rawValue: "S")
+    public static let dashPattern = Self(rawValue: "D")
+}
+
 public enum PDFBorderStyle: Int, Sendable {
     case solid, dashed, beveled, inset, underline
 }
@@ -22,8 +31,8 @@ public final class PDFBorder: NSObject, NSCopying {
     }
 
     public var borderKeyValues: [AnyHashable: Any] {
-        var values: [AnyHashable: Any] = ["W": lineWidth, "S": style.rawValue]
-        if let pattern { values["D"] = pattern }
+        var values: [AnyHashable: Any] = [PDFBorderKey.lineWidth: lineWidth, PDFBorderKey.style: style.rawValue]
+        if let pattern { values[PDFBorderKey.dashPattern] = pattern }
         return values
     }
 

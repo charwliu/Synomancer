@@ -35,6 +35,53 @@ public struct PDFAnnotationSubtype: RawRepresentable, Hashable, Sendable {
     public static let polyLine = Self(rawValue: "/PolyLine")
 }
 
+public struct PDFAnnotationLineEndingStyle: RawRepresentable, Hashable, Sendable, _ObjectiveCBridgeable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let none = Self(rawValue: "/None")
+    public static let square = Self(rawValue: "/Square")
+    public static let circle = Self(rawValue: "/Circle")
+    public static let diamond = Self(rawValue: "/Diamond")
+    public static let openArrow = Self(rawValue: "/OpenArrow")
+    public static let closedArrow = Self(rawValue: "/ClosedArrow")
+
+    // SDK typed names cross the annotation dictionary as NSString values.
+    public func _bridgeToObjectiveC() -> NSString { rawValue as NSString }
+    public static func _forceBridgeFromObjectiveC(_ value: NSString, result: inout Self?) {
+        result = Self(rawValue: value as String)
+    }
+    public static func _conditionallyBridgeFromObjectiveC(_ value: NSString, result: inout Self?) -> Bool {
+        _forceBridgeFromObjectiveC(value, result: &result)
+        return true
+    }
+    public static func _unconditionallyBridgeFromObjectiveC(_ value: NSString?) -> Self {
+        Self(rawValue: value as String? ?? "")
+    }
+}
+
+public struct PDFAnnotationHighlightingMode: RawRepresentable, Hashable, Sendable, _ObjectiveCBridgeable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let none = Self(rawValue: "/N")
+    public static let invert = Self(rawValue: "/I")
+    public static let outline = Self(rawValue: "/O")
+    public static let push = Self(rawValue: "/P")
+    static let tokens: Set<String> = [none.rawValue, invert.rawValue, outline.rawValue, push.rawValue]
+
+    // SDK typed names cross the annotation dictionary as NSString values.
+    public func _bridgeToObjectiveC() -> NSString { rawValue as NSString }
+    public static func _forceBridgeFromObjectiveC(_ value: NSString, result: inout Self?) {
+        result = Self(rawValue: value as String)
+    }
+    public static func _conditionallyBridgeFromObjectiveC(_ value: NSString, result: inout Self?) -> Bool {
+        _forceBridgeFromObjectiveC(value, result: &result)
+        return true
+    }
+    public static func _unconditionallyBridgeFromObjectiveC(_ value: NSString?) -> Self {
+        Self(rawValue: value as String? ?? "")
+    }
+}
+
 public enum PDFLineStyle: Int, Sendable {
     case none, square, circle, diamond, openArrow, closedArrow
 
@@ -78,7 +125,8 @@ public enum PDFWidgetCellState: Int, Sendable {
     case mixedState = -1, offState, onState
 }
 
-public struct PDFAnnotationKey: RawRepresentable, Hashable, Sendable {
+public struct PDFAnnotationKey: RawRepresentable, Hashable, Sendable, _HasCustomAnyHashableRepresentation {
+    public func _toCustomAnyHashable() -> AnyHashable? { AnyHashable(rawValue) }
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let appearanceDictionary = Self(rawValue: "/AP")
@@ -247,6 +295,8 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
     public var contents: String?
     /// Presentation state only. Not part of a PDF revision or its annotation flags.
     public var isHighlighted = false
+    private(set) var highlightingMode: String?
+    private var originalHighlightingMode: String?
     fileprivate weak var popupOwner: PDFAnnotation?
     fileprivate var panel: PDFAnnotation?
     fileprivate var originalPanel: PDFAnnotation?
@@ -458,6 +508,10 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
     fileprivate func loadMetadata(_ item: Dict) throws {
         originalFlags = try has(item, "F") ? integer(item, "F") : 0
         annotationFlags = originalFlags
+        if type == "Widget" || type == "Link", let mode = PDFCore.name(item, "H") {
+            highlightingMode = "/" + mode
+            originalHighlightingMode = highlightingMode
+        }
         annotationName = PDFCore.string(item, "NM")
         originalName = annotationName
         if type == "Stamp" || type == "Ink" {
@@ -502,6 +556,13 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         }
         if original?.contents != nil, contents == nil, type != "FreeText", type != "Widget", type != "Link" {
             change.removing.insert("Contents")
+        }
+        if highlightingMode != originalHighlightingMode || (original == nil && highlightingMode != nil) {
+            if let highlightingMode {
+                guard PDFAnnotationHighlightingMode.tokens.contains(highlightingMode) else { throw PDFUnsupported("link highlighting") }
+                change.fields["H"] = Data(highlightingMode.utf8)
+            }
+            else { change.removing.insert("H") }
         }
         if annotationName != originalName {
             if let annotationName { change.fields["NM"] = try Data(stringToken(annotationName).utf8) }
@@ -999,7 +1060,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         modificationDate = (properties?[PDFAnnotationKey.date] ?? properties?["/M"]) as? Date
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
         for key in [PDFAnnotationKey.name, .color, .interiorColor, .border, .borderStyle, .open, .quadPoints,
-                    .linePoints, .lineEndingStyles, .quadding, .defaultAppearance, .widgetAppearanceDictionary,
+                    .linePoints, .lineEndingStyles, .highlightingMode, .quadding, .defaultAppearance, .widgetAppearanceDictionary,
                     .init(rawValue: "/SignType"), .init(rawValue: "/SynomancerSignature"),
                     .init(rawValue: "/SynoSignType"), .init(rawValue: "/ReaddleSignType"), .init(rawValue: "/ReaddleStampText")] {
             if let value = properties?[key] ?? properties?[key.rawValue] { _ = setValue(value, forAnnotationKey: key) }
@@ -1093,6 +1154,8 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         originalKeys = item.originalKeys
         draft = item.draft
         isHighlighted = item.isHighlighted
+        highlightingMode = item.highlightingMode
+        originalHighlightingMode = item.originalHighlightingMode
         widgetLook = item.widgetLook?.copy() as? PDFAppearanceCharacteristics
         originalLook = item.originalLook
         invalidLook = item.invalidLook
@@ -2007,7 +2070,7 @@ extension PDFPage {
 extension PDFAnnotation {
     public var annotationKeyValues: [AnyHashable: Any] {
         let keys: [PDFAnnotationKey] = [.name, .subtype, .rect, .flags, .contents, .textLabel, .date, .color,
-            .border, .interiorColor, .open, .popup, .iconName, .quadPoints, .linePoints, .lineEndingStyles,
+            .border, .interiorColor, .open, .popup, .iconName, .quadPoints, .linePoints, .lineEndingStyles, .highlightingMode,
             .defaultAppearance, .quadding, .action, .destination, .widgetFieldType, .widgetValue,
             .widgetDefaultValue, .widgetOptions, .widgetMaxLen, .widgetAppearanceDictionary, .init(rawValue: "/DS")]
         var result = [AnyHashable: Any]()
@@ -2049,8 +2112,9 @@ extension PDFAnnotation {
             guard type == "Line" else { return nil }
             return [startPoint.x + bounds.minX, startPoint.y + bounds.minY,
                     endPoint.x + bounds.minX, endPoint.y + bounds.minY].map { NSNumber(value: Double($0)) }
+        case .highlightingMode: return highlightingMode as NSString?
         case .lineEndingStyles:
-            return type == "Line" || type == "PolyLine" ? [startLineStyle.token, endLineStyle.token] : nil
+            return type == "Line" || type == "PolyLine" ? [startLineStyle.token, endLineStyle.token] as NSArray : nil
         case .defaultAppearance: return defaultAppearance
         case .quadding:
             guard type == "FreeText" else { return nil }
@@ -2154,8 +2218,15 @@ extension PDFAnnotation {
             else { return false }
             startPoint = CGPoint(x: n[0].doubleValue - bounds.minX, y: n[1].doubleValue - bounds.minY)
             endPoint = CGPoint(x: n[2].doubleValue - bounds.minX, y: n[3].doubleValue - bounds.minY)
+        case .highlightingMode:
+            guard type == "Link" || type == "Widget",
+                  let mode = (value as? PDFAnnotationHighlightingMode)?.rawValue ?? value as? String,
+                  PDFAnnotationHighlightingMode.tokens.contains(mode) else { return false }
+            highlightingMode = mode
         case .lineEndingStyles:
-            guard type == "Line" || type == "PolyLine", let names = value as? [String], names.count == 2,
+            guard type == "Line" || type == "PolyLine",
+                  let names = (value as? [PDFAnnotationLineEndingStyle])?.map(\.rawValue) ?? value as? [String],
+                  names.count == 2,
                   let a = PDFLineStyle(token: names[0]), let b = PDFLineStyle(token: names[1]) else { return false }
             startLineStyle = a
             endLineStyle = b
@@ -2205,6 +2276,8 @@ extension PDFAnnotation {
 
     public func removeValue(forAnnotationKey key: PDFAnnotationKey) {
         switch key {
+        case .highlightingMode: highlightingMode = nil
+        case .lineEndingStyles: startLineStyle = .none; endLineStyle = .none
         case .action: action = nil
         case .widgetAppearanceDictionary: widgetLook = nil
         case .name: annotationName = nil

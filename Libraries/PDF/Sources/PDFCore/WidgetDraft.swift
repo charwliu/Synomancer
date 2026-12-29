@@ -247,6 +247,10 @@ struct WidgetDraft {
                     let b = mark.bounds, draft = mark.draft
                     let rect = try "\(pointString(b.origin)) \(pointString(CGPoint(x: b.maxX, y: b.maxY)))"
                     var body = "<< /Type /Annot /Subtype /Widget /F \(mark.annotationFlags) /Rect [\(rect)] /P \(store.pages[page].token) \(binding)"
+                    if let mode = mark.highlightingMode {
+                        guard PDFAnnotationHighlightingMode.tokens.contains(mode) else { throw PDFUnsupported("widget highlighting") }
+                        body += " /H " + mode
+                    }
                     if let id = mark.annotationName { body += try " /NM " + stringToken(id) }
                     if let date = try mark.checkedDate() { body += " /M (\(snapshotDate(date)))" }
                     if let action = mark.action {

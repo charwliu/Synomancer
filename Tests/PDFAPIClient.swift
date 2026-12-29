@@ -636,7 +636,55 @@ import GraphicsCoreCG
         #endif
     }
 
+    static func checkAnnotationNames() throws {
+        let border = PDFBorder()
+        border.lineWidth = 3
+        border.dashPattern = [2, 4]
+        let keys = border.borderKeyValues
+        precondition(keys[PDFBorderKey.lineWidth] as? CGFloat == 3 && keys["W"] as? CGFloat == 3)
+        precondition(keys[PDFBorderKey.style] as? Int == PDFBorderStyle.dashed.rawValue)
+        precondition(keys[PDFBorderKey.dashPattern] as? [Int] == [2, 4])
+        let frame = CGRect(x: 25, y: 45, width: 100, height: 50)
+        let line = PDFAnnotation(bounds: frame, forType: .line, withProperties: nil)
+        let endings: [PDFAnnotationLineEndingStyle] = [.none, .square, .circle, .diamond, .openArrow, .closedArrow]
+        for (index, ending) in endings.enumerated() {
+            let pair = [ending, PDFAnnotationLineEndingStyle.closedArrow]
+            precondition(line.setValue(pair, forAnnotationKey: .lineEndingStyles))
+            precondition(line.startLineStyle.rawValue == index && line.endLineStyle == .closedArrow)
+            precondition(line.value(forAnnotationKey: .lineEndingStyles) as? [PDFAnnotationLineEndingStyle] == pair)
+            precondition(line.annotationKeyValues["/LE"] as? [String] == pair.map(\.rawValue))
+        }
+        let modes: [PDFAnnotationHighlightingMode] = [.none, .invert, .outline, .push]
+        precondition(modes.map(\.rawValue) == ["/N", "/I", "/O", "/P"])
+        let link = PDFAnnotation(bounds: frame, forType: .link, withProperties: nil)
+        for mode in modes {
+            precondition(link.setValue(mode, forAnnotationKey: .highlightingMode))
+            precondition(link.value(forAnnotationKey: .highlightingMode) as? PDFAnnotationHighlightingMode == mode)
+            precondition(link.annotationKeyValues[PDFAnnotationKey.highlightingMode] as? String == mode.rawValue)
+        }
+        #if !REFERENCE_PDFKIT
+        precondition(!link.setValue("/I /Invalid", forAnnotationKey: .highlightingMode))
+        let doc = PDFDocument(data: fixture())!
+        link.action = PDFActionNamed(name: .nextPage)
+        doc.page(at: 0)!.addAnnotation(link)
+        let bytes = try doc.serialized()
+        let saved = PDFDocument(data: bytes)!
+        let item = saved.page(at: 0)!.annotations[0]
+        precondition(item.value(forAnnotationKey: .highlightingMode) as? String == "/P")
+        precondition(item.setValue("/P", forAnnotationKey: .highlightingMode))
+        precondition(saved.dataRepresentation() == bytes)
+        precondition(item.setValue(PDFAnnotationHighlightingMode.outline, forAnnotationKey: .highlightingMode))
+        let edited = PDFDocument(data: try saved.serialized())!
+        let changed = edited.page(at: 0)!.annotations[0]
+        precondition(changed.value(forAnnotationKey: .highlightingMode) as? String == "/O")
+        changed.removeValue(forAnnotationKey: .highlightingMode)
+        let cleared = PDFDocument(data: try edited.serialized())!
+        precondition(cleared.page(at: 0)!.annotations[0].value(forAnnotationKey: .highlightingMode) == nil)
+        #endif
+    }
+
     static func checkWidgetAppearance(_ directory: URL) throws {
+        try checkAnnotationNames()
         let look = PDFAppearanceCharacteristics()
         precondition(look.controlType == .unknownControl && look.rotation == 0)
         look.controlType = .pushButtonControl
@@ -669,6 +717,7 @@ import GraphicsCoreCG
         push.isHighlighted = false
         precondition(push.setValue(look, forAnnotationKey: .widgetAppearanceDictionary))
         precondition(style(push) === look)
+        precondition(push.setValue(PDFAnnotationHighlightingMode.push, forAnnotationKey: .highlightingMode))
         #if !REFERENCE_PDFKIT
         let doc = PDFDocument(data: fixture(rotation: 90))!
         let page = doc.page(at: 0)!
@@ -695,6 +744,7 @@ import GraphicsCoreCG
         let saved = PDFDocument(data: bytes)!
         let items = saved.page(at: 0)!.annotations
         let button = items.first { $0.fieldName == "Push" }!
+        precondition(button.value(forAnnotationKey: .highlightingMode) as? String == "/P")
         let edited = style(button)!
         precondition(edited.controlType == .pushButtonControl && edited.rotation == 90)
         precondition(edited.caption == "Go" && edited.rolloverCaption == "Hover" && edited.downCaption == "Hold")
@@ -706,6 +756,25 @@ import GraphicsCoreCG
         button.isHighlighted = true
         let down = pixels(sheet)
         precondition(down != normal)
+        precondition(button.setValue(PDFAnnotationHighlightingMode.none, forAnnotationKey: .highlightingMode))
+        precondition(pixels(sheet) == normal)
+        precondition(button.setValue(PDFAnnotationHighlightingMode.invert, forAnnotationKey: .highlightingMode))
+        let inverted = pixels(sheet)
+        precondition(inverted != normal && inverted != down)
+        precondition(button.setValue(PDFAnnotationHighlightingMode.outline, forAnnotationKey: .highlightingMode))
+        let outline = pixels(sheet)
+        precondition(outline != normal && outline != inverted && outline != down)
+        func sample(_ bytes: Data, _ x: Int) -> [UInt8] {
+            let pixel = CGPoint(x: x, y: 42).applying(sheet.transform(for: .cropBox))
+            let i = 4 * ((219 - Int(pixel.y)) * 240 + 20 + Int(pixel.x))
+            return Array(bytes[i..<i+4])
+        }
+        precondition(sample(normal, 35) == [255, 0, 0, 255])
+        precondition(sample(inverted, 35) == [0, 255, 255, 255])
+        precondition(sample(outline, 35) == sample(normal, 35))
+        precondition(sample(normal, 21) == [0, 0, 255, 255])
+        precondition(sample(outline, 21) == [255, 255, 0, 255])
+        precondition(button.setValue(PDFAnnotationHighlightingMode.push, forAnnotationKey: .highlightingMode))
         precondition(saved.dataRepresentation() == bytes)
         button.isHighlighted = false
         precondition(pixels(sheet) == normal)
@@ -717,6 +786,7 @@ import GraphicsCoreCG
         edited.rotation = 45
         precondition((try? saved.serialized()) == nil)
         edited.rotation = 270
+        precondition(button.setValue(PDFAnnotationHighlightingMode.outline, forAnnotationKey: .highlightingMode))
         button.caption = "Next"
         button.backgroundColor = .green
         precondition(style(button) === edited && edited.caption == "Next" && edited.backgroundColor == .green)
@@ -731,6 +801,7 @@ import GraphicsCoreCG
         let final = style(fields.first { $0.fieldName == "Push" }!)!
         precondition(final.rotation == 270 && final.caption == "Next" && final.downCaption == "Hold")
         precondition(!fields.first { $0.fieldName == "Push" }!.isHighlighted)
+        precondition(fields.first { $0.fieldName == "Push" }!.value(forAnnotationKey: .highlightingMode) as? String == "/O")
         let label = fields.first { $0.fieldName == "Label" }!
         precondition(style(label) == nil && label.widgetStringValue == "ABC")
         let box = fields.first { $0.fieldName == "Box" }!
@@ -2715,6 +2786,15 @@ import GraphicsCoreCG
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
         if args.contains("--widget-appearance") {
+            if args.contains("--verify") {
+                for (file, mode) in [("widget-look.pdf", PDFAnnotationHighlightingMode.push),
+                                     ("widget-look-edit.pdf", .outline)] {
+                    let doc = PDFDocument(url: output.appendingPathComponent(file))!
+                    let button = doc.page(at: 0)!.annotations.first { $0.fieldName == "Push" }!
+                    precondition(button.value(forAnnotationKey: .highlightingMode) as? PDFAnnotationHighlightingMode == mode)
+                }
+                return
+            }
             try! checkWidgetAppearance(output)
             return
         }

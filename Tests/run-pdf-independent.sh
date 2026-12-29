@@ -154,6 +154,7 @@ for client in PDFKitReference PDFAPIClient; do
     "$bin/$client" "$out" --find
     "$bin/$client" "$out" --widget-appearance
 done
+"$bin/PDFKitReference" "$out" --widget-appearance --verify
 python3 - "$out" <<'PYTHON'
 import json, pathlib, subprocess, sys
 for edited in (False, True):
@@ -163,6 +164,7 @@ for edited in (False, True):
     fields = {v["/T"]: v for obj in objects.values() if isinstance(v := obj.get("value"), dict)
               and v.get("/Subtype") == "/Widget"}
     push = fields["u:Push"]
+    assert push["/H"] == ("/O" if edited else "/P")
     mk = push["/MK"]
     assert mk["/R"] == (270 if edited else 90)
     assert mk["/CA"] == ("u:Next" if edited else "u:Go")

@@ -255,7 +255,7 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 
 `PDFDestination` 支持独立复制和 `compare(_:)`，按页序、再按未旋转页面的纵坐标从上往下比较，忽略横坐标。未指定的纵坐标按媒体框顶部比较。链接与目录的 `/XYZ` 参数逐项保留 `null`，Swift 层对应 `kPDFDestinationUnspecifiedValue`。新建目的地默认不调整缩放。PDFViewer 在旋转和缩放前按当前视口的页面坐标补齐未指定的轴。供原阅读器使用的快照仍返回裁切后的落点，避免把哨兵值带入几何运算。跨客户端测试用系统完整写出和 PDFCore 增量写出互验，并用 qpdf 核对参数顺序。
 
-表单控件的 `PDFAnnotation.caption` 和 `backgroundColor` 与 `widgetAppearanceDictionary` 共用同一个 `PDFAppearanceCharacteristics`，保留旋转、边框和悬停及按下标题。新建按钮默认背景灰度为 0.75。只给 Widget 写入 `/MK`。临时 `isHighlighted` 可复制，不写入 PDF。Metal 屏幕绘制优先使用当前状态的 `/AP /D`，没有按下外观时覆盖半透明蓝色，`/H /N` 保持原图。macOS 链接和操作按钮在原控件内松开才执行。移出或切换文档取消高亮。iPad 沿用轻点触发。
+表单控件的 `PDFAnnotation.caption` 和 `backgroundColor` 与 `widgetAppearanceDictionary` 共用同一个 `PDFAppearanceCharacteristics`，保留旋转、边框和悬停及按下标题。新建按钮默认背景灰度为 0.75。只给 Widget 写入 `/MK`。临时 `isHighlighted` 可复制，不写入 PDF。Metal 按下外观由链接和表单控件的 `/H` 控制。macOS 链接和操作按钮在原控件内松开才执行。移出或切换文档取消高亮。iPad 沿用轻点触发。
 
 `PDFAnnotation.action` 和 `PDFOutline.action` 可以读写 `PDFActionNamed(name:)`，名称类型为 `PDFActionNamedName`。支持 SDK 的 11 个有效名称，`.none` 不可作为有效目标保存。新增 `PDFPageEdit.namedLink(in:name:)` 接受可见页坐标的 `GraphicsCore.Rect2D`。链接的原始动作未变时保留原字典，改目标时用新动作替换整个字典。读取、复制及重开都不会执行动作或跟随 `/Next`。轻量 `PDFReadingLink` 仍仅表示页码或网页，交互层自行决定允许的命令。
 
@@ -325,7 +325,7 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 185 条没有同路径候选。iOS 记录 601 条，其中 71 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查批注高亮模式、线端样式及边框字典。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 166 条没有同路径候选。iOS 记录 601 条，其中 52 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查从平台图像创建页面、旋转和保存选项。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -364,6 +364,14 @@ python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived
 `PDFThumbnailView.pdfView` 弱引用主视图，选中当前物理页并在导航后滚动到该页。默认缩略图为 80 × 100 点。只为可见行或列保留图像，复用主视图已注册的 Metal 驱动和 `PDFPage.thumbnail(of:for:)`。通过 `annotationsChanged(on:)` 更新对应页的缩略图，即使该页当前不在主视口内。更换文档、页序或显示框后重新生成可见项。
 
 macOS 默认单列，`maximumNumberOfColumns = 0` 自动适配可用宽度。可选的 Shift 连选、Command 切换选中和拖动重排沿用页面对象身份。拖动只在允许组装文档时调用 `applyPageOrder`，成功后发送 `.PDFThumbnailViewDocumentEdited`，保存由调用方负责。macOS 对照客户端验证属性、翻页联动，独立侧还模拟点击、多选、拖动、保存重开及非当前页的批注增删。iPad 支持横排、竖排和 `contentInset`，仅做编译验证。
+
+### 批注字典与按下外观
+
+`PDFBorderKey.lineWidth`、`.style`、`.dashPattern` 与 `W`、`S`、`D` 可互换查询 `borderKeyValues`。批注字典键使用带斜杠的原始值。`PDFAnnotationKey.lineEndingStyles` 支持 Line、PolyLine 的两个 `PDFAnnotationLineEndingStyle` 或字符串，并与 `startLineStyle`、`endLineStyle` 同步。通过 Foundation 字典接口读取时可转换为两种数组。
+
+链接和表单控件支持 `PDFAnnotationKey.highlightingMode`，取值为 `PDFAnnotationHighlightingMode` 或对应名称。`.none` 保留原图，`.invert` 使用差值混合反转矩形内颜色，`.outline` 仅反转宽一个 PDF 用户单位的内侧轮廓。`.push` 和未指定模式沿用原逻辑，优先显示当前状态的 `/AP /D`，缺失时用半透明蓝色提示。实际边框宽度、透明背景和独立叠加层与系统按下效果仍需逐项对照。
+
+`/H` 保存到批注字典。`isHighlighted` 只在屏幕上生效。原值回填保持文件字节不变。测试用旋转按钮核对中心和边缘像素，使用 qpdf 检查初次保存和编辑后的 `/H`、`/MK` 及三种外观流，再由系统 PDFKit 读取两份文件。
 
 ### 视图命中、复制与打印
 

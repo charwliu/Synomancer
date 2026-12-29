@@ -375,8 +375,10 @@ extension Interpreter {
         for i in 0..<(prefix ?? count) where i != excluding && (only == nil || only == i) {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            let highlighted = pressed.contains(i) && !printing && name(item, "H") != "N"
-            let down = highlighted ? annotationStream(item, key: "D") : nil
+            let mode = pressed.contains(i) && !printing ? name(item, "H") : nil
+            let highlighted = pressed.contains(i) && !printing && mode != "N"
+            let invert = mode == "I" || mode == "O"
+            let down = highlighted && !invert ? annotationStream(item, key: "D") : nil
             let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
                                                      layers: layers, viewport: viewport, down: down, footprint: { rect in
                 if collectBounds { bounds[i] = rect.applying(geometry.userToPage) }
@@ -386,11 +388,22 @@ extension Interpreter {
                try !has(item, "F") || integer(item, "F") & 35 == 0 {
                 let values = try numbers(list(item, "Rect"), 4)
                 let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
-                var transform = geometry.userToPage
-                let path = try GraphicsCG.path(CGPath(rect: rect.standardized, transform: &transform))
-                feedback = try .path(path, Paint(fill: .solid(SRGBA(0.15, 0.35, 0.8, 0.25))))
+                let shape = CGMutablePath()
+                shape.addRect(rect.standardized, transform: geometry.userToPage)
+                if mode == "O" {
+                    let inner = rect.standardized.insetBy(dx: 1, dy: 1)
+                    if !inner.isEmpty { shape.addRect(inner, transform: geometry.userToPage) }
+                }
+                let color = try invert ? SRGBA(1, 1, 1, 1) : SRGBA(0.15, 0.35, 0.8, 0.25)
+                feedback = try .path(GraphicsCG.path(shape), Paint(fill: .solid(color), rule: .evenOdd))
             }
-            defer { if let feedback { commands.append(feedback) } }
+            defer {
+                if let feedback {
+                    if invert { commands.append(.beginTransparency(1, .difference)) }
+                    commands.append(feedback)
+                    if invert { commands.append(.endTransparency) }
+                }
+            }
             guard let appearance else { continue }
             let firstCommand = commands.count
             state = State()
