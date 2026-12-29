@@ -294,6 +294,64 @@ import GraphicsCoreCG
         precondition(restored.pageCount == 1 && restored.page(at: 0)?.annotations.first?.contents == "After insertion")
     }
 
+    static func checkNamedActions(_ url: URL, verify: Bool) {
+        let names: [PDFActionNamedName] = [.nextPage, .previousPage, .firstPage, .lastPage, .goBack, .goForward,
+                                           .goToPage, .find, .print, .zoomIn, .zoomOut]
+        let doc = verify ? PDFDocument(url: url)! : PDFDocument(data: fixture())!
+        let page = doc.page(at: 0)!
+        if !verify {
+            let root = PDFOutline()
+            let anchor = PDFOutline()
+            anchor.label = "Page"
+            anchor.destination = PDFDestination(page: page, at: CGPoint(x: 40, y: 40))
+            root.insertChild(anchor, at: 0)
+            for (i, name) in names.enumerated() {
+                let link = PDFAnnotation(bounds: CGRect(x: 20, y: 16 + i * 10, width: 60, height: 8),
+                                         forType: .link, withProperties: nil)
+                let action = PDFActionNamed(name: name)
+                let copy = action.copy() as! PDFActionNamed
+                copy.name = .none
+                precondition(action.type == "Named" && action.name == name && name.rawValue == i + 1)
+                link.action = action
+                page.addAnnotation(link)
+                let item = PDFOutline()
+                item.label = "Action \(i)"
+                item.action = PDFActionNamed(name: name)
+                root.insertChild(item, at: i + 1)
+            }
+            doc.outlineRoot = root
+            precondition(doc.write(to: url))
+            return
+        }
+        let links = page.annotations.filter { $0.type == "Link" }.sorted { $0.bounds.minY < $1.bounds.minY }
+        precondition(links.count == names.count)
+        for (i, name) in names.enumerated() {
+            precondition((links[i].action as? PDFActionNamed)?.name == name)
+            if CommandLine.arguments.contains("--outline") {
+                precondition((doc.outlineRoot?.child(at: i + 1)?.action as? PDFActionNamed)?.name == name)
+            }
+        }
+        #if !REFERENCE_PDFKIT
+        let clone = doc.copy() as! PDFDocument
+        (clone.page(at: 0)!.annotations.first!.action as! PDFActionNamed).name = .find
+        precondition((links[0].action as? PDFActionNamed)?.name == .nextPage)
+        let chain = PDFDocument(data: fixture(entries: """
+            /Annots [<< /Type /Annot /Subtype /Link /Rect [30 40 90 60]
+            /A << /S /Named /N /NextPage /Next << /S /Named /N /Print >> >> >>]
+            """))!
+        let link = chain.page(at: 0)!.annotations[0]
+        let action = link.action as! PDFActionNamed
+        precondition(action.name == .nextPage)
+        action.name = .none
+        precondition(chain.dataRepresentation() == nil)
+        action.name = .zoomOut
+        let output = url.deletingPathExtension().appendingPathExtension("retargeted.pdf")
+        precondition(chain.write(to: output))
+        let saved = PDFDocument(url: output)!
+        precondition((saved.page(at: 0)!.annotations[0].action as? PDFActionNamed)?.name == .zoomOut)
+        #endif
+    }
+
     static func checkKeyAccess() {
         let box = CGRect(x: 30, y: 35, width: 100, height: 40)
         let note = PDFAnnotation(bounds: box, forType: .text, withProperties: nil)
@@ -1783,6 +1841,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--named") {
+            checkNamedActions(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--document-copy") {
             await checkDocumentCopy(output, verify: args.contains("--verify"))
             return

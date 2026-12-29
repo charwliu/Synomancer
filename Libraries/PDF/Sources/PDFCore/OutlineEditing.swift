@@ -286,9 +286,13 @@ extension PDFEditingDocument {
                 node.fields.removeValue(forKey: "Dest")
                 node.fields.removeValue(forKey: "A")
                 node.dirty = true
-                if let target {
-                    let (key, action) = try target.link.destination(in: store, landing: target.point, zoom: target.zoom)
+                switch target {
+                case .link(let link, let point, let zoom):
+                    let (key, action) = try link.destination(in: store, landing: point, zoom: zoom)
                     node.patch[key] = Data(action.utf8)
+                case .named(let name):
+                    node.patch["A"] = try Data(name.encodedAction().utf8)
+                case nil: break
                 }
             }
             node.children = try item.children.map { try build($0, depth: depth + 1) }

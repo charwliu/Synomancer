@@ -1,5 +1,6 @@
 import CoreGraphics
 import GraphicsCoreCG
+import struct GraphicsCore.Rect2D
 import Foundation
 import PDFObjectStore
 import PDFCatalogCore
@@ -88,6 +89,7 @@ public enum PDFPageEdit: Sendable {
     case setChecked(index: Int, value: Bool)
     case setChoice(index: Int, indices: [Int])
     case link(in: CGRect, to: PDFReadingLink)
+    case namedLink(in: Rect2D, name: PDFActionNamedName)
     case retarget(index: Int, to: PDFReadingLink)
     /// A nil target keeps the complete authored destination or action.
     case reshapeLink(index: Int, in: CGRect, to: PDFReadingLink?)
@@ -1125,8 +1127,11 @@ public actor PDFEditingDocument {
                     entries.append(note)
                     entries.append(popup.value.raw)
                 case .link(let box, let link):
-                    entries.append(try link.create(in: store, on: ref, box: box, geometry: PageGeometry(page),
-                                                   landing: edit.landing ?? linkLanding, zoom: edit.zoom, patch: edit.linkPatch))
+                    let target = try link.destination(in: store, landing: edit.landing ?? linkLanding, zoom: edit.zoom)
+                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: box, geometry: PageGeometry(page), target: target))
+                case .namedLink(let box, let name):
+                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: GraphicsCG.rect(box),
+                                                             geometry: PageGeometry(page), target: ("A", name.encodedAction())))
                 case .reshapeLink(let i, _, _), .retarget(let i, _), .comment(let i, _), .remove(let i), .move(let i, _):
                     guard old.indices.contains(i), changed.insert(i).inserted else {
                         throw PDFUnsupported("annotation index")

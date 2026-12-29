@@ -7,6 +7,7 @@ import PDFCatalogCore
 // original annotation. Unchanged fields retain their authored encoding.
 struct PDFLinkPatch: Sendable {
     var fields = [String: Data]()
+    var namedAction: PDFActionNamedName?
     var removeContents = false
     var preserveBounds = false
 }
@@ -36,17 +37,19 @@ extension PDFReadingLink {
             return ("A", "<< /S /URI /URI <\(hex)> >>")
         }
     }
+}
 
+extension PDFLinkPatch {
     func create(in store: PDFObjectStore, on page: PDFObjectReference, box: CGRect,
-                geometry: PageGeometry, landing: CGPoint? = nil, zoom: CGFloat = 0, patch: PDFLinkPatch) throws -> Data {
+                geometry: PageGeometry, target: (String, String)) throws -> Data {
         guard !box.isEmpty, CGRect(origin: .zero, size: geometry.size).contains(box) else {
             throw PDFUnsupported("link rectangle")
         }
         let rect = box.applying(geometry.userToPage.inverted())
         let bounds = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
-        let (key, target) = try destination(in: store, landing: landing, zoom: zoom)
+        let (key, target) = target
         let id = try store.allocate()
-        var fields = patch.fields
+        var fields = self.fields
         fields["Type"] = Data("/Annot".utf8)
         fields["Subtype"] = Data("/Link".utf8)
         fields["P"] = page.value.raw
@@ -59,7 +62,9 @@ extension PDFReadingLink {
         try store.replace(id, with: PDFObjectStore.encode([:], replacing: fields))
         return Data(id.token.utf8)
     }
+}
 
+extension PDFReadingLink {
     func updating(_ fields: PDFDictionary, store: PDFObjectStore) throws -> Data {
         let (key, target) = try destination(in: store)
         let kept = fields.filter { $0.key != "A" && $0.key != "Dest" }
@@ -85,7 +90,10 @@ extension PDFObjectStore {
             let bounds = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
             patch["Rect"] = Data("[\(bounds)]".utf8)
         }
-        if let target {
+        if let name = changes.namedAction {
+            kept.removeValue(forKey: "Dest")
+            patch["A"] = try Data(name.encodedAction().utf8)
+        } else if let target {
             let (key, action) = try target.destination(in: self, landing: landing, zoom: zoom)
             kept.removeValue(forKey: "Dest")
             kept.removeValue(forKey: "A")

@@ -229,6 +229,12 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 - 键值接口中的 `/L` 和 `/QuadPoints` 使用未旋转 PDF 页面坐标。Swift 兼容属性继续相对批注左下角，原生几何扩展继续使用 GraphicsCore 类型。
 - FreeText 的 `/DA` 写入仅支持受限的字体与颜色操作符 Tf、g、rg、k，最多 4096 字节。原值回填保留外观。`/DS` 只读。保留旧签名标记和 `/ReaddleStampText`，通过 `isHandwrittenSignature` 判断手写签名。
 
+#### 命名动作
+
+`PDFAnnotation.action` 和 `PDFOutline.action` 可以读写 `PDFActionNamed(name:)`，名称类型为 `PDFActionNamedName`。支持 SDK 的 11 个有效名称，`.none` 不可作为有效目标保存。新增 `PDFPageEdit.namedLink(in:name:)` 接受可见页坐标的 `GraphicsCore.Rect2D`。链接的原始动作未变时保留原字典，改目标时用新动作替换整个字典。读取、复制及重开都不会执行动作或跟随 `/Next`。轻量 `PDFReadingLink` 仍仅表示页码或网页，交互层自行决定允许的命令。
+
+固定客户端分别用 PDFCore 和系统 PDFKit 写链接、互读验证。当前本机系统写出样例时未保留新建的目录树，因此目录用 PDFCore 写出并由双方重开核对。qpdf 检查替换目标后没有沿用原动作链。
+
 #### 调用示例与状态规则
 
 以下引线示例可直接使用公开接口编译。
@@ -289,7 +295,7 @@ func addCallout(to page: PDFPage) throws {
 | --- | --- | --- |
 | 1 | 建立接口清单和对照用例 | 以各平台 SDK 导入 Swift 后可见的公开声明为基准，逐项记录可用版本、签名、项目模块、编译结果和行为用例。先覆盖宿主和现有客户端调用，再补齐其余公开声明。未测试项保持未核验。 |
 | 2 | 文档、页面、选择与搜索 | `PDFDocument.copy()`、`findString(_:withOptions:)`、`PDFPage.selection(for:)` 和 `PDFSelection.numberOfTextRanges(on:)` 抽查可编译。先补 `PDFDocumentDelegate`、`delegate`、`isFinding`、`beginFindString(_:withOptions:)`、`cancelFindString()`，核对搜索结果、取消后的状态与通知顺序。 |
-| 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。已接入阅读器常用批注键的读写。继续补 `PDFAppearanceCharacteristics`、`PDFActionNamed`、`PDFActionRemoteGoTo`、`PDFActionResetForm`。用保存重开核对可观察属性和链接目标。 |
+| 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。已接入阅读器常用批注键的读写。已验证 `PDFActionNamed` 链接和目录。继续补 `PDFAppearanceCharacteristics`、`PDFActionRemoteGoTo`、`PDFActionResetForm`。用保存重开核对可观察属性和链接目标。 |
 | 4 | 视图与代理 | 调用方目前找不到顶层 `PDFView(frame:)`、`PDFViewDelegate`、`PDFThumbnailView` 和 `PDFPageOverlayViewProvider`。现有 `PDFViewer.PDFView` 是嵌套 SwiftUI 视图。按 AppKit 和 UIKit 分别验证初始化、文档绑定、坐标转换、导航和代理回调。 |
 | 5 | 收齐其余公开接口 | 按清单补齐写入选项、权限、通知、常量、类型别名和其余平台特有声明。核查系统可用、已弃用及明确不可用的区别。签名和表单仅按 SDK 对外公开的调用约定验收。 |
 

@@ -111,6 +111,26 @@ fi
 grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.xpc/Contents/MacOS/Worker'
 echo "Verified rejection of a nested PDFKit dependency"
 for writer in PDFKitReference PDFAPIClient; do
+    "$bin/$writer" "$out/named-$writer.pdf" --named
+    "$bin/PDFAPIClient" "$out/named-$writer.pdf" --named --verify
+    "$bin/PDFKitReference" "$out/named-$writer.pdf" --named --verify
+    qpdf --check "$out/named-$writer.pdf" >/dev/null
+    python3 - "$out/named-$writer.retargeted.pdf" <<'PYTHON'
+import json, subprocess, sys
+subprocess.run(["qpdf", "--check", sys.argv[1]], check=True, stdout=subprocess.DEVNULL)
+pdf = json.loads(subprocess.check_output(["qpdf", "--json", sys.argv[1]]))
+def resolve(value):
+    return pdf["qpdf"][1]["obj:" + value]["value"] if isinstance(value, str) else value
+page = resolve(pdf["pages"][0]["object"])
+link = resolve(resolve(page["/Annots"])[0])
+assert resolve(link["/A"]) == {"/S": "/Named", "/N": "/ZoomViewOut"}
+PYTHON
+done
+# The SDK writer can omit newly constructed outlines. Check PDFCore's tree in both readers.
+"$bin/PDFAPIClient" "$out/named-PDFAPIClient.pdf" --named --verify --outline
+"$bin/PDFKitReference" "$out/named-PDFAPIClient.pdf" --named --verify --outline
+echo "Verified named link actions, outline actions and replacement of chained actions"
+for writer in PDFKitReference PDFAPIClient; do
     "$bin/$writer" "$out/popup-$writer.pdf" --popup
     "$bin/PDFAPIClient" "$out/popup-$writer.pdf" --popup --edit
     "$bin/PDFAPIClient" "$out/popup-$writer.edited.pdf" --popup --verify

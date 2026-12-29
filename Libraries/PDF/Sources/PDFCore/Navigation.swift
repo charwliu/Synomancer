@@ -36,6 +36,38 @@ public final class PDFActionGoTo: PDFAction {
     }
 }
 
+public enum PDFActionNamedName: Int, Sendable {
+    case none = 0, nextPage, previousPage, firstPage, lastPage, goBack, goForward
+    case goToPage, find, print, zoomIn, zoomOut
+
+    // The PDF names differ from the Swift cases, notably PrevPage and ZoomViewIn.
+    private static let tokens = ["", "NextPage", "PrevPage", "FirstPage", "LastPage", "GoBack",
+                                 "GoForward", "GoToPage", "Find", "Print", "ZoomViewIn", "ZoomViewOut"]
+
+    static func read(_ dictionary: Dict) -> Self? {
+        guard let action = dict(dictionary, "A"), name(action, "S") == "Named",
+              let token = name(action, "N"), let index = tokens.firstIndex(of: token), index > 0 else { return nil }
+        return Self(rawValue: index)
+    }
+
+    func encodedAction() throws -> String {
+        guard self != .none else { throw PDFUnsupported("empty named action") }
+        return "<< /S /Named /N /\(Self.tokens[rawValue]) >>"
+    }
+}
+
+/// Inert navigation data. Copying or reading an action never follows /Next.
+public final class PDFActionNamed: PDFAction, NSCopying {
+    public var name: PDFActionNamedName
+
+    public init(name: PDFActionNamedName) {
+        self.name = name
+        super.init("Named")
+    }
+
+    public func copy(with zone: NSZone? = nil) -> Any { PDFActionNamed(name: name) }
+}
+
 public final class PDFActionURL: PDFAction {
     public var url: URL?
 
@@ -52,10 +84,9 @@ public final class PDFActionURL: PDFAction {
 
 /// Keep the original PDF action bytes when the caller has not changed the
 /// target. This also preserves named destinations and non-XYZ fit modes.
-struct NavigationValue: Equatable {
-    let link: PDFReadingLink
-    let point: CGPoint?
-    let zoom: CGFloat
+enum NavigationValue: Equatable {
+    case link(PDFReadingLink, point: CGPoint?, zoom: CGFloat)
+    case named(PDFActionNamedName)
 }
 
 final class NavigationAction {
@@ -68,6 +99,8 @@ final class NavigationAction {
             destination = PDFDestination(copying: dest, remapping: documents)
         } else if let url = other.action as? PDFActionURL {
             action = PDFActionURL(copying: url)
+        } else if let named = other.action as? PDFActionNamed {
+            action = PDFActionNamed(name: named.name)
         }
     }
 
@@ -76,7 +109,12 @@ final class NavigationAction {
         set { action = newValue.map(PDFActionGoTo.init(destination:)) }
     }
 
-    func load(_ target: ResolvedTarget?, in document: PDFDocument) throws {
+    func load(_ target: ResolvedTarget?, from dictionary: Dict, in document: PDFDocument) throws {
+        if let name = PDFActionNamedName.read(dictionary) {
+            action = PDFActionNamed(name: name)
+            original = .named(name)
+            return
+        }
         guard let target else { return }
         switch target.link {
         case .web(let url): action = PDFActionURL(url: url)
@@ -93,8 +131,8 @@ final class NavigationAction {
     // Compare edited links against the new page numbers without rewriting
     // untouched named destinations or changing their fit mode.
     func remap(_ indices: [Int: Int]) {
-        guard let prior = original, case .page(let number) = prior.link else { return }
-        original = indices[number - 1].map { NavigationValue(link: .page($0 + 1), point: prior.point, zoom: prior.zoom) }
+        guard case .link(.page(let number), let point, let zoom) = original else { return }
+        original = indices[number - 1].map { .link(.page($0 + 1), point: point, zoom: zoom) }
     }
 
     func value(in document: PDFDocument) throws -> NavigationValue? {
@@ -103,12 +141,16 @@ final class NavigationAction {
             guard let page = destination.page, page.document === document,
                   destination.point.x.isFinite, destination.point.y.isFinite,
                   destination.zoom.isFinite, destination.zoom >= 0 else { throw PDFUnsupported("invalid destination") }
-            return NavigationValue(link: .page(page.index + 1), point: destination.point, zoom: destination.zoom)
+            return .link(.page(page.index + 1), point: destination.point, zoom: destination.zoom)
+        }
+        if let named = action as? PDFActionNamed {
+            guard named.name != .none else { throw PDFUnsupported("empty named action") }
+            return .named(named.name)
         }
         guard let url = (action as? PDFActionURL)?.url, PDFReadingLink.allowed(url) else {
             throw PDFUnsupported("unsupported URL action")
         }
-        return NavigationValue(link: .web(url), point: nil, zoom: 0)
+        return .link(.web(url), point: nil, zoom: 0)
     }
 }
 
@@ -195,7 +237,7 @@ public final class PDFOutline: NSObject {
             child.isOpen = !CGPDFDictionaryGetInteger(dictionary, "Count", &count) || count >= 0
             child.origin = (document.identity, ordinal)
             ordinal += 1
-            try child.navigation.load(target, in: document)
+            try child.navigation.load(target, from: dictionary, in: document)
             child.parent = parent
             parent.children.append(child)
             child.dirty = false

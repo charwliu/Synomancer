@@ -1575,7 +1575,7 @@ extension PDFPage {
                 mark.supportsRedraw = has(item, "SynomancerTextStyle")
             }
             if kind == "Link", let document {
-                try mark.navigation.load(reader.target(item), in: document)
+                try mark.navigation.load(reader.target(item), from: item, in: document)
             }
             mark.defaultAppearance = PDFCore.string(item, "DA", limit: 4096)
             mark.defaultStyle = PDFCore.string(item, "DS", limit: 8192)
@@ -1704,11 +1704,25 @@ extension PDFPage {
                 if metadataOnly && metadata.isEmpty { continue }
                 let box = mark.bounds.applying(try reader.geometry(index + 1).userToPage)
                 var edit: PDFEdit
-                if let original {
-                    edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box,
-                                                                        to: changed ? try require(target).link : nil))
-                } else {
-                    edit = PDFEdit(page: index + 1, action: .link(in: box, to: try require(target).link))
+                switch target {
+                case .named(let name):
+                    if let original {
+                        edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box, to: nil))
+                        if changed { edit.linkPatch.namedAction = name }
+                    } else {
+                        edit = PDFEdit(page: index + 1, action: .namedLink(in: try GraphicsCG.rect(box), name: name))
+                    }
+                case .link(let link, let point, let zoom):
+                    if let original {
+                        edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box, to: changed ? link : nil))
+                    } else {
+                        edit = PDFEdit(page: index + 1, action: .link(in: box, to: link))
+                    }
+                    edit.landing = point
+                    edit.zoom = zoom
+                case nil:
+                    guard let original, !changed else { throw PDFUnsupported("missing link target") }
+                    edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box, to: nil))
                 }
                 edit.linkPatch.preserveBounds = preserveBounds
                 edit.linkPatch.fields = metadata.fields
@@ -1731,8 +1745,6 @@ extension PDFPage {
                     edit.linkPatch.fields["C"] = Data("[\(rgb)]".utf8)
                     edit.linkPatch.fields["CA"] = Data(try numberString(rgba[3]).utf8)
                 }
-                edit.landing = target?.point
-                edit.zoom = target?.zoom ?? 0
                 edits.append(edit)
                 continue
             }

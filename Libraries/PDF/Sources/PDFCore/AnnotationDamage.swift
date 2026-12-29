@@ -11,7 +11,7 @@ extension PDFEdit {
              .reply(let index, _, _), .review(let index, _, _), .move(let index, _), .remove(let index):
             return (page, index)
         case .markup, .ink, .square, .ellipse, .line, .polyline, .note, .vectorStamp,
-             .imageStamp, .styledText, .freeText, .link:
+             .imageStamp, .styledText, .freeText, .link, .namedLink:
             return (page, nil)
         }
     }
