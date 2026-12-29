@@ -285,6 +285,93 @@ import PDFRenderer
     }
 
     #if !REFERENCE_PDFKIT
+    static func checkCallout(in directory: URL) throws {
+        for (kind, marker, expected) in [
+            ("Stamp", "/ReaddleSignType 1", true), ("Stamp", "/Name /Signature", true),
+            ("Stamp", "/SignType 1", true), ("Ink", "/SynomancerSignature 1", true),
+            ("Ink", "/SignType 1", true), ("Ink", "/ReaddleSignType 1", false),
+            ("Stamp", "/Name /Custom", false), ("Text", "/SynoSignType 1", false)
+        ] {
+            let entries = "/Annots [<< /Subtype /\(kind) /Rect [20 20 45 45] \(marker) /AP << /N 8 0 R >> >>]"
+            let input = fixture(entries: entries, stamp: "0 0 4 4 re f")
+            let file = PDFDocument(data: input)!
+            let mark = file.page(at: 0)!.annotations[0]
+            precondition(mark.isHandwrittenSignature == expected)
+            let untouched = try file.serialized()
+            precondition(input == untouched)
+        }
+        let doc = PDFDocument(data: fixture(rotation: 90))!
+        let box = CGRect(x: 90, y: 56, width: 75, height: 38)
+        let note = PDFAnnotation(bounds: box, forType: .freeText)
+        note.contents = "Review"
+        note.color = .yellow
+        note.fontColor = .red
+        note.font = NSFont(name: "Helvetica", size: 11)
+        note.alignment = .center
+        note.opacity = 0.75
+        note.callout = .init(textBounds: box, tip: CGPoint(x: 36, y: 42), knee: CGPoint(x: 70, y: 75),
+                             anchor: CGPoint(x: 90, y: 75), ending: .closedArrow)
+        let style = note.textBoxStyle!
+        note.textBoxStyle = try PDFTextBoxStyle(font: "MissingFont-Preserve", size: style.size, ink: style.ink,
+            paper: style.paper, points: style.points, ending: style.ending, border: .init(.init(red: 0, green: 0.5, blue: 0)),
+            width: 2, dash: [4, 3], alignment: style.alignment)
+        try note.regenerateAppearance()
+        precondition(note.bounds.contains(box) && note.bounds.contains(note.callout!.tip))
+        doc.page(at: 0)!.addAnnotation(note)
+        let sticky = PDFAnnotation(bounds: CGRect(x: 30, y: 55, width: 15, height: 16), forType: .text)
+        sticky.noteStyle = .init(size: 17, weight: .italic)
+        sticky.contents = "Comment"
+        doc.page(at: 0)!.addAnnotation(sticky)
+        let bytes = try doc.serialized()
+        try bytes.write(to: directory.appendingPathComponent("callout.pdf"))
+        let reopened = PDFDocument(data: bytes)!
+        let annotation = reopened.page(at: 0)!.annotations[1]
+        precondition(annotation.noteStyle == sticky.noteStyle)
+        let loaded = reopened.page(at: 0)!.annotations[0]
+        let original = loaded.textBoxStyle!
+        precondition(original.font == "MissingFont-Preserve" && original.dash == [4, 3])
+        let old = (loaded.callout, loaded.font, loaded.fontColor, loaded.alignment, loaded.opacity, loaded.rotation)
+        loaded.callout = old.0
+        loaded.font = old.1
+        loaded.fontColor = old.2
+        loaded.alignment = old.3
+        loaded.opacity = old.4
+        loaded.rotation = old.5
+        loaded.textBoxStyle = original
+        let unmodified = try reopened.serialized()
+        precondition(bytes == unmodified)
+        loaded.userName = "Review only"
+        try reopened.serialized().write(to: directory.appendingPathComponent("callout-author.pdf"))
+        loaded.fontColor = .blue
+        annotation.noteStyle = .init(size: 19, weight: .bold)
+        let changed = try reopened.serialized()
+        try changed.write(to: directory.appendingPathComponent("callout-color.pdf"))
+        let changedDoc = PDFDocument(data: changed)!
+        let colorStyle = changedDoc.page(at: 0)!.annotations[0].textBoxStyle!
+        precondition(colorStyle.ink != original.ink && colorStyle.border == original.border)
+        precondition(colorStyle.points == original.points && colorStyle.size == original.size && colorStyle.font == original.font)
+        precondition(changedDoc.page(at: 0)!.annotations[1].noteStyle == annotation.noteStyle)
+        precondition(loaded.callout == note.callout && loaded.textBoxStyle?.size == 11)
+        precondition(loaded.opacity == 0.75 && loaded.alignment == .center)
+        let copy = loaded.copy() as! PDFAnnotation
+        copy.bounds = copy.bounds.offsetBy(dx: 2, dy: 4)
+        precondition(copy.callout!.tip.x == 38 && loaded.callout!.tip.x == 36)
+        loaded.callout?.tip = CGPoint(x: 25, y: 99)
+        loaded.contents = "Updated"
+        loaded.userName = "Reviewer"
+        loaded.rotation = 90
+        let edited = PDFDocument(data: try reopened.serialized())!
+        let updated = edited.page(at: 0)!.annotations[0]
+        precondition(updated.contents == "Updated" && updated.userName == "Reviewer")
+        precondition(updated.rotation == 90 && updated.callout == loaded.callout)
+        updated.callout = nil
+        let plain = PDFDocument(data: try edited.serialized())!
+        let text = plain.page(at: 0)!.annotations[0]
+        precondition(text.bounds == box && text.callout == nil && text.rotation == 90)
+        text.opacity = 2
+        do { _ = try plain.serialized(); preconditionFailure() } catch is PDFUnsupported {}
+    }
+
     static func checkTaggedSelection() {
         let doc = PDFDocument(data: fixture(rotation: 0, tagged: true))!
         let page = doc.page(at: 0)!, next = doc.page(at: 1)!
@@ -1400,6 +1487,7 @@ import PDFRenderer
         precondition(line.string == "Alpha beta")
         #if !REFERENCE_PDFKIT
         checkTaggedSelection()
+        try! checkCallout(in: output.deletingLastPathComponent())
         #endif
         let entire = doc.selectionForEntireDocument!
         precondition(entire.pages == [first, last] && entire.string == "Alpha beta\nGamma\nDelta")

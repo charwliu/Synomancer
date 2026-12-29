@@ -5,11 +5,11 @@ import GraphicsCoreHB
 import PDFObjectStore
 
 /// Coordinates are in visible page space for edits and PDF user space for library snapshots.
-public struct PDFTextBoxStyle: Sendable {
+public struct PDFTextBoxStyle: Sendable, Equatable {
     public enum Ending: String, Sendable { case none = "None", open = "OpenArrow", closed = "ClosedArrow" }
-    public struct Ink: Sendable {
-        @_spi(PDFRendering) public let color: PDFInkColor
-        @_spi(PDFRendering) public let alpha: CGFloat
+    public struct Ink: Sendable, Equatable {
+        public let color: PDFInkColor
+        public let alpha: CGFloat
         public init(_ color: PDFInkColor, alpha: CGFloat = 1) {
             self.color = color
             self.alpha = alpha
@@ -17,16 +17,16 @@ public struct PDFTextBoxStyle: Sendable {
         var components: [CGFloat] { [color.r, color.g, color.b, alpha] }
         var rgb: String { get throws { try components.dropLast().map(numberString).joined(separator: " ") } }
     }
-    @_spi(PDFRendering) public let font: String
-    @_spi(PDFRendering) public let size: CGFloat
-    @_spi(PDFRendering) public let rotation: Int
-    @_spi(PDFRendering) public let ink, paper, border: Ink
-    @_spi(PDFRendering) public let points: [CGPoint]
-    @_spi(PDFRendering) public let ending: Ending
-    @_spi(PDFRendering) public let width: CGFloat
-    @_spi(PDFRendering) public let dash: [CGFloat]
-    @_spi(PDFRendering) public let autoFit: Bool
-    @_spi(PDFRendering) public let alignment: Int
+    public let font: String
+    public let size: CGFloat
+    public let rotation: Int
+    public let ink, paper, border: Ink
+    public let points: [CGPoint]
+    public let ending: Ending
+    public let width: CGFloat
+    public let dash: [CGFloat]
+    public let autoFit: Bool
+    public let alignment: Int
 
     public init(font: String = "", size: CGFloat = 13, rotation: Int = 0,
                 ink: Ink = Ink(.init(red: 0, green: 0, blue: 0)), paper: Ink? = nil,
@@ -81,8 +81,24 @@ struct StyledText {
     let attributes, body, states: String
     let background: String
 
+    static func calloutGeometry(_ box: CGRect, points: [CGPoint], width: CGFloat,
+                                ending: PDFTextBoxStyle.Ending) -> (CGRect, [CGPoint]) {
+        guard points.count >= 2 else { return (box, []) }
+        let tip = points[0], dx = points[1].x - tip.x, dy = points[1].y - tip.y
+        let length = hypot(dx, dy)
+        var head = [CGPoint]()
+        if ending != .none, length > 0.01 {
+            let scale = min(length, max(5, width * 3.5)) / length
+            head = [-0.45, 0.45].map { side in
+                CGPoint(x: tip.x + scale * (dx - dy * side), y: tip.y + scale * (dy + dx * side))
+            }
+        }
+        let outer = (points + head).reduce(box) { $0.union(CGRect(origin: $1, size: .zero)) }
+        return (outer.insetBy(dx: -width / 2 - 1, dy: -width / 2 - 1), head)
+    }
+
     init(_ text: String, frame: CGRect, style: PDFTextBoxStyle, map: CGAffineTransform,
-         existing: CGRect? = nil) throws {
+         existing: CGRect? = nil, opacity: CGFloat = 1) throws {
         let box = frame.applying(map)
         let points = style.points.map { $0.applying(map) }
         let angle = (style.rotation + Int((atan2(map.b, map.a) * 2 / .pi).rounded()) * 90 + 360) % 360
@@ -92,15 +108,15 @@ struct StyledText {
         func array(_ values: [CGFloat]) throws -> String {
             try "[" + values.map(numberString).joined(separator: " ") + "]"
         }
-        func opacity(_ value: CGFloat) throws -> String {
-            let token = try numberString(value)
+        func paintAlpha(_ value: CGFloat) throws -> String {
+            let token = try numberString(value * opacity)
             return "<< /ca \(token) /CA \(token) >>"
         }
         let rect = try "\(pointString(box.origin)) \(numberString(box.width)) \(numberString(box.height)) re"
         let rgb = try ink.rgb
         let fontSize = try numberString(style.size)
         background = paper.alpha > 0 ? try paper.rgb : ""
-        states = try "/Ink \(opacity(ink.alpha)) /Paper \(opacity(paper.alpha)) /Edge \(opacity(border.alpha))"
+        states = try "/Ink \(paintAlpha(ink.alpha)) /Paper \(paintAlpha(paper.alpha)) /Edge \(paintAlpha(border.alpha))"
         var fields = try "/SynomancerTextStyle \(array([style.size] + ink.components + paper.components + border.components + [width]))"
         fields += try " /SynomancerFont \(stringToken(style.font)) /Rotate \(angle) /DA (/Helv \(fontSize) Tf \(rgb) rg)"
         fields += " /Q \(style.alignment)"
@@ -113,17 +129,9 @@ struct StyledText {
             bounds = box
             fields += " /BS << /W 0 >>"
         } else {
-            let tip = points[0], dx = points[1].x - tip.x, dy = points[1].y - tip.y
-            let length = hypot(dx, dy)
-            var head = [CGPoint]()
-            if style.ending != .none, length > 0.01 {
-                let scale = min(length, max(5, width * 3.5)) / length
-                head = [-0.45, 0.45].map { side in
-                    CGPoint(x: tip.x + scale * (dx - dy * side), y: tip.y + scale * (dy + dx * side))
-                }
-            }
-            let outer = (points + head).reduce(box) { $0.union(CGRect(origin: $1, size: .zero)) }
-            bounds = existing ?? outer.insetBy(dx: -width / 2 - 1, dy: -width / 2 - 1)
+            let tip = points[0]
+            let (outer, head) = Self.calloutGeometry(box, points: points, width: width, ending: style.ending)
+            bounds = existing ?? outer
             let rd = [box.minX - bounds.minX, box.minY - bounds.minY, bounds.maxX - box.maxX, bounds.maxY - box.maxY]
             let dash = try array(style.dash)
             let dashed = style.dash.isEmpty ? "" : " /S /D /D \(dash)"

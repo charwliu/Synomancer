@@ -4,10 +4,12 @@ import Foundation
 import GraphicsCoreCG
 #if os(macOS)
 import AppKit
+public typealias PDFAnnotationFont = NSFont
 public typealias PDFAnnotationPath = NSBezierPath
 public typealias PDFAnnotationColor = NSColor
 #else
 import UIKit
+public typealias PDFAnnotationFont = UIFont
 public typealias PDFAnnotationPath = UIBezierPath
 public typealias PDFAnnotationColor = UIColor
 #endif
@@ -86,6 +88,40 @@ public struct PDFAnnotationKey: RawRepresentable, Hashable, Sendable {
 
 public enum PDFMarkupType: Int, Sendable {
     case highlight, strikeOut, underline, redact
+}
+
+public struct PDFNoteStyle: Sendable, Equatable {
+    public enum Weight: Int, Sendable { case regular, medium, bold, italic }
+    public var size: CGFloat
+    public var weight: Weight
+
+    public init(size: CGFloat, weight: Weight = .regular) {
+        self.size = size
+        self.weight = weight
+    }
+}
+
+/// Callout geometry in unrotated PDF user space, ordered from the arrow to the text.
+public struct PDFCallout: Sendable, Equatable {
+    public var textBounds: CGRect
+    public var tip: CGPoint
+    public var knee: CGPoint?
+    public var anchor: CGPoint
+    public var ending: PDFLineStyle
+
+    public init(textBounds: CGRect, tip: CGPoint, knee: CGPoint? = nil, anchor: CGPoint,
+                ending: PDFLineStyle = .openArrow) {
+        self.textBounds = textBounds
+        self.tip = tip
+        self.knee = knee
+        self.anchor = anchor
+        self.ending = ending
+    }
+
+    fileprivate var points: [CGPoint] { [tip, knee, anchor].compactMap { $0 } }
+    fileprivate var styleEnding: PDFTextBoxStyle.Ending {
+        ending == .openArrow ? .open : ending == .closedArrow ? .closed : .none
+    }
 }
 
 public final class PDFAnnotation: NSObject, NSCopying {
@@ -246,10 +282,133 @@ public final class PDFAnnotation: NSObject, NSCopying {
                 change.fields["M"] = Data("(\(snapshotDate(date)))".utf8)
             } else { change.removing.insert("M") }
         }
+        if original != nil, noteStyle != originalNoteStyle {
+            if let noteStyle {
+                try validateNote()
+                change.fields["SynomancerNoteSize"] = Data(String(Int(noteStyle.size)).utf8)
+                change.fields["SynomancerNoteStyle"] = Data(String(noteStyle.weight.rawValue).utf8)
+            } else {
+                change.removing.formUnion(["SynomancerNoteSize", "SynomancerNoteStyle"])
+            }
+        }
         return change
     }
 
-    public var bounds: CGRect
+    private var frame: CGRect
+    private var leader: PDFCallout?
+    private var baseTextStyle: PDFTextBoxStyle?
+    fileprivate var textDirty = false
+    fileprivate var explicitOpacity: CGFloat?
+    fileprivate var forceAppearance = false
+    public fileprivate(set) var isHandwrittenSignature = false
+    public var noteStyle: PDFNoteStyle?
+    fileprivate var originalNoteStyle: PDFNoteStyle?
+    private var requestedFont: String?
+    public var opacity: CGFloat {
+        get { explicitOpacity ?? originalOpacity ?? 1 }
+        set { explicitOpacity = newValue == (originalOpacity ?? 1) ? nil : newValue }
+    }
+    public var rotation = 0 { didSet { if oldValue != rotation { textDirty = true } } }
+    public var font: PDFAnnotationFont? {
+        didSet {
+            if oldValue != font {
+                textDirty = true
+                requestedFont = font?.fontName ?? ""
+            }
+        }
+    }
+    public var fontColor: PDFAnnotationColor? { didSet { if oldValue != fontColor { textDirty = true } } }
+    public var alignment: NSTextAlignment = .left { didSet { if oldValue != alignment { textDirty = true } } }
+
+    public var bounds: CGRect {
+        get {
+            if leader != nil, !textDirty, !changedBorder, let original { return original.bounds }
+            guard let leader else { return frame }
+            return StyledText.calloutGeometry(leader.textBounds, points: leader.points,
+                width: border?.lineWidth ?? 1.5, ending: leader.styleEnding).0
+        }
+        set {
+            let before = bounds
+            guard newValue != before else { return }
+            frame = newValue
+            guard var value = leader, !before.isEmpty, !newValue.isEmpty else { return }
+            let transform = CGAffineTransform(translationX: newValue.minX, y: newValue.minY)
+                .scaledBy(x: newValue.width / before.width, y: newValue.height / before.height)
+                .translatedBy(x: -before.minX, y: -before.minY)
+            value.textBounds = value.textBounds.applying(transform)
+            value.tip = value.tip.applying(transform)
+            value.knee = value.knee?.applying(transform)
+            value.anchor = value.anchor.applying(transform)
+            leader = value
+            textDirty = true
+        }
+    }
+
+    public var callout: PDFCallout? {
+        get { leader }
+        set {
+            guard newValue != leader else { return }
+            if let previous = leader { frame = previous.textBounds }
+            leader = newValue
+            textDirty = true
+        }
+    }
+
+    public var textBoxStyle: PDFTextBoxStyle? {
+        get {
+            guard type == "FreeText", baseTextStyle != nil || textDirty else { return nil }
+            return try? resolvedTextStyle()
+        }
+        set {
+            guard newValue != textBoxStyle else { return }
+            textDirty = true
+            let box = leader?.textBounds ?? frame
+            baseTextStyle = newValue
+            leader = nil
+            frame = box
+            rotation = newValue?.rotation ?? 0
+            font = newValue.flatMap { PDFAnnotationFont(name: $0.font, size: $0.size) }
+            requestedFont = newValue?.font
+            fontColor = newValue.map { Self.platformColor($0.ink) }
+            alignment = newValue?.alignment == 1 ? .center : newValue?.alignment == 2 ? .right : .left
+            border = nil
+            guard let style = newValue else { return }
+            color = Self.platformColor(style.paper)
+            if let tip = style.points.first, let anchor = style.points.last {
+                leader = PDFCallout(textBounds: box, tip: tip, knee: style.points.count == 3 ? style.points[1] : nil,
+                    anchor: anchor, ending: style.ending == .open ? .openArrow : style.ending == .closed ? .closedArrow : .none)
+                let edge = PDFBorder()
+                edge.lineWidth = style.width
+                if !style.dash.isEmpty { edge.dashPattern = style.dash }
+                border = edge
+            }
+        }
+    }
+
+    private static func platformColor(_ ink: PDFTextBoxStyle.Ink) -> PDFAnnotationColor {
+        PDFAnnotationColor(red: ink.color.r, green: ink.color.g, blue: ink.color.b, alpha: ink.alpha)
+    }
+
+    private func resolvedTextStyle() throws -> PDFTextBoxStyle {
+        func ink(_ value: PDFAnnotationColor) throws -> PDFTextBoxStyle.Ink {
+            let c = try colorComponents(value)
+            return .init(.init(red: c[0], green: c[1], blue: c[2]), alpha: c[3])
+        }
+        let base = baseTextStyle
+        if let leader {
+            guard [.openArrow, .closedArrow, .none].contains(leader.ending), !leader.textBounds.isEmpty,
+                  !leader.textBounds.isInfinite, leader.tip != (leader.knee ?? leader.anchor)
+            else { throw PDFUnsupported("callout geometry") }
+        }
+        let edge = try border?.validated(allowZero: true)
+        let foreground = try ink(fontColor ?? .black)
+        guard [.left, .center, .right, .natural].contains(alignment) else { throw PDFUnsupported("text alignment") }
+        return try PDFTextBoxStyle(font: requestedFont ?? "", size: font?.pointSize ?? base?.size ?? 12,
+            rotation: rotation, ink: foreground, paper: ink(color), points: leader?.points ?? [],
+            ending: leader?.styleEnding ?? .none, border: base?.border ?? foreground,
+            width: edge?.width ?? 1.5, dash: edge?.dash ?? [], autoFit: base?.autoFit ?? false,
+            alignment: alignment == .center ? 1 : alignment == .right ? 2 : 0)
+    }
     /// Top left, top right, bottom left, bottom right in annotation-local coordinates.
     public var quadrilateralPoints: [NSValue]?
     /// Stroke coordinates are local to the annotation's lower-left corner.
@@ -432,9 +591,9 @@ public final class PDFAnnotation: NSObject, NSCopying {
     var isNewWidget: Bool { type == "Widget" && original == nil }
     fileprivate var original: (index: Int, bounds: CGRect, contents: String?, color: PDFAnnotationColor)?
 
-    public init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]?) {
+    public init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]? = nil) {
         name = UUID().uuidString
-        self.bounds = bounds
+        self.frame = bounds
         type = String(subtype.rawValue.drop(while: { $0 == "/" }))
         super.init()
         originalMarkup = markupStyle
@@ -473,7 +632,20 @@ public final class PDFAnnotation: NSObject, NSCopying {
     }
 
     private init(copying item: PDFAnnotation, remapping documents: (PDFDocument, PDFDocument)?) {
-        bounds = item.bounds
+        noteStyle = item.noteStyle
+        originalNoteStyle = item.originalNoteStyle
+        isHandwrittenSignature = item.isHandwrittenSignature
+        requestedFont = item.requestedFont
+        frame = item.frame
+        leader = item.leader
+        baseTextStyle = item.baseTextStyle
+        rotation = item.rotation
+        font = item.font
+        fontColor = item.fontColor
+        alignment = item.alignment
+        textDirty = item.textDirty
+        explicitOpacity = item.explicitOpacity
+        forceAppearance = item.forceAppearance
         type = item.type
         originalMarkup = item.originalMarkup
         contents = item.contents
@@ -579,12 +751,41 @@ public final class PDFAnnotation: NSObject, NSCopying {
         return components
     }
 
+    private func validateNote() throws {
+        if let noteStyle {
+            guard type == "Text", (6...48).contains(noteStyle.size), Int(exactly: noteStyle.size) != nil else {
+                throw PDFUnsupported("note size or subtype")
+            }
+        }
+    }
+
+    public func validate() throws {
+        try validateNote()
+        guard !bounds.isEmpty, !bounds.isInfinite, (0...1).contains(opacity) else {
+            throw PDFUnsupported("annotation bounds or opacity")
+        }
+        if type != "FreeText", textDirty || baseTextStyle != nil || leader != nil {
+            throw PDFUnsupported("text attributes on non-text annotation")
+        }
+        if type == "FreeText", baseTextStyle != nil || textDirty { _ = try resolvedTextStyle() }
+    }
+
+    public func regenerateAppearance() throws {
+        guard supportsRedraw else { throw PDFUnsupported("imported appearance") }
+        let snapshot = try snapshot((page?.index ?? 0) + 1)
+        if case .styledText(let box, let text, let style) = snapshot.action {
+            _ = try StyledText(text, frame: box, style: style, map: .identity, opacity: opacity)
+        }
+        forceAppearance = true
+    }
+
     fileprivate func snapshot(_ number: Int) throws -> PDFSnapshotAnnotation {
+        try validate()
         guard let type, !bounds.isEmpty, !bounds.isInfinite else { throw PDFUnsupported("annotation bounds") }
         let components = try colorComponents()
         let ink = PDFInkColor(red: components[0], green: components[1], blue: components[2])
         var alpha = components[3]
-        let stroke = try border?.validated(allowZero: isShape && type != "Line")
+        let stroke = try border?.validated(allowZero: type == "FreeText" || (isShape && type != "Line"))
         let borderWidth = stroke?.width ?? 1
         let action: PDFPageEdit
         if let style = PDFMarkupStyle(rawValue: type) {
@@ -597,7 +798,13 @@ public final class PDFAnnotation: NSObject, NSCopying {
                 let stamp = try PDFVectorStamp(name: "Named", label: design.label, color: ink)
                 action = .vectorStamp(in: bounds, stamp: stamp)
             case "Text": action = .note(at: CGPoint(x: bounds.midX, y: bounds.midY), text: contents ?? "", color: ink)
-            case "FreeText": action = .freeText(in: bounds, text: contents ?? "", size: 12, color: ink)
+            case "FreeText":
+                if baseTextStyle != nil || textDirty {
+                    action = .styledText(in: leader?.textBounds ?? bounds, text: contents ?? "", style: try resolvedTextStyle())
+                    alpha = 1
+                } else {
+                    action = .freeText(in: bounds, text: contents ?? "", size: 12, color: ink)
+                }
             case "Ink": action = .ink(paths: try inkStrokes(), width: borderWidth, color: ink)
             case "Line":
                 action = try .line(from: absolute(startPoint), to: absolute(endPoint), arrow: false,
@@ -612,8 +819,11 @@ public final class PDFAnnotation: NSObject, NSCopying {
                 alpha = markupStyle.opacity(from: originalMarkup, alpha: originalOpacity)
             } else { alpha = originalOpacity }
         }
+        if let explicitOpacity { alpha = explicitOpacity }
         var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
+        result.noteStyle = noteStyle
+        result.isHandwrittenSignature = isHandwrittenSignature
         if type == "Stamp" { result.stampToken = try stampDesign().token }
         if original == nil, case .write(let window) = try popupChange() { result.popup = window }
         if type == "Text" { result.openNote = panel?.isOpen ?? isOpen }
@@ -837,6 +1047,12 @@ extension PDFPage {
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
             let mark = PDFAnnotation(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
             mark.page = self
+            mark.isHandwrittenSignature = isSignatureAnnotation(item)
+            if kind == "Text", let size = try? integer(item, "SynomancerNoteSize"), (6...48).contains(size),
+               let weight = PDFNoteStyle.Weight(rawValue: (try? integer(item, "SynomancerNoteStyle")) ?? 0) {
+                mark.noteStyle = PDFNoteStyle(size: CGFloat(size), weight: weight)
+                mark.originalNoteStyle = mark.noteStyle
+            }
             if kind == "Popup" { panels[item] = mark }
             if kind == "Popup" || kind == "Text" {
                 var value: CGPDFBoolean = 0
@@ -914,6 +1130,13 @@ extension PDFPage {
                 var alpha: CGFloat = 1
                 if kind == "Link" { CGPDFDictionaryGetNumber(item, "CA", &alpha) }
                 mark.color = PDFAnnotationColor(red: rgb[0], green: rgb[1], blue: rgb[2], alpha: alpha)
+            }
+            if kind == "FreeText", let (frame, style, _) = try? StyledText.read(item) {
+                mark.bounds = frame
+                mark.textBoxStyle = style
+                mark.originalBorder = mark.border?.copy() as? PDFBorder
+                mark.textDirty = false
+                mark.supportsRedraw = has(item, "SynomancerTextStyle")
             }
             if kind == "Link", let document {
                 try mark.navigation.load(reader.target(item), in: document)
@@ -1021,7 +1244,7 @@ extension PDFPage {
                 throw PDFUnsupported("missing or non-markup quads")
             }
             if mark.interiorColor != nil, !mark.isShape { throw PDFUnsupported("annotation interior color") }
-            if mark.changedBorder, !["Square", "Circle", "Line", "Ink", "Link"].contains(mark.type ?? "") {
+            if mark.changedBorder, !["FreeText", "Square", "Circle", "Line", "Ink", "Link"].contains(mark.type ?? "") {
                 throw PDFUnsupported("annotation border type")
             }
             if mark.type == "Link" {
@@ -1069,7 +1292,9 @@ extension PDFPage {
             }
             guard mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
             if let original = mark.original {
-                if (mark.namedStamp && mark.stampName != mark.originalStampName)
+                if mark.textDirty || mark.forceAppearance || mark.explicitOpacity != nil
+                    || (mark.type == "FreeText" && mark.supportsRedraw && mark.contents != original.contents)
+                    || (mark.namedStamp && mark.stampName != mark.originalStampName)
                     || changedPoints || mark.changedLine || mark.changedInk || mark.changedBorder || mark.interiorColor != mark.originalInterior
                     || mark.bounds.size != original.bounds.size || mark.color != original.color {
                     guard mark.supportsRedraw, try reader.geometry(index + 1).userBounds

@@ -517,7 +517,7 @@ struct AnnotationWriter {
             extra += " /SynomancerDesignRotation \(rotation)"
         case .styledText(let box, let text, let style):
             let frame = try style.autoFit ? style.fitting(text, anchor: box, page: require(crop), topDown: snapshot == nil) : box
-            let appearance = try StyledText(text, frame: frame, style: style, map: map)
+            let appearance = try StyledText(text, frame: frame, style: style, map: map, opacity: snapshot?.opacity ?? 1)
             styled = appearance
             bounds = appearance.bounds
             margin = 0
@@ -545,7 +545,9 @@ struct AnnotationWriter {
             bounds = snapshot?.bounds ?? CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)
             let icon = snapshot?.noteIcon ?? noteIcon ?? .note
             extra = try "/Name \(icon.token) /Contents \(stringToken(text))"
-            if let font = toolStyle?.noteFont, (6...48).contains(font.size), (0...3).contains(font.style) {
+            if let style = snapshot?.noteStyle {
+                extra += " /SynomancerNoteSize \(Int(style.size)) /SynomancerNoteStyle \(style.weight.rawValue)"
+            } else if let font = toolStyle?.noteFont, (6...48).contains(font.size), (0...3).contains(font.style) {
                 extra += " /SynomancerNoteSize \(font.size) /SynomancerNoteStyle \(font.style)"
             }
             body = try icon.appearance(in: bounds)
@@ -600,7 +602,7 @@ struct AnnotationWriter {
             guard let replacing, let snapshot,
                   replacing.subtype == kind || (quadPoints != nil && PDFMarkupStyle(rawValue: replacing.subtype) != nil),
                   quadPoints != nil || inkList != nil || lineFields != nil || snapshot.stampToken != nil
-                    || kind == "Square" || kind == "Circle" || kind == "Text" else {
+                    || kind == "Square" || kind == "Circle" || kind == "Text" || styled != nil else {
                 throw PDFUnsupported("annotation redraw type")
             }
             // Keep the cloned discussion references, identifier, author and unknown extension keys.
@@ -637,7 +639,18 @@ struct AnnotationWriter {
                 patch["BS"] = Data(border.utf8)
                 if let inset { patch["RD"] = Data(inset.utf8) }
             }
-            let updated = try PDFObjectStore.encode(kept, replacing: patch)
+            if let styled {
+                for key in ["DA", "DS", "Q", "Rotate", "CL", "IT", "LE", "RD", "BS", "Border",
+                            "SynomancerTextStyle", "SynomancerFont", "SynomancerBorderColor"] {
+                    kept.removeValue(forKey: key)
+                }
+                patch["C"] = Data("[\(styled.background)]".utf8)
+            }
+            var updated = try PDFObjectStore.encode(kept, replacing: patch)
+            if let styled {
+                updated.removeLast(2)
+                updated.append(Data(" \(styled.attributes) >>".utf8))
+            }
             try store.replace(annotation, with: updated)
             return Data(annotation.token.utf8)
         }
@@ -1151,8 +1164,9 @@ public actor PDFEditingDocument {
                             continue
                         }
                         if let mark = edit.redraw {
-                            guard visible, let ref = relations.refs[i],
-                                  !["A", "AA", "AS", "RC", "Rotate", "Path", "Measure"].contains(where: { annotation[$0] != nil })
+                            let styled = subtype == "FreeText" && annotation["SynomancerTextStyle"] != nil
+                            guard visible, let ref = relations.refs[i], styled || annotation["Rotate"] == nil,
+                                  !["A", "AA", "AS", "RC", "Path", "Measure"].contains(where: { annotation[$0] != nil })
                             else { throw PDFUnsupported("protected or complex annotation appearance") }
                             let redraw = AnnotationWriter(store: store, page: writer.page, map: .identity)
                             entries[i] = try redraw.make(mark.action, snapshot: mark,

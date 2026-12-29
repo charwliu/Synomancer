@@ -188,6 +188,33 @@ echo "Verified shared widget API, live calculations and PDFKit reopening"
 mkdir "$out/reference"
 "$bin/PDFKitReference" "$out/reference/system.pdf" >"$out/reference/system.txt"
 "$bin/PDFAPIClient" "$out/client.pdf" >"$out/reference/client.txt"
+python3 - "$out" <<'PYTHON'
+import json, pathlib, subprocess, sys
+
+def callout(file):
+    path = pathlib.Path(sys.argv[1]) / file
+    subprocess.run(["qpdf", "--check", path], check=True, stdout=subprocess.DEVNULL)
+    pdf = json.loads(subprocess.check_output(["qpdf", "--json", "--json-stream-data=inline", path]))
+    objects = pdf["qpdf"][1]
+
+    def resolve(value):
+        return objects["obj:" + value]["value"] if isinstance(value, str) else value
+
+    # An incremental save can retain unreachable old dictionaries.
+    page = resolve(pdf["pages"][0]["object"])
+    mark = resolve(resolve(page["/Annots"])[0])
+    ref = mark["/AP"]["/N"]
+    return mark, ref, objects["obj:" + ref]["stream"]
+
+original, reference, stream = callout("callout.pdf")
+author, unchanged, retained = callout("callout-author.pdf")
+color, _, updated = callout("callout-color.pdf")
+assert author["/T"] == "u:Review only" and unchanged == reference and retained == stream
+assert original["/Rect"] == stream["dict"]["/BBox"] and stream != updated
+assert original["/CL"] == [36, 42, 70, 75, 90, 75] and original["/LE"] == "/ClosedArrow"
+assert all(original[key] == color[key] for key in ("/NM", "/CL", "/LE", "/RD", "/Rect", "/SynomancerFont", "/BS"))
+print("Verified callout coordinates, metadata-only AP reuse and text recoloring")
+PYTHON
 diff -u "$out/reference/system.txt" "$out/reference/client.txt"
 "$bin/PDFKitReference" "$out/client.pdf" --verify
 # The system serializer can omit new outlines. Test both readers against our writer.
