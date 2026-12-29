@@ -1724,7 +1724,6 @@ struct ReaderLibraryView: View {
                         .buttonStyle(.borderless)
                         .multilineTextAlignment(.leading)
                     }
-                    .frame(maxWidth: 460, alignment: .leading)
                     .padding(20)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
