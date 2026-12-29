@@ -327,7 +327,7 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 149 条没有同路径候选。iOS 记录 601 条，其中 29 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 148 条没有同路径候选。iOS 记录 601 条，其中 28 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -398,6 +398,10 @@ macOS 客户端双向重开七页样本并检查四种方向、放大与缩小�
 
 ### 批注字典与按下外观
 
+`PDFAnnotation` 支持 `NSSecureCoding` 键控归档。自研归档保存常用属性字典和只含当前批注及其弹窗的单页 PDF。解档得到未绑定页面的独立批注，可用 `addAnnotation(_:)` 加入目标页。归档要求允许复制、源文档未加密，且批注能独立写入空白页。不会把源书正文、同页其他批注或指向原页的编辑历史一起归档。未验证依赖原文档目标的链接、表单动作或第三方子类的额外属性。
+
+导入系统旧归档时在当前解码器分别映射 `PDFAnnotation` 和 `PDFBorder` 类名。macOS 已对照方框、圆形和便签的常用属性。系统私有归档中的复杂外观未承诺互通。自研归档另测弹窗、引线、压感笔迹、签名与图章状态，保存重开后仍可编辑。
+
 `PDFBorder` 支持 `NSSecureCoding` 键控归档。读取系统旧归档时在当前解码器调用 `reader.setClass(PDFBorder.self, forClassName: "PDFBorder")`，避免全局类名冲突。保留线宽、样式和数值虚线数组，拒绝非有限或负数长度、布尔值及未知样式。此处只验证系统归档导入及自研库安全归档往返。
 
 `PDFBorder.draw(in:)` 使用平台当前图形上下文，按当前变换对齐外框后向内描边。macOS 系统对照覆盖五种样式、三档缩放及六种线宽，共 90 组像素比较。直接调用使用上下文的描边颜色和虚线设置。PDF 批注外观依旧使用 PDF 用户坐标下的边框样式和线宽，页面绘制继续走 Metal。iPad 仅验证编译。
@@ -424,7 +428,7 @@ macOS 客户端双向重开七页样本并检查四种方向、放大与缩小�
 
 在主执行器上，首次读取 `page.annotations` 或首次显示批注时，`PDFDocumentDelegate.class(forAnnotationType:)` 按 PDF 的 `/Annots` 顺序逐条接收没有斜杠的类型名，例如 `Circle`。返回 `PDFAnnotation` 子类，或返回 `PDFAnnotation.self` 使用原生模型。返回无关类型使用默认批注类。载入期间递归访问同页批注得到空数组，载入结束后读取缓存。设置代理不会替换已创建的对象。直接添加的批注保持实例和类型。
 
-`PDFAnnotation.init(bounds:forType:withProperties:)` 标为 `required`。只重写绘制的子类自动继承该初始化器。自行声明指定初始化器的子类要实现此初始化器。导入时先以未旋转用户空间的矩形和类型创建实例，再装载源字典及外观，初始化时 `page` 尚未绑定。
+`PDFAnnotation.init(bounds:forType:withProperties:)` 标为 `required`。只重写绘制的子类自动继承该初始化器。自行声明指定初始化器的子类还需实现该初始化器和 `required init?(coder:)`。导入时先以未旋转用户空间的矩形和类型创建实例，再装载源字典及外观，初始化时 `page` 尚未绑定。
 
 Metal 预览先批量绘制第一个自定义批注之前的内容，之后按数组顺序单独绘制可见批注。重写 `draw(with:in:)` 时可调用 `super` 显示原外观。留空不会透出该批注的原始外观。删除前序批注后按预览快照重算位置。屏幕重写不写入文件，需持久化时使用原生批注样式或外观接口。四个旋转角度下对照三条共享外观的重叠批注，并验证删除、保存及重开。后台读取及未设置代理的文档沿用默认批注类。
 

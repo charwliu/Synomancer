@@ -253,7 +253,7 @@ extension PDFAnnotationStyling where Self: PDFAnnotation {
     }
 }
 
-open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
+open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyling {
     /// The caller supplies a display-box context. Apply the page transform
     /// once inside an override, just as for standalone annotation drawing.
     open func draw(with box: PDFDisplayBox, in context: CGContext) {
@@ -1089,6 +1089,33 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
     }
 
     private init(copying item: PDFAnnotation, remapping documents: (PDFDocument, PDFDocument)?) {
+        name = documents == nil ? UUID().uuidString : item.name
+        frame = item.frame
+        super.init()
+        populate(from: item, remapping: documents)
+    }
+
+    public static var supportsSecureCoding: Bool { true }
+
+    public required init?(coder: NSCoder) {
+        guard let decoded = AnnotationCoding.decode(coder) else { return nil }
+        let item = decoded.annotation
+        name = UUID().uuidString
+        frame = item.frame
+        super.init()
+        populate(from: item, remapping: nil)
+        annotationName = decoded.identifier
+        if let panel = item.panel {
+            self.panel = PDFAnnotation(copying: panel, remapping: nil)
+            self.panel?.popupOwner = self
+        }
+    }
+
+    open func encode(with coder: NSCoder) {
+        AnnotationCoding.encode(self, with: coder)
+    }
+
+    private func populate(from item: PDFAnnotation, remapping documents: (PDFDocument, PDFDocument)?) {
         vertices = item.vertices
         originalVertices = item.originalVertices
         shapeStyle = item.shapeStyle
@@ -1096,12 +1123,11 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         noteStyle = item.noteStyle
         originalNoteStyle = item.originalNoteStyle
         isHandwrittenSignature = item.isHandwrittenSignature
-        requestedFont = item.requestedFont
-        frame = item.frame
         leader = item.leader
         baseTextStyle = item.baseTextStyle
         nativeRotation = item.rotation
         font = item.font
+        requestedFont = item.requestedFont
         fontColor = item.fontColor
         alignment = item.alignment
         textDirty = item.textDirty
@@ -1158,7 +1184,6 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         supportsRedraw = item.supportsRedraw
         color = item.color
         assignedColor = item.assignedColor
-        name = documents == nil ? UUID().uuidString : item.name
         annotationName = documents == nil ? nil : item.annotationName
         originalName = documents == nil ? nil : item.originalName
         defaultAppearance = item.defaultAppearance
@@ -1176,7 +1201,6 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         paths = item.paths?.map { $0.copy() as! PDFAnnotationPath }
         border = item.border?.copy() as? PDFBorder
         originalBorder = item.originalBorder?.copy() as? PDFBorder
-        super.init()
         navigation.duplicate(item.navigation, remapping: documents)
         if documents == nil {
             if item.original?.color == item.color { assignedColor = false }

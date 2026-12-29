@@ -715,6 +715,69 @@ import GraphicsCoreCG
         #endif
     }
 
+    static func checkAnnotationCoding(_ directory: URL) throws {
+        let box = CGRect(x: 25, y: 32, width: 62, height: 37)
+        for kind in [PDFAnnotationSubtype.square, .circle, .text] {
+            let file = directory.appendingPathComponent("archive-" + String(kind.rawValue.dropFirst()))
+            #if REFERENCE_PDFKIT
+            let mark = PDFAnnotation(bounds: box, forType: kind, withProperties: nil)
+            mark.contents = "Review 中文"
+            mark.userName = "Reviewer"
+            mark.color = .red
+            if kind != .text { mark.border?.lineWidth = 2.5 }
+            try NSKeyedArchiver.archivedData(withRootObject: mark, requiringSecureCoding: false).write(to: file)
+            #else
+            let reader = try NSKeyedUnarchiver(forReadingFrom: Data(contentsOf: file))
+            reader.requiresSecureCoding = true
+            reader.setClass(PDFAnnotation.self, forClassName: "PDFAnnotation")
+            reader.setClass(PDFBorder.self, forClassName: "PDFBorder")
+            let decoded = reader.decodeObject(of: PDFAnnotation.self, forKey: NSKeyedArchiveRootObjectKey)!
+            reader.finishDecoding()
+            precondition(decoded.bounds == box && decoded.type == String(kind.rawValue.dropFirst()))
+            precondition(decoded.userName == "Reviewer" && decoded.contents == "Review 中文")
+            if kind != .text { precondition(decoded.border?.lineWidth == 2.5) }
+            #endif
+        }
+        #if !REFERENCE_PDFKIT
+        let original = PDFDocument(data: fixture())!
+        let note = PDFAnnotation(bounds: box, forType: .text)
+        note.contents = "Annotation only"
+        note.userName = "Owner"
+        precondition(note.setValue("note-archive", forAnnotationKey: .name))
+        note.popup = PDFAnnotation(bounds: CGRect(x: 30, y: 45, width: 50, height: 45), forType: .popup)
+        note.popup?.isOpen = true
+        original.page(at: 0)!.addAnnotation(note)
+        let neighbour = PDFAnnotation(bounds: box, forType: .text)
+        neighbour.contents = "Other annotation"
+        original.page(at: 0)!.addAnnotation(neighbour)
+        let data = try NSKeyedArchiver.archivedData(withRootObject: note, requiringSecureCoding: true)
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as! [String: Any]
+        let embedded = (plist["$objects"] as! [Any]).compactMap { $0 as? Data }.first { $0.starts(with: Data("%PDF".utf8)) }!
+        let single = PDFDocument(data: embedded)!
+        precondition(single.pageCount == 1 && single.page(at: 0)!.string?.isEmpty != false)
+        precondition(single.page(at: 0)!.annotations.count == 2 && !embedded.contains(Data("Alpha beta".utf8)))
+        let restored = try NSKeyedUnarchiver.unarchivedObject(ofClass: PDFAnnotation.self, from: data)!
+        precondition(restored.page == nil && restored.popup?.page == nil && restored.popup?.isOpen == true)
+        precondition(restored.value(forAnnotationKey: .name) as? String == "note-archive")
+        precondition(restored.contents == note.contents && restored.userName == note.userName)
+        let target = PDFDocument(data: fixture(rotation: 270))!
+        target.page(at: 0)!.addAnnotation(restored)
+        restored.contents = "Revised"
+        let saved = PDFDocument(data: try target.serialized())!
+        precondition(saved.page(at: 0)!.annotations.first?.contents == "Revised")
+        precondition(note.page === original.page(at: 0) && note.contents == "Annotation only")
+        #endif
+    }
+
+    #if !REFERENCE_PDFKIT
+    static func roundTripArchive(_ mark: PDFAnnotation) throws -> PDFAnnotation {
+        let bytes = try NSKeyedArchiver.archivedData(withRootObject: mark, requiringSecureCoding: true)
+        let restored = try NSKeyedUnarchiver.unarchivedObject(ofClass: PDFAnnotation.self, from: bytes)!
+        precondition(restored.page == nil && restored.type == mark.type && restored.bounds == mark.bounds)
+        return restored
+    }
+    #endif
+
     static func checkBorders(_ directory: URL) throws {
         var pixels = Data()
         for style in [PDFBorderStyle.solid, .dashed, .beveled, .inset, .underline] {
@@ -1214,6 +1277,8 @@ import GraphicsCoreCG
                       CGPoint(x: 0, y: 10), CGPoint(x: 90, y: 40)]
         mark.quadrilateralPoints = points.map { NSValue(point: $0) }
         page.addAnnotation(mark)
+        let recovered = try roundTripArchive(mark)
+        precondition(recovered.quadrilateralPoints == mark.quadrilateralPoints)
         precondition(page.annotation(at: CGPoint(x: 39, y: 52)) === mark)
         precondition(page.annotation(at: CGPoint(x: 39, y: 78)) == nil)
         mark.bounds.origin.y += 15
@@ -1323,6 +1388,8 @@ import GraphicsCoreCG
         for (i, mark) in marks.enumerated() {
             precondition(mark.penStyle == doc.page(at: 0)!.annotations[i].penStyle)
             precondition((mark.copy() as? PDFAnnotation)?.penStyle == mark.penStyle)
+            let restored = try roundTripArchive(mark)
+            precondition(restored.penStyle == mark.penStyle && restored.paths?.count == 2)
             mark.penStyle = doc.page(at: 0)!.annotations[i].penStyle
         }
         let unchanged = try saved.serialized()
@@ -1427,6 +1494,10 @@ import GraphicsCoreCG
         precondition(mark.annotationKeyValues["/AS"] as? String == "/Off")
         let active = pixels(first)
         precondition(active != before)
+        let archived = try roundTripArchive(mark)
+        precondition(archived.isHandwrittenSignature && archived.value(forAnnotationKey: key) as? String == "/Off")
+        precondition(archived.setValue("Review OK", forAnnotationKey: key))
+        precondition(mark.value(forAnnotationKey: key) as? String == "/Off")
         let switched = try doc.serialized()
         try switched.write(to: directory.appendingPathComponent("stamp-switch.pdf"))
         let saved = PDFDocument(data: switched)!
@@ -1504,6 +1575,8 @@ import GraphicsCoreCG
         precondition(marks[4].signature == .image(image) && marks[4].isHandwrittenSignature)
         for mark in marks {
             let (stamp, sign) = (mark.stamp, mark.signature)
+            let restored = try roundTripArchive(mark)
+            precondition(restored.stamp == stamp && restored.signature == sign)
             mark.stamp = stamp
             mark.signature = sign
         }
@@ -1787,6 +1860,9 @@ import GraphicsCoreCG
             paper: style.paper, points: style.points, ending: style.ending, border: .init(.init(red: 0, green: 0.5, blue: 0)),
             width: 2, dash: [4, 3], alignment: style.alignment)
         try note.regenerateAppearance()
+        precondition((note.copy() as? PDFAnnotation)?.textBoxStyle?.font == "MissingFont-Preserve")
+        let archivedCallout = try roundTripArchive(note)
+        precondition(archivedCallout.callout == note.callout && archivedCallout.textBoxStyle == note.textBoxStyle)
         precondition(note.bounds.contains(box) && note.bounds.contains(try! GraphicsCG.point(note.callout!.tip)))
         doc.page(at: 0)!.addAnnotation(note)
         let sticky = PDFAnnotation(bounds: CGRect(x: 30, y: 55, width: 15, height: 16), forType: .text)
@@ -3144,6 +3220,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--annotation-coding") {
+            try! checkAnnotationCoding(output)
+            return
+        }
         if args.contains("--borders") {
             try! checkBorders(output)
             return

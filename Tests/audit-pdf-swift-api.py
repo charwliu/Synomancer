@@ -87,6 +87,9 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
         func restoreBorder(_ coder: NSCoder) -> PDFBorder? { PDFBorder(coder: coder) }
         let _: (NSCoder) -> PDFBorder? = restoreBorder
         let _: NSCoding? = annotation.border
+        let _: NSCoding = annotation
+        func restoreAnnotation(_ coder: NSCoder) -> PDFAnnotation? { PDFAnnotation(coder: coder) }
+        let _: (NSCoder) -> PDFAnnotation? = restoreAnnotation
         let ends: [PDFAnnotationLineEndingStyle] = [.diamond, .closedArrow]
         _ = annotation.setValue(ends, forAnnotationKey: .lineEndingStyles)
         _ = annotation.setValue(PDFAnnotationHighlightingMode.push, forAnnotationKey: .highlightingMode)

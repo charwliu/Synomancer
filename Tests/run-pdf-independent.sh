@@ -123,6 +123,9 @@ if bash Tests/check-pdf-host.sh "$audit" >"$out/nested-audit.log" 2>&1; then
 fi
 grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.xpc/Contents/MacOS/Worker'
 echo "Verified rejection of a nested PDFKit dependency"
+"$bin/PDFKitReference" "$out" --annotation-coding
+"$bin/PDFAPIClient" "$out" --annotation-coding
+echo "Verified system annotation archive import and standalone comment transfer"
 "$bin/PDFKitReference" "$out" --borders
 "$bin/PDFAPIClient" "$out" --borders
 echo "Verified system border archives and 90 direct drawing samples"
