@@ -114,6 +114,8 @@ public struct SVGTextLayout: Sendable {
     /// Upright glyph axes differ from the inline axes used by decorations.
     var uprightBaselines: [Affine2D] = []
     var decorationSpacing: [Double] = []
+    /// Keep both paints on the same shaped glyph when stroke precedes fill.
+    @_spi(MVG) public internal(set) var strokeBeforeFill = false
     /// Object bounds of the positioned glyph cells in local user space.
     var cellBounds: Rect2D?
     /// @brief 包含字符覆盖范围、簇与光标映射的文本绘制对象。

@@ -591,9 +591,18 @@ extension SceneBuilder {
         }
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let tiled = patterns.values.contains { if case .tile = $0 { return true }; return false }
-        if !tiled && (fixedStroke == nil || paint.stroke == nil) && order.first(where: { $0 != "markers" }) != "stroke" {
-            output.commands.append(command(paint))
-            return
+        if !tiled && (fixedStroke == nil || paint.stroke == nil) {
+            if order.first(where: { $0 != "markers" }) != "stroke" {
+                output.commands.append(command(paint))
+                return
+            }
+            if !warped, paint.fill != nil, paint.stroke != nil {
+                // Two run-wide passes let an earlier fill cover the next glyph's stroke.
+                var ordered = layout
+                ordered.strokeBeforeFill = true
+                output.commands.append(.glyphs(ordered, paint: paint))
+                return
+            }
         }
         for name in order where name != "markers" {
             let stroke = name == "stroke"

@@ -1,7 +1,7 @@
 import Foundation
 import GraphicsCoreHB
 import GraphicsCore
-@_spi(Testing) import SVG
+@_spi(MVG) @_spi(Testing) import SVG
 import SVGHBText
 import XCTest
 
@@ -836,6 +836,28 @@ final class TextTests: XCTestCase {
             XCTAssertEqual(positions, [center], metrics)
             XCTAssertEqual(widths, [thickness], metrics)
         }
+    }
+
+    func testStrokeFirstGlyphPair() throws {
+        let body = """
+        <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>
+          <glyph unicode="A" d="M0 0H6V6H0Z"/></font></defs>
+        <text x="26" y="51" font-family="Boxes" font-size="30" opacity=".5"
+              fill="blue" stroke="lime" stroke-width="4" paint-order="markers stroke fill">AA</text>
+        """
+        let pairs = layouts(try scene(body))
+        XCTAssertEqual(pairs.count, 1)
+        let layout = try XCTUnwrap(pairs.first)
+        XCTAssertTrue(layout.strokeBeforeFill)
+        for (order, strokeFirst) in [("stroke", true), ("fill stroke", false), ("normal", false)] {
+            let variant = body.replacingOccurrences(of: "markers stroke fill", with: order)
+            XCTAssertEqual(layouts(try scene(variant)).map(\.strokeBeforeFill), [strokeFirst], order)
+        }
+        let origins = layout.text.runs.flatMap { run in
+            run.glyphs.map { Point2D(x: run.runToUser.tx + $0.position.x,
+                                    y: run.runToUser.ty + $0.position.y) }
+        }
+        XCTAssertEqual(origins, [.init(x: 26, y: 51), .init(x: 35, y: 51)])
     }
 
     func testContinuousStrikeForeground() throws {

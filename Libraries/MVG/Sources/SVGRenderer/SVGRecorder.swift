@@ -140,11 +140,19 @@ private final class Builder {
                 // Keep shaped positions and the original group around both paints.
                 let blob = layout.text
                 if paint.fill != nil, paint.stroke != nil {
+                    let passes: [GraphicsCore.Paint]
+                    if layout.strokeBeforeFill {
+                        passes = [try GraphicsCore.Paint(fill: nil, stroke: paint.stroke, style: paint.style),
+                                  try GraphicsCore.Paint(fill: paint.fill, rule: paint.rule)]
+                    } else {
+                        passes = [paint]
+                    }
                     for run in blob.runs {
                         for glyph in run.glyphs {
                             let single = try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: [glyph],
                                                       orientation: run.orientation, runToUser: run.runToUser)
-                            try r.draw(text: TextBlob(drawingOnly: [single], fonts: blob.fonts), paint: paint)
+                            let text = try TextBlob(drawingOnly: [single], fonts: blob.fonts)
+                            for pass in passes { try r.draw(text: text, paint: pass) }
                         }
                     }
                 } else {
