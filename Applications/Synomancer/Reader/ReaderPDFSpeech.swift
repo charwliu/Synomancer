@@ -1,5 +1,9 @@
 import Foundation
+#if READER_LIBRARY_TESTS
 import PDFKit
+#else
+@_spi(PDFRendering) import PDFCore
+#endif
 import SwiftText
 import SwiftTextPDF
 
@@ -105,13 +109,15 @@ final class ReaderPDFSpeech {
         self.narration = narration
         switch origin {
         case .selection:
-            guard let selection, let page = selection.pages.map(document.index(for:)).min() else { return nil }
+            guard let selection, selection.pages.allSatisfy({ $0.document === document }),
+                  let page = selection.pages.map(document.index(for:)).min() else { return nil }
             self.selection = selection.copy() as? PDFSelection
             guard self.selection != nil else { return nil }
             self.firstPage = page
             self.start = nil
         case .fromSelection:
-            guard let selection, let point = Self.firstSelectedPoint(selection, in: document) else { return nil }
+            guard let selection, selection.pages.allSatisfy({ $0.document === document }),
+                  let point = Self.firstSelectedPoint(selection, in: document) else { return nil }
             self.selection = nil
             self.firstPage = point.page
             self.start = .offset(point.offset)
@@ -153,6 +159,16 @@ final class ReaderPDFSpeech {
         guard (0..<document.pageCount).contains(firstPage) else { return nil }
         self.lastPage = self.selection?.pages.map(document.index(for:)).max() ?? document.pageCount - 1
     }
+
+    #if !READER_LIBRARY_TESTS
+    /// Live edits and embedded OCR belong to the viewer revision, not the
+    /// original file. Keep extraction and segmentation off the main actor.
+    static func stream(for document: PDFReadingDocument, page: Int, selection: [PDFTextFragment]?,
+                       wholeParagraphs: Bool) throws -> SpeechReadingStream {
+        try ReaderPDFNarration(document: document, page: page, selection: selection,
+                               wholeParagraphs: wholeParagraphs).stream()
+    }
+    #endif
 
     func stream() -> SpeechReadingStream {
         SpeechReadingStream(start: .init(section: firstPage, offset: 0)) { try self.segment(after: $0) }

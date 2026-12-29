@@ -284,6 +284,23 @@ struct ReaderCitedPDFSource {
     }
 
     func resolve(_ target: ReaderAICitationTarget) throws -> Passage {
+        try Task.checkCancellation()
+        do { return try resolveGeometry(target, verifiedSelection: nil) }
+        catch ReaderAINoteCitationError.passageUnavailable {
+            // Older excerpts can be in structure-tree or column order. Rebuild
+            // only their exact ranges, never search another page for a match.
+            try Task.checkCancellation()
+            guard target.isValid, case .pdf(let version, _) = target.anchor, version == fingerprint,
+                  !reader.isEncrypted, reader.allowsCopying,
+                  let text = ReaderAIPDFCitation.verifiedSelectionText(target, data: data, fingerprint: fingerprint,
+                                                                      pageIDs: ids) else {
+                throw ReaderAINoteCitationError.passageUnavailable
+            }
+            return try resolveGeometry(target, verifiedSelection: text)
+        }
+    }
+
+    private func resolveGeometry(_ target: ReaderAICitationTarget, verifiedSelection: String?) throws -> Passage {
         var text: String?
         let unavailable = ReaderAINoteCitationError.passageUnavailable
         guard target.isValid else { throw unavailable }
@@ -335,7 +352,7 @@ struct ReaderCitedPDFSource {
                 let fragments: [PDFTextFragment]
                 do {
                     let page = try reader.text(n)
-                    if entries.count == 1, entry.ranges.count == 1, let range = entry.ranges.first {
+                    if verifiedSelection == nil, entries.count == 1, entry.ranges.count == 1, let range = entry.ranges.first {
                         let resolved = try ReaderCitedPDF.resolveRange(range, on: page, target: target)
                         fragments = resolved.fragments
                         pieces.append(resolved.text)
@@ -363,7 +380,8 @@ struct ReaderCitedPDFSource {
             }
             let segmented = try? PDFTextSegmenter(passages: pieces, hasOCR: false).text()
             let joined = pieces.joined(separator: "\n")
-            if target.matches(joined) { text = joined }
+            if let verifiedSelection { text = verifiedSelection }
+            else if target.matches(joined) { text = joined }
             else if let segmented, target.matches(segmented) { text = segmented }
             else if entries.count == 1, target.matches(pieces.joined()) { text = pieces.joined() }
             else if entries.count == 1 || entries.allSatisfy({ $0.ranges.count == 1 }), let first = pieces.first {

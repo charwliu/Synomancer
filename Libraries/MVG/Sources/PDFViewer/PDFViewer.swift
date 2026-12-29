@@ -248,6 +248,17 @@ private struct ViewerScroll: Equatable {
     let recognize: PDFViewerRecognition?
     let onPage: (Int, Int) -> Void
     let onClose: (Int) -> Void
+    /// Optional host tokenizer for a committed word selection. Only pass
+    /// immutable bytes from the same unrestricted revision as the hit.
+    public typealias WordLookup = @Sendable (Data, PDFReadingPage, PDFTextPosition) async throws -> [PDFTextFragment]?
+    private var wordLookup: WordLookup?
+
+    public func selectingWords(_ lookup: @escaping WordLookup) -> Self {
+        var viewer = self
+        viewer.wordLookup = lookup
+        return viewer
+    }
+
     public typealias Excerpt = @MainActor (PDFReadingDocument, [PDFTextFragment], [Int], Bool) async throws -> Void
     private var excerpt: Excerpt?
     @State private var excerptTask: Task<Void, Never>?
@@ -2277,7 +2288,10 @@ private struct ViewerScroll: Equatable {
                     return
                 }
                 let items: [PDFTextFragment]
-                if start == end, let word = try await revision.reader.word(at: start) {
+                if commit, start == end, let wordLookup, !revision.reader.isEncrypted,
+                   !revision.reader.usesZoomLayers, let words = try await wordLookup(revision.copy.data, first, start) {
+                    items = words
+                } else if start == end, let word = try await revision.reader.word(at: start) {
                     items = [word]
                 } else {
                     items = try await revision.reader.selection(from: start, to: end)

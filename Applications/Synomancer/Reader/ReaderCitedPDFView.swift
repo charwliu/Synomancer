@@ -1,5 +1,13 @@
 import SwiftUI
 
+/// A live selection is document-bound. The independent reader instead
+/// presents verified, immutable page polygons from the cited edition.
+@MainActor
+protocol ReaderPDFCitationPresenter<Target> {
+    associatedtype Target
+    func present(_ target: Target)
+}
+
 /// Page numbers and polygons use the independent viewer's one-based, top-left geometry.
 struct ReaderCitedPDF: Sendable {
     let data: Data
@@ -7,6 +15,18 @@ struct ReaderCitedPDF: Sendable {
     let page: Int
     let focus: CGRect?
     let highlights: [Int: [[CGPoint]]]
+}
+
+private struct CitedPDFNavigation: ReaderPDFCitationPresenter {
+    let scroll: ScrollViewProxy
+
+    func present(_ target: ReaderCitedPDF) {
+        guard target.sizes.indices.contains(target.page - 1) else { return }
+        let height = target.sizes[target.page - 1].height
+        guard height.isFinite, height > 0 else { return }
+        let y = min(1, max(0, (target.focus?.midY ?? 0) / height))
+        scroll.scrollTo(target.page, anchor: UnitPoint(x: 0.5, y: y))
+    }
 }
 
 struct ReaderCitedPDFView: View {
@@ -51,16 +71,16 @@ struct ReaderCitedPDFView: View {
                     confirmed = true
                     onVisible(visible)
                 }
-                .task(id: proxy.size) {
+                .task(id: proxy.size) { @MainActor in
                     guard !confirmed, !viewport.isEmpty else { return }
-                    let y = (citation.focus?.midY ?? 0) / citation.sizes[citation.page - 1].height
+                    let navigation = CitedPDFNavigation(scroll: scroll)
                     // Bound failed layout retries, but let the GPU finish a complex page.
                     var attempts = 0
                     while attempts < 50 {
                         guard !confirmed, !failed, !Task.isCancelled else { return }
                         if !loading {
                             attempts += 1
-                            scroll.scrollTo(citation.page, anchor: UnitPoint(x: 0.5, y: y))
+                            navigation.present(citation)
                         }
                         do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                     }

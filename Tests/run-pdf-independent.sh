@@ -67,7 +67,7 @@ for module in SwiftText SwiftTextPDF; do
 done
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" -I "$out" "${flags[@]}" -D READER_LIBRARY_TESTS \
-    Applications/Synomancer/Services/SpeechReadingStream.swift Applications/Synomancer/Reader/ReaderPDFNarration.swift \
+    Applications/Synomancer/Services/SpeechReadingStream.swift Applications/Synomancer/Reader/{ReaderTranslationText,ReaderPDFNarration}.swift \
     Tests/PDFTextCheck.swift "$out"/libSwiftText{PDF,}.a \
     "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFTextCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \

@@ -655,7 +655,7 @@ final class ReaderPDFArtwork: NSObject, @preconcurrency PDFPageOverlayViewProvid
 }
 
 @MainActor
-final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
+final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCitationPresenter {
     // PDFKit invokes the tile callback from its background rendering pool.
     private nonisolated let tileMode = OSAllocatedUnfairLock(initialState: (false, PDFDisplayBox.cropBox))
 
@@ -1980,6 +1980,17 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring {
             let boxes = hit.boxes.map { convert($0, from: page) }
             placeTextOverlay(hit.view, in: host, rects: boxes, selecting: hit.selecting,
                              contour: hit.ink.map { (page, $0) })
+        }
+    }
+
+    func present(_ target: ReaderAIPDFCitation.ViewportTarget) {
+        guard let document, target.page.document === document else { return }
+        clearPassageHighlights()
+        setCurrentSelection(nil, animate: false)
+        switch target.highlight {
+        case .text(let selection): showCitationText(selection)
+        case .ocr(let pages): showOCRHighlights(pages)
+        case nil: break
         }
     }
 

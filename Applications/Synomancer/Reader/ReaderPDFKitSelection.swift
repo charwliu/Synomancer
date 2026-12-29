@@ -1,9 +1,12 @@
 import Foundation
+#if READER_LIBRARY_TESTS
 import PDFKit
+#else
+@_spi(PDFRendering) import PDFCore
+#endif
 
-// Only the previous viewer consumes PDFKit selections. The shared reading
-// order, OCR and citation code operates on value types and PDFCore.
-
+#if READER_LIBRARY_TESTS
+// Only the comparison client still builds the old system viewer.
 extension PDFSelection: ReaderBodySelection {}
 extension PDFPage: ReaderBodyPage {
     func editingBounds(of selection: PDFSelection) -> CGRect { selection.bounds(for: self) }
@@ -12,6 +15,7 @@ extension PDFPage: ReaderBodyPage {
         ReaderPDFTranslation.searchColumns(on: self, keepsWrappedSpanningRows: true)
     }
 }
+#endif
 
 extension ReaderAIPDFCitation {
     struct ViewportTarget {
@@ -25,17 +29,8 @@ extension ReaderAIPDFCitation {
         let highlight: Highlight?
 
         @MainActor
-        func showHighlight(in view: ReaderPDFNavigationView) {
-            guard let document = view.document, page.document === document else { return }
-            switch highlight {
-            case .text(let selection):
-                view.showCitationText(selection)
-            case .ocr(let pages):
-                view.setCurrentSelection(nil, animate: false)
-                view.showOCRHighlights(pages)
-            case nil:
-                break
-            }
+        func showHighlight(in view: some ReaderPDFCitationPresenter<Self>) {
+            view.present(self)
         }
     }
 
@@ -183,21 +178,36 @@ extension ReaderAIPDFCitation {
         return ReaderAITextPassage(text: text, citation: target)
     }
 
+    static func verifiedSelectionText(_ target: ReaderAICitationTarget, data: Data, fingerprint: String,
+                                      pageIDs: [String]) -> String? {
+        guard let document = PDFDocument(data: data), document.pageCount == pageIDs.count else { return nil }
+        return verifiedSelection(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs)?.text
+    }
+
     static func resolve(_ target: ReaderAICitationTarget, in document: PDFDocument, fingerprint: String,
                         pageIDs: [String]) -> PDFSelection? {
+        verifiedSelection(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs)?.selection
+    }
+
+    private static func verifiedSelection(_ target: ReaderAICitationTarget, in document: PDFDocument,
+                                          fingerprint: String, pageIDs: [String]) -> (selection: PDFSelection, text: String)? {
         guard !document.isLocked, document.allowsCopying, target.isValid,
               case .pdf(let version, let pages) = target.anchor, fingerprint == version else { return nil }
         let result = PDFSelection(document: document)
         var pieces: [PDFSelection] = []
+        var previous = -1
         for entry in pages {
-            guard let index = pageIDs.firstIndex(of: entry.pageID), let page = document.page(at: index) else { return nil }
+            guard let index = pageIDs.firstIndex(of: entry.pageID), index > previous,
+                  let page = document.page(at: index) else { return nil }
+            previous = index
             for range in entry.ranges {
                 guard range.upperBound <= page.numberOfCharacters, let selected = page.selection(for: NSRange(range)) else { return nil }
                 pieces.append(selected)
             }
         }
         result.add(pieces)
-        return target.matches(ReaderPDFTranslation.text(for: result)) ? result : nil
+        let text = ReaderPDFTranslation.text(for: result)
+        return target.matches(text) ? (result, text) : nil
     }
 }
 

@@ -1,5 +1,10 @@
+import CoreGraphics
 import Foundation
+#if READER_LIBRARY_TESTS
 import PDFKit
+#else
+@_spi(PDFRendering) import PDFCore
+#endif
 
 enum ReaderPDFSelectionCopies {
     static func textWithoutOverlaps(in selection: PDFSelection) -> String? {
@@ -103,10 +108,45 @@ struct ReaderPDFWordSelection {
         }
     }
 
+    #if !READER_LIBRARY_TESTS
+    /// The viewer hits UTF-8 clusters. Only consult the document-level
+    /// paragraph/lexicon for Han text, never during a drag or for Latin words.
+    @concurrent static func fragments(_ data: Data, _ hitPage: PDFReadingPage, _ hit: PDFTextPosition)
+        async throws -> [PDFTextFragment]? {
+        let bytes = hitPage.text.utf8
+        guard hit.page == hitPage.number, (0..<bytes.count).contains(hit.offset) else { return nil }
+        let position = bytes.index(bytes.startIndex, offsetBy: hit.offset)
+        guard let index = String.Index(position, within: hitPage.text) else { return nil }
+        let offset = index.utf16Offset(in: hitPage.text)
+        let range = (hitPage.text as NSString).rangeOfComposedCharacterSequence(at: offset)
+        guard let cluster = Range(range),
+              ReaderWordSelection.chineseWord(in: hitPage.text, paragraph: cluster, at: offset) != nil else { return nil }
+        try Task.checkCancellation()
+        guard let document = PDFDocument(data: data), !document.isLocked, document.allowsCopying,
+              let page = document.page(at: hit.page - 1), page.string?.utf8.elementsEqual(bytes) == true,
+              let word = chineseWord(in: document, on: page, hit: cluster, source: hitPage.text as NSString)
+        else { return nil }
+        var result = [PDFTextFragment]()
+        for owner in word.selection.pages {
+            try Task.checkCancellation()
+            // Viewer commands support one contiguous fragment per page.
+            guard word.selection.numberOfTextRanges(on: owner) == 1,
+                  let selected = Range(word.selection.range(at: 0, on: owner)),
+                  let fragment = try? owner.readingPage().passage(utf16: [selected]).first else { return nil }
+            result.append(fragment)
+        }
+        return result.isEmpty ? nil : result.sorted { $0.page < $1.page }
+    }
+    #endif
+
     static func chineseWord(at point: CGPoint, on page: PDFPage) -> Self? {
         guard let document = page.document, !document.isLocked, document.allowsCopying,
               let source = page.string as NSString?, let hit = character(at: point, on: page, source: source)
         else { return nil }
+        return chineseWord(in: document, on: page, hit: hit, source: source)
+    }
+
+    private static func chineseWord(in document: PDFDocument, on page: PDFPage, hit: Range<Int>, source: NSString) -> Self? {
         let language = language(in: document)
         guard ReaderWordSelection.chineseWord(in: source as String, paragraph: hit, at: hit.lowerBound,
                                                language: language) != nil else { return nil }

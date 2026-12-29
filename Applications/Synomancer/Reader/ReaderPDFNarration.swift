@@ -74,11 +74,17 @@ actor ReaderPDFNarration {
                         speech = existing
                     } else {
                         let continues = previous?.paragraph == run.paragraph
-                        if let previous, !continues || previous.range.upperBound != source.lowerBound {
-                            ordered += continues ? " " : "\n"
+                        let text = alternative?.text ?? raw.substring(with: NSRange(source))
+                        if previous != nil, !continues {
+                            ordered += "\n"
+                            length += 1
+                        } else if let previous, previous.range.upperBound != source.lowerBound,
+                                  let end = ordered.last, let start = text.first,
+                                  !end.isWhitespace, !start.isWhitespace, end != "\u{00AD}",
+                                  !ReaderTranslationText.isCJK(end), !ReaderTranslationText.isCJK(start) {
+                            ordered += " "
                             length += 1
                         }
-                        let text = alternative?.text ?? raw.substring(with: NSRange(source))
                         speech = length..<(length + text.utf16.count)
                         ordered += text
                         length = speech.upperBound
@@ -301,9 +307,9 @@ struct ReaderNarratedPDF: View {
 
     private func read(_ document: PDFReadingDocument, page: Int, selection: [PDFTextFragment]?) {
         do {
-            let source = try ReaderPDFNarration(document: document, page: page, selection: selection,
-                                                wholeParagraphs: speech.readsWholeParagraphs)
-            try speech.read(source.stream(), for: session, onEmpty: {
+            let stream = try ReaderPDFSpeech.stream(for: document, page: page, selection: selection,
+                                                    wholeParagraphs: speech.readsWholeParagraphs)
+            try speech.read(stream, for: session, onEmpty: {
                 message = String(appLocalized: "There is no readable text at this position.")
             }, onInterrupted: { message = $0 })
         } catch { message = error.localizedDescription }

@@ -302,6 +302,7 @@ struct ReaderBookView: View {
                         bookmarkPanel.content(pageOrder: independentPages?.indices)
                     }.padding(.top, 8)
                 }
+                .selectingWords(ReaderPDFWordSelection.fragments)
                 .savingExcerpts(excerptHandler(book: book, file: file))
             let configured = preview ? viewer : savingPDF(viewer, book: book, store: store).paragraphEditor(ReaderPDFBodyText.inlineTarget)
                 .annotationParagraphs(ReaderPDFBodyText.markupParagraphs)
