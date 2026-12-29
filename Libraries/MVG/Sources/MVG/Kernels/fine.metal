@@ -104,10 +104,11 @@ inline float4 ramp_sample(texture2d<float, access::sample> ramps, const device u
     if ((row & 0x20000000u) != 0u) {
         const device uint* table = knots + (row & 0x1fffffffu);
         bool encode = (table[0] & 0x40000000u) != 0u;
-        float4 c = knot_sample(table, saturate(t), wide || encode);
-        if (!encode) return c;
+        bool straight = (table[0] & 0x20000000u) != 0u;
+        float4 c = knot_sample(table, saturate(t), wide || encode || straight);
+        if (!encode) return straight ? float4(c.rgb * c.a, c.a) : c;
         if (c.a <= 0) return float4(0);
-        float3 light = saturate((table[0] & 0x20000000u) ? c.rgb : c.rgb / c.a);
+        float3 light = saturate(straight ? c.rgb : c.rgb / c.a);
         float3 rgb = select(1.055f * pow(light, float3(1.0f / 2.4f)) - 0.055f,
                             12.92f * light, light <= 0.0031308f);
         return float4(rgb * c.a, c.a);

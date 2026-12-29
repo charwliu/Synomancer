@@ -2401,6 +2401,50 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkW3CFocalGradients(_ rgba: [UInt8]) {
+        guard rgba.count == 480 * 360 * 4 else { return XCTFail("gradient canvas") }
+        let stripes = [(255, 215, 0), (255, 165, 0), (160, 82, 45), (255, 215, 0), (160, 82, 45), (255, 165, 0), (255, 215, 0)]
+        let origins = [17.5, 130, 242.5, 355]
+        let focus = [0.0, 0.1666, 0.5, 0.8333]
+        var checked = 0
+        for row in 0..<4 {
+            for col in 0..<4 {
+                // Normalize the 100 x 60 box and project exterior foci onto the SVG 1.1 rim.
+                let fx = focus[col] - 0.1, fy = Double(row) / 4 - 0.1
+                let distance = hypot(fx, fy)
+                let scale = min(1, 0.75 / distance)
+                let dx = fx * scale, dy = fy * scale
+                let a = 0.75 * 0.75 - dx * dx - dy * dy
+                for column in 2..<98 {
+                    let x = Int(origins[col]) + column
+                    let u = Double(x) + 0.5 - origins[col]
+                    let local = u.truncatingRemainder(dividingBy: 15)
+                    // Avoid the half-unit black stroke on each stripe.
+                    if min(local, abs(local - 10), 15 - local) < 1 { continue }
+                    let (red, green, bgBlue) = local < 10 ? stripes[Int(u / 15)] : (255, 255, 0)
+                    for line in [14, 29, 44] {
+                        let y = 45 + 65 * row + line
+                        let px = u / 100 - 0.1 - dx
+                        let py = (Double(line) + 0.5) / 60 - 0.1 - dy
+                        let b = dx * px + dy * py
+                        let c = px * px + py * py
+                        let t = distance >= 0.75 ? (b < 0 ? -c / (2 * b) : 1)
+                            : (b + sqrt(b * b + a * c)) / a
+                        // Transparent black -> darkblue -> transparent black over opaque stripes.
+                        let alpha = max(0, 1 - abs(2 * t - 1))
+                        let r = UInt8((Double(red) * (1 - alpha)).rounded())
+                        let g = UInt8((Double(green) * (1 - alpha)).rounded())
+                        let blue = UInt8((Double(bgBlue) * (1 - alpha) + 139 * alpha * alpha).rounded())
+                        let i = (480 * y + x) * 4
+                        XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual([r, g, blue, 255]), "focus (\(x),\(y))")
+                        checked += 1
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(checked, 3744)
+    }
+
     private func checkW3CGeometry(_ name: String, _ rgba: [UInt8]) {
         func offset(_ x: Int, _ y: Int) -> Int { (480 * y + x) * 4 }
         func same(_ x: Int, _ y: Int, _ width: Int, _ height: Int, dx: Int, dy: Int) -> Bool {
@@ -2519,6 +2563,7 @@ extension ResvgSuiteTests {
             XCTAssertTrue(same(56, 156, 374, 48, dx: 0, dy: 50))
         case "struct-image-13-f.svg", "struct-image-14-f.svg", "struct-image-15-f.svg":
             checkPNG16Icons(name, rgba)
+        case "pservers-grad-13-b.svg": checkW3CFocalGradients(rgba)
         case "pservers-grad-08-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             // Blocky's G has a vertical stem between x=40 and 190 in 1000/em.
@@ -3644,6 +3689,7 @@ extension ResvgSuiteTests {
             case "coords-viewattr-03-b.svg": replay = (350, 185, 90)
             case "painting-marker-03-f.svg": replay = (55, 205, 370)
             case "painting-render-01-b.svg": replay = (35, 214, 312)
+            case "pservers-grad-13-b.svg": replay = (13, 153, 447)
             case "pservers-grad-11-b.svg": replay = (13, 43, 429)
             case "pservers-grad-06-b.svg": replay = (127, 93, 189)
             default: replay = nil

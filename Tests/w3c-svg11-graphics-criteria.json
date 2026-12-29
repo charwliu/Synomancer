@@ -177,10 +177,10 @@
   },
   "pservers-grad-13-b.svg": {
     "category": "reference",
-    "review": "十六组焦点示例可见，条款要求匹配参考图，保留条带差异。",
+    "review": "十六组焦点的 3744 个内部采样点通过双精度 RGBA 对照，局部重放一致。全图仍与官方 PNG 有差异。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "6b9eff593c82962b3a4ac905456005adf560da988db2b9532cb3d27bf8ea1a99"
+      "48616c7792360ba29a1e27ceb335106b2a94611e2584c92189c9a090c14bc610"
     ]
   },
   "pservers-grad-17-b.svg": {
@@ -204,7 +204,7 @@
     "review": "采用套件的 1.1 缺省版本，三对渐变相同且不越过椭圆，官方 PNG 已匹配。",
     "verdict": "match",
     "reviewedRGBA": [
-      "7a556043d200a72aba3866d035f7152ce7c5810a67fc5ceba6d84c6858a1ddb4"
+      "f83f83dbb2dbac5dc822aae2315601d7a917dd09cb34fa4eba7ec9f7ba56870f"
     ]
   },
   "pservers-pattern-01-b.svg": {

@@ -110,6 +110,33 @@ extension RenderingTests {
         }
     }
 
+    func testStraightSRGBGradientPremultipliesAfterSampling() throws {
+        var scene = Scene()
+        for row in 0..<2 {
+            let clearRed = RGBA(1, 0, 0, 0)
+            let blue = RGBA(0, 0, 1, 1)
+            var gradient = row == 0
+                ? Gradient([.init(0, clearRed), .init(1, blue)])
+                : Gradient([.init(0, clearRed), .init(0.5, blue), .init(1, clearRed)])
+            gradient.alphaInterpolation = .straight
+            scene.fill(.rect(0, Float(row * 8), 128, 8),
+                       with: .linear(gradient, from: .zero, to: Point(128, 0)))
+        }
+        let encoding = try Encoding(scene, images: [])
+        XCTAssertEqual(encoding.knots.count, 2 + 5 * 5)
+        let texture = try VectorRenderer().render(scene, width: 128, height: 16)
+        for row in 0..<2 {
+            for x in 0..<128 {
+                let t = (Double(x) + 0.5) / 128
+                let a = row == 0 ? t : 1 - abs(2 * t - 1)
+                let alpha = UInt32((255 * a).rounded())
+                let red = UInt32((255 * a * (1 - a)).rounded())
+                let blue = UInt32((255 * a * a).rounded())
+                XCTAssertEqual(pixel(texture, x, row * 8 + 4), alpha << 24 | blue << 16 | red, "row=\(row) x=\(x)")
+            }
+        }
+    }
+
     func testRadialAndLinearPaletteReuseInBothOrders() throws {
         let gradient = Gradient([.init(0, .black), .init(1, .white)])
         let radial = Paint.radial(gradient, center: Point(0, 0), radius: 64)
@@ -296,7 +323,13 @@ extension RenderingTests {
         let gradient = Gradient([.init(0, .clear), .init(0.5, .white), .init(1, .clear)])
         var scene = Scene()
         scene.fill(.rect(0, 0, 32, 32), with: .linear(gradient, from: .zero, to: Point(32, 0)))
-        XCTAssertThrowsError(try Encoding(scene, images: [], byteLimit: 2048)) {
+        let compact = try Encoding(scene, images: [], byteLimit: 2048)
+        XCTAssertEqual(compact.knots.count, 16)
+        XCTAssertThrowsError(try Encoding(scene, images: [], byteLimit: compact.knots.count * 4 - 1)) {
+            XCTAssertEqual($0 as? VectorError, .capacityExceeded)
+        }
+        // Wide output still expands the sRGB stops into linear working space.
+        XCTAssertThrowsError(try Encoding(scene, images: [], wide: true, byteLimit: 2048)) {
             XCTAssertEqual($0 as? VectorError, .capacityExceeded)
         }
         var path = VectorPath()

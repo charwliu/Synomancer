@@ -345,10 +345,15 @@ struct Encoding {
         let encodeAfterMix = !wide && space == .linearSRGB
         let conversion = try InputConversion(from: space, to: encodeAfterMix ? space : working)
         let premultiplied = gradient.alphaInterpolation == .premultiplied
+        // Straight RGB and alpha are affine, but their product is not.
+        // Keep original float stops until the sample position is known.
+        let straightSRGB = !wide && space == .sRGB && !premultiplied &&
+            stops.contains { $0.color.value.w != stops[0].color.value.w } &&
+            stops.allSatisfy { $0.color.value.min() >= 0 && $0.color.value.max() <= 1 }
         let id: UInt32
         // A nearest lookup in the packed 512-sample ramp can cross a
         // transfer threshold even when the destination surface is floating.
-        if !endpoints, !encodeAfterMix, !preciseGradients, stops.count == 2, stops[0].offset == 0, stops[1].offset == 1 {
+        if !endpoints, !straightSRGB, !encodeAfterMix, !preciseGradients, stops.count == 2, stops[0].offset == 0, stops[1].offset == 1 {
             let required = ramps.count + 512 * (rampStride / 4)
             if required > ramps.capacity {
                 let size = try reservation(for: required, capacity: ramps.capacity)
@@ -366,7 +371,7 @@ struct Encoding {
             id = 0x8000_0000 | UInt32(base) << 2 | gradient.extend.rawValue
             // Preserve the side of a Float sample on which a Double stop falls.
             let split = stops.contains { Double(Float($0.offset)) != $0.offset }
-            let colorWords = encodeAfterMix ? 4 : rampStride / 4
+            let colorWords = (encodeAfterMix || straightSRGB) ? 4 : rampStride / 4
             let stride = (split ? 2 : 1) + colorWords
             let limit = 1 << 24
             guard stops.count <= (limit - base - 1) / stride else { throw VectorError.capacityExceeded }
@@ -388,7 +393,7 @@ struct Encoding {
                 // are both affine. Extra packed stops would round alpha early.
                 let left = a.color.value, right = b.color.value
                 let alphaOnly = preciseGradients && left.x == right.x && left.y == right.y && left.z == right.z
-                let affine = encodeAfterMix || (direct && (premultiplied || left.w == right.w || alphaOnly))
+                let affine = straightSRGB || encodeAfterMix || (direct && (premultiplied || left.w == right.w || alphaOnly))
                 let steps = !affine && span > 0 && a.color != b.color ? max(32, Int(ceil(span * 511))) : 1
                 guard knots.count + steps * stride <= limit else { throw VectorError.capacityExceeded }
                 try reserveKnots(knots.count + steps * stride)
@@ -411,7 +416,7 @@ struct Encoding {
                         for j in 0..<colorWords { knots.append(knots[start + j]) }
                     } else {
                         if reuseICC && converted.count < 512 { converted[sample] = knots.count }
-                        if encodeAfterMix && !premultiplied {
+                        if straightSRGB || (encodeAfterMix && !premultiplied) {
                             _ = try conversion.apply(sample)
                             for channel in 0..<4 { knots.append(sample[channel].bitPattern) }
                         } else {
@@ -421,7 +426,8 @@ struct Encoding {
                 }
             }
             knots[base] = UInt32((knots.count - base - 1) / stride) | (split ? 0x8000_0000 : 0)
-            // Bits 30 and 29 describe linear float stops and straight alpha.
+            // Bit 30 requests linear-to-sRGB encoding. Bit 29 marks straight float stops.
+            if straightSRGB { knots[base] |= 0x2000_0000 }
             if encodeAfterMix { knots[base] |= premultiplied ? 0x4000_0000 : 0x6000_0000 }
         }
         rampIDs[gradient] = id
