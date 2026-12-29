@@ -5,17 +5,21 @@ import Foundation
 public struct PDFTaggedRun: Sendable {
     public let range: Range<Int>
     public let paragraph: Int
+    /// Whole-element speech text. All runs of the element share a group
+    /// within this document revision, including runs on subsequent pages.
+    public let alternative: (group: Int, text: String)?
 }
 
 struct ReadingStructure {
-    private var references = [PDFStructureOrder.Key: (rank: Int, paragraph: Int)]()
+    typealias Entry = (rank: Int, paragraph: Int, alternative: (group: Int, text: String)?)
+    private var references = [PDFStructureOrder.Key: Entry]()
 
     init(_ document: CGPDFDocument) {
         guard let catalog = document.catalog, let root = dict(catalog, "StructTreeRoot") else { return }
         let tree = PDFStructureOrder.Structure(root: root)
         guard tree.read() else { return }
         for (rank, item) in tree.references.enumerated() {
-            references[item.key] = (rank, item.paragraph)
+            references[item.key] = (rank, item.paragraph, item.alternative)
         }
     }
 
@@ -35,7 +39,7 @@ struct ReadingStructure {
     }
 
     struct Order {
-        var items = [Int: (rank: Int, paragraph: Int)]()
+        var items = [Int: Entry]()
 
         func runs(in text: String, clusters: [PDFTextCluster], spans: [PageSpan]) throws -> [PDFTaggedRun]? {
             let bytes = Array(text.utf8)
@@ -74,7 +78,8 @@ struct ReadingStructure {
                     pieces.removeLast()
                 }
                 interrupted = false
-                pieces.append((item.rank, PDFTaggedRun(range: first..<offset, paragraph: item.paragraph)))
+                pieces.append((item.rank, PDFTaggedRun(range: first..<offset, paragraph: item.paragraph,
+                                                       alternative: item.alternative)))
             }
             return pieces.sorted { ($0.rank, $0.run.range.lowerBound) < ($1.rank, $1.run.range.lowerBound) }.map(\.run)
         }

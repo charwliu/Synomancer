@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import Foundation
 
 /// Object identities are scoped to the lifetime of the originating CGPDFDocument.
 @_spi(PDFStructure) public enum PDFStructureOrder {
@@ -18,6 +19,7 @@ import Foundation
     public struct Reference {
         public let key: Key
         public let paragraph: Int
+        public let alternative: (group: Int, text: String)?
     }
 
     private static func dictionary(_ source: CGPDFDictionaryRef?, _ key: String) -> CGPDFDictionaryRef? {
@@ -38,6 +40,20 @@ import Foundation
         private var seen: Set<Key> = []
         private var nextParagraph = 0
         private var remaining = 100_000
+        private var textBudget = 8 << 20
+        private var alternative: (group: Int, text: String)?
+
+        private func description(_ node: CGPDFDictionaryRef) -> String? {
+            for key in ["ActualText", "Alt"] {
+                var value: CGPDFStringRef?
+                guard CGPDFDictionaryGetString(node, key, &value), let value else { continue }
+                let length = CGPDFStringGetLength(value)
+                guard length <= textBudget, length <= 1 << 20 else { return nil }
+                textBudget -= length
+                if let text = CGPDFStringCopyTextString(value) { return text as String }
+            }
+            return nil
+        }
 
         public init(root: CGPDFDictionaryRef) { self.root = root }
 
@@ -88,6 +104,11 @@ import Foundation
                         role = mapped
                     }
                 }
+                let enclosing = alternative
+                defer { alternative = enclosing }
+                if enclosing == nil, let text = description(node) {
+                    alternative = (references.count, text)
+                }
                 let startsParagraph = Self.paragraphRoles.contains(role)
                 return children(of: node, page: containingPage, paragraph: startsParagraph ? allocateParagraph() : paragraph, depth: depth)
             case .null: return true
@@ -103,7 +124,7 @@ import Foundation
             guard let page, id >= 0 else { return false }
             let key = Key(page: page, stream: stream, mcid: id)
             guard seen.insert(key).inserted else { return false }
-            references.append(Reference(key: key, paragraph: paragraph ?? allocateParagraph()))
+            references.append(Reference(key: key, paragraph: paragraph ?? allocateParagraph(), alternative: alternative))
             return true
         }
 

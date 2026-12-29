@@ -16,7 +16,8 @@ actor ReaderPDFNarration {
         let segmenter: TextSegmenter
         let glyphs: [Glyph]
 
-        init(_ page: PDFReadingPage, geometry: PageGeometry, selection: PDFTextFragment?) throws {
+        init(_ page: PDFReadingPage, geometry: PageGeometry, selection: PDFTextFragment?,
+             spoken: inout [Int: Int]) throws {
             number = page.number
             let bytes = Array(page.text.utf8)
             let limits: Range<Int>
@@ -53,37 +54,55 @@ actor ReaderPDFNarration {
                 var ordered = ""
                 var orderedGlyphs = [Glyph]()
                 var ranges = [Range<Int>]()
+                var alternatives = [Int: Range<Int>]()
                 var previous: PDFTaggedRun?
                 var length = 0
                 for run in runs {
                     try Task.checkCancellation()
                     let source = run.range.clamped(to: limits)
                     guard !source.isEmpty else { continue }
-                    let continues = previous?.paragraph == run.paragraph
-                    if let previous, !continues || previous.range.upperBound != source.lowerBound {
-                        ordered += continues ? " " : "\n"
-                        length += 1
+                    // A selection always reads exactly the selected page text.
+                    // For continuous speech, the first visible run speaks for
+                    // the entire element, including its later-page fragments.
+                    let alternative = selection == nil ? run.alternative : nil
+                    if let alternative {
+                        if let earlier = spoken[alternative.group], earlier < number { continue }
+                        if alternative.text.isEmpty { continue }
                     }
-                    let start = length
-                    ordered += raw.substring(with: NSRange(source))
-                    length += source.count
-                    if continues, let last = ranges.last {
-                        ranges[ranges.count - 1] = last.lowerBound..<length
+                    let speech: Range<Int>
+                    if let alternative, let existing = alternatives[alternative.group] {
+                        speech = existing
                     } else {
-                        ranges.append(start..<length)
+                        let continues = previous?.paragraph == run.paragraph
+                        if let previous, !continues || previous.range.upperBound != source.lowerBound {
+                            ordered += continues ? " " : "\n"
+                            length += 1
+                        }
+                        let text = alternative?.text ?? raw.substring(with: NSRange(source))
+                        speech = length..<(length + text.utf16.count)
+                        ordered += text
+                        length = speech.upperBound
+                        if let alternative { alternatives[alternative.group] = speech }
+                        if continues, let last = ranges.last {
+                            ranges[ranges.count - 1] = last.lowerBound..<length
+                        } else {
+                            ranges.append(speech)
+                        }
+                        previous = run
                     }
-                    previous = run
-                    let shift = start - source.lowerBound
+                    let shift = speech.lowerBound - source.lowerBound
                     for item in result[Self.firstGlyph(result, at: source.lowerBound)...] {
                         if item.range.lowerBound >= source.upperBound { break }
                         let clipped = item.range.clamped(to: source)
-                        let range = (clipped.lowerBound + shift)..<(clipped.upperBound + shift)
+                        let range = alternative == nil
+                            ? (clipped.lowerBound + shift)..<(clipped.upperBound + shift) : speech
                         orderedGlyphs.append(.init(range: range, bounds: item.bounds, vertical: item.vertical))
                     }
                 }
                 glyphs = orderedGlyphs
                 segmenter = try TextSegmenter(TextUnit(ordered, origin: .pdfPage, visibleUTF16: ranges,
-                                                       policy: "independent-pdf-tagged-speech/1"))
+                                                       policy: "independent-pdf-tagged-speech/2"))
+                for group in alternatives.keys { spoken[group] = number }
                 return
             }
             let lines = try page.lines(geometry: geometry)
@@ -152,6 +171,7 @@ actor ReaderPDFNarration {
     private let bySentence: Bool
     private let first: Int
     private let last: Int
+    private var firstSpokenPage = [Int: Int]()
     private var cached: Page?
 
     init(document: PDFReadingDocument, page: Int, selection: [PDFTextFragment]?, wholeParagraphs: Bool) throws {
@@ -193,7 +213,8 @@ actor ReaderPDFNarration {
             else {
                 let text = try await document.text(number)
                 if text.clusters.isEmpty { continue }
-                page = try await Page(text, geometry: document.geometry(number), selection: selected?[number])
+                let geometry = try await document.geometry(number)
+                page = try Page(text, geometry: geometry, selection: selected?[number], spoken: &firstSpokenPage)
                 cached = page
             }
             let start = position.section == number - 1 ? position.offset : 0

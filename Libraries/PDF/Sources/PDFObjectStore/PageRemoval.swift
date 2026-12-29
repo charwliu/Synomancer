@@ -442,6 +442,7 @@ private extension Removal {
             slots[key, default: [:]][mcid] = parent
         }
 
+        var discarded = 0
         func visit(_ value: PDFValue, parent: Ref, page: Ref?, depth: Int) throws -> Data? {
             try step(depth)
             let resolved = try store.resolve(value)
@@ -454,7 +455,7 @@ private extension Removal {
             }
             if let mcid = resolved.integer {
                 guard let page else { throw PDFObjectError.invalid }
-                if removed.contains(page) { return nil }
+                if removed.contains(page) { discarded += 1; return nil }
                 try register(page, mcid, parent)
                 return value.raw
             }
@@ -464,13 +465,13 @@ private extension Removal {
             switch node["Type"]?.name {
             case "MCR":
                 guard let owner, let mcid = node["MCID"]?.integer else { throw PDFObjectError.invalid }
-                if removed.contains(owner) { return nil }
+                if removed.contains(owner) { discarded += 1; return nil }
                 try register(node["Stm"]?.reference ?? owner, mcid, parent)
                 return value.raw
             case "OBJR":
                 guard let object = node["Obj"]?.reference else { throw PDFObjectError.invalid }
-                if let owner, removed.contains(owner) { return nil }
-                guard retainedAnnotations.contains(object) else { return nil }
+                if let owner, removed.contains(owner) { discarded += 1; return nil }
+                guard retainedAnnotations.contains(object) else { discarded += 1; return nil }
                 if let key = try store.dictionary(object.value)["StructParent"]?.integer {
                     guard key >= 0, slots[key] == nil, objects[key] == nil else { throw PDFObjectError.invalid }
                     objects[key] = parent
@@ -485,8 +486,15 @@ private extension Removal {
                   node["P"]?.reference == parent, node["Ref"] == nil else { throw PDFObjectError.unsupported }
             var patch = [String: Data]()
             if let children = node["K"] {
+                let initial = discarded
                 guard let kept = try visit(children, parent: id, page: owner, depth: depth + 1) else { return nil }
                 patch["K"] = kept
+                if discarded != initial {
+                    // An unsplittable description can include text from pages
+                    // that no longer exist. Read the retained children instead.
+                    node.removeValue(forKey: "ActualText")
+                    node.removeValue(forKey: "Alt")
+                }
             }
             if let key = node["ID"] { try ids.register(store.resolve(key), element: id) }
             if let owner, removed.contains(owner) { node.removeValue(forKey: "Pg") }

@@ -289,3 +289,48 @@ extension TaggedExportTests {
         }
     }
 }
+
+extension TaggedExportTests {
+    func testWholeElementNarrationAcrossInsertionAndPartialExport() throws {
+        let host = fixture("/P << /MCID 0 >> BDC BT /F 8 Tf 12 35 Td (Left) Tj ET EMC",
+            annotation: "/StructParents 4",
+            second: "/P << /MCID 0 >> BDC BT /F 8 Tf 12 35 Td (Right) Tj ET EMC",
+            secondAnnotation: "/StructParents 5", catalog: "/StructTreeRoot 12 0 R", baseFont: "Helvetica",
+            extraObjects: [
+                "<< /Type /StructTreeRoot /K 13 0 R /ParentTree << /Nums [4 [14 0 R] 5 [14 0 R]] >> >>",
+                "<< /Type /StructElem /S /Document /P 12 0 R /K 14 0 R /ActualText (Whole description) /Alt (Ignored) >>",
+                """
+                << /Type /StructElem /S /P /P 13 0 R /Pg 3 0 R /K [0
+                   << /Type /MCR /Pg 10 0 R /MCID 0 >>] >>
+                """
+            ])
+        let inserted = fixture("/P << /MCID 0 >> BDC BT /F 8 Tf 12 35 Td (Middle) Tj ET EMC",
+            annotation: "/StructParents 4", catalog: "/StructTreeRoot 10 0 R", baseFont: "Helvetica",
+            extraObjects: [
+                "<< /Type /StructTreeRoot /K 11 0 R /ParentTree << /Nums [4 [11 0 R]] >> >>",
+                "<< /Type /StructElem /S /P /P 10 0 R /Pg 3 0 R /K 0 /Alt (Middle description) >>"
+            ])
+        let bytes = try PDFEditingDocument.inserting(inserted, into: host, after: 1)
+        let reader = try PDFReadingSnapshot(data: bytes)
+        var groups = [Int]()
+        for (index, word) in ["Left", "Middle", "Right"].enumerated() {
+            let page = try reader.text(index + 1)
+            XCTAssertTrue(page.text.contains(word))
+            let alt = try XCTUnwrap(page.taggedRuns?.first?.alternative)
+            XCTAssertEqual(alt.text, index == 1 ? "Middle description" : "Whole description")
+            groups.append(alt.group)
+        }
+        XCTAssertEqual(groups[0], groups[2])
+        XCTAssertNotEqual(groups[0], groups[1])
+        let partial = try PDFEditingDocument.exportPages([3], from: bytes)
+        let tail = try PDFReadingSnapshot(data: partial).text(1)
+        XCTAssertTrue(tail.text.contains("Right"))
+        XCTAssertNil(try XCTUnwrap(tail.taggedRuns?.first).alternative)
+        XCTAssertNil(partial.range(of: Data("Whole description".utf8)))
+        let full = try PDFEditingDocument.exportPages([1, 3], from: bytes)
+        XCTAssertEqual(try PDFReadingSnapshot(data: full).text(2).taggedRuns?.first?.alternative?.text, "Whole description")
+        if let path = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try bytes.write(to: URL(fileURLWithPath: path).appendingPathComponent("tagged-description.pdf"))
+        }
+    }
+}

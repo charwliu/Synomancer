@@ -66,7 +66,8 @@ struct StructureSplice {
         }
     }
 
-    private mutating func split(_ value: PDFValue, page: Ref?, parent: Ref, depth: Int) throws -> ([Part], [Part]) {
+    private mutating func split(_ value: PDFValue, page: Ref?, parent: Ref, depth: Int,
+                                indivisible: Bool = false) throws -> ([Part], [Part]) {
         try Task.checkCancellation()
         budget -= 1
         guard budget >= 0, depth < 64 else { throw PDFObjectError.limit }
@@ -74,7 +75,7 @@ struct StructureSplice {
         if let items = resolved.array {
             var left = [Part](), right = [Part]()
             for item in items {
-                let (a, b) = try split(item, page: page, parent: parent, depth: depth + 1)
+                let (a, b) = try split(item, page: page, parent: parent, depth: depth + 1, indivisible: indivisible)
                 left += a
                 right += b
             }
@@ -104,17 +105,16 @@ struct StructureSplice {
            let fresh = residentRoles[role] {
             first.patch["S"] = Data("/\(fresh)".utf8)
         }
+        // One alternate description covers the whole subtree. Keep its /K,
+        // ID and reverse links together, even across a physical page break.
+        let whole = indivisible || fields["ActualText"] != nil || fields["Alt"] != nil
         let (left, right) = try fields["K"].map {
-            try split($0, page: owner, parent: id, depth: depth + 1)
+            try split($0, page: owner, parent: id, depth: depth + 1, indivisible: whole)
         } ?? ([], [])
-        if left.isEmpty || right.isEmpty {
+        if whole || left.isEmpty || right.isEmpty {
             if !residentRoles.isEmpty { try attach(left + right, to: id, original: id) }
-            let second = !right.isEmpty || (left.isEmpty && owner.map(after.contains) == true)
+            let second = left.isEmpty && (!right.isEmpty || owner.map(after.contains) == true)
             return second ? ([], [first]) : ([first], [])
-        }
-        // Replacement and alternate text describe the entire original element.
-        guard fields["ActualText"] == nil, fields["Alt"] == nil else {
-            throw PDFObjectError.unsupported
         }
         let clone = try store.allocate()
         first.patch["K"] = try array(left)
