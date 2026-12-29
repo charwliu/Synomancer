@@ -4670,6 +4670,23 @@ final class ProgramTests: XCTestCase {
         XCTAssertLessThan(rgb[1], 4)
         XCTAssertLessThan(rgb[2], 4)
         XCTAssertEqual(rgb[3], 255)
+        func rgbObject(_ fields: String) throws -> [UInt8] {
+            let token = String(repeating: "x", count: red.count)
+            var file = fixture("/Test Do", annotation: "/Resources << /XObject << /Test 10 0 R >> >>",
+                extraObjects: ["""
+                    << /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8
+                    /ColorSpace /DeviceRGB /Filter /DCTDecode \(fields) /Length \(red.count) >>
+                    stream
+                    \(token)
+                    endstream
+                    """])
+            file.replaceSubrange(try XCTUnwrap(file.range(of: Data(token.utf8))), with: red)
+            return try bytes(file)
+        }
+        XCTAssertEqual(try rgbObject(""), rgb)
+        XCTAssertEqual(try rgbObject("/Decode [1 0 1 0 1 0]"),
+                       rgb.enumerated().map { $0.offset % 4 == 3 ? 255 : 255 - $0.element })
+        XCTAssertThrowsError(try rgbObject("/DecodeParms << /ColorTransform 2 >>"))
         let chain = "/CS /RGB /F [/AHx /DCTDecode] /DP [null << /ColorTransform 1 >>]"
         XCTAssertEqual(try bytes(sample(red, chain, hex: true)), rgb)
         for bad in [try sample(red.dropLast(2)), try sample(red, "/CS /G /F /DCT"),
