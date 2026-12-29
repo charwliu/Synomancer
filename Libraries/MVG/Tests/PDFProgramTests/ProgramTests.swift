@@ -97,7 +97,8 @@ final class ProgramTests: XCTestCase {
         }
 
         private func ebdtFont(_ format: Int, depth: UInt8, bits: [UInt8], component: UInt8 = 35,
-                              removeOutline: Bool = true, legacy: Bool = false, cbdt: Bool = false) throws -> Data {
+                              removeOutline: Bool = true, legacy: Bool = false, cbdt: Bool = false,
+                              blank: Bool = false) throws -> Data {
             var font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
             func read(_ i: Int, _ n: Int) -> Int { font[i..<(i + n)].reduce(0) { $0 * 256 + Int($1) } }
             func word(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).bigEndian) { Data($0) } }
@@ -112,7 +113,7 @@ final class ProgramTests: XCTestCase {
                 let at = try table("loca") + 36 * step
                 font.replaceSubrange(at..<(at + step), with: font[(at + step)..<(at + 2 * step)])
             }
-            let metrics = Data([2, 3, 0, 2, 4, 0, 0, 4])
+            let metrics = Data([blank ? 0 : 2, blank ? 0 : 3, 0, 2, 4, 0, 0, 4])
             let version = cbdt ? 0x30000 : 0x20000
             var bitmap = word(version)
             var entries = Data(), offsets = Data()
@@ -145,6 +146,47 @@ final class ProgramTests: XCTestCase {
             }
             font.replaceSubrange(12..<end, with: records.sorted { $0.lexicographicallyPrecedes($1) }.joined())
             return font
+        }
+
+        @MainActor func testSwiftBlankStrike() async throws {
+            func pixels(_ data: Data) async throws -> Data {
+                let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+                return try XCTUnwrap(image.dataProvider?.data) as Data
+            }
+            let body = "BT /F 20 Tf 20 30 Td (AB) Tj ET"
+            for format in [1, 2, 6, 7] {
+                let font = try ebdtFont(format, depth: format == 7 ? 32 : 1, bits: [],
+                                        legacy: format == 2, cbdt: format == 7, blank: true)
+                let data = fixture(body, font: font)
+                let page = try program(data)
+                XCTAssertEqual(page.glyphs.count, 2)
+                XCTAssertTrue(page.resources.images.isEmpty)
+                let actual = try await pixels(data)
+                // A has a PDF width of 600, independent of the bitmap's advance.
+                let control = try await pixels(fixture("BT /F 20 Tf 32 30 Td (B) Tj ET", font: font))
+                XCTAssertEqual(actual, control)
+                let editor = try PDFEditingDocument(data: data)
+                let runs = try await editor.bodyRuns(page: 1)
+                XCTAssertEqual(runs.map(\.text), ["AB"])
+                try await editor.replaceBodyText([(XCTUnwrap(runs.first), "BA")])
+                let saved = await editor.data
+                let reopened = try PDFReadingDocument(data: saved)
+                let hits = try await reopened.find("BA")
+                XCTAssertEqual(hits.count, 1)
+                let edited = try await pixels(saved)
+                let expected = try await pixels(fixture("BT /F 20 Tf 20 30 Td (B) Tj ET", font: font))
+                XCTAssertEqual(edited, expected)
+                let clip = fixture("BT /F 20 Tf 7 Tr 20 30 Td (A) Tj ET 10 15 50 40 re f", font: font)
+                let clipped = try await pixels(clip)
+                let white = try await pixels(fixture("q Q", font: font))
+                XCTAssertEqual(clipped, white)
+                XCTAssertNotEqual(control, white)
+                if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("blank-strike-\(format).pdf"))
+                }
+            }
+            XCTAssertThrowsError(try program(fixture(body, font: ebdtFont(1, depth: 1, bits: []))))
+            XCTAssertThrowsError(try program(fixture(body, font: ebdtFont(6, depth: 1, bits: [255], blank: true))))
         }
 
         func testEBDTCoverageAndComponents() throws {

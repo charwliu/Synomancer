@@ -18,7 +18,7 @@ extension Interpreter {
     }
 
     struct Strike {
-        let image: ImageID
+        let image: ImageID?
         let placement: CGAffineTransform
         var contour: [PathElement2D]?
     }
@@ -45,6 +45,13 @@ extension Interpreter {
         key.tint = tint
         if let cached = strikes[key], !needsContour || cached.contour != nil { return cached }
         var bitmap = try outlines.bitmap(glyph, in: face, pixelsPerEm: Double(size))
+        // Metrics-only strikes have no painted bounds, even when clipping.
+        if bitmap.width == 1, bitmap.height == 1, bitmap.bytes.last == 0 {
+            key.tint = nil
+            let empty = Strike(image: nil, placement: .identity, contour: [])
+            strikes[key] = empty
+            return empty
+        }
         if bitmap.format == .alpha8 {
             var rgba = [UInt8]()
             rgba.reserveCapacity(bitmap.bytes.count * 4)

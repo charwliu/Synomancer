@@ -390,12 +390,14 @@ final class Interpreter {
                             segments += clipOutline?.count ?? 0
                             guard segments <= 1_500_000 else { throw PDFUnsupported("bitmap contour budget") }
                             let first = commands.count
-                            let placement = bitmap.placement.concatenating(t)
-                            bitmapBounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(placement)
-                            if visible, state.fillsText {
-                                guard case .solid(let color) = state.fill else { throw PDFUnsupported("bitmap fill") }
-                                try appendPaint(.image(bitmap.image, GraphicsCG.transform(placement), false),
-                                                opacity: color.components.w)
+                            if let image = bitmap.image {
+                                let placement = bitmap.placement.concatenating(t)
+                                bitmapBounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(placement)
+                                if visible, state.fillsText {
+                                    guard case .solid(let color) = state.fill else { throw PDFUnsupported("bitmap fill") }
+                                    try appendPaint(.image(image, GraphicsCG.transform(placement), false),
+                                                    opacity: color.components.w)
+                                }
                             }
                             if visible, state.strokesText, let contour = bitmap.contour, !contour.isEmpty {
                                 var matrix = t

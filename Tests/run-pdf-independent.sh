@@ -545,6 +545,12 @@ if shutil.which("pdftoppm"):
 print("Verified CFF2 aliases, independent ToUnicode text and retained original Differences")
 
 if shutil.which("pdftotext"):
+    for kind in (1, 2, 6, 7):
+        strike = Path(sys.argv[1]) / f"blank-strike-{kind}.pdf"
+        result = subprocess.run(["pdftotext", str(strike), "-"], check=True, capture_output=True)
+        if result.stdout.strip() != b"BA" or result.stderr.strip():
+            raise SystemExit(f"Blank strike extraction failed for {strike.name}: {result.stdout!r} {result.stderr!r}")
+    print("Verified edited metrics-only bitmap glyphs with Poppler")
     sample = Path(sys.argv[1]) / "inherited-map.pdf"
     result = subprocess.run(["pdftotext", str(sample), "-"], check=True, capture_output=True)
     if result.stdout.strip() != b"CBA" or result.stderr.strip():

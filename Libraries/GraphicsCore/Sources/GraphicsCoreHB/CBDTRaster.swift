@@ -146,11 +146,17 @@ struct EmbeddedStrike {
         guard record.upperBound <= bytes.count, start <= record.upperBound else { throw invalid }
         let metrics = header == 0 ? shared : Array(bytes[record.lowerBound..<start])
         guard metrics.count >= 5 else { throw invalid }
-        let w = Int(metrics[1]), h = Int(metrics[0])
-        guard w > 0, h > 0 else { throw invalid }
+        var w = Int(metrics[1]), h = Int(metrics[0])
         let color = depth == 32 || format >= 17
         var pixels = [UInt8]()
-        if format >= 17 {
+        if w == 0 || h == 0 {
+            // A raw strike can carry only bearings and advance. GlyphImage
+            // requires positive dimensions, so use a transparent texel.
+            guard [1, 2, 6, 7].contains(format), start == record.upperBound else { throw invalid }
+            w = 1
+            h = 1
+            pixels = color ? [0, 0, 0, 0] : [0]
+        } else if format >= 17 {
             guard start + 4 <= record.upperBound else { throw invalid }
             let length = bytes[start..<(start + 4)].reduce(0) { $0 * 256 + Int($1) }
             guard length <= 80 << 20, start + 4 + length <= record.upperBound else { throw invalid }
