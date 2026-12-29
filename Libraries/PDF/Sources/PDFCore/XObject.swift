@@ -364,7 +364,7 @@ extension Interpreter {
     /// Map a static normal appearance's transformed BBox into the annotation Rect.
     /// A page-level clip or color must not leak into the annotation layer.
     func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool, defaults: Dict?,
-                     displayZoom: CGFloat?, collectBounds: Bool, excluding: Int?, only: Int?) throws -> [Int: CGRect] {
+                     displayZoom: CGFloat?, collectBounds: Bool, pressed: Set<Int> = [], excluding: Int?, only: Int?) throws -> [Int: CGRect] {
         var bounds = [Int: CGRect]()
         previewingAppearance = !printing && displayZoom != nil
         defer { previewingAppearance = false }
@@ -373,10 +373,23 @@ extension Interpreter {
         for i in 0..<CGPDFArrayGetCount(annotations) where i != excluding && (only == nil || only == i) {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
-            guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
-                                                            layers: layers, viewport: viewport, footprint: { rect in
+            let highlighted = pressed.contains(i) && !printing && name(item, "H") != "N"
+            let down = highlighted ? annotationStream(item, key: "D") : nil
+            let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
+                                                     layers: layers, viewport: viewport, down: down, footprint: { rect in
                 if collectBounds { bounds[i] = rect.applying(geometry.userToPage) }
-            }) else { continue }
+            })
+            var feedback: PageCommand?
+            if highlighted, down == nil, try layers.allows(item),
+               try !has(item, "F") || integer(item, "F") & 35 == 0 {
+                let values = try numbers(list(item, "Rect"), 4)
+                let rect = CGRect(x: values[0], y: values[1], width: values[2] - values[0], height: values[3] - values[1])
+                var transform = geometry.userToPage
+                let path = try GraphicsCG.path(CGPath(rect: rect.standardized, transform: &transform))
+                feedback = try .path(path, Paint(fill: .solid(SRGBA(0.15, 0.35, 0.8, 0.25))))
+            }
+            defer { if let feedback { commands.append(feedback) } }
+            guard let appearance else { continue }
             let firstCommand = commands.count
             state = State()
             switch appearance {
@@ -417,15 +430,20 @@ enum AnnotationAppearance {
 }
 
 func normalAnnotationStream(_ item: Dict) -> (stream: Stream, state: String?)? {
+    annotationStream(item, key: "N")
+}
+
+private func annotationStream(_ item: Dict, key entry: String) -> (stream: Stream, state: String?)? {
     guard let ap = dict(item, "AP") else { return nil }
-    if let normal = stream(ap, "N") { return (normal, nil) }
-    guard let states = dict(ap, "N"), let key = name(item, "AS"),
+    if let normal = stream(ap, entry) { return (normal, nil) }
+    guard let states = dict(ap, entry), let key = name(item, "AS"),
           let normal = stream(states, key) else { return nil }
     return (normal, key)
 }
 
 func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
                           layers: PageLayers, viewport: (PageGeometry, CGFloat)? = nil,
+                          down: (stream: Stream, state: String?)? = nil,
                           footprint: (CGRect) -> Void = { _ in }) throws -> AnnotationAppearance? {
     let flags = has(item, "F") ? try integer(item, "F") : 0
     if printing {
@@ -477,7 +495,7 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     // when constructing the missing normal appearance.
     // Buttons often store one normal appearance per export state.
     // Never guess the selected state or execute a widget action.
-    guard let (normal, stateName) = normalAnnotationStream(item), let d = CGPDFStreamGetDictionary(normal),
+    guard let (normal, stateName) = down ?? normalAnnotationStream(item), let d = CGPDFStreamGetDictionary(normal),
         name(d, "Subtype") == "Form"
     else { throw PDFUnsupported("annotation appearance") }
     guard try layers.allows(d) else { return nil }

@@ -34,6 +34,8 @@ public struct PageGeometry: Sendable {
     case screen, omitted, print
     /// Render one slot from the page's original Annots array on a transparent surface.
     case single(Int)
+    /// Temporary screen feedback. Never used by print, export or persistence.
+    case pressed(Set<Int>, only: Int?)
 }
 
 /// The centerline is already in page space. Dash lengths and nonzero
@@ -151,12 +153,17 @@ public struct PageProgram: Sendable {
         let d = try require(page.dictionary)
         let hasAnnotations = annotations != .omitted && has(d, "Annots")
         let single: Int?
-        if case .single(let slot) = annotations {
+        let pressed: Set<Int>
+        switch annotations {
+        case .single(let slot): single = slot; pressed = []
+        case .pressed(let slots, let only): single = only; pressed = slots
+        default: single = nil; pressed = []
+        }
+        if let slot = single {
             guard let entries = list(d, "Annots"), slot >= 0, slot < CGPDFArrayGetCount(entries) else {
                 throw PDFUnsupported("annotation slot")
             }
-            single = slot
-        } else { single = nil }
+        }
         let zoom = single == nil ? displayZoom : (displayZoom ?? 1)
         let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts,
                                         printing: annotations == .print, isolateBody: hasAnnotations, displayZoom: zoom,
@@ -170,7 +177,8 @@ public struct PageProgram: Sendable {
         if hasAnnotations {
             appearanceBounds = try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
                                    defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
-                                   displayZoom: annotations == .screen || single != nil ? zoom : nil, collectBounds: appearancesOnly,
+                                   displayZoom: !pressed.isEmpty ? (zoom ?? 1) : (annotations == .screen || single != nil ? zoom : nil),
+                                   collectBounds: appearancesOnly, pressed: pressed,
                                    excluding: excludingAnnotation, only: single ?? onlyAnnotation)
         }
         for (face, batch) in engine.batches {

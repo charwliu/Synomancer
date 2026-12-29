@@ -115,6 +115,9 @@ private final class PDFScroller: UIScrollView {
     public var document: PDFDocument? {
         didSet {
             guard oldValue !== document else { return }
+            #if os(macOS)
+            cancelPress()
+            #endif
             removeOverlays(using: pageOverlayViewProvider)
             selectionAnchor = nil
             previous.removeAll()
@@ -685,10 +688,15 @@ private final class PDFScroller: UIScrollView {
     private func activate(at location: CGPoint, clicks: Int) {
         guard !isInMarkupMode, let page = page(for: location, nearest: false) else { return }
         let point = convert(location, to: page)
-        if let annotation = page.annotation(at: point),
+        if page.displaysAnnotations, let annotation = page.annotation(at: point),
            annotation.type == "Link" || (annotation.type == "Widget" && annotation.widgetControlType == .pushButtonControl && !annotation.isReadOnly),
-           annotation.shouldDisplay, let action = annotation.action {
-            perform(action)
+           annotation.shouldDisplay, annotation.action != nil {
+            #if os(macOS)
+            pressed = annotation
+            updatePress(annotation, inside: true)
+            #else
+            if let action = annotation.action { perform(action) }
+            #endif
         } else if document?.allowsCopying == true {
             let granularity: PDFSelectionGranularity = clicks >= 3 ? .line : (clicks == 2 ? .word : .character)
             selectionAnchor = (page, point, granularity)
@@ -710,19 +718,52 @@ private final class PDFScroller: UIScrollView {
     #if os(macOS)
     open override var acceptsFirstResponder: Bool { true }
 
+    private var pressed: PDFAnnotation?
+
+    private func updatePress(_ mark: PDFAnnotation, inside: Bool) {
+        guard mark.isHighlighted != inside else { return }
+        mark.isHighlighted = inside
+        if let page = mark.page, page.document === document, let frame = frames[document?.index(for: page) ?? -1] {
+            surface.invalidate(frame)
+        }
+    }
+
+    private func cancelPress() {
+        if let pressed { updatePress(pressed, inside: false) }
+        pressed = nil
+    }
+
+    private func insidePress(_ mark: PDFAnnotation, event: NSEvent) -> Bool {
+        let location = convert(event.locationInWindow, from: nil as NSView?)
+        guard !isInMarkupMode, bounds.contains(location), let page = page(for: location, nearest: false),
+              mark.page === page, page.displaysAnnotations, !mark.isReadOnly else { return false }
+        return page.annotation(at: convert(location, to: page)) === mark
+    }
+
     open override func mouseDown(with event: NSEvent) {
+        cancelPress()
         selectionAnchor = nil
         window?.makeFirstResponder(self)
         activate(at: convert(event.locationInWindow, from: nil as NSView?), clicks: event.clickCount)
     }
 
     open override func mouseDragged(with event: NSEvent) {
+        if let pressed {
+            updatePress(pressed, inside: insidePress(pressed, event: event))
+            return
+        }
         guard selectionAnchor != nil else { return }
         canvas.autoscroll(with: event)
         extendSelection(to: convert(event.locationInWindow, from: nil as NSView?))
     }
 
-    open override func mouseUp(with event: NSEvent) { selectionAnchor = nil }
+    open override func mouseUp(with event: NSEvent) {
+        selectionAnchor = nil
+        guard let pressed else { return }
+        let action = insidePress(pressed, event: event) ? pressed.action : nil
+        cancelPress()
+        if let action { perform(action) }
+    }
     #else
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         activate(at: gesture.location(in: self), clicks: gesture.numberOfTapsRequired)

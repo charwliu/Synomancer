@@ -54,7 +54,8 @@ extension PDFAnnotation {
         let slot = sourceSlot ?? list(source, "Annots").map(CGPDFArrayGetCount) ?? 0
         let pdf = try page.drawingRevision(only: self).1
         let revision = try require(pdf.page(at: page.index + 1))
-        try draw(revision, box.box, .single(slot), context)
+        let mode: AnnotationMode = isHighlighted ? .pressed([slot], only: slot) : .single(slot)
+        try draw(revision, box.box, mode, context)
     }
 }
 
@@ -74,7 +75,9 @@ extension PDFPage {
         // Keep imported annotations and the native prefix in the normal batch.
         // Snapshot the suffix before calling user code, without modifying marks.
         guard displaysAnnotations, PDFPageDrawing.current != nil, let marks,
-              let first = marks.firstIndex(where: { type(of: $0) != PDFAnnotation.self }) else {
+              let first = marks.firstIndex(where: {
+                  type(of: $0) != PDFAnnotation.self || ($0.isHighlighted && $0.sourceSlot == nil)
+              }) else {
             drawBody(with: box, in: context, pageRef: pageRef, rect: rect, before: nil)
             return
         }
@@ -123,7 +126,16 @@ extension PDFPage {
                               using draw: PDFPageDrawing.Driver, before limit: Int?) throws {
         let pdf = try displaysAnnotations ? drawingRevision(before: limit).1 : reader.document
         guard let page = pdf.page(at: index + 1) else { throw PDFUnsupported("page index") }
-        try draw(page, box.box, displaysAnnotations ? .screen : .omitted, context)
+        var mode: AnnotationMode = displaysAnnotations ? .screen : .omitted
+        if displaysAnnotations, let marks {
+            // Removed source entries are absent from the drawing snapshot.
+            let slots = marks.prefix(limit ?? marks.count).compactMap { mark -> Int? in
+                guard mark.isHighlighted, mark.visibleForDrawing, let slot = mark.sourceSlot else { return nil }
+                return slot - removed.filter { $0 < slot }.count
+            }
+            if !slots.isEmpty { mode = .pressed(Set(slots), only: nil) }
+        }
+        try draw(page, box.box, mode, context)
     }
 
     /// Export a fresh one-page graph, including local annotation drafts.

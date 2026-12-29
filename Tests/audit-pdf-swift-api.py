@@ -20,6 +20,11 @@ import Foundation
     let point = CGPoint(x: 3, y: 4)
     let _: PDFAreaOfInterest = view.areaOfInterest(for: point)
     let _: Bool? = first.annotation(at: point)?.isActivatableTextField
+    if let annotation = first.annotation(at: point) {
+        annotation.caption = "Submit"
+        annotation.backgroundColor = .red
+        annotation.isHighlighted = true
+    }
     let units: [PDFSelectionGranularity] = [.character, .word, .line]
     let _: PDFSelection? = first.selection(from: point, to: .zero)
     for unit in units {

@@ -245,6 +245,8 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         }
     }
     public var contents: String?
+    /// Presentation state only. Not part of a PDF revision or its annotation flags.
+    public var isHighlighted = false
     fileprivate weak var popupOwner: PDFAnnotation?
     fileprivate var panel: PDFAnnotation?
     fileprivate var originalPanel: PDFAnnotation?
@@ -1090,6 +1092,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         legacyKeys = item.legacyKeys
         originalKeys = item.originalKeys
         draft = item.draft
+        isHighlighted = item.isHighlighted
         widgetLook = item.widgetLook?.copy() as? PDFAppearanceCharacteristics
         originalLook = item.originalLook
         invalidLook = item.invalidLook
@@ -1328,12 +1331,35 @@ extension PDFAnnotation {
         return body(info, entry)
     }
 
+    private func setLook<Value>(_ key: ReferenceWritableKeyPath<PDFAppearanceCharacteristics, Value?>, _ value: Value?) {
+        guard type == "Widget", !invalidLook, value != nil || widgetLook != nil else { return }
+        let style = widgetLook ?? PDFAppearanceCharacteristics()
+        style[keyPath: key] = value
+        widgetLook = style
+    }
+
+    public var caption: String? {
+        get { widgetLook?.caption }
+        set { setLook(\.caption, newValue) }
+    }
+
+    public var backgroundColor: PDFAnnotationColor? {
+        get { widgetLook?.backgroundColor }
+        set { setLook(\.backgroundColor, newValue) }
+    }
+
     public var widgetFieldType: PDFAnnotationWidgetSubtype {
         get {
             if isNewWidget { return draft.type }
             return widget { info, _ in PDFAnnotationWidgetSubtype(rawValue: "/" + info.field.type) } ?? .init(rawValue: "")
         }
-        set { if isNewWidget { draft.type = newValue } }
+        set {
+            guard isNewWidget, draft.type != newValue else { return }
+            draft.type = newValue
+            if newValue == .button, widgetLook == nil {
+                backgroundColor = PDFAnnotationColor(white: 0.75, alpha: 1)
+            }
+        }
     }
     public var fieldName: String? {
         get {

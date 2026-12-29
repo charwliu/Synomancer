@@ -656,6 +656,17 @@ import GraphicsCoreCG
         func style(_ item: PDFAnnotation) -> PDFAppearanceCharacteristics? {
             item.value(forAnnotationKey: .widgetAppearanceDictionary) as? PDFAppearanceCharacteristics
         }
+        precondition(!push.isHighlighted && push.caption == nil && push.backgroundColor != nil)
+        push.caption = "Submit"
+        push.backgroundColor = .red
+        precondition(style(push)?.caption == "Submit" && style(push)?.backgroundColor == .red)
+        let initial = style(push)
+        push.caption = nil
+        push.backgroundColor = nil
+        precondition(style(push) === initial && push.caption == nil && push.backgroundColor == nil)
+        push.isHighlighted = true
+        precondition((push.copy() as! PDFAnnotation).isHighlighted)
+        push.isHighlighted = false
         precondition(push.setValue(look, forAnnotationKey: .widgetAppearanceDictionary))
         precondition(style(push) === look)
         #if !REFERENCE_PDFKIT
@@ -687,6 +698,18 @@ import GraphicsCoreCG
         let edited = style(button)!
         precondition(edited.controlType == .pushButtonControl && edited.rotation == 90)
         precondition(edited.caption == "Go" && edited.rolloverCaption == "Hover" && edited.downCaption == "Hold")
+        button.caption = edited.caption
+        button.backgroundColor = edited.backgroundColor
+        #if METAL_PDF_CLIENT
+        let sheet = saved.page(at: 0)!
+        let normal = pixels(sheet)
+        button.isHighlighted = true
+        let down = pixels(sheet)
+        precondition(down != normal)
+        precondition(saved.dataRepresentation() == bytes)
+        button.isHighlighted = false
+        precondition(pixels(sheet) == normal)
+        #endif
         let unchanged = try saved.serialized()
         precondition(unchanged == bytes)
         let copy = button.copy() as! PDFAnnotation
@@ -694,8 +717,11 @@ import GraphicsCoreCG
         edited.rotation = 45
         precondition((try? saved.serialized()) == nil)
         edited.rotation = 270
-        edited.caption = "Next"
-        edited.backgroundColor = .green
+        button.caption = "Next"
+        button.backgroundColor = .green
+        precondition(style(button) === edited && edited.caption == "Next" && edited.backgroundColor == .green)
+        precondition(copy.caption == "Go" && copy.backgroundColor != .green)
+        button.isHighlighted = true
         style(items.first { $0.fieldName == "Box" }!)!.backgroundColor = .blue
         items.first { $0.fieldName == "Label" }!.removeValue(forAnnotationKey: .widgetAppearanceDictionary)
         let result = try saved.serialized()
@@ -704,6 +730,7 @@ import GraphicsCoreCG
         let fields = reopened.page(at: 0)!.annotations
         let final = style(fields.first { $0.fieldName == "Push" }!)!
         precondition(final.rotation == 270 && final.caption == "Next" && final.downCaption == "Hold")
+        precondition(!fields.first { $0.fieldName == "Push" }!.isHighlighted)
         let label = fields.first { $0.fieldName == "Label" }!
         precondition(style(label) == nil && label.widgetStringValue == "ABC")
         let box = fields.first { $0.fieldName == "Box" }!

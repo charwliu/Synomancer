@@ -255,6 +255,8 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 
 `PDFDestination` 支持独立复制和 `compare(_:)`，按页序、再按未旋转页面的纵坐标从上往下比较，忽略横坐标。未指定的纵坐标按媒体框顶部比较。链接与目录的 `/XYZ` 参数逐项保留 `null`，Swift 层对应 `kPDFDestinationUnspecifiedValue`。新建目的地默认不调整缩放。PDFViewer 在旋转和缩放前按当前视口的页面坐标补齐未指定的轴。供原阅读器使用的快照仍返回裁切后的落点，避免把哨兵值带入几何运算。跨客户端测试用系统完整写出和 PDFCore 增量写出互验，并用 qpdf 核对参数顺序。
 
+表单控件的 `PDFAnnotation.caption` 和 `backgroundColor` 与 `widgetAppearanceDictionary` 共用同一个 `PDFAppearanceCharacteristics`，保留旋转、边框和悬停及按下标题。新建按钮默认背景灰度为 0.75。只给 Widget 写入 `/MK`。临时 `isHighlighted` 可复制，不写入 PDF。Metal 屏幕绘制优先使用当前状态的 `/AP /D`，没有按下外观时覆盖半透明蓝色，`/H /N` 保持原图。macOS 链接和操作按钮在原控件内松开才执行。移出或切换文档取消高亮。iPad 沿用轻点触发。
+
 `PDFAnnotation.action` 和 `PDFOutline.action` 可以读写 `PDFActionNamed(name:)`，名称类型为 `PDFActionNamedName`。支持 SDK 的 11 个有效名称，`.none` 不可作为有效目标保存。新增 `PDFPageEdit.namedLink(in:name:)` 接受可见页坐标的 `GraphicsCore.Rect2D`。链接的原始动作未变时保留原字典，改目标时用新动作替换整个字典。读取、复制及重开都不会执行动作或跟随 `/Next`。轻量 `PDFReadingLink` 仍仅表示页码或网页，交互层自行决定允许的命令。
 
 固定客户端分别用 PDFCore 和系统 PDFKit 写链接、互读验证。当前本机系统写出样例时未保留新建的目录树，因此目录用 PDFCore 写出并由双方重开核对。qpdf 检查替换目标后没有沿用原动作链。
@@ -323,7 +325,7 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 199 条没有同路径候选。iOS 记录 601 条，其中 83 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查批注交互状态和文档代理。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 196 条没有同路径候选。iOS 记录 601 条，其中 80 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查文档代理和页面子类。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |

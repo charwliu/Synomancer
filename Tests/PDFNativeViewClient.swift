@@ -185,15 +185,37 @@ extension Overlays: PDFPageOverlayViewProvider {}
         defer { host.close() }
         host.contentView = view
         view.document = saved
-        view.autoScales = true
+        view.scaleFactor = 0.25
         view.layoutDocumentView()
         let savedPage = saved.page(at: 0)!
         let point = view.convert(CGPoint(x: 80, y: 138), from: savedPage)
-        view.mouseDown(with: NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(point, to: nil as NSView?),
-            modifierFlags: [], timestamp: 1, windowNumber: host.windowNumber, context: nil,
-            eventNumber: 0, clickCount: 1, pressure: 1)!)
+        precondition(view.bounds.contains(point))
+        func event(_ kind: NSEvent.EventType, at location: CGPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: view.convert(location, to: nil as NSView?),
+                modifierFlags: [], timestamp: 1, windowNumber: host.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        let reset = savedPage.annotations.first { $0.fieldName == "Clear" }!
+        let outside = CGPoint(x: -10, y: -10)
+        view.mouseDown(with: event(.leftMouseDown, at: point))
+        precondition(reset.isHighlighted)
+        view.mouseDragged(with: event(.leftMouseDragged, at: outside))
+        precondition(!reset.isHighlighted)
+        view.mouseDragged(with: event(.leftMouseDragged, at: point))
+        precondition(reset.isHighlighted)
+        view.mouseUp(with: event(.leftMouseUp, at: outside))
+        precondition(!reset.isHighlighted)
+        precondition(savedPage.annotations.first { $0.fieldName == "One" }!.widgetStringValue == "edited")
+        view.mouseDown(with: event(.leftMouseDown, at: point))
+        view.mouseUp(with: event(.leftMouseUp, at: point))
+        precondition(!reset.isHighlighted)
         precondition(savedPage.annotations.first { $0.fieldName == "One" }!.widgetStringValue == "default")
         precondition(savedPage.annotations.first { $0.fieldName == "Two" }!.widgetStringValue == "edited")
+        let currentButton = savedPage.annotations.first { $0.fieldName == "Clear" }!
+        view.mouseDown(with: event(.leftMouseDown, at: point))
+        precondition(currentButton.isHighlighted)
+        view.document = nil
+        precondition(!currentButton.isHighlighted)
         #endif
         for names: [String]? in [nil, [], ["One"]] {
             for include in [true, false] {
