@@ -16,10 +16,12 @@ func renderingIntent(_ name: String) -> CGColorRenderingIntent {
 struct PDFColorProfile {
     let space: CGColorSpace
     let limits: [Double]?
+    let calibrated: Bool
 
-    init(_ space: CGColorSpace, limits: [Double]? = nil) {
+    init(_ space: CGColorSpace, limits: [Double]? = nil, calibrated: Bool = false) {
         self.space = space
         self.limits = limits
+        self.calibrated = calibrated
     }
 
     func clipped(_ x: Double, channel: Int) -> Double {
@@ -90,15 +92,55 @@ extension Interpreter {
         case "DeviceRGB": return .rgb
         case "DeviceCMYK": return .profile(PDFColorProfile(CGColorSpaceCreateDeviceCMYK()))
         default:
-            var tag: UnsafePointer<CChar>?
-            var stream: Stream?
-            guard let table, let values = list(table, key), CGPDFArrayGetCount(values) == 2,
-                  CGPDFArrayGetName(values, 0, &tag), let tag, strcmp(tag, "ICCBased") == 0,
-                  CGPDFArrayGetStream(values, 1, &stream), let stream else {
-                throw PDFUnsupported("paint color space")
-            }
-            return .profile(try iccProfile(stream))
+            return .profile(try colorProfile(require(table.flatMap { list($0, key) }, "paint color space")))
         }
+    }
+
+    /// A parameter dictionary can be shared by CalGray and CalRGB. Cache
+    /// the complete color space array, including its family, per interpreter.
+    func colorProfile(_ array: List) throws -> PDFColorProfile {
+        if let cached = calibratedProfiles[array] { return cached }
+        var tag: UnsafePointer<CChar>?
+        guard CGPDFArrayGetCount(array) == 2, CGPDFArrayGetName(array, 0, &tag), let tag else {
+            throw PDFUnsupported("color space array")
+        }
+        let family = String(cString: tag)
+        if family == "ICCBased" {
+            var source: Stream?
+            guard CGPDFArrayGetStream(array, 1, &source), let source else { throw PDFUnsupported("ICC stream") }
+            return try iccProfile(source)
+        }
+        var parameters: Dict?
+        guard family == "CalGray" || family == "CalRGB", calibratedProfiles.count < 64,
+              CGPDFArrayGetDictionary(array, 1, &parameters), let fields = parameters else {
+            throw PDFUnsupported("calibrated color space")
+        }
+        let white = try numbers(list(fields, "WhitePoint"), 3)
+        let black = try has(fields, "BlackPoint") ? numbers(list(fields, "BlackPoint"), 3) : [0, 0, 0]
+        guard white[0] > 0, white[1] == 1, white[2] > 0, black.allSatisfy({ $0 >= 0 }) else {
+            throw PDFUnsupported("calibrated color points")
+        }
+        let space: CGColorSpace?
+        if family == "CalGray" {
+            var gamma: CGFloat = 1
+            if has(fields, "Gamma") {
+                guard CGPDFDictionaryGetNumber(fields, "Gamma", &gamma), gamma > 0, gamma < 1e8 else {
+                    throw PDFUnsupported("CalGray gamma")
+                }
+            }
+            space = CGColorSpace(calibratedGrayWhitePoint: white.map { CGFloat($0) },
+                                 blackPoint: black.map { CGFloat($0) }, gamma: gamma)
+        } else {
+            let gamma = try has(fields, "Gamma") ? numbers(list(fields, "Gamma"), 3) : [1, 1, 1]
+            let matrix = try has(fields, "Matrix") ? numbers(list(fields, "Matrix"), 9) : [1, 0, 0, 0, 1, 0, 0, 0, 1]
+            guard gamma.allSatisfy({ $0 > 0 }) else { throw PDFUnsupported("CalRGB gamma") }
+            space = CGColorSpace(calibratedRGBWhitePoint: white.map { CGFloat($0) },
+                                 blackPoint: black.map { CGFloat($0) }, gamma: gamma.map { CGFloat($0) },
+                                 matrix: matrix.map { CGFloat($0) })
+        }
+        let profile = PDFColorProfile(try require(space, "calibrated profile"), calibrated: true)
+        calibratedProfiles[array] = profile
+        return profile
     }
 
     func iccProfile(_ stream: Stream) throws -> PDFColorProfile {

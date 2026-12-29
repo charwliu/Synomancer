@@ -15,13 +15,7 @@ extension Interpreter {
         if let key = name(fields, "ColorSpace") {
             space = try paintSpace(key, resources: resources)
         } else {
-            let array = try require(list(fields, "ColorSpace"))
-            var kind: UnsafePointer<CChar>?
-            var profile: Stream?
-            guard CGPDFArrayGetCount(array) == 2, CGPDFArrayGetName(array, 0, &kind),
-                  let kind, strcmp(kind, "ICCBased") == 0, CGPDFArrayGetStream(array, 1, &profile),
-                  let profile else { throw PDFUnsupported("shading color space") }
-            space = .profile(try iccProfile(profile))
+            space = .profile(try colorProfile(require(list(fields, "ColorSpace"), "shading color space")))
         }
         if type == 1 {
             try functionShading(fields, space: space, opacity: fill.components.w)
@@ -119,12 +113,24 @@ extension Interpreter {
             if let last = stops.last, last.offset == offset, last.color == value { return }
             stops.append(try ColorStop(offset: offset, color: value))
         }
-        if case .profile(let profile) = space, let limits = profile.limits {
+        if case .profile(let profile) = space, profile.calibrated || profile.limits != nil {
             var previous: (Double, [Double])?
             try shadingComponents(fields, domain: domain, channels: space.count) { t, color in
                 if let (lo, a) = previous, t > lo {
-                    for u in crossings(a, color, limits) {
-                        try stop(lo + u * (t - lo), a.indices.map { a[$0] + u * (color[$0] - a[$0]) })
+                    if profile.calibrated {
+                        // A linear ramp in the PDF components need not be
+                        // linear after the calibrated conversion to sRGB.
+                        let span = zip(a, color).reduce(0.0) { max($0, abs($1.0 - $1.1)) }
+                        guard span <= 1 else { throw PDFUnsupported("calibrated gradient range") }
+                        let steps = max(1, Int(ceil(span * 128)))
+                        for i in 1..<steps {
+                            let u = Double(i) / Double(steps)
+                            try stop(lo + u * (t - lo), a.indices.map { a[$0] + u * (color[$0] - a[$0]) })
+                        }
+                    } else if let limits = profile.limits {
+                        for u in crossings(a, color, limits) {
+                            try stop(lo + u * (t - lo), a.indices.map { a[$0] + u * (color[$0] - a[$0]) })
+                        }
                     }
                 }
                 try stop(t, color)

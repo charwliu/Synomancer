@@ -103,20 +103,8 @@ extension State {
 
 extension Interpreter {
     private func groupSpace(_ group: Dict, _ resources: Dict?) throws -> PaintSpace {
-        let space: PaintSpace
-        if let key = name(group, "CS") {
-            space = try paintSpace(key, resources: resources)
-        } else {
-            var tag: UnsafePointer<CChar>?
-            var profile: Stream?
-            guard let array = list(group, "CS"), CGPDFArrayGetCount(array) == 2,
-                  CGPDFArrayGetName(array, 0, &tag), let tag, strcmp(tag, "ICCBased") == 0,
-                  CGPDFArrayGetStream(array, 1, &profile), let profile else {
-                throw PDFUnsupported("group color space")
-            }
-            space = .profile(try iccProfile(profile))
-        }
-        return space
+        if let key = name(group, "CS") { return try paintSpace(key, resources: resources) }
+        return .profile(try colorProfile(require(list(group, "CS"), "group color space")))
     }
 
     // The need to read the external backdrop is known only at group
@@ -160,6 +148,7 @@ extension Interpreter {
             let space = try groupSpace(group, resources)
             switch space {
             case .gray where maskDepth > 0: break
+            case .profile(let profile) where maskDepth > 0 && profile.space.model == .monochrome: break
             case .rgb: break
             case .profile(let profile) where profile.space.model == .rgb: break
             default: throw PDFUnsupported("group blending color space")

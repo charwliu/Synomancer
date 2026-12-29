@@ -87,13 +87,10 @@ extension Interpreter {
                 case "Indexed":
                     indexed = try indexedImageSpace(space)
                     channels = 1
-                case "ICCBased":
-                    var icc: Stream?
-                    guard CGPDFArrayGetCount(space) == 2,
-                          CGPDFArrayGetStream(space, 1, &icc), let icc else { throw PDFUnsupported("ICC image") }
-                    profile = try iccProfile(icc)
-                    channels = profile?.space.numberOfComponents ?? 0
-                    guard channels == 1 || channels == 3 || channels == 4 else { throw PDFUnsupported("ICC components") }
+                case "ICCBased", "CalGray", "CalRGB":
+                    let resolved = try colorProfile(space)
+                    profile = resolved
+                    channels = resolved.space.numberOfComponents
                 default: throw PDFUnsupported("image color space")
                 }
             }

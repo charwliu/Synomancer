@@ -159,6 +159,7 @@ final class Interpreter {
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [Dict: PageFont]()
     var profiles = [Stream: PDFColorProfile]()
+    var calibratedProfiles = [List: PDFColorProfile]()
     var profileBytes = 0
     var outlines = PageOutlines()
     var batches = [FontID: OutlineBatch]()

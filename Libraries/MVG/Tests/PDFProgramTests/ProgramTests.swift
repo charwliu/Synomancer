@@ -2724,6 +2724,72 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testCalibratedColorSpaces() async throws {
+        let white = "/WhitePoint [.95047 1 1.08883]"
+        let matrix = "/Matrix [.4124564 .2126729 .0193339 .3575761 .7151522 .119192 .1804375 .072175 .9503041]"
+        func sample(_ rgb: Bool) -> Data {
+            let space = rgb ? "[/CalRGB << \(white) \(matrix) /Gamma [1 1 1] >>]"
+                            : "[/CalGray << \(white) /BlackPoint [0 0 0] >>]"
+            let half = rgb ? ".5 .5 .5" : ".5"
+            let zero = rgb ? "0 0 0" : "0"
+            let one = rgb ? "1 1 1" : "1"
+            let stroke = rgb ? "1 0 0" : ".25"
+            let bytes = rgb ? "808080>" : "80>"
+            let mask = "/P cs \(half) scn 8 10 80 60 re f"
+            return fixture("""
+                q /P cs \(half) scn 16 54 32 12 re f /P CS \(stroke) SCN 6 w 52 60 m 78 60 l S Q
+                q 16 40 64 12 re W n /Ramp sh Q
+                q 64 0 0 12 16 26 cm /I Do Q
+                q /M gs 16 12 64 12 re f Q
+                """, annotation: """
+                /Resources << /ColorSpace << /P \(space) >> /XObject << /I 10 0 R >>
+                /ExtGState << /M << /SMask << /S /Luminosity /G 11 0 R /BC [\(zero)] >> >> >>
+                /Shading << /Ramp << /ShadingType 2 /Coords [16 46 80 46] /ColorSpace \(space)
+                /Function << /FunctionType 2 /Domain [0 1] /C0 [\(zero)] /C1 [\(one)] /N 1 >> >> >> >>
+                """, extraObjects: ["""
+                << /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8
+                /ColorSpace \(space) /Filter /ASCIIHexDecode /Length \(bytes.utf8.count) >>
+                stream
+                \(bytes)
+                endstream
+                """, """
+                << /Type /XObject /Subtype /Form /BBox [8 10 88 70] /Length \(mask.utf8.count)
+                /Resources << /ColorSpace << /P \(space) >> >> /Group << /S /Transparency /I true /CS \(space) >> >>
+                stream
+                \(mask)
+                endstream
+                """])
+        }
+        for rgb in [false, true] {
+            let data = sample(rgb)
+            let copy = try PDFRedactedCopy(source: data, pageCount: 1,
+                regions: [1: [CGRect(x: 22, y: 56, width: 6, height: 8)]], style: .erase).data
+            for (version, page) in [data, copy].enumerated() {
+                let image = try await PDFMetalDocument(data: page).pageImage(page: 1, width: 320)
+                let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+                let stroke = (70 - 60) * 4 * image.bytesPerRow + (64 - 8) * 16
+                for (channel, value) in (rgb ? [0, 0, 255] : [137, 137, 137]).enumerated() {
+                    XCTAssertEqual(Int(pixels[stroke + channel]), value, accuracy: 2)
+                }
+                for (x, y, expected) in [(25, 60, version == 0 ? 188 : 255), (38, 60, 188),
+                                         (48, 46, 188), (48, 32, 188), (48, 18, 67)] {
+                    let i = (70 - y) * 4 * image.bytesPerRow + (x - 8) * 16
+                    for c in 0..<3 {
+                        XCTAssertEqual(Int(pixels[i + c]), expected, accuracy: 2, "rgb \(rgb) v\(version) \(x),\(y)")
+                    }
+                }
+            }
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let name = rgb ? "cal-rgb.pdf" : "cal-gray.pdf"
+                try copy.write(to: URL(fileURLWithPath: dir).appendingPathComponent(name))
+            }
+        }
+        for bad in ["CalGray << >>", "CalGray << \(white) /Gamma 0 >>", "CalGray << /WhitePoint [1 0 1] >>",
+                    "CalRGB << \(white) /Gamma [1 -1 1] >>", "CalRGB << \(white) /Matrix [1] >>"] {
+            XCTAssertThrowsError(try program(fixture("/P cs", annotation: "/Resources << /ColorSpace << /P [/\(bad)] >> >>")))
+        }
+    }
+
     @MainActor func testICCComponentRanges() async throws {
         let profile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)?.copyICCData()) as Data
         let hex = profile.map { String(format: "%02X", $0) }.joined() + ">"

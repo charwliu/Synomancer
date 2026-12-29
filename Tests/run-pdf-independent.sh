@@ -266,6 +266,20 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
+for filename in ("cal-gray.pdf", "cal-rgb.pdf"):
+    path = Path(sys.argv[1]) / filename
+    raw = subprocess.check_output(["qpdf", "--json", str(path)])
+    assert all(key not in raw for key in (b'"/CalGray"', b'"/CalRGB"', b'"/Prev"')), path
+    if shutil.which("pdftoppm"):
+        ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(path)])
+        magic, size, depth, samples = ppm.split(b"\n", 3)
+        assert (magic, size, depth) == (b"P6", b"320 240", b"255")
+        for x, y, expected in ((25, 60, 255), (38, 60, 188), (48, 46, 188), (48, 32, 188), (48, 18, 67)):
+            offset = 3 * ((70 - y) * 4 * 320 + (x - 8) * 4)
+            pixel = samples[offset:offset + 3]
+            assert all(abs(v - expected) <= 2 for v in pixel), (filename, x, y, pixel)
+print("Verified calibrated color space resources after redaction")
+
 legacy = Path(sys.argv[1]) / "bloc-edited.pdf"
 embedded = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(legacy)])
 count = int.from_bytes(embedded[4:6], "big")
