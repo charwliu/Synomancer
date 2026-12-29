@@ -321,7 +321,18 @@ final class PageReplay {
                 placement = gridPlacement
                 local = try Affine2D(translationX: -anchor.x, y: -anchor.y).compose(matrix)
             }
-            else if stroke?.join == .round {
+            else if let stroke, stroke.join == .round || (
+                matrix.b == 0 && matrix.c == 0 &&
+                max(abs(matrix.a), abs(matrix.d)) * max(1, stroke.width) < 1 &&
+                shape.path.contains { element in
+                    switch element {
+                    case .quad, .cubic: true
+                    default: false
+                    }
+                }
+            ) {
+                // A minified hairline needs its offset normals evaluated before
+                // translation. Rebasing into the page first loses pen precision.
                 // Keep the same pen coordinates for every crop. Large page
                 // coordinates still need the viewport-relative Float origin.
                 let x = max(abs(shape.bounds.minX), abs(shape.bounds.maxX))

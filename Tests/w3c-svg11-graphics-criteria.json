@@ -9,10 +9,10 @@
   },
   "coords-viewattr-03-b.svg": {
     "category": "geometry",
-    "review": "六个浅蓝图形的非透明轮廓一致，三种分隔符和两种溢出模式下，平移后边缘仍有一个通道单位的差异。",
-    "verdict": "pending",
+    "review": "三种 viewBox 分隔符和两种溢出模式下的六个浅蓝图形逐字节一致，二次曲线与菱形的奇偶填充及半像素描边通过独立几何对照。",
+    "verdict": "pass",
     "reviewedRGBA": [
-      "575f1dcb7af23b5d1c6413cd9ce27bd15ce896e230bb461d842e2154e2adec29"
+      "34a8925af184b651a73caf0fe6c86751cab8a2e95c9289189cada7df54ce4e97"
     ]
   },
   "filters-blend-01-b.svg": {

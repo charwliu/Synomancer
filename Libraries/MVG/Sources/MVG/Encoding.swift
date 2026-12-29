@@ -145,6 +145,17 @@ struct Encoding {
                 flags =
                     0x8000_0000 | stroke.join.rawValue << 28 | stroke.startCap.rawValue << 26 | stroke.endCap
                     .rawValue << 24 | UInt32(Float16(stroke.miterLimit).bitPattern)
+                // Keep both curved and straight segments of a thin compound
+                // stroke on the same device grid, including joins and caps.
+                if t.x.y == 0, t.y.x == 0, max(abs(t.x.x), abs(t.y.y)) * max(1, stroke.width) < 1,
+                   draw.path.commands.contains(where: {
+                       switch $0 {
+                       case .quad, .cubic: true
+                       default: false
+                       }
+                   }) {
+                    flags |= 0x0001_0000 // STYLE_FLAGS_FINE_CURVE
+                }
                 // Separate open one-segment subpaths (e.g. crosshairs) have
                 // no stroke join, even when their projections intersect.
                 var previousSegment = false

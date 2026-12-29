@@ -12,7 +12,8 @@ using metal::uint;
 struct Transform {
     float4 matrx;
     float2 translate;
-    char _pad2[8];
+    uint snapStroke; // Local flattening policy, outside the six encoded scene words.
+    char _pad2[4];
 };
 inline Transform transform_identity() {
     return Transform{float4(1.0, 0.0, 0.0, 1.0), float2(0.0)};

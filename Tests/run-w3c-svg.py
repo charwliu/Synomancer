@@ -165,6 +165,7 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "coords-viewattr-03-b": "six equal RGBA figures, analytic even-odd interiors and cropped replay",
     "filters-overview-01-b": "both paint panels against separable Gaussian RGBA coverage",
     "painting-marker-03-f": "26 blue marker centers in both rows",
     "painting-marker-04-f": "no blue centers above, 26 below",

@@ -2360,6 +2360,52 @@ extension ResvgSuiteTests {
             return true
         }
         switch name {
+        case "coords-viewattr-03-b.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            // Each 200-unit viewBox maps to 100 px. Include a clear margin
+            // around the complete 80 px figure, but no caption glyphs.
+            for dx in [0, 155, 310] {
+                for dy in [0, 130] {
+                    XCTAssertTrue(same(40, 55, 90, 90, dx: dx, dy: dy), "viewport \(dx),\(dy)")
+                }
+            }
+            // In local coordinates the two sides of the first lens satisfy
+            // sqrt(x) + sqrt(80-y) >= sqrt(80) and its central reflection.
+            // Reflect x for the second lens and XOR both with the diamond.
+            func lens(_ x: Double, _ y: Double) -> Bool {
+                sqrt(x) + sqrt(80 - y) >= sqrt(80.0) && sqrt(80 - x) + sqrt(y) >= sqrt(80.0)
+            }
+            func contours(_ x: Double, _ y: Double) -> Int {
+                let diamond = abs(x - 40) + abs(y - 40) < 30
+                return (lens(x, y) ? 1 : 0) | (lens(80 - x, y) ? 2 : 0) | (diamond ? 4 : 0)
+            }
+            for y in 2..<78 {
+                for x in 2..<78 {
+                    let u = Double(x) + 0.5, v = Double(y) + 0.5
+                    let mask = contours(u, v)
+                    let filled = mask.nonzeroBitCount % 2 == 1
+                    let i = offset(45 + x, 60 + y)
+                    let expected: [UInt8] = filled ? [173, 216, 230, 255] : [0, 0, 0, 0]
+                    // Exclude the antialiased boundary only from this analytic
+                    // interior check. All edge bytes are compared above.
+                    // Include half steps so a miter on an integer coordinate
+                    // between adjacent pixel centers cannot be missed.
+                    let offsets: [Double] = [-1, -0.5, 0, 0.5, 1]
+                    let clear = offsets.allSatisfy { a in
+                        offsets.allSatisfy { b in contours(u + a, v + b) == mask }
+                    }
+                    if clear && !rgba[i..<(i+4)].elementsEqual(expected) {
+                        return XCTFail("viewBox geometry at \(x),\(y)")
+                    }
+                }
+            }
+            // The half-pixel black stroke cuts a triangular 1/16 from
+            // this light-blue pixel on the 45-degree edge. Alpha stays 255.
+            let i = offset(112, 98)
+            for (c, value) in [173, 216, 230].enumerated() {
+                XCTAssertEqual(Double(rgba[i+c]), Double(value) * 15 / 16, accuracy: 0.5)
+            }
+            XCTAssertEqual(rgba[i+3], 255)
         case "pservers-grad-21-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             for cy in [105, 155, 205] {
@@ -3425,6 +3471,22 @@ extension ResvgSuiteTests {
                 let expected = try await metalPixels(control, width: w, height: h, renderer: renderer, stage: &stage)
                 let count = zip(bytes, expected).filter { $0 != $1 }.count
                 XCTAssertEqual(count, 0, name)
+            }
+            if name == "coords-viewattr-03-b.svg" {
+                let compiled = try await renderer.compile(SVGRecorder.record(scene))
+                let request = try RenderRequest(pageToPixels: .identity,
+                    region: .init(x: 350, y: 185, width: 90, height: 90))
+                let tile = try await renderer.render(compiled, request: request)
+                var crop = [UInt8](repeating: 0, count: 90 * 90 * 4)
+                crop.withUnsafeMutableBytes {
+                    tile.texture.getBytes($0.baseAddress!, bytesPerRow: 90 * 4,
+                                          from: MTLRegionMake2D(0, 0, 90, 90), mipmapLevel: 0)
+                }
+                for i in stride(from: 0, to: crop.count, by: 4) { crop.swapAt(i, i + 2) }
+                for y in 0..<90 {
+                    let start = ((185 + y) * w + 350) * 4
+                    XCTAssertTrue(crop[y*360..<(y+1)*360].elementsEqual(bytes[start..<(start+360)]), "crop row \(y)")
+                }
             }
             checkW3CGeometry(name, bytes)
             if name == "filters-composite-02-b.svg" { checkW3CPorterDuff(bytes) }

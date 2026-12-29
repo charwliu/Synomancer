@@ -469,9 +469,15 @@ void write_line(uint line_ix,
     }
 }
 
-/**
- * @brief 对线段应用变换后，将其写入缓冲区。
- */
+inline float2 stroke_point(Transform t, float2 p) {
+    // Preserve the Q12 curve grid before adding the integer page offset.
+    // Join and cap endpoints must use the same rounding as the two sides.
+    if (t.snapStroke != 0u) {
+        return t.translate + rint(p * t.matrx.xw * 4096.0f) / 4096.0f;
+    }
+    return transform_apply(t, p);
+}
+
 void write_line_with_transform(uint line_ix,
                                uint path_ix,
                                float2 p0,
@@ -480,8 +486,8 @@ void write_line_with_transform(uint line_ix,
                                const device Config& config,
                                device LineSoup* lines,
                                thread float4& bbox) {
-    float2 tp0 = transform_apply(t, p0);
-    float2 tp1 = transform_apply(t, p1);
+    float2 tp0 = stroke_point(t, p0);
+    float2 tp1 = stroke_point(t, p1);
     write_line(line_ix, path_ix, tp0, tp1, config, lines, bbox);
     return;
 }
@@ -770,7 +776,7 @@ void flatten_arc(uint path_ix,
                  device BumpAllocators& bump,
                  device LineSoup* lines,
                  thread float4& bbox) {
-    float2 p0 = transform_apply(transform, begin);
+    float2 p0 = stroke_point(transform, begin);
     float2 r = begin - center;
 
     // Bound the sagitta in device pixels over the whole sweep. The
@@ -792,11 +798,11 @@ void flatten_arc(uint path_ix,
         float a = theta * float(i + 1u);
         float c = cos(a), s = sin(a);
         float2 radial = float2(c * r.x + s * r.y, c * r.y - s * r.x);
-        float2 p1 = transform_apply(transform, center + radial);
+        float2 p1 = stroke_point(transform, center + radial);
         write_line(line_ix + i, path_ix, p0, p1, config, lines, bbox);
         p0 = p1;
     }
-    float2 p1 = transform_apply(transform, end);
+    float2 p1 = stroke_point(transform, end);
     write_line((line_ix + n_lines) - 1u, path_ix, p0, p1, config, lines, bbox);
     return;
 }
@@ -1168,6 +1174,8 @@ kernel void flatten(uint3 global_id [[thread_position_in_grid]],
     if (is_stroke) {
         float linewidth = as_type<float>(scene[(config.style_base + style_ix) + 1u]);
         float offset = 0.5f * linewidth;
+        transform.snapStroke = (style_flags & STYLE_FLAGS_FINE_CURVE) != 0u &&
+            all(transform.translate == floor(transform.translate));
 
         bool is_open = (tag.tag_byte & PATH_TAG_SEG_TYPE) != PATH_TAG_LINETO;
         bool is_stroke_cap_marker = (tag.tag_byte & PATH_TAG_SUBPATH_END) != 0u;
