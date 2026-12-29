@@ -7693,8 +7693,16 @@ final class ProgramTests: XCTestCase {
         let mac12 = words([12, 0, 0, 28, 0, 0, 0, 1, 0, 65, 0, 66, 0, 37])
         let mac13 = words([13, 0, 0, 40, 0, 0, 0, 2, 0, 65, 0, 65, 0, 37, 0, 66, 0, 66, 0, 38])
         let mac2 = words([2, 530, 0] + [Int](repeating: 0, count: 256) + [65, 2, 65535, 2, 38, 39])
+        func mixedWords(_ prefix: Int) -> [UInt8] {
+            var bitmap = [UInt8](repeating: 0, count: 8192)
+            bitmap[0xd800 / 8] = 0x80
+            let groups = words([0, 2, 0, prefix + 65, 0, prefix + 66, 0, 37,
+                                0xd800, 0xdc00, 0xd800, 0xdc01, 0, 40])
+            return words([8, 0, 0, 8232, 0, 0]) + bitmap + groups
+        }
+        let mac8 = mixedWords(0)
         let mac10 = words([10, 0, 0, 24, 0, 0, 0, 65, 0, 2, 37, 38])
-        for map in [mac0, mac2, mac4, mac6, mac10, mac12, mac13] {
+        for map in [mac0, mac2, mac4, mac6, mac8, mac10, mac12, mac13] {
             let source = sample(0, unicode: false, flags: 32, custom: dual(map))
             XCTAssertEqual(try program(source).glyphs.map { $0.id.value }, [37, 38])
             XCTAssertEqual(try PDFReadingSnapshot(data: source).text(1).text, "BC")
@@ -7720,7 +7728,8 @@ final class ProgramTests: XCTestCase {
         func windows(_ map: [UInt8]) -> [UInt8] {
             words([0, 2, 3, 0, 0, 20, 3, 1, 0, 20 + map.count]) + map + unicode
         }
-        for map in [symbol2, symbol10] {
+        let symbol8 = mixedWords(0xf100)
+        for (format, map) in [(2, symbol2), (8, symbol8), (10, symbol10)] {
             let input = sample(0, unicode: true, encoding: ansi, custom: windows(map))
             let rendered = try await pixels(input)
             XCTAssertEqual(rendered, expected)
@@ -7732,9 +7741,24 @@ final class ProgramTests: XCTestCase {
             let hits = try await PDFReadingDocument(data: edited).find("YX")
             XCTAssertEqual(hits.count, 1)
             if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
-                let file = map == symbol2 ? "symbol-format2.pdf" : "symbol-format10.pdf"
+                let file = "symbol-format\(format).pdf"
                 try edited.write(to: URL(fileURLWithPath: dir).appendingPathComponent(file))
             }
+        }
+        var lead = symbol8
+        lead[12 + 0xf141 / 8] |= 0x40
+        var leadFont = arial
+        let leadMap = windows(lead)
+        leadFont.replaceSubrange(start..<(start + leadMap.count), with: leadMap)
+        let mapped = try XCTUnwrap(TrueTypeEncoding(leadFont))
+        XCTAssertNil(try mapped.glyph(0xf141))
+        XCTAssertEqual(try mapped.glyph(0xf142), 38)
+        var overlap = symbol8, excess = symbol8, overflow = symbol8
+        overlap.replaceSubrange(8220..<8224, with: words([0, 0xf142]))
+        excess[8207] = 3
+        overflow.replaceSubrange(8216..<8220, with: words([0, 65535]))
+        for bad in [overlap, excess, overflow, words([8, 0, 0, 12, 0, 0])] {
+            XCTAssertThrowsError(try program(sample(0, unicode: false, encoding: ansi, custom: windows(bad))))
         }
         var badKey = symbol2, badRange = symbol2
         badKey[7] = 1

@@ -279,14 +279,14 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
-for fmt in (2, 10):
+for fmt in (2, 8, 10):
     symbolic = Path(sys.argv[1]) / f"symbol-format{fmt}.pdf"
     raw = subprocess.check_output(["qpdf", "--json", str(symbolic)])
     assert all(key in raw for key in (b'"/FontFile2"', b'"/ToUnicode"', b'"/WinAnsiEncoding"')), symbolic
     if shutil.which("pdftotext"):
         text = subprocess.check_output(["pdftotext", "-enc", "UTF-8", str(symbolic), "-"])
         assert text.strip() == b"YX", (symbolic, text)
-print("Verified symbolic TrueType editing with conflicting WinAnsi and cmap formats 2 and 10")
+print("Verified symbolic TrueType editing with conflicting WinAnsi and cmap formats 2, 8 and 10")
 
 mac_map = Path(sys.argv[1]) / "mac-byte-map.pdf"
 raw = subprocess.check_output(["qpdf", "--json", str(mac_map)])

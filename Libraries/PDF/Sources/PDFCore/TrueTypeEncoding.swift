@@ -7,6 +7,7 @@ struct TrueTypeEncoding {
     let symbol: Bool
     private let table: Data
     private let format: Int
+    private static let mixedWordBitmapSize = 8192
 
     init?(_ bytes: Data) throws {
         func read(_ offset: Int, _ size: Int, end: Int) throws -> Int {
@@ -44,7 +45,7 @@ struct TrueTypeEncoding {
         let start = selected.start
         guard start >= first else { throw PDFUnsupported("TrueType cmap header") }
         format = try read(start, 2, end: end)
-        let wide = format == 10 || format == 12 || format == 13
+        let wide = format == 8 || format == 10 || format == 12 || format == 13
         let length = try read(start + (wide ? 4 : 2), wide ? 4 : 2, end: end)
         guard length >= 6, start <= end - length else { throw PDFUnsupported("TrueType cmap length") }
         let limit = start + length
@@ -81,6 +82,22 @@ struct TrueTypeEncoding {
         case 6:
             guard try 10 + 2 * read(start + 8, 2, end: limit) <= length else {
                 throw PDFUnsupported("TrueType trimmed cmap")
+            }
+        case 8:
+            // The is32 bitmap precedes the count and sequential mapping groups.
+            let groups = start + 16 + Self.mixedWordBitmapSize
+            let count = try read(groups - 4, 4, end: limit)
+            guard try read(start + 2, 2, end: limit) == 0, count <= (limit - groups) / 12,
+                  count <= 262_144 else { throw PDFUnsupported("TrueType mixed word cmap") }
+            var previous = -1
+            for offset in stride(from: groups, to: groups + 12 * count, by: 12) {
+                let low = try read(offset, 4, end: limit)
+                let high = try read(offset + 4, 4, end: limit)
+                let first = try read(offset + 8, 4, end: limit)
+                guard low > previous, high >= low, first + high - low <= 65535 else {
+                    throw PDFUnsupported("TrueType mixed word group")
+                }
+                previous = high
             }
         case 10:
             guard try 20 + 2 * read(start + 16, 4, end: limit) <= length else {
@@ -145,18 +162,22 @@ struct TrueTypeEncoding {
             let index = code - long(12)
             guard index >= 0, index < long(16) else { return nil }
             gid = word(20 + index * 2)
-        case 12, 13:
-            let count = long(12)
+        case 8, 12, 13:
+            // PDF simple fonts supply a single word after symbol prefixing.
+            // A word marked as a lead cannot also select a standalone glyph.
+            if format == 8, table[12 + code / 8] & (0x80 >> (code % 8)) != 0 { return nil }
+            let base = format == 8 ? 16 + Self.mixedWordBitmapSize : 16
+            let count = long(base - 4)
             var low = 0, high = count
             while low < high {
                 let mid = (low + high) / 2
-                if long(20 + mid * 12) < code { low = mid + 1 } else { high = mid }
+                if long(base + 4 + mid * 12) < code { low = mid + 1 } else { high = mid }
             }
             guard low < count else { return nil }
-            let group = 16 + low * 12
+            let group = base + low * 12
             let start = long(group)
             guard code >= start else { return nil }
-            gid = long(group + 8) + (format == 12 ? code - start : 0)
+            gid = long(group + 8) + (format == 13 ? 0 : code - start)
         default: return nil
         }
         guard gid <= 65535 else { throw PDFUnsupported("TrueType cmap glyph ID") }
