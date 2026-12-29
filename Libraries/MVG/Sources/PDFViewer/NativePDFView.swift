@@ -257,7 +257,10 @@ private final class PDFScroller: UIScrollView {
         return min(maxScaleFactor, max(minScaleFactor, fit))
     }
 
-    open func layoutDocumentView() { arrange(center: nil) }
+    open func layoutDocumentView() {
+        arrange(center: nil)
+        post(.thumbnailLayoutChanged)
+    }
 
     private func arrange(center: PDFDestination?) {
         guard !positioning else { return }
@@ -619,8 +622,9 @@ private final class PDFScroller: UIScrollView {
     #endif
 
     open func annotationsChanged(on page: PDFPage) {
-        guard let document, page.document === document, let frame = frames[document.index(for: page)] else { return }
-        surface.invalidate(frame)
+        guard let document, page.document === document else { return }
+        if let frame = frames[document.index(for: page)] { surface.invalidate(frame) }
+        NotificationCenter.default.post(name: .thumbnailPageChanged, object: self, userInfo: ["page": page])
     }
 
     open func draw(_ page: PDFPage, to context: CGContext) {

@@ -45,7 +45,85 @@ extension Overlays: PDFPageOverlayViewProvider {}
     }
 }
 
+@MainActor private final class ThumbnailObserver: NSObject {
+    var edits = 0
+    @objc func edited(_ event: Notification) { edits += 1 }
+}
+
 @main struct NativeViewClient {
+    @MainActor static func checkThumbnails(_ view: PDFView, document: PDFDocument) {
+        let thumbs = PDFThumbnailView(frame: CGRect(x: 0, y: 0, width: 210, height: 580))
+        precondition(thumbs.pdfView == nil && thumbs.selectedPages == nil)
+        precondition(thumbs.thumbnailSize == CGSize(width: 80, height: 100))
+        precondition(thumbs.maximumNumberOfColumns == 1 && !thumbs.allowsMultipleSelection && !thumbs.allowsDragging)
+        let name: Notification.Name = .PDFThumbnailViewDocumentEdited
+        precondition(name.rawValue == "PDFThumbnailViewDocumentEditedNotification")
+        view.document = nil
+        thumbs.pdfView = view
+        thumbs.backgroundColor = .windowBackgroundColor
+        thumbs.labelFont = .systemFont(ofSize: 11)
+        thumbs.thumbnailSize = CGSize(width: 72, height: 90)
+        thumbs.layoutSubtreeIfNeeded()
+        view.document = document
+        precondition(thumbs.selectedPages?.first === view.currentPage)
+        view.goToLastPage(nil)
+        precondition(thumbs.selectedPages?.first === document.page(at: 3))
+        view.goToFirstPage(nil)
+        precondition(thumbs.selectedPages?.first === document.page(at: 0))
+        #if !REFERENCE_PDFKIT
+        let host = NSWindow(contentRect: thumbs.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        defer { host.close() }
+        host.contentView = thumbs
+        let scroll = thumbs.subviews.compactMap { $0 as? NSScrollView }.first!
+        let strip = scroll.documentView!
+        func event(_ type: NSEvent.EventType, _ y: CGFloat, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: strip.convert(CGPoint(x: 100, y: y), to: nil),
+                modifierFlags: flags, timestamp: 1, windowNumber: host.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        let first = document.page(at: 0)!, second = document.page(at: 1)!, third = document.page(at: 2)!
+        func firstImage() -> Data {
+            let cell = strip.subviews.min { $0.frame.minY < $1.frame.minY }!
+            return cell.subviews.compactMap { $0 as? NSImageView }.first!.image!.tiffRepresentation!
+        }
+        let observer = ThumbnailObserver()
+        NotificationCenter.default.addObserver(observer, selector: #selector(ThumbnailObserver.edited(_:)),
+                                               name: name, object: thumbs)
+        defer { NotificationCenter.default.removeObserver(observer) }
+        view.go(to: second)
+        let initial = firstImage()
+        let square = PDFAnnotation(bounds: CGRect(x: 25, y: 40, width: 60, height: 30), forType: .square)
+        square.interiorColor = .red
+        first.addAnnotation(square)
+        view.annotationsChanged(on: first)
+        precondition(firstImage() != initial)
+        first.removeAnnotation(square)
+        view.annotationsChanged(on: first)
+        precondition(firstImage() == initial)
+        thumbs.allowsMultipleSelection = true
+        strip.mouseDown(with: event(.leftMouseDown, 160))
+        precondition(view.currentPage === second && thumbs.selectedPages == [second])
+        strip.mouseDown(with: event(.leftMouseDown, 300, .shift))
+        precondition(thumbs.selectedPages == [second, third])
+        strip.mouseDown(with: event(.leftMouseDown, 160, .command))
+        precondition(thumbs.selectedPages == [third])
+        thumbs.allowsMultipleSelection = false
+        thumbs.allowsDragging = true
+        strip.mouseDown(with: event(.leftMouseDown, 300))
+        strip.mouseDragged(with: event(.leftMouseDragged, 25))
+        strip.mouseUp(with: event(.leftMouseUp, 25))
+        precondition(document.page(at: 0) === third && document.page(at: 1) === first)
+        precondition(thumbs.selectedPages == [third] && observer.edits == 1)
+        let reopened = PDFDocument(data: document.dataRepresentation()!)!
+        precondition(reopened.page(at: 0)?.rotation == 180 && reopened.page(at: 1)?.rotation == 0)
+        thumbs.maximumNumberOfColumns = 0
+        precondition(Set(strip.subviews.map { $0.frame.minX }).count == 2)
+        #endif
+        thumbs.pdfView = nil
+        precondition(thumbs.selectedPages == nil)
+    }
+
     @MainActor static func main() {
         _ = NSApplication.shared
         let doc = PDFDocument()
@@ -85,7 +163,9 @@ extension Overlays: PDFPageOverlayViewProvider {}
             precondition(view.page(for: mapped, nearest: false) === p)
             view.annotationsChanged(on: p)
         }
-        #if !REFERENCE_PDFKIT
+        #if REFERENCE_PDFKIT
+        checkThumbnails(view, document: doc)
+        #else
         let listener = LinkListener()
         view.delegate = listener
         let url = URL(string: "https://example.org")!
@@ -137,8 +217,13 @@ extension Overlays: PDFPageOverlayViewProvider {}
         precondition(!view.autoScales && view.scaleFactor == 3)
         view.goToFirstPage(nil)
         precondition(view.currentPage === first && !view.canGoToPreviousPage)
+        view.displayMode = .singlePage
+        checkThumbnails(view, document: doc)
         view.document = nil
         precondition(view.visiblePages.isEmpty && provider.mounted.isEmpty && !view.canGoBack)
+        let sidebar = PDFThumbnailView(frame: CGRect(x: 0, y: 0, width: 150, height: 300))
+        sidebar.pdfView = view
+        let strip = sidebar.subviews.compactMap { $0 as? NSScrollView }.first!.documentView!
         for path in CommandLine.arguments.dropFirst() {
             let sample = PDFDocument(url: URL(fileURLWithPath: path))!
             view.scaleFactor = 1
@@ -161,6 +246,9 @@ extension Overlays: PDFPageOverlayViewProvider {}
             }
             view.goToLastPage(nil)
             precondition(view.currentPage === sample.page(at: sample.pageCount - 1))
+            precondition(sidebar.selectedPages?.first === view.currentPage)
+            precondition((1...4).contains(strip.subviews.count))
+            precondition(strip.subviews.contains { $0.frame.maxY > strip.bounds.height - 10 })
             print("Native view navigated", sample.pageCount)
         }
         #endif
