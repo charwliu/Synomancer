@@ -401,7 +401,13 @@ struct Encoding {
             guard focus.valid, inner.isFinite, inner >= 0, focus != c || inner != r else {
                 throw VectorError.invalidPaint
             }
-            data += [try ramp(g)] + focus.words + c.words + [inner.bitPattern, r.bitPattern]
+            // Classify point tangency before Float center subtraction. Rounding
+            // the focus outside creates a spurious, very large positive root.
+            // A negative encoded radius is reserved for this linear equation.
+            let tangent = g.innerRatio == 0 &&
+                abs(hypot(g.focalOffset.x, g.focalOffset.y) - 1) <= 8 * Double.ulpOfOne
+            let encodedInner = tangent ? -r : inner
+            data += [try ramp(g)] + focus.words + c.words + [encodedInner.bitPattern, r.bitPattern]
         case .sweep(let g, let c, let a, let b):
             guard c.valid, a.isFinite, b.isFinite, a != b else { throw VectorError.invalidPaint }
             draws.append(596)

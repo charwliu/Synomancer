@@ -15,6 +15,7 @@ import GraphicsCore
 private struct GradientDefinition {
     /// @brief 是否为线性渐变（`true` 表示 `linearGradient`，`false` 表示 `radialGradient`）。
     let linear: Bool
+    let svg11: Bool
     /// @brief 合并继承链后的坐标词元，绑定到具体图元时再求值。
     let coordinates: [String: String]
     let usesUserSpace: Bool
@@ -66,11 +67,20 @@ private struct GradientDefinition {
         } else {
             let center = try Point2D(length("cx", basis.width, basis.width / 2),
                                      length("cy", basis.height, basis.height / 2))
-            let focus = try Point2D(length("fx", basis.width, center.x), length("fy", basis.height, center.y))
+            var focus = try Point2D(length("fx", basis.width, center.x), length("fy", basis.height, center.y))
             let radius = try length("r", basis.diagonal, basis.diagonal / 2)
             let fr = try length("fr", basis.diagonal)
             guard radius >= 0, fr >= 0 else { return nil }
             guard radius > 0, stops.count > 1 else { return .color(last.color) }
+            // Project the inherited SVG 1.1 point focus in gradient space, before
+            // gradientTransform and the possibly nonuniform object box mapping.
+            if svg11, fr == 0 {
+                let dx = focus.x - center.x, dy = focus.y - center.y
+                let distance = hypot(dx, dy)
+                if distance > radius {
+                    focus = Point2D(center.x + dx / distance * radius, center.y + dy / distance * radius)
+                }
+            }
             if focus == center, fr == radius {
                 // Coincident circles sweep no area. Resolve the URL to a transparent paint.
                 return .color(try last.color.scaledAlpha(0))
@@ -230,7 +240,8 @@ final class GradientResolver {
         }
         let usesUserSpace = attributes.removeValue(forKey: "gradientUnits") == "userSpaceOnUse"
         let transform = try svgPaintServerTransform(attributes.removeValue(forKey: "gradientTransform"))
-        let result = GradientDefinition(linear: linear, coordinates: attributes, usesUserSpace: usesUserSpace,
+        let result = GradientDefinition(linear: linear, svg11: document.nodes[0].attributes["version"] == "1.1",
+                                        coordinates: attributes, usesUserSpace: usesUserSpace,
                                         spread: spread, transform: transform, transformOrigin: css["transform-origin"]?.tokens,
                                         stops: stops, interpolation: space)
         definitions[id] = result

@@ -403,9 +403,11 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
         {
             // 处理径向渐变。
             CmdRadGrad rad = read_rad_grad(cmd_ix, ptcl, info);
-            float r = rad.initial_radius;
+            // Encoding reserves a negative radius for a point on the final rim.
+            bool tangent = rad.initial_radius < 0.0f;
+            float r = tangent ? 0.0f : rad.initial_radius;
             float dr = 1.0f - r;
-            float a = dot(rad.delta, rad.delta) - dr * dr;
+            float a = tangent ? 0.0f : dot(rad.delta, rad.delta) - dr * dr;
             for (uint i = 0u; i < PIXELS_PER_THREAD; i += 1u) {
                 float2 center = xy + float2(config.grid_x, config.grid_y) + float2(float(i) + 0.5f, 0.5f);
                 float2 p = fma(rad.matrx.xy, center.x, fma(rad.matrx.zw, center.y, rad.xlat));

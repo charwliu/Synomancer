@@ -305,3 +305,36 @@ extension GradientTests {
         }
     }
 }
+
+extension GradientTests {
+    func testSVG11FocusAfterInheritanceBeforeMapping() throws {
+        func geometry(_ version: String, _ attributes: String = "") throws -> GraphicsCore.Gradient.Geometry {
+            let xml = """
+            <svg \(version) width="200" height="100">
+              <radialGradient id="a" cx="0" cy=".1" r=".25" fx=".5" fy=".5"
+                gradientTransform="scale(2 1)" \(attributes)>
+                <stop/><stop offset="1" stop-color="red"/>
+              </radialGradient>
+              <radialGradient id="b" href="#a" cx=".2"/>
+              <rect width="200" height="100" fill="url(#b)"/>
+            </svg>
+            """
+            let result = try SVGDocument(data: Data(xml.utf8), source: "focus.svg", limits: SVGLimits()).scene()
+            guard case .gradient(let gradient) = paints(result).first?.fill else { throw SVGError.invalidDocument }
+            return gradient.geometry
+        }
+        let legacy = "version='1.1'"
+        guard case let .radial(center, radius, focus, fr) = try geometry(legacy) else { return XCTFail() }
+        XCTAssertEqual(center, Point2D(x: 0.2, y: 0.1))
+        XCTAssertEqual(radius, 0.25)
+        XCTAssertEqual(fr, 0)
+        // 3:4:5 triangle in the unit square, before either nonuniform scale.
+        XCTAssertEqual(focus.x, 0.35, accuracy: 1e-14)
+        XCTAssertEqual(focus.y, 0.30, accuracy: 1e-14)
+        for (version, attrs, expected) in [("", "", 0.0), ("version='2.0'", "", 0), (legacy, "fr='.1'", 0.1)] {
+            guard case let .radial(_, _, f, r) = try geometry(version, attrs) else { return XCTFail() }
+            XCTAssertEqual(f, Point2D(x: 0.5, y: 0.5))
+            XCTAssertEqual(r, expected)
+        }
+    }
+}

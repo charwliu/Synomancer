@@ -10143,3 +10143,40 @@ extension ComparisonTests {
         XCTAssertEqual(try bitmapPixels(scene(xml), 3, 1), [164,165,205,255, 0,101,127,128, 0,0,0,0])
     }
 }
+
+extension ComparisonTests {
+    func testSVG11RadialFocus() async throws {
+        // At a point focus on the rim, every intermediate circle touches F.
+        // Its diameter along FC is 2tR, so projecting FP onto FC gives t.
+        let norm = sqrt(10.0)
+        let cases: [(Double, Double, Double, Double)] = [
+            (28, 32, 0.6, 0.8), (36, 16, 1, 0), (4, 0, -0.6, -0.8), (20, 28, 1 / norm, 3 / norm)
+        ]
+        for (fx, fy, ux, uy) in cases {
+            let xml = """
+            <svg version="1.1" width="32" height="32">
+              <radialGradient id="base" gradientUnits="userSpaceOnUse" cx="16" cy="16" r="10" fx="\(fx)" fy="\(fy)">
+                <stop stop-color="red"/><stop offset="1" stop-color="red" stop-opacity="0"/>
+              </radialGradient>
+              <radialGradient id="g" href="#base"/>
+              <rect width="32" height="32" fill="url(#g)"/>
+            </svg>
+            """
+            let metal = try await compare(scene(xml), label: "svg11-radial-\(fx)")
+            var maxError = 0
+            for y in 0..<32 {
+                for x in 0..<32 {
+                    let dx = Double(x) - 15.5 - 10 * ux, dy = Double(y) - 15.5 - 10 * uy
+                    let diameter = -20 * (dx * ux + dy * uy)
+                    let t = diameter > 0 ? min(1, (dx * dx + dy * dy) / diameter) : 1
+                    let alpha = Int((255 * (1 - t)).rounded())
+                    let i = (32 * y + x) * 4
+                    for (channel, expected) in [alpha, 0, 0, alpha].enumerated() {
+                        maxError = max(maxError, abs(Int(metal[i + channel]) - expected))
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(maxError, 1, "focus (\(fx), \(fy))")
+        }
+    }
+}
