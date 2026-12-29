@@ -88,9 +88,7 @@ extension PDFObjectStore {
         if let structure = source["StructTreeRoot"] {
             copier.copyStructure = true
             if let resident = catalog["StructTreeRoot"] {
-                // A middle splice may split a paragraph across documents.
-                guard slot == 0 || slot == pages.count else { throw PDFObjectError.unsupported }
-                try copier.mergeStructure(structure, into: resident, prepend: slot == 0,
+                try copier.mergeStructure(structure, into: resident, slot: slot,
                                           language: source["Lang"])
             } else {
                 patch["StructTreeRoot"] = try copier.copy(structure)
@@ -436,7 +434,7 @@ private extension PageImporter {
 
     /// Reuse the resident root so imported /P references point back to it.
     /// MCIDs stay local to their page or stream. Only ParentTree keys move.
-    func mergeStructure(_ incoming: PDFValue, into resident: PDFValue, prepend: Bool,
+    func mergeStructure(_ incoming: PDFValue, into resident: PDFValue, slot: Int,
                         language: PDFValue?) throws {
         let host = try destination.dictionary(resident)
         let other = try source.dictionary(incoming)
@@ -445,9 +443,40 @@ private extension PageImporter {
               Set(other.keys).isSubset(of: supported), Set(host.keys).isSubset(of: supported)
         else { throw PDFObjectError.unsupported }
         mapping[old] = target
-        let current = try destination.parentEntries(host)
+        var splice = StructureSplice(store: destination, slot: slot)
+        let middle = slot > 0 && slot < destination.pages.count
+        let imported = try source.structureChildren(incoming).map(copy)
+        var patch = [String: Data]()
+        if middle {
+            patch["K"] = try splice.splice(resident, inserting: imported)
+        } else {
+            let local = try destination.structureChildren(resident).map(\.raw)
+            var kids = Data([91])
+            for item in (slot == 0 ? imported + local : local + imported) {
+                kids.append(item)
+                kids.append(32)
+            }
+            kids.append(93)
+            patch["K"] = kids
+        }
         let incomingEntries = try source.parentEntries(other)
-        var next = max((current.keys.max() ?? -1) + 1, host["ParentTreeNextKey"]?.integer ?? 0)
+        let preserve = incomingEntries.isEmpty && !splice.needsParentChanges
+        // Parent keys need not follow page order. Append the new range to
+        // the existing number tree even when the page goes in the middle.
+        var branches = [Ref]()
+        var upper = -1
+        if !preserve, !splice.needsParentChanges, let tree = host["ParentTree"],
+           let kids = try destination.dictionary(tree)["Kids"],
+           let nodes = try destination.resolve(kids).array, let last = nodes.last,
+           let bounds = try destination.dictionary(last)["Limits"],
+           let limits = try destination.resolve(bounds).array, limits.count == 2,
+           let end = limits[1].integer, end >= 0, end < Int(Int32.max) {
+            branches = nodes.compactMap(\.reference)
+            guard branches.count == nodes.count else { throw PDFObjectError.invalid }
+            upper = end
+        }
+        let current = try preserve || !branches.isEmpty ? [:] : destination.parentEntries(host)
+        var next = max((current.keys.max() ?? upper) + 1, host["ParentTreeNextKey"]?.integer ?? 0)
         guard next <= Int(Int32.max) - incomingEntries.count else { throw PDFObjectError.limit }
         var remap = [Int: Int]()
         for key in incomingEntries.keys.sorted() {
@@ -456,7 +485,6 @@ private extension PageImporter {
         }
         parentKeys = remap
         try inheritLanguage(incoming, language)
-        var patch = [String: Data]()
         for name in ["RoleMap", "ClassMap"] {
             guard let value = other[name] else { continue }
             // A dictionary value of null is equivalent to an absent entry.
@@ -489,16 +517,18 @@ private extension PageImporter {
             }
             patch[name] = try PDFObjectStore.encode(existing, replacing: additions)
         }
-        let local = try destination.structureChildren(resident).map(\.raw)
-        let imported = try source.structureChildren(incoming).map(copy)
-        var kids = Data([91])
-        for item in (prepend ? imported + local : local + imported) {
-            kids.append(item)
-            kids.append(32)
+        // A page with no parent entries does not require reading or
+        // flattening the host's potentially very sparse number tree.
+        if preserve {
+            try destination.replace(target, with: PDFObjectStore.encode(host, replacing: patch))
+            return
         }
-        kids.append(93)
-        patch["K"] = kids
-        var tree = Data("<< /Nums [".utf8)
+        let revised = try splice.updatedParents(current)
+        var tree = Data("<<".utf8)
+        if !branches.isEmpty {
+            tree.append(Data(" /Limits [\(next - remap.count) \(next - 1)]".utf8))
+        }
+        tree.append(Data(" /Nums [".utf8))
         for (index, entries) in [current, incomingEntries].enumerated() {
             // The same key may occur in both trees.
             for key in entries.keys.sorted() {
@@ -506,13 +536,19 @@ private extension PageImporter {
                 let newKey = index == 0 ? key : remap[key]
                 guard let newKey else { throw PDFObjectError.invalid }
                 tree.append(Data(" \(newKey) ".utf8))
-                tree.append(index == 0 ? value.raw : try copy(value))
+                tree.append(index == 0 ? (revised[key] ?? value.raw) : try copy(value))
                 guard tree.count < 32 << 20 else { throw PDFObjectError.limit }
             }
         }
         tree.append(Data(" ] >>".utf8))
-        let parent = try destination.allocate()
+        var parent = try destination.allocate()
         try destination.replace(parent, with: tree)
+        if !branches.isEmpty {
+            branches.append(parent)
+            parent = try destination.allocate()
+            let kids = branches.map(\.token).joined(separator: " ")
+            try destination.replace(parent, with: Data("<< /Kids [\(kids)] >>".utf8))
+        }
         patch["ParentTree"] = Data(parent.token.utf8)
         patch["ParentTreeNextKey"] = Data(String(next).utf8)
         try destination.replace(target, with: PDFObjectStore.encode(host, replacing: patch))

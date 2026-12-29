@@ -31,9 +31,18 @@ final class TaggedExportTests: XCTestCase {
         let catalog = try XCTUnwrap(book.documentRef?.catalog)
         let root = try XCTUnwrap(dict(catalog, "StructTreeRoot"))
         let parents = try XCTUnwrap(dict(root, "ParentTree"))
-        let entries = try XCTUnwrap(list(parents, "Nums"))
-        XCTAssertEqual(CGPDFArrayGetCount(entries), 12)
-        for i in 0..<6 { XCTAssertEqual(try number(entries, 2 * i), Double(8 + i)) }
+        let children = try XCTUnwrap(list(parents, "Kids"))
+        XCTAssertEqual(CGPDFArrayGetCount(children), 3)
+        func entries(_ index: Int) throws -> CGPDFArrayRef {
+            var leaf: CGPDFDictionaryRef?
+            XCTAssertTrue(CGPDFArrayGetDictionary(children, index, &leaf))
+            return try XCTUnwrap(list(XCTUnwrap(leaf), "Nums"))
+        }
+        let first = try entries(0), second = try entries(1), third = try entries(2)
+        XCTAssertEqual(try number(first, 0), 8)
+        XCTAssertEqual(try number(first, 2), 9)
+        XCTAssertEqual(try number(second, 0), 10)
+        for i in 0..<3 { XCTAssertEqual(try number(third, 2 * i), Double(11 + i)) }
         let reader = try PDFReadingSnapshot(data: merged)
         for i in 0..<4 {
             let page = try XCTUnwrap(book.documentRef?.page(at: i + 1)?.dictionary)
@@ -43,7 +52,7 @@ final class TaggedExportTests: XCTestCase {
             XCTAssertTrue(text.text.contains(i % 2 == 0 ? "Body" : "Discard"))
             if i % 2 == 0 {
                 var parent: CGPDFDictionaryRef?
-                XCTAssertTrue(CGPDFArrayGetDictionary(entries, 5 + i * 3, &parent))
+                XCTAssertTrue(CGPDFArrayGetDictionary(i == 0 ? second : third, i == 0 ? 1 : 5, &parent))
                 XCTAssertEqual(dict(try XCTUnwrap(parent), "Pg"), page)
                 XCTAssertEqual(PDFCore.name(try XCTUnwrap(parent), "C"), i == 0 ? "Body" : "ImportedClass0")
                 let annotation = try XCTUnwrap(list(page, "Annots"))
@@ -119,5 +128,56 @@ final class TaggedExportTests: XCTestCase {
         XCTAssertEqual(PDFDocument(data: exported)?.page(at: 0)?.annotations.count, 1)
         XCTAssertEqual(doc.dataRepresentation(), source)
         XCTAssertThrowsError(try PDFEditingDocument.retaining(source, pages: [1]))
+    }
+}
+
+extension TaggedExportTests {
+    func testSplitParagraphAtPageInsertionAndRebuildBothParentDirections() throws {
+        let original = fixture("/P << /MCID 0 >> BDC BT /F 8 Tf 12 35 Td (Left) Tj ET EMC",
+            annotation: "/StructParents 4",
+            second: "/P << /MCID 0 >> BDC BT /F 8 Tf 12 35 Td (Right) Tj ET EMC",
+            secondAnnotation: "/StructParents 5 /Annots [15 0 R]",
+            catalog: "/StructTreeRoot 12 0 R", baseFont: "Helvetica",
+            extraObjects: [
+                "<< /Type /StructTreeRoot /K 13 0 R /ParentTree << /Nums [4 [14 0 R] 5 [14 0 R] 6 14 0 R] >> >>",
+                "<< /Type /StructElem /S /Document /P 12 0 R /K 14 0 R >>",
+                """
+                << /Type /StructElem /S /P /P 13 0 R /Pg 3 0 R /K [0
+                   << /Type /MCR /Pg 10 0 R /MCID 0 >>
+                   << /Type /OBJR /Pg 10 0 R /Obj 15 0 R >>] >>
+                """,
+                "<< /Type /Annot /Subtype /Text /Rect [20 20 35 35] /StructParent 6 /Contents (Tail) >>"
+            ])
+        let bytes = try PDFEditingDocument.inserting(taggedBook(), into: original, after: 1)
+        let book = try XCTUnwrap(PDFDocument(data: bytes))
+        defer { withExtendedLifetime(book) {} }
+        let reader = try PDFReadingSnapshot(data: bytes)
+        for (i, expected) in ["Left", "Body", "Discard", "Right"].enumerated() {
+            let page = try reader.text(i + 1)
+            XCTAssertTrue(page.text.contains(expected))
+            XCTAssertEqual(page.taggedRuns?.count, 1)
+        }
+        XCTAssertEqual(book.page(at: 3)?.annotations.first?.contents, "Tail")
+        let catalog = try XCTUnwrap(book.documentRef?.catalog)
+        let root = try XCTUnwrap(dict(catalog, "StructTreeRoot"))
+        let kids = try XCTUnwrap(list(root, "K"))
+        XCTAssertEqual(CGPDFArrayGetCount(kids), 3)
+        func element(_ children: CGPDFArrayRef, _ i: Int) throws -> CGPDFDictionaryRef {
+            var child: CGPDFDictionaryRef?
+            XCTAssertTrue(CGPDFArrayGetDictionary(children, i, &child))
+            return try XCTUnwrap(child)
+        }
+        let last = try element(kids, 2)
+        XCTAssertEqual(dict(last, "P"), root)
+        let leaf = try element(XCTUnwrap(list(last, "K")), 0)
+        XCTAssertEqual(dict(leaf, "P"), last)
+        let parents = try XCTUnwrap(dict(root, "ParentTree"))
+        let entries = try XCTUnwrap(list(parents, "Nums"))
+        var refs: CGPDFArrayRef?
+        XCTAssertTrue(CGPDFArrayGetArray(entries, 3, &refs))
+        XCTAssertEqual(try element(XCTUnwrap(refs), 0), leaf)
+        XCTAssertEqual(try element(entries, 5), leaf)
+        let restored = try PDFEditingDocument.exportPages([1, 4], from: bytes)
+        XCTAssertTrue(try PDFReadingSnapshot(data: restored).text(2).text.contains("Right"))
     }
 }
