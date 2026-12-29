@@ -28,7 +28,6 @@ extension URL {
                 at: URL(fileURLWithPath: NSString.path(withComponents: Array(original[...index])), isDirectory: true))
         }
         #if os(iOS)
-        // Files shows the app name in place of its private Documents container.
         // Bookmarks and picker URLs can differ by the /private alias.
         func canonicalComponents(_ path: [String]) -> ArraySlice<String> {
             path.dropFirst(path.starts(with: ["/", "private", "var"]) ? 2 : 1)
@@ -36,8 +35,7 @@ extension URL {
         let documents = canonicalComponents(URL.documentsDirectory.pathComponents)
         let file = canonicalComponents(original)
         if file.starts(with: documents) {
-            let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Synomancer"
-            return ([app] + components.suffix(file.count - documents.count)).joined(separator: "/")
+            return (["Documents"] + components.suffix(file.count - documents.count)).joined(separator: "/")
         }
         #endif
         var localPath: String {
