@@ -48,7 +48,7 @@ import GraphicsCoreCG
         }
         if let stampSelector {
             let off = "0 0 1 rg 0 0 10 40 re f"
-            objects.append("<< /Subtype /Form /BBox [0 0 40 40] /Resources <<>> /Length \(off.utf8.count) >>\nstream\n\(off)\nendstream")
+            objects.append("<< /Subtype /Form /BBox [0 0 25 50] /Resources <<>> /Length \(off.utf8.count) >>\nstream\n\(off)\nendstream")
             objects.append("<< /Review#20OK 8 0 R /Off 9 0 R >>")
             for x in [25, 95] {
                 objects.append("<< /Type /Annot /Subtype /Stamp /ReaddleSignType 1 /Rect [\(x) 30 \(x + 55) 60] \(stampSelector) /AP << /N 10 0 R >> >>")
@@ -1337,6 +1337,67 @@ import GraphicsCoreCG
         }
     }
 
+    static func checkStampSelector(_ source: Data, in directory: URL) throws {
+        let key = PDFAnnotationKey.appearanceState
+        let inline = fixture(entries: """
+            /Annots [<< /Subtype /Stamp /Rect [25 30 80 60] /AS /Review#20OK
+            /AP << /N << /Review#20OK 8 0 R /Off 9 0 R >> >> >>]
+            """, stamp: "0 0 40 20 re f", stampSelector: "/AS /Off")
+        let direct = PDFDocument(data: inline)!
+        let inlineStamp = direct.page(at: 0)!.annotations[0]
+        precondition(inlineStamp.setValue("/Off", forAnnotationKey: key))
+        let inlineReopen = PDFDocument(data: try direct.serialized())!
+        precondition(inlineReopen.page(at: 0)!.annotations[0].value(forAnnotationKey: key) as? String == "/Off")
+        let doc = PDFDocument(data: source)!
+        let first = doc.page(at: 0)!
+        let mark = first.annotations[0]
+        let before = pixels(first)
+        for invalid in ["", "/", "/Unknown", "/Off /Other", "/Review#20OK", "/Off\0"] {
+            precondition(!mark.setValue(invalid, forAnnotationKey: key))
+        }
+        precondition(!mark.setValue(1, forAnnotationKey: key))
+        precondition(mark.value(forAnnotationKey: key) as? String == "/Review OK")
+        precondition(mark.setValue("Off", forAnnotationKey: key))
+        precondition(mark.annotationKeyValues["/AS"] as? String == "/Off")
+        let active = pixels(first)
+        precondition(active != before)
+        let switched = try doc.serialized()
+        try switched.write(to: directory.appendingPathComponent("stamp-switch.pdf"))
+        let saved = PDFDocument(data: switched)!
+        let marks = saved.page(at: 0)!.annotations
+        precondition(marks[0].value(forAnnotationKey: key) as? String == "/Off")
+        precondition(marks[1].value(forAnnotationKey: key) as? String == "/Review OK")
+        precondition(pixels(saved.page(at: 0)!) == active)
+        let target = PDFDocument(data: fixture())!
+        for item in first.annotations { target.page(at: 0)!.addAnnotation(item.copy() as! PDFAnnotation) }
+        let pasted = PDFDocument(data: try target.serialized())!
+        precondition(pixels(pasted.page(at: 0)!) == active)
+        precondition(mark.setValue("/Review OK", forAnnotationKey: key))
+        let unchanged = try doc.serialized()
+        precondition(unchanged == source && pixels(first) == before)
+        precondition(mark.setValue("/Off", forAnnotationKey: key))
+        mark.color = .red
+        mark.rotation = 90
+        let batch = try doc.serialized()
+        try batch.write(to: directory.appendingPathComponent("stamp-switch-edit.pdf"))
+        let combined = PDFDocument(data: batch)!
+        marks[0].color = .red
+        marks[0].rotation = 90
+        let sequential = PDFDocument(data: try saved.serialized())!
+        let edited = pixels(combined.page(at: 0)!)
+        precondition(edited != active && edited == pixels(sequential.page(at: 0)!))
+        let detached = PDFDocument(data: fixture())!
+        for item in first.annotations { detached.page(at: 0)!.addAnnotation(item.copy() as! PDFAnnotation) }
+        let transferred = PDFDocument(data: try detached.serialized())!
+        precondition(pixels(transferred.page(at: 0)!) == edited)
+        let restored = combined.page(at: 0)!.annotations[0]
+        precondition(restored.setValue("/Review OK", forAnnotationKey: key))
+        let reverted = try combined.serialized()
+        try reverted.write(to: directory.appendingPathComponent("stamp-switch-back.pdf"))
+        let reopened = PDFDocument(data: reverted)!
+        precondition(pixels(reopened.page(at: 0)!) == before)
+    }
+
     static func checkStampContent(in directory: URL) throws {
         let document = PDFDocument(data: fixture(rotation: 90))!
         let page = document.page(at: 0)!
@@ -1519,6 +1580,7 @@ import GraphicsCoreCG
             fixture(entries: "/Annots [11 0 R 12 0 R]", stamp: "0 0 40 20 re f", stampSelector: selector)
         }
         let stateData = states("/AS /Review#20OK")
+        try checkStampSelector(stateData, in: directory)
         let statesFile = PDFDocument(data: stateData)!
         let selected = statesFile.page(at: 0)!.annotations[0]
         precondition(selected.value(forAnnotationKey: .appearanceState) as? String == "/Review OK")

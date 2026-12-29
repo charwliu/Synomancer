@@ -515,6 +515,24 @@ for file in ("stamp-states.pdf", "stamp-states-copy.pdf"):
     assert base64.b64decode(objects["obj:" + sibling["/Review OK"]]["stream"]["data"]) == b"0 0 40 20 re f"
     for normal in (active, sibling):
         assert base64.b64decode(objects["obj:" + normal["/Off"]]["stream"]["data"]) == b"0 0 1 rg 0 0 10 40 re f"
+for filename in ("stamp-switch.pdf", "stamp-switch-edit.pdf", "stamp-switch-back.pdf"):
+    path = pathlib.Path(sys.argv[1]) / filename
+    subprocess.run(["qpdf", "--check", path], check=True, stdout=subprocess.DEVNULL)
+    pdf = json.loads(subprocess.check_output(["qpdf", "--json", "--json-stream-data=inline", path]))
+    objects = pdf["qpdf"][1]
+    def resolve_state(obj):
+        return objects["obj:" + obj]["value"] if isinstance(obj, str) else obj
+    page = resolve_state(pdf["pages"][0]["object"])
+    first, second = map(resolve_state, resolve_state(page["/Annots"]))
+    assert second["/AS"] == "/Review OK"
+    assert first["/AS"] == ("/Review OK" if filename == "stamp-switch-back.pdf" else "/Off")
+    if filename == "stamp-switch.pdf":
+        assert first["/AP"] == second["/AP"] == {"/N": "10 0 R"}
+    else:
+        left, right = [resolve_state(resolve_state(m["/AP"])["/N"]) for m in (first, second)]
+        assert left["/Review OK"] == right["/Review OK"] and left["/Off"] != right["/Off"]
+        assert objects["obj:" + left["/Off"]]["stream"]["dict"]["/Matrix"] == [0, 1, -1, 0, 0, 0]
+print("Verified PDF stamp state selection and shared inactive artwork")
 before = stamps("stamp-content.pdf")
 after = stamps("stamp-content-edited.pdf")
 assert all(before[i][0]["/NM"] == after[i][0]["/NM"] for i in range(5))

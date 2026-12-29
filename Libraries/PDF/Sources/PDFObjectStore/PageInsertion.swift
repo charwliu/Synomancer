@@ -19,15 +19,37 @@ extension PDFObjectStore {
         return (ref, try resolve(selector), entries)
     }
 
+    private func annotation(page: Int, index: Int) throws -> PDFDictionary {
+        guard pages.indices.contains(page), let list = try object(pages[page]).dictionary?["Annots"],
+              let entries = try resolve(list).array, entries.indices.contains(index)
+        else { throw PDFObjectError.unsupported }
+        return try dictionary(entries[index])
+    }
+
+    package func stampSelector(page: Int, index: Int, name: String) throws -> PDFValue {
+        guard !name.isEmpty, name.utf8.count <= 1024, !name.utf8.contains(0) else { throw PDFObjectError.invalid }
+        var bytes = Data()
+        Self.appendName(name, to: &bytes)
+        guard bytes.count <= 1025 else { throw PDFObjectError.limit }
+        let selector = PDFValue(bytes: bytes, range: bytes.indices, kind: .name(name))
+        var fields = try annotation(page: page, index: index)
+        fields["AS"] = selector
+        let selected = try normalForm(in: fields)
+        guard selected.state != nil, let states = selected.states,
+              states.keys.contains(where: { $0.utf8.elementsEqual(name.utf8) }),
+              try encodedStream(selected.ref, value: object(selected.ref)) != nil else {
+            throw PDFObjectError.unsupported
+        }
+        return selector
+    }
+
     /// Transfer normal artwork and its resource graph, never the parent
     /// annotation. Generic appearance overrides use only the active Form.
-    package func normalAppearance(from source: PDFObjectStore, page: Int, index: Int, preserveStates: Bool) throws
+    package func normalAppearance(from source: PDFObjectStore, page: Int, index: Int, preserveStates: Bool, selector: PDFValue? = nil) throws
         -> (ref: PDFObjectReference, state: Data?, states: Data?) {
-        guard source.pages.indices.contains(page),
-              let list = try source.object(source.pages[page]).dictionary?["Annots"],
-              let entries = try source.resolve(list).array, entries.indices.contains(index)
-        else { throw PDFObjectError.unsupported }
-        let selected = try source.normalForm(in: source.dictionary(entries[index]))
+        var fields = try source.annotation(page: page, index: index)
+        if let selector { fields["AS"] = selector }
+        let selected = try source.normalForm(in: fields)
         let copier = PageImporter(source: source, destination: self)
         if preserveStates, let states = selected.states, let state = selected.state {
             var copies = [String: Data]()

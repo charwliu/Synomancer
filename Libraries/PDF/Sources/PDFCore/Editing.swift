@@ -131,7 +131,8 @@ struct AnnotationMetadata: Sendable {
     var removing = Set<String>()
     var popup: PopupChange?
     var widgetAppearance: WidgetAppearance?
-    var isEmpty: Bool { fields.isEmpty && removing.isEmpty && popup == nil && widgetAppearance == nil }
+    var stampState: PDFValue?
+    var isEmpty: Bool { fields.isEmpty && removing.isEmpty && popup == nil && widgetAppearance == nil && stampState == nil }
 }
 
 public enum PDFInteriorEdit: Sendable {
@@ -835,11 +836,18 @@ struct AnnotationWriter {
     // Use the original signature as an alpha mask, including any nested
     // vector artwork or transparent image. Reuse that mask on later edits.
     func tintedSignature(_ entry: Dict, fields: PDFDictionary, color: PDFInkColor, degrees: Int) throws -> Data {
-        guard isSignatureAnnotation(entry), let normal = normalAnnotationStream(entry),
-              let form = CGPDFStreamGetDictionary(normal.stream),
-              name(form, "Subtype") == "Form" else { throw PDFUnsupported("signature appearance") }
         let selected = try store.normalForm(in: fields)
-        guard selected.state?.name == normal.state else { throw PDFUnsupported("signature state") }
+        guard isSignatureAnnotation(entry), let ap = dict(entry, "AP") else { throw PDFUnsupported("signature appearance") }
+        // The native dictionary still points at the original state until the
+        // incremental update is written. Resolve geometry from the new Form.
+        let normal: Stream?
+        if let key = selected.state?.name {
+            normal = dict(ap, "N").flatMap { stream($0, key) }
+        } else {
+            normal = stream(ap, "N")
+        }
+        guard let normal, let form = CGPDFStreamGetDictionary(normal),
+              name(form, "Subtype") == "Form" else { throw PDFUnsupported("signature appearance") }
         let ref = selected.ref
         let values = try numbers(list(form, "BBox"), 4)
         let transform = has(form, "Matrix") ? try matrix(numbers(list(form, "Matrix"), 6)) : .identity
@@ -1205,6 +1213,14 @@ public actor PDFEditingDocument {
                         flags & (64 | 128 | 512) == 0, annotation["StateModel"] == nil,
                         annotation["StructParent"] == nil, annotation["Parent"] == nil
                     else { throw PDFUnsupported("protected annotation") }
+                    if let selector = edit.metadata.stampState {
+                        guard subtype == "Stamp", annotation["AS"] != nil, annotation["A"] == nil,
+                              annotation["AA"] == nil else { throw PDFUnsupported("protected stamp state") }
+                        annotation["AS"] = selector
+                        guard try store.normalForm(in: annotation).state != nil else {
+                            throw PDFUnsupported("invalid stamp state")
+                        }
+                    }
                     if case .write(let window) = edit.metadata.popup, annotation["Popup"] == nil {
                         let panel = try store.allocate()
                         try window.write(panel, parent: require(relations.refs[i]).value.raw, page: ref, store: store)
@@ -1250,8 +1266,8 @@ public actor PDFEditingDocument {
                         throw PDFUnsupported("not a link")
                     } else if edit.metadata.mode == .only {
                         // A pure metadata edit must not generate an appearance or add /Contents.
-                        let id = try require(relations.refs[i])
-                        try store.replace(id, with: PDFObjectStore.encode(annotation, replacing: edit.metadata.fields))
+                        let updated = try PDFObjectStore.encode(annotation, replacing: edit.metadata.fields)
+                        if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .move(_, let delta) = edit.action {
                         guard visible else { throw PDFUnsupported("hidden annotation") }
                         let appearance = try missingAppearance()

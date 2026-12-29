@@ -615,17 +615,22 @@ package final class PDFObjectStore {
 
 extension PDFObjectStore {
     /// Serialize a dictionary without reinterpreting unknown string encodings.
+    static func appendName(_ key: String, to bytes: inout Data) {
+        bytes.append(47)
+        for c in key.utf8 {
+            if (33...126).contains(c), ![35, 37, 40, 41, 47, 60, 62, 91, 93, 123, 125].contains(c) {
+                bytes.append(c)
+            } else {
+                bytes.append(Data(String(format: "#%02X", c).utf8))
+            }
+        }
+    }
+
     package static func encode(_ fields: PDFDictionary, replacing: [String: Data]) throws -> Data {
         var bytes = Data("<<".utf8)
         for key in Set(fields.keys).union(replacing.keys).sorted() {
-            bytes.append(Data(" /".utf8))
-            for c in key.utf8 {
-                if (33...126).contains(c), ![35, 37, 40, 41, 47, 60, 62, 91, 93, 123, 125].contains(c) {
-                    bytes.append(c)
-                } else {
-                    bytes.append(Data(String(format: "#%02X", c).utf8))
-                }
-            }
+            bytes.append(32)
+            appendName(key, to: &bytes)
             bytes.append(32)
             if let value = replacing[key] {
                 bytes.append(value)

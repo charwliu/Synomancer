@@ -340,6 +340,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
     fileprivate var stampOrigin: (bounds: CGRect, color: PDFAnnotationColor)?
     fileprivate var sourceRotation = 0
     fileprivate var stampState: String?
+    fileprivate var originalStampState: String?
 
     private func imageDesign() throws -> PDFStampImage? {
         if let storedImage { return storedImage }
@@ -356,6 +357,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         opaqueStamp = false
         stampOrigin = nil
         stampState = nil
+        originalStampState = nil
         isHandwrittenSignature = false
         namedStamp = false
         stampName = nil
@@ -543,6 +545,10 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
 
     fileprivate func metadataChanges() throws -> AnnotationMetadata {
         var change = AnnotationMetadata()
+        if original != nil, stampState != originalStampState {
+            guard let selector = importedAppearance?.selector else { throw PDFUnsupported("missing stamp state") }
+            change.stampState = selector
+        }
         if type == "Widget", original != nil, widgetLook != nil || originalLook != nil {
             guard !invalidLook else { throw PDFUnsupported("malformed widget appearance") }
             let look = try WidgetAppearance(widgetLook, on: self)
@@ -1118,6 +1124,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         stampOrigin = item.stampOrigin
         sourceRotation = item.sourceRotation
         stampState = item.stampState
+        originalStampState = item.originalStampState
         namedStamp = item.namedStamp
         iconType = item.iconType
         originalIcon = item.originalIcon
@@ -1670,7 +1677,10 @@ extension PDFPage {
             mark.page = self
             let normal = normalAnnotationStream(item)
             mark.hasAppearanceStream = normal != nil
-            if kind == "Stamp" { mark.stampState = normal?.state }
+            if kind == "Stamp" {
+                mark.stampState = normal?.state
+                mark.originalStampState = normal?.state
+            }
             if !reader.isEncrypted, reader.allowsCopying, let normal, normal.state == nil || kind == "Stamp",
                let form = CGPDFStreamGetDictionary(normal.stream), name(form, "Subtype") == "Form" {
                 let imported = PDFImportedAppearance(source: source, page: index, index: i)
@@ -2178,6 +2188,14 @@ extension PDFAnnotation {
     @discardableResult
     public func setValue(_ value: Any, forAnnotationKey key: PDFAnnotationKey) -> Bool {
         switch key {
+        case .appearanceState:
+            guard type == "Stamp", opaqueStamp, let current = stampState, let token = value as? String,
+                  appearance == nil, let importedAppearance else { return false }
+            let name = token.hasPrefix("/") ? String(token.dropFirst()) : token
+            if current.utf8.elementsEqual(name.utf8) { return true }
+            guard let selected = try? importedAppearance.selectingStampState(name) else { return false }
+            self.importedAppearance = selected
+            stampState = name
         case .action:
             guard let target = value as? PDFAction,
                   type == "Link" || (type == "Widget" && (try? target.linkAction()) != nil) else { return false }

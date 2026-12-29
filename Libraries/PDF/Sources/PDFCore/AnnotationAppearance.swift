@@ -22,10 +22,18 @@ public final class PDFImportedAppearance: Sendable, Equatable {
     private let page: Int
     private let index: Int
 
-    init(source: Data, page: Int, index: Int) {
+    let selector: PDFValue?
+
+    init(source: Data, page: Int, index: Int, selector: PDFValue? = nil) {
+        self.selector = selector
         self.source = source
         self.page = page
         self.index = index
+    }
+
+    func selectingStampState(_ name: String) throws -> PDFImportedAppearance {
+        let value = try PDFObjectStore(source).stampSelector(page: page, index: index, name: name)
+        return PDFImportedAppearance(source: source, page: page, index: index, selector: value)
     }
 
     public static func == (lhs: PDFImportedAppearance, rhs: PDFImportedAppearance) -> Bool {
@@ -42,6 +50,7 @@ public final class PDFImportedAppearance: Sendable, Equatable {
             guard let original = document.page(at: page + 1) else { throw PDFUnsupported("stamp source page") }
             edit.stampTurn = (bounds.applying(try PageGeometry(original).userToPage), degrees)
         }
+        edit.metadata.stampState = selector
         edit.signatureTint = tint
         let updated = try PDFEditingDocument.applying([edit], to: source, calculation: nil)
         return PDFImportedAppearance(source: updated, page: page, index: index)
@@ -50,7 +59,8 @@ public final class PDFImportedAppearance: Sendable, Equatable {
     func write(to destination: PDFObjectStore, preserveStates: Bool = false) throws
         -> (ref: PDFObjectReference, state: Data?, states: Data?) {
         let input = try source == destination.source ? destination : PDFObjectStore(source)
-        return try destination.normalAppearance(from: input, page: page, index: index, preserveStates: preserveStates)
+        return try destination.normalAppearance(from: input, page: page, index: index,
+                                                preserveStates: preserveStates, selector: selector)
     }
 }
 
