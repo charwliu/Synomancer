@@ -1,14 +1,19 @@
 import CoreGraphics
+import Foundation
 
 /// Resolve the document's initial layer configuration by object identity.
 /// Names are display labels and need not be unique.
 final class OptionalContent {
+    private static let categories: Set<String> = ["View", "Print", "Zoom", "Export", "Language"]
+    // Keep the same locale for the lifetime of cached page programs and text snapshots.
+    static let applicationLanguage = Locale.preferredLanguages.first ?? Locale.current.identifier
+
     private var states = [Dict: Bool]()
     private var ignored = Set<Dict>()
     private var decisions = [Dict: Bool]()
     private var remaining = 65536
 
-    init(_ page: CGPDFPage, printing: Bool, zoom: CGFloat) throws {
+    init(_ page: CGPDFPage, printing: Bool, zoom: CGFloat, language: String = OptionalContent.applicationLanguage) throws {
         guard let catalog = page.document?.catalog, let properties = dict(catalog, "OCProperties"),
               let groups = list(properties, "OCGs"), let config = dict(properties, "D")
         else { throw PDFUnsupported("optional content configuration") }
@@ -31,7 +36,8 @@ final class OptionalContent {
             }
         }
         if has(config, "AS") {
-            try applyUsage(require(list(config, "AS")), event: printing ? "Print" : "View", zoom: zoom)
+            try applyUsage(require(list(config, "AS")), event: printing ? "Print" : "View",
+                           zoom: zoom, language: language)
         }
     }
 
@@ -58,7 +64,7 @@ final class OptionalContent {
             var rule: Dict?
             guard CGPDFArrayGetDictionary(rules, i, &rule), let rule, name(rule, "Event") == "View",
                   let keys = list(rule, "Category") else { continue }
-            for j in 0..<min(CGPDFArrayGetCount(keys), 3) {
+            for j in 0..<min(CGPDFArrayGetCount(keys), categories.count) {
                 var key: UnsafePointer<CChar>?
                 if CGPDFArrayGetName(keys, j, &key), let key, String(cString: key) == "Zoom" { return true }
             }
@@ -81,7 +87,35 @@ final class OptionalContent {
         return zoom >= lower && zoom < upper
     }
 
-    private func applyUsage(_ applications: List, event: String, zoom: CGFloat) throws {
+    // ISO 32000-1 §8.11.4.4. Resolve exact matches over this rule's targets
+    // before considering preferred regional variants, regardless of array order.
+    private func languageStates(_ targets: [Dict], language: String) throws -> [Dict: Bool] {
+        func parts(_ tag: String) -> [Substring] {
+            tag.lowercased().split(omittingEmptySubsequences: false) { $0 == "-" || $0 == "_" }
+        }
+        let requested = parts(language)
+        var exact = Set<Dict>()
+        var matches = [Dict: Bool]()
+        for group in targets where !ignored.contains(group) {
+            guard let usage = dict(group, "Usage"), has(usage, "Language") else { continue }
+            let category = try require(dict(usage, "Language"), "layer language")
+            let value = try require(string(category, "Lang", limit: 512), "layer language tag")
+            let tag = parts(value)
+            guard let primary = tag.first, primary.utf8.allSatisfy({ (97...122).contains($0) }),
+                  tag.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } })
+            else { throw PDFUnsupported("layer language tag") }
+            let preferred = try has(category, "Preferred") ? require(name(category, "Preferred")) : "OFF"
+            guard preferred == "ON" || preferred == "OFF" else { throw PDFUnsupported("layer language preference") }
+            if tag == requested { exact.insert(group) }
+            matches[group] = primary == requested.first && preferred == "ON"
+        }
+        if !exact.isEmpty {
+            for group in matches.keys { matches[group] = exact.contains(group) }
+        }
+        return matches
+    }
+
+    private func applyUsage(_ applications: List, event: String, zoom: CGFloat, language: String) throws {
         var recommendations = [Dict: Bool]()
         for rule in try dictionaries(applications) {
             let trigger = try require(name(rule, "Event"), "layer event")
@@ -89,24 +123,26 @@ final class OptionalContent {
             guard trigger == event else { continue }
             let categories = try require(list(rule, "Category"), "layer categories")
             let count = CGPDFArrayGetCount(categories)
-            guard (1...4).contains(count) else { throw PDFUnsupported("layer categories") }
+            guard (1...Self.categories.count).contains(count) else { throw PDFUnsupported("layer categories") }
             var keys = Set<String>()
             for i in 0..<count {
                 var raw: UnsafePointer<CChar>?
                 guard CGPDFArrayGetName(categories, i, &raw), let raw else { throw PDFUnsupported("layer category") }
                 let key = String(cString: raw)
-                guard ["View", "Print", "Zoom", "Export"].contains(key), keys.insert(key).inserted else {
+                guard Self.categories.contains(key), keys.insert(key).inserted else {
                     throw PDFUnsupported("layer category")
                 }
             }
             // ISO 32000-1, table 103: an omitted target list affects no groups.
             guard has(rule, "OCGs") else { continue }
             let targets = try dictionaries(require(list(rule, "OCGs")))
+            var languages = [Dict: Bool]()
+            if keys.remove("Language") != nil { languages = try languageStates(targets, language: language) }
             for group in targets {
                 guard states[group] != nil else { throw PDFUnsupported("unknown usage layer") }
                 guard !ignored.contains(group), has(group, "Usage") else { continue }
                 let usage = try require(dict(group, "Usage"))
-                var enabled: Bool?
+                var enabled = languages[group]
                 for key in keys where has(usage, key) {
                     let category = try require(dict(usage, key))
                     if key == "Zoom" {
