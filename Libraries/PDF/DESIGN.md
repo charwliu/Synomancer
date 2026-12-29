@@ -43,6 +43,8 @@
 
 [九包接口契约](../GraphicsContracts.md)要求现有 PDF Metal 客户端在没有 MVG 的目录里通过编译。PDF 包提供独立的 PDFCore。MVG 包中的 PDFRenderer 依赖 PDFCore 和 MVG，PDFViewer 在此基础上提供 SwiftUI 阅读器。PDFFrameRendering 是独立帧请求的契约名称。
 
+宿主在启动场景前调用 `PDFMetalDocument.installPageDrawing()`，让同步的 `PDFPage.draw(with:to:)`、缩略图和页面预览使用 PDFRenderer。注册时不创建设备，绘制时才请求 Metal 资源。渲染器按显示框解释当前页，包含尚未保存的批注修改。关闭批注显示时读取原页正文。绘制失败时不重试系统绘制。仅链接 PDFCore、没有安装绘制器的独立客户端保留原有 CGContext 兼容实现。打印的矢量输出有单独的处理路径。
+
 ### 一页只解释一次
 
 1. 宿主固定源文件版本。会话解析继承的 Resources、MediaBox、CropBox、Rotate 与页面 UserUnit，生成页键和坐标变换。禁止按路径或页码跨修订复用。

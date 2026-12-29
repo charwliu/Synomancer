@@ -296,7 +296,7 @@ public enum PDFDisplayBox: Int, Sendable {
         case .artBox: "ArtBox"
         }
     }
-    fileprivate var box: CGPDFBox {
+    var box: CGPDFBox {
         switch self {
         case .mediaBox: .mediaBox
         case .cropBox: .cropBox

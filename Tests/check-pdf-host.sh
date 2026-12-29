@@ -57,15 +57,22 @@ for filelist in sys.argv[2:]:
             filename, = shlex.split(line)
             sources.append(Path(filename))
     viewer = False
+    metal_pages = False
     for path in sources:
         source = path.read_text()
         if re.search(r"\bimport\s+(?:(?:class|struct|enum|protocol|func|var|let|typealias)\s+)?PDFKit\b", source):
             sys.exit(f"Unexpected PDFKit import in {path}")
         if re.search(r"\b(?:drawPDFPage|PDFDrawingBackend|drawQuartzPage)\b|reader\.pdf\.drawingBackend", source):
             sys.exit(f"Unexpected Quartz PDF rendering in {path}")
+        if path.name == "SynomancerApp.swift":
+            install = re.search(r"^\s*PDFMetalDocument\.installPageDrawing\(\)", source, re.M)
+            launch = re.search(r"^\s*SynomancerApp\.main\(\)", source, re.M)
+            metal_pages = bool(install and launch and install.start() < launch.start())
         if path.name == "ReaderBookView.swift" and re.search(r"\bPDFViewer\s*\(", source):
             viewer = True
     if not viewer:
         sys.exit(f"Independent reader entry point missing in {filelist}")
+    if not metal_pages:
+        sys.exit(f"Metal PDF page drawing missing before app launch in {filelist}")
     print(f"Checked {len(sources)} host sources in {filelist}")
 PY

@@ -76,7 +76,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
 xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
     Tests/PDFAPIClient.swift -o "$bin/PDFKitReference"
 xcrun swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos14.0" \
-    -I "$bin" "${flags[@]}" Tests/PDFAPIClient.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFAPIClient"
+    -I "$bin" "${flags[@]}" -D METAL_PDF_CLIENT Tests/PDFAPIClient.swift "${core[@]}" "$bin/MVG.o" "$bin/PDFRenderer.o" -lc++ -licucore -lz -o "$bin/PDFAPIClient"
 for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck,PDFTextCheck,PDFPrintCheck,PDFLibraryMarksCheck,PDFAPIClient}; do
     links=$(otool -L "$client")
     symbols=$(nm -u "$client")

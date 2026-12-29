@@ -8885,6 +8885,7 @@ final class ProgramTests: XCTestCase {
     }
 
     func testDocumentAPISampleSaveAndReopen() throws {
+        PDFMetalDocument.installPageDrawing()
         func preview(_ page: PDFPage) throws -> Data {
             let side = 768
             let context = try XCTUnwrap(CGContext(data: nil, width: side, height: side,

@@ -519,8 +519,21 @@ extension PDFMetalDocument {
     /// Synchronous cover and OCR clients supply a destination in PDF user space.
     /// The context receives only the Metal result. It never interprets PDF operators.
     public static func drawBody(_ page: CGPDFPage, in context: CGContext, opaque: Bool = true) throws {
+        try drawBitmap(page, box: .cropBox, annotations: .omitted, in: context, opaque: opaque)
+    }
+
+    /// Bind synchronous PDFPage drawing and thumbnails to Metal. Device and
+    /// pipeline creation stay lazy, including when the app opens an EPUB.
+    public static func installPageDrawing() {
+        PDFPageDrawing.install { page, box, annotations, context in
+            try drawBitmap(page, box: box, annotations: annotations, in: context, opaque: false)
+        }
+    }
+
+    private static func drawBitmap(_ page: CGPDFPage, box: CGPDFBox, annotations: AnnotationMode,
+                                   in context: CGContext, opaque: Bool) throws {
         try Task.checkCancellation()
-        let geometry = try PageGeometry(page)
+        let geometry = try PageGeometry(page, box: box)
         let transform = context.ctm
         let frame = geometry.userBounds.applying(transform).integral
         guard transform.a * transform.d != transform.b * transform.c else { throw PDFUnsupported("page transform") }
@@ -537,7 +550,7 @@ extension PDFMetalDocument {
         let request = try RenderRequest.pdfPage(pageToPixels: GraphicsCG.transform(matrix),
             region: PixelRegion(x: 0, y: 0, width: w, height: h))
         let program = try PageProgram(page: page, geometry: geometry, cache: PageFontCache(),
-                                      pixels: frame.size, annotations: .omitted)
+                                      pixels: frame.size, annotations: annotations)
         let list = try record(program, pixels: frame.size, opaque: opaque)
         let tile = try bitmapDriver.get().bitmapTile(list, request: request, scratchBytes: 128 << 20)
         try Task.checkCancellation()

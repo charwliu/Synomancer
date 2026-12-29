@@ -5,6 +5,40 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class ViewerCompatibilityTests: XCTestCase {
+    func testSynchronousMetalPageDrawingWithLiveAnnotations() throws {
+        PDFMetalDocument.installPageDrawing()
+        func pixels(_ page: PDFPage, _ box: PDFDisplayBox) throws -> Data {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8,
+                bytesPerRow: 384, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.clip(to: CGRect(x: 0, y: 0, width: 95, height: 95))
+            let clip = context.boundingBoxOfClipPath
+            page.draw(with: box, to: context)
+            XCTAssertEqual(context.ctm, .identity)
+            XCTAssertEqual(context.boundingBoxOfClipPath, clip)
+            return Data(bytes: try XCTUnwrap(context.data), count: 384 * 96)
+        }
+        for rotation in [0, 90, 180, 270] {
+            let doc = try XCTUnwrap(PDFDocument(data: fixture("1 0 0 rg 1 1 5 5 re f 22 24 8 8 re f", rotation: rotation)))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            let crop = try pixels(page, .cropBox)
+            let media = try pixels(page, .mediaBox)
+            func solid(_ data: Data) -> Int { stride(from: 3, to: data.count, by: 4).filter { data[$0] == 255 }.count }
+            XCTAssertEqual(solid(crop), 64)
+            XCTAssertEqual(solid(media), 89)
+            let mark = PDFAnnotation(bounds: CGRect(x: 40, y: 32, width: 20, height: 20),
+                                     forType: .square, withProperties: nil)
+            page.addAnnotation(mark)
+            XCTAssertGreaterThan(solid(try pixels(page, .cropBox)), 64)
+            page.displaysAnnotations = false
+            XCTAssertEqual(try pixels(page, .cropBox), crop)
+        }
+        // A failing page must not leak even its valid prefix through a second renderer.
+        let invalid = try XCTUnwrap(PDFDocument(data: fixture("1 0 0 rg 22 24 8 8 re f /Missing Do")))
+        let page = try XCTUnwrap(invalid.page(at: 0))
+        XCTAssertTrue(try pixels(page, .cropBox).allSatisfy { $0 == 0 })
+    }
+
     func testConcurrentThumbnailGridCompletesOnMetal() async throws {
         let data = fixture("1 0 0 rg 20 20 30 30 re f", second: "0 0 1 rg 20 20 30 30 re f")
         let document = try PDFMetalDocument(data: data)

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 #if os(macOS)
 import AppKit
 public typealias PDFThumbnailImage = NSImage
@@ -7,6 +8,19 @@ public typealias PDFThumbnailImage = NSImage
 import UIKit
 public typealias PDFThumbnailImage = UIImage
 #endif
+
+/// The host installs its page renderer before opening documents. Keep PDFCore
+/// usable without a dependency on the viewer or a Metal device.
+@_spi(PDFRendering) public enum PDFPageDrawing {
+    public typealias Driver = @Sendable (CGPDFPage, CGPDFBox, AnnotationMode, CGContext) throws -> Void
+    private static let driver = OSAllocatedUnfairLock<Driver?>(initialState: nil)
+
+    public static func install(_ draw: @escaping Driver) {
+        driver.withLock { if $0 == nil { $0 = draw } }
+    }
+
+    fileprivate static var current: Driver? { driver.withLock { $0 } }
+}
 
 extension PDFPage {
     public func transform(for box: PDFDisplayBox) -> CGAffineTransform {
@@ -25,6 +39,12 @@ extension PDFPage {
         defer { context.restoreGState() }
         transform(context, for: box)
         context.clip(to: rect)
+        if let draw = PDFPageDrawing.current {
+            // PDFKit's nonthrowing API cannot report an unsupported page. Never
+            // retry it on the system renderer or silently drop its annotations.
+            try? drawRevision(with: box, in: context, using: draw)
+            return
+        }
         if displaysAnnotations {
             do {
                 let (bytes, pdf) = try drawingRevision()
@@ -40,6 +60,13 @@ extension PDFPage {
         } else {
             context.drawPDFPage(pageRef)
         }
+    }
+
+    private func drawRevision(with box: PDFDisplayBox, in context: CGContext,
+                              using draw: PDFPageDrawing.Driver) throws {
+        let pdf = try displaysAnnotations ? drawingRevision().1 : reader.document
+        guard let page = pdf.page(at: index + 1) else { throw PDFUnsupported("page index") }
+        try draw(page, box.box, displaysAnnotations ? .screen : .omitted, context)
     }
 
     // Limit the preview to this page so a pending edit elsewhere cannot affect it.
@@ -100,7 +127,11 @@ extension PDFPage {
             context.saveGState()
             context.concatenate(matrix)
             context.clip(to: crop)
-            context.drawPDFPage(page)
+            if let draw = PDFPageDrawing.current {
+                try? draw(page, .mediaBox, .omitted, context)
+            } else {
+                context.drawPDFPage(page)
+            }
             context.restoreGState()
         }
         overlay(context)

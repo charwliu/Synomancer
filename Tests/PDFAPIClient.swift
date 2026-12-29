@@ -1,6 +1,8 @@
 import AppKit
 #if REFERENCE_PDFKIT
 import PDFKit
+#elseif METAL_PDF_CLIENT
+import PDFRenderer
 #else
 import PDFCore
 #endif
@@ -484,6 +486,9 @@ import PDFCore
     }
 
     static func main() {
+        #if METAL_PDF_CLIENT
+        PDFMetalDocument.installPageDrawing()
+        #endif
         let modes: [PDFDisplayMode] = [.singlePage, .singlePageContinuous, .twoUp, .twoUpContinuous]
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
