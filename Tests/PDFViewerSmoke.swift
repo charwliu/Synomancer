@@ -99,6 +99,7 @@ private struct CommandKey: PreferenceKey {
         try await verifyNarration(file, window: window)
         try await verifyLayouts(file, window: window)
         try await verifyComparison(file, window: window)
+        try await verifyZoom(file, window: window)
         try await verifyBookmark(file, window: window)
         try await verifyCitation(file, window: window)
     }
@@ -250,6 +251,107 @@ private struct CommandKey: PreferenceKey {
             guard found else { throw PDFUnsupported("layout \(mode) cover \(cover) page \(String(describing: reported))") }
         }
         print("Verified four display modes, first-page cover and left/right bookmark positions")
+    }
+
+    @MainActor static func verifyZoom(_ file: URL, window: NSWindow) async throws {
+        let original = try Data(contentsOf: file)
+        let geometry = try await PDFReadingDocument(data: original).geometry(4)
+        let size = geometry.size
+        let center = CGPoint(x: size.width / 2, y: size.height / 2)
+        let point = center.applying(geometry.userToPage.inverted())
+        let editor = try PDFEditingDocument(data: original)
+        let unit = size.width / 100
+        let box = CGRect(x: center.x - 6 * unit, y: center.y - 3 * unit, width: 12 * unit, height: 6 * unit)
+        var edits = [PDFEdit]()
+        for row in 0..<4 {
+            for column in 0..<4 {
+                let rect = CGRect(x: (CGFloat(column) + 0.5) * size.width / 4,
+                                  y: (CGFloat(row) + 0.5) * size.height / 4, width: unit * 3, height: unit * 3)
+                edits.append(.init(page: 4, action: .square(rect, width: unit / 2, color: .red)))
+            }
+        }
+        edits.append(.init(page: 4, action: .square(box, width: unit, color: .yellow)))
+        try await editor.apply(edits, expected: editor.revision)
+        let data = await editor.data
+        let access = PDFViewerFileAccess(readEdition: { (data, original.count) },
+                                         write: { _, _, _ in throw PDFUnsupported("unexpected zoom save") })
+        let navigation = PDFViewerNavigation(request: nil, page: 4, initialPoint: point,
+                                              targetPoint: nil, bookmarks: {}) { _, _, _, _, _ in }
+        let host = NSHostingView(rootView: PDFViewer(file: file, initialPage: 4, access: access,
+                                                    navigation: navigation, onClose: { _ in }))
+        window.contentView = host
+        // Find the percentage button between the two equal-width magnifiers.
+        // Verify the actual scale independently from the marker height after each press.
+        func controls(_ view: NSView) -> [NSButton] {
+            let buttons = view.subviews.compactMap { $0 as? NSButton }
+            if buttons.count >= 3 {
+                for i in 1..<(buttons.count - 1) {
+                    let left = buttons[i - 1].frame.width
+                    let right = buttons[i + 1].frame.width
+                    if left == right, left > 0, buttons[i].frame.width > left * 1.5,
+                       buttons[i].frame.width < left * 4 { return Array(buttons[(i - 1)...(i + 1)]) }
+                }
+            }
+            for child in view.subviews {
+                let result = controls(child)
+                if !result.isEmpty { return result }
+            }
+            return []
+        }
+        func marker() async throws -> CGRect? {
+            let area = CGRect(x: host.bounds.midX - 30, y: host.bounds.midY - 150, width: 60, height: 300)
+            guard let image = try await Self.pixels(window, in: area) else { return nil }
+            let scale = CGFloat(image.pixelsWide) / area.width
+            var bounds = CGRect.null
+            for y in stride(from: 0, to: image.pixelsHigh, by: 2) {
+                var hits = 0
+                for x in stride(from: 0, to: image.pixelsWide, by: 3) {
+                    if let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                       c.redComponent > 0.85, c.greenComponent > 0.65, c.greenComponent - c.blueComponent > 0.40 {
+                        hits += 1
+                    }
+                }
+                if hits * 3 >= image.pixelsWide * 3 / 4 {
+                    bounds = bounds.union(CGRect(x: 0, y: CGFloat(y) / scale, width: 1, height: 1))
+                }
+            }
+            return bounds.isNull ? nil : bounds
+        }
+        // Two yellow horizontal strokes span 7% of the fitted page width,
+        // including half the stroke width at each end. Measure in view points.
+        let fittedHeight = (host.bounds.width - 32) * 0.07
+        var initial: CGRect?
+        for _ in 0..<80 {
+            try await Task.sleep(for: .milliseconds(80))
+            if let rect = try await marker(), abs(rect.height - fittedHeight) <= 3 {
+                initial = rect
+                break
+            }
+        }
+        guard let start = initial else { throw PDFUnsupported("initial zoom marker") }
+        var drift: CGFloat = 0
+        var previous = 0
+        for step in Array(1...12) + Array((0..<12).reversed()) {
+            let buttons = controls(host)
+            guard buttons.count == 3 else { throw PDFUnsupported("zoom controls") }
+            buttons[step > previous ? 2 : 0].performClick(nil)
+            previous = step
+            try await Task.sleep(for: .milliseconds(120))
+            let expected = fittedHeight * (1 + CGFloat(step) / 4)
+            func checkMarker() async throws {
+                guard let rect = try await marker(), abs(rect.height - expected) <= 3 else {
+                    throw PDFUnsupported("missing or stale zoom marker at \(100 + step * 25)%")
+                }
+                drift = max(drift, abs(rect.midY - start.midY))
+                guard drift <= 3 else { throw PDFUnsupported("PDF zoom anchor moved by \(drift) points") }
+            }
+            try await checkMarker()
+            if step == 12 || step == 0 {
+                try await Task.sleep(for: .milliseconds(750))
+                try await checkMarker()
+            }
+        }
+        print("Dense annotation zoom 100% to 400% and back, maximum vertical drift", drift)
     }
 
     @MainActor static func verifyBookmark(_ file: URL, window: NSWindow) async throws {
