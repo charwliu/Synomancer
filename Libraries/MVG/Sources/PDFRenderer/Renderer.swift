@@ -72,7 +72,7 @@ public actor PDFMetalDocument {
         let displayZoom: CGFloat?
         let excluding: Int?
     }
-    private var last: (Key, CompiledScene)?
+    private var last: (Key, CompiledScene, coverage: CGRect)?
     private var prepared: PreparedScene?
     private var generation: UInt64 = 0
 
@@ -174,7 +174,7 @@ public actor PDFMetalDocument {
 
     func preparePage(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
                              pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
-                             displayZoom: CGFloat?, excluding: Int? = nil) async throws -> PreparedScene {
+                             displayZoom: CGFloat?, excluding: Int? = nil, coverage: CGRect? = nil) async throws -> PreparedScene {
         try Task.checkCancellation()
         guard annotations != .print || document.allowsPrinting else { throw PDFUnsupported("printing denied") }
         guard number > 0, number <= document.numberOfPages, let page = document.page(at: number) else {
@@ -204,15 +204,21 @@ public actor PDFMetalDocument {
         }
         prepared = nil
         let scene: CompiledScene
-        if let last, last.0 == key {
+        var window = coverage ?? rect
+        guard bounds.contains(window), window.contains(rect) else { throw PDFUnsupported("viewport coverage") }
+        if let last, last.0 == key, last.coverage.contains(window) {
             scene = last.1
+            window = last.coverage
         } else {
             last = nil
             if current != 1 { try await driverTask.value.releasePageResources() }
             try Task.checkCancellation()
             let list = try autoreleasepool {
-                try Self.record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
-                                       annotations: annotations, displayZoom: zoom, excludingAnnotation: excluding, imageSource: imageSource), pixels: pixels)
+                let program = try PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
+                                              annotations: annotations, displayZoom: zoom, excludingAnnotation: excluding,
+                                              imageSource: imageSource, visiblePixels: window == bounds ? nil : window)
+                if program.omittedPathCount == 0 && program.omittedImageCount == 0 { window = bounds }
+                return try Self.record(program, pixels: pixels)
             }
             try Task.checkCancellation()
             scene = try await driverTask.value.compilePDF(list)
@@ -221,7 +227,7 @@ public actor PDFMetalDocument {
         let work = try await driverTask.value.prepare(scene, request: request)
         try Task.checkCancellation()
         if generation == current {
-            last = (key, scene)
+            last = (key, scene, window)
             prepared = work
         }
         return work
@@ -244,7 +250,9 @@ public actor PDFMetalDocument {
     private static func mosaicGrid(_ program: PageProgram, pixels: CGSize) throws -> CGSize? {
         let size = program.geometry.size
         let scale = CGSize(width: pixels.width / size.width, height: pixels.height / size.height)
-        var tiles = [CGRect]()
+        guard var tiles = program.omittedImageTiles,
+              tiles.allSatisfy({ $0.width * scale.width >= 1 && $0.height * scale.height >= 1 })
+        else { return nil }
         for command in program.commands {
             switch command {
             case .save, .restore: continue

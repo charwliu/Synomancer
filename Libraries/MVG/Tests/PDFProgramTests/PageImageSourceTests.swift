@@ -199,3 +199,97 @@ extension PageImageSourceTests {
         })
     }
 }
+
+extension PageImageSourceTests {
+    @MainActor func testEarlyVisibilityAndPan() async throws {
+        // Page space is 80 x 60, crop origin (8,10), device scale 16.
+        let encoded = stripes(2048, 1024)
+        let marker = String(repeating: "x", count: encoded.count)
+        let image = """
+        << /Type /XObject /Subtype /Image /Width 2048 /Height 1024 /BitsPerComponent 8
+        /ColorSpace /DeviceGray /Filter [/DCTDecode] /Length \(encoded.count) >>
+        stream
+        \(marker)
+        endstream
+        """
+        let curves = String(repeating: "60 40 m 66 65 70 30 82 50 c f\n", count: 2048)
+        let content = """
+        \(curves)
+        q 32 0 0 16 56 54 cm /M Do Q
+        q 10 42 18 25 re W n 1 0 0 rg 8 10 80 60 re f Q
+        0 0 1 RG 4 w 25 70 m 25 10 l S
+        """
+        var data = fixture(content, annotation: "/Resources << /XObject << /M 10 0 R >> >>", extraObjects: [image])
+        data.replaceSubrange(try XCTUnwrap(data.range(of: Data(marker.utf8))), with: encoded)
+        let size = CGSize(width: 1280, height: 960)
+        let left = CGRect(x: 0, y: 0, width: 256, height: 256)
+        let right = left.offsetBy(dx: 768, dy: 0)
+        try await PDFMetalDocument.waitForPrewarm()
+        let doc = try PDFMetalDocument(data: data)
+        let start = CACurrentMediaTime()
+        let first = try await doc.render(page: 1, pixels: size, region: left)
+        let ms = (CACurrentMediaTime() - start) * 1000
+        let peak = await doc.usage().peakGPUBytes
+        print("visibility stats first_ms=\(ms) peak=\(peak)")
+        let second = try await doc.render(page: 1, pixels: size, region: right)
+        let full = try await PDFMetalDocument(data: data).render(page: 1, pixels: size)
+        for (tile, rect) in [(first, left), (second, right)] {
+            var bytes = [UInt32](repeating: 0, count: 256 * 256)
+            var crop = bytes
+            tile.texture.getBytes(&bytes, bytesPerRow: 1024, from: MTLRegionMake2D(0, 0, 256, 256), mipmapLevel: 0)
+            full.texture.getBytes(&crop, bytesPerRow: 1024, from: MTLRegionMake2D(Int(rect.minX), 0, 256, 256), mipmapLevel: 0)
+            XCTAssertNil(bytes.indices.first { bytes[$0] != crop[$0] })
+            XCTAssertNil(bytes.indices.first { i in
+                let x = i % 256, y = i / 256
+                let expected: UInt32
+                if rect == left {
+                    expected = x >= 240 ? 0xff0000ff : (x >= 32 && y >= 48 ? 0xffff0000 : 0xffffffff)
+                } else {
+                    expected = x / 2 % 2 == 0 ? 0xffa0a0a0 : 0xff808080
+                }
+                return bytes[i] != expected
+            })
+        }
+        let source = try openReadingSource(data, password: nil)
+        let page = try XCTUnwrap(source.page(at: 1))
+        func program(_ region: CGRect?) throws -> PageProgram {
+            try PageProgram(page: page, geometry: PageGeometry(page), cache: PageFontCache(),
+                            pixels: size, visiblePixels: region)
+        }
+        let local = try program(left)
+        XCTAssertEqual(local.omittedImageCount, 1)
+        XCTAssertEqual(local.omittedPathCount, 2048)
+        XCTAssertTrue(local.resources.images.isEmpty)
+        let whole = try program(nil)
+        XCTAssertEqual(whole.resources.images.values.first?.bytes.count, 8 << 20)
+        XCTAssertEqual(whole.commands.count - local.commands.count, 2049)
+    }
+
+    @MainActor func testOffscreenMosaicPreservesFractionalSnap() async throws {
+        // The rightmost tile is not needed, but its frame completes the grid.
+        let content = """
+        q 26.6 0 0 60 8 10 cm /M Do Q
+        q 26.6 0 0 60 34.6 10 cm /M Do Q
+        q 26.8 0 0 60 61.2 10 cm /M Do Q
+        """
+        let image = """
+        << /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8
+        /ColorSpace /DeviceGray /Length 1 >>
+        stream
+        A
+        endstream
+        """
+        let data = fixture(content, annotation: "/Resources << /XObject << /M 10 0 R >> >>", extraObjects: [image])
+        let doc = try PDFMetalDocument(data: data)
+        let size = CGSize(width: 320, height: 240)
+        let region = CGRect(x: 80, y: 32, width: 64, height: 64)
+        let tile = try await doc.render(page: 1, pixels: size, region: region)
+        let whole = try await doc.render(page: 1, pixels: size)
+        var bytes = [UInt32](repeating: 0, count: 4096)
+        var crop = bytes
+        tile.texture.getBytes(&bytes, bytesPerRow: 256, from: MTLRegionMake2D(0, 0, 64, 64), mipmapLevel: 0)
+        whole.texture.getBytes(&crop, bytesPerRow: 256, from: MTLRegionMake2D(80, 32, 64, 64), mipmapLevel: 0)
+        XCTAssertNil(bytes.indices.first { bytes[$0] != crop[$0] })
+        XCTAssertTrue(bytes.allSatisfy { $0 == 0xff414141 })
+    }
+}

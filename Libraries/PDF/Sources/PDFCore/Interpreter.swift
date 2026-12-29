@@ -222,6 +222,26 @@ final class Interpreter {
     var profileBytes = 0
     var outlines = PageOutlines()
     var batches = [FontID: OutlineBatch]()
+    var visiblePage: CGRect?
+    var omittedImageTiles: [CGRect]? = []
+    var omittedPathCount = 0
+    var omittedImageCount = 0
+
+    // Page paths already include the CTM. Use control bounds (no flattening)
+    // and a conservative projection of the pen, including joins and caps.
+    private func outsideWindow(_ path: CGPath, stroke: Bool) -> Bool {
+        guard let visiblePage, !path.isEmpty else { return false }
+        var box = path.boundingBox
+        if stroke {
+            guard state.width > 0, !state.adjustStroke else { return false }
+            let t = state.ctm
+            let radius = state.width * (state.join == .miter ? max(2, state.miter) : 2)
+            box = box.insetBy(dx: -radius * hypot(t.a, t.c), dy: -radius * hypot(t.b, t.d))
+        }
+        return box.minX > visiblePage.maxX || box.maxX < visiblePage.minX ||
+            box.minY > visiblePage.maxY || box.maxY < visiblePage.minY
+    }
+
     var imageSource: PageImageSource?
     let cache: PageFontCache
     let page: CGPDFPage
@@ -689,9 +709,17 @@ final class Interpreter {
                     }
                     pendingPathUnits = 0
                     if op.hasPrefix("b") || op == "s" { path.closeSubpath() }
-                    let elements = try GraphicsCG.path(path)
                     let stroke = state.strokeSpace.marks && !op.lowercased().hasPrefix("f")
                     let fill = state.fillSpace.marks && op.lowercased() != "s"
+                    // W/W* must survive even when the corresponding paint is outside.
+                    if visiblePage != nil, depth == 0, clip == nil, !state.insideKnockout,
+                       state.softMask == nil, maskDepth == 0, outsideWindow(path, stroke: stroke) {
+                        omittedPathCount += 1
+                        omittedImageTiles = nil
+                        path = CGMutablePath()
+                        break
+                    }
+                    let elements = try GraphicsCG.path(path)
                     if hiddenAt == nil, op != "n", !elements.isEmpty, fill || stroke {
                         let pen = stroke ? try strokeStyle() : nil
                         let rule: FillRule = op.hasSuffix("*") ? .evenOdd : .nonZero
@@ -944,6 +972,21 @@ final class Interpreter {
                             if state.fillPattern != nil { throw PDFUnsupported("pattern stencil") }
                             if !state.fillSpace.marks { break }
                         } else if isNonmarkingSeparation(list(info, "ColorSpace")) { break }
+                        if let visiblePage, depth == 0, maskDepth == 0, !state.insideKnockout,
+                           state.softMask == nil, mask == 0, case .solid(let color) = state.fill {
+                            let t = state.ctm
+                            let box = CGRect(x: 0, y: 0, width: 1, height: 1).applying(t)
+                            if !box.intersects(visiblePage) {
+                                omittedImageCount += 1
+                                if t.a > 0, t.d < 0, t.b == 0, t.c == 0, color.components.w == 1,
+                                   state.effectiveBlend == .normal {
+                                    omittedImageTiles?.append(box)
+                                } else {
+                                    omittedImageTiles = nil
+                                }
+                                break
+                            }
+                        }
                         recordImage()
                         if depth == 0 { corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm)) }
                     }

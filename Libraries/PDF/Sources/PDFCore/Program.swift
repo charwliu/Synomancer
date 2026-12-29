@@ -107,6 +107,10 @@ struct TextClipGlyph: Sendable {
 public struct PageProgram: Sendable {
     /// Visible appearance footprints in page coordinates, keyed by the original Annots slot.
     @_spi(PDFRendering) public private(set) var appearanceBounds: [Int: CGRect] = [:]
+    // Preserve page-wide mosaic recognition even when image pixels are omitted.
+    @_spi(PDFRendering) public private(set) var omittedImageTiles: [CGRect]? = []
+    @_spi(PDFRendering) public private(set) var omittedPathCount = 0
+    @_spi(PDFRendering) public private(set) var omittedImageCount = 0
     public let spans: [PageSpan]
     public let geometry: PageGeometry
     public let masks: [PDFSoftMask]
@@ -122,20 +126,28 @@ public struct PageProgram: Sendable {
 
     @_spi(PDFRendering) public init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
                  annotations: AnnotationMode = .screen, displayZoom: CGFloat? = nil, appearancesOnly: Bool = false,
-                 excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil) throws {
+                 excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
+                 visiblePixels: CGRect? = nil) throws {
         try self.init(page: page, geometry: geometry, cache: cache, pixels: pixels, annotations: annotations,
                       displayZoom: displayZoom, redactionCuts: [], appearancesOnly: appearancesOnly,
-                      excludingAnnotation: excludingAnnotation, onlyAnnotation: onlyAnnotation, imageSource: imageSource)
+                      excludingAnnotation: excludingAnnotation, onlyAnnotation: onlyAnnotation,
+                      imageSource: imageSource, visiblePixels: visiblePixels)
     }
 
     init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
          annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
-         excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil) throws {
+         excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil, imageSource: PageImageSource? = nil,
+         visiblePixels: CGRect? = nil) throws {
         self.geometry = geometry
         let d = try require(page.dictionary)
         let hasAnnotations = annotations != .omitted && has(d, "Annots")
         let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts,
-                                        printing: annotations == .print, isolateBody: hasAnnotations, displayZoom: displayZoom, skipBody: appearancesOnly, imageSource: imageSource)
+                                        printing: annotations == .print, isolateBody: hasAnnotations, displayZoom: displayZoom,
+                                        skipBody: appearancesOnly, imageSource: imageSource, visiblePixels: visiblePixels)
+        omittedImageTiles = engine.omittedImageTiles
+        omittedPathCount = engine.omittedPathCount
+        omittedImageCount = engine.omittedImageCount
+        engine.visiblePage = nil
         if hasAnnotations {
             appearanceBounds = try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
                                    defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
@@ -184,7 +196,7 @@ public struct PageProgram: Sendable {
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
                           movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
                           printing: Bool = false, isolateBody: Bool = false, displayZoom: CGFloat? = nil, skipBody: Bool = false,
-                          imageSource: PageImageSource? = nil) throws -> Interpreter {
+                          imageSource: PageImageSource? = nil, visiblePixels: CGRect? = nil) throws -> Interpreter {
         let d = try require(page.dictionary)
         var parent: Dict? = d
         for _ in 0..<64 {
@@ -197,6 +209,11 @@ public struct PageProgram: Sendable {
                 CGSize(width: $0.width / geometry.size.width, height: $0.height / geometry.size.height)
             }, printing: printing, displayZoom: displayZoom)
         engine.imageSource = imageSource
+        if let visiblePixels, let scale = engine.scale, !printing, scale.width > 0, scale.height > 0 {
+            // Keep an antialiasing and snapping guard in device pixels.
+            engine.visiblePage = visiblePixels.insetBy(dx: -2, dy: -2)
+                .applying(CGAffineTransform(scaleX: 1 / scale.width, y: 1 / scale.height))
+        }
         engine.redactionCuts = redactionCuts
         engine.reading = reading
         engine.corrections = corrections

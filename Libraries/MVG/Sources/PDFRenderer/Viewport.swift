@@ -100,7 +100,7 @@ extension PDFMetalDocument {
                 }
                 let work = try await preparePage(page: page, box: box, rotation: rotation,
                                                  pixels: pixels, region: region,
-                                                 annotations: .screen, displayZoom: nil)
+                                                 annotations: .screen, displayZoom: nil, coverage: area)
                 group.addTask { try await self.submit(work) }
                 inFlight += 1
             }
