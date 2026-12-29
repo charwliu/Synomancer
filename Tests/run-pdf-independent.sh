@@ -782,6 +782,22 @@ content = b" ".join(decoded(path, ref) for ref in page["contents"])
 assert b"<FFFFFFFF00020000000041>" in content and b"<814141>" in content
 print("Verified mixed 1-4 byte CMaps and edited TJ source bytes")
 
+for stem, expected, mirrors in (("neighbors", "AEC😀", 3), ("neighbors-again", "DBC😀", 2), ("short", "AB", 1)):
+    path = Path(sys.argv[1]) / f"wide-{stem}.pdf"
+    doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))
+    page, = doc["pages"]
+    content = b" ".join(decoded(path, ref) for ref in page["contents"])
+    assert content.count(b"/SynomancerText 1") == mirrors, (path, content)
+    if stem.startswith("neighbors"):
+        assert content.count(b"% adjacent\n[<000041> 25 <FFFFFFFF>] TJ") == 1, content
+    if shutil.which("pdftotext"):
+        result = subprocess.run(["pdftotext", "-enc", "UTF-8", str(path), "-"], check=True, capture_output=True)
+        assert result.stdout.strip() == expected.encode("utf-8"), (path, result.stdout)
+        if result.stderr:
+            assert set(result.stderr.splitlines()) == {b"Syntax Warning: Invalid entry in bfchar block in ToUnicode CMap"}, result.stderr
+            print(path.name, "Poppler diagnostics:", len(result.stderr.splitlines()), result.stderr.splitlines()[0])
+print("Verified adjacent 1-4 byte text, leading-zero collisions and repeated edits")
+
 # Check the encoded page string and inherited maps independently. The
 # inherited sample deliberately reassigns U+20087 to the CID for U+4E2D.
 for name, codes in (("UniGB-UTF8-H", b"E69687F0A08287"), ("UniGB-UTF16-V", b"6587D840DC87"),

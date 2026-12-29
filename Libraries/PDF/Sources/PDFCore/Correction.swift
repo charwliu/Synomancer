@@ -23,6 +23,7 @@ final class CorrectionIndex {
     struct Run {
         let bytes: Range<Int>
         let start: Int
+        let mirrored: Bool
         let resource: FontResource
         let font: PageFont
         let operand: Operand
@@ -38,7 +39,7 @@ final class CorrectionIndex {
     var source = Data()
 
     func record(_ operand: Operand, resource: FontResource, font: PageFont, bytes: Range<Int>, start: Int,
-                size: CGFloat, spacing: CGFloat, word: CGFloat, horizontal: CGFloat) {
+                mirrored: Bool = false, size: CGFloat, spacing: CGFloat, word: CGFloat, horizontal: CGFloat) {
         let items: [Operand]
         if case .array(let parts) = operand { items = parts } else { items = [operand] }
         var codes = [Int]()
@@ -56,8 +57,37 @@ final class CorrectionIndex {
             }
         }
         guard !codes.isEmpty, String(characters).count == codes.count else { return }
-        runs.append(.init(bytes: bytes, start: start, resource: resource, font: font, operand: operand, codes: codes, characters: characters,
+        runs.append(.init(bytes: bytes, start: start, mirrored: mirrored, resource: resource, font: font, operand: operand, codes: codes, characters: characters,
                           size: size, spacing: spacing, word: word, horizontal: horizontal))
+    }
+
+    // A flattened map applies to all uses of the edited font. Keep the
+    // original Tj/TJ bytes for adjacent runs, including comments and kerning.
+    func rewriting(_ replacements: [Int: Data]) throws -> Data {
+        let resources = Set(replacements.keys.map { runs[$0].resource })
+        let fonts = Set(replacements.keys.map { ObjectIdentifier(runs[$0].font) })
+        var content = Data()
+        var cursor = 0
+        for (id, run) in runs.enumerated() {
+            if id.isMultiple(of: 256) { try Task.checkCancellation() }
+            let replacement = replacements[id]
+            if replacement == nil {
+                guard !run.mirrored, resources.contains(run.resource) || fonts.contains(ObjectIdentifier(run.font)),
+                      run.needsMirror(run.codes) else { continue }
+            }
+            content.append(source[cursor..<run.bytes.lowerBound])
+            if let replacement {
+                content.append(replacement)
+            } else {
+                content.append(contentsOf: run.mirrorStart(String(run.characters)).utf8)
+                content.append(source[run.bytes])
+                content.append(contentsOf: "\nEMC\n".utf8)
+            }
+            cursor = run.bytes.upperBound
+            guard content.count <= 32 << 20 else { throw PDFUnsupported("content budget") }
+        }
+        content.append(source[cursor...])
+        return content
     }
 
     func alphabet(_ run: Run) -> ([Character: Int], Set<Character>) {
@@ -169,8 +199,8 @@ extension PDFEditingDocument {
             throw PDFUnsupported("body target")
         }
         let run = index.runs[target.id]
-        var content = index.source
-        content.replaceSubrange(run.bytes, with: try index.fixedCommand(run, with: text, alphabet: index.alphabet(run)))
+        let command = try index.fixedCommand(run, with: text, alphabet: index.alphabet(run))
+        let content = try index.rewriting([target.id: command])
         let patch = try store.editedFontResources(target.page, repairCFF: index.allowsCFFRepair, runs: [run])
         let candidate = try store.replacingPageStream(target.page, content: content, patch: patch)
         let reopened = try Self.open(candidate)
@@ -201,13 +231,22 @@ private extension ReadingGlyph {
 }
 
 extension CorrectionIndex.Run {
-    /// Some extractors truncate source codes above two bytes in an embedded
-    /// ToUnicode map. Keep the original font, bytes and positioning intact.
-    func display(_ command: String, text: String, codes: [Int]) -> String {
-        guard let encoding = font.cidEncoding, encoding.collection == nil || encoding.inherited || font.inheritedUnicode,
-              codes.contains(where: { CIDEncoding.width($0) > 2 }) else { return "\n\(command)\n" }
+    func needsMirror(_ codes: [Int]) -> Bool {
+        guard let encoding = font.cidEncoding, encoding.collection == nil || encoding.inherited || font.inheritedUnicode
+        else { return false }
+        return codes.contains { code in
+            CIDEncoding.width(code) > 2 || CIDEncoding.ambiguous(code, in: font.unicode ?? [:])
+        }
+    }
+
+    func mirrorStart(_ text: String) -> String {
         let hex = text.utf16.map { String(format: "%04X", $0) }.joined()
-        return "\n/Span << /SynomancerText 1 /ActualText <FEFF\(hex)> >> BDC\n\(command)\nEMC\n"
+        return "\n/Span << /SynomancerText 1 /ActualText <FEFF\(hex)> >> BDC\n"
+    }
+
+    func display(_ command: String, text: String, codes: [Int]) -> String {
+        guard needsMirror(codes) else { return "\n\(command)\n" }
+        return mirrorStart(text) + command + "\nEMC\n"
     }
 
     /// Distances are in thousandths of an em, before the horizontal scale.
@@ -294,8 +333,8 @@ extension PDFEditingDocument {
         var alphabets = [ObjectIdentifier: ([Character: Int], Set<Character>)]()
         var expected = [(text: String?, original: Int?)]()
         var changedInk = Set<Int>()
-        var content = Data()
-        var cursor = 0, glyph = 0
+        var replacements = [Int: Data]()
+        var glyph = 0
         func preserve(to end: Int) {
             for i in glyph..<end { expected.append((before[i].text, i)) }
         }
@@ -309,10 +348,7 @@ extension PDFEditingDocument {
             if alphabets[key] == nil { alphabets[key] = index.alphabet(run) }
             let alphabet = try require(alphabets[key])
             let fixed = try? index.fixedCommand(run, with: edit.text, alphabet: alphabet)
-            let replacement = try fixed ?? run.replacement(edit.text, alphabet: alphabet)
-            content.append(index.source[cursor..<run.bytes.lowerBound])
-            content.append(replacement)
-            cursor = run.bytes.upperBound
+            replacements[edit.run.id] = try fixed ?? run.replacement(edit.text, alphabet: alphabet)
             preserve(to: run.start)
             for (i, character) in edit.text.enumerated() {
                 if fixed != nil, run.font.type3?.glyphBounds == .zero, run.characters[i] != character {
@@ -323,7 +359,7 @@ extension PDFEditingDocument {
             glyph = run.start + run.codes.count
             guard expected.count <= 50_000 else { throw PDFUnsupported("text edit glyph budget") }
         }
-        content.append(index.source[cursor...])
+        let content = try index.rewriting(replacements)
         preserve(to: before.count)
         let patch = try store.editedFontResources(page, repairCFF: index.allowsCFFRepair,
                                                   runs: edits.map { index.runs[$0.run.id] })

@@ -3,7 +3,7 @@ import Foundation
 import GraphicsCore
 import GraphicsCoreCG
 
-struct FontResource {
+struct FontResource: Hashable {
     enum Kind: String { case font = "Font", graphicsState = "ExtGState" }
     let kind: Kind
     let name: String
@@ -754,7 +754,7 @@ final class Interpreter {
                             spans[index] = PageSpan(tag: "Span", mcid: nil, actualText: nil, glyphRange: range)
                             if depth == 0, state.affectsPage, state.size > 0, state.horizontal != 0 {
                                 corrections?.record(operand, resource: state.fontResource, font: font,
-                                    bytes: pending.start..<lexer.i, start: range.lowerBound, size: state.size,
+                                    bytes: pending.start..<lexer.i, start: range.lowerBound, mirrored: true, size: state.size,
                                     spacing: state.spacing, word: state.word, horizontal: state.horizontal)
                             }
                         }

@@ -2767,7 +2767,45 @@ final class ProgramTests: XCTestCase {
         try await reopened.correct(XCTUnwrap(third.first), text: "AB")
         let narrow = await reopened.data
         XCTAssertEqual(try PDFReadingSnapshot(data: narrow).text(1).text, "AB")
-        XCTAssertFalse(try program(narrow).spans.contains { $0.actualText != nil })
+        // One-byte 41 conflicts with three-byte 000041 even though the
+        // replacement itself contains only one- and two-byte codes.
+        XCTAssertEqual(try program(narrow).spans.compactMap(\.actualText), [Data([254, 255, 0, 65, 0, 66])])
+        let noConflict = try await reopened.bodyRuns(page: 1)
+        try await reopened.correct(XCTUnwrap(noConflict.first), text: "BB")
+        let unwrapped = await reopened.data
+        XCTAssertFalse(try program(unwrapped).spans.contains { $0.actualText != nil })
+
+        let fragments = sample("<41> Tj <8141> Tj % adjacent\n[<000041> 25 <FFFFFFFF>] TJ")
+        let fragmented = try PDFEditingDocument(data: fragments)
+        let pieces = try await fragmented.bodyRuns(page: 1)
+        XCTAssertEqual(pieces.map(\.text), ["A", "B", "C😀"])
+        try await fragmented.correct(pieces[1], text: "E")
+        let firstSave = await fragmented.data
+        let firstPage = try PDFReadingSnapshot(data: firstSave).text(1)
+        XCTAssertEqual(firstPage.text, "AEC😀")
+        XCTAssertEqual(firstPage.clusters.count, 4)
+        XCTAssertEqual(try program(firstSave).spans.compactMap(\.actualText).count, 3)
+        let again = try PDFEditingDocument(data: firstSave)
+        let next = try await again.bodyRuns(page: 1)
+        XCTAssertEqual(next.map(\.text), ["A", "E", "C😀"])
+        try await again.replaceBodyText([(next[1], "B"), (next[0], "D")])
+        let secondSave = await again.data
+        XCTAssertEqual(try program(secondSave).spans.compactMap(\.actualText).count, 2)
+        let finalRuns = try await again.bodyRuns(page: 1)
+        XCTAssertEqual(finalRuns.map(\.text), ["D", "B", "C😀"])
+        let matches = try await PDFReadingDocument(data: secondSave).find("DBC😀")
+        XCTAssertEqual(matches.count, 1)
+        for (data, expected) in [(firstSave, "4100020000000041FFFFFFFF"), (secondSave, "0001FFFF8141000041FFFFFFFF")] {
+            let actual = try program(data)
+            let control = try program(sample("[<\(expected.dropLast(8))> 25 <FFFFFFFF>] TJ"))
+            XCTAssertEqual(actual.glyphs.map(\.transform), control.glyphs.map(\.transform))
+            XCTAssertEqual(actual.glyphs.map(\.id), control.glyphs.map(\.id))
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            for (name, data) in [("neighbors", firstSave), ("neighbors-again", secondSave), ("short", narrow)] {
+                try data.write(to: URL(fileURLWithPath: dir).appendingPathComponent("wide-\(name).pdf"))
+            }
+        }
         for content in [
             "/Span << /ActualText <FEFF0043> >> BDC <000041> Tj EMC",
             "/Span << /SynomancerText 1 /ActualText <FEFF0041> >> BDC <000041> Tj EMC",

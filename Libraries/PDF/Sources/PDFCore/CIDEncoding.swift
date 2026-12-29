@@ -16,6 +16,17 @@ struct CIDEncoding {
 
     static func raw(_ key: Int) -> Int { key - tags[width(key)] }
 
+    // Some extractors discard leading zero bytes in ToUnicode keys.
+    // Test the other possible widths without scanning the entire map.
+    static func ambiguous(_ code: Int, in values: [Int: String]) -> Bool {
+        let value = raw(code)
+        for width in 1...4 where value < (1 << (8 * width)) {
+            let other = tags[width] + value
+            if other != code, let text = values[other], text != values[code] { return true }
+        }
+        return false
+    }
+
     private(set) var cids = [Int: Int]()
     struct NotDef {
         let range: ClosedRange<Int>
