@@ -556,12 +556,12 @@ public final class PDFDocument: NSObject, NSCopying {
 
     public func selection(from first: PDFPage, at start: CGPoint, to last: PDFPage, at end: CGPoint) -> PDFSelection? {
         guard first.document === self, last.document === self,
-              let a = first.clusterRange(at: start), let b = last.clusterRange(at: end) else { return nil }
-        // A point identifies a whole glyph cluster, including ligatures and surrogate pairs.
-        if (first.index, a.location) > (last.index, b.location) {
-            return selection(from: last, atCharacterIndex: b.location, to: first, atCharacterIndex: NSMaxRange(a) - 1)
+              let a = first.clusterRange(at: start, snapping: true),
+              let b = last.clusterRange(at: end, snapping: true) else { return nil }
+        if (first.index, a.location, a.length) > (last.index, b.location, b.length) {
+            return selection(first: last, lowerBound: b.location, last: first, upperBound: NSMaxRange(a))
         }
-        return selection(from: first, atCharacterIndex: a.location, to: last, atCharacterIndex: NSMaxRange(b) - 1)
+        return selection(first: first, lowerBound: a.location, last: last, upperBound: NSMaxRange(b))
     }
 
     public func selection(from first: PDFPage, atCharacterIndex start: Int,
@@ -571,14 +571,18 @@ public final class PDFDocument: NSObject, NSCopying {
         if (first.index, start) > (last.index, end) {
             return selection(from: last, atCharacterIndex: end, to: first, atCharacterIndex: start)
         }
+        return selection(first: first, lowerBound: start, last: last, upperBound: end + 1)
+    }
+
+    private func selection(first: PDFPage, lowerBound: Int, last: PDFPage, upperBound: Int) -> PDFSelection? {
         var parts = [PDFSelection.Part]()
         for i in first.index...last.index {
             guard let page = page(at: i), let text = page.string else { return nil }
-            let lower = i == first.index ? start : 0
-            let upper = i == last.index ? end + 1 : text.utf16.count
+            let lower = i == first.index ? lowerBound : 0
+            let upper = i == last.index ? upperBound : text.utf16.count
             if lower < upper { parts.append(.init(page: page, range: NSRange(location: lower, length: upper - lower))) }
         }
-        return PDFSelection(parts)
+        return parts.isEmpty ? nil : PDFSelection(parts)
     }
 
     private var reportingWrite = false

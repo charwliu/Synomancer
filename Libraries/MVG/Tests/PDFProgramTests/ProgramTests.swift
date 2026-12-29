@@ -9130,6 +9130,26 @@ final class ProgramTests: XCTestCase {
         XCTAssertNotNil(text.attribute(.font, at: 2, effectiveRange: nil))
     }
 
+    func testMarginDragUsesLineBoundariesWithoutChangingHitTesting() throws {
+        let stream = "BT /G 10 Tf 16 50 Td (ABC) Tj 0 -25 Td (ABCDEFGH) Tj ET"
+        for angle in [0, 90, 180, 270] {
+            let doc = try XCTUnwrap(PDFDocument(data: fixture(stream, rotation: angle, second: stream, baseFont: "Helvetica")))
+            let first = try XCTUnwrap(doc.page(at: 0))
+            let last = try XCTUnwrap(doc.page(at: 1))
+            let leading = CGPoint(x: 9, y: 52), trailing = CGPoint(x: 85, y: 52)
+            let bottom = CGPoint(x: 85, y: 27)
+            XCTAssertEqual(first.characterIndex(at: trailing), NSNotFound)
+            XCTAssertNil(first.selectionForWord(at: trailing))
+            XCTAssertNil(doc.selection(from: first, at: trailing, to: first, at: trailing))
+            XCTAssertEqual(doc.selection(from: first, at: leading, to: first, at: trailing)?.string, "ABC")
+            XCTAssertEqual(doc.selection(from: first, at: trailing, to: first, at: leading)?.string, "ABC")
+            XCTAssertEqual(doc.selection(from: first, at: leading, to: first, at: bottom)?.string, first.string)
+            XCTAssertEqual(doc.selection(from: first, at: leading, to: last, at: trailing)?.string, first.string! + "\nABC")
+            XCTAssertEqual(doc.selection(from: last, at: trailing, to: first, at: leading)?.string, first.string! + "\nABC")
+            XCTAssertNil(doc.selection(from: first, at: CGPoint(x: CGFloat.nan, y: 0), to: last, at: leading))
+        }
+    }
+
     func testPointSelectionPreservesWholeClustersInBothDirections() throws {
         let firstText = "BT /G 10 Tf 16 45 Td /Span << /ActualText <FEFF00660069> >> BDC (A) Tj EMC ET"
         let lastText = "BT /G 10 Tf 16 35 Td /Span << /ActualText <FEFFD83DDE00> >> BDC (B) Tj EMC ET"

@@ -676,9 +676,8 @@ private final class PDFScroller: UIScrollView {
 
     private func extendSelection(to point: CGPoint) {
         guard !isInMarkupMode, let (first, start) = selectionAnchor,
-              let page = page(for: point, nearest: true), let document, document.allowsCopying,
-              let match = document.selection(from: first, at: start, to: page, at: convert(point, to: page)) else { return }
-        currentSelection = match
+              let page = page(for: point, nearest: true), let document, document.allowsCopying else { return }
+        currentSelection = document.selection(from: first, at: start, to: page, at: convert(point, to: page))
     }
 
     #if os(macOS)
@@ -725,7 +724,9 @@ private final class PDFScroller: UIScrollView {
         }
     }
     public var highlightedSelections: [PDFSelection]? { didSet { surface.invalidate(viewport) } }
-    open func setCurrentSelection(_ selection: PDFSelection?, animate: Bool) { currentSelection = selection }
+    open func setCurrentSelection(_ selection: PDFSelection?, animate: Bool) {
+        currentSelection = selection?.copy() as? PDFSelection
+    }
     open func clearSelection() { currentSelection = nil }
     @objc open func scrollSelectionToVisible(_ sender: Any?) { if let selection = currentSelection { go(to: selection) } }
     #if os(macOS)
@@ -757,6 +758,8 @@ private final class PDFScroller: UIScrollView {
     @objc(drawPagePost:toContext:) open func drawPagePost(_ page: PDFPage, to context: CGContext) {
         let selections = (highlightedSelections ?? []) + (currentSelection.map { [$0] } ?? [])
         for selection in selections {
+            let fill = selection.color ?? PDFAnnotationColor.systemBlue.withAlphaComponent(0.3)
+            guard fill.cgColor.alpha > 0 else { continue }
             let quads = selection.highlightQuads(on: page)
             guard !quads.isEmpty else { continue }
             let path = CGMutablePath()
@@ -764,7 +767,7 @@ private final class PDFScroller: UIScrollView {
                 path.addLines(between: quad.vertices.map { convert(CGPoint(x: $0.x, y: $0.y), from: page) })
                 path.closeSubpath()
             }
-            context.setFillColor((selection.color ?? .systemBlue).withAlphaComponent(0.3).cgColor)
+            context.setFillColor(fill.cgColor)
             context.addPath(path)
             context.fillPath()
         }

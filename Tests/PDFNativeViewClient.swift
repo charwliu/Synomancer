@@ -215,6 +215,42 @@ extension Overlays: PDFPageOverlayViewProvider {}
         }
     }
 
+    @MainActor static func checkSelectionOwnership(_ view: PDFView, _ page: PDFPage) {
+        let original = page.selection(for: NSRange(location: 0, length: 1))!
+        view.setCurrentSelection(original, animate: false)
+        let live = view.currentSelection!
+        precondition(live !== original && live.string == original.string)
+        live.color = .clear
+        precondition(view.currentSelection === live && original.color == nil)
+        view.currentSelection = original
+        precondition(view.currentSelection === original)
+        view.highlightedSelections = [original]
+        precondition(view.highlightedSelections?.first === original)
+        view.highlightedSelections = nil
+        view.clearSelection()
+    }
+
+    #if !REFERENCE_PDFKIT
+    @MainActor static func checkSelectionAlpha(_ view: PDFView, _ page: PDFPage) {
+        let original = page.selection(for: NSRange(location: 0, length: 1))!
+        let box = view.convert(original.bounds(for: page), from: page)
+        let ctx = CGContext(data: nil, width: 128, height: 128, bitsPerComponent: 8, bytesPerRow: 512,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.translateBy(x: 64 - box.midX, y: 64 - box.midY)
+        let bytes = ctx.data!.assumingMemoryBound(to: UInt8.self)
+        func maximumAlpha() -> UInt8 {
+            view.drawPagePost(page, to: ctx)
+            return stride(from: 3, to: 128 * 512, by: 4).map { bytes[$0] }.max()!
+        }
+        view.setCurrentSelection(original, animate: false)
+        view.currentSelection?.color = .clear
+        precondition(maximumAlpha() == 0)
+        view.currentSelection?.color = NSColor.systemYellow.withAlphaComponent(0.45)
+        precondition(maximumAlpha() == 115)
+        view.clearSelection()
+    }
+    #endif
+
     @MainActor static func checkRows() {
         let source = PDFDocument()
         for (i, width) in [110, 150, 210, 240, 130].enumerated() {
@@ -281,6 +317,10 @@ extension Overlays: PDFPageOverlayViewProvider {}
         }
         for sample in samples {
             view.document = sample
+            checkSelectionOwnership(view, sample.page(at: 0)!)
+            #if !REFERENCE_PDFKIT
+            checkSelectionAlpha(view, sample.page(at: 0)!)
+            #endif
             for mode: PDFDisplayMode in [.singlePage, .singlePageContinuous, .twoUp, .twoUpContinuous] {
                 view.displayMode = mode
                 view.scaleFactor = 1.25
@@ -446,7 +486,8 @@ extension Overlays: PDFPageOverlayViewProvider {}
             let selection = page.selection(for: NSRange(location: 0, length: 1))!
             view.setCurrentSelection(selection, animate: false)
             view.scrollSelectionToVisible(nil)
-            precondition(view.currentSelection === selection)
+            precondition(view.currentSelection !== selection && view.currentSelection?.string == selection.string)
+            precondition(view.currentSelection?.range(at: 0, on: page) == selection.range(at: 0, on: page))
             view.clearSelection()
             precondition(view.currentSelection == nil)
             for i in 0..<min(10, sample.pageCount) {

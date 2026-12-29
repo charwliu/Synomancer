@@ -318,16 +318,39 @@ extension PDFPage {
         clusterRange(at: point)?.location ?? NSNotFound
     }
 
-    func clusterRange(at point: CGPoint) -> NSRange? {
+    // Exact hits cover a whole cluster. A drag in the margin instead returns
+    // the nearest insertion boundary, without changing characterIndex(at:).
+    func clusterRange(at point: CGPoint, snapping: Bool = false) -> NSRange? {
         guard point.x.isFinite, point.y.isFinite, let text = try? readingPage(),
               let map = try? reader.geometry(index + 1).userToPage else { return nil }
         let p = point.applying(map)
         var result: NSRange?
+        var best = (1, CGFloat.infinity)
         text.visitClusters { range, cluster in
-            guard cluster.quads.contains(where: { $0.distance(to: p) == 0 }) else { return true }
-            result = range
-            return false
+            for quad in cluster.quads {
+                let distance = quad.distance(to: p)
+                if distance == 0 {
+                    result = range
+                    return false
+                }
+                guard snapping else { continue }
+                // Prefer a glyph on the drag's line over a closer glyph from
+                // another line. Use the actual baseline, including vertical text.
+                let a = quad.topLeft, b = quad.topRight, c = quad.bottomLeft
+                let dx = b.x - a.x, dy = b.y - a.y
+                let cross = dx * (c.y - a.y) - dy * (c.x - a.x)
+                guard abs(cross) > 1e-10 else { continue }
+                let across = (dx * (p.y - a.y) - dy * (p.x - a.x)) / cross
+                let rank = ((0...1).contains(across) ? 0 : 1, distance)
+                guard rank < best else { continue }
+                best = rank
+                let along = ((p.x - a.x) * (c.y - a.y) - (p.y - a.y) * (c.x - a.x)) / cross
+                let index = along < 0.5 ? range.location : NSMaxRange(range)
+                result = NSRange(location: index, length: 0)
+            }
+            return true
         }
+        if snapping && text.text.isEmpty { return NSRange(location: 0, length: 0) }
         return result
     }
 
