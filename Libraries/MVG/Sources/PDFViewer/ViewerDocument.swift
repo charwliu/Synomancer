@@ -329,6 +329,18 @@ struct ViewerRevision: Sendable {
     var displayPage = 1
     var inlineText = false
     var movingAnnotation = false
+
+    // A repeated page tap should reveal the same row again. Refreshing
+    // the annotation after an autosave must not trigger another scroll.
+    var annotationTap = 0
+    var selectedAnnotationID: String? {
+        if let draft = inlineEdit.draft {
+            return draft.original.map { "\(draft.page):\($0.id)" }
+        }
+        guard let (page, item) = active, item.field == nil, item.kind != "Link" else { return nil }
+        return "\(page):\(item.id)"
+    }
+
     var active: (Int, PDFReadingAnnotation)? {
         didSet { if active == nil { inlineText = false } }
     }

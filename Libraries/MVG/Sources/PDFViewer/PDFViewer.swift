@@ -1011,7 +1011,8 @@ private struct ViewerScroll: Equatable {
                     viewer.renderButton = renderer
                     guard let tools else { return AnyView(EmptyView()) }
                     return AnyView(viewer.actionBar(tools, revision, vertical: vertical))
-                }, properties: properties, editingProperties: editingProperties || inspector != nil || floatingTarget != nil,
+                }, properties: properties.map { AnyView($0.id(model.selectedAnnotationID)) },
+                editingProperties: editingProperties || inspector != nil || floatingTarget != nil,
                 allowsPageInteraction: model.inlineEdit.draft != nil || movableSelection || floatingTarget != nil, document: document, isFinding: finding, sidebar: $sidebar,
                 panel: $panel, hasBookmarks: bookmarks != nil,
                 panelContent: { AnyView(panelContent(revision, section: $0, didNavigate: $1)) }

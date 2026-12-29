@@ -158,6 +158,7 @@ struct ViewerPage: View {
         guard model.current?.id == revision.id, !model.operation, hitKey == layerKey else { return }
         model.dragTask?.cancel()
         model.selection = []
+        if item.field == nil && item.kind != "Link" { model.annotationTap &+= 1 }
         if inlineEnabled, item.textStyle != nil, item.supportsEditing, revision.canEditPages {
             model.active = nil
             model.inlineEdit.bodyMode = false

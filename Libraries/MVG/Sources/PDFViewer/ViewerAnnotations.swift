@@ -122,6 +122,20 @@ struct ViewerAnnotations: View {
         let width: CGFloat?
     }
 
+    private struct Reveal: Equatable {
+        let id: String
+        let tap: Int
+    }
+
+    private var reveal: Reveal? {
+        guard !isSelectingAnnotations, let id = model.selectedAnnotationID else { return nil }
+        return Reveal(id: id, tap: model.annotationTap)
+    }
+
+    // A page selection can reveal one filtered-out item without clearing the
+    // search. As soon as the user edits a filter, respect the new results.
+    @State private var filteredSelection: Reveal?
+
     private struct Deletion {
         let request: Key
         let marks: [Mark]
@@ -236,35 +250,7 @@ struct ViewerAnnotations: View {
                     Label("Could not read annotations on \(unavailable.count) pages.", systemImage: "exclamationmark.triangle")
                         .font(.caption).foregroundStyle(.secondary).padding(8)
                 }
-                if !pages.contains(where: { page in page.entries.contains { matches($0) } }) {
-                    Text("No annotations").font(.callout).foregroundStyle(.secondary).padding()
-                }
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 9) {
-                        ForEach(pages) { page in
-                            let rows = page.entries.filter(matches)
-                            if !rows.isEmpty {
-                                Text(verbatim: revision.numbering.title(page.id))
-                                    .font(.caption.bold()).foregroundStyle(.secondary)
-                                ForEach(rows) { mark in
-                                    VStack(alignment: .leading, spacing: 5) {
-                                        row(mark)
-                                        if inlineEnabled && !isSelectingAnnotations &&
-                                            (mark.item.supportsEditing || !mark.item.reviewHistory.isEmpty) {
-                                            AnnotationDiscussion(item: mark.item, writable: mark.item.supportsEditing && revision.canEditPages) { action in
-                                                guard canManageAnnotations else { return }
-                                                model.edit([PDFEdit(page: mark.page, action: action)], autosave: true)
-                                            }
-                                            .id(page.generation)
-                                            .disabled(!canManageAnnotations && revision.canEditPages)
-                                            .padding(.horizontal, 8)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }.padding(10)
-                }
+                annotationList
             }
         }
         .task(id: request) { await load(request) }
@@ -279,6 +265,78 @@ struct ViewerAnnotations: View {
         } message: { deletion in
             if deletion.isEntireDocument { Text("Remove all editable annotations in this document?") }
             else { Text("Remove the selected annotations?") }
+        }
+    }
+
+    private struct Row: Identifiable {
+        let id: String
+        let pageIndex, entryIndex: Int
+        let startsPage: Bool
+    }
+
+    // A single lazy child per scroll target, including its optional heading.
+    // Retain only indices into this render's snapshot, not copies of all marks.
+    private func visibleRows(in snapshot: [PageMarks], revealing exception: String?) -> [Row] {
+        var result = [Row]()
+        for (pageIndex, page) in snapshot.enumerated() {
+            var startsPage = true
+            for (entryIndex, mark) in page.entries.enumerated() {
+                guard mark.id == exception || matches(mark) else { continue }
+                result.append(Row(id: mark.id, pageIndex: pageIndex, entryIndex: entryIndex, startsPage: startsPage))
+                startsPage = false
+            }
+        }
+        return result
+    }
+
+    private var annotationList: some View {
+        let target = reveal
+        let exception = target == filteredSelection ? nil : target?.id
+        let snapshot = pages
+        let visible = visibleRows(in: snapshot, revealing: exception)
+        let scrollTarget = target.flatMap { request in
+            visible.contains { $0.id == request.id } ? request : nil
+        }
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 9) {
+                    if visible.isEmpty {
+                        Text("No annotations").font(.callout).foregroundStyle(.secondary).padding()
+                    }
+                    ForEach(visible) { entry in
+                        let page = snapshot[entry.pageIndex]
+                        let mark = page.entries[entry.entryIndex]
+                        VStack(alignment: .leading, spacing: 5) {
+                            if entry.startsPage {
+                                Text(verbatim: revision.numbering.title(mark.page))
+                                    .font(.caption.bold()).foregroundStyle(.secondary)
+                            }
+                            row(mark)
+                            if inlineEnabled && !isSelectingAnnotations &&
+                                (mark.item.supportsEditing || !mark.item.reviewHistory.isEmpty) {
+                                AnnotationDiscussion(item: mark.item, writable: mark.item.supportsEditing && revision.canEditPages) { action in
+                                    guard canManageAnnotations else { return }
+                                    model.edit([PDFEdit(page: mark.page, action: action)], autosave: true)
+                                }
+                                .id(page.generation)
+                                .disabled(!canManageAnnotations && revision.canEditPages)
+                                .padding(.horizontal, 8)
+                            }
+                        }.id(mark.id)
+                    }
+                }.padding(10)
+            }
+            .task(id: scrollTarget) {
+                guard let target = scrollTarget else { return }
+                await Task.yield()
+                guard !Task.isCancelled, reveal == target else { return }
+                proxy.scrollTo(target.id)
+            }
+            .onChange(of: annotationQuery) { filteredSelection = target }
+            .onChange(of: markFilter) { filteredSelection = target }
+            .onChange(of: annotationColorFilter) { filteredSelection = target }
+            .onChange(of: annotationAuthorFilter) { filteredSelection = target }
+            .onChange(of: annotationStatusFilter) { filteredSelection = target }
         }
     }
 
@@ -309,16 +367,10 @@ struct ViewerAnnotations: View {
         didNavigate()
     }
 
-    private func isCurrent(_ mark: Mark) -> Bool {
-        if let draft = model.inlineEdit.draft {
-            return draft.page == mark.page && draft.original?.id == mark.item.id
-        }
-        return model.active?.0 == mark.page && model.active?.1.id == mark.item.id
-    }
-
     private func row(_ mark: Mark) -> some View {
         let item = mark.item
         let color = mark.rgb.map(annotationFilterColor) ?? Color.accentColor
+        let selected = isSelectingAnnotations ? selectedAnnotationIDs.contains(mark.id) : model.selectedAnnotationID == mark.id
         return annotationCard {
             HStack {
                 if isSelectingAnnotations {
@@ -356,10 +408,11 @@ struct ViewerAnnotations: View {
             }
         }
         .background {
-            if !isSelectingAnnotations && isCurrent(mark) {
+            if !isSelectingAnnotations && selected {
                 RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.15))
             }
         }
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .onTapGesture { open(mark) }
         .accessibilityAction { open(mark) }
         .contextMenu {
