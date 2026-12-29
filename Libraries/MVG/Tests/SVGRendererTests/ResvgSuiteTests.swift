@@ -2012,6 +2012,35 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkW3CArithmetic(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected arithmetic image size") }
+        // Identical reds cancel over lime. The second square retains half
+        // of lime. The mixed dark channels clamp to zero at alpha 0.6.
+        // The final positive gains saturate green and blue.
+        let colors = [[0, 255, 0, 255], [0, 127.5, 0, 127.5], [0, 0, 0, 153], [0, 255, 255, 255]]
+        let white = [[0, 255, 0], [127, 255, 127], [102, 102, 102], [0, 255, 255]]
+        for (index, color) in colors.enumerated() {
+            let left = 111 + 150 * (index % 2), top = 41 + 150 * (index / 2)
+            var peak = 0.0, whitePeak = 0
+            // Exclude the reference strokes only in this supplementary check.
+            for y in top..<(top + 98) {
+                for x in left..<(left + 98) {
+                    let i = 4 * (y * 480 + x)
+                    for c in 0..<4 {
+                        peak = max(peak, abs(Double(pixels[i+c]) - color[c]))
+                        if c < 3 {
+                            let flat = Int(pixels[i+c]) + 255 - Int(pixels[i+3])
+                            whitePeak = max(whitePeak, abs(flat - white[index][c]))
+                        }
+                    }
+                }
+            }
+            print("W3C arithmetic square=\(index) peak=\(peak) whitePeak=\(whitePeak)")
+            XCTAssertLessThanOrEqual(peak, 0.5)
+            XCTAssertLessThanOrEqual(whitePeak, 1)
+        }
+    }
+
     private func checkW3CColorMatrix(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected color matrix image size") }
         // xMidYMid meet maps the 800 x 500 viewBox to (8, 5) at 0.58.
@@ -2159,6 +2188,7 @@ extension ResvgSuiteTests {
                 try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
             }
+            if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
             if name == "filters-displace-01-f.svg" {

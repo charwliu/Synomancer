@@ -9053,6 +9053,72 @@ extension ComparisonTests {
         XCTAssertEqual(mismatches, 0)
     }
 
+    func testArithmeticFloatingIntermediateKeepsLinearRGB() async throws {
+        let drawing = try scene("""
+        <svg width="32" height="16">
+          <filter id="f" x="0" y="0" width="1" height="1" color-interpolation-filters="linearRGB">
+            <feComposite operator="arithmetic" in="SourceGraphic" in2="SourceAlpha"
+                         k2="2" k4="-.125" result="first"/>
+            <feComposite operator="arithmetic" in="first" in2="SourceAlpha" k2="1.5"/>
+          </filter>
+          <rect width="32" height="16" fill="#608090" filter="url(#f)"/>
+        </svg>
+        """)
+        let bytes = try await compare(drawing, label: "arithmetic-linear")
+        var expected = [Int]()
+        for code in [96.0, 128.0, 144.0] {
+            let linear = pow((code / 255 + 0.055) / 1.055, 2.4)
+            let result = 1.5 * (2 * linear - 0.125)
+            expected.append(Int(((1.055 * pow(result, 1 / 2.4) - 0.055) * 255).rounded()))
+        }
+        expected.append(255)
+        var peak = 0
+        for (i, byte) in bytes.enumerated() {
+            peak = max(peak, abs(Int(byte) - expected[i % 4]))
+        }
+        XCTAssertLessThanOrEqual(peak, 1)
+    }
+
+    func testArithmeticGradientPrecision() async throws {
+        // Both operand orders produce the same premultiplied red and alpha.
+        // The flood has exactly half coverage before storage.
+        for reverse in [false, true] {
+            let inputs = reverse
+                ? #"in="half" in2="SourceGraphic" k2="-2" k3="1""#
+                : #"in="SourceGraphic" in2="half" k2="1" k3="-2""#
+            let drawing = try scene("""
+            <svg width="384" height="12">
+              <linearGradient id="g">
+                <stop stop-color="red" stop-opacity="0"/>
+                <stop offset="1" stop-color="red"/>
+              </linearGradient>
+              <filter id="f" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+                <feFlood flood-color="red" flood-opacity=".5" result="half"/>
+                <feComposite operator="arithmetic" k1="2" \(inputs) result="combined"/>
+                <feComposite operator="arithmetic" in="combined" in2="SourceAlpha" k2="3" k4="-.5"/>
+              </filter>
+              <rect width="384" height="12" fill="url(#g)" filter="url(#f)"/>
+            </svg>
+            """)
+            let bytes = try await compare(drawing, label: "arithmetic-gradient-\(reverse)")
+            var peak = [0, 0, 0, 0]
+            for x in 0..<384 {
+                let t = (Double(x) + 0.5) / 384
+                // 2*t*0.5 + t - 2*0.5 = 2*t - 1. Clamp each stage.
+                let combined = max(0, 2*t - 1)
+                let a = Int((255 * min(1, max(0, 3*combined - 0.5))).rounded())
+                let expected = [a, 0, 0, a]
+                for y in 0..<12 {
+                    for c in 0..<4 {
+                        peak[c] = max(peak[c], abs(Int(bytes[4 * (y * 384 + x) + c]) - expected[c]))
+                    }
+                }
+            }
+            print("Arithmetic gradient reverse=\(reverse) peak=\(peak)")
+            XCTAssertEqual(peak, [0, 0, 0, 0])
+        }
+    }
+
     func testGradientMatrixPrecision() async throws {
         let drawing = try scene("""
         <svg width="384" height="12">

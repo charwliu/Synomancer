@@ -390,9 +390,16 @@ extension RasterPlan {
                 if preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
                 preciseInputs.insert(index - 1)
-            case .composite(let pass, _):
-                // A unit copy between attenuations must also retain the unrounded input.
-                if let input = pass.scaledInput, input.weight < 1 || preciseInputs.contains(index) {
+            case .composite(let pass, _) where pass.operation == .arithmetic:
+                // For k1*a*b + k2*a + k3*b + k4, each partial derivative
+                // is affine in the other channel. Bound it at 0 and 1.
+                let k = pass.coefficients
+                let sourceGain = max(abs(k.y), abs(k.x + k.y))
+                let backdropGain = max(abs(k.z), abs(k.x + k.z))
+                if preciseInputs.contains(index) || sourceGain + backdropGain > 1 {
+                    if sourceGain > 0 { preciseInputs.insert(pass.source) }
+                    if backdropGain > 0 { preciseInputs.insert(pass.backdrop) }
+                } else if let input = pass.scaledInput, input.weight < 1 {
                     preciseInputs.insert(input.index)
                 }
             case .reference(let source) where preciseInputs.contains(index):
@@ -583,8 +590,8 @@ extension RasterPlan {
                 // Scaling premultiplied RGBA preserves straight RGB. A transfer
                 // round trip can move exact half-byte ties across the boundary.
                 let input = pass.scaledInput
-                let preciseOutput = input != nil && preciseInputs.contains(index)
-                let scaleOnly = preciseOutput || (input?.weight ?? 1) < 1
+                let preciseOutput = pass.operation == .arithmetic && preciseInputs.contains(index)
+                let scaleOnly = input.map { preciseOutput || $0.weight < 1 } ?? false
                 var values: [Float] = [12, Float(pass.operation.rawValue), scaleOnly ? 0 : transfer(linear),
                     pass.sourceAlpha ? 1 : 0, pass.backdropAlpha ? 1 : 0,
                     k.x, k.y, k.z, k.w, box.x, box.y, box.z, box.w, pass.inputCrop == nil ? 0 : 1]
