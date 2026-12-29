@@ -9981,6 +9981,34 @@ struct ReaderLibraryTests {
         precondition(CGPDFDictionaryGetDictionary(popup!, "Parent", &parent) && parent == reply)
         precondition(CGPDFDictionaryGetString(popup!, "Vendor", nil))
         let stage = directory.appending(path: "Unindexed.pdf")
+        // A legacy edition renamed the original /NM but kept its note unchanged.
+        // A subsequent library-only edit must survive reopening without rewriting the edition.
+        do {
+            let root = directory.appending(path: "Library-only revision")
+            let store = ReaderLibrary(root: root)
+            var branch = try await store.importBook(from: source)
+            let file = try await store.file(for: branch)
+            let initial = try expect(try await store.pdfMarks(for: branch.id).first)
+            let baseline = fixture(name: initial.id, text: "Note")
+            try baseline.write(to: stage)
+            let legacy = try await store.savePDFRevision(from: stage, bookID: branch.id,
+                expectedParent: branch.pdfRevisionID, pages: ReaderPDFAnchor.originalPages(count: 1))
+            branch.pdfRevisionID = legacy.id
+            var changed = initial
+            changed.contents = "Library only"
+            try await store.applyPDFMarkEdits([.init(before: initial, after: changed)], for: branch.id)
+            let projected = try await store.independentPDFSnapshot(book: branch, original: file)
+            let state = try expect(projected.state)
+            let notes = try await PDFReadingDocument(data: projected.data).annotations(1)
+            precondition(notes.count == 1 && notes.first?.identifier == initial.id)
+            precondition(notes.first?.contents == changed.contents && notes.first?.reviewHistory.count == 1)
+            let disk = try await store.independentPDFEdition(book: branch, original: file)
+            precondition(disk.data == baseline)
+            _ = try await store.saveReadingPDF(projected.data, book: branch, revisionID: legacy.id, pageCount: 1,
+                                               replacing: baseline, annotations: state)
+            let reopened = try await ReaderLibrary(root: root).independentPDFSnapshot(book: branch, original: file)
+            precondition(reopened.state != nil && reopened.data == projected.data)
+        }
         for (name, text, duplicate) in [(mark.id, "Conflict", false), (mark.id, "Note", true),
                                         (String(repeating: "b", count: 64), "Note", false), (mark.id, "File edit", false)] {
             let bytes = fixture(name: name, text: text, duplicate: duplicate)
@@ -10002,6 +10030,7 @@ struct ReaderLibraryTests {
             }
             if name != mark.id || text == "Conflict" || duplicate {
                 precondition(snapshot.state == nil)
+                precondition(snapshot.issue == (text == "Conflict" ? .conflict : .identity))
                 continue
             }
             let state = try expect(snapshot.state)

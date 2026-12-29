@@ -221,7 +221,8 @@ struct ReaderBookView: View {
                 let snapshot = try await store.independentPDFSnapshot(book: book, original: file)
                 guard let state = snapshot.state else {
                     return .init(data: snapshot.data, prefix: snapshot.prefix, diskLength: snapshot.diskLength,
-                        warning: String(appLocalized: "Some library annotations could not be loaded. Save a copy to keep file edits."),
+                        warning: String(appLocalized: "Some library annotations could not be loaded. Save a copy to keep file edits.")
+                            + " [PDF-\((snapshot.issue ?? .projection).rawValue)]",
                         write: nil)
                 }
                 return .init(data: snapshot.data, prefix: snapshot.prefix, diskLength: snapshot.diskLength,
