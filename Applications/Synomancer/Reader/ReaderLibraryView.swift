@@ -595,10 +595,7 @@ struct ReaderLibraryView: View {
     }
 
     private var isImmersive: Bool {
-        #if os(macOS)
-        if isPDFReader { return false }
-        #endif
-        return controls.hidden && !selection.showsWorkspace
+        controls.hidden && !selection.showsWorkspace
     }
 
     private var usesSeparateReadingPage: Bool { ReaderPresentation.usesFullReader }
@@ -996,7 +993,7 @@ struct ReaderLibraryView: View {
                                             isEPUB: isEPUBReader,
                                             showsWorkspaceTitle: isPDFReader || (!isReadingWindow && showsWorkspaceTitle),
                                             showsTabs: readingWindowID == nil && snapshotRevision == cloud.libraryRevision,
-                                            revealControls: readingWindowID == nil ? nil : { controls.show() }) {
+                                            revealControls: readingWindowID == nil && !isPDFReader ? nil : { controls.show() }) {
             HStack(spacing: 6) {
                 windowLibraryTab
                 windowTabs
@@ -1004,6 +1001,7 @@ struct ReaderLibraryView: View {
         })
         .onExitCommand {
             if let event = NSApp.currentEvent, event.type == .keyDown, event.isARepeat { return }
+            if isPDFReader && controls.hidden { controls.show(); return }
             if canExitReaderFullScreen,
                let window = NSApp.keyWindow, window.styleMask.contains(.fullScreen),
                window.attachedSheet == nil {

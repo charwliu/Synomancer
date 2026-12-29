@@ -255,7 +255,7 @@ struct ReaderBookView: View {
                     }.padding(.top, 8)
                 }
                 .savingExcerpts(excerptHandler(book: book, file: file))
-            let configured = preview ? viewer : viewer.readerWorkspace { ReaderPDFWorkspace(content: $0) }
+            let configured = preview ? viewer : viewer.readerWorkspace { ReaderPDFWorkspace(content: $0, book: book, external: store.opensExternalFile) }
                 .hostedInTab(
                 menu: comparisonMenu, comparison: pdfPane?.synchronization, focused: isActive)
             #if os(macOS)
@@ -268,9 +268,11 @@ struct ReaderBookView: View {
             })
             #endif
             VStack(spacing: 0) {
+                #if os(iOS)
                 if !preview, let tabBar, controls?.hidden != true {
                     tabBar
                 }
+                #endif
                 narrated.id(book.generation)
             }
             .sheet(isPresented: $showPDFBookmarks) {

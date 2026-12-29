@@ -117,11 +117,11 @@ struct ReaderPDFSplitView: View {
     let chooseComparison: () -> Void
     let importComparison: (ReaderImportSource) async throws -> ReaderBook
     @Environment(\.readerTabIsActive) private var isTabActive
+    @Environment(\.readerControls) private var controls
     #if os(macOS)
     @Environment(\.readerPDFToolbarVisible) private var toolbarVisible
     @Environment(\.readerWindowTitlebarHeight) private var windowTitlebarHeight
     #else
-    @Environment(\.readerControls) private var controls
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @Environment(\.readerHandoffInbox) private var handoffInbox
@@ -203,7 +203,7 @@ struct ReaderPDFSplitView: View {
 
     @ViewBuilder private var splitContent: some View {
         #if os(macOS)
-        let topInset = windowTitlebarHeight + (toolbarVisible ? toolbarHeight : 0)
+        let topInset = controls?.hidden == true ? 0 : windowTitlebarHeight + (toolbarVisible ? toolbarHeight : 0)
         Group {
             if splitDirection == .horizontal {
                 VSplitView { panes }

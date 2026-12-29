@@ -416,6 +416,36 @@ private struct ViewerScroll: Equatable {
         public let properties: AnyView?
         public let editingProperties: Bool
         public let document: PDFView
+        public var readingDocument: PDFReadingDocument { document.revision.reader }
+        public var readingPage: Int { document.viewer.model.displayPage }
+        public var selectedText: String? {
+            guard readingDocument.allowsCopying, !readingDocument.isEncrypted,
+                  document.viewer.model.current?.id == document.revision.id else { return nil }
+            return document.viewer.model.selection.map(\.text).joined(separator: "\n")
+        }
+        public var hasSelection: Bool { !document.viewer.model.selection.isEmpty }
+        public let isFinding: Bool
+        public var progress: Double {
+            let viewer = document.viewer
+            return viewer.mode.pageStops(pageCount: readingDocument.count, displaysAsBook: viewer.cover)
+                .fraction(for: readingPage - 1)
+        }
+        public func pageLabel(at fraction: Double?) -> String {
+            let viewer = document.viewer
+            let stops = viewer.mode.pageStops(pageCount: readingDocument.count, displaysAsBook: viewer.cover)
+            let page = fraction.flatMap { stops.pages(at: $0)?.lowerBound } ?? (readingPage - 1)
+            return document.revision.numbering.title(page + 1) + " / " + String(readingDocument.count)
+        }
+        public func seek(to fraction: Double) {
+            let viewer = document.viewer
+            let stops = viewer.mode.pageStops(pageCount: readingDocument.count, displaysAsBook: viewer.cover)
+            if let page = stops.pages(at: fraction)?.lowerBound { viewer.model.jump = page + 1 }
+        }
+        public func step(forward: Bool) {
+            let viewer = document.viewer
+            let stops = viewer.mode.pageStops(pageCount: readingDocument.count, displaysAsBook: viewer.cover)
+            if let page = stops.nextPage(from: readingPage - 1, forward: forward) { viewer.model.jump = page + 1 }
+        }
         public let sidebar: Binding<Bool>
         public let navigationPanel: (Bool) -> AnyView
     }
@@ -747,7 +777,7 @@ private struct ViewerScroll: Equatable {
                     AnyView(Group {
                         if let tools { actionBar(tools, revision, vertical: vertical) }
                     })
-                }, properties: properties, editingProperties: editingProperties || inspector != nil, document: document, sidebar: $sidebar,
+                }, properties: properties, editingProperties: editingProperties || inspector != nil, document: document, isFinding: finding, sidebar: $sidebar,
                 navigationPanel: { AnyView(navigationPanel(revision, compact: $0)) }
             ))
             .overlay { if model.operation { ProgressView() } }
