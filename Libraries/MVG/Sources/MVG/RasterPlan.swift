@@ -378,7 +378,15 @@ extension RasterPlan {
                     }
                 }
                 if sensitive || preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
-            case .matrix, .gaussian:
+            case .matrix(let values, _, _):
+                guard values.count == 20 else { throw MVGError.invalidGeometry }
+                // The row's absolute coefficient sum bounds amplification of
+                // input rounding. The fifth column is a constant bias.
+                let amplifies = stride(from: 0, to: 20, by: 5).contains { row in
+                    values[row..<(row + 4)].reduce(0.0) { $0 + abs($1) } > 1
+                }
+                if amplifies || preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
+            case .gaussian:
                 if preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
                 preciseInputs.insert(index - 1)

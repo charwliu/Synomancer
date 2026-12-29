@@ -9053,6 +9053,34 @@ extension ComparisonTests {
         XCTAssertEqual(mismatches, 0)
     }
 
+    func testGradientMatrixPrecision() async throws {
+        let drawing = try scene("""
+        <svg width="384" height="12">
+          <linearGradient id="g"><stop stop-color="black"/><stop offset="1" stop-color="white"/></linearGradient>
+          <filter id="f" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+            <feColorMatrix values="16 0 0 0 -7.5  0 -8 0 0 4.5  0 0 1 0 0  0 0 12 0 -5.5"/>
+          </filter>
+          <rect width="384" height="12" fill="url(#g)" filter="url(#f)"/>
+        </svg>
+        """)
+        let bytes = try await compare(drawing, label: "gradient-matrix")
+        var peak = [0, 0, 0, 0]
+        func clamp(_ v: Double) -> Double { min(1, max(0, v)) }
+        for x in 0..<384 {
+            let t = (Double(x) + 0.5) / 384
+            let alpha = clamp(12*t - 5.5)
+            let rgba = [clamp(16*t - 7.5), clamp(4.5 - 8*t), t, 1]
+            for y in 0..<12 {
+                for c in 0..<4 {
+                    let expected = Int((rgba[c] * alpha * 255).rounded())
+                    peak[c] = max(peak[c], abs(Int(bytes[4 * (y * 384 + x) + c]) - expected))
+                }
+            }
+        }
+        print("Gradient matrix peak=\(peak)")
+        XCTAssertLessThanOrEqual(peak.max() ?? 255, 1)
+    }
+
     func testGradientTransferThresholds() async throws {
         let drawing = try scene("""
         <svg width="384" height="12">

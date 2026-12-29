@@ -2012,6 +2012,59 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkW3CColorMatrix(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected color matrix image size") }
+        // xMidYMid meet maps the 800 x 500 viewBox to (8, 5) at 0.58.
+        let stops: [SIMD3<Double>] = [.init(221, 0, 221), .init(34, 204, 34),
+                                      .init(64, 0, 0), .init(160, 160, 255)]
+        let positions = [0.0, 0.33, 0.67, 1.0]
+        func linear(_ v: Double) -> Double {
+            v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        func encode(_ v: Double) -> Double {
+            let t = max(0, min(1, v))
+            return t <= 0.0031308 ? 12.92 * t : 1.055 * pow(t, 1 / 2.4) - 0.055
+        }
+        for band in 0..<5 {
+            var peak = [0, 0, 0, 0], errors = 0
+            for x in 20..<460 {
+                let t = min(1, ((Double(x) + 0.5 - 8) / 0.58 - 20) / 740)
+                let k = t < 0.33 ? 0 : (t < 0.67 ? 1 : 2)
+                let f = (t - positions[k]) / (positions[k+1] - positions[k])
+                let rgb = (stops[k] * (1 - f) + stops[k+1] * f) / 255
+                let r = linear(rgb.x), g = linear(rgb.y), b = linear(rgb.z)
+                var color = SIMD3(r, g, b), alpha = 1.0
+                switch band {
+                case 1:
+                    alpha = 0.33 * (r + g + b)
+                    color = SIMD3(repeating: alpha)
+                case 2:
+                    let luma = 0.213*r + 0.715*g + 0.072*b
+                    color = color * 0.25 + SIMD3(repeating: 0.75 * luma)
+                case 3:
+                    // SVG hueRotate at 90 degrees, with sin=1 and cos=0.
+                    color = SIMD3(b, 0.356*r + 0.855*g - 0.211*b, -0.574*r + 1.43*g + 0.144*b)
+                case 4: alpha = 0.2125*r + 0.7154*g + 0.0721*b
+                default: break
+                }
+                let expected = [encode(color.x), encode(color.y), encode(color.z), 1].map {
+                    Int(($0 * alpha * 255).rounded())
+                }
+                // Sample all fully covered pixels, excluding labels only from this extra check.
+                for y in (17 + 58*band)..<(39 + 58*band) {
+                    let i = 4 * (y * 480 + x)
+                    for c in 0..<4 {
+                        let error = abs(Int(pixels[i+c]) - expected[c])
+                        peak[c] = max(peak[c], error)
+                        if error > 1 { errors += 1 }
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(peak.max() ?? 255, 1, "matrix band \(band)")
+            print("W3C matrix band=\(band) peak=\(peak) overOne=\(errors)")
+        }
+    }
+
     private func checkW3CTransfer(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected transfer image size") }
         // The nested 630 x 420 viewport is displayed at (15,5) with scale 5/7.
@@ -2106,6 +2159,7 @@ extension ResvgSuiteTests {
                 try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
             }
+            if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
             if name == "filters-displace-01-f.svg" {
                 try checkW3CDisplacement(bytes, resources: resources)
