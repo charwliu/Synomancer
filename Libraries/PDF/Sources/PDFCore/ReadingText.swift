@@ -316,7 +316,7 @@ extension PDFTextFragment {
 }
 
 extension PDFTextQuad {
-    fileprivate static func bands(_ quads: [PDFTextQuad]) -> [PDFTextQuad] {
+    static func bands(_ quads: [PDFTextQuad]) -> [PDFTextQuad] {
         var result = [PDFTextQuad]()
         var band = CGRect.null
         var anchor = CGRect.null

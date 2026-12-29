@@ -294,6 +294,35 @@ import GraphicsCoreCG
         precondition(restored.pageCount == 1 && restored.page(at: 0)?.annotations.first?.contents == "After insertion")
     }
 
+    static func checkSelectionDrawing() {
+        for angle in [0, 90, 180, 270] {
+            let document = PDFDocument(data: fixture(rotation: angle))!
+            let page = document.page(at: 0)!
+            let selection = page.selection(for: NSRange(0..<5))!
+            selection.color = NSColor.red.withAlphaComponent(0.5)
+            for box: PDFDisplayBox in [.cropBox, .mediaBox] {
+                let ctx = CGContext(data: nil, width: 220, height: 220, bitsPerComponent: 8, bytesPerRow: 880,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+                if box == .cropBox { selection.draw(for: page, active: true) }
+                else { selection.draw(for: page, with: box, active: false) }
+                NSGraphicsContext.restoreGraphicsState()
+                precondition(ctx.ctm == .identity)
+                let pixels = ctx.data!.assumingMemoryBound(to: UInt8.self)
+                var painted = CGRect.null
+                var alpha: UInt8 = 0
+                for i in 0..<(220 * 220) where pixels[i * 4 + 3] > 0 {
+                    painted = painted.union(CGRect(x: i % 220, y: 219 - i / 220, width: 1, height: 1))
+                    alpha = max(alpha, pixels[i * 4 + 3])
+                }
+                let origin = page.bounds(for: box).origin
+                let expected = selection.bounds(for: page).offsetBy(dx: -origin.x, dy: -origin.y).integral
+                precondition(painted == expected && alpha == 128, "\(angle) \(box) \(painted) \(expected) \(alpha)")
+            }
+        }
+    }
+
     static func checkDestinations(_ directory: URL, verify: Bool) {
         let u = kPDFDestinationUnspecifiedValue
         precondition(u == CGFloat(Float.greatestFiniteMagnitude))
@@ -2493,6 +2522,10 @@ import GraphicsCoreCG
             return
         }
         #endif
+        if args.contains("--selection-drawing") {
+            checkSelectionDrawing()
+            return
+        }
         if args.contains("--destinations") {
             checkDestinations(output, verify: args.contains("--verify"))
             return

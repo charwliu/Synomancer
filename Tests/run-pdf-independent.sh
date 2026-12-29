@@ -147,6 +147,7 @@ for operands in [[None, 150, None], [35, None, 1.75], [None, None, None]]:
 PYTHON
 echo "Verified partial XYZ link and outline destinations across both writers"
 for client in PDFKitReference PDFAPIClient; do
+    "$bin/$client" "$out" --selection-drawing
     "$bin/$client" "$out" --write-progress
     "$bin/$client" "$out" --subclass
     "$bin/$client" "$out" --find
@@ -175,6 +176,7 @@ for edited in (False, True):
     assert box["/AS"] == box["/V"] == "/Enabled" and set(box["/AP"]["/N"]) == {"/Enabled", "/Off"}
     assert ("/MK" in fields["u:Label"]) != edited
 PYTHON
+echo "Verified selection drawing in crop and media coordinates for all four rotations"
 echo "Verified document and page write notifications for assembly, incremental save and burn-in"
 echo "Verified subclass drawing with overlapping native annotations and rotated page boxes"
 echo "Verified mutable widget appearance, rotation, captions and retained export states"

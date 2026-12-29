@@ -1,4 +1,4 @@
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import PDFRenderer
 #if os(macOS)
 import AppKit
@@ -756,11 +756,17 @@ private final class PDFScroller: UIScrollView {
     /// Post-page content uses view coordinates, including the current scroll offset.
     @objc(drawPagePost:toContext:) open func drawPagePost(_ page: PDFPage, to context: CGContext) {
         let selections = (highlightedSelections ?? []) + (currentSelection.map { [$0] } ?? [])
-        for selection in selections where selection.pages.contains(page) {
-            context.setFillColor((selection.color ?? .systemBlue).withAlphaComponent(0.3).cgColor)
-            for line in selection.selectionsByLine() where line.pages.contains(page) {
-                context.fill(convert(line.bounds(for: page), from: page))
+        for selection in selections {
+            let quads = selection.highlightQuads(on: page)
+            guard !quads.isEmpty else { continue }
+            let path = CGMutablePath()
+            for quad in quads {
+                path.addLines(between: quad.vertices.map { convert(CGPoint(x: $0.x, y: $0.y), from: page) })
+                path.closeSubpath()
             }
+            context.setFillColor((selection.color ?? .systemBlue).withAlphaComponent(0.3).cgColor)
+            context.addPath(path)
+            context.fillPath()
         }
     }
 

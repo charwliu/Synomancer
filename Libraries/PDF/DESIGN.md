@@ -247,6 +247,8 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 
 显式调用 `PDFView.perform(_:)` 或点击可用的重置按钮、链接时，`PDFDocument.resetForm(_:)` 以单个事务恢复字段默认值，返回受影响的从零开始的页索引，供页面及缩略图刷新。未指定字段时重置全部，空数组在包含模式下不作修改，排除模式下重置全部。支持按完整字段名及父级名称筛选文本、选项、复选框和跨页共享单选组。跳过只读、密码、已移除控件，签名和带计算脚本的文档不执行重置。失败时保留当前值和待保存的编辑。可通过抛错的文档接口取得失败原因。
 
+`PDFSelection.draw(for:active:)` 默认使用裁切框，`draw(for:with:active:)` 使用指定页面框。两者在当前图形上下文中按未旋转的页面坐标绘制，只减去框原点。PDFViewer 的选区和搜索高亮只提取正在绘制页的文字四边形，在视图转换时应用旋转和缩放。独立范围分别合并高亮带，保留倾斜文字和空隙。按点选择的两端覆盖整个字形簇，避免截断连字或 UTF-16 代理对。显式字符索引仍使用 UTF-16 范围。
+
 `PDFDestination` 支持独立复制和 `compare(_:)`，按页序、再按未旋转页面的纵坐标从上往下比较，忽略横坐标。未指定的纵坐标按媒体框顶部比较。链接与目录的 `/XYZ` 参数逐项保留 `null`，Swift 层对应 `kPDFDestinationUnspecifiedValue`。新建目的地默认不调整缩放。PDFViewer 在旋转和缩放前按当前视口的页面坐标补齐未指定的轴。供原阅读器使用的快照仍返回裁切后的落点，避免把哨兵值带入几何运算。跨客户端测试用系统完整写出和 PDFCore 增量写出互验，并用 qpdf 核对参数顺序。
 
 `PDFAnnotation.action` 和 `PDFOutline.action` 可以读写 `PDFActionNamed(name:)`，名称类型为 `PDFActionNamedName`。支持 SDK 的 11 个有效名称，`.none` 不可作为有效目标保存。新增 `PDFPageEdit.namedLink(in:name:)` 接受可见页坐标的 `GraphicsCore.Rect2D`。链接的原始动作未变时保留原字典，改目标时用新动作替换整个字典。读取、复制及重开都不会执行动作或跟随 `/Next`。轻量 `PDFReadingLink` 仍仅表示页码或网页，交互层自行决定允许的命令。

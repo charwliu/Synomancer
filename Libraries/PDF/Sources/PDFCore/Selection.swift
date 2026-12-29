@@ -1,5 +1,11 @@
 import CoreGraphics
 import Foundation
+import struct GraphicsCore.Point2D
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 public final class PDFSelection: NSObject, NSCopying {
     struct Part {
@@ -178,6 +184,70 @@ public final class PDFSelection: NSObject, NSCopying {
         return box.isNull ? .zero : box
     }
 
+    /// Return only this page's selected bands in unrotated PDF user space.
+    /// Disjoint ranges must not paint over the gap, even on a single line.
+    @_spi(PDFRendering) public func highlightQuads(on page: PDFPage) -> [PDFMarkupQuad] {
+        let ranges = parts.filter { $0.page === page }.map(\.range)
+        guard !ranges.isEmpty, let text = try? page.readingPage(),
+              let inverse = try? page.reader.geometry(page.index + 1).userToPage.inverted() else { return [] }
+        var result = [PDFMarkupQuad]()
+        var selected = [PDFTextQuad]()
+        var index = 0
+        func user(_ point: CGPoint) -> Point2D {
+            let p = point.applying(inverse)
+            return Point2D(x: p.x, y: p.y)
+        }
+        func flush() {
+            for band in PDFTextQuad.bands(selected) {
+                if let quad = PDFMarkupQuad(user(band.topLeft), user(band.topRight),
+                                            user(band.bottomRight), user(band.bottomLeft)) {
+                    result.append(quad)
+                }
+            }
+            selected.removeAll(keepingCapacity: true)
+        }
+        text.visitClusters { span, cluster in
+            while index < ranges.count && NSMaxRange(ranges[index]) <= span.location {
+                flush()
+                index += 1
+            }
+            guard index < ranges.count else { return false }
+            if ranges[index].location < NSMaxRange(span) { selected += cluster.quads }
+            return true
+        }
+        flush()
+        return result
+    }
+
+    public func draw(for page: PDFPage, active: Bool) {
+        draw(for: page, with: .cropBox, active: active)
+    }
+
+    public func draw(for page: PDFPage, with box: PDFDisplayBox, active: Bool) {
+        #if os(macOS)
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let fill = color ?? (active ? NSColor.selectedTextBackgroundColor : .unemphasizedSelectedTextBackgroundColor)
+        #else
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        let fill = color ?? (active ? UIColor.systemBlue : .systemGray).withAlphaComponent(0.3)
+        #endif
+        let bounds = page.bounds(for: box)
+        let quads = highlightQuads(on: page)
+        guard !quads.isEmpty else { return }
+        let path = CGMutablePath()
+        for quad in quads {
+            path.addLines(between: quad.vertices.map { CGPoint(x: $0.x, y: $0.y) })
+            path.closeSubpath()
+        }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.translateBy(x: -bounds.minX, y: -bounds.minY)
+        context.clip(to: bounds)
+        context.setFillColor(fill.cgColor)
+        context.addPath(path)
+        context.fillPath()
+    }
+
     public func selectionsByLine() -> [PDFSelection] {
         var result = [PDFSelection]()
         for part in parts {
@@ -194,6 +264,22 @@ public final class PDFSelection: NSObject, NSCopying {
     }
 }
 
+extension PDFReadingPage {
+    /// Traverse the UTF-8 cluster index and UTF-16 selection offsets together.
+    fileprivate func visitClusters(_ visit: (NSRange, PDFTextCluster) -> Bool) {
+        let bytes = Array(text.utf8)
+        var position = 0
+        var cursor = 0
+        for cluster in clusters {
+            position += String(decoding: bytes[cursor..<cluster.utf8.lowerBound], as: UTF8.self).utf16.count
+            let length = String(decoding: bytes[cluster.utf8], as: UTF8.self).utf16.count
+            guard visit(NSRange(location: position, length: length), cluster) else { return }
+            position += length
+            cursor = cluster.utf8.upperBound
+        }
+    }
+}
+
 extension PDFPage {
     func lines() throws -> [PDFReadingLine] {
         try readingPage().lines(geometry: reader.geometry(index + 1))
@@ -202,21 +288,15 @@ extension PDFPage {
     func forEachCluster(_ visit: (NSRange, CGRect) -> Void) {
         guard let page = try? readingPage(), let geometry = try? reader.geometry(index + 1) else { return }
         let inverse = geometry.userToPage.inverted()
-        let bytes = Array(page.text.utf8)
-        var position = 0
-        var cursor = 0
-        for cluster in page.clusters {
-            position += String(decoding: bytes[cursor..<cluster.utf8.lowerBound], as: UTF8.self).utf16.count
-            let length = String(decoding: bytes[cluster.utf8], as: UTF8.self).utf16.count
+        page.visitClusters { range, cluster in
             var bounds = CGRect.null
             for quad in cluster.quads {
                 for p in quad.points {
                     bounds = bounds.union(CGRect(origin: p.applying(inverse), size: .zero))
                 }
             }
-            visit(NSRange(location: position, length: length), bounds)
-            position += length
-            cursor = cluster.utf8.upperBound
+            visit(range, bounds)
+            return true
         }
     }
 
@@ -235,11 +315,20 @@ extension PDFPage {
     }
 
     public func characterIndex(at point: CGPoint) -> Int {
-        var index = NSNotFound
-        forEachCluster { range, bounds in
-            if index == NSNotFound && bounds.contains(point) { index = range.location }
+        clusterRange(at: point)?.location ?? NSNotFound
+    }
+
+    func clusterRange(at point: CGPoint) -> NSRange? {
+        guard point.x.isFinite, point.y.isFinite, let text = try? readingPage(),
+              let map = try? reader.geometry(index + 1).userToPage else { return nil }
+        let p = point.applying(map)
+        var result: NSRange?
+        text.visitClusters { range, cluster in
+            guard cluster.quads.contains(where: { $0.distance(to: p) == 0 }) else { return true }
+            result = range
+            return false
         }
-        return index
+        return result
     }
 
     public func selection(for range: NSRange) -> PDFSelection? {

@@ -555,8 +555,13 @@ public final class PDFDocument: NSObject, NSCopying {
     }
 
     public func selection(from first: PDFPage, at start: CGPoint, to last: PDFPage, at end: CGPoint) -> PDFSelection? {
-        selection(from: first, atCharacterIndex: first.characterIndex(at: start),
-                  to: last, atCharacterIndex: last.characterIndex(at: end))
+        guard first.document === self, last.document === self,
+              let a = first.clusterRange(at: start), let b = last.clusterRange(at: end) else { return nil }
+        // A point identifies a whole glyph cluster, including ligatures and surrogate pairs.
+        if (first.index, a.location) > (last.index, b.location) {
+            return selection(from: last, atCharacterIndex: b.location, to: first, atCharacterIndex: NSMaxRange(a) - 1)
+        }
+        return selection(from: first, atCharacterIndex: a.location, to: last, atCharacterIndex: NSMaxRange(b) - 1)
     }
 
     public func selection(from first: PDFPage, atCharacterIndex start: Int,

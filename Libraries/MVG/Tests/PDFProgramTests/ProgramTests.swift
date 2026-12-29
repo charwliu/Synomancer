@@ -9130,6 +9130,49 @@ final class ProgramTests: XCTestCase {
         XCTAssertNotNil(text.attribute(.font, at: 2, effectiveRange: nil))
     }
 
+    func testPointSelectionPreservesWholeClustersInBothDirections() throws {
+        let firstText = "BT /G 10 Tf 16 45 Td /Span << /ActualText <FEFF00660069> >> BDC (A) Tj EMC ET"
+        let lastText = "BT /G 10 Tf 16 35 Td /Span << /ActualText <FEFFD83DDE00> >> BDC (B) Tj EMC ET"
+        for angle in [0, 90, 180, 270] {
+            let bytes = fixture(firstText, rotation: angle, second: lastText, baseFont: "Helvetica")
+            let doc = try XCTUnwrap(PDFDocument(data: bytes))
+            let first = try XCTUnwrap(doc.page(at: 0))
+            let last = try XCTUnwrap(doc.page(at: 1))
+            func center(_ page: PDFPage) -> CGPoint {
+                let bounds = page.characterBounds(at: 0)
+                return CGPoint(x: bounds.midX, y: bounds.midY)
+            }
+            let a = center(first), b = center(last)
+            XCTAssertEqual(doc.selection(from: first, at: a, to: first, at: a)?.string, "fi")
+            XCTAssertEqual(doc.selection(from: last, at: b, to: last, at: b)?.string, "😀")
+            for selection in [doc.selection(from: first, at: a, to: last, at: b),
+                              doc.selection(from: last, at: b, to: first, at: a)] {
+                let selected = try XCTUnwrap(selection)
+                XCTAssertEqual(selected.string, "fi\n😀")
+                XCTAssertEqual(selected.range(at: 0, on: last), NSRange(0..<2))
+                XCTAssertEqual(selected.highlightQuads(on: first).count, 1)
+                XCTAssertEqual(selected.highlightQuads(on: last).count, 1)
+            }
+        }
+    }
+
+    func testSelectionBandsRespectSlantAndDisjointRanges() throws {
+        let bytes = fixture("BT /G 10 Tf 1 0.5 0 1 16 30 Tm (ABC) Tj ET", baseFont: "Helvetica")
+        let doc = try XCTUnwrap(PDFDocument(data: bytes))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let selected = try XCTUnwrap(page.selection(for: NSRange(0..<1)))
+        selected.add(try XCTUnwrap(page.selection(for: NSRange(2..<3))))
+        let bands = selected.highlightQuads(on: page)
+        XCTAssertEqual(bands.count, 2)
+        let a = page.characterBounds(at: 0)
+        let corner = CGPoint(x: a.minX + 0.05, y: a.maxY - 0.05)
+        XCTAssertFalse(bands[0].contains(.init(x: corner.x, y: corner.y)))
+        XCTAssertEqual(page.characterIndex(at: corner), NSNotFound)
+        let b = page.characterBounds(at: 1)
+        XCTAssertFalse(bands.contains { $0.contains(.init(x: b.midX, y: b.midY)) })
+        XCTAssertEqual(page.characterIndex(at: CGPoint(x: b.midX, y: b.midY)), 1)
+    }
+
     func testSelectionMutationAndDirectionalFind() throws {
         let stream = "BT /G 10 Tf 16 50 Td (abc abc) Tj ET"
         let bytes = fixture(stream, second: stream, baseFont: "Helvetica")
