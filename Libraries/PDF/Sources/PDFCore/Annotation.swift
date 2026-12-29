@@ -875,6 +875,12 @@ extension PDFPage {
         annotation.page = nil
     }
 
+    func detachAnnotations() {
+        marks?.forEach { $0.page = nil }
+        marks = nil
+        removed.removeAll()
+    }
+
     // Page removal prunes links before pending annotation edits are written.
     // Original indices refer to the old /Annots array, including popup entries.
     func remapAnnotations(_ indices: [Int: Int], deleting links: IndexSet) {

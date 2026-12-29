@@ -100,7 +100,8 @@ extension PDFEditingDocument {
 
     /// Insert the complete second document after a one-based page in the first.
     public static func inserting(_ incoming: Data, into data: Data, after page: Int) throws -> Data {
-        try inserting(incoming, into: data, after: page, group: nil)
+        guard page > 0 else { throw PDFReadOnly() }
+        return try inserting(incoming, into: data, at: page, group: nil)
     }
 
     /// Preserve the first document's catalog and group each book's original
@@ -113,7 +114,7 @@ extension PDFEditingDocument {
         for (i, book) in sources.dropFirst().enumerated() {
             try Task.checkCancellation()
             starts.append(total + 1)
-            data = try inserting(book.data, into: data, after: total,
+            data = try inserting(book.data, into: data, at: total,
                                  group: (i == 0 ? first.title : nil, book.title))
             total = try open(data).numberOfPages
         }
@@ -135,11 +136,11 @@ extension PDFEditingDocument {
         return data
     }
 
-    private static func inserting(_ incoming: Data, into data: Data, after page: Int,
-                                  group: (String?, String)?) throws -> Data {
+    static func inserting(_ incoming: Data, into data: Data, at page: Int,
+                          group: (String?, String)?, freshAnnotationNames: Bool = false) throws -> Data {
         let host = try open(data)
         let other = try open(incoming)
-        guard (1...host.numberOfPages).contains(page), host.numberOfPages + other.numberOfPages <= 100_000,
+        guard (0...host.numberOfPages).contains(page), host.numberOfPages + other.numberOfPages <= 100_000,
               try PDFCatalogInspection(host).allowsEditing, try PDFCatalogInspection(other).allowsEditing
         else { throw PDFReadOnly() }
         let store = try PDFObjectStore(data)
@@ -161,8 +162,9 @@ extension PDFEditingDocument {
                                  title: titles.1, added: added, copy: copy)
             }
         }
-        let order = try store.insert(source, after: page - 1, labels: entries,
-                                     fieldNames: renamedRoots(host, other), outline: outline)
+        let order = try store.insert(source, at: page, labels: entries,
+                                     fieldNames: renamedRoots(host, other),
+                                     freshAnnotationNames: freshAnnotationNames, outline: outline)
         try store.repairShadowedDestinations(in: order)
         let candidate = try store.export()
         let reopened = try open(candidate)

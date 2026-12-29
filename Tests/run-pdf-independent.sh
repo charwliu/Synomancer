@@ -116,6 +116,10 @@ echo "Verified named stamps, comments and escaped names with both readers"
 "$bin/PDFAPIClient" "$out/order-system.pdf" --order --verify
 "$bin/PDFAPIClient" "$out/order-client.pdf" --order
 "$bin/PDFKitReference" "$out/order-client.pdf" --order --verify
+"$bin/PDFKitReference" "$out/insert-system.pdf" --insert
+"$bin/PDFAPIClient" "$out/insert-system.pdf" --insert --verify
+"$bin/PDFAPIClient" "$out/insert-client.pdf" --insert
+"$bin/PDFKitReference" "$out/insert-client.pdf" --insert --verify
 "$bin/PDFKitReference" "$out/boxes-system.pdf" --boxes
 "$bin/PDFAPIClient" "$out/boxes-system.pdf" --boxes --verify
 "$bin/PDFAPIClient" "$out/boxes-client.pdf" --boxes

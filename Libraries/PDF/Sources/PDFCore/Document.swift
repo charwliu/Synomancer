@@ -34,8 +34,14 @@ public final class PDFDocument {
 
     fileprivate private(set) var source: Data
     private let reference: CGPDFDocument
-    private var reader: PDFReadingSnapshot?
+    fileprivate var reader: PDFReadingSnapshot?
     private var pages = [Int: PDFPage]()
+    // A copied page keeps its single-page editing context alive until insertion.
+    fileprivate weak var standalone: PDFPage?
+    private var livePages: [PDFPage] {
+        if let standalone { return [standalone] }
+        return Array(pages.values)
+    }
     // Rebuild pending page boxes and rotations from one base so repeatedly turning a page
     // does not accumulate incremental revisions or duplicate widget edits.
     private var geometryBase: Data?
@@ -76,7 +82,7 @@ public final class PDFDocument {
         guard snapshot.count == pageCount else { throw PDFUnsupported("page count changed") }
         // Resolve everything before updating live pages. Selections, links and
         // annotations retain the original Swift page objects in user space.
-        let bindings = try pages.values.map { ($0, try snapshot.source($0.index + 1)) }
+        let bindings = try livePages.map { ($0, try snapshot.source($0.index + 1)) }
         try Task.checkCancellation()
         for number in boxes.keys { _ = try snapshot.geometry(number) }
         geometryBase = turns.isEmpty && boxes.isEmpty ? nil : base
@@ -166,6 +172,7 @@ public final class PDFDocument {
 
     public func page(at index: Int) -> PDFPage? {
         guard (0..<pageCount).contains(index), let reader else { return nil }
+        if let standalone { return standalone }
         if let page = pages[index] { return page }
         guard let ref = reader.document.page(at: index + 1) else { return nil }
         let page = PDFPage(document: self, reader: reader, ref: ref, index: index)
@@ -175,6 +182,30 @@ public final class PDFDocument {
 
     public func index(for page: PDFPage) -> Int {
         page.document === self ? page.index : NSNotFound
+    }
+
+    /// Zero-based slot, including the end. A page still owned by a regular
+    /// document is imported independently so both documents remain editable.
+    public func insert(_ page: PDFPage, at index: Int) {
+        try? insertPage(page, at: index)
+    }
+
+    public func insertPage(_ page: PDFPage, at index: Int) throws {
+        guard standalone == nil, (0...pageCount).contains(index), allowsDocumentChanges,
+              !page.snapshotOnly, page.reader.allowsCopying, !page.reader.document.isEncrypted else { throw PDFReadOnly() }
+        let incoming: Data
+        if page.context != nil {
+            // Keep pending edits on the same annotation objects, just like resident pages.
+            incoming = page.source
+        } else {
+            guard let data = page.dataRepresentation else { throw PDFUnsupported("page export") }
+            incoming = data
+        }
+        let bytes = try PDFEditingDocument.inserting(incoming, into: source, at: index, group: nil,
+                                                     freshAnnotationNames: true)
+        var order = Array(0..<pageCount)
+        order.insert(-1, at: index)
+        try publishOrder(bytes, order: order, deleted: [:], inserted: page)
     }
 
     public func exchangePage(at indexA: Int, withPageAt indexB: Int) {
@@ -205,6 +236,12 @@ public final class PDFDocument {
             bytes = try PDFEditingDocument.reordering(source, pages: order.map { $0 + 1 })
             deleted = [:]
         }
+        try publishOrder(bytes, order: order, deleted: deleted)
+    }
+
+    private func publishOrder(_ bytes: Data, order: [Int], deleted: [Int: IndexSet],
+                              inserted: PDFPage? = nil) throws {
+        let removing = order.count < pageCount
         let snapshot = try PDFReadingSnapshot(data: bytes)
         guard snapshot.count == order.count else { throw PDFUnsupported("page order") }
         let indices = Dictionary(uniqueKeysWithValues: order.enumerated().map { ($0.element, $0.offset) })
@@ -212,6 +249,7 @@ public final class PDFDocument {
             guard let index = indices[old] else { return nil }
             return (index, page, try snapshot.source(index + 1))
         }
+        let insertion = try indices[-1].map { ($0, try snapshot.source($0 + 1)) }
         let newLabels = (try? PDFPageLabels.display(in: snapshot.document)) ?? []
         try Task.checkCancellation()
 
@@ -239,6 +277,22 @@ public final class PDFDocument {
             page.reader = snapshot
             page.source = bytes
             pages[index] = page
+        }
+        if let inserted, let (index, ref) = insertion, inserted.context != nil || inserted.document == nil {
+            if let context = inserted.context {
+                inserted.remapAnnotations([0: index], deleting: [])
+                context.standalone = nil
+                inserted.context = nil
+            } else {
+                // A detached page was serialized above, including draft edits.
+                inserted.detachAnnotations()
+            }
+            inserted.document = self
+            inserted.index = index
+            inserted.ref = ref
+            inserted.reader = snapshot
+            inserted.source = bytes
+            pages[index] = inserted
         }
         geometryBase = nil
         turns.removeAll()
@@ -335,11 +389,11 @@ public final class PDFDocument {
     public func serialized() throws -> Data {
         var edits = [PDFEdit]()
         var added = [PDFSnapshotAnnotation]()
-        for page in pages.values.sorted(by: { $0.index < $1.index }) {
+        for page in livePages.sorted(by: { $0.index < $1.index }) {
             try page.collect(edits: &edits, added: &added)
         }
         let outlineChanged = try replacedOutline || root?.changed(in: self) == true
-        let source = try WidgetDraft.adding(to: self.source, pages: Array(pages.values))
+        let source = try WidgetDraft.adding(to: self.source, pages: livePages)
         if edits.isEmpty && added.isEmpty && !outlineChanged { return source }
         guard allowsDocumentChanges, edits.count <= 4096 else { throw PDFReadOnly() }
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
@@ -380,7 +434,33 @@ public enum PDFDisplayBox: Int, Sendable {
     }
 }
 
-public final class PDFPage: NSObject {
+public final class PDFPage: NSObject, NSCopying {
+    fileprivate var context: PDFDocument?
+
+    public func copy(with zone: NSZone? = nil) -> Any {
+        guard let data = dataRepresentation, let owner = PDFDocument(data: data),
+              let snapshot = owner.reader, let page = snapshot.document.page(at: 1) else {
+            return PDFPage(readOnly: self)
+        }
+        let copy = PDFPage(document: owner, reader: snapshot, ref: page, index: 0)
+        copy.displaysAnnotations = displaysAnnotations
+        copy.context = owner
+        owner.standalone = copy
+        return copy
+    }
+
+    // NSCopying cannot throw. An unavailable export is a read-only view of
+    // the committed revision and must never be imported with drafts missing.
+    fileprivate private(set) var snapshotOnly = false
+    private init(readOnly other: PDFPage) {
+        snapshotOnly = true
+        reader = other.reader
+        ref = other.ref
+        source = other.source
+        index = other.index
+        displaysAnnotations = other.displaysAnnotations
+    }
+
     public fileprivate(set) weak var document: PDFDocument?
     fileprivate(set) var reader: PDFReadingSnapshot
     fileprivate var ref: CGPDFPage

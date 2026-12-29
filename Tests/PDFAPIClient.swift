@@ -43,6 +43,65 @@ import PDFCore
         return Data(bytes: context.data!, count: 960 * 240)
     }
 
+    static func checkPageInsertion(_ url: URL, verify: Bool) {
+        let doc = verify ? PDFDocument(url: url)! : PDFDocument(data: fixture(rotation: 0))!
+        if !verify {
+            let source = PDFDocument(data: fixture(rotation: 0))!
+            let original = source.page(at: 1)!
+            let copy = original.copy() as! PDFPage
+            let first = doc.page(at: 0)!
+            let note = PDFAnnotation(bounds: CGRect(x: 25, y: 38, width: 25, height: 20),
+                                     forType: .square, withProperties: nil)
+            note.contents = "Pending"
+            copy.addAnnotation(note)
+            doc.insert(copy, at: 0)
+            precondition(doc.page(at: 0) === copy && copy.document === doc)
+            precondition(doc.page(at: 1) === first)
+            #if !REFERENCE_PDFKIT
+            precondition(original.annotations.isEmpty)
+            #endif
+            note.contents = "Inserted"
+            doc.insert(first.copy() as! PDFPage, at: 2)
+            doc.insert(original.copy() as! PDFPage, at: doc.pageCount)
+            precondition(doc.write(to: url))
+        }
+        precondition(doc.pageCount == 5 && doc.page(at: 0)?.annotations.first?.contents == "Inserted")
+        for (index, text) in ["Delta", "Alpha", "Alpha", "Delta", "Delta"].enumerated() {
+            precondition(doc.page(at: index)?.string?.contains(text) == true)
+        }
+        #if !REFERENCE_PDFKIT
+        let links = PDFDocument(data: fixture(entries: """
+            /Annots [<< /Subtype /Link /Rect [30 30 60 50] /Dest [4 0 R /Fit] >>]
+            """))!
+        let page = links.page(at: 0)!, target = links.page(at: 1)!
+        let link = page.annotations[0]
+        let draft = doc.page(at: 0)!
+        draft.annotations.first?.contents = "Before copy"
+        let cloned = draft.copy() as! PDFPage
+        cloned.rotation = 90
+        precondition(draft.rotation == 0 && cloned.rotation == 90)
+        let clonedNote = cloned.annotations.first!
+        links.insert(cloned, at: 1)
+        precondition(links.page(at: 1) === cloned && link.destination?.page === target)
+        precondition(clonedNote.contents == "Before copy" && clonedNote.page === cloned)
+        clonedNote.contents = "After copy"
+        links.insert(cloned, at: 0)
+        precondition(links.pageCount == 4 && links.page(at: 2) === cloned)
+        clonedNote.contents = "Independent"
+        let saved = PDFDocument(data: links.dataRepresentation()!)!
+        precondition(saved.page(at: 0)?.annotations.first?.contents == "After copy")
+        precondition(saved.page(at: 2)?.annotations.first?.contents == "Independent")
+        precondition(saved.page(at: 1)?.annotations.first?.destination?.page === saved.page(at: 3))
+        links.removePage(at: 2)
+        doc.insert(cloned, at: 1)
+        precondition(doc.page(at: 1) === cloned && cloned.annotations.first?.contents == "Independent")
+        let bytes = doc.dataRepresentation()!
+        doc.insert(cloned, at: -1)
+        doc.insert(cloned, at: doc.pageCount + 1)
+        precondition(doc.dataRepresentation() == bytes)
+        #endif
+    }
+
     static func checkPageOrder(_ url: URL, verify: Bool) {
         let doc = verify ? PDFDocument(url: url)! : PDFDocument(data: fixture(rotation: 0))!
         if !verify {
@@ -567,6 +626,10 @@ import PDFCore
         }
         if args.contains("--stamp") {
             checkStamp(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
+            return
+        }
+        if args.contains("--insert") {
+            checkPageInsertion(output, verify: args.contains("--verify"))
             return
         }
         if args.contains("--order") {

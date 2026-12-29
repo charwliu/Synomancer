@@ -69,9 +69,12 @@ extension PDFObjectStore {
 
     /// Insert only the source page graph. Catalog actions and outlines from
     /// the other file must not replace the resident document's navigation.
-    package func insert(_ other: PDFObjectStore, after index: Int, labels: [(Int, Data)],
-                        fieldNames: [Int: Data], outline: OutlineBuilder? = nil) throws -> [PDFObjectReference] {
-        guard pages.indices.contains(index), pages.count + other.pages.count <= 100_000,
+    package func insert(_ other: PDFObjectStore, at slot: Int, labels: [(Int, Data)],
+                        fieldNames: [Int: Data], freshAnnotationNames: Bool,
+                        outline: OutlineBuilder? = nil) throws -> [PDFObjectReference] {
+        guard (0...pages.count).contains(slot), !pages.isEmpty else { throw PDFObjectError.invalid }
+        let index = slot == 0 ? 0 : slot - 1
+        guard pages.count + other.pages.count <= 100_000,
               let root = trailer["Root"], let catalogID = root.reference,
               let incoming = other.trailer["Root"],
               let parent = try object(pages[index]).dictionary?["Parent"]?.reference else { throw PDFObjectError.invalid }
@@ -79,6 +82,7 @@ extension PDFObjectStore {
         let source = try other.dictionary(incoming)
         guard catalog["StructTreeRoot"] == nil, source["StructTreeRoot"] == nil else { throw PDFObjectError.unsupported }
         let copier = PageImporter(source: other, destination: self)
+        copier.freshAnnotationNames = freshAnnotationNames
         try copier.readDestinations(source)
         let added = try other.pages.map { try copier.assign($0) }
         var patch = [String: Data]()
@@ -103,7 +107,7 @@ extension PDFObjectStore {
             if ref == parent {
                 guard let kids = fields["Kids"], var entries = try resolve(kids).array?.map({ $0.reference }),
                       let offset = entries.firstIndex(of: pages[index]), !entries.contains(nil) else { throw PDFObjectError.invalid }
-                entries.insert(contentsOf: added.map(Optional.some), at: offset + 1)
+                entries.insert(contentsOf: added.map(Optional.some), at: offset + (slot == 0 ? 0 : 1))
                 changed["Kids"] = Data(("[" + entries.compactMap { $0?.token }.joined(separator: " ") + "]").utf8)
             }
             try replace(ref, with: Self.encode(fields, replacing: changed))
@@ -111,7 +115,7 @@ extension PDFObjectStore {
         }
         if !patch.isEmpty { try replace(catalogID, with: Self.encode(catalog, replacing: patch)) }
         var order = pages
-        order.insert(contentsOf: added, at: index + 1)
+        order.insert(contentsOf: added, at: slot)
         return order
     }
 }
@@ -121,6 +125,7 @@ private final class PageImporter {
     let source: PDFObjectStore
     let destination: PDFObjectStore
     let standalone: Bool
+    var freshAnnotationNames = false
     var mapping = [Ref: Ref]()
     let pages: Set<Ref>
     var pending = [Ref]()
@@ -241,6 +246,11 @@ private final class PageImporter {
     func encode(_ fields: PDFDictionary, patch: [String: Data] = [:]) throws -> Data {
         if let font = fields["FontFile2"]?.reference { trueTypeFonts.insert(font) }
         var updates = patch
+        // A page duplicate can return to a document whose live annotations
+        // still use these names. Popup and reply references follow the graph.
+        if freshAnnotationNames, fields["NM"] != nil, fields["Rect"] != nil, fields["Subtype"] != nil {
+            updates["NM"] = Data("(\(UUID().uuidString))".utf8)
+        }
         let localLink = fields["Subtype"]?.name == "Link"
         if localLink, let dest = fields["Dest"] {
             // Normalize both direct and named destinations to the same explicit
