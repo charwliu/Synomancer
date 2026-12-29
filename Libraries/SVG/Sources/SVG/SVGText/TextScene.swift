@@ -21,7 +21,7 @@ private struct TextInk {
     let layout: SVGTextLayout
     let path: [PathElement2D]
     let fixedStroke: [PathElement2D]?
-    let strokeEnds: [Int]
+    let glyphEnds: [Int]
     let measure: PathMeasure
     let objectBounds: Rect2D
     let warp: TextWarp?
@@ -467,7 +467,8 @@ extension SceneBuilder {
             if visible, warp == nil, output.useGeometry == nil { try fonts.retain(layout.text) }
             let fixed = part.style["vector-effect"]?.tokens == "non-scaling-stroke"
             let ink = try outlines(layout.text, vectorOnly: warp != nil, fixed: fixed)
-            let path = try warp?.path(ink.path, remaining: &segments) ?? ink.path
+            var ends = ink.glyphEnds
+            let path = try warp?.path(ink.path, glyphEnds: &ends, remaining: &segments) ?? ink.path
             guard !path.isEmpty else { continue }
             let measure = try PathMeasure(path, tolerance: 0.05)
             if cells == nil {
@@ -476,7 +477,7 @@ extension SceneBuilder {
             if !visible || output.useGeometry != nil { continue }
             visibleInkBounds = try visibleInkBounds.map { try $0.union(measure.bounds) } ?? measure.bounds
             let drawing = TextInk(part: part, layout: layout, path: path, fixedStroke: fixed ? (ink.vectors ?? path) : nil,
-                                  strokeEnds: ink.strokeEnds, measure: measure,
+                                  glyphEnds: ends, measure: measure,
                                   objectBounds: cells ?? measure.bounds, warp: warp)
             if patternOwners.isEmpty && !reordered {
                 try emit(drawing)
@@ -566,7 +567,7 @@ extension SceneBuilder {
         if groupIndex != nil { bands = [:] }
         if let paint {
             try drawTextPaint(ink.layout, path: ink.path, fixedStroke: ink.fixedStroke,
-                              strokeEnds: ink.strokeEnds, measure: ink.measure,
+                              glyphEnds: ink.glyphEnds, measure: ink.measure,
                               paint: paint, style: part.style,
                               patterns: patterns, space: space, world: world, warped: ink.warp != nil)
         }
@@ -585,7 +586,7 @@ extension SceneBuilder {
     }
 
     private func drawTextPaint(_ layout: SVGTextLayout, path: [PathElement2D], fixedStroke: [PathElement2D]?,
-                               strokeEnds: [Int], measure: PathMeasure, paint: Paint,
+                               glyphEnds: [Int], measure: PathMeasure, paint: Paint,
                                style: CSSComputedStyle, patterns: [String: PaintBinding], space: EffectSpace,
                                world: Affine2D, warped: Bool) throws {
         func command(_ paint: Paint) -> SVGCommand {
@@ -594,10 +595,31 @@ extension SceneBuilder {
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let tiled = patterns.values.contains { if case .tile = $0 { return true }; return false }
         let strokeFirst = order.first(where: { $0 != "markers" }) == "stroke"
-        if !tiled, let fixedStroke, paint.stroke != nil, strokeEnds.count > 1 {
+        if warped, !tiled, glyphEnds.count > 1 {
+            // Keep selection and brush bounds at run scope. Only the warped
+            // paths are composited per glyph, including translucent fills.
+            var passes: [(Paint, Bool)] = []
+            if let fill = paint.fill { passes.append((try Paint(fill: fill, rule: paint.rule), false)) }
+            if let stroke = paint.stroke {
+                passes.append((try Paint(fill: nil, stroke: stroke, style: paint.style), fixedStroke != nil))
+            }
+            if strokeFirst { passes.reverse() }
+            var start = 0
+            for end in glyphEnds {
+                guard end > start else { continue }
+                try Task.checkCancellation()
+                let glyph = Array(path[start..<end])
+                for (ink, fixed) in passes {
+                    output.commands.append(.path(glyph, paint: ink, nonScalingStroke: fixed))
+                }
+                start = end
+            }
+            return
+        }
+        if !warped, !tiled, let fixedStroke, paint.stroke != nil, glyphEnds.count > 1 {
             // Preserve the complete layout for selection, but composite each outline separately.
             var ordered = layout
-            ordered.fixedGlyphStrokes = (fixedStroke, strokeEnds)
+            ordered.fixedGlyphStrokes = (fixedStroke, glyphEnds)
             ordered.strokeBeforeFill = strokeFirst
             output.commands.append(.glyphs(ordered, paint: paint))
             return

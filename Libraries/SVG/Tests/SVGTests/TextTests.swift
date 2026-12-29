@@ -2343,6 +2343,52 @@ extension TextTests {
                        [1, 2, 3, 4, 5, 6])
     }
 
+    func testStretchPreservesGlyphContours() throws {
+        let body = """
+        <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>
+          <glyph unicode="A" d="M0 0H6V6H0Z M1 1V5H5V1Z"/>
+          <glyph unicode=" " horiz-adv-x="1"/></font></defs>
+        <text font-family="Boxes" font-size="30" fill="blue" fill-opacity=".5"><textPath
+          path="M26 51H90" method="stretch">A A</textPath></text>
+        """
+        let result = try scene(body)
+        let paths = result.commands.compactMap { command -> [PathElement2D]? in
+            if case .path(let path, _, _) = command { return path }
+            return nil
+        }
+        XCTAssertEqual(paths.count, 2)
+        for (path, x) in zip(paths, [26.0, 38.0]) {
+            let bounds = try PathMeasure(path, tolerance: 0.01).bounds
+            XCTAssertEqual(bounds.origin.x, x, accuracy: 1e-8)
+            XCTAssertEqual(bounds.origin.y, 33, accuracy: 1e-8)
+            XCTAssertEqual(bounds.size.width, 18, accuracy: 1e-8)
+            XCTAssertEqual(path.filter { if case .move = $0 { return true }; return false }.count, 2)
+        }
+        XCTAssertEqual(result.accessibility.first?.label, "A A")
+    }
+
+    func testStretchRemapsGlyphEndsAcrossGuideTurn() throws {
+        // The first box is on the horizontal leg. The second starts six
+        // units after the turn, where the upward glyph axis points right.
+        let drawing = try scene("""
+        <defs><font horiz-adv-x="10"><font-face font-family="Boxes" units-per-em="10"/>
+          <glyph unicode="A" d="M0 0H6V6H0Z"/></font></defs>
+        <text font-family="Boxes" font-size="30"><textPath
+          path="M26 51H50V120" method="stretch">AA</textPath></text>
+        """)
+        let boxes = try drawing.commands.compactMap { command -> Rect2D? in
+            guard case .path(let path, _, _) = command else { return nil }
+            return try PathMeasure(path, tolerance: 0.01).bounds
+        }
+        XCTAssertEqual(boxes.count, 2)
+        for (box, point) in zip(boxes, [Point2D(x: 26, y: 33), Point2D(x: 50, y: 57)]) {
+            XCTAssertEqual(box.origin.x, point.x, accuracy: 1e-8)
+            XCTAssertEqual(box.origin.y, point.y, accuracy: 1e-8)
+            XCTAssertEqual(box.size.width, 18, accuracy: 1e-8)
+            XCTAssertEqual(box.size.height, 18, accuracy: 1e-8)
+        }
+    }
+
     func testStretchBendsInkSelectionAndHitCell() throws {
         func letter(_ method: String) throws -> SVGScene {
             try scene("""

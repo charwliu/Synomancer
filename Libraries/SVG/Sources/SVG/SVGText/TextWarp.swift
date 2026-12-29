@@ -33,6 +33,14 @@ struct TextWarp {
     /// A straight edge in glyph space can become a curve, including the
     /// closing edge of a contour. Bound sampling by the viewport and quota.
     func path(_ source: [PathElement2D], remaining: inout Int) throws -> [PathElement2D] {
+        var ends: [Int] = []
+        return try path(source, glyphEnds: &ends, remaining: &remaining)
+    }
+
+    /// Remap glyph boundaries as edges subdivide. A move begins a contour,
+    /// not necessarily a new glyph. Empty glyphs share an end index.
+    func path(_ source: [PathElement2D], glyphEnds: inout [Int], remaining: inout Int) throws -> [PathElement2D] {
+        var ordinal = 0
         var output: [PathElement2D] = []
         var current = Point2D.zero, start = Point2D.zero
         func emit(_ edge: PathElement2D) throws {
@@ -57,7 +65,11 @@ struct TextWarp {
             try emit(.line(point(end)))
             current = end
         }
-        for edge in source {
+        for (index, edge) in source.enumerated() {
+            while ordinal < glyphEnds.count && glyphEnds[ordinal] == index {
+                glyphEnds[ordinal] = output.count
+                ordinal += 1
+            }
             let a = current
             switch edge {
             case .move(let p):
@@ -82,6 +94,11 @@ struct TextWarp {
                 }
                 try emit(.close)
             }
+        }
+        while ordinal < glyphEnds.count {
+            guard glyphEnds[ordinal] == source.count else { throw SVGError.invalidGeometry }
+            glyphEnds[ordinal] = output.count
+            ordinal += 1
         }
         return output
     }
