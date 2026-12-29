@@ -392,6 +392,30 @@ for filename in ("cal-gray.pdf", "cal-rgb.pdf"):
             assert all(abs(v - expected) <= 2 for v in pixel), (filename, x, y, pixel)
 print("Verified calibrated color space resources after redaction")
 
+unknown = Path(sys.argv[1]) / "type3-unknown.pdf"
+removed = Path(sys.argv[1]) / "type3-unknown-erased.pdf"
+parsed = json.loads(subprocess.check_output(["qpdf", "--json", str(unknown)]))
+def type3_dict(value):
+    return parsed["qpdf"][1]["obj:" + value]["value"] if isinstance(value, str) else value
+resources = type3_dict(type3_dict(parsed["pages"][0]["object"])["/Resources"])
+face = type3_dict(type3_dict(resources["/Font"])["/T"])
+assert face["/FontBBox"] == [0, 0, 0, 0] and face["/FontMatrix"][4:] == [0, 0], face
+assert "/SynomancerType3Cell" not in face, face
+raw = subprocess.check_output(["qpdf", "--json", str(removed)])
+assert all(key not in raw for key in (b'"/Type3"', b'"/CharProcs"', b'"/Prev"', b'"/Image"')), removed
+if shutil.which("pdftotext"):
+    assert subprocess.check_output(["pdftotext", str(unknown), "-"]).strip() == b"BA", unknown
+if shutil.which("pdftoppm"):
+    for path in (unknown, removed):
+        ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(path)])
+        magic, size, depth, samples = ppm.split(b"\n", 3)
+        assert (magic, size, depth) == (b"P6", b"320 240", b"255")
+        for x in (19, 30, 38, 43, 68):
+            offset = 3 * ((70 - 39) * 4 * 320 + (x - 8) * 4)
+            red = x in (43, 68) or (x == 30 and path == unknown)
+            assert tuple(samples[offset:offset + 3]) == ((255, 0, 0) if red else (255, 255, 255)), (path, x)
+print("Verified translated Type 3 edits with unknown font bounds and whole-glyph redaction")
+
 mirrored = Path(sys.argv[1]) / "type3-mirror.pdf"
 erased = Path(sys.argv[1]) / "type3-mirror-erased.pdf"
 raw = subprocess.check_output(["qpdf", "--json", str(mirrored)])

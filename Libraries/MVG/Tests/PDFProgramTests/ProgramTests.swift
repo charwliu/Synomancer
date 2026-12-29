@@ -3759,7 +3759,8 @@ final class ProgramTests: XCTestCase {
     private func type3Sample(_ text: String, rotation: Int = 0,
                              first: String = "6 0 0 0 5 7 d1 0 0 1 7 re f 4 0 1 7 re f",
                              second: String = "6 0 d0 0 0 1 rg 0 0 5 7 re f",
-                             matrix: String = ".1 0 0 .1 0 0", nested: Bool = false, masked: Bool = false) -> Data {
+                             matrix: String = ".1 0 0 .1 0 0", box: String = "0 -2 6 7",
+                             nested: Bool = false, masked: Bool = false) -> Data {
         func body(_ content: String, fields: String = "") -> String {
             "<< \(fields) /Length \(content.utf8.count) >>\nstream\n\(content)\nendstream"
         }
@@ -3769,7 +3770,7 @@ final class ProgramTests: XCTestCase {
         return fixture(masked ? "q /M gs 8 10 80 60 re f Q" : ink,
             rotation: rotation, annotation: "/Resources << /Font << /T 10 0 R >> \(ext) >>", extraObjects: [
                 """
-                << /Type /Font /Subtype /Type3 /Name /T /FontBBox [0 -2 6 7] /FontMatrix [\(matrix)]
+                << /Type /Font /Subtype /Type3 /Name /T /FontBBox [\(box)] /FontMatrix [\(matrix)]
                 /Encoding << /Type /Encoding /Differences [65 /A /B /C /D] >>
                 /CharProcs << /A 11 0 R /B 12 0 R /C 13 0 R /D 14 0 R >>
                 /FirstChar 65 /LastChar 68 /Widths [6 6 6 6] /ToUnicode 15 0 R
@@ -3805,6 +3806,51 @@ final class ProgramTests: XCTestCase {
         }
         if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
             try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("mask-type3.pdf"))
+        }
+    }
+
+    @MainActor func testType3UnknownBounds() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let source = type3Sample("(AB) Tj", first: "6 0 1 1 4 5 d1 1 1 3 4 re f",
+                                 second: "6 0 0 0 5 7 d1 0 0 5 7 re f", matrix: ".1 0 0 .1 .5 .2", box: "0 0 0 0")
+        let page = try PDFReadingSnapshot(data: source).text(1)
+        XCTAssertEqual(page.text, "AB")
+        let a = try XCTUnwrap(page.clusters.first?.quads.first)
+        XCTAssertEqual(a.topLeft, CGPoint(x: 20, y: 26))
+        XCTAssertEqual(a.bottomRight, CGPoint(x: 26, y: 34))
+        XCTAssertNotNil(page.position(at: CGPoint(x: 22, y: 30), tolerance: 0))
+        XCTAssertNil(page.position(at: CGPoint(x: 10, y: 30), tolerance: 0))
+        let mixed = type3Sample("(ABA) Tj", box: "0 0 0 0")
+        XCTAssertEqual(try PDFReadingSnapshot(data: mixed).text(1).text, "ABA")
+
+        let editor = try PDFEditingDocument(data: source)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.correct(XCTUnwrap(runs.first), text: "BA")
+        let saved = await editor.data
+        let edited = try PDFReadingSnapshot(data: saved).text(1)
+        XCTAssertEqual(edited.text, "BA")
+        let b = try XCTUnwrap(edited.clusters.first?.quads.first)
+        XCTAssertEqual(b.topLeft, CGPoint(x: 18, y: 22))
+        XCTAssertEqual(b.bottomRight, CGPoint(x: 28, y: 36))
+        let actual = try await pixels(saved)
+        let expected = try await pixels(fixture("1 0 0 rg 26 34 10 14 re f 40 36 6 8 re f 66 30 4 14 re f"))
+        XCTAssertEqual(actual, expected)
+        let reopened = try PDFEditingDocument(data: saved)
+        let revised = try await reopened.bodyRuns(page: 1)
+        try await reopened.replaceBodyText([(XCTUnwrap(revised.first), "AB")])
+        let restored = await reopened.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: restored).text(1).clusters.flatMap(\.quads), page.clusters.flatMap(\.quads))
+        let erased = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 29, y: 37, width: 1, height: 1)]], style: .erase).data
+        let clean = try await pixels(erased)
+        let control = try await pixels(fixture("1 0 0 rg 40 36 6 8 re f 66 30 4 14 re f"))
+        XCTAssertEqual(clean, control)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("type3-unknown.pdf"))
+            try erased.write(to: URL(fileURLWithPath: dir).appendingPathComponent("type3-unknown-erased.pdf"))
         }
     }
 

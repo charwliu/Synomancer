@@ -169,6 +169,8 @@ final class Interpreter {
     var maskDepth = 0
     var maskSamples = [Stream: Data]()
     var stencilImages = [StencilImage: ImageID]()
+    var procedureBounds = [Stream: CGRect]()
+    var metricBytes = 0
     var procedures = [Stream: Type3Font.Body]()
     var activeProcedures = Set<Stream>()
     var type3Stencil: Bool?
@@ -337,7 +339,7 @@ final class Interpreter {
                         if hiddenAt != nil, reading || !clips { continue }
                         if reading {
                             let width = font.width(for: code) / 1000
-                            let quad = font.type3?.selection(textPlacement, width: font.widths[code] ?? 0, visible: visible)
+                            let quad = try type3Selection(font, code: code, text: textPlacement, visible: visible)
                             records.append(try ReadingGlyph(text: font.text(code), face: font.readingFace, transform: textPlacement, width: width,
                                 ascent: font.metrics.ascent, descent: font.metrics.descent, visible: visible, vertical: metric, glyphQuad: quad))
                             continue

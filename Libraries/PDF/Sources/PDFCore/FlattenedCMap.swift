@@ -97,7 +97,7 @@ extension PDFObjectStore {
     private func translatedProcedures(_ font: Type3Font, fields: PDFDictionary,
                                       remaining: inout Int) throws -> [String: Data] {
         let delta = Type3Font.offset(font.transform)
-        guard abs(delta.x) < 1e7, abs(delta.y) < 1e7, !font.glyphBounds.isEmpty,
+        guard abs(delta.x) < 1e7, abs(delta.y) < 1e7, font.glyphBounds == .zero || !font.glyphBounds.isEmpty,
               let procs = try? dictionary(require(fields["CharProcs"])), (1...256).contains(procs.count),
               let matrix = try? resolve(require(fields["FontMatrix"])).array, matrix.count == 6,
               let box = try? resolve(require(fields["FontBBox"])).array, box.count == 4 else { return [:] }
@@ -134,12 +134,15 @@ extension PDFObjectStore {
             try replace(ref, with: Data("<< /Length \(bytes.count) >>\nstream\n".utf8) + bytes + Data("\nendstream".utf8))
             references[key] = Data(ref.token.utf8)
         }
-        return [
+        var result = [
             "FontMatrix": Data("[\(token(Array(matrix.prefix(4)))) 0 0]".utf8),
-            "FontBBox": Data("[\(moved)]".utf8),
-            "SynomancerType3Cell": Data("[\(token(Array(matrix.suffix(2)))) \(token(box))]".utf8),
+            "FontBBox": bounds == .zero ? Data("[0 0 0 0]".utf8) : Data("[\(moved)]".utf8),
             "CharProcs": try Self.encode(procs, replacing: references)
         ]
+        if bounds != .zero {
+            result["SynomancerType3Cell"] = Data("[\(token(Array(matrix.suffix(2)))) \(token(box))]".utf8)
+        }
+        return result
     }
 
     private func standaloneMap(_ font: PageFont, unicode: Bool) throws -> Data {

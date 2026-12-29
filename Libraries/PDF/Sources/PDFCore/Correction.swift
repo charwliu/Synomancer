@@ -178,11 +178,21 @@ extension PDFEditingDocument {
         for i in before.indices {
             let pos = i - run.start
             let value = expected.indices.contains(pos) ? expected[pos] : before[i].text
-            guard after[i].text == value, before[i].quad == after[i].quad else {
+            let changedInk = value != before[i].text && run.font.type3?.glyphBounds == .zero
+            guard after[i].text == value,
+                  changedInk ? before[i].samePlacement(as: after[i]) : before[i].quad == after[i].quad else {
                 throw PDFUnsupported("correction changed placement")
             }
         }
         try publish(candidate)
+    }
+}
+
+private extension ReadingGlyph {
+    // With no font-wide cell, d1 bounds describe the individual letter.
+    // A fixed edit must still preserve the entire baseline and advance.
+    func samePlacement(as other: ReadingGlyph) -> Bool {
+        matrix == other.matrix && start == other.start && end == other.end && quad.visible == other.quad.visible
     }
 }
 
@@ -279,6 +289,7 @@ extension PDFEditingDocument {
         guard store.pages.count == doc.numberOfPages else { throw PDFUnsupported("page count") }
         var alphabets = [ObjectIdentifier: ([Character: Int], Set<Character>)]()
         var expected = [(text: String?, original: Int?)]()
+        var changedInk = Set<Int>()
         var content = Data()
         var cursor = 0, glyph = 0
         func preserve(to end: Int) {
@@ -300,6 +311,9 @@ extension PDFEditingDocument {
             cursor = run.bytes.upperBound
             preserve(to: run.start)
             for (i, character) in edit.text.enumerated() {
+                if fixed != nil, run.font.type3?.glyphBounds == .zero, run.characters[i] != character {
+                    changedInk.insert(run.start + i)
+                }
                 expected.append((String(character), fixed == nil ? nil : run.start + i))
             }
             glyph = run.start + run.codes.count
@@ -319,6 +333,10 @@ extension PDFEditingDocument {
         for (target, actual) in zip(expected, after) {
             guard target.text == actual.text else { throw PDFUnsupported("text mapping changed") }
             if let i = target.original {
+                if changedInk.contains(i) {
+                    guard before[i].samePlacement(as: actual) else { throw PDFUnsupported("glyph moved") }
+                    continue
+                }
                 guard zip(before[i].quad.points, actual.quad.points).allSatisfy({
                     abs($0.x - $1.x) < 0.0001 && abs($0.y - $1.y) < 0.0001
                 }) else { throw PDFUnsupported("adjacent glyph moved") }
