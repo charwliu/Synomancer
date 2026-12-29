@@ -1080,7 +1080,28 @@ private final class PDFScroller: UIScrollView {
         NotificationCenter.default.post(name: .thumbnailPageChanged, object: self, userInfo: ["page": page])
     }
 
+    #if os(macOS)
+    open func draw(_ page: PDFPage) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        drawContent(page, to: context)
+    }
+
+    @objc(drawPagePost:) open func drawPagePost(_ page: PDFPage) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        drawHighlights(page, to: context)
+    }
+    #endif
+
     open func draw(_ page: PDFPage, to context: CGContext) {
+        #if os(macOS)
+        if type(of: self) != PDFView.self {
+            return PDFPageDrawing.withCurrentContext(context) { draw(page) }
+        }
+        #endif
+        drawContent(page, to: context)
+    }
+
+    private func drawContent(_ page: PDFPage, to context: CGContext) {
         PDFPageDrawing.$imageQuality.withValue(interpolationQuality.sampling) {
             page.draw(with: displayBox, to: context)
         }
@@ -1088,6 +1109,15 @@ private final class PDFScroller: UIScrollView {
 
     /// Post-page content uses view coordinates, including the current scroll offset.
     @objc(drawPagePost:toContext:) open func drawPagePost(_ page: PDFPage, to context: CGContext) {
+        #if os(macOS)
+        if type(of: self) != PDFView.self {
+            return PDFPageDrawing.withCurrentContext(context) { drawPagePost(page) }
+        }
+        #endif
+        drawHighlights(page, to: context)
+    }
+
+    private func drawHighlights(_ page: PDFPage, to context: CGContext) {
         #if os(iOS)
         let found = searchSession?.results.highlights(on: page) ?? []
         #else

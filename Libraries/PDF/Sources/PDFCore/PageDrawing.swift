@@ -16,6 +16,18 @@ public typealias PDFThumbnailImage = UIImage
     // exports retain the interpolation specified in the source PDF.
     @TaskLocal public static var imageQuality: CGInterpolationQuality = .default
 
+    #if os(macOS)
+    /// Bind a legacy override to the caller's CGContext without saving its CTM.
+    /// In particular transformContext(for:) must change that CTM on return.
+    public static func withCurrentContext(_ context: CGContext, _ body: () -> Void) {
+        let previous = NSGraphicsContext.current
+        if previous?.cgContext === context { return body() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+        defer { NSGraphicsContext.current = previous }
+        body()
+    }
+    #endif
+
     public typealias Driver = @Sendable (CGPDFPage, CGPDFBox, AnnotationMode, CGContext) throws -> Void
     private static let driver = OSAllocatedUnfairLock<Driver?>(initialState: nil)
 
@@ -67,10 +79,6 @@ extension PDFPage {
     public func transform(for box: PDFDisplayBox) -> CGAffineTransform {
         let rect = bounds(for: box)
         return PDFPagePreview.transform(rect, rotation: rotation)
-    }
-
-    public func transform(_ context: CGContext, for box: PDFDisplayBox) {
-        context.concatenate(transform(for: box))
     }
 
     func drawContents(with box: PDFDisplayBox, to context: CGContext) {

@@ -1,5 +1,8 @@
 import CoreGraphics
 import Foundation
+#if os(macOS)
+import AppKit
+#endif
 import PDFCatalogCore
 import PDFLabelCore
 import PDFObjectStore
@@ -776,7 +779,32 @@ public enum PDFDisplayBox: Int, Sendable {
 }
 
 open class PDFPage: NSObject, NSCopying {
+    #if os(macOS)
+    open func draw(with box: PDFDisplayBox) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        drawContents(with: box, to: context)
+    }
+
+    open func transformContext(for box: PDFDisplayBox) {
+        NSGraphicsContext.current?.cgContext.concatenate(transform(for: box))
+    }
+    #endif
+
+    open func transform(_ context: CGContext, for box: PDFDisplayBox) {
+        #if os(macOS)
+        if type(of: self) != PDFPage.self {
+            return PDFPageDrawing.withCurrentContext(context) { transformContext(for: box) }
+        }
+        #endif
+        context.concatenate(transform(for: box))
+    }
+
     open func draw(with box: PDFDisplayBox, to context: CGContext) {
+        #if os(macOS)
+        if type(of: self) != PDFPage.self {
+            return PDFPageDrawing.withCurrentContext(context) { draw(with: box) }
+        }
+        #endif
         drawContents(with: box, to: context)
     }
 

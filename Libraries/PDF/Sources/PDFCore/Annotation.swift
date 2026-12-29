@@ -259,8 +259,20 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
     /// The caller supplies a display-box context. Apply the page transform
     /// once inside an override, just as for standalone annotation drawing.
     open func draw(with box: PDFDisplayBox, in context: CGContext) {
+        #if os(macOS)
+        if Swift.type(of: self) != PDFAnnotation.self {
+            return PDFPageDrawing.withCurrentContext(context) { draw(with: box) }
+        }
+        #endif
         drawNative(with: box, in: context)
     }
+
+    #if os(macOS)
+    open func draw(with box: PDFDisplayBox) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        drawNative(with: box, in: context)
+    }
+    #endif
 
     var visibleForDrawing: Bool { layerVisible && annotationFlags & 35 == 0 && type != "Popup" }
 

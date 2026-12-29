@@ -139,6 +139,41 @@ extension Overlays: PDFPageOverlayViewProvider {}
     }
 }
 
+#if !REFERENCE_PDFKIT
+private final class LegacyPage: PDFPage {
+    var transforms = 0
+    var draws = 0
+    override func transformContext(for box: PDFDisplayBox) {
+        transforms += 1
+        super.transformContext(for: box)
+    }
+    override func draw(with box: PDFDisplayBox) {
+        draws += 1
+        NSGraphicsContext.current!.cgContext.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+    }
+}
+
+private final class LegacyMark: PDFAnnotation {
+    var draws = 0
+    override func draw(with box: PDFDisplayBox) {
+        draws += 1
+        NSGraphicsContext.current!.cgContext.fill(bounds)
+    }
+}
+
+@MainActor private final class LegacyView: PDFView {
+    var calls = [String]()
+    override func draw(_ page: PDFPage) {
+        calls.append("page")
+        super.draw(page)
+    }
+    override func drawPagePost(_ page: PDFPage) {
+        calls.append("post")
+        super.drawPagePost(page)
+    }
+}
+#endif
+
 @main struct NativeViewClient {
     @MainActor static func checkThumbnails(_ view: PDFView, document: PDFDocument) {
         let thumbs = PDFThumbnailView(frame: CGRect(x: 0, y: 0, width: 210, height: 580))
@@ -558,6 +593,62 @@ extension Overlays: PDFPageOverlayViewProvider {}
             precondition(smooth[19] > 0 && smooth[19] < smooth[20] && smooth[20] < 255)
         }
         precondition(row(.high) == high)
+        func withBitmap(_ ctx: CGContext, _ draw: () -> Void) {
+            let previous = NSGraphicsContext.current
+            defer { NSGraphicsContext.current = previous }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+            draw()
+        }
+        let currentView = bitmap(40)
+        let currentPage = bitmap(40)
+        let currentMark = bitmap(40)
+        let square = PDFAnnotation(bounds: CGRect(x: 4, y: 5, width: 18, height: 12), forType: .square,
+                                   withProperties: nil)
+        view.interpolationQuality = .high
+        withBitmap(currentView) {
+            view.draw(page)
+            view.drawPagePost(page)
+        }
+        withBitmap(currentPage) {
+            page.draw(with: .cropBox)
+            page.transformContext(for: .cropBox)
+        }
+        withBitmap(currentMark) { square.draw(with: .cropBox) }
+        #if !REFERENCE_PDFKIT
+        for rendered in [currentView, currentPage] {
+            let pixels = rendered.data!.assumingMemoryBound(to: UInt8.self)
+            precondition((0..<40).map { pixels[(800 + $0) * 4] } == high)
+        }
+        let explicitMark = bitmap(40)
+        square.draw(with: .cropBox, in: explicitMark)
+        let artwork = Data(bytes: currentMark.data!, count: 6400)
+        precondition(artwork.contains { $0 != 0 } && artwork == Data(bytes: explicitMark.data!, count: 6400))
+        let legacy = LegacyPage()
+        legacy.setBounds(CGRect(x: 3, y: 7, width: 38, height: 31), for: .cropBox)
+        legacy.rotation = 90
+        let target = bitmap(40)
+        let outer = bitmap(40)
+        withBitmap(outer) {
+            let saved = NSGraphicsContext.current
+            let oldView = LegacyView(frame: view.frame)
+            oldView.draw(legacy, to: target)
+            oldView.drawPagePost(legacy, to: target)
+            precondition(oldView.calls == ["page", "post"] && legacy.draws == 1)
+            precondition(NSGraphicsContext.current === saved)
+            let mark = LegacyMark(bounds: CGRect(x: 8, y: 8, width: 5, height: 5), forType: .square)
+            mark.draw(with: .cropBox, in: target)
+            precondition(mark.draws == 1 && NSGraphicsContext.current === saved)
+            let expected = legacy.transform(for: .cropBox)
+            legacy.transform(target, for: .cropBox)
+            precondition(legacy.transforms == 1 && target.ctm == expected && !expected.isIdentity)
+            precondition(NSGraphicsContext.current === saved && outer.ctm.isIdentity)
+        }
+        func opaquePixels(_ ctx: CGContext) -> Int {
+            let pixels = ctx.data!.assumingMemoryBound(to: UInt8.self)
+            return (0..<1600).filter { pixels[$0*4 + 3] == 255 }.count
+        }
+        precondition(opaquePixels(target) == 29 && opaquePixels(outer) == 0)
+        #endif
         #if !REFERENCE_PDFKIT
         let surface = view.documentView!.subviews.first!
         func shadowPixels(_ enabled: Bool) -> Int {
