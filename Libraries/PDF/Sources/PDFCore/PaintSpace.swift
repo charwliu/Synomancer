@@ -49,15 +49,28 @@ struct PDFColorProfile {
     }
 }
 
+/// Resolve a single ink through its alternate space on composite displays.
+/// Keep the function in source components until the current intent is known.
+struct PDFTint {
+    let alternate: PaintSpace
+    let ramp: PDFColorRamp
+
+    func components(_ tint: Double) -> [Double] {
+        let sample = ramp.evaluate(tint)
+        return (0..<alternate.count).map { min(1, max(0, sample[$0])) }
+    }
+}
+
 /// Fill and stroke have distinct color spaces in the graphics state.
 /// Conversion only produces paint components. MVG still rasterizes the path.
 enum PaintSpace {
     case gray, rgb, profile(PDFColorProfile)
+    indirect case separation(PDFTint)
     indirect case indexed(base: PaintSpace, lookup: [UInt8])
 
     var count: Int {
         switch self {
-        case .gray, .indexed: 1
+        case .gray, .indexed, .separation: 1
         case .rgb: 3
         case .profile(let profile): profile.space.numberOfComponents
         }
@@ -69,6 +82,8 @@ enum PaintSpace {
         }
         let v = values
         switch self {
+        case .separation(let tint):
+            return try tint.alternate.brush(tint.components(v[0]), alpha: alpha, intent: intent)
         case .indexed(let base, let lookup):
             // Index zero is the initial color. Resolve against the current
             // rendering intent and opacity each time sc/SC selects an entry.
@@ -141,7 +156,34 @@ extension Interpreter {
         return paint
     }
 
-    func paintSpace(_ key: String, resources: Dict?, allowIndexed: Bool = false) throws -> PaintSpace {
+    func separation(_ array: List) throws -> PDFTint {
+        if let cached = tintTransforms[array] { return cached }
+        var ink: UnsafePointer<CChar>?
+        guard CGPDFArrayGetCount(array) == 4, CGPDFArrayGetName(array, 1, &ink), let ink,
+              strcmp(ink, "None") != 0 else { throw PDFUnsupported("separation ink") }
+        var base: UnsafePointer<CChar>?
+        var nested: List?
+        let alternate: PaintSpace
+        if CGPDFArrayGetName(array, 2, &base), let base {
+            alternate = try paintSpace(String(cString: base), resources: nil)
+        } else if CGPDFArrayGetArray(array, 2, &nested), let nested {
+            alternate = .profile(try colorProfile(nested))
+        } else { throw PDFUnsupported("separation alternate") }
+        var source: Stream?
+        var fields: Dict?
+        if !CGPDFArrayGetStream(array, 3, &source) { CGPDFArrayGetDictionary(array, 3, &fields) }
+        let function = try require(fields ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "tint function")
+        let domain = try numbers(list(function, "Domain"), 2)
+        guard domain == [0, 1] else { throw PDFUnsupported("tint domain") }
+        let ramp = try colorRamp(domain: domain, channels: alternate.count) { stop in
+            try shadingFunction(function, source: source, domain: domain, channels: alternate.count, stop: stop)
+        }
+        let tint = PDFTint(alternate: alternate, ramp: ramp)
+        tintTransforms[array] = tint
+        return tint
+    }
+
+    func paintSpace(_ key: String, resources: Dict?, forPainting: Bool = false) throws -> PaintSpace {
         let table = resources.flatMap { dict($0, "ColorSpace") }
         switch table.flatMap({ name($0, key) }) ?? key {
         case "DeviceGray": return .gray
@@ -150,8 +192,9 @@ extension Interpreter {
         default:
             let array = try require(table.flatMap { list($0, key) }, "paint color space")
             var tag: UnsafePointer<CChar>?
-            if allowIndexed, CGPDFArrayGetName(array, 0, &tag), let tag, strcmp(tag, "Indexed") == 0 {
-                return try indexedPaint(array)
+            if forPainting, CGPDFArrayGetName(array, 0, &tag), let tag {
+                if strcmp(tag, "Indexed") == 0 { return try indexedPaint(array) }
+                if strcmp(tag, "Separation") == 0 { return .separation(try separation(array)) }
             }
             return .profile(try colorProfile(array))
         }
@@ -233,7 +276,9 @@ extension Interpreter {
 extension State {
     mutating func setPaint(_ space: PaintSpace, values: [Double]?, stroking: Bool) throws {
         guard case .solid(let old) = stroking ? stroke : fill else { throw PDFUnsupported("paint state") }
-        let initial = space.count == 4 ? [0.0, 0, 0, 1] : [Double](repeating: 0, count: space.count)
+        let initial: [Double]
+        if case .separation = space { initial = [1] }
+        else { initial = space.count == 4 ? [0.0, 0, 0, 1] : [Double](repeating: 0, count: space.count) }
         let value = try space.brush(values ?? initial, alpha: old.components.w, intent: intent)
         if stroking {
             strokeSpace = space

@@ -210,8 +210,8 @@ extension Interpreter {
         }
     }
 
-    private func shadingFunction(_ fn: Dict, source: Stream?, domain: [Double], channels: Int,
-                                 stop: (Double, [Double]) throws -> Void) throws {
+    func shadingFunction(_ fn: Dict, source: Stream?, domain: [Double], channels: Int,
+                         stop: (Double, [Double]) throws -> Void) throws {
         if source == nil {
             var budget = 1024
             let limits = (0..<channels).flatMap { _ in [0.0, 1.0] }

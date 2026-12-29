@@ -74,6 +74,7 @@ extension Interpreter {
             var profile: PDFColorProfile?
             let channels: Int
             var indexed: Operand?
+            var tint: PDFTint?
             switch name(d, "ColorSpace") {
             case "DeviceRGB": channels = 3
             case "DeviceGray": channels = 1
@@ -84,6 +85,9 @@ extension Interpreter {
                     throw PDFUnsupported("image color space")
                 }
                 switch String(cString: tag) {
+                case "Separation":
+                    tint = try separation(space)
+                    channels = 1
                 case "Indexed":
                     indexed = try indexedImageSpace(space, intent: name(d, "Intent").map(renderingIntent) ?? state.intent)
                     channels = 1
@@ -138,10 +142,10 @@ extension Interpreter {
             var format = CGPDFDataFormat.raw
             let samples = try require(CGPDFStreamCopyData(s, &format))
             imageBytes += width * height * 4
-            let expand = profile == nil && (bits != 8 || channels == 4 || indexed != nil || colorKey != nil)
+            let expand = profile == nil && (bits != 8 || channels == 4 || indexed != nil || tint != nil || colorKey != nil)
             var rgba = expand ? [] : [UInt8](repeating: 255, count: w * h * 4)
             if expand {
-                let space = try indexed ?? .name(require(name(d, "ColorSpace")))
+                let space: Operand = try tint != nil ? .name("DeviceGray") : indexed ?? .name(require(name(d, "ColorSpace")))
                 let raster = try PDFDeviceRaster(width: w, bits: bits, space: space, decode: decode, resources: nil)
                 var ink = samples as Data
                 if format == .jpegEncoded {
@@ -156,7 +160,7 @@ extension Interpreter {
                     throw PDFUnsupported("device image encoding")
                 }
                 let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
-                rgba = try raster.expand(ink, width: w, height: h, intent: intent, colorKey: colorKey)
+                rgba = try raster.expand(ink, width: w, height: h, intent: intent, colorKey: colorKey, tint: tint)
             } else if format == .jpegEncoded || profile != nil {
                 let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
                 guard profile != nil || !has(d, "Decode") else { throw PDFUnsupported("image decode") }

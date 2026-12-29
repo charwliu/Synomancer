@@ -2724,6 +2724,89 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testSeparationRoundTrip() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        let blue = "[/Separation /InkBlue /DeviceRGB << /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0 0 1] /N 2 >>]"
+        let red = "[/Separation /InkRed /DeviceRGB 11 0 R]"
+        let calc = "{ dup mul }"
+        let gray = "[/Separation /InkGray /DeviceGray 12 0 R]"
+        let step = """
+            [/Separation /InkStep /DeviceGray << /FunctionType 3 /Domain [0 1] /Bounds [.5]
+            /Functions [<< /FunctionType 2 /Domain [0 1] /C0 [1] /C1 [1] /N 1 >>
+                        << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [0] /N 1 >>] /Encode [0 1 0 1] >>]
+            """
+        let source = fixture("""
+            /B cs /R CS 1 SCN 4 w 16 54 16 10 re B
+            .5 scn 36 54 12 10 re f q /K cs .5 sc 52 54 12 10 re f Q
+            q /S cs .5 scn 68 54 12 10 re f Q
+            q 64 0 0 10 16 39 cm /I Do Q
+            q 32 0 0 8 48 27 cm BI /W 2 /H 1 /CS /B /BPC 16 /F /AHx ID 8000FFFF> EI Q
+            1 sc BT /F 16 Tf 20 14 Td (AB) Tj ET
+            """, annotation: """
+            /Resources << /Font << /F 6 0 R >> /XObject << /I 10 0 R >>
+            /ColorSpace << /B \(blue) /R \(red) /K \(gray) /S \(step) >> >>
+            """, font: font, extraObjects: ["""
+            << /Type /XObject /Subtype /Image /Width 4 /Height 1 /BitsPerComponent 2 /ColorSpace \(red)
+            /Decode [1 0] /Mask [1 1] /Filter /ASCIIHexDecode /Length 3 >>
+            stream
+            1B>
+            endstream
+            """, """
+            << /FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1] /Size [2] /BitsPerSample 8
+            /Filter /ASCIIHexDecode /Length 13 >>
+            stream
+            FFFFFFFF0000>
+            endstream
+            """, """
+            << /FunctionType 4 /Domain [0 1] /Range [0 1] /Length \(calc.utf8.count) >>
+            stream
+            \(calc)
+            endstream
+            """])
+        let editor = try PDFEditingDocument(data: source)
+        let runs = try await editor.bodyRuns(page: 1)
+        XCTAssertEqual(runs.map(\.text), ["AB"])
+        try await editor.replaceBodyText([(XCTUnwrap(runs.first), "BA")])
+        let saved = await editor.data
+        let reader = try PDFReadingDocument(data: saved)
+        let hits = try await reader.find("BA")
+        XCTAssertEqual(hits.count, 1)
+        let clean = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 20, y: 56, width: 8, height: 6)]], style: .erase).data
+        for (version, data) in [source, saved, clean].enumerated() {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+            func check(_ x: Int, _ y: Int, _ rgb: [Int]) {
+                let offset = (70 - y) * 4 * image.bytesPerRow + (x - 8) * 16
+                for c in 0..<3 {
+                    XCTAssertEqual(Int(pixels[offset + 2 - c]), rgb[c], accuracy: 2, "v\(version) \(x),\(y)")
+                }
+            }
+            check(24, 59, version == 2 ? [255,255,255] : [0,0,255])
+            check(16, 59, [255,0,0])
+            check(42, 59, [191,191,255])
+            check(58, 59, [64,64,64])
+            check(74, 59, [0,0,0])
+            check(24, 44, [255,0,0])
+            check(40, 44, [255,255,255])
+            check(56, 44, [255,170,170])
+            check(56, 31, [191,191,255])
+            check(72, 31, [0,0,255])
+            let text = pixels[(45 * 4 * image.bytesPerRow)..<(58 * 4 * image.bytesPerRow)]
+            XCTAssertGreaterThan(text.filter { $0 < 128 }.count, 100)
+            XCTAssertTrue(stride(from: text.startIndex, to: text.endIndex, by: 4).allSatisfy { text[$0] == 255 })
+        }
+        for bad in ["/DeviceRGB << /FunctionType 2 /Domain [0 1] /N 1 >>",
+                    "/DeviceGray << /FunctionType 2 /Domain [0 2] /N 1 >>", "/DeviceGray 1"] {
+            XCTAssertThrowsError(try program(fixture("/P cs",
+                annotation: "/Resources << /ColorSpace << /P [/Separation /Ink \(bad)] >> >>")))
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("spot-edited.pdf"))
+            try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("spot-clean.pdf"))
+        }
+    }
+
     @MainActor func testIndexedPaintRoundTrip() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         let profile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)?.copyICCData()) as Data

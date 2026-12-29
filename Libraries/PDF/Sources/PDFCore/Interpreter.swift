@@ -159,6 +159,7 @@ final class Interpreter {
     let scope = SIMD2<UInt64>(.random(in: 0 ... .max), .random(in: 0 ... .max))
     var fonts = [Dict: PageFont]()
     var profiles = [Stream: PDFColorProfile]()
+    var tintTransforms = [List: PDFTint]()
     var indexedPaints = [List: PaintSpace]()
     var calibratedProfiles = [List: PDFColorProfile]()
     var profileBytes = 0
@@ -526,7 +527,7 @@ final class Interpreter {
                     }
                 case "cs", "CS":
                     try arity(1)
-                    let space = try paintSpace(args[0].key(), resources: resources, allowIndexed: true)
+                    let space = try paintSpace(args[0].key(), resources: resources, forPainting: true)
                     try state.setPaint(space, values: nil, stroking: op == "CS")
                 case "sc", "SC", "scn", "SCN":
                     let stroking = op == "SC" || op == "SCN"

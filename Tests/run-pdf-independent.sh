@@ -266,6 +266,27 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
+spot = Path(sys.argv[1]) / "spot-edited.pdf"
+clean = Path(sys.argv[1]) / "spot-clean.pdf"
+original = subprocess.check_output(["qpdf", "--json", str(spot)])
+assert all(key in original for key in (b'"/Separation"', b'"/InkBlue"', b'"/InkRed"')), spot
+raw = subprocess.check_output(["qpdf", "--json", str(clean)])
+assert all(key not in raw for key in (b'"/Separation"', b'"/InkBlue"', b'"/InkRed"', b'"/Prev"', b'"/FontFile2"')), clean
+if shutil.which("pdftotext"):
+    assert subprocess.check_output(["pdftotext", str(spot), "-"]).strip() == b"BA"
+if shutil.which("pdftoppm"):
+    ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(clean)])
+    magic, size, depth, samples = ppm.split(b"\n", 3)
+    assert (magic, size, depth) == (b"P6", b"320 240", b"255")
+    for x, y, rgb in ((24, 59, (255,255,255)), (16, 59, (255,0,0)), (42, 59, (191,191,255)),
+                      (58, 59, (64,64,64)), (74, 59, (0,0,0)), (24, 44, (255,0,0)),
+                      (40, 44, (255,255,255)), (56, 44, (255,170,170)),
+                      (56, 31, (191,191,255)), (72, 31, (0,0,255))):
+        offset = 3 * ((70 - y) * 4 * 320 + (x - 8) * 4)
+        pixel = samples[offset:offset + 3]
+        assert all(abs(a - b) <= 2 for a, b in zip(pixel, rgb)), (clean, x, y, pixel)
+print("Verified Separation paint, image tints and redaction")
+
 paint = Path(sys.argv[1]) / "indexed-paint.pdf"
 clean = Path(sys.argv[1]) / "indexed-paint-clean.pdf"
 assert b'"/Indexed"' in subprocess.check_output(["qpdf", "--json", str(paint)])

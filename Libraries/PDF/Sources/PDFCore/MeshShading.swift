@@ -216,7 +216,7 @@ extension Interpreter {
         let width = Int(grid.width), height = Int(grid.height)
         meshPixelBudget -= width * height
         guard meshPixelBudget >= 0 else { throw PDFUnsupported("radial coverage budget") }
-        let ramp = MeshRamp(low: 0, high: 1, stops: stops.map { ($0.offset, $0.color.channels) })
+        let ramp = PDFColorRamp(low: 0, high: 1, stops: stops.map { ($0.offset, $0.color.channels) })
         let inverse = state.ctm.inverted()
         func valid(_ t: Double) -> Bool {
             t.isFinite && (before || t >= 0) && (after || t <= 1) && r0 + t * dr >= 0
@@ -276,7 +276,7 @@ extension Interpreter {
         try appendPaint(.image(id, try GraphicsCG.transform(placement), true), opacity: opacity)
     }
 
-    private func meshRamp(_ fields: Dict, channels: Int) throws -> MeshRamp {
+    private func meshRamp(_ fields: Dict, channels: Int) throws -> PDFColorRamp {
         var first: Dict?
         var source: Stream?
         if let array = list(fields, "Function") {
@@ -289,18 +289,25 @@ extension Interpreter {
         let function = try require(first ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "mesh function")
         let domain = try numbers(list(function, "Domain"), 2)
         guard domain[1] > domain[0] else { throw PDFUnsupported("mesh function domain") }
-        var ramp = MeshRamp(low: domain[0], high: domain[1])
-        try shadingComponents(fields, domain: domain, channels: channels) { t, values in
+        return try colorRamp(domain: domain, channels: channels) { stop in
+            try shadingComponents(fields, domain: domain, channels: channels, stop: stop)
+        }
+    }
+
+    func colorRamp(domain: [Double], channels: Int,
+                   emit: ((_ t: Double, _ values: [Double]) throws -> Void) throws -> Void) throws -> PDFColorRamp {
+        var ramp = PDFColorRamp(low: domain[0], high: domain[1])
+        try emit { t, values in
             shadingStops += 1
             if shadingStops.isMultiple(of: 256) { try Task.checkCancellation() }
             guard shadingStops <= 262_144, ramp.stops.count < 16_384, values.count == channels,
-                  values.allSatisfy({ $0.isFinite }) else { throw PDFUnsupported("mesh function stops") }
+                  values.allSatisfy({ $0.isFinite }) else { throw PDFUnsupported("color function stops") }
             var sample = SIMD4<Double>.zero
             for i in values.indices { sample[i] = values[i] }
             ramp.stops.append((t, sample))
         }
         guard ramp.stops.first?.offset == 0, ramp.stops.last?.offset == 1 else {
-            throw PDFUnsupported("mesh function endpoints")
+            throw PDFUnsupported("color function endpoints")
         }
         return ramp
     }
@@ -341,7 +348,7 @@ extension Interpreter {
     }
 }
 
-private struct MeshRamp {
+struct PDFColorRamp {
     let low, high: Double
     var stops = [(offset: Double, value: SIMD4<Double>)]()
 

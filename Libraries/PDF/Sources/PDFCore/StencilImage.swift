@@ -120,6 +120,7 @@ extension Interpreter {
         }
         let maskLength = try reserveStencil(width, height)
         var profile: PDFColorProfile?
+        var tint: PDFTint?
         let raster: PDFDeviceRaster?
         let length: Int
         if mask {
@@ -136,6 +137,9 @@ extension Interpreter {
                 guard CGPDFArrayGetName(array, 0, &tag), let tag else { throw PDFUnsupported("inline color space") }
                 if strcmp(tag, "Indexed") == 0 {
                     resolved = try indexedImageSpace(array, intent: intent)
+                } else if strcmp(tag, "Separation") == 0 {
+                    tint = try separation(array)
+                    resolved = .name("DeviceGray")
                 } else {
                     let base = try colorProfile(array)
                     profile = base
@@ -148,7 +152,7 @@ extension Interpreter {
                 resolved = try colorProfile(array).indexedPalette(last: last, bytes: bytes, intent: intent)
             }
             let layout = try PDFDeviceRaster(width: width, bits: require(bits), space: resolved,
-                                             decode: decode ?? profile?.limits, resources: profile == nil ? resources : nil)
+                                             decode: decode ?? profile?.limits, resources: profile == nil && tint == nil ? resources : nil)
             raster = layout
             length = layout.rowBytes * height
             guard length <= 64 << 20, reading || width * height * 4 <= (64 << 20) - imageBytes else {
@@ -177,7 +181,7 @@ extension Interpreter {
         if let profile {
             rgba = try raster.convert(samples, width: width, height: height, profile: profile, intent: intent)
         } else {
-            rgba = try raster.expand(samples, width: width, height: height, intent: intent)
+            rgba = try raster.expand(samples, width: width, height: height, intent: intent, tint: tint)
         }
         images.append(try ImageResource(id: id, width: width, height: height, rowBytes: width * 4,
             format: .premultipliedRGBA8, space: .sRGB, orientation: .up, bytes: rgba))
@@ -289,9 +293,46 @@ struct PDFDeviceRaster {
         return (Int(data[offset]) >> (8 - bits - index * bits % 8)) & ((1 << bits) - 1)
     }
 
+    /// Decode the original single component before evaluating the tint.
+    /// Batch the alternate profile conversion rather than converting one
+    /// CGColor per pixel, and keep 16-bit source codes until after lookup.
+    private func tinted(_ data: Data, width: Int, height: Int, intent: CGColorRenderingIntent,
+                        tint: PDFTint) throws -> [UInt8] {
+        guard channels == 1, palette == nil else { throw PDFUnsupported("tint raster layout") }
+        let maximum = Double((1 << bits) - 1)
+        let count = tint.alternate.count
+        var samples = Data(count: width * height * count)
+        try samples.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for y in 0..<height {
+                try Task.checkCancellation()
+                for x in 0..<width {
+                    let t = Double(rawSample(data, row: y, index: x)) / maximum
+                    let v = tint.ramp.evaluate(decode[0] * (1 - t) + decode[1] * t)
+                    let start = (y * width + x) * count
+                    for c in 0..<count {
+                        bytes[start + c] = UInt8((min(1, max(0, v[c])) * 255).rounded())
+                    }
+                }
+            }
+        }
+        if case .profile(let profile) = tint.alternate {
+            let output = try PDFDeviceRaster(width: width, bits: 8, space: .name(profile.deviceName),
+                                             decode: nil, resources: nil)
+            return try output.convert(samples, width: width, height: height, profile: profile, intent: intent)
+        }
+        let output = try PDFDeviceRaster(width: width, bits: 8, space: .name(count == 1 ? "DeviceGray" : "DeviceRGB"),
+                                         decode: nil, resources: nil)
+        return try output.expand(samples, width: width, height: height, intent: intent)
+    }
+
     func expand(_ data: Data, width: Int, height: Int, intent: CGColorRenderingIntent,
-                colorKey: [ClosedRange<Int>]? = nil) throws -> [UInt8] {
+                colorKey: [ClosedRange<Int>]? = nil, tint: PDFTint? = nil) throws -> [UInt8] {
         guard data.count == rowBytes * height else { throw PDFUnsupported("image sample length") }
+        if let tint {
+            var rgba = try tinted(data, width: width, height: height, intent: intent, tint: tint)
+            if let colorKey { try applyKey(colorKey, data: data, width: width, height: height, to: &rgba) }
+            return rgba
+        }
         let maximum = (1 << bits) - 1
         var rgba = [UInt8](repeating: 255, count: width * height * 4)
         for y in 0..<height {
