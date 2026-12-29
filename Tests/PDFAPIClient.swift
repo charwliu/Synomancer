@@ -715,6 +715,72 @@ import GraphicsCoreCG
         #endif
     }
 
+    static func checkBorders(_ directory: URL) throws {
+        var pixels = Data()
+        for style in [PDFBorderStyle.solid, .dashed, .beveled, .inset, .underline] {
+            let border = PDFBorder()
+            border.lineWidth = 2.375
+            if style == .dashed { border.dashPattern = [3, 2.5] }
+            border.style = style
+            let archive = directory.appendingPathComponent("border-\(style.rawValue).archive")
+            #if REFERENCE_PDFKIT
+            try NSKeyedArchiver.archivedData(withRootObject: border, requiringSecureCoding: false).write(to: archive)
+            #else
+            let reader = try NSKeyedUnarchiver(forReadingFrom: Data(contentsOf: archive))
+            reader.requiresSecureCoding = true
+            reader.setClass(PDFBorder.self, forClassName: "PDFBorder")
+            let imported = reader.decodeObject(of: PDFBorder.self, forKey: NSKeyedArchiveRootObjectKey)!
+            reader.finishDecoding()
+            let bytes = try NSKeyedArchiver.archivedData(withRootObject: imported, requiringSecureCoding: true)
+            let restored = try NSKeyedUnarchiver.unarchivedObject(ofClass: PDFBorder.self, from: bytes)!
+            for value in [imported, restored] {
+                precondition(value.style == style && value.lineWidth == border.lineWidth)
+                precondition(value.dashPattern as? [NSNumber] == border.dashPattern as? [NSNumber])
+            }
+            #endif
+            for scale: CGFloat in [0.75, 1, 2] {
+                for width: CGFloat in [0, 0.5, 1, 1.5, 2.375, 3] {
+                    border.lineWidth = width
+                    let context = CGContext(data: nil, width: 48, height: 36, bitsPerComponent: 8, bytesPerRow: 192,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                    NSColor.red.setStroke()
+                    NSColor.blue.setFill()
+                    context.scaleBy(x: scale, y: scale)
+                    let transform = context.ctm
+                    border.draw(in: CGRect(x: 2.25, y: 1.875, width: 15.75, height: 10.5))
+                    precondition(context.ctm == transform)
+                    NSGraphicsContext.restoreGraphicsState()
+                    let sample = Data(bytes: context.data!, count: 192 * 36)
+                    precondition(sample.contains(where: { $0 != 0 }) == (width > 0))
+                    pixels.append(sample)
+                }
+            }
+        }
+        let reference = directory.appendingPathComponent("border-samples.rgba")
+        #if REFERENCE_PDFKIT
+        try pixels.write(to: reference)
+        #else
+        let expected = try Data(contentsOf: reference)
+        precondition(pixels == expected, "PDFBorder pixel mismatch")
+        for (width, style, dash) in [(Double.nan, 0, [NSNumber(value: 1)]),
+                                     (1, 99, [NSNumber(value: 1)]),
+                                     (1, 1, [NSNumber(value: true)]),
+                                     (1, 1, [NSNumber(value: -2)])] {
+            let archive = NSKeyedArchiver(requiringSecureCoding: true)
+            archive.encode(width, forKey: "PDFBorderLineWidth")
+            archive.encode(style, forKey: "PDFBorderStyle")
+            archive.encode(dash, forKey: "PDFBorderDashPattern")
+            archive.finishEncoding()
+            let reader = try NSKeyedUnarchiver(forReadingFrom: archive.encodedData)
+            reader.requiresSecureCoding = true
+            precondition(PDFBorder(coder: reader) == nil)
+            reader.finishDecoding()
+        }
+        #endif
+    }
+
     static func checkAnnotationNames() throws {
         let border = PDFBorder()
         border.lineWidth = 3
@@ -3078,6 +3144,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--borders") {
+            try! checkBorders(output)
+            return
+        }
         if args.contains("--image-pages") {
             try! checkImagePages(output, verify: args.contains("--verify"))
             return

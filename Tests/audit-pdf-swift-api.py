@@ -83,6 +83,10 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
     let _: Bool? = first.annotation(at: point)?.isActivatableTextField
     if let annotation = first.annotation(at: point) {
         let _: Any? = annotation.border?.borderKeyValues[PDFBorderKey.lineWidth]
+        annotation.border?.draw(in: annotation.bounds)
+        func restoreBorder(_ coder: NSCoder) -> PDFBorder? { PDFBorder(coder: coder) }
+        let _: (NSCoder) -> PDFBorder? = restoreBorder
+        let _: NSCoding? = annotation.border
         let ends: [PDFAnnotationLineEndingStyle] = [.diamond, .closedArrow]
         _ = annotation.setValue(ends, forAnnotationKey: .lineEndingStyles)
         _ = annotation.setValue(PDFAnnotationHighlightingMode.push, forAnnotationKey: .highlightingMode)

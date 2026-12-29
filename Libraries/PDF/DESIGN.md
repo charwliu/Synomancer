@@ -327,7 +327,7 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 151 条没有同路径候选。iOS 记录 601 条，其中 31 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 149 条没有同路径候选。iOS 记录 601 条，其中 29 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -397,6 +397,10 @@ iPad 的 `PDFView.isUsingPageViewController` 和 `usePageViewController(_:withVi
 macOS 客户端双向重开七页样本并检查四种方向、放大与缩小后的像素。qpdf 校验尺寸、过滤器和软蒙版。另测偏移页面框、批注重开、复制、负角度、4097 像素宽图像及无效选项。
 
 ### 批注字典与按下外观
+
+`PDFBorder` 支持 `NSSecureCoding` 键控归档。读取系统旧归档时在当前解码器调用 `reader.setClass(PDFBorder.self, forClassName: "PDFBorder")`，避免全局类名冲突。保留线宽、样式和数值虚线数组，拒绝非有限或负数长度、布尔值及未知样式。此处只验证系统归档导入及自研库安全归档往返。
+
+`PDFBorder.draw(in:)` 使用平台当前图形上下文，按当前变换对齐外框后向内描边。macOS 系统对照覆盖五种样式、三档缩放及六种线宽，共 90 组像素比较。直接调用使用上下文的描边颜色和虚线设置。PDF 批注外观依旧使用 PDF 用户坐标下的边框样式和线宽，页面绘制继续走 Metal。iPad 仅验证编译。
 
 `PDFBorderKey.lineWidth`、`.style`、`.dashPattern` 与 `W`、`S`、`D` 可互换查询 `borderKeyValues`。批注字典键使用带斜杠的原始值。`PDFAnnotationKey.lineEndingStyles` 支持 Line、PolyLine 的两个 `PDFAnnotationLineEndingStyle` 或字符串，并与 `startLineStyle`、`endLineStyle` 同步。通过 Foundation 字典接口读取时可转换为两种数组。
 

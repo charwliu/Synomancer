@@ -1,5 +1,10 @@
 import CoreGraphics
 import Foundation
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 public struct PDFBorderKey: RawRepresentable, Hashable, Sendable, _HasCustomAnyHashableRepresentation {
     public let rawValue: String
@@ -14,7 +19,7 @@ public enum PDFBorderStyle: Int, Sendable {
     case solid, dashed, beveled, inset, underline
 }
 
-public final class PDFBorder: NSObject, NSCopying {
+public final class PDFBorder: NSObject, NSCopying, NSSecureCoding {
     public var lineWidth: CGFloat = 1
     private var pattern: [Any]?
     public var style: PDFBorderStyle = .solid {
@@ -37,6 +42,72 @@ public final class PDFBorder: NSObject, NSCopying {
     }
 
     public override init() { super.init() }
+
+    public static var supportsSecureCoding: Bool { true }
+
+    public init?(coder: NSCoder) {
+        guard coder.allowsKeyedCoding else { return nil }
+        super.init()
+        if coder.containsValue(forKey: "PDFBorderLineWidth") {
+            let width = coder.decodeDouble(forKey: "PDFBorderLineWidth")
+            guard width.isFinite, width >= 0 else { return nil }
+            lineWidth = CGFloat(width)
+        }
+        if coder.containsValue(forKey: "PDFBorderDashPattern") {
+            let values = coder.decodeObject(of: [NSArray.self, NSNumber.self], forKey: "PDFBorderDashPattern")
+            if let values {
+                guard let lengths = values as? [NSNumber], Self.validPattern(lengths) else { return nil }
+                pattern = lengths
+            }
+        }
+        if coder.containsValue(forKey: "PDFBorderStyle") {
+            guard let value = PDFBorderStyle(rawValue: coder.decodeInteger(forKey: "PDFBorderStyle")) else { return nil }
+            style = value
+        }
+    }
+
+    private static func validPattern(_ lengths: [NSNumber]) -> Bool {
+        lengths.allSatisfy {
+            CFGetTypeID($0) != CFBooleanGetTypeID() && $0.doubleValue.isFinite && $0.doubleValue >= 0
+        }
+    }
+
+    public func encode(with coder: NSCoder) {
+        let lengths = pattern as? [NSNumber]
+        guard coder.allowsKeyedCoding, lineWidth.isFinite, lineWidth >= 0,
+              pattern == nil || lengths.map(Self.validPattern) == true else {
+            coder.failWithError(CocoaError(.coderInvalidValue))
+            return
+        }
+        coder.encode(Double(lineWidth), forKey: "PDFBorderLineWidth")
+        coder.encode(style.rawValue, forKey: "PDFBorderStyle")
+        coder.encode(lengths, forKey: "PDFBorderDashPattern")
+    }
+
+    /// Direct drawing uses the current stroke and dash settings. Annotation
+    /// appearance streams encode their own /BS style in PDF user space.
+    public func draw(in rect: CGRect) {
+        #if os(macOS)
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        #else
+        guard let context = UIGraphicsGetCurrentContext() else { return }
+        #endif
+        let transform = context.ctm
+        let determinant = transform.a * transform.d - transform.b * transform.c
+        guard determinant.isFinite, determinant != 0, lineWidth.isFinite, lineWidth > 0,
+              !rect.isEmpty, !rect.isInfinite else { return }
+        let box = rect.applying(transform).integral.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
+        guard !box.isNull, !box.isInfinite else { return }
+        let path = context.path
+        context.saveGState()
+        context.concatenate(transform.inverted())
+        context.setLineWidth(lineWidth)
+        context.beginPath()
+        context.addRect(box)
+        context.strokePath()
+        context.restoreGState()
+        if let path { context.addPath(path) }
+    }
 
     public func copy(with zone: NSZone? = nil) -> Any {
         let result = PDFBorder()
