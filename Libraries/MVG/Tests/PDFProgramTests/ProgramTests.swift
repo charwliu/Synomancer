@@ -3165,7 +3165,10 @@ final class ProgramTests: XCTestCase {
             2 beginbfrange <02> <03> <4E00> <04> <05> [<D83DDE00> <00650301>] endbfrange
             """.utf8), width: 1)
         XCTAssertEqual(map.values, [1: "fi", 2: "一", 3: "丁", 4: "😀", 5: "é"])
-        for input in ["1 beginbfchar <01> <00> endbfchar", "1 beginbfrange <01> <02> [<0041>] endbfrange",
+        let padded = try UnicodeMap(Data("2 beginbfchar <41> <0041> <0020> <0020> endbfchar".utf8), width: 1)
+        XCTAssertEqual(padded.values, [65: "A", 32: " "])
+        for input in ["2 beginbfchar <20> <0020> <0020> <0042> endbfchar",
+                      "1 beginbfchar <01> <00> endbfchar", "1 beginbfrange <01> <02> [<0041>] endbfrange",
                       "1 beginbfchar <0100> <0041> endbfchar", "1 beginbfchar <01> <0041>"] {
             XCTAssertThrowsError(try UnicodeMap(Data(input.utf8),width:1))
         }
@@ -4492,6 +4495,22 @@ final class ProgramTests: XCTestCase {
         let gray = try XCTUnwrap(Data(base64Encoded:
             "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wgALCAABAAIBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//aAAgBAQAAAAE//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABBQJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQAGPwJ//8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPyF//9oACAEBAAAAEH//xAAUEAEAAAAAAAAAAAAAAAAAAAAA/9oACAEBAAE/EH//2Q=="))
         XCTAssertEqual(try bytes(sample(gray, "/CS /G /F /DCT")), [127,127,127,255, 127,127,127,255])
+        func softMask(_ jpeg: Data, decode: String = "[0 1]") throws -> Data {
+            let token = String(repeating: "x", count: jpeg.count)
+            let mask = """
+                << /Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray
+                /BitsPerComponent 8 /Filter /DCTDecode /Decode \(decode) /Length \(jpeg.count) >>
+                stream
+                \(token)
+                endstream
+                """
+            var file = fixture("20 0 0 12 16 22 cm /Im Do", mask: "/SMask 10 0 R", extraObjects: [mask])
+            file.replaceSubrange(try XCTUnwrap(file.range(of: Data(token.utf8))), with: jpeg)
+            return file
+        }
+        XCTAssertEqual(try bytes(softMask(gray))[3], 127)
+        XCTAssertEqual(try bytes(softMask(gray, decode: "[1 0]"))[3], 128)
+        XCTAssertThrowsError(try bytes(softMask(red)))
         let original = try sample(red)
         let rgb = try bytes(original)
         XCTAssertGreaterThan(rgb[0], 250)
@@ -10187,6 +10206,23 @@ final class ProgramTests: XCTestCase {
         return fixture(content, rotation: rotation, annotation: fields, baseFont: "Helvetica", extraObjects: [object])
     }
 
+    @MainActor func testCompositeOverprintFlags() async throws {
+        func pixels(_ body: String, _ flags: String) async throws -> Data {
+            let data = transparencyPage(body, state: "/ca .5 /CA .75 " + flags)
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let body = "q /Half gs 1 0 0 rg 20 20 30 24 re B 0 0 1 rg 30 22 20 15 re f Q BT /F 12 Tf 20 50 Td (AB) Tj ET"
+        let expected = try await pixels(body, "")
+        for flags in ["/OP true /OPM 1", "/op true /OP false",
+                      "/OP true /op true /OPM 0 /AIS false /BM /Normal /SMask /None"] {
+            let output = try await pixels(body, flags)
+            XCTAssertEqual(output, expected, flags)
+            let data = transparencyPage(body, state: flags)
+            XCTAssertEqual(try PDFReadingSnapshot(data: data).text(1).text, "AB")
+        }
+    }
+
     @MainActor func testTransparencyGroupAppliesOpacityOnlyOnce() async throws {
         let content = "q /Half gs 1 0 0 1 18 25 cm /Layer Do Q 0 0 1 rg 58 25 10 20 re f"
         for angle in [0, 90, 180, 270] {
@@ -11252,7 +11288,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try program(masked)) { error in
             XCTAssertTrue(String(describing: error).contains("knockout"), "\(error)")
         }
-        for state in ["/BM /Unknown", "/SMask << /S /Alpha >>", "/AIS true", "/TK false", "/OP true"] {
+        for state in ["/BM /Unknown", "/SMask << /S /Alpha >>", "/AIS true", "/TK false", "/AIS 1", "/TK /False", "/OP 1", "/op 0", "/OPM 2"] {
             XCTAssertThrowsError(try program(transparencyPage("/Half gs", state: state)), state)
         }
         XCTAssertThrowsError(try program(transparencyPage("/Half gs /Layer Do", group: "/I false",

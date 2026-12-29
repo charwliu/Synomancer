@@ -28,7 +28,11 @@ struct UnicodeMap {
         try data.withUnsafeBytes { raw in
             var lexer = Lexer(data: raw)
             func code() throws -> Int {
-                guard case .bytes(let bytes) = try lexer.next(), (width == 0 ? (1...4).contains(bytes.count) : bytes.count == width) else {
+                guard case .bytes(let bytes) = try lexer.next() else { throw PDFUnsupported("CMap source code") }
+                // InDesign may append <0020> to a simple font's one-byte map.
+                // Normalize before duplicate detection, never truncate a nonzero prefix.
+                if width == 1, bytes.count == 2, bytes[0] == 0 { return Int(bytes[1]) }
+                guard width == 0 ? (1...4).contains(bytes.count) : bytes.count == width else {
                     throw PDFUnsupported("CMap code width")
                 }
                 return width == 0 ? CIDEncoding.key(bytes) : bytes.reduce(0) { $0 * 256 + Int($1) }

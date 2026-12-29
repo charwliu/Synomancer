@@ -1,7 +1,7 @@
 import Accelerate
 import CoreGraphics
 import Foundation
-import GraphicsCore
+@_spi(PDFRendering) import GraphicsCore
 import GraphicsCoreCG
 
 struct StencilImage: Hashable {
@@ -483,7 +483,18 @@ struct PDFImageCoverage {
             matte = nil
         }
         plane = try PDFDeviceRaster(width: width, bits: depth, space: .name("DeviceGray"), decode: range, resources: nil)
-        bytes = try decoded(stream)
+        var format = CGPDFDataFormat.raw
+        let data = try require(CGPDFStreamCopyData(stream, &format), "mask stream filter") as Data
+        guard data.count <= 32 << 20 else { throw PDFUnsupported("oversized image mask") }
+        if format == .jpegEncoded, soft, depth == 8 {
+            let samples = data.withUnsafeBytes { [wMask = width, hMask = height] in
+                RasterDecoder.jpegSamples($0, width: wMask, height: hMask, components: 1, transform: nil)
+            }
+            bytes = try require(samples, "grayscale JPEG soft mask").samples
+        } else {
+            guard format == .raw else { throw PDFUnsupported("image mask encoding") }
+            bytes = data
+        }
         guard bytes.count == plane.rowBytes * height else { throw PDFUnsupported("image mask length") }
     }
 

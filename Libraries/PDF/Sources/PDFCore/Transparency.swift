@@ -56,7 +56,7 @@ public enum PDFPaintBlend: String, Sendable {
 private func flag(_ fields: Dict, _ key: String, default value: Bool = false) throws -> Bool {
     guard has(fields, key) else { return value }
     var bit: CGPDFBoolean = 0
-    guard CGPDFDictionaryGetBoolean(fields, key, &bit) else { throw PDFUnsupported("transparency flag") }
+    guard CGPDFDictionaryGetBoolean(fields, key, &bit) else { throw PDFUnsupported("invalid /\(key) boolean") }
     return bit != 0
 }
 
@@ -76,7 +76,12 @@ extension State {
             count += 1
         }
         for key in ["AIS", "TK", "OP", "op"] where has(fields, key) {
-            guard try flag(fields, key) == (key == "TK") else { throw PDFUnsupported("transparency state") }
+            let enabled = try flag(fields, key)
+            // OP and op control separation plates. Composite RGB preview
+            // validates both flags but has no independent plates to preserve.
+            if key == "AIS" && enabled || key == "TK" && !enabled {
+                throw PDFUnsupported("/\(key) \(enabled)")
+            }
             count += 1
         }
         if has(fields, "OPM") {
