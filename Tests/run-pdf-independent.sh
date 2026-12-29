@@ -266,6 +266,25 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
+paint = Path(sys.argv[1]) / "indexed-paint.pdf"
+clean = Path(sys.argv[1]) / "indexed-paint-clean.pdf"
+assert b'"/Indexed"' in subprocess.check_output(["qpdf", "--json", str(paint)])
+raw = subprocess.check_output(["qpdf", "--json", str(clean)])
+assert all(key not in raw for key in (b'"/Indexed"', b'"/Prev"', b'"/FontFile2"')), clean
+if shutil.which("pdftotext"):
+    assert subprocess.check_output(["pdftotext", str(paint), "-"]).strip() == b"BA"
+if shutil.which("pdftoppm"):
+    ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(clean)])
+    magic, size, depth, samples = ppm.split(b"\n", 3)
+    assert (magic, size, depth) == (b"P6", b"320 240", b"255")
+    for x, y, rgb in ((24, 59, (255,255,255)), (16, 59, (0,0,255)), (42, 59, (188,188,188)),
+                      (58, 59, (0,255,0)), (74, 59, (127,127,255)), (24, 43, (64,64,64)),
+                      (42, 43, (191,191,191)), (58, 43, (0,0,255)), (74, 43, (255,0,0))):
+        offset = 3 * ((70 - y) * 4 * 320 + (x - 8) * 4)
+        pixel = samples[offset:offset + 3]
+        assert all(abs(a - b) <= 2 for a, b in zip(pixel, rgb)), (clean, x, y, pixel)
+print("Verified indexed paint editing and redaction")
+
 palette = Path(sys.argv[1]) / "profile-palette.pdf"
 raw = subprocess.check_output(["qpdf", "--json", str(palette)])
 assert all(key not in raw for key in (b'"/Indexed"', b'"/CalGray"', b'"/Prev"')), palette

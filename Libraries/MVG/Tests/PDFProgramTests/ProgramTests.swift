@@ -2724,6 +2724,77 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testIndexedPaintRoundTrip() async throws {
+        let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
+        let profile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)?.copyICCData()) as Data
+        let hex = profile.map { String(format: "%02X", $0) }.joined() + ">"
+        let palette = "/P [/Indexed /DeviceRGB 2 <FF000000FF000000FF>]"
+        let resources = """
+            /Resources << /Font << /F 6 0 R >> /ExtGState << /Half << /ca .5 >> >>
+            /ColorSpace << \(palette) /G [/Indexed [/CalGray << /WhitePoint [.95047 1 1.08883] >>] 1 10 0 R]
+            /C [/Indexed [/ICCBased 11 0 R] 1 <000000FFFFFF>] >> >>
+            """
+        let source = fixture("""
+            /P cs /P CS 2 SCN 4 w 16 54 16 10 re B
+            1 sc q /G cs 1 scn 36 54 12 10 re f Q 52 54 12 10 re f
+            q /Half gs 2 scn 68 54 12 10 re f Q
+            q /C cs 16 38 16 10 re f 1 sc 36 38 12 10 re f Q
+            2.8 scn 52 38 12 10 re f -1 sc 68 38 12 10 re f
+            2 sc BT /F 16 Tf 24 16 Td (AB) Tj ET
+            """, annotation: resources, font: font, extraObjects: [
+                "<< /Filter /ASCIIHexDecode /Length 5 >>\nstream\n0080>\nendstream",
+                "<< /N 3 /Range [.25 .75 .25 .75 .25 .75] /Filter /ASCIIHexDecode /Length \(hex.count) >>\nstream\n\(hex)\nendstream"
+            ])
+        let reader = try PDFReadingDocument(data: source)
+        let hits = try await reader.find("AB")
+        XCTAssertEqual(hits.count, 1)
+        let editor = try PDFEditingDocument(data: source)
+        let runs = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(XCTUnwrap(runs.first), "BA")])
+        let saved = await editor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "BA")
+        let clean = try PDFRedactedCopy(source: saved, pageCount: 1,
+            regions: [1: [CGRect(x: 20, y: 56, width: 8, height: 6)]], style: .erase).data
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            XCTAssertEqual(image.bytesPerRow, 1280)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        for (version, data) in [source, saved, clean].enumerated() {
+            let bytes = try await pixels(data)
+            func check(_ x: Int, _ y: Int, _ rgb: [Int]) {
+                let offset = ((70 - y) * 4 * 320 + (x - 8) * 4) * 4
+                for c in 0..<3 {
+                    XCTAssertEqual(Int(bytes[offset + 2 - c]), rgb[c], accuracy: 2, "v\(version) \(x),\(y)")
+                }
+            }
+            check(24, 59, version == 2 ? [255,255,255] : [255,0,0])
+            check(16, 59, [0,0,255])
+            check(42, 59, [188,188,188])
+            check(58, 59, [0,255,0])
+            check(74, 59, [127,127,255])
+            check(24, 43, [64,64,64])
+            check(42, 43, [191,191,191])
+            check(58, 43, [0,0,255])
+            check(74, 43, [255,0,0])
+            if version < 2 {
+                let text = version == 0 ? "AB" : "BA"
+                let reference = try await pixels(fixture("0 0 1 rg BT /F 16 Tf 24 16 Td (\(text)) Tj ET", font: font))
+                let rows = (140 * 1280)..<(230 * 1280)
+                XCTAssertEqual(bytes[rows], reference[rows])
+                XCTAssertGreaterThan(bytes[rows].filter { $0 < 128 }.count, 100)
+            }
+        }
+        for invalid in ["/Indexed /DeviceRGB 2 <000000>", "/Indexed /DeviceGray 256 <00>",
+                        "/Indexed [/Indexed /DeviceGray 0 <00>] 0 <00>"] {
+            XCTAssertThrowsError(try program(fixture("/P cs", annotation: "/Resources << /ColorSpace << /P [\(invalid)] >> >>")))
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("indexed-paint.pdf"))
+            try clean.write(to: URL(fileURLWithPath: dir).appendingPathComponent("indexed-paint-clean.pdf"))
+        }
+    }
+
     @MainActor func testProfiledImagePalettes() async throws {
         let gray = "[/CalGray << /WhitePoint [.95047 1 1.08883] >>]"
         let profile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)?.copyICCData()) as Data

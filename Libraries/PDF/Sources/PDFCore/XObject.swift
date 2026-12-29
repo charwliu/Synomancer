@@ -379,25 +379,8 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
 
 extension Interpreter {
     func indexedImageSpace(_ space: List, intent: CGColorRenderingIntent) throws -> Operand {
+        let (last, lookup) = try indexedLookup(space)
         var base: UnsafePointer<CChar>?
-        var last = 0
-        guard CGPDFArrayGetCount(space) == 4,
-              CGPDFArrayGetInteger(space, 2, &last), (0...255).contains(last) else {
-            throw PDFUnsupported("indexed image space")
-        }
-        var string: CGPDFStringRef?
-        var stream: Stream?
-        let lookup: [UInt8]
-        if CGPDFArrayGetString(space, 3, &string), let string {
-            let length = CGPDFStringGetLength(string)
-            guard length <= 1024, let bytes = CGPDFStringGetBytePtr(string) else { throw PDFUnsupported("image palette") }
-            lookup = Array(UnsafeBufferPointer(start: bytes, count: length))
-        } else {
-            guard CGPDFArrayGetStream(space, 3, &stream), let stream else { throw PDFUnsupported("image palette") }
-            let table = try decoded(stream)
-            guard table.count <= 1024 else { throw PDFUnsupported("image palette size") }
-            lookup = Array(table)
-        }
         if CGPDFArrayGetName(space, 1, &base), let base {
             return .array([.name("Indexed"), .name(String(cString: base)), .value(Double(last)), .bytes(lookup)])
         }

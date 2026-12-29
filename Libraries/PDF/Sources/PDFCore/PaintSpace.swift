@@ -53,24 +53,41 @@ struct PDFColorProfile {
 /// Conversion only produces paint components. MVG still rasterizes the path.
 enum PaintSpace {
     case gray, rgb, profile(PDFColorProfile)
+    indirect case indexed(base: PaintSpace, lookup: [UInt8])
 
     var count: Int {
         switch self {
-        case .gray: 1
+        case .gray, .indexed: 1
         case .rgb: 3
         case .profile(let profile): profile.space.numberOfComponents
         }
     }
 
     func brush(_ values: [Double], alpha: Double, intent: CGColorRenderingIntent) throws -> Brush {
-        guard values.count == count, values.allSatisfy({ (0...1).contains($0) }) else {
+        guard values.count == count, values.allSatisfy({ $0.isFinite }) else {
             throw PDFUnsupported("color components")
         }
         let v = values
         switch self {
+        case .indexed(let base, let lookup):
+            // Index zero is the initial color. Resolve against the current
+            // rendering intent and opacity each time sc/SC selects an entry.
+            let channels = base.count
+            let last = lookup.count / channels - 1
+            let index = Int(min(Double(last), max(0, values[0])).rounded())
+            let components = (0..<channels).map { c -> Double in
+                let value = Double(lookup[index * channels + c]) / 255
+                if case .profile(let profile) = base, let limits = profile.limits {
+                    let low = limits[2 * c], high = limits[2 * c + 1]
+                    return low + (high - low) * value
+                }
+                return value
+            }
+            return try base.brush(components, alpha: alpha, intent: intent)
         case .gray: return .solid(try SRGBA(v[0], v[0], v[0], alpha))
         case .rgb: return .solid(try SRGBA(v[0], v[1], v[2], alpha))
         case .profile(let profile):
+            guard v.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("color components") }
             let values = v.indices.map { profile.clipped(v[$0], channel: $0) }
             guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
                   let color = CGColor(colorSpace: profile.space, components: values.map { CGFloat($0) } + [1]),
@@ -85,14 +102,58 @@ enum PaintSpace {
 }
 
 extension Interpreter {
-    func paintSpace(_ key: String, resources: Dict?) throws -> PaintSpace {
+    func indexedLookup(_ space: List) throws -> (Int, [UInt8]) {
+        var last = 0
+        guard CGPDFArrayGetCount(space) == 4,
+              CGPDFArrayGetInteger(space, 2, &last), (0...255).contains(last) else {
+            throw PDFUnsupported("indexed color space")
+        }
+        var string: CGPDFStringRef?
+        var stream: Stream?
+        let lookup: [UInt8]
+        if CGPDFArrayGetString(space, 3, &string), let string {
+            let length = CGPDFStringGetLength(string)
+            guard length <= 1024, let bytes = CGPDFStringGetBytePtr(string) else { throw PDFUnsupported("color palette") }
+            lookup = Array(UnsafeBufferPointer(start: bytes, count: length))
+        } else {
+            guard CGPDFArrayGetStream(space, 3, &stream), let stream else { throw PDFUnsupported("color palette") }
+            let table = try decoded(stream)
+            guard table.count <= 1024 else { throw PDFUnsupported("color palette size") }
+            lookup = Array(table)
+        }
+        return (last, lookup)
+    }
+
+    private func indexedPaint(_ array: List) throws -> PaintSpace {
+        if let cached = indexedPaints[array] { return cached }
+        let (last, lookup) = try indexedLookup(array)
+        var name: UnsafePointer<CChar>?
+        var nested: List?
+        let base: PaintSpace
+        if CGPDFArrayGetName(array, 1, &name), let name {
+            base = try paintSpace(String(cString: name), resources: nil)
+        } else if CGPDFArrayGetArray(array, 1, &nested), let nested {
+            base = .profile(try colorProfile(nested))
+        } else { throw PDFUnsupported("indexed base") }
+        guard lookup.count == (last + 1) * base.count else { throw PDFUnsupported("indexed palette size") }
+        let paint = PaintSpace.indexed(base: base, lookup: lookup)
+        if indexedPaints.count < 64 { indexedPaints[array] = paint }
+        return paint
+    }
+
+    func paintSpace(_ key: String, resources: Dict?, allowIndexed: Bool = false) throws -> PaintSpace {
         let table = resources.flatMap { dict($0, "ColorSpace") }
         switch table.flatMap({ name($0, key) }) ?? key {
         case "DeviceGray": return .gray
         case "DeviceRGB": return .rgb
         case "DeviceCMYK": return .profile(PDFColorProfile(CGColorSpaceCreateDeviceCMYK()))
         default:
-            return .profile(try colorProfile(require(table.flatMap { list($0, key) }, "paint color space")))
+            let array = try require(table.flatMap { list($0, key) }, "paint color space")
+            var tag: UnsafePointer<CChar>?
+            if allowIndexed, CGPDFArrayGetName(array, 0, &tag), let tag, strcmp(tag, "Indexed") == 0 {
+                return try indexedPaint(array)
+            }
+            return .profile(try colorProfile(array))
         }
     }
 
