@@ -755,6 +755,9 @@ struct ReaderFileAvailabilityView: View {
     @State private var category = ""
     @State private var revision = false
     @State private var selecting = false
+    #if os(macOS)
+    @State private var locateDirectory: URL?
+    #endif
     @State private var work: Task<Void, Never>?
     @State private var issue: String?
 
@@ -838,6 +841,9 @@ struct ReaderFileAvailabilityView: View {
                 }
             } catch { issue = error.localizedDescription }
         }
+        #if os(macOS)
+        .fileDialogDefaultDirectory(locateDirectory)
+        #endif
     }
 
     private func fileDetails(_ report: Report) -> some View {
@@ -904,6 +910,50 @@ struct ReaderFileAvailabilityView: View {
         inline ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())
     }
 
+    private func showsLocateIcon(_ file: Report.File, revision: Bool) -> Bool {
+        #if os(macOS)
+        !revision && file.state == .missing
+        #else
+        false
+        #endif
+    }
+
+    #if os(macOS)
+    private static func existingDirectory(for file: URL?) -> URL? {
+        guard let file, file.isFileURL else { return nil }
+        var directory = file.deletingLastPathComponent()
+        while directory.path != "/" {
+            if (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
+               FileManager.default.isReadableFile(atPath: directory.path) {
+                return directory
+            }
+            let parent = directory.deletingLastPathComponent()
+            guard parent != directory else { break }
+            directory = parent
+        }
+        return nil
+    }
+    #endif
+
+    private func locateButton(revision: Bool) -> some View {
+        Button(revision ? "定位修订…" : "定位原件…", systemImage: "folder.fill") {
+            self.revision = revision
+            #if os(macOS)
+            locateDirectory = Self.existingDirectory(for: revision ? report?.revision?.url : report?.original.url)
+            #endif
+            selecting = true
+        }
+        .disabled(report?.locations.isEmpty != false)
+    }
+
+    private var locateOriginalIcon: some View {
+        locateButton(revision: false)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
+            .help("定位原件…")
+    }
+
     private func fileSummary(_ file: Report.File, revision: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -911,6 +961,9 @@ struct ReaderFileAvailabilityView: View {
                 Spacer()
                 Text(verbatim: !revision && file.state == .missing ? String(appLocalized: "找不到原件") : file.state.displayName)
                     .foregroundStyle(file.state == .verified ? Color.green : Color.orange)
+                if file.url == nil, showsLocateIcon(file, revision: revision) {
+                    locateOriginalIcon
+                }
             }
             if let url = file.url {
                 HStack(alignment: .lastTextBaseline, spacing: 4) {
@@ -922,7 +975,9 @@ struct ReaderFileAvailabilityView: View {
                         .textSelection(.enabled)
                         .help(Text(verbatim: path))
                     #if os(macOS)
-                    if !revision, url.isFileURL, file.state == .verified || file.state == .changed || file.state == .download {
+                    if showsLocateIcon(file, revision: revision) {
+                        locateOriginalIcon
+                    } else if !revision, url.isFileURL, file.state == .verified || file.state == .changed || file.state == .download {
                         Button("Show in Finder", systemImage: "arrow.right.circle.fill") {
                             NSWorkspace.shared.activateFileViewerSelecting([url])
                         }
@@ -941,11 +996,8 @@ struct ReaderFileAvailabilityView: View {
         VStack(alignment: .leading, spacing: 6) {
             fileSummary(file, revision: revision)
             actionLayout {
-                if file.state != .pending {
-                    Button(revision ? "定位修订…" : "定位原件…") {
-                        self.revision = revision
-                        selecting = true
-                    }.disabled(report.locations.isEmpty)
+                if file.state != .pending, !showsLocateIcon(file, revision: revision) {
+                    locateButton(revision: revision).labelStyle(.titleOnly)
                 }
                 if file.state == .changed, file.bindingKey != nil, file.url != nil {
                     Button("预览变化文件…") {
