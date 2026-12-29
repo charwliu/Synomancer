@@ -13,6 +13,7 @@ struct Pipelines: Sendable {
     // Keep one device's immutable pipeline states. Each renderer takes
     // a value copy and owns all later specializations, queues and resources.
     private static let glyphs = OSAllocatedUnfairLock(initialState: nil as Pipelines?)
+    private static let pdfPage = OSAllocatedUnfairLock(initialState: nil as (any MTLComputePipelineState)?)
     private static let pdfVectors = OSAllocatedUnfairLock(initialState: nil as Pipelines?)
 
     static func sharedGlyphs(device: any MTLDevice) throws -> Self {
@@ -60,6 +61,18 @@ struct Pipelines: Sendable {
 
     mutating func coverageState() throws -> MTLComputePipelineState {
         try glyphCompute("glyph_coverage")
+    }
+
+    // Compile independently of the vector and shared-glyph locks. Small
+    // tiles never wait for the full-page specialization.
+    func pdfPageState() throws -> MTLComputePipelineState {
+        try Self.pdfPage.withLock { cached in
+            if let cached, cached.device === glyphLibrary?.device { return cached }
+            var copy = self
+            let state = try copy.glyphCompute("pdf_mono_page")
+            cached = state
+            return state
+        }
     }
 
     mutating func glyphCompute(_ name: String) throws -> MTLComputePipelineState {

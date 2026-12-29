@@ -523,8 +523,28 @@ extension PageImageSourceTests {
         // instance and projects its control box into a different window.
         for shear in [false, true] {
             let sample = shear ? try document(nil, shear: true) : data
-            let full = try await PDFMetalDocument(data: sample).render(page: 1, pixels: size)
+            let startFull = CACurrentMediaTime()
+            let fullDoc = try PDFMetalDocument(data: sample)
+            let full = try await fullDoc.render(page: 1, pixels: size)
+            #if !DEBUG
+            let elapsed = (CACurrentMediaTime() - startFull) * 1000
+            let usage = await fullDoc.usage()
+            print("CID full shear=\(shear) ms=\(elapsed) gpu=\(usage.peakGPUBytes)")
+            #endif
             let renderer = try PDFMetalDocument(data: sample)
+            // Reconstruct the entire page through 32 small replays, including
+            // both sides of every atlas boundary and the paper margins.
+            var whole = [UInt32](repeating: 0, count: 2048 * 1024)
+            full.texture.getBytes(&whole, bytesPerRow: 8192, from: MTLRegionMake2D(0, 0, 2048, 1024), mipmapLevel: 0)
+            var block = [UInt32](repeating: 0, count: 256 * 256)
+            for y in stride(from: 0, to: 1024, by: 256) {
+                for x in stride(from: 0, to: 2048, by: 256) {
+                    let rect = CGRect(x: x, y: y, width: 256, height: 256)
+                    let tile = try await renderer.render(page: 1, pixels: size, region: rect)
+                    tile.texture.getBytes(&block, bytesPerRow: 1024, from: MTLRegionMake2D(0, 0, 256, 256), mipmapLevel: 0)
+                    XCTAssertNil(block.indices.first { block[$0] != whole[(y + $0 / 256) * 2048 + x + $0 % 256] })
+                }
+            }
             for rect in windows {
                 let tile = try await renderer.render(page: 1, pixels: size, region: rect)
                 let control = try await PDFMetalDocument(data: document(rect, shear: shear)).render(page: 1, pixels: size)

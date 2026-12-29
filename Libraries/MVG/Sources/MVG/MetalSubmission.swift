@@ -101,6 +101,11 @@ final class MetalSubmission: @unchecked Sendable {
         // Vector compilation takes the pipeline cache locks but never
         // the encoder lock. Overlap it with the first queue submission.
         DispatchQueue.global(qos: .userInitiated).async { [device] in
+            #if os(macOS)
+            if let glyphs = try? Pipelines.sharedGlyphs(device: device) {
+                _ = try? glyphs.pdfPageState()
+            }
+            #endif
             // Compilation failures are reported by warm on the actual draw.
             _ = try? Pipelines.pdf(device: device, glyphOnly: false)
         }
@@ -153,7 +158,8 @@ final class MetalSubmission: @unchecked Sendable {
         let usage = pool.usage
         let available = pool.budget.gpuBytes - (external ? usage.resident : usage.pinned)
         if let candidate = try? AllocationPlan(plan, device: device, growth: growth,
-                external: external, request: request, history: feedback, writableTarget: writableTarget, batchGrowth: batchGrowth), candidate.bytes <= available {
+                external: external, request: request, history: feedback, writableTarget: writableTarget,
+                batchGrowth: batchGrowth, allowGrid: true), candidate.bytes <= available {
             return candidate
         }
         glyphCache.clear()
@@ -164,7 +170,9 @@ final class MetalSubmission: @unchecked Sendable {
                         command: any MTLCommandBuffer) throws -> Submission {
         try lock.withLock {
             try ensurePipelines(plan)
-            if allocation.monoTile {
+            if allocation.grid != nil {
+                _ = try pipelines?.pdfPageState()
+            } else if allocation.monoTile {
                 _ = try pipelines?.glyphCompute("pdf_mono_tile")
             } else if !plan.atlases.isEmpty {
                 _ = try pipelines?.atlasState(format: plan.glyphFormat)

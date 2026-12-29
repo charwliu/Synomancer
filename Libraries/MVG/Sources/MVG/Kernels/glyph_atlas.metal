@@ -134,3 +134,24 @@ kernel void pdf_mono_tile(const device GlyphInstance *glyphs [[buffer(0)]],
     }
     output.write(float4(float3(float(paper) / 255.0f), 1), p);
 }
+
+// A 32x32 cell points into an ordered list of clipped glyph rectangles.
+// The same R8 rounding as pdf_mono_tile applies across atlas boundaries.
+kernel void pdf_mono_page(const device short4 *grid [[buffer(0)]],
+                          array<texture2d<float, access::read>, 8> sheets [[texture(0)]],
+                          texture2d<float, access::write> output [[texture(8)]],
+                          uint2 p [[thread_position_in_grid]]) {
+    if (p.x >= output.get_width() || p.y >= output.get_height()) return;
+    uint cell = (p.y / 32) * ((output.get_width() + 31) / 32) + p.x / 32;
+    uint paper = 255;
+    for (int i = grid[2 * cell].x; i != 0; i = grid[2 * i + 1].w) {
+        int4 rect = int4(grid[2 * i]);
+        if (all(int2(p) >= rect.xy) && all(int2(p) < rect.zw)) {
+            int4 uv = int4(grid[2 * i + 1]);
+            uint2 texel = uint2(int2(p) + uv.xy);
+            uint alpha = uint(sheets[uv.z].read(texel).r * 255.0f + 0.5f);
+            paper = (paper * (255 - alpha) + 127) / 255;
+        }
+    }
+    output.write(float4(float3(float(paper) / 255.0f), 1), p);
+}

@@ -21,7 +21,68 @@ func pageAlignedAllocation(_ n: Int) throws -> Int {
     return (n + mask) & ~mask
 }
 
+/// One 16-byte head per cell followed by 16-byte entries. Limit the
+/// coordinate range and node count before allocating or narrowing to short.
+struct PDFGlyphGrid {
+    let columns, cells, length: Int
+
+    init?(_ plan: RasterPlan) {
+        guard let text = plan.textPass, text.paper.value == SIMD4<Float>(repeating: 1),
+              plan.output.width <= 4096, plan.output.height <= 4096,
+              (1...8).contains(plan.atlases.count) else { return nil }
+        columns = (plan.output.width + 31) / 32
+        cells = columns * ((plan.output.height + 31) / 32)
+        var count = cells
+        for atlas in plan.atlases {
+            let page = atlas.page
+            guard page.pageLocal, !page.color, page.bounds == page.bounds.integral else { return nil }
+            for glyph in page.instances {
+                let d = glyph.destination
+                guard glyph.tint == SIMD4<Float>(0, 0, 0, 1),
+                      abs(d.x) <= 8192, abs(d.y) <= 8192,
+                      d.x.rounded() == d.x, d.y.rounded() == d.y,
+                      d.z > 0, d.w > 0, d.z <= 128, d.w <= 128 else { return nil }
+                // At most ceil((extent + 31) / 32) cells along each axis.
+                count += ((Int(d.z) + 62) / 32) * ((Int(d.w) + 62) / 32)
+                guard count <= Int16.max else { return nil }
+            }
+        }
+        length = count * MemoryLayout<SIMD8<Int16>>.stride
+    }
+
+    func upload(_ buffer: any MTLBuffer, plan: RasterPlan, text: DirectText, instances: [any MTLBuffer]) {
+        let entries = buffer.contents().bindMemory(to: SIMD8<Int16>.self, capacity: length / 16)
+        entries.initialize(repeating: .zero, count: cells)
+        var next = cells
+        // Prepend back to front so the pixel shader visits glyphs in draw order.
+        for i in plan.atlases.indices.reversed() {
+            let page = plan.atlases[i].page, clip = text.scissors[i]
+            let glyphs = instances[i].contents().assumingMemoryBound(to: GlyphInstance.self)
+            for j in page.instances.indices.reversed() {
+                let glyph = glyphs[j], d = glyph.destination
+                let x = Int(page.bounds.minX) + Int(d.x), y = Int(page.bounds.minY) + Int(d.y)
+                let left = max(clip.x, x), top = max(clip.y, y)
+                let right = min(clip.x + clip.width, x + Int(d.z))
+                let bottom = min(clip.y + clip.height, y + Int(d.w))
+                guard left < right, top < bottom else { continue }
+                var entry = SIMD8<Int16>(Int16(left), Int16(top), Int16(right), Int16(bottom),
+                    Int16(Int(glyph.source.x) - x), Int16(Int(glyph.source.y) - y), Int16(i), 0)
+                for row in (top / 32)...((bottom - 1) / 32) {
+                    for col in (left / 32)...((right - 1) / 32) {
+                        let head = row * columns + col
+                        entry[7] = entries[head][0]
+                        entries[next] = entry
+                        entries[head][0] = Int16(next)
+                        next += 1
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct AllocationPlan {
+    let grid: PDFGlyphGrid?
     let arenas: [Arena]
     let sharedLength: Int?
     let palettes: [Surface]
@@ -34,8 +95,7 @@ struct AllocationPlan {
     let directPDF: Bool
     let monoTile: Bool
 
-    // Keep the pixel × glyph scan bounded. Full pages, color, external
-    // targets and multi-atlas runs retain the instanced render path.
+    // Keep the small tile scan bounded. Larger pages use the spatial grid.
     private static func canResolveMono(_ plan: RasterPlan) -> Bool {
         #if os(macOS)
         guard let text = plan.textPass, text.paper.value == SIMD4<Float>(repeating: 1),
@@ -57,7 +117,7 @@ struct AllocationPlan {
 
     init(_ plan: RasterPlan, device: any MTLDevice, growth: Int, external: Bool,
          request: RenderRequest? = nil, history: ScratchHistory? = nil, writableTarget: Bool = false,
-         batchGrowth: [Int: GrowthHint.Batch]? = nil) throws {
+         batchGrowth: [Int: GrowthHint.Batch]? = nil, allowGrid: Bool = false) throws {
         self.history = history
         func size(_ surface: Surface) throws -> Int {
             let n = device.heapTextureSizeAndAlign(descriptor: surface.descriptor).size
@@ -70,13 +130,20 @@ struct AllocationPlan {
             && request?.format == .bgra8Unorm && plan.textPass == nil
         monoTile = !external && request?.pageAtlas == .pageLocal && request?.format == .bgra8Unorm
             && request?.output == .sRGB && Self.canResolveMono(plan)
+        #if os(macOS)
+        // The budget retry omits the optional index and uses instanced draws.
+        grid = !monoTile && allowGrid && !external && request?.pageAtlas == .pageLocal
+            && request?.format == .bgra8Unorm && request?.output == .sRGB ? PDFGlyphGrid(plan) : nil
+        #else
+        grid = nil
+        #endif
         let surface = plan.output
         let output: Int
         if let request {
             guard plan.wide == (request.output != .sRGB) else { throw MVGError.invalidState }
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: request.format, width: surface.width,
                                                              height: surface.height, mipmapped: false)
-            d.usage = (directPDF || monoTile) ? [.shaderWrite, .shaderRead] : [.renderTarget, .shaderRead]
+            d.usage = (directPDF || monoTile || grid != nil) ? [.shaderWrite, .shaderRead] : [.renderTarget, .shaderRead]
             d.storageMode = .shared
             destination = d
             // Only the completed, immutable HB text page needs CPU-addressable
@@ -111,6 +178,9 @@ struct AllocationPlan {
             guard request?.format == plan.glyphFormat else { throw MVGError.invalidState }
         } else if request != nil && !directPDF {
             try add(size(surface))
+        }
+        if let grid {
+            try add(pageAlignedAllocation(device.heapBufferSizeAndAlign(length: grid.length, options: .storageModeShared).size))
         }
         for surface in plan.surfaces { try add(size(surface)) }
         for atlas in plan.atlases {
@@ -157,6 +227,7 @@ struct AllocationPlan {
 /// All allocations, uploads and pipeline checks precede the first encoder.
 /// No command buffer is retained by its own completion record.
 final class MetalWork: @unchecked Sendable {
+    private let glyphGrid: (any MTLBuffer)?
     private let coverage: [GlyphCompute]
     func publishGlyphs() { for sheet in residentSheets { sheet.publish() } }
 
@@ -265,6 +336,16 @@ final class MetalWork: @unchecked Sendable {
         residentSheets = owners
         textures = try plan.surfaces.enumerated().map { index, surface in
             try sources[index] ?? make(surface)
+        }
+        if let grid = allocation.grid, let text = plan.textPass {
+            guard let buffer = device.makeBuffer(length: grid.length, options: .storageModeShared) else {
+                throw MVGError.capacityExceeded
+            }
+            try charge(buffer.allocatedSize)
+            grid.upload(buffer, plan: plan, text: text, instances: glyphs)
+            glyphGrid = buffer
+        } else {
+            glyphGrid = nil
         }
         glyphBuffers = glyphs
         var buffers = [any MTLBuffer]()
@@ -377,6 +458,21 @@ final class MetalWork: @unchecked Sendable {
                                    instanceCount: atlas.page.instances.count)
         }
         if let text = plan.textPass {
+            if let glyphGrid {
+                let state = try pipelines.pdfPageState()
+                guard let encoder = command.makeComputeCommandEncoder() else { throw MVGError.gpuFailure }
+                encoder.setComputePipelineState(state)
+                encoder.setBuffer(glyphGrid, offset: 0, index: 0)
+                for i in 0..<8 {
+                    let source = plan.atlases[min(i, plan.atlases.count - 1)].source
+                    encoder.setTexture(textures[source], index: i)
+                }
+                encoder.setTexture(output, index: 8)
+                encoder.dispatchThreadgroups(.init(width: (output.width + 15) / 16, height: (output.height + 7) / 8, depth: 1),
+                                             threadsPerThreadgroup: .init(width: 16, height: 8, depth: 1))
+                encoder.endEncoding()
+                return
+            }
             if allocation.monoTile {
                 let atlas = plan.atlases[0], clip = text.scissors[0]
                 var placement = SIMD4<Int32>(Int32(atlas.page.bounds.minX), Int32(atlas.page.bounds.minY),
