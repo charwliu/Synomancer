@@ -1963,6 +1963,56 @@ extension ResvgSuiteTests {
 
     // Additional checks only. The unmodified full PNG comparison still includes
     // the overlay and labels, and uses the same acceptance thresholds.
+    private func checkW3CTurbulenceOctaves(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C turbulence size") }
+        let reference = TurbulenceReference(seed: 1)
+        let settings = [(0.05, 2), (0.1, 2), (0.05, 8), (0.1, 4), (0.4, 4), (0.1, 1)]
+        for (block, setting) in settings.enumerated() {
+            let (frequency, octaves) = setting
+            let left = 25 + 150 * (block % 3), top = block < 3 ? 25 : 180
+            var peak = [0, 0, 0, 0]
+            for y in top..<(top + 75) {
+                for x in left..<(left + 100) {
+                    let rgba = reference.rgba(x: (Double(x) + 0.5) * frequency, y: (Double(y) + 0.5) * frequency,
+                                              linear: true, octaves: octaves, fractal: block >= 3)
+                    for c in 0..<4 {
+                        let value = pixels[4 * (480 * y + x) + c]
+                        peak[c] = max(peak[c], abs(Int(value) - Int((255 * rgba[c]).rounded())))
+                    }
+                }
+            }
+            print("W3C turbulence block=\(block) octaves=\(octaves) RGBA peak=\(peak)")
+            XCTAssertLessThanOrEqual(peak.max()!, 1, "turbulence block \(block)")
+        }
+    }
+
+    private func checkW3CTurbulenceSeeds(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C turbulence size") }
+        // Fractional seeds truncate toward zero. The three rows/groups
+        // normalize to 1, 2 and 3 respectively, including the negative seeds.
+        for (seed, left, top, count) in [(1, 65, 80, 7), (2, 65, 200, 2), (3, 315, 200, 2)] {
+            let reference = TurbulenceReference(seed: seed)
+            var peak = [0, 0, 0, 0]
+            for y in 0..<50 {
+                for x in 0..<50 {
+                    let rgba = reference.rgba(x: (Double(x) + 0.5) / 100, y: (Double(y) + 0.5) / 100, linear: true)
+                    let first = 4 * ((top + y) * 480 + left + x)
+                    for block in 0..<count {
+                        for c in 0..<4 {
+                            let value = pixels[first + block * 200 + c]
+                            if value != pixels[first + c] {
+                                return XCTFail("seed \(seed) block \(block) differs at \(x),\(y) channel \(c)")
+                            }
+                            peak[c] = max(peak[c], abs(Int(value) - Int((255 * rgba[c]).rounded())))
+                        }
+                    }
+                }
+            }
+            print("W3C turbulence seed=\(seed) blocks=\(count) RGBA peak=\(peak)")
+            XCTAssertLessThanOrEqual(peak.max()!, 1, "seed \(seed)")
+        }
+    }
+
     private func checkW3CMorphology(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C morphology size") }
         // Across this horizontal strip only the top stroke of the white
@@ -2287,6 +2337,8 @@ extension ResvgSuiteTests {
             if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
+            if name == "filters-turb-01-f.svg" { checkW3CTurbulenceOctaves(bytes) }
+            if name == "filters-turb-02-f.svg" { checkW3CTurbulenceSeeds(bytes) }
             if name == "filters-morph-01-f.svg" { checkW3CMorphology(bytes) }
             if name == "filters-displace-01-f.svg" {
                 try checkW3CDisplacement(bytes, resources: resources)

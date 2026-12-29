@@ -484,7 +484,7 @@ extension RasterPlan {
                     Float(info.stitchOrigin.x), Float(info.stitchOrigin.y), Float(info.period.x), Float(info.period.y),
                     Float(info.octaves), info.fractal ? 1 : 0, box.x, box.y, box.z, box.w
                 ]
-                try step(&self, values, turbulence: info)
+                try step(&self, values, preciseOutput: preciseInputs.contains(index), turbulence: info)
             case .convolve(let info, let linear):
                 let distance = info.unitLength.map { SIMD2($0.width, $0.height) * layer.scale } ?? .init(1, 1)
                 guard distance.x > 0, distance.y > 0, distance.max() <= 1_048_576,

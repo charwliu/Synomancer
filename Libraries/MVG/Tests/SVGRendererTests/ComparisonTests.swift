@@ -3707,6 +3707,33 @@ extension ComparisonTests {
         }
     }
 
+    func testTurbulenceIntermediatePrecision() async throws {
+        let reference = TurbulenceReference(seed: 2)
+        for space in ["linearRGB", "sRGB"] {
+            let drawing = try scene("""
+            <svg width="48" height="48">
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="48">
+                <feTurbulence baseFrequency="0.015625" seed="-1.5" color-interpolation-filters="\(space)" result="noise"/>
+                <feComposite in="noise" in2="SourceGraphic" operator="arithmetic" k2="8" color-interpolation-filters="sRGB"/>
+              </filter>
+              <rect width="48" height="48" filter="url(#f)"/>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "noise gain \(space)")
+            var peak = [0, 0, 0, 0]
+            for i in 0..<(48 * 48) {
+                let rgba = reference.rgba(x: (Double(i % 48) + 0.5) / 64,
+                                          y: (Double(i / 48) + 0.5) / 64, linear: space == "linearRGB")
+                for c in 0..<4 {
+                    let expected = Int((255 * min(1, 8 * rgba[c])).rounded())
+                    peak[c] = max(peak[c], abs(expected - Int(pixels[4 * i + c])))
+                }
+            }
+            print("noise gain \(space) RGBA peak \(peak)")
+            XCTAssertLessThanOrEqual(peak.max()!, 1, space)
+        }
+    }
+
     func testTurbulencePreservesFractionalOutputCoverage() async throws {
         let region = CGRect(x: 8.5, y: 8.5, width: 16, height: 16)
         let clipped = CGRect(x: 8.5, y: 10.5, width: 12, height: 8)
