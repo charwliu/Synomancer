@@ -838,6 +838,43 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testContinuousStrikeForeground() throws {
+        let xml = """
+        <svg version="1.1" width="96" height="96">
+          <defs><font horiz-adv-x="10"><font-face font-family="Boxes" units-per-em="10"
+            strikethrough-position="3" strikethrough-thickness="2"/>
+            <glyph unicode="A" d="M0 0V6H5V0Z"/></font></defs>
+          <text x="18" y="48" font-family="Boxes" font-size="20" text-decoration="line-through"
+            fill="none" stroke="lime" stroke-width="2"><tspan fill="red" fill-opacity=".5"
+            stroke="none">A<tspan fill="blue">A</tspan>A</tspan></text>
+        </svg>
+        """
+        enum Ink: Equatable {
+            case glyphs
+            case strike(Double, Double)
+        }
+        func order(_ source: String) throws -> [Ink] {
+            let drawing = try SVGDocument(data: Data(source.utf8), source: "a.svg", limits: SVGLimits())
+                .scene(text: SVGHarfBuzzProvider())
+            return drawing.commands.compactMap { command in
+                if case .glyphs = command { return .glyphs }
+                guard case .path(let path, let paint, _) = command, paint.stroke != nil,
+                      path.count == 5, case .move(let left) = path.first,
+                      case .line(let right) = path[2] else { return nil }
+                XCTAssertEqual(left.y, 40)
+                XCTAssertEqual(right.y, 44)
+                return .strike(left.x, right.x)
+            }
+        }
+        XCTAssertEqual(try order(xml), [.glyphs, .glyphs, .glyphs, .strike(18, 78)])
+        let isolated = xml.replacingOccurrences(of: "<tspan fill=", with: "<tspan opacity='.5' fill=")
+        XCTAssertEqual(try order(isolated), [.glyphs, .strike(18, 38), .glyphs, .strike(38, 58),
+                                             .glyphs, .strike(58, 78)])
+        // An explicit x starts a new chunk even when it equals the previous end.
+        let reset = xml.replacingOccurrences(of: "A<tspan fill=", with: "A<tspan x='38' fill=")
+        XCTAssertEqual(try order(reset), [.glyphs, .strike(18, 38), .glyphs, .glyphs, .strike(38, 78)])
+    }
+
     func testOutlineDecorationBands() throws {
         let xml = """
         <svg version="1.1" width="96" height="96">

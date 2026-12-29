@@ -22,7 +22,7 @@ struct DecorationBand {
     }
 
     let source: Int
-    let command: Int
+    var command: Int
     let left, right, top, bottom: Double
 }
 
@@ -137,14 +137,16 @@ extension SceneBuilder {
                         segments -= 5
                         let top = y - width / 2, bottom = y + width / 2
                         // A glyph paint change must not close the inherited outline
-                        // twice at a shared edge. Keep the band below all its glyphs.
-                        if line != .lineThrough, layers.count == 1, spans.count == 1,
+                        // twice at a shared edge. Backgrounds extend in place, while a
+                        // strike must follow the last glyph of the continued span.
+                        if layers.count == 1, spans.count == 1,
                            part.pathID == nil, warp == nil, d.y == 0, d.x > 0,
                            case .color? = paint.stroke, DecorationBand.supportsFill(paint.fill) {
                             let a = span.start.y + top, b = span.start.y + bottom
                             let position = content.positions[part.range.lowerBound]
                             var left = span.start.x, slot = output.commands.count
                             if let previous = previous[line], previous.source == source,
+                               line != .lineThrough || previous.command == output.commands.count - 1,
                                position.x == nil, position.y == nil,
                                abs(previous.right - left) < 1e-6, previous.top == a, previous.bottom == b {
                                 left = previous.left
@@ -154,8 +156,16 @@ extension SceneBuilder {
                             let command = SVGCommand.path([.move(.init(left, a)), .line(.init(right, a)),
                                 .line(.init(right, b)), .line(.init(left, b)), .close],
                                 paint: paint, nonScalingStroke: false)
-                            if slot == output.commands.count { output.commands.append(command) }
-                            else { output.commands[slot] = command }
+                            if line == .lineThrough {
+                                // Only remove our own trailing strike, never an intervening
+                                // glyph, group boundary or unrelated drawing command.
+                                if slot < output.commands.count { output.commands.removeLast() }
+                                foreground.append(command)
+                            } else if slot == output.commands.count {
+                                output.commands.append(command)
+                            } else {
+                                output.commands[slot] = command
+                            }
                             bands[line] = DecorationBand(source: source, command: slot, left: left,
                                                          right: right, top: a, bottom: b)
                             continue

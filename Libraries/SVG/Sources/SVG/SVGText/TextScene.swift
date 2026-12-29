@@ -568,6 +568,9 @@ extension SceneBuilder {
                               paint: paint, style: part.style,
                               patterns: patterns, space: space, world: world, warped: ink.warp != nil)
         }
+        // A continued strike has one span and one decoration layer.
+        // Record its final slot only after glyph paint has emitted its commands.
+        bands[.lineThrough]?.command = output.commands.count
         output.commands += foreground
         if let paint, part.style["pointer-events"]?.tokens != "none" {
             output.regions.append(Region(inverse: inverse, measure: ink.measure, rule: paint.rule, hit: hit,

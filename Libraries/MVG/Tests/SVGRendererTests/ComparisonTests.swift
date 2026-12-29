@@ -11049,6 +11049,37 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testContinuousStrikeForegroundPixels() async throws {
+        let drawing = try scene("""
+        <svg version="1.1" width="96" height="96">
+          <defs><font horiz-adv-x="10"><font-face font-family="Boxes" units-per-em="10"
+            strikethrough-position="3" strikethrough-thickness="2"/>
+            <glyph unicode="A" d="M0 0V6H5V0Z"/></font></defs>
+          <text x="18" y="48" font-family="Boxes" font-size="20" text-decoration="line-through"
+            fill="none" stroke="lime" stroke-width="2"><tspan fill="red" fill-opacity=".5"
+            stroke="none">A<tspan fill="blue">A</tspan>A</tspan></text>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "continuous strike foreground")
+        // Paint the three translucent glyphs first, then a single opaque green rim.
+        var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+        for y in 36..<48 {
+            for x in 17..<79 {
+                let i = (y * 96 + x) * 4
+                let rim = (39..<45).contains(y) && (!(19..<77).contains(x) || !(41..<43).contains(y))
+                if rim {
+                    expected[i + 1] = 255
+                    expected[i + 3] = 255
+                } else if (18..<78).contains(x), (x - 18) % 20 < 10 {
+                    expected[i + ((38..<48).contains(x) ? 2 : 0)] = 128
+                    expected[i + 3] = 128
+                }
+            }
+        }
+        XCTAssertEqual(pixels.count, expected.count)
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testOutlineDecorationBandPixels() async throws {
         let drawing = try scene("""
         <svg version="1.1" width="96" height="96">
