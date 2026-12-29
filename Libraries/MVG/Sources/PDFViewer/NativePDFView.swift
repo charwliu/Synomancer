@@ -655,7 +655,7 @@ private final class PDFScroller: UIScrollView {
         }
     }
 
-    private var selectionAnchor: (PDFPage, CGPoint)?
+    private var selectionAnchor: (PDFPage, CGPoint, PDFSelectionGranularity)?
 
     private func activate(at location: CGPoint, clicks: Int) {
         guard !isInMarkupMode, let page = page(for: location, nearest: false) else { return }
@@ -665,19 +665,21 @@ private final class PDFScroller: UIScrollView {
            annotation.shouldDisplay, let action = annotation.action {
             perform(action)
         } else if document?.allowsCopying == true {
-            if clicks >= 3 { currentSelection = page.selectionForLine(at: point) }
-            else if clicks == 2 { currentSelection = page.selectionForWord(at: point) }
-            else {
-                clearSelection()
-                selectionAnchor = (page, point)
+            let granularity: PDFSelectionGranularity = clicks >= 3 ? .line : (clicks == 2 ? .word : .character)
+            selectionAnchor = (page, point, granularity)
+            switch granularity {
+            case .line: currentSelection = page.selectionForLine(at: point)
+            case .word: currentSelection = page.selectionForWord(at: point)
+            case .character: clearSelection()
             }
         }
     }
 
     private func extendSelection(to point: CGPoint) {
-        guard !isInMarkupMode, let (first, start) = selectionAnchor,
+        guard !isInMarkupMode, let (first, start, granularity) = selectionAnchor,
               let page = page(for: point, nearest: true), let document, document.allowsCopying else { return }
-        currentSelection = document.selection(from: first, at: start, to: page, at: convert(point, to: page))
+        currentSelection = document.selection(from: first, at: start, to: page, at: convert(point, to: page),
+                                              with: granularity)
     }
 
     #if os(macOS)
@@ -710,7 +712,7 @@ private final class PDFScroller: UIScrollView {
                   let page = page(for: point, nearest: false) else { return }
             let start = convert(point, to: page)
             currentSelection = page.selectionForWord(at: start)
-            selectionAnchor = (page, start)
+            selectionAnchor = (page, start, .word)
         case .changed: extendSelection(to: point)
         default: selectionAnchor = nil
         }

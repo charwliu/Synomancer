@@ -555,9 +555,14 @@ public final class PDFDocument: NSObject, NSCopying {
     }
 
     public func selection(from first: PDFPage, at start: CGPoint, to last: PDFPage, at end: CGPoint) -> PDFSelection? {
+        selection(from: first, at: start, to: last, at: end, with: .character)
+    }
+
+    public func selection(from first: PDFPage, at start: CGPoint, to last: PDFPage, at end: CGPoint,
+                          with granularity: PDFSelectionGranularity) -> PDFSelection? {
         guard first.document === self, last.document === self,
-              let a = first.clusterRange(at: start, snapping: true),
-              let b = last.clusterRange(at: end, snapping: true) else { return nil }
+              let a = first.selectionEndpoint(at: start, granularity: granularity),
+              let b = last.selectionEndpoint(at: end, granularity: granularity) else { return nil }
         if (first.index, a.location, a.length) > (last.index, b.location, b.length) {
             return selection(first: last, lowerBound: b.location, last: first, upperBound: NSMaxRange(a))
         }

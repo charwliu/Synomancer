@@ -294,6 +294,43 @@ import GraphicsCoreCG
         precondition(restored.pageCount == 1 && restored.page(at: 0)?.annotations.first?.contents == "After insertion")
     }
 
+    static func checkSelectionUnits() {
+        guard #available(macOS 15, *) else { return }
+        let document = PDFDocument(data: fixture(rotation: 0))!
+        let p = document.page(at: 0)!, q = document.page(at: 1)!
+        let start = CGPoint(x: 44, y: 93), end = CGPoint(x: 72, y: 93)
+        let across = CGPoint(x: 49, y: 93)
+        let units: [PDFSelectionGranularity] = [.character, .word, .line]
+        precondition(units.map(\.rawValue) == [0, 1, 2])
+        precondition(p.selection(from: start, to: end)?.string == "pha b")
+        precondition(p.selection(from: end, to: start)?.string == "pha b")
+        for unit in units {
+            let expected = unit == .character ? "pha b" : "Alpha beta"
+            precondition(document.selection(from: p, at: start, to: p, at: end, with: unit)?.string == expected)
+            precondition(document.selection(from: p, at: end, to: p, at: start, with: unit)?.string == expected)
+        }
+        precondition(document.selection(from: p, at: start, to: p, at: start, with: .word)?.string == "Alpha")
+        precondition(document.selection(from: p, at: start, to: p, at: start, with: .line)?.string == "Alpha beta")
+        let expected = "Alpha beta\nGamma\nDelta"
+        let forward = document.selection(from: p, at: start, to: q, at: across, with: .word)!
+        let backward = document.selection(from: q, at: across, to: p, at: start, with: .line)!
+        precondition(forward.string == expected && backward.string == expected)
+        let root = PDFOutline(), chapter = PDFOutline(), child = PDFOutline(), next = PDFOutline()
+        document.outlineRoot = root
+        chapter.label = "Chapter"
+        chapter.destination = PDFDestination(page: p, at: CGPoint(x: 20, y: 120))
+        root.insertChild(chapter, at: 0)
+        child.label = "Section"
+        child.destination = PDFDestination(page: p, at: CGPoint(x: 20, y: 105))
+        chapter.insertChild(child, at: 0)
+        next.label = "Next"
+        next.destination = PDFDestination(page: q, at: CGPoint(x: 20, y: 110))
+        root.insertChild(next, at: 1)
+        precondition(document.outlineItem(for: forward) === child)
+        precondition(document.outlineItem(for: backward) === child)
+        precondition(document.outlineItem(for: q.selection(for: NSRange(0..<1))!) === next)
+    }
+
     static func checkSelectionDrawing() {
         for angle in [0, 90, 180, 270] {
             let document = PDFDocument(data: fixture(rotation: angle))!
@@ -2522,6 +2559,10 @@ import GraphicsCoreCG
             return
         }
         #endif
+        if args.contains("--selection-units") {
+            checkSelectionUnits()
+            return
+        }
         if args.contains("--selection-drawing") {
             checkSelectionDrawing()
             return

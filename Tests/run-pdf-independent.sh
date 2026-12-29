@@ -147,6 +147,7 @@ for operands in [[None, 150, None], [35, None, 1.75], [None, None, None]]:
 PYTHON
 echo "Verified partial XYZ link and outline destinations across both writers"
 for client in PDFKitReference PDFAPIClient; do
+    "$bin/$client" "$out" --selection-units
     "$bin/$client" "$out" --selection-drawing
     "$bin/$client" "$out" --write-progress
     "$bin/$client" "$out" --subclass

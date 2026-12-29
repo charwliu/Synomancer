@@ -13281,6 +13281,36 @@ extension ProgramTests {
 import AppKit
 
 extension ProgramTests {
+    @MainActor func testNativeWordAndLineDrag() throws {
+        _ = NSApplication.shared
+        let stream = "BT /G 8 Tf 16 50 Td (abc def) Tj 0 -24 Td (ghi jkl) Tj ET"
+        let doc = try XCTUnwrap(PDFDocument(data: fixture(stream, rotation: 90, baseFont: "Helvetica")))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+        let host = NSWindow(contentRect: view.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        defer { host.close() }
+        host.contentView = view
+        view.document = doc
+        view.autoScales = true
+        view.layoutDocumentView()
+        func mouse(_ type: NSEvent.EventType, _ index: Int, _ clicks: Int) throws -> NSEvent {
+            let box = page.characterBounds(at: index)
+            let point = view.convert(CGPoint(x: box.midX, y: box.midY), from: page)
+            return try XCTUnwrap(NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil as NSView?),
+                modifierFlags: [], timestamp: 1, windowNumber: host.windowNumber, context: nil,
+                eventNumber: 0, clickCount: clicks, pressure: 1))
+        }
+        for (start, end) in [(5, 9), (9, 5)] {
+            for clicks in [2, 3] {
+                view.mouseDown(with: try mouse(.leftMouseDown, start, clicks))
+                view.mouseDragged(with: try mouse(.leftMouseDragged, end, clicks))
+                view.mouseUp(with: try mouse(.leftMouseUp, end, clicks))
+                XCTAssertEqual(view.currentSelection?.string, clicks == 2 ? "def\nghi" : "abc def\nghi jkl")
+            }
+        }
+    }
+
     func testPrintScalingAndOrientation() throws {
         let pages = try PDFPrintPages(fixture("0 g -100 -100 400 400 re f"))
         func area(_ mode: PDFPrintScalingMode, _ rotate: Bool, _ width: Int, _ height: Int) throws -> Int {

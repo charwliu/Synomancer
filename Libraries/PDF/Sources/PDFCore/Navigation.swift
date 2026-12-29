@@ -413,3 +413,24 @@ public final class PDFOutline: NSObject {
         return false
     }
 }
+
+extension PDFDocument {
+    /// Resolve against the live tree so moving a page or editing the outline
+    /// immediately changes the result, even before the next save.
+    public func outlineItem(for selection: PDFSelection) -> PDFOutline? {
+        guard selection.document === self, let first = selection.parts.first?.page,
+              first.document === self, let root = outlineRoot else { return nil }
+        var best = root
+        var bestPage = -1
+        var stack = Array(root.children.reversed())
+        while let item = stack.popLast() {
+            if let page = item.destination?.page, page.document === self,
+               page.index <= first.index, page.index >= bestPage {
+                best = item
+                bestPage = page.index
+            }
+            stack.append(contentsOf: item.children.reversed())
+        }
+        return best
+    }
+}

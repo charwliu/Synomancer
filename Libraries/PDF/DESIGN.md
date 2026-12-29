@@ -247,6 +247,8 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 
 显式调用 `PDFView.perform(_:)` 或点击可用的重置按钮、链接时，`PDFDocument.resetForm(_:)` 以单个事务恢复字段默认值，返回受影响的从零开始的页索引，供页面及缩略图刷新。未指定字段时重置全部，空数组在包含模式下不作修改，排除模式下重置全部。支持按完整字段名及父级名称筛选文本、选项、复选框和跨页共享单选组。跳过只读、密码、已移除控件，签名和带计算脚本的文档不执行重置。失败时保留当前值和待保存的编辑。可通过抛错的文档接口取得失败原因。
 
+`PDFPage.selection(from:to:)` 以页面坐标选取文字。`PDFDocument.selection(from:at:to:at:with:)` 接受 `PDFSelectionGranularity.character`、`.word`、`.line`。系统从 macOS 15 和 iOS 18 开始公开该重载。字符端点按完整字形簇处理，单词和行向两端扩展，反向拖动共用同一范围。macOS 双击或三击后拖动分别按词和行扩展，iPad 长按按词扩展。`outlineItem(for:)` 按选区第一页在当前目录中查找最近的目标页，同页采用遍历顺序的最后一项。无前置目标时返回目录根，空选区和其他文档的选区返回 nil。
+
 `PDFSelection.draw(for:active:)` 默认使用裁切框，`draw(for:with:active:)` 使用指定页面框。两者在当前图形上下文中按未旋转的页面坐标绘制，只减去框原点。PDFViewer 的选区和搜索高亮只提取正在绘制页的文字四边形，在视图转换时应用旋转和缩放。独立范围分别合并高亮带，保留倾斜文字和空隙。按点选择的两端覆盖整个字形簇，避免截断连字或 UTF-16 代理对。显式字符索引仍使用 UTF-16 范围。拖动端点落在空白时，优先使用同一行的字形边界，跨页时允许端点在页首或页尾。`characterIndex(at:)` 和单词点击仍要求命中文字。两个空白端点落在同一边界时清除选区。
 
 `PDFView.setCurrentSelection(_:animate:)` 复制传入的选区，直接设置 `currentSelection` 或 `highlightedSelections` 则保留对象身份。视图遵守显式颜色的透明度，允许阅读器以 `.clear` 隐藏原生填充并保留复制、拖动与自定义轮廓。只有未指定颜色的选区使用默认蓝色和 30% 不透明度。
@@ -313,7 +315,15 @@ func addCallout(to page: PDFPage) throws {
 
 ### 接口核查与工作顺序
 
-以本机 macOS 27.3 SDK、Swift 6.4.4、Swift 6 语言模式和 arm64 macOS 14 部署目标做首轮抽查。相同调用分别导入 `PDFKit` 和 `PDFCore`、`PDFViewer`。系统侧通过类型检查，项目侧缺口如下。尚未完成全量符号比对或 iOS SDK 核查。
+以本机 macOS 和 iPhoneOS SDK，arm64 macOS 14 和 iOS 17 部署目标导出 `PDFKit`、`PDFCore` 和 `PDFViewer` 的 Swift 符号图。按路径筛选候选缺口后，使用同一段调用分别编译。符号图里的重载、继承及导入名称可能不同，不能按路径统计行为覆盖率。macOS SDK 导出报告 `NSAccessibilityElement` 歧义，辅助功能声明仍需单独核查。iPad 仅编译。
+
+在两平台分别构建 PDFViewer Release 后，运行 [接口清单脚本](../../Tests/audit-pdf-swift-api.py)。两个参数分别指向 `xcodebuild -derivedDataPath` 使用的目录。输出保留 SDK 声明、可用性、符号标识与自研模块中的全部同路径候选，区分重载。脚本还对系统与自研模块分别执行 Swift 6 选区客户端的类型检查，不启动应用。
+
+```sh
+python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
+```
+
+本轮 macOS 记录 726 条 SDK 声明，其中 215 条没有同路径候选。iOS 记录 601 条，其中 98 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查视图命中区域、批注交互状态和文档代理。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |

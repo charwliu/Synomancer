@@ -7,6 +7,10 @@ import AppKit
 import UIKit
 #endif
 
+public enum PDFSelectionGranularity: UInt, Sendable {
+    case character, word, line
+}
+
 public final class PDFSelection: NSObject, NSCopying {
     struct Part {
         let page: PDFPage
@@ -352,6 +356,27 @@ extension PDFPage {
         }
         if snapping && text.text.isEmpty { return NSRange(location: 0, length: 0) }
         return result
+    }
+
+    public func selection(from start: CGPoint, to end: CGPoint) -> PDFSelection? {
+        guard let a = clusterRange(at: start, snapping: true),
+              let b = clusterRange(at: end, snapping: true) else { return nil }
+        return selection(for: NSUnionRange(a, b))
+    }
+
+    func selectionEndpoint(at point: CGPoint, granularity: PDFSelectionGranularity) -> NSRange? {
+        guard let span = clusterRange(at: point, snapping: true) else { return nil }
+        guard span.length > 0 else { return span }
+        switch granularity {
+        case .character:
+            return span
+        case .word:
+            return selectionForWord(at: point)?.parts.first?.range ?? span
+        case .line:
+            guard let lines = try? lines() else { return nil }
+            return lines.first { NSIntersectionRange(NSRange($0.range), span).length > 0 }
+                .map { NSUnionRange(NSRange($0.range), span) } ?? span
+        }
     }
 
     public func selection(for range: NSRange) -> PDFSelection? {
