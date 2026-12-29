@@ -122,12 +122,14 @@ extension RenderingTests {
                 scene.fill(.rect(0, Float(y), 64, 4), with: useRadial ? radial : linear)
             }
             let encoding = try Encoding(scene, images: [])
-            XCTAssertEqual(encoding.rampRows, 1)
+            XCTAssertEqual(encoding.rampRows, 0)
             XCTAssertEqual(encoding.knots.count, 5)
             let image = try renderer.render(scene, width: 64, height: 16)
-            for y in 0..<16 where (y / 4).isMultiple(of: 2) == radialFirst {
+            for y in 0..<16 {
+                let useRadial = (y / 4).isMultiple(of: 2) == radialFirst
                 for x in 0..<64 {
-                    let t = min(1, hypot(Double(x) + 0.5, Double(y) + 0.5) / 64)
+                    let distance = useRadial ? hypot(Double(x) + 0.5, Double(y) + 0.5) : Double(x) + 0.5
+                    let t = min(1, distance / 64)
                     let gray = UInt32((255 * t).rounded())
                     XCTAssertEqual(pixel(image, x, y), 0xff00_0000 | gray * 0x010101)
                 }
@@ -141,7 +143,8 @@ extension RenderingTests {
                              .init(0.2501, .white), .init(0.2501, .black)])
         let sector = Gradient([.init(0.2499, .black), .init(0.2499, .white),
                                .init(0.2501, .white), .init(0.2501, .black)])
-        let smooth = Gradient([.init(0, .white), .init(1, .black)])
+        // A non-byte endpoint keeps the sampled palette in this mixed storage test.
+        let smooth = Gradient([.init(0, RGBA(0.99, 1, 1)), .init(1, .black)])
         var scene = Scene()
         scene.fill(.rect(0, 0, 32, 32), with: .radial(ring, center: Point(8.5, 8.5), radius: 32))
         scene.fill(.rect(32, 0, 32, 32), with: .linear(smooth, from: Point(32, 0), to: Point(64, 0)))
@@ -264,7 +267,7 @@ extension RenderingTests {
         var scene = Scene()
         let box = VectorPath.rect(0, 0, 1, 1)
         for i in 0..<1024 {
-            let color = RGBA(Float(i) / 1024, 0, 0)
+            let color = RGBA((Float(i) + 0.5) / 1024, 0, 0)
             let gradient = Gradient([.init(0, color), .init(1, .white)])
             scene.fill(box, with: .linear(gradient, from: .zero, to: Point(1, 0)))
         }

@@ -2519,6 +2519,46 @@ extension ResvgSuiteTests {
             XCTAssertTrue(same(56, 156, 374, 48, dx: 0, dy: 50))
         case "struct-image-13-f.svg", "struct-image-14-f.svg", "struct-image-15-f.svg":
             checkPNG16Icons(name, rgba)
+        case "pservers-grad-08-b.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            // Blocky's G has a vertical stem between x=40 and 190 in 1000/em.
+            // Project its edges to the device Float grid before area integration.
+            for stroke in [false, true] {
+                let em = stroke ? 55.0 : 68.0
+                let left = 20 + 40 * em / 1000, right = 20 + 190 * em / 1000
+                let spans = stroke ? [(left - 1.5, left + 1.5), (right - 1.5, right + 1.5)] : [(left, right)]
+                for x in 19..<34 {
+                    var coverage = 0.0
+                    for (a, b) in spans {
+                        coverage += max(0, min(Double(x + 1), Double(Float(b))) - max(Double(x), Double(Float(a))))
+                    }
+                    let t = (Double(x) + 0.5 - 10) / 430
+                    let alpha = 255 * coverage
+                    let expected: [UInt8] = [0, UInt8((t * alpha).rounded()), UInt8(((1 - t) * alpha).rounded()),
+                                             UInt8(alpha.rounded())]
+                    for y in (stroke ? 200..<222 : 50..<89) {
+                        let i = offset(x, y)
+                        XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual(expected), "gradient G (\(x),\(y))")
+                    }
+                }
+            }
+        case "pservers-grad-17-b.svg", "pservers-grad-20-b.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            // Both diagonals run from local x=70 to 410 at scale 0.3.
+            for dx in [0, 230] {
+                for x in 73..<171 {
+                    let gray = UInt8(((Double(x) + 0.5 - 71) * 255 / 102).rounded())
+                    for y in (273 - x)..<(278 - x) {
+                        let i = offset(x + dx, y)
+                        XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual([gray, gray, gray, 255]), name)
+                    }
+                }
+                let fallback: [UInt8] = dx == 0 ? [0, 255, 0, 255] : [0, 0, 0, 0]
+                for (x, y) in [(90, 154), (122, 116), (92, 124)] {
+                    let i = offset(x + dx, y)
+                    XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual(fallback), name)
+                }
+            }
         case "pservers-grad-06-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             // Undo translate(240,155) skewX(45) at the device pixel center.
@@ -3608,7 +3648,8 @@ extension ResvgSuiteTests {
             case "pservers-grad-06-b.svg": replay = (127, 93, 189)
             default: replay = nil
             }
-            if let (left, top, width) = replay {
+            let regions = name == "pservers-grad-08-b.svg" ? [(13, 23, 441), (13, 165, 441)] : [replay].compactMap { $0 }
+            for (left, top, width) in regions {
                 let pitch = width * 4
                 let compiled = try await renderer.compile(SVGRecorder.record(scene))
                 let request = try RenderRequest(pageToPixels: .identity,

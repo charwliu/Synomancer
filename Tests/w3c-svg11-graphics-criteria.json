@@ -161,10 +161,10 @@
   },
   "pservers-grad-08-b.svg": {
     "category": "reference",
-    "review": "蓝到绿填充和空心渐变描边可见，字体外差异尚未单独排除。",
+    "review": "Blocky 首字母 G 的填充、空心描边与透明间隙通过独立 RGBA 对照，两行局部重放一致。整页 PNG 差异仍待核查。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "dfde2941c8cd2b3eaf07e40b1f0efebf11c32b6e3063196b0f1cb2ef7ac90eb4"
+      "e9f8bbad18f3a8d2ba67a977c42c89d475ddfc14d392db0d52db76cb994d258a"
     ]
   },
   "pservers-grad-11-b.svg": {
@@ -185,18 +185,18 @@
   },
   "pservers-grad-17-b.svg": {
     "category": "fallback",
-    "review": "左侧三条绿色备用描边和一条斜渐变，右侧只有斜渐变。",
+    "review": "两条斜线内部各 490 点与解析灰度一致。左侧三条绿色备用描边和一条斜渐变，右侧只有斜渐变。",
     "verdict": "pass",
     "reviewedRGBA": [
-      "506a51ed0ab6d099f66bbfbeae277b8787148d8deef55279467afb40a1961ab7"
+      "7bb50f0690c94d8c4217203f346ac223e1e57559436c0bfaafeef32281ad8209"
     ]
   },
   "pservers-grad-20-b.svg": {
     "category": "fallback",
-    "review": "左侧三条绿色备用描边和一条斜渐变，右侧只有斜渐变。",
+    "review": "两条斜线内部各 490 点与解析灰度一致。左侧三条绿色备用描边和一条斜渐变，右侧只有斜渐变。",
     "verdict": "pass",
     "reviewedRGBA": [
-      "18fa11d8b72f9ff0194619485f0fe8f3404c3040cbf3635a6c460839b02cfaca"
+      "08c2799c6693c094c4b3ebc550b575f12018536a4671632fb3759de90b2b1b09"
     ]
   },
   "pservers-grad-21-b.svg": {
