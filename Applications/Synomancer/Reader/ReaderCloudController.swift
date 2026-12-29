@@ -547,7 +547,7 @@ final class ReaderCloudController {
         let section = getsectiondata(image, "__TEXT", "__entitlements", &length)
         guard let section, length > 0, length <= 1 << 20,
               let values = try? PropertyListSerialization.propertyList(
-                from: Data(bytes: section, count: Int(length)), options: [], format: nil) as? [String: Any],
+                from: Data(bytes: section, count: Int(length)), options: .init(), format: nil) as? [String: Any],
               let services = values["com.apple.developer.icloud-services"] as? [String],
               let containers = values["com.apple.developer.icloud-container-identifiers"] as? [String]
         else { return false }
