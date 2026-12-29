@@ -630,9 +630,13 @@ struct AnnotationWriter {
         extra += hatch.attributes
         let states = try styled?.states ?? snapshot?.drawing?.resources ?? hatch.state(alpha: alpha)
         let appearance: PDFObjectReference
+        var normalStates: Data?
         var overrideFields = [String: Data]()
         if let imported = snapshot?.importedStamp {
-            appearance = try imported.write(to: store)
+            let transferred = try imported.write(to: store, preserveStates: true)
+            appearance = transferred.ref
+            normalStates = transferred.states
+            if let state = transferred.state { extra += " /AS " + String(decoding: state, as: UTF8.self) }
         } else if let custom = snapshot?.appearance, custom.overridesDefault {
             switch custom {
             case .image(let image):
@@ -643,7 +647,7 @@ struct AnnotationWriter {
                 let canvas = try "[0 0 \(numberString(vector.size.width)) \(numberString(vector.size.height))]"
                 appearance = try form(box: canvas, rgb: rgb, body: vector.body, alpha: alpha, resources: "", states: "")
             case .imported(let source):
-                appearance = try source.write(to: store)
+                appearance = try source.write(to: store).ref
             case .automatic: throw PDFUnsupported("automatic appearance override")
             }
             overrideFields["SynomancerAppearance"] = Data("1".utf8)
@@ -772,9 +776,10 @@ struct AnnotationWriter {
             try store.replace(annotation, with: updated)
             return Data(annotation.token.utf8)
         }
+        let normal = normalStates.map { String(decoding: $0, as: UTF8.self) } ?? appearance.token
         let description = """
             << /Type /Annot /Subtype /\(kind) /P \(page.token)
-            /Rect \(box) /C [\(styled?.background ?? (snapshot?.drawing?.stroked == false ? "" : rgb))] \(extra) /AP << /N \(appearance.token) >>
+            /Rect \(box) /C [\(styled?.background ?? (snapshot?.drawing?.stroked == false ? "" : rgb))] \(extra) /AP << /N \(normal) >>
             """
         var encoded = Data(description.utf8)
         encoded.append(Data(" /NM ".utf8))
@@ -830,11 +835,12 @@ struct AnnotationWriter {
     // Use the original signature as an alpha mask, including any nested
     // vector artwork or transparent image. Reuse that mask on later edits.
     func tintedSignature(_ entry: Dict, fields: PDFDictionary, color: PDFInkColor, degrees: Int) throws -> Data {
-        guard isSignatureAnnotation(entry), let appearance = dict(entry, "AP"),
-              let normal = stream(appearance, "N"), let form = CGPDFStreamGetDictionary(normal),
+        guard isSignatureAnnotation(entry), let normal = normalAnnotationStream(entry),
+              let form = CGPDFStreamGetDictionary(normal.stream),
               name(form, "Subtype") == "Form" else { throw PDFUnsupported("signature appearance") }
-        let ap = try store.dictionary(require(fields["AP"]))
-        let ref = try require(ap["N"]?.reference)
+        let selected = try store.normalForm(in: fields)
+        guard selected.state?.name == normal.state else { throw PDFUnsupported("signature state") }
+        let ref = selected.ref
         let values = try numbers(list(form, "BBox"), 4)
         let transform = has(form, "Matrix") ? try matrix(numbers(list(form, "Matrix"), 6)) : .identity
         let resources = try store.object(ref).dictionary?["Resources"]?.dictionary
@@ -869,7 +875,7 @@ struct AnnotationWriter {
         let body = try "/SynoTint gs \(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re f"
         let result = try self.form(box: box, rgb: rgb, body: body, alpha: 1, resources: "",
             states: "/SynoTint << /SMask << /S /Alpha /G \(mask.token) >> >>", placement: placement)
-        return try PDFObjectStore.encode(ap, replacing: ["N": Data(result.token.utf8)])
+        return try store.replacingStampForm(fields, with: result)
     }
 
     func updatedStamp(_ entry: Dict, text: String) throws -> Data {
@@ -1273,8 +1279,11 @@ public actor PDFEditingDocument {
                         }
                         if edit.signatureTint != nil || edit.stampTurn != nil {
                             guard visible, subtype == "Stamp",
-                                  !["A", "AA", "AS", "Path", "Measure"].contains(where: { annotation[$0] != nil })
+                                  !["A", "AA", "Path", "Measure"].contains(where: { annotation[$0] != nil })
                             else { throw PDFUnsupported("protected stamp") }
+                            if annotation["AS"] != nil, try store.normalForm(in: annotation).state == nil {
+                                throw PDFUnsupported("inconsistent stamp state")
+                            }
                             var patch = edit.metadata.fields
                             if annotation["SynomancerStampAngle"] != nil,
                                patch["Contents"] != nil || edit.metadata.removing.contains("Contents") {

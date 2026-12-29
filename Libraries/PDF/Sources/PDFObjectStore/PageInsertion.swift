@@ -1,21 +1,51 @@
 import Foundation
 
 extension PDFObjectStore {
-    /// Transfer only the normal Form and its dependencies, never the parent annotation.
-    package func normalAppearance(from source: PDFObjectStore, page: Int, index: Int) throws -> PDFObjectReference {
+    /// Resolve the selected Form without mistaking an indirect state dictionary
+    /// for a stream. Never guess a state when AS is missing or stale.
+    package func normalForm(in fields: PDFDictionary) throws
+        -> (ref: PDFObjectReference, state: PDFValue?, states: PDFDictionary?) {
+        guard let ap = fields["AP"], let normal = try dictionary(ap)["N"] else {
+            throw PDFObjectError.unsupported
+        }
+        let entries = try dictionary(normal)
+        if let ref = normal.reference, entries["Subtype"]?.name == "Form", entries["BBox"] != nil {
+            return (ref, nil, nil)
+        }
+        guard fields["Subtype"]?.name == "Stamp", let selector = fields["AS"],
+              let key = try resolve(selector).name, let ref = entries[key]?.reference,
+              let form = try object(ref).dictionary, form["Subtype"]?.name == "Form",
+              form["BBox"] != nil else { throw PDFObjectError.unsupported }
+        return (ref, try resolve(selector), entries)
+    }
+
+    /// Transfer normal artwork and its resource graph, never the parent
+    /// annotation. Generic appearance overrides use only the active Form.
+    package func normalAppearance(from source: PDFObjectStore, page: Int, index: Int, preserveStates: Bool) throws
+        -> (ref: PDFObjectReference, state: Data?, states: Data?) {
         guard source.pages.indices.contains(page),
               let list = try source.object(source.pages[page]).dictionary?["Annots"],
-              let entries = try source.resolve(list).array, entries.indices.contains(index),
-              let ap = try source.dictionary(entries[index])["AP"],
-              let normal = try source.dictionary(ap)["N"], let ref = normal.reference,
-              let form = try source.object(ref).dictionary, form["Subtype"]?.name == "Form",
-              form["BBox"] != nil else { throw PDFObjectError.unsupported }
-        if source === self { return ref }
+              let entries = try source.resolve(list).array, entries.indices.contains(index)
+        else { throw PDFObjectError.unsupported }
+        let selected = try source.normalForm(in: source.dictionary(entries[index]))
         let copier = PageImporter(source: source, destination: self)
-        _ = try copier.copy(normal)
+        if preserveStates, let states = selected.states, let state = selected.state {
+            var copies = [String: Data]()
+            for key in states.keys.sorted() {
+                guard let value = states[key], let ref = value.reference,
+                      let form = try source.object(ref).dictionary, form["Subtype"]?.name == "Form",
+                      form["BBox"] != nil, form["Length"] != nil else { throw PDFObjectError.unsupported }
+                copies[key] = try source === self ? value.raw : copier.copy(value)
+            }
+            try copier.finish()
+            guard let ref = source === self ? selected.ref : copier.mapping[selected.ref] else { throw PDFObjectError.invalid }
+            return (ref, state.raw, try PDFObjectStore.encode([:], replacing: copies))
+        }
+        if source === self { return (selected.ref, nil, nil) }
+        _ = try copier.copy(selected.ref.value)
         try copier.finish()
-        guard let result = copier.mapping[ref] else { throw PDFObjectError.invalid }
-        return result
+        guard let result = copier.mapping[selected.ref] else { throw PDFObjectError.invalid }
+        return (result, nil, nil)
     }
 
     /// Import just the artwork of detached stamps. Never transplant page,

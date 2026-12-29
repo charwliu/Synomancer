@@ -47,9 +47,10 @@ public final class PDFImportedAppearance: Sendable, Equatable {
         return PDFImportedAppearance(source: updated, page: page, index: index)
     }
 
-    func write(to destination: PDFObjectStore) throws -> PDFObjectReference {
+    func write(to destination: PDFObjectStore, preserveStates: Bool = false) throws
+        -> (ref: PDFObjectReference, state: Data?, states: Data?) {
         let input = try source == destination.source ? destination : PDFObjectStore(source)
-        return try destination.normalAppearance(from: input, page: page, index: index)
+        return try destination.normalAppearance(from: input, page: page, index: index, preserveStates: preserveStates)
     }
 }
 

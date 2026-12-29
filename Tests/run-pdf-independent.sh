@@ -498,6 +498,23 @@ assert seal["/NM"] != "u:old-seal" and seal["/Name"] == "/Office Seal"
 assert "/A" not in seal and "/SynoSignType" not in seal and "/SynomancerNamedStamp" not in seal
 assert seal["/Rect"] == [75, 40, 145, 85] and base64.b64decode(stream["data"]) == b"0 0 1 rg 0 0 16 36 re f"
 assert b"original-only" not in (pathlib.Path(sys.argv[1]) / "stamp-seal.pdf").read_bytes()
+for file in ("stamp-states.pdf", "stamp-states-copy.pdf"):
+    path = pathlib.Path(sys.argv[1]) / file
+    subprocess.run(["qpdf", "--check", path], check=True, stdout=subprocess.DEVNULL)
+    pdf = json.loads(subprocess.check_output(["qpdf", "--json", "--json-stream-data=inline", path]))
+    objects = pdf["qpdf"][1]
+    def value(obj):
+        return objects["obj:" + obj]["value"] if isinstance(obj, str) else obj
+    page = value(pdf["pages"][0]["object"])
+    first, second = map(value, value(page["/Annots"]))
+    assert first["/AS"] == second["/AS"] == "/Review OK"
+    active, sibling = [value(value(mark["/AP"])["/N"]) for mark in (first, second)]
+    assert set(active) == set(sibling) == {"/Review OK", "/Off"}
+    assert active["/Review OK"] != sibling["/Review OK"]
+    assert objects["obj:" + active["/Review OK"]]["stream"]["dict"]["/Matrix"] == [0, 1, -1, 0, 0, 0]
+    assert base64.b64decode(objects["obj:" + sibling["/Review OK"]]["stream"]["data"]) == b"0 0 40 20 re f"
+    for normal in (active, sibling):
+        assert base64.b64decode(objects["obj:" + normal["/Off"]]["stream"]["data"]) == b"0 0 1 rg 0 0 10 40 re f"
 before = stamps("stamp-content.pdf")
 after = stamps("stamp-content-edited.pdf")
 assert all(before[i][0]["/NM"] == after[i][0]["/NM"] for i in range(5))

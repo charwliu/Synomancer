@@ -7,8 +7,7 @@ extension PDFObjectStore {
     // The viewer fits its transformed BBox into the new Rect, including translation.
     func turnedStamp(_ fields: PDFDictionary, degrees: Int) throws -> Data {
         guard degrees == 90 || degrees == -90 || degrees == 180 else { throw PDFUnsupported("stamp rotation") }
-        let ap = try dictionary(require(fields["AP"]))
-        let ref = try require(ap["N"]?.reference)
+        let ref = try normalForm(in: fields).ref
         let value = try object(ref)
         let form = try require(value.dictionary)
         let bytes = try require(encodedStream(ref, value: value))
@@ -25,7 +24,17 @@ extension PDFObjectStore {
         copy.append(Data("\nendstream".utf8))
         let next = try allocate()
         try replace(next, with: copy)
-        return try PDFObjectStore.encode(ap, replacing: ["N": Data(next.token.utf8)])
+        return try replacingStampForm(fields, with: next)
+    }
+
+    func replacingStampForm(_ fields: PDFDictionary, with ref: PDFObjectReference) throws -> Data {
+        let ap = try dictionary(require(fields["AP"]))
+        let selected = try normalForm(in: fields)
+        var normal = Data(ref.token.utf8)
+        if let states = selected.states, let key = selected.state?.name {
+            normal = try PDFObjectStore.encode(states, replacing: [key: normal])
+        }
+        return try PDFObjectStore.encode(ap, replacing: ["N": normal])
     }
 
     func stampMatrix(_ m: [CGFloat], degrees: Int) throws -> [CGFloat] {

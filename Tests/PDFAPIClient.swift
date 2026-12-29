@@ -18,7 +18,8 @@ import GraphicsCoreCG
 // Keep all calls below identical for the system and independent clients.
 @main struct PDFAPIClient {
     static func fixture(rotation: Int = 90, entries: String = "", xmp: String? = nil, flateLayers: Int? = nil,
-                        stamp: String? = nil, tagged: Bool = false, sharedStamps: Bool = false) -> Data {
+                        stamp: String? = nil, tagged: Bool = false, sharedStamps: Bool = false,
+                        stampSelector: String? = nil) -> Data {
         let text = tagged ? """
         /Artifact BMC BT /F 10 Tf 20 115 Td (Header) Tj ET EMC
         /P << /MCID 0 >> BDC BT /F 12 Tf 20 90 Td (Caption) Tj ET EMC
@@ -44,6 +45,14 @@ import GraphicsCoreCG
         }
         if let stamp {
             objects.append("<< /Subtype /Form /BBox [0 0 40 40] /Resources <<>> /Length \(stamp.utf8.count) >>\nstream\n\(stamp)\nendstream")
+        }
+        if let stampSelector {
+            let off = "0 0 1 rg 0 0 10 40 re f"
+            objects.append("<< /Subtype /Form /BBox [0 0 40 40] /Resources <<>> /Length \(off.utf8.count) >>\nstream\n\(off)\nendstream")
+            objects.append("<< /Review#20OK 8 0 R /Off 9 0 R >>")
+            for x in [25, 95] {
+                objects.append("<< /Type /Annot /Subtype /Stamp /ReaddleSignType 1 /Rect [\(x) 30 \(x + 55) 60] \(stampSelector) /AP << /N 10 0 R >> >>")
+            }
         }
         if sharedStamps {
             for x in [25, 95] {
@@ -1505,6 +1514,46 @@ import GraphicsCoreCG
             restored[0].color = .blue
             let changed = PDFDocument(data: try saved.serialized())!
             precondition(pixels(changed.page(at: 0)!) == bluePixels)
+        }
+        func states(_ selector: String) -> Data {
+            fixture(entries: "/Annots [11 0 R 12 0 R]", stamp: "0 0 40 20 re f", stampSelector: selector)
+        }
+        let stateData = states("/AS /Review#20OK")
+        let statesFile = PDFDocument(data: stateData)!
+        let selected = statesFile.page(at: 0)!.annotations[0]
+        precondition(selected.value(forAnnotationKey: .appearanceState) as? String == "/Review OK")
+        precondition(selected.hasAppearanceStream && selected.importedAppearance != nil)
+        selected.rotation = 90
+        selected.color = .red
+        let stateEdits = try statesFile.serialized()
+        try stateEdits.write(to: directory.appendingPathComponent("stamp-states.pdf"))
+        let stateSaved = PDFDocument(data: stateEdits)!
+        precondition(pixels(stateSaved.page(at: 0)!) == redPixels)
+        let stateTarget = PDFDocument(data: fixture())!
+        for copy in detachedPair(stateData, edit: true) { stateTarget.page(at: 0)!.addAnnotation(copy) }
+        let stateCopy = try stateTarget.serialized()
+        try stateCopy.write(to: directory.appendingPathComponent("stamp-states-copy.pdf"))
+        let stateReopen = PDFDocument(data: stateCopy)!
+        precondition(pixels(stateReopen.page(at: 0)!) == redPixels)
+        let copiedMark = stateReopen.page(at: 0)!.annotations[0]
+        precondition(copiedMark.value(forAnnotationKey: .appearanceState) as? String == "/Review OK")
+        copiedMark.color = .blue
+        let recolored = PDFDocument(data: try stateReopen.serialized())!
+        precondition(pixels(recolored.page(at: 0)!) == bluePixels)
+        copiedMark.rotation = 270
+        let rotatedStates = try stateReopen.serialized()
+        let rotatedFile = PDFDocument(data: rotatedStates)!
+        precondition(pixels(rotatedFile.page(at: 0)!) == pixels(halfFile.page(at: 0)!))
+        let halfTurn = rotatedFile.page(at: 0)!.annotations[0]
+        halfTurn.rotation = 90
+        let turnedBack = PDFDocument(data: try rotatedFile.serialized())!
+        precondition(pixels(turnedBack.page(at: 0)!) == bluePixels)
+        for selector in ["", "/AS /Missing"] {
+            let invalid = PDFDocument(data: states(selector))!
+            let mark = invalid.page(at: 0)!.annotations[0]
+            precondition(!mark.hasAppearanceStream && mark.importedAppearance == nil)
+            let clone = mark.copy() as! PDFAnnotation
+            do { try clone.validate(); preconditionFailure() } catch is PDFUnsupported {}
         }
         let seal = fixture(rotation: 0, entries: """
             /Annots [<< /Subtype /Stamp /Name /Office#20Seal /NM (old-seal) /P 3 0 R

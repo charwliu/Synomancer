@@ -339,6 +339,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
     fileprivate var opaqueStamp = false
     fileprivate var stampOrigin: (bounds: CGRect, color: PDFAnnotationColor)?
     fileprivate var sourceRotation = 0
+    fileprivate var stampState: String?
 
     private func imageDesign() throws -> PDFStampImage? {
         if let storedImage { return storedImage }
@@ -354,6 +355,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         stampDirty = true
         opaqueStamp = false
         stampOrigin = nil
+        stampState = nil
         isHandwrittenSignature = false
         namedStamp = false
         stampName = nil
@@ -1115,6 +1117,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
         opaqueStamp = item.opaqueStamp
         stampOrigin = item.stampOrigin
         sourceRotation = item.sourceRotation
+        stampState = item.stampState
         namedStamp = item.namedStamp
         iconType = item.iconType
         originalIcon = item.originalIcon
@@ -1665,9 +1668,11 @@ extension PDFPage {
                 throw PDFUnsupported("page changed during annotation initialization")
             }
             mark.page = self
-            mark.hasAppearanceStream = normalAnnotationStream(item)?.stream != nil
-            if !reader.isEncrypted, reader.allowsCopying, let ap = dict(item, "AP"),
-               let normal = stream(ap, "N"), let form = CGPDFStreamGetDictionary(normal), name(form, "Subtype") == "Form" {
+            let normal = normalAnnotationStream(item)
+            mark.hasAppearanceStream = normal != nil
+            if kind == "Stamp" { mark.stampState = normal?.state }
+            if !reader.isEncrypted, reader.allowsCopying, let normal, normal.state == nil || kind == "Stamp",
+               let form = CGPDFStreamGetDictionary(normal.stream), name(form, "Subtype") == "Form" {
                 let imported = PDFImportedAppearance(source: source, page: index, index: i)
                 mark.importedAppearance = imported
                 if has(item, "SynomancerAppearance") {
@@ -2090,7 +2095,7 @@ extension PDFPage {
 // Keep typed properties authoritative, including after in-place border edits.
 extension PDFAnnotation {
     public var annotationKeyValues: [AnyHashable: Any] {
-        let keys: [PDFAnnotationKey] = [.name, .subtype, .rect, .flags, .contents, .textLabel, .date, .color,
+        let keys: [PDFAnnotationKey] = [.name, .subtype, .rect, .flags, .appearanceState, .contents, .textLabel, .date, .color,
             .border, .interiorColor, .open, .popup, .iconName, .quadPoints, .linePoints, .lineEndingStyles, .highlightingMode,
             .defaultAppearance, .quadding, .action, .destination, .widgetFieldType, .widgetValue,
             .widgetDefaultValue, .widgetOptions, .widgetMaxLen, .widgetAppearanceDictionary, .init(rawValue: "/DS")]
@@ -2105,6 +2110,7 @@ extension PDFAnnotation {
     public func value(forAnnotationKey key: PDFAnnotationKey) -> Any? {
         switch key {
         case .name: return annotationName
+        case .appearanceState: return stampState.map { "/" + $0 }
         case .subtype: return type.map { "/" + $0 }
         case .rect:
             #if os(macOS)
