@@ -527,14 +527,9 @@ final class Interpreter {
             default:
                 guard ordinal - pathOperators <= 200_000 else { throw PDFUnsupported("operation budget") }
             }
-            do {
-                if let stencil = type3Stencil {
-                    switch op {
-                    case "sh", "cs", "CS", "sc", "SC", "scn", "SCN", "g", "G", "rg", "RG", "k", "K":
-                        if stencil { throw PDFUnsupported("color in Type 3 stencil") }
-                    default: break
-                    }
-                }
+            // Keep the large operator switch off the recursive Form and soft-mask
+            // call stack, including in unoptimized builds on cooperative threads.
+            @inline(never) func applyLocalOperator() throws {
                 switch op {
                 case "BX":
                     try arity(0)
@@ -577,26 +572,6 @@ final class Interpreter {
                 case "ri":
                     try arity(1)
                     state.intent = renderingIntent(try args[0].key())
-                case "gs":
-                    try arity(1)
-                    let resource = try args[0].key()
-                    // Synthesized appearances have no resource dictionary until serialized.
-                    if generated && resource == "Hatch" {
-                        guard case .solid(let ink) = state.stroke else { throw PDFUnsupported("hatch color") }
-                        let rgb = ink.components
-                        state.stroke = .solid(try SRGBA(rgb.x, rgb.y, rgb.z, rgb.w * PDFAnnotationHatch.opacity))
-                        state.fill = state.stroke
-                        break
-                    }
-                    let states = try require(dict(require(resources), "ExtGState"))
-                    let fields = try require(dict(states, resource))
-                    if let (font, size) = try state.applyGraphicsState(fields, stencil: type3Stencil == true) {
-                        try selectFont(font, size: size, resource: FontResource(kind: .graphicsState, name: resource))
-                    }
-                    if has(fields, "SMask") {
-                        let mask = try softMask(fields, resources, depth)
-                        state.softMask = mask
-                    }
                 case "cs", "CS":
                     try arity(1)
                     let key = try args[0].key()
@@ -848,27 +823,6 @@ final class Interpreter {
                             }
                         }
                     }
-                case "Do":
-                    try arity(1)
-                    guard hiddenAt == nil else { break }
-                    let table = try require(dict(require(resources), "XObject"))
-                    let resource = try require(stream(table, args[0].key()))
-                    let info = try require(CGPDFStreamGetDictionary(resource))
-                    if has(info, "OC"), try !layerVisible(require(dict(info, "OC"))) { break }
-                    if name(info, "Subtype") == "Image" {
-                        var mask: CGPDFBoolean = 0
-                        if CGPDFDictionaryGetBoolean(info, "ImageMask", &mask), mask != 0 {
-                            if state.fillPattern != nil { throw PDFUnsupported("pattern stencil") }
-                            if !state.fillSpace.marks { break }
-                        } else if isNonmarkingSeparation(list(info, "ColorSpace")) { break }
-                        if depth == 0 { corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm)) }
-                    }
-                    let form = try object(resource, resources, depth)
-                    if depth == 0, let movement {
-                        let bounds = form ?? CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm)
-                        movement.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
-                                     matrix: state.ctm, bounds: bounds, kind: form == nil ? .image : .form)
-                    }
                 case "BI":
                     try arity(0)
                     guard !inside else { throw PDFUnsupported("inline image in text") }
@@ -899,6 +853,59 @@ final class Interpreter {
                         throw PDFUnsupported("unknown content")
                     }
                     throw PDFUnsupported("unsupported operator")
+                }
+            }
+            do {
+                if let stencil = type3Stencil {
+                    switch op {
+                    case "sh", "cs", "CS", "sc", "SC", "scn", "SCN", "g", "G", "rg", "RG", "k", "K":
+                        if stencil { throw PDFUnsupported("color in Type 3 stencil") }
+                    default: break
+                    }
+                }
+                switch op {
+                case "gs":
+                    try arity(1)
+                    let resource = try args[0].key()
+                    // Synthesized appearances have no resource dictionary until serialized.
+                    if generated && resource == "Hatch" {
+                        guard case .solid(let ink) = state.stroke else { throw PDFUnsupported("hatch color") }
+                        let rgb = ink.components
+                        state.stroke = .solid(try SRGBA(rgb.x, rgb.y, rgb.z, rgb.w * PDFAnnotationHatch.opacity))
+                        state.fill = state.stroke
+                        break
+                    }
+                    let states = try require(dict(require(resources), "ExtGState"))
+                    let fields = try require(dict(states, resource))
+                    if let (font, size) = try state.applyGraphicsState(fields, stencil: type3Stencil == true) {
+                        try selectFont(font, size: size, resource: FontResource(kind: .graphicsState, name: resource))
+                    }
+                    if has(fields, "SMask") {
+                        let mask = try softMask(fields, resources, depth)
+                        state.softMask = mask
+                    }
+                case "Do":
+                    try arity(1)
+                    guard hiddenAt == nil else { break }
+                    let table = try require(dict(require(resources), "XObject"))
+                    let resource = try require(stream(table, args[0].key()))
+                    let info = try require(CGPDFStreamGetDictionary(resource))
+                    if has(info, "OC"), try !layerVisible(require(dict(info, "OC"))) { break }
+                    if name(info, "Subtype") == "Image" {
+                        var mask: CGPDFBoolean = 0
+                        if CGPDFDictionaryGetBoolean(info, "ImageMask", &mask), mask != 0 {
+                            if state.fillPattern != nil { throw PDFUnsupported("pattern stencil") }
+                            if !state.fillSpace.marks { break }
+                        } else if isNonmarkingSeparation(list(info, "ColorSpace")) { break }
+                        if depth == 0 { corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm)) }
+                    }
+                    let form = try object(resource, resources, depth)
+                    if depth == 0, let movement {
+                        let bounds = form ?? CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm)
+                        movement.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
+                                     matrix: state.ctm, bounds: bounds, kind: form == nil ? .image : .form)
+                    }
+                default: try applyLocalOperator()
                 }
             } catch is CancellationError { throw CancellationError() } catch {
                 let label = op.count <= 4 ? op : "?"
