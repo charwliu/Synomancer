@@ -27,7 +27,16 @@ public struct PDFStampImage: Sendable, Equatable {
 
     public init(_ image: CGImage, tint: CGColor? = nil) throws {
         let w = image.width, h = image.height
-        guard w > 0, h > 0, w <= 4096, h <= 4096, w * h <= 4_194_304,
+        guard w > 0, h > 0, w <= 4096, h <= 4096, w * h <= 4_194_304 else {
+            throw PDFUnsupported("stamp image dimensions")
+        }
+        let (samples, alpha) = try Self.samples(image, tint: tint)
+        try self.init(width: w, height: h, samples: samples, alpha: alpha)
+    }
+
+    static func samples(_ image: CGImage, tint: CGColor? = nil) throws -> ([UInt8], [UInt8]?) {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0, w < 65536, h < 65536, w <= (64 << 20) / h,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
                                       bytesPerRow: w * 4, space: space,
@@ -42,10 +51,15 @@ public struct PDFStampImage: Sendable, Equatable {
             context.fill(box)
         }
         defer { withExtendedLifetime(context) {} }
-        try self.init(width: w, height: h, rgba: UnsafeRawBufferPointer(start: buffer, count: w * h * 4))
+        return try Self.split(width: w, height: h, rgba: UnsafeRawBufferPointer(start: buffer, count: w * h * 4))
     }
 
     private init(width w: Int, height h: Int, rgba bytes: UnsafeRawBufferPointer) throws {
+        let (samples, alpha) = try Self.split(width: w, height: h, rgba: bytes)
+        try self.init(width: w, height: h, samples: samples, alpha: alpha)
+    }
+
+    private static func split(width w: Int, height h: Int, rgba bytes: UnsafeRawBufferPointer) throws -> ([UInt8], [UInt8]?) {
         var samples = [UInt8](repeating: 0, count: 3 * w * h)
         var alpha = [UInt8](repeating: 255, count: w * h)
         for i in 0..<(w * h) {
@@ -58,10 +72,7 @@ public struct PDFStampImage: Sendable, Equatable {
                 }
             }
         }
-        width = w
-        height = h
-        rgb = try Self.compress(samples)
-        mask = alpha.allSatisfy { $0 == 255 } ? nil : try Self.compress(alpha)
+        return (samples, alpha.allSatisfy { $0 == 255 } ? nil : alpha)
     }
 
     /// Preserve unassociated samples on a PDF round trip, including the soft mask.
@@ -90,7 +101,7 @@ public struct PDFStampImage: Sendable, Equatable {
         self.mask = mask
     }
 
-    private static func compress(_ bytes: [UInt8]) throws -> Data {
+    static func compress(_ bytes: [UInt8]) throws -> Data {
         var count = compressBound(uLong(bytes.count))
         var data = Data(count: Int(count))
         let result = data.withUnsafeMutableBytes { output in
@@ -102,12 +113,17 @@ public struct PDFStampImage: Sendable, Equatable {
     }
 
     func write(to store: PDFObjectStore) throws -> String {
-        func image(_ bytes: Data, _ space: String, _ extra: String = "") throws -> String {
+        try Self.writeImage(to: store, width: width, height: height, rgb: rgb, mask: mask, jpeg: false)
+    }
+
+    static func writeImage(to store: PDFObjectStore, width: Int, height: Int, rgb: Data,
+                           mask: Data?, jpeg: Bool) throws -> String {
+        func image(_ bytes: Data, _ space: String, _ extra: String = "", lossy: Bool = false) throws -> String {
             let id = try store.allocate()
             var data = Data("""
                 << /Type /XObject /Subtype /Image /Width \(width) /Height \(height)
                 /ColorSpace /\(space) /BitsPerComponent 8 /Interpolate true \(extra)
-                /Filter /FlateDecode /Length \(bytes.count) >>
+                /Filter /\(lossy ? "DCTDecode" : "FlateDecode") /Length \(bytes.count) >>
                 stream\n
                 """.utf8)
             data.append(bytes)
@@ -116,7 +132,7 @@ public struct PDFStampImage: Sendable, Equatable {
             return id.token
         }
         let softMask = try mask.map { try "/SMask \(image($0, "DeviceGray"))" } ?? ""
-        return try image(rgb, "DeviceRGB", softMask)
+        return try image(rgb, "DeviceRGB", softMask, lossy: jpeg)
     }
 
     func paint(in box: CGRect, signature: Bool, rotation: Int, transform: CGAffineTransform) throws -> String {

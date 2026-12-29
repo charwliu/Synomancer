@@ -782,7 +782,7 @@ open class PDFPage: NSObject, NSCopying {
 
     // Generate the single immutable US Letter template without a drawing
     // context. Each page receives its own reader and mutable editing state.
-    fileprivate static let blank: Data = {
+    static let blank: Data = {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -806,6 +806,24 @@ open class PDFPage: NSObject, NSCopying {
         reader = owner.reader!
         ref = reader.document.page(at: 1)!
         source = owner.source
+        index = 0
+        context = owner
+        super.init()
+        owner.standalone = self
+    }
+
+    public convenience init?(image: PDFThumbnailImage) {
+        // The one-argument SDK initializer uses the platform image's point size.
+        self.init(image: image, options: [.mediaBox: CGRect(origin: .zero, size: image.size), .upscaleIfSmaller: true])
+    }
+
+    public init?(image: PDFThumbnailImage, options: [ImageInitializationOption: Any] = [:]) {
+        guard let data = try? ImagePage.make(image, options: options),
+              let owner = PDFDocument(data: data), let snapshot = owner.reader,
+              let page = snapshot.document.page(at: 1) else { return nil }
+        reader = snapshot
+        ref = page
+        source = data
         index = 0
         context = owner
         super.init()

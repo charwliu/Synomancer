@@ -154,6 +154,24 @@ for client in PDFKitReference PDFAPIClient; do
     "$bin/$client" "$out" --find
     "$bin/$client" "$out" --widget-appearance
 done
+"$bin/PDFAPIClient" "$out/image-pages.pdf" --image-pages
+"$bin/PDFKitReference" "$out/image-pages.pdf" --image-pages --verify
+"$bin/PDFKitReference" "$out/system-image-pages.pdf" --image-pages
+"$bin/PDFAPIClient" "$out/system-image-pages.pdf" --image-pages --verify
+qpdf --check "$out/image-pages.pdf"
+python3 - "$out/image-pages.pdf" <<'PYTHON'
+import json, subprocess, sys
+pdf = json.loads(subprocess.check_output(["qpdf", "--json", sys.argv[1]]))
+assert len(pdf["pages"]) == 7
+for i, page in enumerate(pdf["pages"]):
+    image, = page["images"]
+    assert (image["width"], image["height"]) == (80, 40)
+    assert image["filter"] == (["/DCTDecode"] if i == 6 else ["/FlateDecode"])
+    info = pdf["qpdf"][1]["obj:" + image["object"]]["stream"]["dict"]
+    mask = pdf["qpdf"][1]["obj:" + info["/SMask"]]["stream"]["dict"]
+    assert mask["/ColorSpace"] == "/DeviceGray" and mask["/Filter"] == "/FlateDecode"
+PYTHON
+echo "Verified image page sizes, rotations, scaling, masks and reciprocal reopening"
 "$bin/PDFKitReference" "$out" --widget-appearance --verify
 python3 - "$out" <<'PYTHON'
 import json, pathlib, subprocess, sys

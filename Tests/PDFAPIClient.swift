@@ -636,6 +636,76 @@ import GraphicsCoreCG
         #endif
     }
 
+    static func checkImagePages(_ output: URL, verify: Bool) throws {
+        typealias Key = PDFPage.ImageInitializationOption
+        precondition([Key.mediaBox, .rotation, .upscaleIfSmaller, .compressionQuality].map(\.rawValue) ==
+            ["MediaBox", "Rotation", "UpscaleIfSmaller", "CompressionQuality"].map { "PDFPageImageInitializationOption" + $0 })
+        let context = CGContext(data: nil, width: 80, height: 40, bitsPerComponent: 8, bytesPerRow: 320,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 40, height: 40))
+        let image = NSImage(cgImage: context.makeImage()!, size: CGSize(width: 40, height: 20))
+        let box = CGRect(x: 0, y: 0, width: 160, height: 120)
+        let shifted = box.offsetBy(dx: 10, dy: 15)
+        let natural = PDFPage(image: image, options: [:])!
+        precondition(natural.bounds(for: .mediaBox).size == CGSize(width: 80, height: 40))
+        let offsetPage = PDFPage(image: image, options: [.mediaBox: NSValue(rect: shifted)])!
+        precondition(offsetPage.bounds(for: .mediaBox) == shifted)
+        let doc = verify ? PDFDocument(url: output)! : PDFDocument()
+        func red(_ data: Data, _ x: Int, _ y: Int) -> Bool {
+            let i = 4 * ((219 - y) * 240 + 20 + x)
+            return data[i] > 235 && data[i + 1] < 20 && data[i + 2] < 20 && data[i + 3] > 235
+        }
+        for i in 0..<7 {
+            let angle = [0, 90, 180, 270, 0, 90, 0][i]
+            let size = i == 0 ? image.size : i < 4 ? (i % 2 == 0 ? CGSize(width: 80, height: 40) : CGSize(width: 40, height: 80))
+                : (i == 6 ? CGSize(width: 40, height: 60) : box.size)
+            if !verify {
+                var options: [Key: Any] = [.rotation: angle]
+                if i >= 4 { options[.mediaBox] = NSValue(rect: CGRect(origin: .zero, size: size)) }
+                if i == 5 { options[.upscaleIfSmaller] = true }
+                if i == 6 { options[.compressionQuality] = 0.75 }
+                let page = i == 0 ? PDFPage(image: image)! : PDFPage(image: image, options: options)!
+                doc.insert(page, at: i)
+            }
+            let page = doc.page(at: i)!
+            precondition(page.bounds(for: .mediaBox) == CGRect(origin: .zero, size: size) && page.rotation == 0)
+            let bytes = pixels(page, box: .mediaBox)
+            let (x, y) = [(10,10), (20,20), (60,20), (20,60), (60,60), (80,8), (10,30)][i]
+            precondition(red(bytes, x, y))
+            precondition(!red(bytes, Int(size.width) - x, Int(size.height) - y))
+            if i == 4 { precondition(!red(bytes, 22, 60)) }
+            if i == 6 { precondition(!red(bytes, 10, 10)) }
+        }
+        precondition(doc.pageCount == 7)
+        if !verify { try doc.dataRepresentation()!.write(to: output) }
+        #if !REFERENCE_PDFKIT
+        precondition(PDFPage(image: image, options: [.rotation: 45]) == nil)
+        precondition(PDFPage(image: image, options: [.mediaBox: CGRect.zero]) == nil)
+        precondition(PDFPage(image: image, options: [.compressionQuality: 1.1]) == nil)
+        precondition(PDFPage(image: image, options: [.compressionQuality: Double.nan]) == nil)
+        let detached = PDFPage(image: image, options: [.rotation: -90])!
+        precondition(detached.document == nil && detached.bounds(for: .mediaBox).size == CGSize(width: 40, height: 80))
+        detached.rotation = 90
+        let copy = detached.copy() as! PDFPage
+        precondition(copy.rotation == 90 && copy.dataRepresentation != nil)
+        let moved = PDFDocument(data: offsetPage.dataRepresentation!)!
+        precondition(moved.page(at: 0)!.bounds(for: .mediaBox) == shifted)
+        let note = PDFAnnotation(bounds: CGRect(x: 20, y: 20, width: 18, height: 18), forType: .text)
+        note.contents = "Image review"
+        moved.page(at: 0)!.addAnnotation(note)
+        let reviewed = PDFDocument(data: try moved.serialized())!
+        let sheet = reviewed.page(at: 0)!
+        precondition(sheet.annotations.first?.contents == "Image review")
+        precondition(red(pixels(sheet, box: .mediaBox), 60, 60))
+        let wide = CGContext(data: nil, width: 4097, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let panorama = NSImage(cgImage: wide.makeImage()!, size: CGSize(width: 4097, height: 4))
+        let largePage = PDFPage(image: panorama, options: [.compressionQuality: 1])!
+        precondition(largePage.bounds(for: .mediaBox).width == 4097 && largePage.dataRepresentation != nil)
+        #endif
+    }
+
     static func checkAnnotationNames() throws {
         let border = PDFBorder()
         border.lineWidth = 3
@@ -2785,6 +2855,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--image-pages") {
+            try! checkImagePages(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--widget-appearance") {
             if args.contains("--verify") {
                 for (file, mode) in [("widget-look.pdf", PDFAnnotationHighlightingMode.push),

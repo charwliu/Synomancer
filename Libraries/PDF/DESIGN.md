@@ -325,7 +325,7 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 166 条没有同路径候选。iOS 记录 601 条，其中 52 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查从平台图像创建页面、旋转和保存选项。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 158 条没有同路径候选。iOS 记录 601 条，其中 44 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查视图图像插值、页面阴影和缩略图背景。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -364,6 +364,23 @@ python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived
 `PDFThumbnailView.pdfView` 弱引用主视图，选中当前物理页并在导航后滚动到该页。默认缩略图为 80 × 100 点。只为可见行或列保留图像，复用主视图已注册的 Metal 驱动和 `PDFPage.thumbnail(of:for:)`。通过 `annotationsChanged(on:)` 更新对应页的缩略图，即使该页当前不在主视口内。更换文档、页序或显示框后重新生成可见项。
 
 macOS 默认单列，`maximumNumberOfColumns = 0` 自动适配可用宽度。可选的 Shift 连选、Command 切换选中和拖动重排沿用页面对象身份。拖动只在允许组装文档时调用 `applyPageOrder`，成功后发送 `.PDFThumbnailViewDocumentEdited`，保存由调用方负责。macOS 对照客户端验证属性、翻页联动，独立侧还模拟点击、多选、拖动、保存重开及非当前页的批注增删。iPad 支持横排、竖排和 `contentInset`，仅做编译验证。
+
+### 从平台图像创建页面
+
+`PDFPage(image:)` 使用平台图像的点尺寸。`PDFPage(image:options:)` 在未指定 `.mediaBox` 时使用方向校正后的像素尺寸。macOS 系统对照用同一张 80×40 像素、40×20 点的图像确认了两个入口的差异。iPad 编译相同调用，未运行实机对照。平台输入为 `NSImage` 或能提供 `CGImage` 的 `UIImage`。不支持仅有 CIImage 或符号表示且不能取得位图的 UIImage。
+
+`PDFPage.ImageInitializationOption` 接收以下四个选项。
+
+| 选项 | 行为 |
+| --- | --- |
+| `.mediaBox` | 接收正宽高的矩形，保存时保留非零原点。图像按比例居中，超出页面时缩小。 |
+| `.rotation` | 整数度数，必须是 90 的倍数。图像逆时针旋转，页面 `/Rotate` 保留给后续编辑。 |
+| `.upscaleIfSmaller` | 显式允许小图按比例放大，默认关闭。 |
+| `.compressionQuality` | 取值 0 到 1。省略或传 1 时 RGB 无损压缩，其余值由平台 JPEG 编码器处理。透明度始终单独无损保存。 |
+
+由 PDFCore 写入图像对象、软蒙版、内容流和页面字典。复用图像印章的 sRGB 样本转换，采用页面解释器的图像预算，单边小于 65536 像素，总量不超过 64 × 1024 × 1024 像素。编码期间需完整展开像素。非法角度或质量返回 nil，避免系统初始化器可能抛出的异常。系统输出有时使用不同的压缩格式，并可能将页面原点归零。测试核对显示与重新编辑，未要求文件字节相同。
+
+macOS 客户端双向重开七页样本并检查四种方向、放大与缩小后的像素。qpdf 校验尺寸、过滤器和软蒙版。另测偏移页面框、批注重开、复制、负角度、4097 像素宽图像及无效选项。
 
 ### 批注字典与按下外观
 

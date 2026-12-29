@@ -15,6 +15,22 @@ import PDFViewer
 #endif
 import Foundation
 import CoreGraphics
+#if os(macOS)
+import AppKit
+typealias SourceImage = NSImage
+#else
+import UIKit
+typealias SourceImage = UIImage
+#endif
+
+@MainActor func imagePage(_ image: SourceImage) {
+    let _: PDFPage? = PDFPage(image: image)
+    let options: [PDFPage.ImageInitializationOption: Any] = [
+        .rotation: 90, .mediaBox: CGRect(x: 0, y: 0, width: 120, height: 80),
+        .compressionQuality: 0.8, .upscaleIfSmaller: true
+    ]
+    let _: PDFPage? = PDFPage(image: image, options: options)
+}
 
 final class CustomPage: PDFPage {
     override func draw(with box: PDFDisplayBox, to context: CGContext) {
