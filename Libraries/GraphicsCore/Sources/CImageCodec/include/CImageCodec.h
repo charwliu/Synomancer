@@ -28,6 +28,10 @@ void gc_animation_destroy(GCAnimation *animation);
 size_t gc_pdf_jpeg(const uint8_t *data, size_t n, int width, int height, int components,
                    int transform, uint8_t *output, size_t capacity);
 
+// PDF nearest sampling at integral device bounds, without a full sample plane.
+size_t gc_pdf_jpeg_target(const uint8_t *data, size_t n, int width, int height, int components,
+                          int transform, int out_width, int out_height, uint8_t *output, size_t capacity);
+
 // Opaque JPX. Zero components requests sRGB triples using the embedded
 // profile. Otherwise return the requested PDF components without ICC conversion.
 uint8_t *gc_pdf_jpx(const uint8_t *data, size_t n, int width, int height, int components);

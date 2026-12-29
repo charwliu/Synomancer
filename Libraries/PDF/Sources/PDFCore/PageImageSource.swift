@@ -56,7 +56,7 @@ import zlib
     }
 
     func samples(_ page: CGPDFPage, key: String, info: Dict, width: Int, height: Int,
-                 channels: Int, output: (width: Int, height: Int)) throws -> Data? {
+                 channels: Int, output: (width: Int, height: Int), lowerTies: Bool = false) throws -> Data? {
         let bytes: Data
         do {
             guard let encoded = try compressed(page, key: key, info: info, width: width, height: height) else {
@@ -64,13 +64,13 @@ import zlib
             }
             bytes = encoded
         } catch is PDFObjectError { return nil }
-        return try Self.inflate(bytes, width: width, height: height, channels: channels, output: output)
+        return try Self.inflate(bytes, width: width, height: height, channels: channels, output: output, lowerTies: lowerTies)
     }
 
     // Decode whole rows. Even when downsizing, consume the complete stream
     // and verify its checksum and size before publishing any pixels.
     static func inflate(_ bytes: Data, width: Int, height: Int, channels: Int,
-                        output: (width: Int, height: Int)) throws -> Data {
+                        output: (width: Int, height: Int), lowerTies: Bool = false) throws -> Data {
         guard (1...65535).contains(width), (1...65535).contains(height),
               (1...4).contains(channels), width * height <= 64 << 20,
               (1...width).contains(output.width), (1...height).contains(output.height),
@@ -78,7 +78,10 @@ import zlib
         else { throw PDFUnsupported("Flate image dimensions") }
         let stride = width * channels
         let rows = max(1, (256 << 10) / stride)
-        let offsets = (0..<output.width).map { ((2 * $0 + 1) * width / (2 * output.width)) * channels }
+        // An exact device-pixel reduction must agree with Metal's nearest_texel.
+        // Keep the existing sampling convention for approximate oversized previews.
+        let bias = lowerTies ? 1 : 0
+        let offsets = (0..<output.width).map { (((2 * $0 + 1) * width - bias) / (2 * output.width)) * channels }
         var result = Data(count: output.width * output.height * channels)
         var scratch = [UInt8](repeating: 0, count: rows * stride)
         try bytes.withUnsafeBytes { input in
@@ -114,13 +117,21 @@ import zlib
                         target = end
                     } else {
                         while target < output.height {
-                            let row = (2 * target + 1) * height / (2 * output.height)
+                            let row = ((2 * target + 1) * height - bias) / (2 * output.height)
                             if row >= end { break }
-                            var dst = target * output.width * channels
-                            for offset in offsets {
-                                let src = (row - first) * stride + offset
-                                for c in 0..<channels { destination[dst + c] = scratch[src + c] }
-                                dst += channels
+                            scratch.withUnsafeBytes { source in
+                                let src = source.baseAddress!.advanced(by: (row - first) * stride)
+                                var dst = destination.baseAddress!.advanced(by: target * output.width * channels)
+                                if output.width == width {
+                                    dst.copyMemory(from: src, byteCount: stride)
+                                } else {
+                                    var x = 0
+                                    while x < output.width {
+                                        memcpy(dst, src.advanced(by: offsets[x]), channels)
+                                        dst = dst.advanced(by: channels)
+                                        x += 1
+                                    }
+                                }
                             }
                             target += 1
                         }

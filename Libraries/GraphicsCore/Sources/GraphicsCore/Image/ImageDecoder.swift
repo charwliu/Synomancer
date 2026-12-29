@@ -117,14 +117,21 @@ extension ImageDecoder {
     /// PDF owns orientation, color conversion and the remaining content bytes.
     @_spi(PDFRendering) public static func jpegSamples(_ input: UnsafeRawBufferPointer, width: Int, height: Int,
         components: Int, transform: Int?) -> (samples: Data, consumed: Int)? {
+        jpegSamples(input, width: width, height: height, components: components, transform: transform,
+                    target: (width, height))
+    }
+
+    @_spi(PDFRendering) public static func jpegSamples(_ input: UnsafeRawBufferPointer, width: Int, height: Int,
+        components: Int, transform: Int?, target: (width: Int, height: Int)) -> (samples: Data, consumed: Int)? {
         guard !Task.isCancelled, (1...32768).contains(width), (1...32768).contains(height),
-              width * height <= 16 << 20, [1, 3, 4].contains(components),
+              width * height <= 64 << 20, (1...width).contains(target.width), (1...height).contains(target.height),
+              target.width * target.height <= 16 << 20, [1, 3, 4].contains(components),
               transform == nil || transform == 0 || transform == 1 else { return nil }
-        var samples = Data(count: width * height * components)
+        var samples = Data(count: target.width * target.height * components)
         let consumed = samples.withUnsafeMutableBytes { buffer in
-            gc_pdf_jpeg(input.bindMemory(to: UInt8.self).baseAddress, min(input.count, 32 << 20),
+            gc_pdf_jpeg_target(input.bindMemory(to: UInt8.self).baseAddress, min(input.count, 32 << 20),
                         Int32(width), Int32(height), Int32(components), Int32(transform ?? -1),
-                        buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
+                        Int32(target.width), Int32(target.height), buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count)
         }
         guard consumed > 0 else { return nil }
         return (samples, consumed)

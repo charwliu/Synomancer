@@ -115,7 +115,7 @@ extension Interpreter {
             }
             var interpolate: CGPDFBoolean = 0
             CGPDFDictionaryGetBoolean(d, "Interpolate", &interpolate)
-            // Keep native samples for semantic programs, nearest sampling and zoomed views.
+            // Keep native samples for semantic programs and zoomed views.
             // A high-DPI tiled page can far exceed the scene budget at its source resolution.
             var width = w, height = h
             if let scale, interpolate != 0, w * h >= 512 * 512 {
@@ -131,7 +131,29 @@ extension Interpreter {
             // budget. Select source samples before ICC or palette expansion.
             // Semantic exports must retain the original grid.
             let sourceCount = w * h
-            let compact = sourceCount > 16 << 20
+            // For aligned nearest images each output pixel has a unique source
+            // lookup, including reflected placements. Do not change the grid of
+            // soft masks, source-space keys, interpolated or rotated images.
+            let filter = name(d, "Filter")
+            var exact = false
+            if let scale, imageSource != nil, depth == 0, key != nil, bits == 8,
+               sourceCount >= 512 * 512, max(w, h) <= 16384, interpolate == 0,
+               filter == "FlateDecode" || filter == "DCTDecode",
+               !has(d, "Mask"), !has(d, "SMask"), profile == nil, indexed == nil, tint == nil,
+               channels == 1 || channels == 3 {
+                let t = state.ctm
+                let dx = abs(t.a * scale.width), dy = abs(t.d * scale.height)
+                if t.b == 0, t.c == 0, Int(exactly: t.tx * scale.width) != nil,
+                   Int(exactly: t.ty * scale.height) != nil,
+                   let cols = Int(exactly: dx), let rows = Int(exactly: dy),
+                   cols > 0, rows > 0, cols <= 65535, rows <= 65535,
+                   min(cols, w) * min(rows, h) <= min(sourceCount / 2, 16 << 20) {
+                    width = min(cols, w)
+                    height = min(rows, h)
+                    exact = true
+                }
+            }
+            let compact = sourceCount > 16 << 20 && !exact
             if compact {
                 guard let scale, bits == 8, channels <= 3, interpolate == 0,
                       name(d, "Filter") == "FlateDecode", !has(d, "Mask"), !has(d, "SMask") else {
@@ -157,8 +179,8 @@ extension Interpreter {
                 try PDFImageCoverage($0, soft: soft, parentSpace: name(d, "ColorSpace"), profile: profile,
                                      width: w, height: h, budget: (256 << 20) - sourcePixels - w * h)
             }
-            let gridWidth = compact ? width : max(w, coverage?.width ?? 0)
-            let gridHeight = compact ? height : max(h, coverage?.height ?? 0)
+            let gridWidth = compact || exact ? width : max(w, coverage?.width ?? 0)
+            let gridHeight = compact || exact ? height : max(h, coverage?.height ?? 0)
             guard gridWidth <= (16 << 20) / gridHeight else { throw PDFUnsupported("combined mask dimensions") }
             if width == w && height == h { width = gridWidth; height = gridHeight }
             if let coverage { sourcePixels += coverage.width * coverage.height }
@@ -168,22 +190,23 @@ extension Interpreter {
             var direct: Data?
             if depth == 0, let key, bits == 8, sourceCount >= 256 * 256 {
                 direct = try imageSource?.samples(page, key: key, info: d, width: w, height: h, channels: channels,
-                                                  output: compact ? (width, height) : (w, h))
+                                                  output: compact || exact ? (width, height) : (w, h), lowerTies: exact)
             }
             var decodedSamples = direct.map { $0 as CFData } ?? CGPDFStreamCopyData(s, &format)
-            if compact, direct != nil {
+            if direct != nil, compact || exact {
                 w = width
                 h = height
-            } else if compact {
+            } else if compact || (exact && format == .raw) {
                 guard format == .raw, let raw = decodedSamples, CFDataGetLength(raw) == sourceCount * channels,
                       let base = CFDataGetBytePtr(raw) else { throw PDFUnsupported("large image samples") }
                 var selected = Data(count: width * height * channels)
                 try withExtendedLifetime(raw) {
                     try selected.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) in
-                        let offsets = (0..<width).map { ((2 * $0 + 1) * w / (2 * width)) * channels }
+                        let bias = exact ? 1 : 0
+                        let offsets = (0..<width).map { (((2 * $0 + 1) * w - bias) / (2 * width)) * channels }
                         for row in 0..<height {
                             if row.isMultiple(of: 128) { try Task.checkCancellation() }
-                            let y = (2 * row + 1) * h / (2 * height)
+                            let y = ((2 * row + 1) * h - bias) / (2 * height)
                             let src = base.advanced(by: y * w * channels)
                             var dst = row * width * channels
                             for offset in offsets {
@@ -220,9 +243,12 @@ extension Interpreter {
                 }
                 let transform = try params.flatMap { try has($0, "ColorTransform") ? integer($0, "ColorTransform") : nil }
                 let decoded = data.withUnsafeBytes {
-                    ImageDecoder.jpegSamples($0, width: w, height: h, components: channels, transform: transform)
+                    ImageDecoder.jpegSamples($0, width: w, height: h, components: channels, transform: transform,
+                                             target: exact ? (width, height) : (w, h))
                 }
+                try Task.checkCancellation()
                 decodedSamples = try require(decoded, "image JPEG").samples as CFData
+                if exact { w = width; h = height }
                 format = .raw
             }
             imageBytes += width * height * 4

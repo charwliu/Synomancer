@@ -1,6 +1,7 @@
 #include "RasterPrivate.h"
 #include <stdio.h>
 #include <setjmp.h>
+#include <string.h>
 #include "jpeg/jpeglib.h"
 
 typedef struct {
@@ -62,9 +63,21 @@ done:
 
 size_t gc_pdf_jpeg(const uint8_t *data, size_t n, int width, int height, int components,
                    int transform, uint8_t *output, size_t capacity) {
-    if (!data || !output || !n || !valid_extent(width, height) ||
-        (components != 1 && components != 3 && components != 4) ||
-        capacity != (size_t)width * height * components || transform < -1 || transform > 1) return 0;
+    if (!valid_extent(width, height)) return 0;
+    return gc_pdf_jpeg_target(data, n, width, height, components, transform, width, height, output, capacity);
+}
+
+// Match fine.metal: at an exact texel boundary the lower sample owns the tie.
+static unsigned sample_at(unsigned i, unsigned source, unsigned target) {
+    return ((2ULL * i + 1) * source - 1) / (2ULL * target);
+}
+
+size_t gc_pdf_jpeg_target(const uint8_t *data, size_t n, int width, int height, int components,
+                          int transform, int out_width, int out_height, uint8_t *output, size_t capacity) {
+    if (!data || !output || !n || width < 1 || height < 1 || width > 32768 || height > 32768 ||
+        width > (64 << 20) / height || !valid_extent(out_width, out_height) ||
+        out_width > width || out_height > height || (components != 1 && components != 3 && components != 4) ||
+        capacity != (size_t)out_width * out_height * components || transform < -1 || transform > 1) return 0;
     JPEGReader *reader = calloc(1, sizeof(*reader));
     if (!reader) return 0;
     struct jpeg_decompress_struct *d = &reader->decoder;
@@ -84,21 +97,36 @@ size_t gc_pdf_jpeg(const uint8_t *data, size_t n, int width, int height, int com
     if (components == 3 && transform >= 0) d->jpeg_color_space = transform ? JCS_YCbCr : JCS_RGB;
     if (components == 4 && transform >= 0) d->jpeg_color_space = transform ? JCS_YCCK : JCS_CMYK;
     d->out_color_space = components == 1 ? JCS_GRAYSCALE : components == 3 ? JCS_RGB : JCS_CMYK;
+    // Multi-scan JPEG may allocate a full coefficient plane before the first row.
+    if (width * height > (16 << 20) && jpeg_has_multiple_scans(d)) goto failed;
     if (!jpeg_start_decompress(d) || d->output_components != components ||
         d->output_width != (unsigned)width || d->output_height != (unsigned)height) goto failed;
-    while (d->output_scanline < d->output_height) {
-        JSAMPROW row = output + (size_t)d->output_scanline * width * components;
-        if (jpeg_read_scanlines(d, &row, 1) != 1) goto failed;
+    if (out_width != width || out_height != height) {
+        reader->samples = malloc((size_t)width * components);
+        if (!reader->samples) goto failed;
     }
+    unsigned target = 0;
+    while (d->output_scanline < d->output_height) {
+        unsigned y = d->output_scanline;
+        JSAMPROW row = reader->samples ? reader->samples : output + (size_t)y * width * components;
+        if (jpeg_read_scanlines(d, &row, 1) != 1) goto failed;
+        if (!reader->samples || target >= (unsigned)out_height || y != sample_at(target, height, out_height)) continue;
+        uint8_t *dst = output + (size_t)target++ * out_width * components;
+        for (int x = 0; x < out_width; x++)
+            memcpy(dst + x * components, row + sample_at(x, width, out_width) * components, components);
+    }
+    if (reader->samples && target != (unsigned)out_height) goto failed;
     // The memory source may synthesize EOI for truncated input. Never advance
     // the content lexer using a repaired stream or search for an EI substring.
     if (!jpeg_finish_decompress(d) || reader->errors.num_warnings || d->src->bytes_in_buffer > n) goto failed;
     size_t consumed = n - d->src->bytes_in_buffer;
     jpeg_destroy_decompress(d);
+    free(reader->samples);
     free(reader);
     return consumed >= 2 && data[consumed - 2] == 0xff && data[consumed - 1] == JPEG_EOI ? consumed : 0;
 failed:
     jpeg_destroy_decompress(d);
+    free(reader->samples);
     free(reader);
     return 0;
 }
