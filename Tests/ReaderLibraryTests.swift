@@ -23,6 +23,10 @@ import class PDFKit.PDFDocument
 import class PDFKit.PDFPage
 import class PDFKit.PDFSelection
 import class PDFKit.PDFAnnotation
+import class PDFKit.PDFBorder
+import enum PDFKit.PDFWidgetCellState
+import enum PDFKit.PDFLineStyle
+import enum PDFKit.PDFTextAnnotationIconType
 import class PDFKit.PDFOutline
 import class PDFKit.PDFDestination
 import class PDFKit.PDFActionGoTo
@@ -425,6 +429,7 @@ struct ReaderLibraryTests {
             try makePDF(original, pages: 2)
             try await checkIndependentPDFSnapshots(in: root, original: original)
             try await checkNativePDFSnapshots(in: root)
+            try await checkUnindexedPDFRevision(in: root)
             try await checkPDFAnnotationSnapshots(in: root, original: original)
             return
         }
@@ -9941,6 +9946,66 @@ struct ReaderLibraryTests {
         precondition(legacy.page(at: 1)?.annotations.allSatisfy {
             $0.fieldName == "FixtureField" || $0.contents == "Locked original"
         } == true)
+    }
+
+    private static func checkUnindexedPDFRevision(in directory: URL) async throws {
+        let source = directory.appending(path: "Original note.pdf")
+        let library = ReaderLibrary(root: directory.appending(path: "Unindexed revision"))
+        func fixture(name: String, text: String, duplicate: Bool = false) -> Data {
+            makeClassicPDF([
+                "<< /Type /Catalog /Pages 2 0 R >>",
+                "<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << >> >>",
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 220 240] /Annots [4 0 R 5 0 R 6 0 R \(duplicate ? "4 0 R" : "")] >>",
+                "<< /Subtype /Text /NM (\(name)) /Rect [30 30 50 50] /Contents (\(text)) /F 4 >>",
+                "<< /Subtype /Text /IRT 4 0 R /RT /R /StateModel (Review) /State (Completed) /Rect [0 0 1 1] /F 26 /Popup 6 0 R >>",
+                "<< /Subtype /Popup /Parent 5 0 R /Rect [40 50 140 120] /Open true /Vendor (preserved) >>"
+            ])
+        }
+        let original = fixture(name: "native", text: "Note")
+        try original.write(to: source)
+        var book = try await library.importBook(from: source)
+        let target = try await library.file(for: book)
+        let marks = try await library.pdfMarks(for: book.id)
+        let mark = try expect(marks.first)
+        let preview = try await library.independentPDFSnapshot(book: book, original: target)
+        let visible = try await PDFReadingDocument(data: preview.data).annotations(1)
+        precondition(preview.state != nil && visible.first?.reviewHistory.count == 1)
+        let document = try expect(CGPDFDocument(CGDataProvider(data: preview.data as CFData)!))
+        let page = try expect(document.page(at: 1)?.dictionary)
+        var entries: CGPDFArrayRef?
+        var reply: CGPDFDictionaryRef?
+        var popup: CGPDFDictionaryRef?
+        var parent: CGPDFDictionaryRef?
+        precondition(CGPDFDictionaryGetArray(page, "Annots", &entries) && CGPDFArrayGetCount(entries!) == 3)
+        precondition(CGPDFArrayGetDictionary(entries!, 1, &reply) && CGPDFDictionaryGetDictionary(reply!, "Popup", &popup))
+        precondition(CGPDFDictionaryGetDictionary(popup!, "Parent", &parent) && parent == reply)
+        precondition(CGPDFDictionaryGetString(popup!, "Vendor", nil))
+        let stage = directory.appending(path: "Unindexed.pdf")
+        for (name, text, duplicate) in [(mark.id, "Conflict", false), (mark.id, "Note", true),
+                                        (String(repeating: "b", count: 64), "Note", false), (mark.id, "Note", false)] {
+            let bytes = fixture(name: name, text: text, duplicate: duplicate)
+            try bytes.write(to: stage)
+            let revision = try await library.savePDFRevision(from: stage, bookID: book.id,
+                expectedParent: book.pdfRevisionID, pages: ReaderPDFAnchor.originalPages(count: 1))
+            book.pdfRevisionID = revision.id
+            let snapshot = try await library.independentPDFSnapshot(book: book, original: target)
+            precondition(snapshot.data == bytes)
+            if name != mark.id || text != "Note" || duplicate {
+                precondition(snapshot.state == nil)
+                continue
+            }
+            let state = try expect(snapshot.state)
+            let editor = try PDFEditingDocument(data: bytes)
+            try await editor.apply([.init(page: 1, action: .note(at: CGPoint(x: 90, y: 90), text: "New", color: .red))],
+                                   expected: editor.revision)
+            let saved = await editor.data
+            _ = try await library.saveReadingPDF(saved, book: book, revisionID: revision.id, pageCount: 1,
+                                                 replacing: bytes, annotations: state)
+            let reopened = try await library.independentPDFSnapshot(book: book, original: target)
+            let items = try await PDFReadingDocument(data: reopened.data).annotations(1)
+            precondition(reopened.state != nil && reopened.data == saved && items.count == 2)
+            precondition(items.filter { $0.identifier == mark.id }.count == 1 && items.flatMap(\.reviewHistory).count == 1)
+        }
     }
 
     private static func checkNativePDFSnapshots(in directory: URL) async throws {

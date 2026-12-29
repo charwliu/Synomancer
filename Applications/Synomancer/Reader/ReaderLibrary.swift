@@ -1885,11 +1885,14 @@ actor ReaderLibrary {
             let missing = Set(absent.map(\.id))
             let suppressed = absent.filter { versions[$0.id] == $0.version }
             let snapshot = try database.transaction {
-                try snapshotPDFMarks(at: original, order: order, scope: scope,
+                guard let result = try snapshotPDFMarks(at: original, order: order, scope: scope,
                     fallback: relevant.filter { !missing.contains($0.id) }, database: database,
-                    originalInput: originalInput, verified: (source, bytes, Set(suppressed.map(\.id))))
+                    originalInput: originalInput, verified: (source, bytes, Set(suppressed.map(\.id)))) else {
+                    // A failed projection must also roll back any assigned mark versions.
+                    throw ReaderFailure.unsupportedPDFEdit
+                }
+                return result
             }
-            guard let snapshot else { return unavailable }
             let state = IndependentAnnotationState(manifest: snapshot.manifest + suppressed,
                                                   versions: try annotationVersions(scope, in: database))
             return (snapshot.bytes ?? bytes, prefix, bytes.count, state)
@@ -2616,8 +2619,21 @@ actor ReaderLibrary {
             let live = Dictionary(uniqueKeysWithValues: imported.map { ($0.id, $0) })
             let prior = Dictionary(uniqueKeysWithValues: fallback.filter { $0.nativeOriginID != nil }.map { ($0.name, $0) })
             let priorPages = Set(prior.values.map(\.pageID))
+            // Older standalone revisions can carry the library /NM but no manifest.
+            // Recover only a unique, unchanged mark from this exact book generation.
+            var unindexed = [String: Int]()
+            if verified != nil, !originalInput, fallback.isEmpty {
+                for mark in imported {
+                    guard let origin = mark.nativeOriginID, let pageID = mark.pageID,
+                          let index = order.indices[pageID],
+                          ReaderPDFMark.nativeID(origin, for: scope) == mark.id else { return nil }
+                    unindexed[mark.id] = index + 1
+                }
+                guard try source.verifiesSnapshot(unindexed) else { return nil }
+            }
+            let unindexedPages = Set(unindexed.values)
             for (index, pageID) in order.ids.enumerated() {
-                guard originalInput || base != nil || priorPages.contains(pageID),
+                guard originalInput || base != nil || priorPages.contains(pageID) || unindexedPages.contains(index + 1),
                       let original = ReaderPDFAnchor.originalIndex(of: pageID) else { continue }
                 // Window exports can round Rect coordinates. Only adopt a drawing
                 // after matching it against the immutable book on the same page.
@@ -2634,6 +2650,16 @@ actor ReaderLibrary {
                 var unsupported = false
                 try source.forEachAnnotation(on: index + 1) { record, dictionary in
                     guard !unsupported else { return }
+                    if let name = record.name, unindexed[name] == index + 1, let mark = live[name] {
+                        guard var embedded = ReaderPDFAnnotations.importedMark(record, in: dictionary, index: original, scope: scope)
+                        else { return }
+                        embedded.id = name
+                        embedded.nativeOriginID = mark.nativeOriginID
+                        guard embedded == mark, handled.insert(name).inserted else { return }
+                        manifest.append(.init(id: name, pageID: pageID, version: try database.versionPDFAnnotation(name),
+                                              nativeOriginID: mark.nativeOriginID))
+                        return
+                    }
                     let previous = record.name.flatMap { prior[$0] }
                     if !originalInput && previous?.pageID != pageID {
                         guard let origin = originals[record.identity] else { return }

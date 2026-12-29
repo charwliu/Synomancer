@@ -2,19 +2,19 @@ import Foundation
 
 /// PDF Type 4 functions have no names, files, loops or general PostScript
 /// execution. Compile both sides of every conditional before evaluating it.
-struct PDFCalculator {
-    private enum Value: Equatable {
+struct PDFCalculator: Sendable {
+    private enum Value: Equatable, Sendable {
         case number(Double), boolean(Bool)
     }
 
-    private enum Op: String {
+    private enum Op: String, Sendable {
         case abs, add, atan, ceiling, cos, cvi, cvr, div, exp, floor, idiv, ln, log, mod
         case mul, neg, round, sin, sqrt, sub, truncate
         case and, bitshift, eq, ge, gt, le, lt, ne, not, or, xor
         case copy, dup, exch, index, pop, roll
     }
 
-    private enum Instruction {
+    private enum Instruction: Sendable {
         case push(Value), apply(Op), branch([Instruction], [Instruction])
     }
     private let code: [Instruction]

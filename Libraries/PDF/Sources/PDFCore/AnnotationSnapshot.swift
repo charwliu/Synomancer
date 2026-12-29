@@ -214,6 +214,17 @@ extension PDFEditingDocument {
             // Review replies form a chain rooted at a mark. Replace the entire
             // chain only for marks owned by this snapshot, never other comments.
             let parents = reviews == nil && reviewHistories == nil ? [:] : PDFCatalogAnnotation.reviewReplies(in: page).parents
+            // Keep the actual replies (including their popups and vendor data)
+            // when assigning a library name or appending to an existing history.
+            var retainedReviews = [String: Int]()
+            if !parents.isEmpty && !changes.isEmpty {
+                for (index, history) in PDFCatalogAnnotation.reviewHistory(in: page) {
+                    guard let name = changes[index]?.identifier,
+                          let requested = reviewHistories?[name] ?? reviews?[name].map({ [$0] }),
+                          requested.starts(with: history) else { continue }
+                    retainedReviews[name] = history.count
+                }
+            }
             var discard = Set<Int>()
             for i in 0..<count {
                 if i.isMultiple(of: 256) { try Task.checkCancellation() }
@@ -222,6 +233,7 @@ extension PDFEditingDocument {
                     throw PDFUnsupported("snapshot dictionary")
                 }
                 if let parent = parents[i] {
+                    if let name = changes[parent]?.identifier, retainedReviews[name] != nil { continue }
                     var root: Dict?
                     guard CGPDFArrayGetDictionary(native, parent, &root), let root else {
                         throw PDFUnsupported("review target")
@@ -229,7 +241,7 @@ extension PDFEditingDocument {
                     if changes[parent] != nil || string(root, "NM").flatMap({ removing[$0] }) == n {
                         let flags = try has(item, "F") ? integer(item, "F") : 0
                         guard flags & (64 | 128 | 512) == 0,
-                              !["A", "AA", "Popup", "StructParent"].contains(where: { has(item, $0) }) else {
+                              !["A", "AA", "StructParent"].contains(where: { has(item, $0) }) else {
                             throw PDFNativeSnapshot.LinkedAnnotation()
                         }
                         discard.insert(i)
@@ -271,8 +283,9 @@ extension PDFEditingDocument {
             func appendMark(_ token: Data, name: String) throws {
                 array.append(token)
                 guard let history = reviewHistories?[name] ?? reviews?[name].map({ [$0] }) else { return }
-                guard history.count <= 4096 - total - replies.count else { throw PDFUnsupported("review budget") }
-                for review in history {
+                let suffix = history.dropFirst(retainedReviews[name] ?? 0)
+                guard suffix.count <= 4096 - total - replies.count else { throw PDFUnsupported("review budget") }
+                for review in suffix {
                     try Task.checkCancellation()
                     guard (review.author?.utf8.count ?? 0) <= 512, review.date?.timeIntervalSince1970.isFinite ?? true else {
                         throw PDFUnsupported("review metadata")
