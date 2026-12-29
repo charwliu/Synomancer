@@ -69,7 +69,7 @@ struct ReaderPDFPlacementPanel: View {
                 placementProperties(panel)
             } else if let selected = content.activeStamp {
                 selectedProperties(page: selected.page, item: selected.item)
-                    .id(SelectionKey(document: ObjectIdentifier(content.readingDocument), page: selected.page, slot: selected.item.id))
+                    .id("\(selected.page):\(selected.item.id)")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -115,52 +115,21 @@ struct ReaderPDFPlacementPanel: View {
     }
 
     private func selectedProperties(page: Int, item: PDFReadingAnnotation) -> some View {
-        let signed = item.stampName == "Signature"
+        let signed = item.isHandwrittenSignature
         let design = design(item)
-        let angle = item.stampRotation ?? 0
         return propertyScroll(spacing: 12) {
             placementHeader(signed ? "Signature" : "Stamp", dismiss: closePlacementPanel)
-            if signed {
+            if !item.bounds.isEmpty {
                 Group {
-                    if let image {
-                        Image(decorative: image, scale: 1).resizable().scaledToFit()
-                            .rotationEffect(.degrees(-Double(angle)))
-                    } else if item.kind == "Ink" {
-                        ReaderPDFSignaturePreview(preset: .init(paths: item.signaturePaths, color: color(item)))
-                    } else if let text = item.contents, !text.isEmpty {
-                        ReaderPDFSignaturePreview(preset: .init(paths: [], color: color(item), appearance: .typed(text)))
-                    } else {
-                        Image(systemName: "signature").font(.largeTitle)
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 88, maxHeight: 108)
-                .padding(10).background(.quaternary, in: .rect(cornerRadius: 8))
-                if item.kind == "Ink" || (item.stampRotation != nil && item.contents?.isEmpty == false && image == nil) {
-                    toolColorChoices(selection: Binding(get: { color(item) }, set: { newValue in
-                        guard let newValue else { return }
-                        if item.kind == "Ink" {
-                            content.recolorSignature(newValue.placementInk)
-                        } else if let label = item.contents {
-                            do {
-                                let stamp = try PDFVectorStamp(name: "Signature", label: label, rotation: angle,
-                                                               color: newValue.placementInk)
-                                content.place(.vectorStamp(in: item.bounds, stamp: stamp), page: page, replacing: item.id)
-                            } catch { operationError = error.localizedDescription }
-                        }
-                    }))
-                }
-                Button("Replace Signature", systemImage: "arrow.triangle.2.circlepath") {
-                    content.replacePlacement(.signature)
-                }
-            } else if !item.bounds.isEmpty {
-                Group {
-                    if item.hasStampAppearance {
+                    if item.hasStampAppearance || (signed && item.kind == "Ink") {
                         content.stampPreview(page: page, item: item)
+                    } else if signed, let text = item.contents, !text.isEmpty {
+                        ReaderPDFSignaturePreview(preset: .init(paths: [], color: color(item), appearance: .typed(text)))
                     } else if let design {
                         ReaderPDFStampPreview(stamp: design)
                             .aspectRatio(item.bounds.width / item.bounds.height, contentMode: .fit)
                     } else {
-                        Image(systemName: "seal").font(.largeTitle)
+                        Image(systemName: signed ? "signature" : "seal").font(.largeTitle)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: 108)
@@ -168,8 +137,12 @@ struct ReaderPDFPlacementPanel: View {
                 .frame(maxWidth: .infinity, minHeight: 100)
                 .background(.quaternary, in: .rect(cornerRadius: 8))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Stamp Preview")
-
+                .accessibilityLabel(signed ? Text("Signature Preview") : Text("Stamp Preview"))
+            }
+            if signed {
+                content.signatureColors(page: page, item: item)
+                    .disabled(!item.hasStampAppearance && item.kind != "Ink")
+            } else if !item.bounds.isEmpty {
                 HStack {
                     Button("Rotate Left", systemImage: "rotate.left") { rotate(item, page: page, by: 90) }
                     Button("Rotate Right", systemImage: "rotate.right") { rotate(item, page: page, by: -90) }
@@ -187,9 +160,9 @@ struct ReaderPDFPlacementPanel: View {
         }
         .disabled(writingMarks)
         .accessibilityIdentifier(signed ? "ReaderPDFSignatureProperties" : "ReaderPDFStampProperties")
-        .task {
+        .task(id: ObjectIdentifier(content.readingDocument)) {
             selectedImage = nil
-            guard item.kind == "Stamp" else { return }
+            guard item.kind == "Stamp", !signed else { return }
             do {
                 let pixels = try await content.readingDocument.stampImage(page: page, index: item.id)
                 if let pixels, !Task.isCancelled {

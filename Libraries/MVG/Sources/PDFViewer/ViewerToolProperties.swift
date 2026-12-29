@@ -64,7 +64,7 @@ extension PDFInkColor {
     enum Role: Hashable {
         case markup(PDFMarkupStyle), stroke(ViewerTool), fill(ViewerTool)
         case text(ViewerTool), paper(ViewerTool), border, bodyText
-        case annotation, interior
+        case annotation, interior, signature
     }
     var values: [Role: PDFInkColor] = [:]
 }

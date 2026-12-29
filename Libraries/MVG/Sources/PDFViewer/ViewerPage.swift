@@ -372,7 +372,7 @@ struct ViewerPage: View {
                     guard model.current?.id == revision.id, !model.operation, hitKey == layerKey else { return }
                     let point = CGPoint(x: location.x / factor, y: location.y / factor)
                     if let item = annotations.last(where: {
-                        ($0.kind == "Stamp" || $0.stampName == "Signature") && $0.bounds.contains(point)
+                        ($0.kind == "Stamp" || $0.isHandwrittenSignature) && $0.bounds.contains(point)
                     }) {
                         activate(item)
                     } else {
@@ -386,7 +386,7 @@ struct ViewerPage: View {
                 if model.active != nil {
                     Color.clear.contentShape(Rectangle()).onTapGesture { model.active = nil }
                 }
-                ForEach(annotations.filter { $0.kind == "FreeText" || PDFMarkupStyle(rawValue: $0.kind) != nil }) { item in
+                ForEach(annotations.filter { $0.kind == "FreeText" || $0.kind == "Stamp" || $0.isHandwrittenSignature || PDFMarkupStyle(rawValue: $0.kind) != nil }) { item in
                     hitTarget(item)
                 }
             } else if vertexTool {
@@ -688,6 +688,7 @@ struct ViewerStampPreview: View {
     let revision: ViewerRevision
     let page: Int
     let item: PDFReadingAnnotation
+    let preview: ViewerModel.StylePreview?
     @State private var layer: PDFMetalDocument.AnnotationLayer?
     @State private var failed = false
 
@@ -712,11 +713,11 @@ struct ViewerStampPreview: View {
         .clipped()
         .aspectRatio(item.bounds.width / item.bounds.height, contentMode: .fit)
         .allowsHitTesting(false)
-        .task {
+        .task(id: preview?.id) {
             let size = revision.sizes[page - 1]
             let scale = 460 / max(item.bounds.width, item.bounds.height)
             do {
-                let result = try await revision.renderer.annotationLayer(
+                let result = try await (preview?.renderer ?? revision.renderer).annotationLayer(
                     page: page, width: size.width * scale, size: size, displayScale: 2,
                     previous: nil, changedSlots: [], lifting: item.id)
                 try Task.checkCancellation()

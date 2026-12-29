@@ -142,6 +142,7 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     @_spi(PDFRendering) public let textStyle: PDFTextBoxStyle?
     @_spi(PDFRendering) public let taperedInk: Bool
     @_spi(PDFRendering) public let signaturePaths: [[CGPoint]]
+    @_spi(PDFRendering) public let isHandwrittenSignature: Bool
     @_spi(PDFRendering) public let stampName: String?
     @_spi(PDFRendering) public let markupRegions: [CGRect]
     @_spi(PDFRendering) public let hasStampAppearance: Bool
@@ -422,6 +423,7 @@ extension PDFReadingDocument {
                     textFrame: styled?.0, textStyle: styled?.1,
                     taperedInk: kind == "Ink" && (try? integer(annotation, "SynomancerTapered")) == 1,
                     signaturePaths: (try? signaturePaths()) ?? [],
+                    isHandwrittenSignature: isSignatureAnnotation(annotation),
                     stampName: kind == "Stamp" ? name(annotation, "Name") :
                         (signatureInk ? "Signature" : nil),
                     markupRegions: PDFMarkupStyle(rawValue: kind) == nil ? [] : markupBoxes(annotation, geometry: geometry),
@@ -478,5 +480,18 @@ extension PDFReadingDocument {
             bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider,
             decode: nil, shouldInterpolate: true, intent: .defaultIntent))
+    }
+}
+
+// Keep the stored subtype and /Name intact. PDF Expert and the classic
+// reader also encode handwritten signatures as ordinary rubber stamps.
+func isSignatureAnnotation(_ item: Dict) -> Bool {
+    switch name(item, "Subtype") {
+    case "Ink": return (try? integer(item, "SynomancerSignature")) == 1
+    case "Stamp":
+        var type: CGPDFReal = 0
+        return name(item, "Name") == "Signature" ||
+            (CGPDFDictionaryGetNumber(item, "ReaddleSignType", &type) && type == 1)
+    default: return false
     }
 }

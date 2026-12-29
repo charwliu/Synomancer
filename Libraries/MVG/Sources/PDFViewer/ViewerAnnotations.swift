@@ -124,6 +124,7 @@ struct ViewerAnnotations: View {
         let parent: String?
         var id: String { "\(page):\(item.id)" }
         var category: String {
+            if item.isHandwrittenSignature { return "Signature" }
             if item.kind == "FreeText", item.textStyle?.points.isEmpty == false { return "Callout" }
             guard let stroke = item.annotationStroke else { return item.kind }
             if stroke.cloudIntensity != nil { return item.kind == "Square" ? "Cloud" : "Freeform Cloud" }
@@ -136,7 +137,7 @@ struct ViewerAnnotations: View {
         var displayAuthor: String? { item.author?.isEmpty == false ? item.author : nil }
         var completed: Bool { item.review?.state == .completed }
         var rgb: Int? {
-            guard let color = item.annotationColor else { return nil }
+            guard let color = item.stampColor ?? item.annotationColor else { return nil }
             func byte(_ value: Double) -> Int { Int((min(1, max(0, value)) * 255).rounded()) }
             return byte(color.r) << 16 | byte(color.g) << 8 | byte(color.b)
         }

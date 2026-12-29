@@ -584,11 +584,14 @@ private struct ViewerScroll: Equatable {
         public var busy: Bool { document.viewer.model.operation }
         public var activeStamp: (page: Int, item: PDFReadingAnnotation)? {
             guard document.revision.canEditPages, let (page, item) = document.viewer.model.active,
-                  item.supportsEditing, item.kind == "Stamp" || item.stampName == "Signature" else { return nil }
+                  item.supportsEditing, item.kind == "Stamp" || item.isHandwrittenSignature else { return nil }
             return (page, item)
         }
         public func stampPreview(page: Int, item: PDFReadingAnnotation) -> some View {
-            ViewerStampPreview(revision: document.revision, page: page, item: item)
+            let preview = document.viewer.model.stylePreview
+            let current = preview?.revision == document.revision.id && preview?.page == page && preview?.slot == item.id
+            return ViewerStampPreview(revision: document.revision, page: page, item: item,
+                                      preview: current ? preview : nil)
                 .id(document.revision.id)
         }
 
@@ -602,7 +605,7 @@ private struct ViewerScroll: Equatable {
 
         public func closePlacement() {
             document.viewer.placement = nil
-            if activeStamp != nil { document.viewer.closeNote() }
+            if activeStamp != nil { document.viewer.finishProperties() }
         }
         public func replacePlacement(_ panel: Placement) {
             guard activeStamp != nil, !busy else { return }
@@ -633,12 +636,22 @@ private struct ViewerScroll: Equatable {
             document.viewer.model.edit([PDFEdit(page: activeStamp.page, action: .remove(index: activeStamp.item.id))])
         }
         public func recolorSignature(_ ink: PDFInkColor) {
-            guard let activeStamp, activeStamp.item.kind == "Ink", !busy,
+            guard let target = activeStamp, target.item.isHandwrittenSignature, !busy,
                   document.viewer.model.current?.id == document.revision.id else { return }
-            var edit = PDFEdit(page: activeStamp.page,
-                               action: .comment(index: activeStamp.item.id, text: activeStamp.item.contents ?? ""))
-            edit.annotationColor = ink
-            document.viewer.model.edit([edit])
+            let original = target.item.stampColor ?? target.item.annotationColor
+            document.viewer.paintDraft.color = ink == original ? nil : ink
+        }
+
+        public func signatureColors(page: Int, item: PDFReadingAnnotation) -> some View {
+            let viewer = document.viewer
+            let original = item.stampColor ?? item.annotationColor
+            let color = Binding<PDFInkColor?>(get: { viewer.paintDraft.color ?? original }, set: { next in
+                guard let next, viewer.model.active?.0 == page, viewer.model.active?.1.id == item.id else { return }
+                recolorSignature(next)
+            })
+            return ReaderPDFColorChoices(role: .signature, title: "Color", selection: color,
+                                         defaultColor: .black, presets: [.purple, .blue, .black])
+                .environment(viewer.customColors)
         }
         public var readingDocument: PDFReadingDocument { document.revision.reader }
         public var readingPage: Int { document.viewer.model.displayPage }
@@ -2302,7 +2315,9 @@ private struct ViewerScroll: Equatable {
             return nil
         }
         var edit = PDFEdit(page: page, action: .comment(index: item.id, text: model.draft))
-        if item.annotationColor != nil { paintDraft.apply(to: &edit, item: item) }
+        if item.isHandwrittenSignature && item.kind == "Stamp" {
+            edit.signatureTint = paintDraft.color
+        } else if item.annotationColor != nil { paintDraft.apply(to: &edit, item: item) }
         if item.noteIcon != nil { edit.noteIcon = noteIcon }
         if PDFMarkupStyle(rawValue: item.kind) != nil { edit.markupStyle = markupDraft }
         return edit
