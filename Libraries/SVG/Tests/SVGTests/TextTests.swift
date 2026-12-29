@@ -1795,6 +1795,30 @@ extension TextTests {
         XCTAssertEqual(origins, [[81, 90], [77, 88], [73, 86], [67, 84], [76, 88]])
     }
 
+    func testInheritedSpacingUsesDeclaringFontSize() throws {
+        let drawing = try scene("""
+        <defs><font horiz-adv-x="500"><font-face font-family="Inline" units-per-em="1000"/>
+          <glyph unicode="A" d="M0 0V500H300V0Z"/><glyph unicode=" " horiz-adv-x="250"/>
+        </font></defs>
+        <text font-family="Inline" font-size="20" letter-spacing=".2em" word-spacing=".3em">
+          <tspan x="8" y="30" font-size="40">A A</tspan>
+          <tspan font-size="10"><tspan x="8" y="60" font-size="40"
+            letter-spacing="inherit" word-spacing="inherit">A A</tspan></tspan>
+          <tspan x="8" y="90" font-size="40" letter-spacing=".2em" word-spacing=".3em">A A</tspan>
+          <tspan x="8" y="120" font-size="40" letter-spacing="normal" word-spacing="normal">A A</tspan>
+        </text>
+        """)
+        let runs = layouts(drawing).flatMap(\.text.runs)
+        for (baseline, last) in [(30, 52), (60, 52), (90, 66), (120, 38)] {
+            let x: [Double] = runs.flatMap { run -> [Double] in
+                run.glyphs.filter { $0.id.value == 65 && run.runToUser.ty + $0.position.y == Double(baseline) }
+                    .map { run.runToUser.tx + $0.position.x }
+            }
+            // Two tracking gaps plus one separator, on top of 20 + 10 advance.
+            XCTAssertEqual(x, [8, Double(last)], "baseline \(baseline)")
+        }
+    }
+
     func testInlineOutlineGlyphCoordinatesAndWordSpacing() throws {
         let parts = try layouts(scene("""
         <defs><font horiz-adv-x="500"><font-face font-family="Inline" units-per-em="1000"/>

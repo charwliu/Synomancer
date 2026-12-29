@@ -10372,6 +10372,39 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testInheritedSpacingPixels() async throws {
+        let drawing = try scene("""
+        <svg version="1.1" width="96" height="96">
+          <defs><font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+            <glyph unicode="A" d="M0 0V500H300V0Z"/><glyph unicode=" " horiz-adv-x="250"/>
+          </font></defs>
+          <text font-family="Boxes" font-size="20" fill="blue" fill-opacity=".5"
+                letter-spacing=".2em" word-spacing=".3em">
+            <tspan x="8" y="26" font-size="40">A A</tspan>
+            <tspan font-size="10"><tspan x="8" y="58" font-size="40"
+              word-spacing="inherit" letter-spacing="inherit">A A</tspan></tspan>
+            <tspan x="8" y="90" font-size="40" letter-spacing=".2em" word-spacing=".3em">A A</tspan>
+          </text>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "inherited spacing")
+        // 12 by 20 ink. At 40px the A and space advance 20 and 10.
+        // Inherited gaps total 4 + 6 + 4, redeclared gaps total 8 + 12 + 8.
+        var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+        for (baseline, last) in [(26, 52), (58, 52), (90, 66)] {
+            for x in [8, last] {
+                for y in (baseline - 20)..<baseline {
+                    for column in x..<(x + 12) {
+                        let offset = (96 * y + column) * 4
+                        expected[offset + 2] = 128
+                        expected[offset + 3] = 128
+                    }
+                }
+            }
+        }
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testDecorationBandPixels() async throws {
         let drawing = try scene("""
         <svg version="1.1" width="112" height="64">

@@ -186,11 +186,13 @@ final class TextContent {
      * @param path 当前生效的 `<textPath>` 节点索引（如有）。
      * @param link 当前生效的超链接目标地址（如有）。
      * @param preserve 继承自祖先的 `xml:space="preserve"` 保留空白标志。
+     * @param spacing 父文字片段按声明处字号换算的字距与词距。
      * @param kerning 父文字片段已解析为用户单位的旧式字偶距。
      * @throws SVGError 当嵌套深度、字符总数、片段数超限，或遇到不支持的元素时抛出。
      */
     func collect(_ id: Int, style: CSSComputedStyle, parent: FontRequest, parentSize: Double, path: Int?,
                  link: String?, preserve: Bool, kerning inheritedKerning: Double? = nil,
+                 spacing inheritedSpacing: (letter: Double, word: Double)? = nil,
                  baselineShift inheritedShift: Double = 0,
                  dominantBaseline inheritedBaseline: TextBaselineTable? = nil) throws {
         try builder.gradients.charge()
@@ -266,7 +268,10 @@ final class TextContent {
                 catch CSSError.invalidEnvironment { }
             }
         }
-        func spacing(_ property: String) throws -> Double {
+        func spacing(_ property: String, inherited: Double?) throws -> Double {
+            // Lengths inherit as computed values. Only declarations on this
+            // span (including an identical token) use its own font metrics.
+            if let inherited, style.inheritsProperty(property) { return inherited }
             guard let raw = style[property]?.tokens else { return 0 }
             if let spacing = Double(raw), spacing.isFinite { return spacing }
             guard !raw.contains("%"),
@@ -274,8 +279,8 @@ final class TextContent {
             do { return try length.resolve(in: fontContext(length.fontUnits, resolved.size)) }
             catch CSSError.invalidEnvironment { return 0 }
         }
-        let letterSpacing = try spacing("letter-spacing")
-        let wordSpacing = try spacing("word-spacing")
+        let letterSpacing = try spacing("letter-spacing", inherited: inheritedSpacing?.letter)
+        let wordSpacing = try spacing("word-spacing", inherited: inheritedSpacing?.word)
         // SVG baseline shifts apply to text content children. An omitted
         // shift or `baseline` contributes zero to the enclosing offset.
         var baselineShift = inheritedShift
@@ -376,7 +381,8 @@ final class TextContent {
                 if name == "textPath" && pathID != nil { continue }
                 let css = try builder.cascade.svgStyle(for: child, in: tree, inheriting: style)
                 try collect(child, style: css, parent: font, parentSize: resolved.size,
-                            path: pathID, link: target, preserve: keep, kerning: kerning, baselineShift: baselineShift,
+                            path: pathID, link: target, preserve: keep, kerning: kerning,
+                            spacing: (letterSpacing, wordSpacing), baselineShift: baselineShift,
                             dominantBaseline: dominantBaseline)
             }
         }

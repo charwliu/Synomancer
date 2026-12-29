@@ -2469,6 +2469,18 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-spacing-01-b.svg" {
+            for row in spacingRows {
+                let glyphs = samples.filter { $0.y == row.y }
+                XCTAssertEqual(glyphs.count, row.label.count)
+                var x = 3.0
+                for (glyph, letter) in zip(glyphs, row.label) {
+                    let space = letter == " " ? row.word : 0
+                    XCTAssertEqual(glyph.x, x + space / 2, accuracy: 1e-8, "baseline \(row.y)")
+                    x += glyph.dx + row.tracking + space
+                }
+            }
+        }
         // Only the SVGFreeSansASCII body uses size 30. Its 1000-unit face
         // gives N 722 units and a -2 kerning adjustment before o.
         if name == "text-align-02-b.svg" {
@@ -2503,6 +2515,26 @@ extension ResvgSuiteTests {
         for (keyword, value) in offsets {
             let range = try XCTUnwrap(xml.range(of: "baseline-shift=\"\(keyword)\""), name)
             xml.replaceSubrange(range, with: "\(horizontal ? "dy" : "dx")=\"\(value)\"")
+        }
+        return Data(xml.utf8)
+    }
+
+    private var spacingRows: [(y: Double, label: String, tracking: Double, word: Double)] {
+        [(8, "letter-spacing:0", 0, 0), (16, "letter-spacing:-1", -1, 0),
+         (24, "letter-spacing:.3", 0.3, 0), (33, "ws:0 - Two Words", 0, 0),
+         (41, "ws:-3 - Two Words", 0, -3), (49, "ws:3 - Two Words", 0, 3)]
+    }
+
+    // Rebuild the four adjusted rows using relative positions only. Keep
+    // the same font and viewport so fallback differences cancel out.
+    private func spacingControl(_ data: Data) throws -> Data {
+        var xml = String(decoding: data, as: UTF8.self)
+        for row in spacingRows where row.tracking != 0 || row.word != 0 {
+            let attr = row.tracking == 0 ? "word-spacing" : "letter-spacing"
+            let token = String(row.label.split(separator: ":")[1].prefix { $0 != " " })
+            let range = try XCTUnwrap(xml.range(of: "\(attr)=\"\(token)\""))
+            let shifts = row.label.dropLast().map { String($0 == " " ? row.word : row.tracking) }
+            xml.replaceSubrange(range, with: "dx=\"0 \(shifts.joined(separator: " "))\"")
         }
         return Data(xml.utf8)
     }
@@ -2737,8 +2769,9 @@ extension ResvgSuiteTests {
             if name == "text-text-08-b.svg" {
                 try await checkTextOpacityPixels(bytes, scene: scene, text: text, renderer: renderer)
             }
-            if name == "text-align-02-b.svg" || name == "text-align-06-b.svg" {
-                let control = try SVGDocument(data: scriptControl(data, name: name), source: source, limits: SVGLimits())
+            if name == "text-align-02-b.svg" || name == "text-align-06-b.svg" || name == "text-spacing-01-b.svg" {
+                let xml = try name == "text-spacing-01-b.svg" ? spacingControl(data) : scriptControl(data, name: name)
+                let control = try SVGDocument(data: xml, source: source, limits: SVGLimits())
                     .scene(viewport: .init(width: Double(w), height: Double(h)), resources: resources,
                            text: text, preferredLanguages: ["en"])
                 let expected = try await metalPixels(control, width: w, height: h, renderer: renderer, stage: &stage)
