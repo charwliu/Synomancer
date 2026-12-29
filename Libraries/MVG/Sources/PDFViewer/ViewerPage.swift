@@ -467,6 +467,10 @@ struct ViewerPage: View {
                 Color.clear.preference(key: ViewerFrames.self, value: [page: proxy.frame(in: .named(scope))])
             }
         )
+        #if os(macOS)
+        // Keep the lazy stack's row extent stable across backing pixel rounding.
+        .frame(height: ceil(revision.sizes[page - 1].height * factor * displayScale) / displayScale, alignment: .top)
+        #endif
         .gesture(
             DragGesture(minimumDistance: 0).onChanged { v in
                 if path.isEmpty { path.append(v.startLocation) }
@@ -625,8 +629,10 @@ struct ViewerPage: View {
                 text = nil
             } else if text?.size != revision.sizes[page - 1] { text = nil }
             do {
-                let rendered = try await revision.renderer.displayFrame(
-                    page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale)
+                let rendered = try await PDFMetalDocument.retryDisplay {
+                    try await revision.renderer.displayFrame(
+                        page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale)
+                }
                 try Task.checkCancellation()
                 frame = rendered
                 if stylePreview == nil, layerKey.excluding == nil, overlayKey == layerKey, let overlay {
@@ -664,9 +670,11 @@ struct ViewerPage: View {
             let prior = (preview == nil ? reusable : sameBase) ? overlay : nil
             overlayError = nil
             do {
-                let next = try await (preview?.renderer ?? revision.renderer).annotationLayer(
-                    page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale,
-                    previous: prior, changedSlots: preview.map { [$0.slot] } ?? update?.slots ?? [], excluding: key.excluding)
+                let next = try await PDFMetalDocument.retryDisplay {
+                    try await (preview?.renderer ?? revision.renderer).annotationLayer(
+                        page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale,
+                        previous: prior, changedSlots: preview.map { [$0.slot] } ?? update?.slots ?? [], excluding: key.excluding)
+                }
                 try Task.checkCancellation()
                 overlay = next
                 overlayKey = key

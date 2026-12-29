@@ -160,6 +160,20 @@ private struct ViewerLayout: Equatable {
 // by the whole document workspace and its menu preferences.
 @MainActor @Observable private final class ViewerViewportState {
     var frames = [Int: CGRect]()
+    @ObservationIgnored private var pending: Task<Void, Never>?
+
+    func schedule(_ update: @escaping @MainActor () -> Void) {
+        pending?.cancel()
+        pending = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            update()
+        }
+    }
+
+    func cancel() {
+        pending?.cancel()
+        pending = nil
+    }
     var observedCenter: CGPoint?
     var focus: (source: Int?, point: CGPoint?)?
 }
@@ -229,6 +243,7 @@ private struct ViewerScroll: Equatable {
     @State private var handledRequest: String?
     @State private var settled: ViewerLayout?
     #if os(macOS)
+    @Environment(\.displayScale) private var pageScale
     @State private var viewportState = ViewerViewportState()
     private var frames: [Int: CGRect] {
         get { viewportState.frames }
@@ -2122,6 +2137,13 @@ private struct ViewerScroll: Equatable {
                                   leading: page == row.lowerBound ? 0 : layout.width + ViewerLayout.gutter)
         let viewport = CGRect(origin: .zero, size: layout.viewport)
         let user = request != nil || (command.page != nil && settled?.revision == revision.bodyID)
+        #if os(macOS)
+        // Wait out intermediate inspector widths. A new layout cancels this
+        // task before it can scroll a row measured at the previous width.
+        if !user, settled?.revision == layout.revision, settled?.viewport != layout.viewport {
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+        }
+        #endif
         var previousFrame: CGRect?
         for attempt in 0..<24 {
             guard !Task.isCancelled, revision.bodyID == model.current?.bodyID else { return }
@@ -2179,11 +2201,47 @@ private struct ViewerScroll: Equatable {
                      geometry: revision.geometries[model.displayPage - 1], width: layout.width)
     }
 
+    private func updateViewport(_ positions: [Int: CGRect], layout: ViewerLayout, revision: ViewerRevision) {
+        guard model.current?.id == revision.id else { return }
+        if frames != positions { frames = positions }
+        let viewport = CGRect(origin: .zero, size: layout.viewport)
+        func area(_ r: CGRect) -> CGFloat {
+            let visible = viewport.intersection(r)
+            return visible.isNull ? 0 : visible.width * visible.height
+        }
+        guard settled == layout, model.jump == nil,
+              navigation?.request == nil || navigation?.request == handledRequest,
+              let best = positions.max(by: { lhs, rhs in
+                  let a = area(lhs.value), b = area(rhs.value)
+                  if a != b { return a < b }
+                  if lhs.key == model.displayPage || rhs.key == model.displayPage { return rhs.key == model.displayPage }
+                  return lhs.key > rhs.key
+              }), area(best.value) > 0
+        else { return }
+        let paper = ViewerPageViewport(geometry: revision.geometries[best.key - 1],
+                                       size: best.value.size, viewport: layout.viewport)
+        guard let point = paper.center(in: best.value) else { return }
+        if model.displayPage != best.key {
+            model.displayPage = best.key
+            onPage(best.key, revision.reader.count)
+        } else if let previous = observedCenter, hypot(point.x - previous.x, point.y - previous.y) < 0.5 {
+            return
+        }
+        let source = revision.sourcePage(best.key)
+        observedCenter = point
+        focus = (source, point)
+        navigation?.report(source, revision.sourceCount, true, nil, point)
+    }
+
     private func pages(_ revision: ViewerRevision) -> some View {
         GeometryReader { proxy in
             let available = proxy.size.width - 32
             let fittedWidth = max(80, mode.showsSpread ? (available - ViewerLayout.gutter) / 2 : available)
+            #if os(macOS)
+            let width = (fittedWidth * zoom * pageScale).rounded() / pageScale
+            #else
             let width = fittedWidth * zoom
+            #endif
             let layout = ViewerLayout(revision: revision.bodyID, viewport: proxy.size, width: width, mode: mode, cover: cover)
             let stops = mode.pageStops(pageCount: revision.reader.count, displaysAsBook: cover)
             let requested = navigation?.request != handledRequest ? navigation?.page.flatMap(revision.physicalPage) : nil
@@ -2224,35 +2282,19 @@ private struct ViewerScroll: Equatable {
                 .coordinateSpace(name: scope)
                 .background(.gray.opacity(0.18))
                 .onPreferenceChange(ViewerFrames.self) { positions in
-                    frames = positions
-                    let viewport = CGRect(origin: .zero, size: proxy.size)
-                    func area(_ r: CGRect) -> CGFloat {
-                        let visible = viewport.intersection(r)
-                        return visible.isNull ? 0 : visible.width * visible.height
+                    #if os(macOS)
+                    // Publishing scene and toolbar state during NSHostingView.layout
+                    // can recursively invalidate the same window's constraints.
+                    viewportState.schedule {
+                        updateViewport(positions, layout: layout, revision: revision)
                     }
-                    guard revision.id == model.current?.id, settled == layout, model.jump == nil,
-                          navigation?.request == nil || navigation?.request == handledRequest,
-                          let best = positions.max(by: { lhs, rhs in
-                              let a = area(lhs.value), b = area(rhs.value)
-                              if a != b { return a < b }
-                              if lhs.key == model.displayPage || rhs.key == model.displayPage { return rhs.key == model.displayPage }
-                              return lhs.key > rhs.key
-                          }), area(best.value) > 0
-                    else { return }
-                    let paper = ViewerPageViewport(geometry: revision.geometries[best.key - 1],
-                                                   size: best.value.size, viewport: proxy.size)
-                    guard let point = paper.center(in: best.value) else { return }
-                    if model.displayPage != best.key {
-                        model.displayPage = best.key
-                        onPage(best.key, revision.reader.count)
-                    } else if let previous = observedCenter, hypot(point.x - previous.x, point.y - previous.y) < 0.5 {
-                        return
-                    }
-                    let source = revision.sourcePage(best.key)
-                    observedCenter = point
-                    focus = (source, point)
-                    navigation?.report(source, revision.sourceCount, true, nil, point)
+                    #else
+                    updateViewport(positions, layout: layout, revision: revision)
+                    #endif
                 }
+                #if os(macOS)
+                .onDisappear { viewportState.cancel() }
+                #endif
                 .onChange(of: comparisonPosition(revision, layout: layout), initial: true) { _, position in
                     if let position { comparison?.position = position }
                 }
