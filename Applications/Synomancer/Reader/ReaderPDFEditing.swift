@@ -1,33 +1,8 @@
 import CoreGraphics
 import Foundation
-import PDFKit
-@_spi(PDFRendering) import func PDFCore.protectedPrintDPI
+@_spi(PDFRendering) import PDFCore
 
-extension PDFDocument: ReaderPrintSource {
-    var printDPI: CGFloat {
-        if permissionsStatus == .owner { return 300 }
-        guard let url = documentURL, url.isFileURL, let source = documentRef,
-              let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return 150 }
-        return protectedPrintDPI(data, matching: source)
-    }
-
-    func printRepresentation() throws -> Data {
-        guard let data = dataRepresentation() else { throw ReaderFailure.unsupportedPDFEdit }
-        return data
-    }
-
-    func printPage(at index: Int) -> CGPDFPage? { page(at: index)?.pageRef }
-
-    func drawPrintAnnotations(at index: Int, in context: CGContext) throws {
-        guard let page = page(at: index) else { throw ReaderFailure.unsupportedPDFEdit }
-        for annotation in page.annotations where annotation.shouldPrint {
-            context.saveGState()
-            annotation.draw(with: .cropBox, in: context)
-            context.restoreGState()
-        }
-    }
-}
-
+// ReaderPDFPrinting supplies PDFDocument's shared ReaderPrintSource conformance.
 extension ReaderPDFEditing {
     enum Change {
         case resize(Set<String>, CGSize)
@@ -55,20 +30,6 @@ extension ReaderPDFEditing {
             case .scriptedForm: "Editing is unavailable for forms that use scripts or online form actions."
             case .calculatedForm: "You can fill in and save this calculated form."
             }
-        }
-    }
-
-    private struct CopiedLink {
-        let annotation: PDFAnnotation
-        let target: PDFPage
-        let point: CGPoint
-        let zoom: CGFloat
-
-        func bind() {
-            let destination = PDFDestination(page: target, at: point)
-            destination.zoom = zoom
-            annotation.destination = nil
-            annotation.action = PDFActionGoTo(destination: destination)
         }
     }
 
@@ -367,16 +328,12 @@ extension ReaderPDFEditing {
             guard degrees == -90 || degrees == 90 else { throw ReaderFailure.unsupportedPDFEdit }
             for (index, id) in pageIDs.enumerated() where ids.contains(id) {
                 guard let page = document.page(at: index) else { throw ReaderFailure.unsupportedPDFEdit }
-                page.rotation = (page.rotation + degrees + 360) % 360
+                try page.setRotation((page.rotation + degrees + 360) % 360)
             }
         case .delete(let ids):
             let retained = pageIDs.filter { !ids.contains($0) }
             guard !retained.isEmpty else { throw ReaderFailure.unsupportedPDFEdit }
-            let removed = Set(pageIDs.indices.filter { ids.contains(pageIDs[$0]) })
-            if !removed.isEmpty { try pruneDestinations(in: document, removing: removed) }
-            for index in removed.sorted(by: >) {
-                document.removePage(at: index)
-            }
+            try document.applyPageOrder(pageIDs.indices.filter { !ids.contains(pageIDs[$0]) })
             updated = retained
         case .retain(let ids):
             return try apply(.delete(Set(pageIDs).subtracting(ids)), document: document, pageIDs: pageIDs)
@@ -395,120 +352,37 @@ extension ReaderPDFEditing {
             guard current.count == pageIDs.count, order.count == pageIDs.count, Set(order) == current else {
                 throw ReaderFailure.unsupportedPDFEdit
             }
-            var positions = Dictionary(uniqueKeysWithValues: updated.enumerated().map { ($0.element, $0.offset) })
-            for (index, id) in order.enumerated() where updated[index] != id {
-                try Task.checkCancellation()
-                guard let previous = positions[id] else { throw ReaderFailure.unsupportedPDFEdit }
-                document.exchangePage(at: index, withPageAt: previous)
-                positions[updated[index]] = previous
-                positions[id] = index
-                updated.swapAt(index, previous)
-            }
+            let positions = Dictionary(uniqueKeysWithValues: pageIDs.enumerated().map { ($0.element, $0.offset) })
+            try document.applyPageOrder(try order.map { id in
+                guard let index = positions[id] else { throw ReaderFailure.unsupportedPDFEdit }
+                return index
+            })
+            updated = order
         case .blank(let following):
             guard let index = pageIDs.firstIndex(of: following), let page = document.page(at: index),
                   pageIDs.count < ReaderPDFRevision.maximumPages else { throw ReaderFailure.unsupportedPDFEdit }
             let blank = try blankPage(in: page.bounds(for: .mediaBox))
-            blank.rotation = page.rotation
-            document.insert(blank, at: index + 1)
+            try blank.setRotation(page.rotation)
+            try document.insertPage(blank, at: index + 1)
             updated.insert(UUID().uuidString, at: index + 1)
         case .insert(let incoming, let following):
             guard let index = pageIDs.firstIndex(of: following), !isProtected(incoming),
                   incoming.allowsDocumentAssembly, incoming.pageCount > 0,
                   pageIDs.count + incoming.pageCount <= ReaderPDFRevision.maximumPages
             else { throw ReaderFailure.unsupportedPDFEdit }
-            try insertPageCopies(from: incoming, into: document, at: index + 1)
+            try document.insertPages(from: incoming, at: index + 1)
             updated.insert(contentsOf: (0..<incoming.pageCount).map { _ in UUID().uuidString }, at: index + 1)
         }
         return updated
-    }
-
-    private static func insertPageCopies(from incoming: PDFDocument, into document: PDFDocument, at start: Int) throws {
-        let sourcePages = try pages(in: incoming)
-        let copies = try sourcePages.map { page in
-            try Task.checkCancellation()
-            guard let copy = page.copy() as? PDFPage else { throw ReaderFailure.unsupportedPDFEdit }
-            return copy
-        }
-        let links = try copiedLinks(from: incoming, pages: sourcePages, to: copies)
-        for (offset, copy) in copies.enumerated() { document.insert(copy, at: start + offset) }
-        for link in links { link.bind() }
-    }
-
-    private static func pages(in document: PDFDocument) throws -> [PDFPage] {
-        try (0..<document.pageCount).map { index in
-            guard let page = document.page(at: index) else { throw ReaderFailure.unsupportedPDFEdit }
-            return page
-        }
-    }
-
-    private static func pruneDestinations(in document: PDFDocument, removing removed: Set<Int>) throws {
-        let pages = try pages(in: document)
-        func removes(_ destination: PDFDestination?) -> Bool {
-            guard let target = destination?.page, target.document === document else { return false }
-            return removed.contains(document.index(for: target))
-        }
-        for (index, page) in pages.enumerated() where !removed.contains(index) {
-            for annotation in linkAnnotations(on: page) {
-                if removes(annotation.destination) { page.removeAnnotation(annotation) }
-            }
-        }
-        func pruneChildren(of outline: PDFOutline) {
-            for index in (0..<outline.numberOfChildren).reversed() {
-                guard let item = outline.child(at: index) else { continue }
-                let wasGroup = item.numberOfChildren > 0
-                pruneChildren(of: item)
-                if item.numberOfChildren == 0 {
-                    if removes(item.destination) || (wasGroup && item.destination == nil && item.action == nil) {
-                        item.removeFromParent()
-                    }
-                } else if removes(item.destination) {
-                    // Keep the heading and its surviving descendants without a link to the removed page.
-                    item.action = nil
-                    item.destination = nil
-                }
-            }
-        }
-        withExtendedLifetime(pages) {
-            if let outline = document.outlineRoot { pruneChildren(of: outline) }
-        }
-    }
-
-    private static func copiedLinks(from incoming: PDFDocument, pages: [PDFPage], to copies: [PDFPage]) throws
-        -> [CopiedLink] {
-        // PDFKit may lose the destination's source page when it copies the annotation.
-        try zip(pages, copies).flatMap { page, copy -> [CopiedLink] in
-            let originals = linkAnnotations(on: page)
-            let copied = linkAnnotations(on: copy)
-            guard originals.count == copied.count else { throw ReaderFailure.unsupportedPDFEdit }
-            return zip(originals, copied).compactMap { source, annotation in
-                guard let original = source.destination, let target = original.page, target.document === incoming
-                else { return nil }
-                let index = incoming.index(for: target)
-                guard copies.indices.contains(index) else { return nil }
-                return CopiedLink(annotation: annotation, target: copies[index], point: original.point, zoom: original.zoom)
-            }
-        }
-    }
-
-    private static func linkAnnotations(on page: PDFPage) -> [PDFAnnotation] {
-        page.annotations.filter { $0.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "Link" }
     }
 
     private static func blankPage(in bounds: CGRect) throws -> PDFPage {
         guard !bounds.isNull, !bounds.isEmpty,
               [bounds.minX, bounds.minY, bounds.width, bounds.height].allSatisfy(\.isFinite)
         else { throw ReaderFailure.unsupportedPDFEdit }
-        let buffer = NSMutableData()
-        var mediaBox = bounds
-        guard let consumer = CGDataConsumer(data: buffer),
-              let context = CGContext(consumer: consumer, mediaBox: &mediaBox, nil)
-        else { throw ReaderFailure.unsupportedPDFEdit }
-        context.beginPDFPage(nil)
-        context.endPDFPage()
-        context.closePDF()
-        guard let page = PDFDocument(data: buffer as Data)?.page(at: 0)?.copy() as? PDFPage else {
-            throw ReaderFailure.unsupportedPDFEdit
-        }
+        let page = PDFPage()
+        page.setBounds(bounds, for: .mediaBox)
+        guard page.bounds(for: .mediaBox) == bounds else { throw ReaderFailure.unsupportedPDFEdit }
         return page
     }
 }

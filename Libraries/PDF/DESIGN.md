@@ -36,6 +36,29 @@
 
 两处结构性差异需要先处理。旧 [导航视图](../../Applications/Synomancer/Reader/ReaderPDFNavigation.swift) 继承系统 `PDFView`，旧 [批注适配器](../../Applications/Synomancer/Reader/ReaderPDFKitAnnotations.swift) 定义了九个 `PDFAnnotation` 子类。现有自研视图是嵌套 SwiftUI 视图，批注类为 `final`。另有 [PDFTaggedSelection](../../Tests/PDFKitAdapters/PDFTaggedSelection.swift)、[PDFViewportRestoring 和 PDFPageBuffer](../../Tests/PDFKitAdapters/PDFPageBuffer.swift) 属于项目内部对照代码。迁移应分别处理这些依赖，避免把测试适配器引回宿主。
 
+首批 [ReaderPDFPageContent](../../Applications/Synomancer/Reader/ReaderPDFPageContent.swift) 和 [ReaderPDFEditing](../../Applications/Synomancer/Reader/ReaderPDFEditing.swift) 已改用 PDFCore，分别通过 macOS 主文件类型检查。打印复用 ReaderPDFPrinting 的协议实现。文档级回归覆盖跨页链接随插入、重排及删除的变化，以及表单会话只读限制。另有 11 份文件仍直接导入 PDFKit。两份已迁移文件仍在排除列表内，尚未完成旧界面集成验证。
+
+### 自定义批注的原生扩展方案
+
+建议将九种旧绘制子类的外观数据交给自研 [PDFAnnotation](Sources/PDFCore/Annotation.swift) 管理。通用字段继续使用兼容接口，标准属性只有一份可变状态。扩展通过带类型的样式和几何描述表达额外能力，避免要求客户端继承批注类、传入闭包绘制或直接拼装 PDF 字典。此方案属于项目扩展，仍需单独记录系统子类化调用的源码兼容差异。
+
+| 旧绘制对象 | 标准 PDF 表达 | 自研扩展需要补齐或公开的内容 |
+| --- | --- | --- |
+| StyledFreeText、CalloutAnnotation | FreeText、FreeTextCallout | 复用 `PDFTextBoxStyle`，保留文字框、旋转、边距、引线折点和端点 |
+| ImageOrTypedSignature、RubberStamp | Stamp，手写路径可用 Ink | 复用 `PDFStampImage` 和 `PDFVectorStamp`，保留源外观、比例、着色和旋转。手写签名只表示可见笔迹 |
+| StickyNote | Text 与关联 Popup | 图标、打开状态、弹窗关系与便笺样式 |
+| StyledShape、VertexAnnotation | Square、Circle、Line、PolyLine、Polygon | 端点、顶点、填充、边框和虚线 |
+| StyledPen | Ink | 分笔路径、笔宽变化及笔锋 |
+| WavyUnderline | Squiggly | 四边形、跨行分段和波形 |
+
+以 PDF 用户坐标保存几何，在编辑与绘制边界转换一次。沿用 [编辑动作](Sources/PDFCore/Editing.swift) 和 [批注快照](Sources/PDFCore/AnnotationSnapshot.swift) 的外观生成能力。原样保存未经修改的外部 `/AP`。改变外观后生成标准 `/AP /N`，让其他阅读器也能显示。只有标准字段无法表达的可编辑信息才使用项目扩展键。无法无损重建的外观应保留原件并明确报告编辑限制。
+
+优先用引线文本框验证这条路径。保留 `PDFAnnotation(bounds:forType:withProperties:)`、`contents`、`color` 和 `border`，新增的样式只描述额外布局与引线几何。写入时使用 `/Subtype /FreeText`、`/IT /FreeTextCallout`、`/CL` 和 `/LE`。修改正文或拖动折点后，屏幕与保存使用同一份新外观。只修改作者时保留原外观。签名复用现有 `/SynoSignType` 标记，避免增加另一套识别规则。
+
+引线文本框区分正文框和整条批注的 `bounds`。按 [StyledText](Sources/PDFCore/StyledText.swift) 的几何计算，外框应包住正文、引线、箭头两翼及描边，用 `/RD` 记录正文框与外框的差值。折点或端点变更时重新计算 `/Rect` 和外观流的 `/BBox`，同时刷新新旧范围。回归用例包括箭头越过旧边界、不同倍率和跨瓦片显示。
+
+逐类验证新建、复制、移动、撤销、重做、保存、重开及再次编辑。用旋转页、偏移裁切框和跨页复制核对几何，对比 MVG 屏幕、打印和第三方阅读器显示结果。现有底层动作或快照支持某种外观，不代表 `PDFAnnotation` 的公开读写与重开已经覆盖。
+
 ### 接口核查与工作顺序
 
 以本机 macOS 27.3 SDK、Swift 6.4.4、Swift 6 语言模式和 arm64 macOS 14 部署目标做首轮抽查。相同调用分别导入 `PDFKit` 和 `PDFCore`、`PDFViewer`。系统侧通过类型检查，项目侧缺口如下。尚未完成全量符号比对或 iOS SDK 核查。

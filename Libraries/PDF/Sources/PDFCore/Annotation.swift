@@ -427,6 +427,8 @@ public final class PDFAnnotation: NSObject, NSCopying {
 
     fileprivate let name: String
     var draft = WidgetDraft()
+    // Reader restrictions can tighten, but never relax, the source field flags.
+    private var sessionReadOnly = false
     var isNewWidget: Bool { type == "Widget" && original == nil }
     fileprivate var original: (index: Int, bounds: CGRect, contents: String?, color: PDFAnnotationColor)?
 
@@ -485,6 +487,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         modificationDate = item.modificationDate
         annotationFlags = item.annotationFlags
         originalFlags = item.originalFlags
+        sessionReadOnly = documents != nil && item.sessionReadOnly
         layerVisible = item.layerVisible
         author = item.author
         originalAuthor = item.originalAuthor
@@ -670,9 +673,13 @@ extension PDFAnnotation {
     public var isReadOnly: Bool {
         get {
             if isNewWidget { return draft.readOnly }
+            if sessionReadOnly { return true }
             return widget { info, _ in info.flags & 1 != 0 } ?? false
         }
-        set { if isNewWidget { draft.readOnly = newValue } }
+        set {
+            if isNewWidget { draft.readOnly = newValue }
+            else if type == "Widget" { sessionReadOnly = newValue }
+        }
     }
     public var isMultiline: Bool {
         get {
@@ -774,7 +781,7 @@ extension PDFAnnotation {
         }
         set {
             if isNewWidget { draft.state = newValue; return }
-            guard newValue != .mixedState, let index = original?.index, let page,
+            guard !sessionReadOnly, newValue != .mixedState, let index = original?.index, let page,
                   buttonWidgetState != .mixedState, newValue != buttonWidgetState else { return }
             try? page.editingDocument?.updateWidget(.init(page: page.index + 1,
                 action: .setChecked(index: index, value: newValue == .onState)))
@@ -790,7 +797,7 @@ extension PDFAnnotation {
         }
         set {
             if isNewWidget { draft.value = newValue; return }
-            guard let page, let index = original?.index, let field = widget({ info, _ in info.field }) else { return }
+            guard !sessionReadOnly, let page, let index = original?.index, let field = widget({ info, _ in info.field }) else { return }
             let value = newValue ?? ""
             let action: PDFPageEdit
             if let choice = field.choice {

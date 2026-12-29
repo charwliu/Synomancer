@@ -334,6 +334,27 @@ public final class PDFDocument: NSObject, NSCopying {
         try publishOrder(bytes, order: order, deleted: [:], inserted: page)
     }
 
+    /// Import one complete page tree so that links between inserted pages,
+    /// shared form fields and appearance resources retain their relationships.
+    @_spi(PDFRendering) public func insertPages(from other: PDFDocument, at index: Int) throws {
+        guard other !== self, standalone == nil, pageCount > 0, (0...pageCount).contains(index),
+              allowsDocumentAssembly, other.allowsDocumentAssembly, other.allowsCopying,
+              other.pageCount > 0 else { throw PDFReadOnly() }
+        let bytes = try PDFEditingDocument.inserting(other.serialized(), into: source, at: index,
+                                                     group: nil, freshAnnotationNames: true)
+        var order = Array(0..<pageCount)
+        // Negative slots have no corresponding live page in the host.
+        order.insert(contentsOf: (1...other.pageCount).map { -$0 }, at: index)
+        try publishOrder(bytes, order: order, deleted: [:])
+    }
+
+    @_spi(PDFRendering) public func applyPageOrder(_ order: [Int]) throws {
+        guard standalone == nil, !order.isEmpty, Set(order).count == order.count,
+              order.allSatisfy({ (0..<pageCount).contains($0) }),
+              order.count == pageCount || order == order.sorted() else { throw PDFUnsupported("page order") }
+        if !order.elementsEqual(0..<pageCount) { try organize(order) }
+    }
+
     public func exchangePage(at indexA: Int, withPageAt indexB: Int) {
         guard indexA != indexB, (0..<pageCount).contains(indexA), (0..<pageCount).contains(indexB) else { return }
         var order = Array(0..<pageCount)

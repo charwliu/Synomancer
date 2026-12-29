@@ -5,8 +5,9 @@ import zlib
 import PDFKit
 #elseif METAL_PDF_CLIENT
 import PDFRenderer
+@_spi(PDFRendering) import PDFCore
 #else
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 #endif
 
 // Keep all calls below identical for the system and independent clients.
@@ -303,6 +304,35 @@ import PDFCore
             """))!
         let page = links.page(at: 0)!, target = links.page(at: 1)!
         let link = page.annotations[0]
+        let host = PDFDocument(data: fixture(rotation: 0))!
+        let resident = host.page(at: 1)!
+        let pending = PDFAnnotation(bounds: CGRect(x: 30, y: 30, width: 20, height: 20),
+                                    forType: .text, withProperties: nil)
+        pending.contents = "Resident"
+        resident.addAnnotation(pending)
+        let incoming = pending.copy() as! PDFAnnotation
+        incoming.contents = "Imported"
+        target.addAnnotation(incoming)
+        try! host.insertPages(from: links, at: 1)
+        precondition(host.pageCount == 4 && host.page(at: 3) === resident && resident.annotations[0] === pending)
+        let imported = host.page(at: 1)!, destination = host.page(at: 2)!
+        precondition(imported.annotations[0].destination?.page === destination)
+        incoming.contents = "Original only"
+        precondition(destination.annotations[0].contents == "Imported")
+        precondition(link.destination?.page === target && target.document === links)
+        for order in [[0, 0], [1, 0], [], [-1, 0], [0, 4]] {
+            do { try host.applyPageOrder(order); preconditionFailure() } catch {}
+            precondition(host.pageCount == 4 && host.page(at: 1) === imported)
+        }
+        try! host.applyPageOrder([2, 1, 0, 3])
+        let joined = PDFDocument(data: try! host.serialized())!
+        precondition(joined.page(at: 1)?.annotations[0].destination?.page === joined.page(at: 0))
+        precondition(joined.page(at: 3)?.annotations[0].contents == "Resident")
+        try! host.applyPageOrder([1, 3])
+        let retained = PDFDocument(data: try! host.serialized())!
+        precondition(retained.pageCount == 2 && retained.page(at: 0)!.annotations.isEmpty)
+        precondition(retained.page(at: 1)?.annotations.first?.contents == "Resident")
+        target.removeAnnotation(incoming)
         let draft = doc.page(at: 0)!
         draft.annotations.first?.contents = "Before copy"
         let cloned = draft.copy() as! PDFPage
@@ -666,6 +696,13 @@ import PDFCore
         }
         let duplicate = PDFDocument(data: form.dataRepresentation()!)!
         let fields = duplicate.page(at: 0)!.annotations
+        fields[0].isReadOnly = true
+        fields[1].isReadOnly = true
+        fields[0].widgetStringValue = "Blocked"
+        fields[1].buttonWidgetState = .offState
+        precondition(fields[0].isReadOnly && fields[1].isReadOnly)
+        let normal = PDFDocument(data: try! duplicate.serialized())!
+        precondition(!normal.page(at: 0)!.annotations[0].isReadOnly)
         precondition(fields[0].fieldName == "Duplicate" && fields[0].widgetStringValue == "Independent")
         precondition(fields[0].maximumLength == 16 && fields[0].widgetDefaultStringValue == "Original")
         precondition(fields[1].buttonWidgetState == .onState && fields[2].widgetStringValue == "西区")
