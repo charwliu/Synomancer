@@ -14,7 +14,7 @@
 
 ### 旧阅读器的 13 个迁移文件
 
-本轮以保留这 13 份源码、清理系统框架引用并逐文件验证自研 Swift 接口为目标。基线来自 [App.xcconfig](../../Configurations/App.xcconfig) 的排除列表和应用目录的导入扫描。迁移前 13 个文件共 26,461 行，正式构建未编译它们。排除列表还包含 `ReaderPDFPagesView.swift`，该文件没有直接导入 PDFKit，验证页面管理时需要一起检查。
+迁移前，[App.xcconfig](../../Configurations/App.xcconfig) 排除了下表 13 个直接导入 PDFKit 的文件（共 26,461 行）和未直接导入 PDFKit 的 `ReaderPDFPagesView.swift`。这 14 份源码现已纳入宿主目标。向 [check-pdf-host.sh](../../Tests/check-pdf-host.sh) 传入构建产物和对应的 Xcode `Synomancer.SwiftFileList`，逐目标检查这些文件是否全部参与编译、宿主源码是否仍导入 PDFKit，以及应用和嵌套可执行文件是否引用 PDFKit。仅传应用时只核查二进制依赖。平台条件编译分支的行为需另行验证。
 
 | 文件 | 原有职责 | 迁移后应验证的行为 |
 | --- | --- | --- |
@@ -29,8 +29,8 @@
 | ReaderPDFNavigation | 旧页面视图子类，管理单双页布局、缩放、翻页、历史、位置恢复、选择手势、OCR 与批注预览 | 页面与视图坐标往返、锚点恢复、跨页拖选、表单及链接交互 |
 | ReaderPDFPanZoom | macOS 缩放导航浮窗、页面缩略图和可拖动的视口框 | 浮窗与主视图双向同步 |
 | ReaderPDFTrackpadSlide | macOS 滑动翻页、编辑和拖动图片时生成视口快照与背景 | 无重影、裁切正确、过渡结束后恢复当前帧 |
-| ReaderPDFIPadContentEditor | iPad 正文、图片、链接和涂黑工具，输入法组合文字、悬停与拖动 | 在 iOS 目标验证输入法、指针和触控编辑 |
-| ReaderPDFView | SwiftUI 主界面、平台桥接，协调打开解锁、搜索、批注、书库版本、保存冲突、导出打印和 PencilKit | 通过真实窗口验证完整操作，分别核对 macOS 与 iPadOS |
+| ReaderPDFIPadContentEditor | iPad 正文、图片、链接和涂黑工具，输入法组合文字、悬停与拖动 | iPad 仅检查编译 |
+| ReaderPDFView | SwiftUI 主界面、平台桥接，协调打开解锁、搜索、批注、书库版本、保存冲突、导出打印和 PencilKit | macOS 通过真实窗口验证操作，iPad 仅检查编译 |
 
 ### 正式阅读器已有功能与复用边界
 

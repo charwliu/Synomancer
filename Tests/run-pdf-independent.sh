@@ -116,6 +116,14 @@ mkdir -p "$audit/Contents/MacOS" "$audit/Contents/XPCServices/Reader.xpc/Content
 printf '%s\n' '<plist version="1.0"><dict><key>CFBundleExecutable</key><string>Reader</string></dict></plist>' >"$audit/Contents/Info.plist"
 cp "$bin/PDFAPIClient" "$audit/Contents/MacOS/Reader"
 bash Tests/check-pdf-host.sh "$audit"
+# Excluding a migrated file could otherwise hide an incompatible Reader API.
+printf '%s\n' Applications/Synomancer/Reader/ReaderPDF*.swift \
+    | grep -v '/ReaderPDFWordSelection.swift$' >"$out/incomplete.SwiftFileList"
+if bash Tests/check-pdf-host.sh "$audit" "$out/incomplete.SwiftFileList" >"$out/incomplete.log" 2>&1; then
+    echo "Missed excluded Reader source" >&2
+    exit 1
+fi
+grep -F 'Missing Reader sources' "$out/incomplete.log" | grep -F ': ReaderPDFWordSelection.swift'
 cp "$bin/PDFKitReference" "$audit/Contents/XPCServices/Reader.xpc/Contents/MacOS/Worker"
 if bash Tests/check-pdf-host.sh "$audit" >"$out/nested-audit.log" 2>&1; then
     echo "Missed nested PDFKit dependency" >&2

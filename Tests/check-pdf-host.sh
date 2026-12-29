@@ -50,20 +50,31 @@ if main not in checked:
 
 # Standalone comparison sources intentionally import PDFKit. Inspect only
 # files selected by Xcode for this application target.
+reader_files = {f"ReaderPDF{suffix}.swift" for suffix in (
+    "PageContent", "Editing", "WordSelection", "KitSelection", "Speech",
+    "KitAnnotations", "TextLayer", "Replay", "Navigation", "PanZoom",
+    "TrackpadSlide", "IPadContentEditor", "View", "PagesView",
+)}
 for filelist in sys.argv[2:]:
     sources = []
     for line in Path(filelist).read_text().splitlines():
         if line.strip():
             filename, = shlex.split(line)
             sources.append(Path(filename))
+    missing = reader_files.difference(
+        path.name for path in sources if path.parts[-4:-1] == ("Applications", "Synomancer", "Reader")
+    )
+    if missing:
+        sys.exit(f"Missing Reader sources in {filelist}: {', '.join(sorted(missing))}")
     viewer = False
     metal_pages = False
+    errors = []
     for path in sources:
         source = path.read_text()
         if re.search(r"\bimport\s+(?:(?:class|struct|enum|protocol|func|var|let|typealias)\s+)?PDFKit\b", source):
-            sys.exit(f"Unexpected PDFKit import in {path}")
+            errors.append(f"Unexpected PDFKit import in {path}")
         if re.search(r"\b(?:drawPDFPage|PDFDrawingBackend|drawQuartzPage)\b|reader\.pdf\.drawingBackend", source):
-            sys.exit(f"Unexpected Quartz PDF rendering in {path}")
+            errors.append(f"Unexpected Quartz PDF rendering in {path}")
         if path.name == "SynomancerApp.swift":
             install = re.search(r"^\s*PDFMetalDocument\.installPageDrawing\(\)", source, re.M)
             launch = re.search(r"^\s*SynomancerApp\.main\(\)", source, re.M)
@@ -71,8 +82,10 @@ for filelist in sys.argv[2:]:
         if path.name == "ReaderBookView.swift" and re.search(r"\bPDFViewer\s*\(", source):
             viewer = True
     if not viewer:
-        sys.exit(f"Independent reader entry point missing in {filelist}")
+        errors.append(f"Independent reader entry point missing in {filelist}")
     if not metal_pages:
-        sys.exit(f"Metal PDF page drawing missing before app launch in {filelist}")
+        errors.append(f"Metal PDF page drawing missing before app launch in {filelist}")
+    if errors:
+        sys.exit("\n".join(errors))
     print(f"Checked {len(sources)} host sources in {filelist}")
 PY
