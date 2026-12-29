@@ -33,7 +33,7 @@ extension ViewerRevision {
 
 extension PDFRedactedCopy {
     /// Only the sanitized document is rendered. Never pass original text, objects or pixels to recognition.
-    public func searchableData(backend: PDFDrawingBackend, using recognize: PDFViewerRecognition,
+    public func searchableData(using recognize: PDFViewerRecognition,
                                progress: @Sendable (Int, Int) async -> Void = { _, _ in }) async throws -> Data {
         let reader = try PDFReadingDocument(data: data)
         let renderer = try PDFMetalDocument(viewerData: data, password: nil)
@@ -46,7 +46,7 @@ extension PDFRedactedCopy {
             let size = geometry.size
             let width = size.width * min(4, 2600 / max(size.width, size.height))
             let image = try await renderer.pageImage(page: page, width: width, size: size,
-                annotations: .omitted, quartzSource: backend == .quartz ? data : nil)
+                annotations: .omitted)
             let lines = try await recognize(PDFOCRInput(page: page, image: image, geometry: geometry, words: []))
             guard lines.count <= 8192 else { throw PDFUnsupported("redaction OCR line limit") }
             for line in lines {
@@ -81,7 +81,6 @@ extension PDFRedactedCopy {
 struct ViewerRedaction: View {
     let revision: ViewerRevision
     let selection: [PDFTextFragment]
-    let backend: PDFDrawingBackend
     let recognize: PDFViewerRecognition?
     @State private var searchable = false
     @State private var searchableCopy: PDFCopy?
@@ -179,12 +178,12 @@ struct ViewerRedaction: View {
                                 .resizable().frame(width: viewport * zoom,
                                     height: viewport * zoom * CGFloat(preview.height) / CGFloat(preview.width))
                                 .overlay {
-                                    if let renderer, let result, pages.indices.contains(index),
+                                    if let renderer, result != nil, pages.indices.contains(index),
                                        pixelWidth > CGFloat(preview.width) {
                                         let page = pages[index]
                                         RedactionDetail(renderer: renderer, page: page, size: revision.sizes[page - 1],
                                             width: pixelWidth, viewport: geometry.size,
-                                            quartzSource: backend == .quartz ? result.data : nil, failure: $failure)
+                                            failure: $failure)
                                             .id(PreviewKey(document: ObjectIdentifier(renderer), index: index, width: pixelWidth))
                                     }
                                 }
@@ -231,12 +230,12 @@ struct ViewerRedaction: View {
         }
         .task(id: PreviewKey(document: renderer.map(ObjectIdentifier.init), index: index, width: pixelWidth)) {
             preview = nil
-            guard pixelWidth > 0, let renderer, let result, pages.indices.contains(index) else { return }
+            guard pixelWidth > 0, let renderer, result != nil, pages.indices.contains(index) else { return }
             failure = nil
             let page = pages[index]
             do {
                 let image = try await renderer.pageImage(page: page, width: pixelWidth, size: revision.sizes[page - 1],
-                    annotations: .omitted, quartzSource: backend == .quartz ? result.data : nil)
+                    annotations: .omitted)
                 try Task.checkCancellation()
                 preview = image
             } catch {
@@ -250,7 +249,7 @@ struct ViewerRedaction: View {
             guard searchable, let result, let recognize else { return }
             do {
                 let key = preparedKey
-                let bytes = try await result.searchableData(backend: backend, using: recognize) { page, _ in
+                let bytes = try await result.searchableData(using: recognize) { page, _ in
                     await MainActor.run { if !Task.isCancelled { currentPage = page } }
                 }
                 try Task.checkCancellation()
@@ -288,7 +287,6 @@ private struct RedactionDetail: View {
     let size: CGSize
     let width: CGFloat
     let viewport: CGSize
-    let quartzSource: Data?
     @Binding var failure: String?
     @State private var tiles: [Tile] = []
 
@@ -324,7 +322,7 @@ private struct RedactionDetail: View {
                         for x in stride(from: visible.minX, to: visible.maxX, by: 2048) {
                             let rect = CGRect(x: x, y: y, width: 2048, height: 2048).intersection(visible)
                             let image = try await renderer.pageRegion(page: page, size: size, pixels: full,
-                                region: rect, annotations: .omitted, quartzSource: quartzSource)
+                                region: rect, annotations: .omitted)
                             try Task.checkCancellation()
                             tiles.append(Tile(rect: rect, image: image))
                         }

@@ -8138,8 +8138,10 @@ actor ReaderLibrary {
         var contents: CGPDFObjectRef?
         if let dictionary = page.dictionary, CGPDFDictionaryGetObject(dictionary, "Contents", &contents),
            let contents, CGPDFObjectGetType(contents) != .null {
-            surface.concatenate(page.getDrawingTransform(.cropBox, rect: target, rotate: 0, preserveAspectRatio: true))
-            surface.drawPDFPage(page)
+            do {
+                surface.concatenate(try PDFMetalDocument.bodyTransform(page, fitting: target))
+                try PDFMetalDocument.drawBody(page, in: surface)
+            } catch { return nil }
         }
         guard let image = surface.makeImage() else { return nil }
         if tier != .preview { return ReaderPublicationMetadata.encodeCoverPreview(image, tier: tier) }

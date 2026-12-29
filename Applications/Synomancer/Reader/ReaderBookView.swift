@@ -85,7 +85,6 @@ struct ReaderBookView: View {
     @Environment(\.saveReaderNoteExcerpt) private var saveReaderNoteExcerpt
     @AppStorage("reader.pdf.independentDisplayMode") private var pdfMode = PDFDisplayMode.singlePageContinuous
     @AppStorage("reader.pdf.showsFirstPageAlone") private var pdfCover = false
-    @AppStorage("reader.pdf.drawingBackend") private var drawingBackend = PDFDrawingBackend.mvg
     @Environment(\.readerPDFPane) private var pdfPane
     @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
     @State private var independentBook: ReaderBook?
@@ -225,7 +224,7 @@ struct ReaderBookView: View {
             let viewer = PDFViewer(file: file, initialPage: index + 1, access: access, navigation: independentNavigation,
                       recognize: ReaderPDFRecognition.recognizeForViewer) { _ in
                 dismiss()
-            }.drawingBackend($drawingBackend)
+            }
                 .displayMode($pdfMode).displaysAsBook($pdfCover)
                 .savingExcerpts(excerptHandler(book: book, file: file))
             let configured = preview ? viewer : viewer.hostedInTab(
@@ -522,8 +521,7 @@ struct ReaderBookView: View {
     }
 
     private func load(keepingEdition: Bool = false) async {
-        let prepareMetal = drawingBackend == .mvg
-        if prepareMetal && openingTab?.format == .pdf { PDFMetalDocument.prewarm() }
+        if openingTab?.format == .pdf { PDFMetalDocument.prewarm() }
         let expected = cloud.libraryRevision
         let keepOpen = keepingEdition && loadedRevision == expected && book?.format == .azw3
         if !keepOpen {
@@ -561,7 +559,7 @@ struct ReaderBookView: View {
                 guard isCurrentLoad() else { return }
             }
             let prepared = try await resolvedLibrary.prepareReading(bookID) { [cloud] target, edition in
-                if prepareMetal && target.format == .pdf { PDFMetalDocument.prewarm() }
+                if target.format == .pdf { PDFMetalDocument.prewarm() }
                 if resolvedLibrary.opensExternalFile { return try await resolvedLibrary.originalForReading(target) }
                 if let edition { return try await cloud.file(for: edition, library: resolvedLibrary, account: expected) }
                 return try await cloud.file(for: target, library: resolvedLibrary, account: expected)

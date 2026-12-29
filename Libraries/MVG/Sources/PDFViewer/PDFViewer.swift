@@ -3,10 +3,6 @@ import PDFRenderer
 import SwiftUI
 import UniformTypeIdentifiers
 
-extension EnvironmentValues {
-    @Entry var viewerDrawingBackend = PDFDrawingBackend.mvg
-}
-
 public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> [PDFOCRLine]
 
 /// Commands are bound to one revision. The host must recheck live state
@@ -266,15 +262,6 @@ private struct ViewerScroll: Equatable {
         return viewer
     }
 
-    private var drawing: Binding<PDFDrawingBackend>?
-    @State private var standaloneBackend = PDFDrawingBackend.mvg
-    private var backend: PDFDrawingBackend { drawing?.wrappedValue ?? standaloneBackend }
-
-    public func drawingBackend(_ selection: Binding<PDFDrawingBackend>) -> Self {
-        var viewer = self
-        viewer.drawing = selection
-        return viewer
-    }
     private var modeBinding: Binding<PDFDisplayMode>?
     private var coverBinding: Binding<Bool>?
     @State private var standaloneMode = PDFDisplayMode.singlePageContinuous
@@ -472,7 +459,6 @@ private struct ViewerScroll: Equatable {
                 ContentUnavailableView("Cannot open PDF", systemImage: "doc")
             }
         }
-        .environment(\.viewerDrawingBackend, backend)
         .preference(key: PDFViewerCommandsPreference.self, value: commands)
         .background {
             PrintAnchorView(anchor: printAnchor).frame(width: 1, height: 1).allowsHitTesting(false)
@@ -590,7 +576,7 @@ private struct ViewerScroll: Equatable {
         }
         .sheet(isPresented: $showRedaction) {
             if let revision = model.current {
-                ViewerRedaction(revision: revision, selection: model.selection, backend: backend, recognize: recognize)
+                ViewerRedaction(revision: revision, selection: model.selection, recognize: recognize)
             }
         }
         .sheet(isPresented: $showPages) {
@@ -598,7 +584,6 @@ private struct ViewerScroll: Equatable {
                 ViewerPages(revision: revision, current: model.displayPage, jump: { model.jump = $0 }) { action, pages in
                     model.organize(action, pages: pages, revision: revision.id)
                 }
-                    .environment(\.viewerDrawingBackend, backend)
             }
         }
         .sheet(isPresented: $showOutline) {
@@ -660,14 +645,6 @@ private struct ViewerScroll: Equatable {
         let next = stops.nextPage(from: model.displayPage - 1, forward: true)
         return ScrollView(.horizontal, showsIndicators: false) {
             HStack {
-                Menu {
-                    Picker("PDF Rendering", selection: drawing ?? $standaloneBackend) {
-                        Text("Quartz").tag(PDFDrawingBackend.quartz)
-                        Text("MVG").tag(PDFDrawingBackend.mvg)
-                    }
-                } label: {
-                    Label(backend == .mvg ? "MVG" : "Quartz", systemImage: "display")
-                }
                 Menu {
                     Picker("Page Layout", selection: modeBinding ?? $standaloneMode) {
                         Text("Single Page").tag(PDFDisplayMode.singlePage)
@@ -828,7 +805,7 @@ private struct ViewerScroll: Equatable {
                         Menu {
                             if let recognize, revision.reader.allowsCopying {
                                 Button("Recognize page text", systemImage: "text.viewfinder") {
-                                    model.recognizePage(backend: backend, using: recognize)
+                                    model.recognizePage(using: recognize)
                                 }
                             }
                             Button("Resize Pages…", systemImage: "rectangle.expand.vertical") {

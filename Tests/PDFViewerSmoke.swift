@@ -42,13 +42,12 @@ private struct CommandKey: PreferenceKey {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 800),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let display = NSHostingView(rootView: viewer.drawingBackend(.constant(.quartz)))
+        let display = NSHostingView(rootView: viewer)
         window.contentView = display
         window.orderBack(nil)
         defer { window.close() }
-        var previous: [UInt8]?
-        for backend in [PDFDrawingBackend.quartz, .mvg, .quartz] {
-            display.rootView = viewer.drawingBackend(.constant(backend))
+        for width in [720, 640, 720] {
+            window.setContentSize(NSSize(width: width, height: 800))
             var displayed = false
             for _ in 0..<80 {
                 try await Task.sleep(for: .milliseconds(100))
@@ -57,23 +56,20 @@ private struct CommandKey: PreferenceKey {
                 guard let image = view.bitmapImageRepForCachingDisplay(in: area) else { continue }
                 view.cacheDisplay(in: area, to: image)
                 var ink = 0, paper = 0
-                var samples = [UInt8]()
                 for y in stride(from: 0, to: image.pixelsHigh, by: 6) {
                     for x in stride(from: 0, to: image.pixelsWide, by: 6) {
                         guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
-                        samples.append(UInt8(clamping: Int(c.redComponent * 255)))
                         if c.redComponent < 0.65 { ink += 1 }
                         if c.redComponent > 0.90 { paper += 1 }
                     }
                 }
-                if ink > 150 && paper > 500 && previous != samples {
-                    print(backend.rawValue, "window displayed", ink, paper)
-                    previous = samples
+                if ink > 150 && paper > 500 {
+                    print("Metal window displayed", width, ink, paper)
                     displayed = true
                     break
                 }
             }
-            guard displayed else { throw PDFUnsupported("no new page pixels after switching to " + backend.rawValue) }
+            guard displayed else { throw PDFUnsupported("no Metal page pixels after resize") }
         }
         try await verifyNarration(file, window: window)
         try await verifyLayouts(file, window: window)

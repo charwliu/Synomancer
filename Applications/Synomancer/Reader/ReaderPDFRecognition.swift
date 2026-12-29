@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFCore
+import class PDFRenderer.PDFMetalDocument
 import Vision
 
 struct ReaderPDFRecognizedLine: Codable, Equatable, Identifiable, Sendable {
@@ -432,7 +433,7 @@ enum ReaderPDFRecognition {
         let width = max(1, Int((sideways ? crop.height : crop.width) * scale))
         let height = max(1, Int((sideways ? crop.width : crop.height) * scale))
         let fullRaster = CGRect(x: 0, y: 0, width: width, height: height)
-        let pageToFull = page.getDrawingTransform(.cropBox, rect: fullRaster, rotate: 0, preserveAspectRatio: true)
+        let pageToFull = try PDFMetalDocument.bodyTransform(page, fitting: fullRaster)
         guard pageToFull.isInvertible else { throw ReaderFailure.unsupportedPDFEdit }
         let targetPixels = target.applying(pageToFull).intersection(fullRaster)
         guard !targetPixels.isEmpty, !targetPixels.isNull else { throw ReaderFailure.unsupportedPDFEdit }
@@ -459,7 +460,7 @@ enum ReaderPDFRecognition {
         surface.fill(geometry.pixels)
         surface.clip(to: geometry.clip)
         surface.concatenate(geometry.pageToBitmap)
-        surface.drawPDFPage(page)
+        try PDFMetalDocument.drawBody(page, in: surface)
         guard let bitmap = surface.makeImage() else { throw ReaderFailure.unsupportedPDFEdit }
         return PageImage(bitmap: bitmap, target: geometry.target, toPage: geometry.pageToBitmap.inverted())
     }

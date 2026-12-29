@@ -13,7 +13,6 @@
         let reader: PDFView
         let source: URL?
         let marks: (PDFPage) -> [PDFAnnotation]
-        let useQuartz: () -> Void
         @Environment(\.displayScale) private var scale
         @State private var renderer: PDFMetalDocument?
         @State private var frame: Frame?
@@ -176,7 +175,6 @@
                 if let failure {
                     VStack {
                         Text(verbatim: failure)
-                        Button("Quartz", action: useQuartz)
                     }.padding().background(.regularMaterial).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }

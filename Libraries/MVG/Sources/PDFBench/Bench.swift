@@ -4,6 +4,7 @@ import PDFKit
 import PDFRenderer
 
 @main struct Bench {
+    private enum Comparison: String { case quartz, mvg }
     static func now() -> Double { Double(DispatchTime.now().uptimeNanoseconds) / 1e6 }
     static func quartz(_ page: CGPDFPage, _ geometry: PageGeometry, _ w: Int, _ h: Int) throws -> Data {
         var bytes = Data(count: w * h * 4)
@@ -25,7 +26,7 @@ import PDFRenderer
     }
     static func main() async throws {
         let args = CommandLine.arguments
-        guard args.count == 6, let backend = PDFDrawingBackend(rawValue: args[1]), let scale = Double(args[3]),
+        guard args.count == 6, let backend = Comparison(rawValue: args[1]), let scale = Double(args[3]),
             (0.25...4).contains(scale)
         else {
             throw PDFUnsupported("PDFBench quartz|mvg file scale pages output-directory")

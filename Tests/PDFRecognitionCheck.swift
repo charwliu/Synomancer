@@ -64,11 +64,11 @@ enum ReaderFailure: Error { case unsupportedPDFEdit }
             let marked = try scanFixture(secret: true)
             let before = try await ReaderPDFRecognition.recognizeForViewer(scanInput(marked))
             guard before.contains(where: { $0.text.contains("SECRET") }) else { throw PDFUnsupported("missing control") }
-            for backend in [PDFDrawingBackend.mvg, .quartz] {
+            for native in [true, false] {
                 let copy = try PDFRedactedCopy(source: marked, pageCount: 1,
                     regions: [1: [CGRect(x: 20, y: 5, width: 340, height: 83)]],
-                    style: .blackout, resolution: backend == .mvg ? .native : .dpi300)
-                let bytes = try await copy.searchableData(backend: backend) { input in
+                    style: .blackout, resolution: native ? .native : .dpi300)
+                let bytes = try await copy.searchableData() { input in
                     let lines = try await ReaderPDFRecognition.recognizeForViewer(input)
                     guard input.words.isEmpty, !lines.contains(where: { $0.text.contains("SECRET") }) else {
                         throw PDFUnsupported("unsanitized OCR input")
@@ -76,7 +76,7 @@ enum ReaderFailure: Error { case unsupportedPDFEdit }
                     return lines + [PDFOCRLine(text: "REJECT", start: CGPoint(x: 0, y: 91),
                                                 end: CGPoint(x: 400, y: 90), height: 20)]
                 }
-                let path = URL(fileURLWithPath: output).appendingPathComponent("redacted-ocr-\(backend.rawValue).pdf")
+                let path = URL(fileURLWithPath: output).appendingPathComponent("redacted-ocr-\(native ? "native" : "300dpi").pdf")
                 try bytes.write(to: path, options: .atomic)
                 let saved = try Data(contentsOf: path)
                 let reader = try PDFReadingDocument(data: saved)
@@ -86,7 +86,7 @@ enum ReaderFailure: Error { case unsupportedPDFEdit }
                       try await reader.find("REJECT").isEmpty, reopened.words.map(\.text) == ["RAVEN"],
                       let first = reopened.image.dataProvider?.data, let second = clean.image.dataProvider?.data,
                       first as Data == second as Data else { throw PDFUnsupported("redaction OCR round trip") }
-                print("Verified searchable redaction, filtered overlap and identical pixels", backend)
+                print("Verified searchable redaction, filtered overlap and identical pixels", native)
             }
             let original = try scanFixture()
             let input = try await scanInput(original)

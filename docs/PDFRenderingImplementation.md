@@ -1,6 +1,6 @@
 # PDF 渲染 v1.0 实现与 v1.1 呈现调度验证
 
-macOS 和 iPad 应用使用 PDFCore、PDFRenderer 和 PDFViewer。阅读器默认使用 Quartz，可手动切换到 MVG。宿主接入方式与验证命令见[独立阅读器接口](PDFSwiftAPI.md#宿主集成)。
+macOS 和 iPad 应用使用 PDFCore、PDFRenderer 和 PDFViewer。阅读器统一使用 MVG Metal 绘页，Quartz 仅用于基准对照和下文的旧版流程。宿主接入方式与验证命令见[独立阅读器接口](PDFSwiftAPI.md#宿主集成)。
 
 下文记录旧版 PDFKit 视图及其对照测试，保留[冻结设计](Product%20Design.md#pdf-统一渲染与翻页设计)和[验收表](Product%20Design.md#pdf-渲染验收)供历史性能对比。
 

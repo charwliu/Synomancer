@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import PDFKit
 import struct PDFCore.PDFRedactedCopy
+import class PDFRenderer.PDFMetalDocument
 
 extension ReaderPDFPageContent.Region {
     func clipped(to page: PDFPage) throws -> CGRect {

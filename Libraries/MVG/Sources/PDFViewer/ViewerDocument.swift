@@ -1,7 +1,6 @@
 import PDFRenderer
 import Foundation
 import ImageIO
-import os
 @_spi(PDFRendering) import PDFCore
 import SwiftUI
 import UniformTypeIdentifiers
@@ -147,47 +146,31 @@ struct ViewerRevision: Sendable {
             copy: PDFCopy(bytes), canUndo: canUndo, canRedo: canRedo)
     }
 
-    func ocrInput(page: Int, backend: PDFDrawingBackend = .mvg) async throws -> PDFOCRInput {
+    func ocrInput(page: Int) async throws -> PDFOCRInput {
         guard editor != nil, reader.allowsCopying else { throw PDFUnsupported("OCR permissions") }
         let geometry = try await reader.geometry(page)
         let size = geometry.size
         let width = size.width * min(4, 2600 / max(size.width, size.height))
         let words = try await reader.words(page)
-        let bitmap = try await image(page, width: width, annotations: .omitted, backend: backend)
+        let bitmap = try await image(page, width: width, annotations: .omitted)
         return PDFOCRInput(page: page, image: bitmap, geometry: geometry, words: words)
     }
 
-    private static let displayLog = Logger(subsystem: "Synomancer", category: "PDFViewer")
-
-    // Only interactive pages and thumbnails may retry. Keep OCR, print,
-    // export and explicit backend comparisons on their requested renderer.
-    func displayImage(_ number: Int, width: CGFloat, displayScale: CGFloat = 1, backend: PDFDrawingBackend = .mvg) async throws
-        -> (image: CGImage, backend: PDFDrawingBackend) {
+    func displayImage(_ number: Int, width: CGFloat, displayScale: CGFloat = 1) async throws -> CGImage {
         try Task.checkCancellation()
         guard number > 0, number <= sizes.count, width.isFinite, width > 0, displayScale.isFinite, displayScale > 0 else {
             throw PDFUnsupported("display page or width")
         }
-        do {
-            let page = try await image(number, width: width, backend: backend, displayScale: displayScale)
-            try Task.checkCancellation()
-            return (page, backend)
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            try Task.checkCancellation()
-            guard backend == .mvg else { throw error }
-            Self.displayLog.notice("MVG page \(number) retrying with Quartz: \(String(describing: error), privacy: .private)")
-            let page = try await image(number, width: width, backend: .quartz, displayScale: displayScale)
-            try Task.checkCancellation()
-            return (page, .quartz)
-        }
+        let page = try await image(number, width: width, displayScale: displayScale)
+        try Task.checkCancellation()
+        return page
     }
 
     func image(_ number: Int, width: CGFloat, annotations: AnnotationMode = .screen,
-               backend: PDFDrawingBackend = .mvg, displayScale: CGFloat? = nil) async throws -> CGImage {
+               displayScale: CGFloat? = nil) async throws -> CGImage {
         guard (1...sizes.count).contains(number) else { throw PDFUnsupported("page index") }
         return try await renderer.pageImage(page: number, width: width, size: sizes[number - 1],
-                                            annotations: annotations, quartzSource: backend == .quartz ? copy.data : nil,
+                                            annotations: annotations,
                                             displayScale: displayScale)
     }
 }
@@ -376,11 +359,11 @@ struct ViewerRevision: Sendable {
         }
     }
 
-    func recognizePage(backend: PDFDrawingBackend = .mvg, using recognize: @escaping PDFViewerRecognition) {
+    func recognizePage(using recognize: @escaping PDFViewerRecognition) {
         guard let revision = current else { return }
         let page = displayPage
         change { editor, id in
-            let lines = try await recognize(revision.ocrInput(page: page, backend: backend))
+            let lines = try await recognize(revision.ocrInput(page: page))
             guard !lines.isEmpty else { throw PDFUnsupported("No new text detected") }
             try await editor.addOCR(lines, page: page, expected: id)
         }

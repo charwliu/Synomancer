@@ -43,7 +43,6 @@ struct ViewerFrames: PreferenceKey {
 }
 
 struct ViewerPage: View {
-    @Environment(\.viewerDrawingBackend) private var backend
     let model: ViewerModel
     let revision: ViewerRevision
     let page: Int
@@ -95,7 +94,6 @@ struct ViewerPage: View {
 
     private var factor: CGFloat { width / revision.sizes[page - 1].width }
     private struct Key: Hashable {
-        let backend: PDFDrawingBackend
         let id: UUID
         let width: CGFloat
         let scale: CGFloat
@@ -265,14 +263,14 @@ struct ViewerPage: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Page \(page)"))
         .accessibilityValue(Text(text?.text ?? ""))
-        .task(id: Key(backend: backend, id: revision.id, width: width, scale: displayScale)) {
+        .task(id: Key(id: revision.id, width: width, scale: displayScale)) {
             error = nil
             if revision.reader.usesZoomLayers {
                 annotations = []
                 text = nil
             } else if text?.size != revision.sizes[page - 1] { text = nil }
             do {
-                let rendered = try await revision.displayImage(page, width: width * displayScale, displayScale: displayScale, backend: backend).image
+                let rendered = try await revision.displayImage(page, width: width * displayScale, displayScale: displayScale)
                 try Task.checkCancellation()
                 image = rendered
             } catch is CancellationError { return } catch {

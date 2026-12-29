@@ -8,8 +8,6 @@ import GraphicsCoreCG
 @_exported import PDFCore
 @_spi(PDFRendering) import PDFCore
 
-public enum PDFDrawingBackend: String, Sendable { case quartz, mvg }
-
 /// One immutable document revision per renderer. Page numbers start at one.
 public actor PDFMetalDocument {
     // Device discovery is serialized on a background worker, never under
@@ -41,7 +39,7 @@ public actor PDFMetalDocument {
         }
     }
 
-    /// Start at backend selection, before PDFKit opens the file. Only one
+    /// Start before opening the PDF in the reader. Only one
     /// unclaimed renderer may be retained. It has no document or page data.
     public static func prewarm() {
         standby.withLock { if $0 == nil { $0 = makeDriver() } }
@@ -154,7 +152,7 @@ public actor PDFMetalDocument {
             if current != 1 { try await driverTask.value.releasePageResources() }
             try Task.checkCancellation()
             let list = try autoreleasepool {
-                try record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
+                try Self.record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
                                        annotations: annotations, displayZoom: zoom), pixels: pixels)
             }
             try Task.checkCancellation()
@@ -184,7 +182,7 @@ public actor PDFMetalDocument {
 
     // Adjacent antialiased image edges leave a line of paper visible. Only snap
     // complete image mosaics, preserving fractional placement in mixed artwork.
-    private func mosaicGrid(_ program: PageProgram, pixels: CGSize) throws -> CGSize? {
+    private static func mosaicGrid(_ program: PageProgram, pixels: CGSize) throws -> CGSize? {
         let size = program.geometry.size
         let scale = CGSize(width: pixels.width / size.width, height: pixels.height / size.height)
         var tiles = [CGRect]()
@@ -219,7 +217,7 @@ public actor PDFMetalDocument {
 
     // An MVG clip has its own transparent intermediate surface. Keep the
     // backdrop outside that surface when a PDF blend needs to see it.
-    private func orderedClips(_ input: [PageCommand]) throws -> [PageCommand] {
+    private static func orderedClips(_ input: [PageCommand]) throws -> [PageCommand] {
         guard input.contains(where: {
             if case .beginTransparency(_, let mode) = $0 { return mode != .normal }
             return false
@@ -269,12 +267,12 @@ public actor PDFMetalDocument {
         return result
     }
 
-    private func record(_ program: PageProgram, pixels: CGSize) throws -> DisplayList {
+    private static func record(_ program: PageProgram, pixels: CGSize, opaque: Bool = true) throws -> DisplayList {
         let rect = CGRect(origin: .zero, size: program.geometry.size)
         let recorder = try MVGRecorder(bounds: GraphicsCG.rect(rect), resources: program.resources)
         let paper = try GraphicsCG.path(CGPath(rect: rect, transform: nil))
         try recorder.clip(paper, rule: .nonZero)
-        try recorder.draw(path: paper, paint: Paint(fill: .solid(SRGBA(1, 1, 1))))
+        if opaque { try recorder.draw(path: paper, paint: Paint(fill: .solid(SRGBA(1, 1, 1)))) }
         // A single mask list can be invoked repeatedly by another mask.
         // Bound the expanded work before allocating any effect surfaces.
         var costs = [Int]()
@@ -316,7 +314,7 @@ public actor PDFMetalDocument {
                           grid: mosaicGrid(program, pixels: pixels))
     }
 
-    private func replay(_ commands: [PageCommand], _ program: PageProgram, _ pixels: CGSize,
+    private static func replay(_ commands: [PageCommand], _ program: PageProgram, _ pixels: CGSize,
                         _ root: MVGRecorder, _ masks: [DisplayList], grid: CGSize?) throws -> DisplayList {
         let rect = CGRect(origin: .zero, size: program.geometry.size)
         var recorder = root
@@ -450,8 +448,50 @@ public actor PDFMetalDocument {
 public typealias PDFReplayTile = RenderedTile
 
 extension PDFMetalDocument {
+    private static let bitmapDriver = Result { try MVGRenderer() }
+
+    /// Fit the rotated crop box into a bottom-left bitmap destination.
+    public static func bodyTransform(_ page: CGPDFPage, fitting rect: CGRect) throws -> CGAffineTransform {
+        let geometry = try PageGeometry(page)
+        let scale = min(rect.width / geometry.size.width, rect.height / geometry.size.height)
+        guard scale.isFinite, scale > 0 else { throw PDFUnsupported("page destination") }
+        return geometry.userToPage.concatenating(CGAffineTransform(
+            a: scale, b: 0, c: 0, d: -scale,
+            tx: rect.midX - geometry.size.width * scale / 2,
+            ty: rect.midY + geometry.size.height * scale / 2))
+    }
+
+    /// Synchronous cover and OCR clients supply a destination in PDF user space.
+    /// The context receives only the Metal result. It never interprets PDF operators.
+    public static func drawBody(_ page: CGPDFPage, in context: CGContext, opaque: Bool = true) throws {
+        try Task.checkCancellation()
+        let geometry = try PageGeometry(page)
+        let transform = context.ctm
+        let frame = geometry.userBounds.applying(transform).integral
+        guard transform.a * transform.d != transform.b * transform.c else { throw PDFUnsupported("page transform") }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.concatenate(transform.inverted())
+        let target = frame.intersection(context.boundingBoxOfClipPath.integral)
+        guard !target.isEmpty else { return }
+        guard let w = Int(exactly: target.width), let h = Int(exactly: target.height),
+              w > 0, h > 0, w <= 8192, h <= 8192, w * h <= 16_000_000,
+              max(frame.width, frame.height) < 1e7 else { throw PDFUnsupported("bitmap dimensions") }
+        let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -target.minX, ty: target.maxY)
+        let matrix = geometry.userToPage.inverted().concatenating(transform).concatenating(flip)
+        let request = try RenderRequest.pdfPage(pageToPixels: GraphicsCG.transform(matrix),
+            region: PixelRegion(x: 0, y: 0, width: w, height: h))
+        let program = try PageProgram(page: page, geometry: geometry, cache: PageFontCache(),
+                                      pixels: frame.size, annotations: .omitted)
+        let list = try record(program, pixels: frame.size, opaque: opaque)
+        let tile = try bitmapDriver.get().bitmapTile(list, request: request, scratchBytes: 128 << 20)
+        try Task.checkCancellation()
+        context.interpolationQuality = .none
+        context.draw(try snapshot(tile, width: w, height: h), in: target)
+    }
+
     package func pageImage(page number: Int, width: CGFloat, size: CGSize, annotations: AnnotationMode,
-                           quartzSource: Data? = nil, displayScale: CGFloat? = nil) async throws -> CGImage {
+                           displayScale: CGFloat? = nil) async throws -> CGImage {
         try Task.checkCancellation()
         guard width.isFinite, width > 0 else { throw PDFUnsupported("image width") }
         let scale = min(
@@ -461,41 +501,36 @@ extension PDFMetalDocument {
         let h = max(1, Int((size.height * scale).rounded(rounding)))
         let pixels = CGSize(width: w, height: h)
         return try await pageRegion(page: number, size: size, pixels: pixels,
-            region: CGRect(origin: .zero, size: pixels), annotations: annotations, quartzSource: quartzSource,
+            region: CGRect(origin: .zero, size: pixels), annotations: annotations,
             displayZoom: displayScale.map { width / $0 / size.width })
     }
 
     package func pageRegion(page number: Int, size: CGSize, pixels full: CGSize, region: CGRect,
-                            annotations: AnnotationMode, quartzSource: Data? = nil, displayZoom: CGFloat? = nil) async throws -> CGImage {
+                            annotations: AnnotationMode, displayZoom: CGFloat? = nil) async throws -> CGImage {
         try Task.checkCancellation()
         guard full.width > 0, full.height > 0, max(full.width, full.height) < 1e7,
               size.width > 0, size.height > 0, !region.isEmpty, region == region.integral,
               CGRect(origin: .zero, size: full).contains(region), region.width * region.height <= 16_000_000,
               region.width <= 8192, region.height <= 8192 else { throw PDFUnsupported("preview pixel region") }
         let w = Int(region.width), h = Int(region.height)
-        if let quartzSource {
-            guard let page = document.page(at: number), let rgb = CGColorSpace(name: CGColorSpace.sRGB),
-                  let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
-                                          space: rgb, bitmapInfo: CGBitmapInfo.byteOrder32Little.rawValue |
-                                              CGImageAlphaInfo.premultipliedFirst.rawValue) else {
-                throw PDFUnsupported("Quartz bitmap")
-            }
-            context.setFillColor(red: 1, green: 1, blue: 1, alpha: 1)
-            context.fill(CGRect(x: 0, y: 0, width: w, height: h))
-            context.translateBy(x: 0, y: CGFloat(h))
-            context.scaleBy(x: 1, y: -1)
-            context.translateBy(x: -region.minX, y: -region.minY)
-            context.scaleBy(x: full.width / size.width, y: full.height / size.height)
-            context.concatenate(try PageGeometry(page).userToPage)
-            try drawQuartzPage(number, bytes: quartzSource, document: document, in: context, annotations: annotations,
-                               displayZoom: displayZoom)
-            try Task.checkCancellation()
-            guard let image = context.makeImage() else { throw PDFUnsupported("Quartz pixels") }
-            return image
-        }
         let tile = try await render(page: number, pixels: full, region: region, annotations: annotations,
                                     displayZoom: displayZoom)
         try Task.checkCancellation()
+        return try Self.snapshot(tile, width: w, height: h)
+    }
+
+    private static func snapshot(_ tile: RenderedTile, width w: Int, height h: Int) throws -> CGImage {
+        // Prepared page targets use BGRA. The bitmap path can return RGBA
+        // directly when the scene does not need a text pass.
+        let format: CGBitmapInfo
+        switch tile.texture.pixelFormat {
+        case .bgra8Unorm:
+            format = [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)]
+        case .rgba8Unorm:
+            format = [.byteOrder32Big, CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)]
+        default:
+            throw PDFUnsupported("display pixel format")
+        }
         var pixels = Data(count: w * h * 4)
         pixels.withUnsafeMutableBytes { raw in
             tile.texture.getBytes(
@@ -505,11 +540,20 @@ extension PDFMetalDocument {
             let image = CGImage(
                 width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
                 space: rgb,
-                bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue)],
+                bitmapInfo: format,
                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         else {
             throw PDFUnsupported("display pixels")
         }
         return image
+    }
+}
+
+extension PDFRedactedCopy {
+    /// Native copies keep vector content. Explicit DPI copies render each tile through Metal.
+    public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style,
+                resolution: Resolution) throws {
+        try self.init(source: source, pageCount: pageCount, regions: regions, style: style,
+                      resolution: resolution, renderBody: { try PDFMetalDocument.drawBody($0, in: $1) })
     }
 }

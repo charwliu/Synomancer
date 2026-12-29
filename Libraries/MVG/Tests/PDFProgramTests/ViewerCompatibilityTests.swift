@@ -5,6 +5,38 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class ViewerCompatibilityTests: XCTestCase {
+    func testMetalCoverAndOCRRespectClipAndRotation() async throws {
+        for angle in [0, 90, 180, 270] {
+            let data = fixture("1 0 0 rg 12 20 9 14 re f 0 0 1 rg 46 24 20 35 re f", rotation: angle)
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let page = try XCTUnwrap(doc.page(at: 1))
+            let size = try PageGeometry(page).size
+            let bounds = CGRect(x: 0, y: 0, width: size.width * 3, height: size.height * 3)
+            let width = Int(bounds.width), height = Int(bounds.height)
+            let reference = try await PDFMetalDocument(data: data).pageImage(page: 1, width: bounds.width)
+            let pixels = try XCTUnwrap(reference.dataProvider?.data) as Data
+            for rect in [bounds, bounds.insetBy(dx: 21, dy: 33)] {
+                let context = try XCTUnwrap(CGContext(data: nil, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue))
+                context.clip(to: rect)
+                context.concatenate(try PDFMetalDocument.bodyTransform(page, fitting: bounds))
+                try PDFMetalDocument.drawBody(page, in: context, opaque: false)
+                let transparent = Data(bytes: context.data!, count: width * height * 4)
+                XCTAssertEqual(transparent[3], 0)
+                XCTAssertTrue(stride(from: 3, to: transparent.count, by: 4).contains { transparent[$0] == 255 })
+                try PDFMetalDocument.drawBody(page, in: context)
+                let actual = Data(bytes: context.data!, count: width * height * 4)
+                var expected = Data(count: actual.count)
+                for y in Int(bounds.height - rect.maxY)..<Int(bounds.height - rect.minY) {
+                    let span = (y * width + Int(rect.minX)) * 4..<(y * width + Int(rect.maxX)) * 4
+                    expected[span] = pixels[span]
+                }
+                XCTAssertEqual(actual, expected, "rotation \(angle), crop \(rect)")
+            }
+        }
+    }
+
     private func document(knockout: Bool = false, translucent: Bool = false, stroke: Bool = false, hairline: Bool = false,
                           multiply: Bool = false) async throws -> ViewerRevision {
         let flags = knockout ? "/K true" : ""
@@ -20,10 +52,10 @@ final class ViewerCompatibilityTests: XCTestCase {
 
     func testRGBTransparencyStaysOnMetal() async throws {
         let viewer = try await document()
-        let strict = try await viewer.image(1, width: 240, backend: .mvg)
+        let strict = try await viewer.image(1, width: 240)
         let display = try await viewer.displayImage(1, width: 240)
-        XCTAssertEqual(display.backend, .mvg)
-        let pixels = try XCTUnwrap(display.image.dataProvider?.data) as Data
+        XCTAssertGreaterThan(display.width, 0)
+        let pixels = try XCTUnwrap(display.dataProvider?.data) as Data
         XCTAssertEqual(pixels, try XCTUnwrap(strict.dataProvider?.data) as Data)
         XCTAssertTrue(pixels.contains(0))
         XCTAssertTrue(pixels.contains(255))
@@ -32,24 +64,24 @@ final class ViewerCompatibilityTests: XCTestCase {
     func testOpaqueKnockoutStaysOnMetal() async throws {
         let viewer = try await document(knockout: true)
         let display = try await viewer.displayImage(1, width: 240)
-        let reference = try await viewer.displayImage(1, width: 240, backend: .quartz)
-        XCTAssertEqual(display.backend, .mvg)
-        XCTAssertEqual(try XCTUnwrap(display.image.dataProvider?.data) as Data,
-                       try XCTUnwrap(reference.image.dataProvider?.data) as Data)
+        let reference = try viewer.referenceImage(1, width: 240)
+        XCTAssertGreaterThan(display.width, 0)
+        XCTAssertEqual(try XCTUnwrap(display.dataProvider?.data) as Data,
+                       try XCTUnwrap(reference.dataProvider?.data) as Data)
     }
 
     func testTranslucentKnockoutStaysOnMetal() async throws {
         let thin = try await document(knockout: true, translucent: true, stroke: true, hairline: true)
         let thinImage = try await thin.displayImage(1, width: 240)
-        XCTAssertEqual(thinImage.backend, .mvg)
+        XCTAssertGreaterThan(thinImage.width, 0)
         let stroked = try await document(knockout: true, translucent: true, stroke: true)
         let painted = try await stroked.displayImage(1, width: 240)
-        XCTAssertEqual(painted.backend, .mvg)
+        XCTAssertGreaterThan(painted.width, 0)
         let viewer = try await document(knockout: true, translucent: true)
         let display = try await viewer.displayImage(1, width: 240)
-        XCTAssertEqual(display.backend, .mvg)
-        let pixels = try XCTUnwrap(display.image.dataProvider?.data) as Data
-        let y = 105 * display.image.bytesPerRow
+        XCTAssertGreaterThan(display.width, 0)
+        let pixels = try XCTUnwrap(display.dataProvider?.data) as Data
+        let y = 105 * display.bytesPerRow
         // Red over black inside the overlap must match red over bare paper.
         XCTAssertEqual(pixels[(y + 81 * 4)..<(y + 82 * 4)], pixels[(y + 111 * 4)..<(y + 112 * 4)])
     }
@@ -57,10 +89,10 @@ final class ViewerCompatibilityTests: XCTestCase {
     func testIsolatedKnockoutMultiplyStaysOnMetal() async throws {
         let viewer = try await document(knockout: true, translucent: true, multiply: true)
         let normal = try await document(knockout: true, translucent: true)
-        let reference = try await normal.image(1, width: 240, backend: .mvg)
+        let reference = try await normal.image(1, width: 240)
         let result = try await viewer.displayImage(1, width: 240)
-        XCTAssertEqual(result.backend, .mvg)
-        XCTAssertEqual(try XCTUnwrap(result.image.dataProvider?.data) as Data,
+        XCTAssertGreaterThan(result.width, 0)
+        XCTAssertEqual(try XCTUnwrap(result.dataProvider?.data) as Data,
                        try XCTUnwrap(reference.dataProvider?.data) as Data)
     }
 
@@ -87,29 +119,22 @@ final class ViewerCompatibilityTests: XCTestCase {
     func testExternalKnockoutBackdropStaysOnMetal() async throws {
         let viewer = try await externalKnockout(groupBlend: false)
         let result = try await viewer.displayImage(1, width: 240)
-        XCTAssertEqual(result.backend, .mvg)
-        let pixels = try XCTUnwrap(result.image.dataProvider?.data) as Data
-        let offset = 105 * result.image.bytesPerRow + 81 * 4
+        XCTAssertGreaterThan(result.width, 0)
+        let pixels = try XCTUnwrap(result.dataProvider?.data) as Data
+        let offset = 105 * result.bytesPerRow + 81 * 4
         XCTAssertEqual(Array(pixels[offset..<(offset + 3)]), [0, 0, 0])
     }
 
-    func testCompatibilityIsLimitedToOnePage() async throws {
+    func testUnsupportedPageDoesNotRetryOrBlockNextPage() async throws {
         let viewer = try await externalKnockout(groupBlend: true)
-        let expected = try await viewer.displayImage(1, width: 240, backend: .quartz)
-        let started = await viewer.renderer.startedMetal
-        XCTAssertFalse(started)
         do {
-            _ = try await viewer.image(1, width: 240, backend: .mvg)
-            XCTFail("The strict renderer must report an unsupported knockout group")
+            _ = try await viewer.displayImage(1, width: 240)
+            XCTFail("Unsupported content must not trigger a system renderer")
         } catch is PDFUnsupported {}
-        let first = try await viewer.displayImage(1, width: 240)
-        XCTAssertEqual(first.backend, .quartz)
-        let pixels = try XCTUnwrap(first.image.dataProvider?.data) as Data
-        XCTAssertEqual(pixels, try XCTUnwrap(expected.image.dataProvider?.data) as Data)
-        XCTAssertTrue(pixels.contains(0))
-        XCTAssertTrue(pixels.contains(255))
         let second = try await viewer.displayImage(2, width: 240)
-        XCTAssertEqual(second.backend, .mvg)
+        XCTAssertTrue((try XCTUnwrap(second.dataProvider?.data) as Data).contains(0))
+        let started = await viewer.renderer.startedMetal
+        XCTAssertTrue(started)
     }
 
     func testInvalidAndCancelledDisplayRequestsAreNotRetried() async throws {
@@ -143,12 +168,12 @@ final class ViewerCompatibilityTests: XCTestCase {
                 password: nil)
             for zoom in [CGFloat(1), 2] {
                 let display = try await viewer.displayImage(1, width: viewer.sizes[0].width * zoom * 2, displayScale: 2)
-                XCTAssertEqual(display.backend, .mvg)
-                let image = display.image
-                let reference = try await viewer.displayImage(1, width: viewer.sizes[0].width * zoom * 2,
-                                                              displayScale: 2, backend: .quartz)
+                XCTAssertGreaterThan(display.width, 0)
+                let image = display
+                let reference = try viewer.referenceImage(1, width: viewer.sizes[0].width * zoom * 2,
+                                                              displayScale: 2)
                 XCTAssertEqual(try XCTUnwrap(image.dataProvider?.data) as Data,
-                               try XCTUnwrap(reference.image.dataProvider?.data) as Data)
+                               try XCTUnwrap(reference.dataProvider?.data) as Data)
                 let pixels = try XCTUnwrap(image.dataProvider?.data)
                 let data = try XCTUnwrap(CFDataGetBytePtr(pixels))
                 var ink = CGRect.null
@@ -175,8 +200,8 @@ final class ViewerCompatibilityTests: XCTestCase {
                 // then 1x on a 2x screen. Repeat to catch stale prepared scenes.
                 for scale in [CGFloat(1), 2, 1] {
                     let display = try await viewer.displayImage(1, width: 120, displayScale: scale)
-                    XCTAssertEqual(display.backend, .mvg)
-                    let image = display.image
+                    XCTAssertGreaterThan(display.width, 0)
+                    let image = display
                     let data = try XCTUnwrap(image.dataProvider?.data) as Data
                     let factor = flags & 8 == 0 ? 2 : Int(scale)
                     let expected = flags & 16 == 0
@@ -189,8 +214,8 @@ final class ViewerCompatibilityTests: XCTestCase {
                         }
                     }
                     XCTAssertEqual(ink, expected, "flags \(flags), scale \(scale), \(appearance)")
-                    let quartz = try await viewer.displayImage(1, width: 120, displayScale: scale, backend: .quartz)
-                    XCTAssertEqual(data, try XCTUnwrap(quartz.image.dataProvider?.data) as Data)
+                    let quartz = try viewer.referenceImage(1, width: 120, displayScale: scale)
+                    XCTAssertEqual(data, try XCTUnwrap(quartz.dataProvider?.data) as Data)
                 }
             }
         }

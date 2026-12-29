@@ -9,6 +9,12 @@ if (( ${#files[@]} == 0 )); then
     exit 1
 fi
 pkg=Libraries/MVG
+if grep -En 'drawPDFPage|PDFDrawingBackend|[.]quartz' "$pkg"/Sources/{PDFRenderer,PDFViewer}/*.swift \
+    Applications/Synomancer/Reader/{ReaderLibrary,ReaderPDFRecognition,ReaderPDFContentWriter}.swift \
+    Libraries/PDF/Sources/PDFCore/Redaction.swift; then
+    echo "Unexpected Quartz page rendering in the Metal reader" >&2
+    exit 1
+fi
 if [[ -z ${SYNOMANCER_QA_DIR:-} ]]; then
     exec python3 Scripts/build.py pdf "$@"
 fi
@@ -65,7 +71,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
     Applications/Synomancer/Reader/{ReaderPDFBodyText,ReaderPDFContentWriter,ReaderPDFRecognition,ReaderPDFTranslation,ReaderTranslationText}.swift \
     Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
     Tests/{PDFLibraryMarksCheck,PDFContentWriterCheck}.swift "$out"/lib{SwiftText,BookCompression}.a \
-    "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFLibraryMarksCheck"
+    "${core[@]}" "$bin"/{MVG,PDFRenderer}.o -lc++ -licucore -lz -o "$bin/PDFLibraryMarksCheck"
 # One Swift caller compiled against the SDK and the independent module.
 xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
     Tests/PDFAPIClient.swift -o "$bin/PDFKitReference"

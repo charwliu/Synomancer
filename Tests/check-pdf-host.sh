@@ -61,6 +61,8 @@ for filelist in sys.argv[2:]:
         source = path.read_text()
         if re.search(r"\bimport\s+(?:(?:class|struct|enum|protocol|func|var|let|typealias)\s+)?PDFKit\b", source):
             sys.exit(f"Unexpected PDFKit import in {path}")
+        if re.search(r"\b(?:drawPDFPage|PDFDrawingBackend|drawQuartzPage)\b|reader\.pdf\.drawingBackend", source):
+            sys.exit(f"Unexpected Quartz PDF rendering in {path}")
         if path.name == "ReaderBookView.swift" and re.search(r"\bPDFViewer\s*\(", source):
             viewer = True
     if not viewer:

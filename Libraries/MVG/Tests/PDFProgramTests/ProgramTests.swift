@@ -917,7 +917,7 @@ final class ProgramTests: XCTestCase {
                 fixture("14 20 12 12 re f 14 40 12 12 re f", rotation: rotation)))
             let paper = try await ViewerRevision.load(PDFEditingDocument(data:
                 fixture("35 20 12 12 re f 35 40 12 12 re f", rotation: rotation)))
-            for backend in [PDFDrawingBackend.mvg, .quartz] {
+            for backend in [PDFReferenceBackend.mvg, .quartz] {
                 let width: CGFloat = rotation % 180 == 0 ? 240 : 180
                 let view = try await revision.image(1, width: width, backend: backend)
                 let printImage = try await revision.image(1, width: width, annotations: .print, backend: backend)
@@ -1098,7 +1098,7 @@ final class ProgramTests: XCTestCase {
 
     @MainActor func testZoomLayerAnnotationPixels() async throws {
         let revision = try await ViewerRevision.load(PDFEditingDocument(data: zoomLayers()))
-        for backend in [PDFDrawingBackend.mvg, .quartz] {
+        for backend in [PDFReferenceBackend.mvg, .quartz] {
             for (scale, printing) in [(4, false), (2, false), (4, false), (2, true)] {
                 let image = try await revision.image(1, width: 320, annotations: printing ? .print : .screen,
                                                      backend: backend, displayScale: CGFloat(scale))
@@ -5648,7 +5648,7 @@ final class ProgramTests: XCTestCase {
             let moved = try XCTUnwrap(newMarks.first).bounds
             XCTAssertEqual(moved, bounds.applying(fit))
             let revision = try await ViewerRevision.load(editor)
-            for backend in [PDFDrawingBackend.quartz, .mvg] {
+            for backend in [PDFReferenceBackend.quartz, .mvg] {
                 let image = try await revision.image(1, width: 200, backend: backend)
                 let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
                 let margin = rotation % 180 == 0 ? 10 * image.bytesPerRow + 400 : 100 * image.bytesPerRow + 40
@@ -5967,7 +5967,7 @@ final class ProgramTests: XCTestCase {
         let actual = try await ViewerRevision.load(PDFEditingDocument(data: source))
         let expected = try await ViewerRevision.load(PDFEditingDocument(data: reference))
         func pixels(_ image: CGImage) throws -> Data { try XCTUnwrap(image.dataProvider?.data) as Data }
-        for backend in [PDFDrawingBackend.quartz, .mvg] {
+        for backend in [PDFReferenceBackend.quartz, .mvg] {
             let screen = try await actual.image(1, width: 240, backend: backend)
             let printed = try await actual.image(1, width: 240, annotations: .print, backend: backend)
             let plain = try await actual.image(1, width: 240, annotations: .omitted, backend: backend)
@@ -7838,7 +7838,7 @@ final class ProgramTests: XCTestCase {
                 XCTAssertEqual(b.bounds.minX - a.bounds.minX, selected ? delta.width : 0, accuracy: 0.001)
                 XCTAssertEqual(b.bounds.minY - a.bounds.minY, selected ? delta.height : 0, accuracy: 0.001)
             }
-            for backend in [PDFDrawingBackend.mvg, .quartz] {
+            for backend in [PDFReferenceBackend.mvg, .quartz] {
                 _ = try await reopened.image(1, width: 320, backend: backend)
             }
             await editor.undo()
@@ -7875,7 +7875,7 @@ final class ProgramTests: XCTestCase {
             }
             return boxes
         }
-        for backend in [PDFDrawingBackend.mvg, .quartz] {
+        for backend in [PDFReferenceBackend.mvg, .quartz] {
             let a = try await ink(original.image(1, width: 320, backend: backend))
             let b = try await ink(changed.image(1, width: 320, backend: backend))
             XCTAssertTrue(a.allSatisfy { !$0.isEmpty })
@@ -8034,7 +8034,7 @@ final class ProgramTests: XCTestCase {
         let removed = try await reopened.reader.find("Erase")
         XCTAssertEqual(hits.count, 1)
         XCTAssertEqual(removed.map(\.start.page), [2])
-        for backend in [PDFDrawingBackend.mvg, .quartz] {
+        for backend in [PDFReferenceBackend.mvg, .quartz] {
             _ = try await reopened.image(1, width: 320, backend: backend)
         }
         let first = try XCTUnwrap(new.first)
@@ -8076,7 +8076,7 @@ final class ProgramTests: XCTestCase {
                 })
                 let text = try await revision.reader.text(page)
                 XCTAssertTrue(text.text.contains(replacement))
-                for backend in [PDFDrawingBackend.quartz, .mvg] {
+                for backend in [PDFReferenceBackend.quartz, .mvg] {
                     _ = try await revision.image(page, width: 640, backend: backend)
                 }
                 XCTAssertEqual(try Data(contentsOf: file), original)
@@ -9555,8 +9555,7 @@ final class ProgramTests: XCTestCase {
                 let size = try program(data).geometry.size
                 let renderer = try PDFMetalDocument(data: data)
                 let metal = try await renderer.pageImage(page: 1, width: size.width * 3)
-                let quartz = try await renderer.pageImage(page: 1, width: size.width * 3, size: size,
-                                                          annotations: .screen, quartzSource: data)
+                let quartz = try referencePage(data, 1, width: size.width * 3, size: size, annotations: .screen)
                 let a = try XCTUnwrap(metal.dataProvider?.data) as Data
                 let b = try XCTUnwrap(quartz.dataProvider?.data) as Data
                 XCTAssertEqual(a.count, b.count)
@@ -11426,7 +11425,7 @@ final class ProgramTests: XCTestCase {
             let text = try PDFReadingSnapshot(data: source).text(1)
             XCTAssertEqual(text.text, "B")
             let revision = try await ViewerRevision.load(PDFEditingDocument(data: source))
-            for backend in [PDFDrawingBackend.quartz, .mvg] {
+            for backend in [PDFReferenceBackend.quartz, .mvg] {
                 let actual = try await revision.image(1, width: 320, backend: backend)
                 let reference = try await control.image(1, width: 320, backend: backend)
                 XCTAssertEqual(try pixels(actual), try pixels(reference), "\(mode) \(backend)")
@@ -11795,7 +11794,7 @@ extension ProgramTests {
         return try Data(contentsOf: url)
     }
 
-    @MainActor func testReadOnlyPreviewUsesQuartzWithoutMetalOrEditing() async throws {
+    @MainActor func testReadOnlyPreviewUsesMetalWithoutEditing() async throws {
         let bytes = fixture("0 g 20 20 20 20 re f",
                             annotation: "/Annots [<< /Subtype /Square /Rect [20 20 40 40] /F 2 >>]",
                             second: "0 g 20 20 20 20 re f")
@@ -11810,15 +11809,15 @@ extension ProgramTests {
         let printed = try await capturePrint(viewer)
         XCTAssertNil(printed.range(of: Data("/Subtype /Image".utf8)))
         XCTAssertEqual(try PDFReadingDocument(data: printed).count, 2)
-        let page = try await viewer.image(1, width: 240, backend: .quartz)
-        let next = try await viewer.image(2, width: 240, backend: .quartz)
+        let page = try await viewer.image(1, width: 240)
+        let next = try await viewer.image(2, width: 240)
         XCTAssertEqual(page.width, 240)
         XCTAssertEqual(next.width, 240)
         let started = await viewer.renderer.startedMetal
-        XCTAssertFalse(started)
+        XCTAssertTrue(started)
         for number in [0, 3] {
             do {
-                _ = try await viewer.image(number, width: 240, backend: .quartz)
+                _ = try await viewer.image(number, width: 240)
                 XCTFail("accepted invalid page")
             } catch is PDFUnsupported {}
         }
@@ -12096,12 +12095,12 @@ extension ProgramTests {
             let blocked = PDFOCRLine(text: "BLOCKED", start: CGPoint(x: mask.midX, y: mask.minY - 1),
                                      end: CGPoint(x: mask.midX, y: mask.maxY + 1), height: 4)
             do {
-                _ = try await copy.searchableData(backend: .quartz) { _ in [blocked] }
+                _ = try await copy.searchableData() { _ in [blocked] }
                 XCTFail("All recognized text intersects the mark")
             } catch {
                 XCTAssertTrue(String(describing: error).contains("No text recognized"))
             }
-            let bytes = try await copy.searchableData(backend: .mvg) { input in
+            let bytes = try await copy.searchableData() { input in
                 guard input.words.isEmpty else { throw PDFUnsupported("original text leaked") }
                 return [blocked, PDFOCRLine(text: "中文", start: CGPoint(x: 5, y: 3),
                                            end: CGPoint(x: 15, y: 3), height: 3)]
@@ -12117,20 +12116,18 @@ extension ProgramTests {
         let renderer = try PDFMetalDocument(data: data)
         let size = CGSize(width: 80, height: 60)
         let rect = CGRect(x: 37, y: 41, width: 230, height: 170)
-        for source in [data, nil] {
-            let page = try await renderer.pageImage(page: 1, width: 320, size: size,
-                                                     annotations: .omitted, quartzSource: source)
-            let tile = try await renderer.pageRegion(page: 1, size: size, pixels: CGSize(width: 320, height: 240),
-                                                     region: rect, annotations: .omitted, quartzSource: source)
-            let whole = try XCTUnwrap(page.dataProvider?.data) as Data
-            let part = try XCTUnwrap(tile.dataProvider?.data) as Data
-            XCTAssertEqual(tile.width, 230)
-            XCTAssertEqual(tile.height, 170)
-            for row in 0..<tile.height {
-                let start = (row + 41) * page.bytesPerRow + 37 * 4
-                let offset = row * tile.bytesPerRow
-                XCTAssertEqual(whole[start..<(start + 920)], part[offset..<(offset + 920)])
-            }
+        let page = try await renderer.pageImage(page: 1, width: 320, size: size,
+                                                 annotations: .omitted)
+        let tile = try await renderer.pageRegion(page: 1, size: size, pixels: CGSize(width: 320, height: 240),
+                                                 region: rect, annotations: .omitted)
+        let whole = try XCTUnwrap(page.dataProvider?.data) as Data
+        let part = try XCTUnwrap(tile.dataProvider?.data) as Data
+        XCTAssertEqual(tile.width, 230)
+        XCTAssertEqual(tile.height, 170)
+        for row in 0..<tile.height {
+            let start = (row + 41) * page.bytesPerRow + 37 * 4
+            let offset = row * tile.bytesPerRow
+            XCTAssertEqual(whole[start..<(start + 920)], part[offset..<(offset + 920)])
         }
     }
 
@@ -12366,7 +12363,7 @@ extension ProgramTests {
                     XCTAssertEqual(new.bounds.minX - old.bounds.minX, moved ? 4 : 0, accuracy: 0.001)
                     XCTAssertEqual(new.bounds.minY - old.bounds.minY, moved ? 2 : 0, accuracy: 0.001)
                 }
-                for backend in [PDFDrawingBackend.quartz, .mvg] {
+                for backend in [PDFReferenceBackend.quartz, .mvg] {
                     _ = try await revision.image(page, width: 640, backend: backend)
                 }
                 XCTAssertEqual(try Data(contentsOf: file), original)
@@ -12406,7 +12403,7 @@ extension ProgramTests {
             let item = try XCTUnwrap(actual.last)
             XCTAssertEqual(item.bounds.minX, 36, accuracy: 0.01)
             XCTAssertEqual(item.bounds.minY, 34, accuracy: 0.01)
-            for backend in [PDFDrawingBackend.quartz, .mvg] {
+            for backend in [PDFReferenceBackend.quartz, .mvg] {
                 let rendered = try await revision.image(1, width: 640, backend: backend)
                 let pixels = try XCTUnwrap(rendered.dataProvider?.data)
                 let bytes = try XCTUnwrap(CFDataGetBytePtr(pixels))
@@ -12424,20 +12421,20 @@ extension ProgramTests {
         }
     }
 
-    @MainActor func testBothViewerBackendsOnSamplePages() async throws {
+    @MainActor func testMetalViewerAgainstReferenceOnSamplePages() async throws {
         guard let source = ProcessInfo.processInfo.environment["PDF_PRINT_SAMPLES"] else { return }
         let files = try FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: source),
             includingPropertiesForKeys: nil).filter { $0.pathExtension == "pdf" }
         XCTAssertFalse(files.isEmpty)
         for file in files {
             let revision = try await ViewerRevision.open(file)
-            var ink = [PDFDrawingBackend: Int]()
+            var ink = [PDFReferenceBackend: Int]()
             for page in 1...revision.reader.count {
                 let quartz = try await revision.image(page, width: 320, backend: .quartz)
                 let metal = try await revision.image(page, width: 320, backend: .mvg)
                 XCTAssertEqual(quartz.width, metal.width)
                 XCTAssertEqual(quartz.height, metal.height)
-                for (backend, image) in [(PDFDrawingBackend.quartz, quartz), (.mvg, metal)] {
+                for (backend, image) in [(PDFReferenceBackend.quartz, quartz), (.mvg, metal)] {
                     let data = try XCTUnwrap(image.dataProvider?.data)
                     let bytes = try XCTUnwrap(CFDataGetBytePtr(data))
                     var dark = 0
@@ -12449,7 +12446,7 @@ extension ProgramTests {
             }
             XCTAssertGreaterThan(ink[.quartz, default: 0], 0)
             XCTAssertGreaterThan(ink[.mvg, default: 0], 0)
-            print("Verified both viewer backends", revision.reader.count, file.lastPathComponent, ink)
+            print("Verified Metal against reference", revision.reader.count, file.lastPathComponent, ink)
         }
     }
 

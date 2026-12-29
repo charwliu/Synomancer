@@ -22,8 +22,13 @@ public struct PDFRedactedCopy: Sendable {
     public let data: Data
     public let masks: [Int: [CGRect]]
 
-    public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style,
-                resolution: Resolution = .native) throws {
+    public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style) throws {
+        try self.init(source: source, pageCount: pageCount, regions: regions, style: style,
+                      resolution: .native, renderBody: nil)
+    }
+
+    @_spi(PDFRendering) public init(source: Data, pageCount: Int, regions: [Int: [CGRect]], style: Style,
+                                    resolution: Resolution, renderBody: ((CGPDFPage, CGContext) throws -> Void)?) throws {
         let original = try PDFEditingDocument.open(source)
         guard original.numberOfPages == pageCount, try PDFCatalogInspection(original).allowsEditing,
               !regions.isEmpty, regions.count <= pageCount else { throw PDFUnsupported("redaction source") }
@@ -43,7 +48,7 @@ public struct PDFRedactedCopy: Sendable {
             drawing = original
         }
         try self.init(drawing: drawing, pages: 1...pageCount, regions: regions, style: style,
-                      resolution: resolution, annotations: .omitted, displayZoom: nil)
+                      resolution: resolution, annotations: .omitted, displayZoom: nil, renderBody: renderBody)
     }
 
     // Temporary, already-resolved vector pages for Quartz. Never substitute
@@ -57,7 +62,8 @@ public struct PDFRedactedCopy: Sendable {
     }
 
     private init(drawing: CGPDFDocument, pages: ClosedRange<Int>, regions: [Int: [CGRect]], style: Style,
-                 resolution: Resolution, annotations: AnnotationMode, displayZoom: CGFloat?) throws {
+                 resolution: Resolution, annotations: AnnotationMode, displayZoom: CGFloat?,
+                 renderBody: ((CGPDFPage, CGContext) throws -> Void)? = nil) throws {
         let buffer = NSMutableData()
         guard let consumer = CGDataConsumer(data: buffer),
               let output = CGContext(consumer: consumer, mediaBox: nil, nil) else {
@@ -131,7 +137,7 @@ public struct PDFRedactedCopy: Sendable {
                 if !masks.isEmpty { applied[number] = masks }
                 let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                 output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
-                let resolved = try resolvedQuartzPage(page, annotations: .omitted)
+                guard let renderBody else { throw PDFUnsupported("missing raster renderer") }
                 let side = 2048
                 for y in stride(from: 0, to: height, by: side) {
                     for x in stride(from: 0, to: width, by: side) {
@@ -153,7 +159,7 @@ public struct PDFRedactedCopy: Sendable {
                             bitmap.saveGState()
                             bitmap.concatenate(transform)
                             bitmap.clip(to: geometry.userBounds)
-                            if let resolved { resolved.draw(in: bitmap) } else { bitmap.drawPDFPage(page) }
+                            try renderBody(page, bitmap)
                             bitmap.restoreGState()
                             bitmap.setShouldAntialias(false)
                             bitmap.setBlendMode(.copy)

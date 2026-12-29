@@ -4,6 +4,7 @@ import CoreText
 import Foundation
 import ImageIO
 import PDFCore
+import class PDFRenderer.PDFMetalDocument
 
 indirect enum PDFAppearanceValue {
     case raw(Data)
@@ -948,7 +949,7 @@ extension ReaderPDFPageContent {
         writer.endPDFPage()
         writer.closePDF()
 
-        // Let Quartz decode the isolated image using its PDF color space and transparency mask.
+        // Render the isolated image without paper so its transparency mask survives editing.
         var output = try IncrementalPDF(source: blank as Data)
         let drawing = Data("q \(pixelWidth) 0 0 \(pixelHeight) 0 0 cm /Image Do Q\n".utf8)
         try output.writeImageContent(drawing, resource: (resources, id.name, "Image"), on: 0)
@@ -960,7 +961,7 @@ extension ReaderPDFPageContent {
                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
             throw ReaderFailure.unsupportedPDFEdit
         }
-        bitmap.drawPDFPage(imagePage)
+        try PDFMetalDocument.drawBody(imagePage, in: bitmap, opaque: false)
         guard let pixels = bitmap.makeImage() else { throw ReaderFailure.unsupportedPDFEdit }
         return pixels
     }
