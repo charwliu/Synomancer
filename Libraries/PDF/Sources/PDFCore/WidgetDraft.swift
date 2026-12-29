@@ -10,14 +10,52 @@ struct WidgetDraft {
     var name, value, defaultValue: String?
     var choices, values: [String]?
     var limit = 0
+    var password = false, comb = false
     var readOnly = false, multiline = false, list = false, toggle = true, unison = false
     var on = "Yes"
+
+    init() {}
+
+    private var originalChoice: PDFChoiceField?
+
+    init(copying item: PDFAnnotation, choice: PDFChoiceField?) {
+        type = item.widgetFieldType
+        name = item.fieldName
+        readOnly = item.isReadOnly
+        switch type {
+        case .text:
+            password = item.isPasswordField
+            comb = item.hasComb
+            multiline = item.isMultiline
+            limit = item.maximumLength
+        case .choice:
+            originalChoice = choice
+            list = item.isListChoice
+            choices = item.choices
+            values = item.values
+        case .button:
+            control = item.widgetControlType
+            toggle = item.allowsToggleToOff
+            unison = item.radiosInUnison
+            on = item.buttonWidgetStateString
+            state = item.buttonWidgetState
+        default: break
+        }
+        if !password {
+            value = item.widgetStringValue
+            defaultValue = item.widgetDefaultStringValue
+        }
+    }
 
     private var radio: Bool { type == .button && control == .radioButtonControl }
     private var flags: Int {
         var n = readOnly ? 1 : 0
         if type == .text && multiline { n |= 4096 }
+        if type == .text && password { n |= 8192 }
+        if type == .text && comb { n |= 16777216 }
         if type == .choice && !list { n |= 131072 }
+        if type == .choice && !list && originalChoice?.isEditable == true { n |= 262144 }
+        if type == .choice && list && originalChoice?.allowsMultiple == true { n |= 2097152 }
         if radio {
             n |= 32768
             if !toggle { n |= 16384 }
@@ -30,6 +68,8 @@ struct WidgetDraft {
         var body = try "/T \(stringToken(title)) /Ff \(flags)"
         switch type {
         case .text:
+            guard !password || (value == nil && defaultValue == nil),
+                  !comb || (limit > 0 && !multiline && !password) else { throw PDFUnsupported("field flags") }
             guard limit >= 0, limit <= 65536 else { throw PDFUnsupported("field length") }
             body += "/FT /Tx /DA (/\(font) 0 Tf 0 g)"
             if limit > 0 { body += " /MaxLen \(limit)" }
@@ -40,18 +80,43 @@ struct WidgetDraft {
                 body += try " /\(key) \(stringToken(text))"
             }
         case .choice:
-            guard let choices, (1...4096).contains(choices.count), values == nil || values?.count == choices.count
+            // PDFKit exposes only explicit export values. Preserve each
+            // pair's position when /Opt also contains plain labels.
+            let prior = originalChoice.flatMap { field in
+                choices == field.options.map(\.label) &&
+                    values == field.options.filter(\.explicitExport).map(\.value) ? field : nil
+            }
+            guard let choices, (1...4096).contains(choices.count),
+                  prior != nil || values == nil || values?.count == choices.count
             else { throw PDFUnsupported("field choices") }
-            let exports = values ?? choices
+            let exports = prior?.options.map(\.value) ?? values ?? choices
             body += "/FT /Ch /DA (/\(font) 0 Tf 0 g) /Opt ["
             for (i, label) in choices.enumerated() {
                 let text = try stringToken(label)
-                body += try values == nil ? text : "[\(stringToken(exports[i])) \(text)]"
+                let explicit = prior?.options[i].explicitExport ?? (values != nil)
+                body += try explicit ? "[\(stringToken(exports[i])) \(text)]" : text
                 guard body.utf8.count <= 2 << 20 else { throw PDFUnsupported("field option budget") }
             }
             body += "]"
             for (key, text) in [("V", value), ("DV", defaultValue)] {
                 guard let text else { continue }
+                if key == "V", let prior, prior.isCombo == !list,
+                   text == (prior.labels.count == 1 ? prior.labels[0] : "") {
+                    if let custom = prior.customText {
+                        body += try " /V \(stringToken(custom))"
+                    } else if !prior.indices.isEmpty {
+                        let tokens = try prior.values.map { try stringToken($0) }
+                        body += " /V " + (tokens.count == 1 ? tokens[0] : "[\(tokens.joined(separator: " "))]")
+                        body += " /I [\(prior.indices.map(String.init).joined(separator: " "))]"
+                    }
+                    if list { body += " /TI \(prior.top)" }
+                    continue
+                }
+                if key == "V", !list, originalChoice?.isEditable == true,
+                   !choices.contains(text), !exports.contains(text) {
+                    body += try " /V \(stringToken(text))"
+                    continue
+                }
                 let index = try require(choices.firstIndex(of: text) ?? exports.firstIndex(of: text), "field choice")
                 body += try " /\(key) \(stringToken(exports[index]))"
                 if key == "V" { body += " /I [\(index)]" + (list ? " /TI \(index)" : "") }

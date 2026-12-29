@@ -316,7 +316,7 @@ extension PDFObjectStore {
             let values = try choice.values.map(stringToken)
             token = Data((values.count == 1 ? values[0] : "[" + values.joined(separator: " ") + "]").utf8)
         } else if let text {
-            guard inherited["FT"]?.name == "Tx", flags & (8192 | 1_048_576 | 16_777_216 | 33_554_432) == 0,
+            guard inherited["FT"]?.name == "Tx", flags & (8192 | 1_048_576 | 33_554_432) == 0,
                 inherited["RV"] == nil, !text.contains("\u{0}")
             else {
                 throw PDFUnsupported("unsupported text field")

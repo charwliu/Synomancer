@@ -653,6 +653,26 @@ import PDFCore
         precondition(marks[2].widgetStringValue == "西区" && marks[2].values == ["east", "west"])
         precondition(marks[3].buttonWidgetState == .offState && second.buttonWidgetState == .onState)
         precondition(second.widgetControlType == .radioButtonControl && second.buttonWidgetStateString == "South")
+        #if !REFERENCE_PDFKIT
+        let form = PDFDocument(data: fixture(rotation: 0))!
+        for original in marks + [second] {
+            let copy = original.copy() as! PDFAnnotation
+            precondition(copy.page == nil && copy.fieldName == original.fieldName)
+            if copy.fieldName == "Label" {
+                copy.fieldName = "Duplicate"
+                copy.widgetStringValue = "Independent"
+            }
+            form.page(at: original === second ? 1 : 0)!.addAnnotation(copy)
+        }
+        let duplicate = PDFDocument(data: form.dataRepresentation()!)!
+        let fields = duplicate.page(at: 0)!.annotations
+        precondition(fields[0].fieldName == "Duplicate" && fields[0].widgetStringValue == "Independent")
+        precondition(fields[0].maximumLength == 16 && fields[0].widgetDefaultStringValue == "Original")
+        precondition(fields[1].buttonWidgetState == .onState && fields[2].widgetStringValue == "西区")
+        precondition(fields[2].values == ["east", "west"] && fields[3].buttonWidgetState == .offState)
+        precondition(duplicate.page(at: 1)!.annotations[0].buttonWidgetState == .onState)
+        precondition(marks[0].fieldName == "Label" && marks[0].widgetStringValue == "中文 123")
+        #endif
         if !verify {
             marks[3].buttonWidgetState = .onState
             precondition(second.buttonWidgetState == .offState)
@@ -1010,7 +1030,7 @@ import PDFCore
         #endif
     }
 
-    static func checkDocumentCopy(_ file: URL, verify: Bool) {
+    @MainActor static func checkDocumentCopy(_ file: URL, verify: Bool) async {
         if !verify {
             precondition((PDFDocument().copy() as! PDFDocument).pageCount == 0)
             try! fixture().write(to: file)
@@ -1022,6 +1042,14 @@ import PDFCore
             let mark = PDFAnnotation(bounds: rect, forType: .text, withProperties: nil)
             mark.contents = "Draft"
             page.addAnnotation(mark)
+            let standalone = mark.copy(with: nil) as! PDFAnnotation
+            precondition(standalone !== mark && standalone.contents == "Draft")
+            standalone.contents = "Independent"
+            precondition(mark.contents == "Draft")
+            #if !REFERENCE_PDFKIT
+            precondition(standalone.page == nil)
+            doc.page(at: 1)!.addAnnotation(standalone)
+            #endif
             let copy = doc.copy(with: nil) as! PDFDocument
             let other = copy.page(at: 0)!
             precondition(copy !== doc && copy.documentURL == doc.documentURL && copy.pageCount == 2)
@@ -1045,6 +1073,11 @@ import PDFCore
         let reopened = PDFDocument(url: file)!
         precondition(reopened.pageCount == 2 && reopened.page(at: 0)?.rotation == 180)
         precondition(reopened.page(at: 0)?.annotations.first?.contents == "Saved")
+        #if REFERENCE_PDFKIT
+        if verify { precondition(reopened.page(at: 1)?.annotations.first?.contents == "Independent") }
+        #else
+        if !verify { precondition(reopened.page(at: 1)?.annotations.first?.contents == "Independent") }
+        #endif
         #if !REFERENCE_PDFKIT
         let doc = PDFDocument(data: fixture(rotation: 0, entries:
             "/Annots [<< /Subtype /Link /Rect [30 30 60 50] /Dest [4 0 R /Fit] >>]"))!
@@ -1083,6 +1116,78 @@ import PDFCore
         precondition(saved.outlineRoot?.child(at: 0)?.label == "Edited")
         let savedPage = saved.page(at: 0)!
         let savedNote = savedPage.annotations.first { $0.type == "Text" }!
+        let pasted = saved.copy() as! PDFDocument
+        let destination = pasted.page(at: 1)!
+        for item in pasted.page(at: 0)!.annotations where item.type != "Popup" {
+            let mark = item.copy() as! PDFAnnotation
+            precondition(mark.page == nil)
+            switch item.type {
+            case "Text":
+                precondition(mark.popup !== item.popup && mark.popup?.page == nil)
+                mark.popup!.isOpen = true
+                mark.contents = "Second note"
+                precondition(item.popup?.isOpen == false && item.contents != mark.contents)
+            case "Ink":
+                precondition(mark.paths!.first !== item.paths!.first && mark.border !== item.border)
+                mark.border!.lineWidth = 2
+            case "Link":
+                precondition(mark.destination !== item.destination && mark.destination?.page === destination)
+            default: preconditionFailure()
+            }
+            destination.addAnnotation(mark)
+        }
+        let inserted = PDFDocument(data: pasted.dataRepresentation()!)!
+        let additions = inserted.page(at: 1)!.annotations
+        precondition(additions.count == 4 && additions.first { $0.type == "Ink" }?.border?.lineWidth == 2)
+        precondition(additions.first { $0.type == "Link" }?.destination?.page === inserted.page(at: 1))
+        precondition(additions.first { $0.contents == "Second note" }?.popup?.isOpen == true)
+        let controls = PDFDocument(data: fixture(rotation: 0, entries: """
+            /Annots [
+             << /Subtype /Widget /FT /Ch /Rect [15 20 100 50] /T (Mixed) /Ff 2097152
+                /Opt [(One) [(two) (Two)] (Three)] /I [0 1] /V [(One) (two)] >>
+             << /Subtype /Widget /FT /Ch /Rect [15 55 100 75] /T (Custom) /Ff 393216
+                /Opt [(One) (Two)] /V (Extra) >>
+             << /Subtype /Widget /FT /Tx /Rect [15 80 100 100] /T (Secret) /Ff 8192
+                /V (PrivateValue) /DV (PrivateDefault) >>
+             << /Subtype /Widget /FT /Tx /Rect [15 105 100 125] /T (Comb) /Ff 16777216 /MaxLen 5 /V (ABC) >>
+            ]
+            """))!
+        let target = PDFDocument(data: fixture(rotation: 0))!
+        for control in controls.page(at: 0)!.annotations {
+            target.page(at: 0)!.addAnnotation(control.copy() as! PDFAnnotation)
+        }
+        let bytes = try! target.serialized()
+        precondition(bytes.range(of: Data("PrivateValue".utf8)) == nil)
+        let form = PDFDocument(data: bytes)!
+        let widgets = form.page(at: 0)!.annotations
+        let read = try! await PDFReadingDocument(data: bytes).annotations(1)
+        precondition(read[0].field?.choice?.indices == [0, 1] && read[0].field?.choice?.allowsMultiple == true)
+        precondition(read[1].field?.choice?.customText == "Extra" && read[1].field?.choice?.isEditable == true)
+        precondition(widgets.count == 4 && widgets[0].choices == ["One", "Two", "Three"])
+        precondition(widgets[0].values == ["two"] && widgets[1].widgetStringValue == "Extra")
+        precondition(widgets[2].isPasswordField && widgets[2].widgetStringValue == nil && widgets[2].widgetDefaultStringValue == nil)
+        precondition(widgets[3].hasComb && widgets[3].maximumLength == 5 && widgets[3].widgetStringValue == "ABC")
+        widgets[3].widgetStringValue = "12345"
+        widgets[3].widgetStringValue = "123456"
+        let changed = PDFDocument(data: try! form.serialized())!
+        precondition(changed.page(at: 0)!.annotations[3].widgetStringValue == "12345")
+        #if METAL_PDF_CLIENT
+        // Crop [10 15 190 130], 4 pixels per point. Every cell of the
+        // five-character field should change independently of the other fields.
+        let before = try! await PDFMetalDocument(data: bytes).pageImage(page: 1, width: 720)
+        let after = try! await PDFMetalDocument(data: form.serialized()).pageImage(page: 1, width: 720)
+        precondition(before.width == 720 && before.height == 460 && before.bitsPerPixel == 32)
+        precondition(after.width == before.width && after.height == before.height && after.bitsPerPixel == 32)
+        let a = before.dataProvider!.data! as Data, b = after.dataProvider!.data! as Data
+        for cell in 0..<5 {
+            let x = 20 + cell * 68
+            let differs = (20..<100).contains { y in
+                let p = y * before.bytesPerRow + x * 4, q = y * after.bytesPerRow + x * 4
+                return !a[p..<(p + 272)].elementsEqual(b[q..<(q + 272)])
+            }
+            precondition(differs)
+        }
+        #endif
         let next = saved.copy() as! PDFDocument
         next.outlineRoot!.child(at: 0)!.label = "Revised"
         next.page(at: 0)!.annotations.first { $0.type == "Text" }!.popup = nil
@@ -1092,7 +1197,7 @@ import PDFCore
         #endif
     }
 
-    static func main() {
+    static func main() async {
         #if METAL_PDF_CLIENT
         PDFMetalDocument.installPageDrawing()
         #endif
@@ -1101,7 +1206,7 @@ import PDFCore
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
         if args.contains("--document-copy") {
-            checkDocumentCopy(output, verify: args.contains("--verify"))
+            await checkDocumentCopy(output, verify: args.contains("--verify"))
             return
         }
         if args.contains("--permissions") {

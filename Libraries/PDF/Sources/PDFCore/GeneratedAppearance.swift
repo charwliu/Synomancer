@@ -378,14 +378,36 @@ struct GeneratedAppearance {
                 }
             } else if field.type == "Tx" {
                 guard !field.password else { break }
-                guard info.flags & (1_048_576 | 16_777_216 | 33_554_432) == 0,
+                guard info.flags & (1_048_576 | 33_554_432) == 0,
                       !info.hierarchy.contains(where: { has($0, "RV") }) else { throw PDFUnsupported("complex widget") }
                 let text = replacement ?? field.value ?? ""
+                let comb = info.flags & 16_777_216 != 0
+                let cells = comb ? try integer(require(info.source("MaxLen", defaults: nil)), "MaxLen") : 0
+                guard !comb || (info.flags & 4096 == 0 && (1...65536).contains(cells)
+                    && text.utf16.count <= cells && !text.contains(where: \.isNewline))
+                else { throw PDFUnsupported("comb field") }
                 guard !text.isEmpty else { break }
                 let style = try Self.textStyle(info.source("DA", defaults: defaults) ?? item)
                 let q = info.source("Q", defaults: defaults) ?? item
                 let alignment = try has(q, "Q") ? integer(q, "Q") : 0
-                guard alignment <= 2 else { throw PDFUnsupported("field alignment") }
+                guard (0...2).contains(alignment) else { throw PDFUnsupported("field alignment") }
+                if comb {
+                    let width = box.width / CGFloat(cells)
+                    let free = cells - text.count
+                    let first = alignment == 2 ? free : alignment == 1 ? free / 2 : 0
+                    let size = style.size == 0 ? min(144, max(4, min(width, box.height) - 4)) : style.size
+                    body += try paint(style.color)
+                    for (offset, character) in text.enumerated() {
+                        let x = box.minX + CGFloat(first + offset) * width
+                        let cell = try TextAppearance(text: String(character),
+                            box: CGRect(x: 0, y: 0, width: width, height: box.height),
+                            pageToUser: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: x, ty: box.maxY),
+                            requested: size, shrink: true, alignment: 1)
+                        body += cell.paths
+                        guard body.utf8.count <= 8 << 20 else { throw PDFUnsupported("comb appearance size") }
+                    }
+                    break
+                }
                 let transform = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: box.minX, ty: box.maxY)
                 let appearance = try TextAppearance(text: text, box: CGRect(origin: .zero, size: box.size),
                     pageToUser: transform, requested: style.size == 0 ? min(144, max(4, box.height - 4)) : style.size,

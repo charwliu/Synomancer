@@ -88,7 +88,7 @@ public enum PDFMarkupType: Int, Sendable {
     case highlight, strikeOut, underline, redact
 }
 
-public final class PDFAnnotation {
+public final class PDFAnnotation: NSObject, NSCopying {
     public fileprivate(set) weak var page: PDFPage?
     public private(set) var type: String?
     fileprivate var originalMarkup: PDFMarkupStyle?
@@ -434,6 +434,7 @@ public final class PDFAnnotation {
         name = UUID().uuidString
         self.bounds = bounds
         type = String(subtype.rawValue.drop(while: { $0 == "/" }))
+        super.init()
         originalMarkup = markupStyle
         if type == "Stamp" {
             stampName = (properties?[PDFAnnotationKey.iconName] ?? properties?["/Name"]) as? String
@@ -458,7 +459,18 @@ public final class PDFAnnotation {
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
     }
 
-    private init(copying item: PDFAnnotation, from source: PDFDocument, into target: PDFDocument) {
+    /// A standalone copy can be inserted as a new annotation. Keep its
+    /// destination, but never its page, file index or incremental edit history.
+    public func copy(with zone: NSZone? = nil) -> Any {
+        let result = PDFAnnotation(copying: self, remapping: nil)
+        if let panel {
+            result.panel = PDFAnnotation(copying: panel, remapping: nil)
+            result.panel?.popupOwner = result
+        }
+        return result
+    }
+
+    private init(copying item: PDFAnnotation, remapping documents: (PDFDocument, PDFDocument)?) {
         bounds = item.bounds
         type = item.type
         originalMarkup = item.originalMarkup
@@ -491,13 +503,29 @@ public final class PDFAnnotation {
         supportsRedraw = item.supportsRedraw
         color = item.color
         assignedColor = item.assignedColor
-        name = item.name
+        name = documents == nil ? UUID().uuidString : item.name
         draft = item.draft
         original = item.original
         paths = item.paths?.map { $0.copy() as! PDFAnnotationPath }
         border = item.border?.copy() as? PDFBorder
         originalBorder = item.originalBorder?.copy() as? PDFBorder
-        navigation.duplicate(item.navigation, from: source, into: target)
+        super.init()
+        navigation.duplicate(item.navigation, remapping: documents)
+        if documents == nil {
+            original = nil
+            originalAuthor = nil
+            originalDate = nil
+            originalFlags = 0
+            originalBorder = nil
+            originalPaths = nil
+            originalLine = nil
+            originalPoints = nil
+            originalInterior = nil
+            layerVisible = true
+            if type == "Widget", item.original != nil {
+                draft = WidgetDraft(copying: item, choice: item.widget { info, _ in info.field.choice } ?? nil)
+            }
+        }
     }
 
     static func duplicate(_ marks: [PDFAnnotation]?, on page: PDFPage,
@@ -508,7 +536,7 @@ public final class PDFAnnotation {
         func clone(_ item: PDFAnnotation) -> PDFAnnotation {
             let key = ObjectIdentifier(item)
             if let existing = copies[key] { return existing }
-            let result = PDFAnnotation(copying: item, from: source, into: target)
+            let result = PDFAnnotation(copying: item, remapping: (source, target))
             copies[key] = result
             return result
         }
@@ -638,7 +666,7 @@ extension PDFAnnotation {
         }
         set { if isNewWidget { draft.name = newValue } }
     }
-    public var isPasswordField: Bool { widget { info, _ in info.field.password } ?? false }
+    public var isPasswordField: Bool { isNewWidget ? draft.password : widget { info, _ in info.field.password } ?? false }
     public var isReadOnly: Bool {
         get {
             if isNewWidget { return draft.readOnly }
@@ -653,7 +681,7 @@ extension PDFAnnotation {
         }
         set { if isNewWidget { draft.multiline = newValue } }
     }
-    public var hasComb: Bool { widget { info, _ in info.flags & 16777216 != 0 } ?? false }
+    public var hasComb: Bool { isNewWidget ? draft.comb : widget { info, _ in info.flags & 16777216 != 0 } ?? false }
     public var maximumLength: Int {
         get {
             if isNewWidget { return draft.limit }

@@ -11,10 +11,14 @@ public final class PDFDestination: NSObject {
         self.point = point
     }
 
-    fileprivate init(copying other: PDFDestination, from source: PDFDocument, into target: PDFDocument) {
+    fileprivate init(copying other: PDFDestination, remapping documents: (PDFDocument, PDFDocument)?) {
         point = other.point
         zoom = other.zoom
-        if let old = other.page, old.document === source { page = target.page(at: old.index) }
+        if let (source, target) = documents {
+            if let old = other.page, old.document === source { page = target.page(at: old.index) }
+        } else {
+            page = other.page
+        }
     }
 }
 
@@ -58,10 +62,10 @@ final class NavigationAction {
     var action: PDFAction?
     private(set) var original: NavigationValue?
 
-    func duplicate(_ other: NavigationAction, from source: PDFDocument, into target: PDFDocument) {
-        original = other.original
+    func duplicate(_ other: NavigationAction, remapping documents: (PDFDocument, PDFDocument)?) {
+        if documents != nil { original = other.original }
         if let dest = other.destination {
-            destination = PDFDestination(copying: dest, from: source, into: target)
+            destination = PDFDestination(copying: dest, remapping: documents)
         } else if let url = other.action as? PDFActionURL {
             action = PDFActionURL(copying: url)
         }
@@ -138,7 +142,7 @@ public final class PDFOutline: NSObject {
             copy.label = node.label
             copy.isOpen = node.isOpen
             copy.dirty = node.dirty
-            copy.navigation.duplicate(node.navigation, from: source, into: target)
+            copy.navigation.duplicate(node.navigation, remapping: (source, target))
             if let origin = node.origin {
                 copy.origin = (origin.document == source.identity ? target.identity : origin.document, origin.ordinal)
             }
