@@ -2555,6 +2555,25 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-fonts-01-t.svg" {
+            // The paired family lists and generic names share size and advances,
+            // including the final two CJK fallback glyphs.
+            for y in [80.0, 160, 240] {
+                let listed = samples.filter { $0.y == y }
+                let generic = samples.filter { $0.y == y - 30 }
+                XCTAssertEqual(listed.first?.x, 20)
+                XCTAssertEqual(generic.first?.x, 40)
+                XCTAssertEqual(listed.count, generic.count)
+                for (a, b) in zip(listed, generic) {
+                    XCTAssertEqual(a.size, 24)
+                    XCTAssertEqual(b.size, 24)
+                    XCTAssertEqual(a.glyph, b.glyph)
+                    XCTAssertEqual(a.face, b.face)
+                    XCTAssertEqual(a.dx, b.dx, accuracy: 1e-7)
+                    XCTAssertEqual(b.x - a.x, 20, accuracy: 1e-7)
+                }
+            }
+        }
         if ["text-fonts-02-t.svg", "text-fonts-202-t.svg", "text-fonts-203-t.svg"].contains(name) {
             if name == "text-fonts-203-t.svg" {
                 // ZCR.svg gives B 436 units per 1000 em. ZCL.svg gives it 434.
@@ -2658,6 +2677,14 @@ extension ResvgSuiteTests {
 
     private func positioningControl(_ data: Data, name: String) throws -> Data? {
         switch name {
+        case "text-fonts-01-t.svg":
+            // Derive the same 24-unit size from the outer group instead.
+            var xml = String(decoding: data, as: UTF8.self)
+            for (original, replacement) in [("18", "12"), ("24", "2em")] {
+                let range = try XCTUnwrap(xml.range(of: #"font-size="\#(original)""#))
+                xml.replaceSubrange(range, with: #"font-size="\#(replacement)""#)
+            }
+            return Data(xml.utf8)
         case "text-fonts-02-t.svg", "text-fonts-202-t.svg", "text-fonts-203-t.svg":
             var xml = String(decoding: data, as: UTF8.self)
             for (relative, absolute) in [("bolder", "700"), ("lighter", "400")] {

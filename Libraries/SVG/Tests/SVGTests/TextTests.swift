@@ -325,6 +325,26 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(start.y, 3.1 * 48 * (metrics.xHeight ?? 0.5), accuracy: 0.01)
     }
 
+    func testRelativeTextSizeUsesInstanceAncestry() throws {
+        struct SizeCheck: SVGTextProvider {
+            func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
+                XCTAssertEqual(request.font.size, 40, accuracy: 1e-8)
+                return try NativeVerticalText().layout(request)
+            }
+        }
+        for body in [
+            #"<g font-size="20"><text font-size="200%">A</text></g>"#,
+            #"<g font-size="20"><g font-size="2em"><text>A</text></g></g>"#,
+            ##"<defs><text id="t" font-size="50%">A</text></defs><use href="#t" font-size="80"/>"##,
+            #"<text font-size="10"><tspan font-size="2rem">A</tspan></text>"#,
+            #"<g font-size="0"><text font-size="40">A</text></g>"#
+        ] {
+            let xml = "<svg width='100' height='100' font-size='20'>\(body)</svg>"
+            let doc = try SVGDocument(data: Data(xml.utf8), source: "size.svg", limits: SVGLimits())
+            XCTAssertEqual(layouts(try doc.scene(text: SizeCheck())).count, 1, body)
+        }
+    }
+
     func testRelativeTextWeightUsesInstanceAncestry() throws {
         struct WeightCheck: SVGTextProvider {
             let expected: Double

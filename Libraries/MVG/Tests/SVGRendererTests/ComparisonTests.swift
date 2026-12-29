@@ -10490,6 +10490,24 @@ extension ComparisonTests {
         try await checkSpacingPixels(drawing, label: "font relative textLength", rows: [(26, 8, 48), (58, 8, 32), (90, 8, 38)])
     }
 
+    func testRelativeSizePixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-size="20" font-family="Boxes" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+            <text id="pair" x="8" y="58" font-size="50%">AA</text>
+          </defs>
+          <g font-size="2em"><text x="8" y="26">AA</text></g>
+          <use href="#pair" font-size="80"/>
+          <text x="8" y="90" font-size="10"><tspan font-size="2rem">AA</tspan></text>
+        </svg>
+        """)
+        // Each computation gives 40 units per em, 12 × 20 ink and 20 advance.
+        try await checkSpacingPixels(drawing, label: "relative size", rows: [(26, 8, 28), (58, 8, 28), (90, 8, 28)])
+    }
+
     func testRelativeWeightPixels() async throws {
         // Equal ink, distinct advances of 15, 20, 25 and 30 at size 40.
         let faces = [(100, 375), (400, 500), (700, 625), (900, 750)].map { weight, advance in

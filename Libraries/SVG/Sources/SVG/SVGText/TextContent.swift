@@ -151,6 +151,7 @@ final class TextContent {
     private var decorationOwners: [Int: [Int?]] = [:]
     /// @brief 当前遍历祖先栈上的字符定位列表。
     private var lists: [PositionList] = []
+    private var rootFontSize = 16.0
     /// @brief 标记上一个输出的字符是否为可折叠空白，用于跨子元素合并连续空白并裁剪尾随空格。
     private var collapsibleSpace = false
 
@@ -225,20 +226,37 @@ final class TextContent {
         let pre = keep || ["pre", "pre-wrap", "break-spaces"].contains(style["white-space"]?.tokens ?? "")
         let viewport = builder.viewport.size
         let verticalInlineAxis = style.verticalViewportInlineAxis
-        let context = try CSSLengthContext(basis: parentSize, em: parentSize, rem: 16,
-                                           ex: parentSize / 2, ch: parentSize / 2, viewport: viewport,
-                                           verticalInlineAxis: verticalInlineAxis)
+        func sizeContext(_ size: Double, _ css: CSSComputedStyle) throws -> CSSLengthContext {
+            try CSSLengthContext(basis: size, em: size, rem: rootFontSize, ex: size / 2, ch: size / 2,
+                                 viewport: viewport, verticalInlineAxis: css.verticalViewportInlineAxis)
+        }
+        // The synthetic parent of <text> has no computed size. Resolve each
+        // declaration once along the instance chain, not at the inheriting leaf.
+        var parentSize = parentSize
+        let weight = style["font-weight"]?.tokens.lowercased()
+        let relativeWeight = weight == "bolder" || weight == "lighter"
+        let ancestry = lists.isEmpty && (style["font-size"] != nil || relativeWeight)
+            ? try builder.fontStyles(id, style: style, usingSceneAncestry: true) : []
+        for (index, ancestor) in ancestry.dropLast().enumerated() {
+            if !ancestor.inheritsProperty("font-size"), let value = ancestor["font-size"] {
+                let declaration = CSSComputedStyle(values: ["font-size": value])
+                parentSize = try declaration.svgTextFont(parent: parent, inheritedSize: parentSize,
+                                                         context: sizeContext(parentSize, ancestor)).size
+            }
+            if index == 0 { rootFontSize = parentSize }
+        }
+        let context = try sizeContext(parentSize, style)
         var values: [String: (String, String)] = [:]
         for name in ["font-family", "font-size", "font-weight", "font-style", "font-stretch", "font-variant",
                      "font-feature-settings", "font-variation-settings", "writing-mode"] {
             if let item = style[name] { values[name] = item }
         }
+        if lists.isEmpty, style.inheritsProperty("font-size") { values["font-size"] = nil }
         // A text root starts with a synthetic parent. Resolve relative weights
         // at their declaring ancestors, including the active use instance.
-        if lists.isEmpty, let weight = values["font-weight"]?.0.lowercased(),
-           weight == "bolder" || weight == "lighter" {
+        if lists.isEmpty, relativeWeight {
             var face = parent
-            for ancestor in try builder.fontStyles(id, style: style, usingSceneAncestry: true) {
+            for ancestor in ancestry {
                 guard !ancestor.inheritsProperty("font-weight"), let value = ancestor["font-weight"] else { continue }
                 let declaration = CSSComputedStyle(values: ["font-weight": value])
                 face = try declaration.svgFont(parent: face, context: context, inheritedLineHeight: nil).request
