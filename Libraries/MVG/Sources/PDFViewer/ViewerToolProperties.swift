@@ -72,7 +72,7 @@ extension PDFInkColor {
 #if os(macOS)
 private struct ReaderPDFColorWheel: NSViewRepresentable {
     let color: Color
-    let onChange: (Color) -> Void
+    let onChange: @MainActor @Sendable (Color) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -95,7 +95,7 @@ private struct ReaderPDFColorWheel: NSViewRepresentable {
 
     @MainActor final class Coordinator: NSObject {
         let well = NSColorWell()
-        var onChange: ((Color) -> Void)?
+        var onChange: (@MainActor @Sendable (Color) -> Void)?
 
         override init() {
             super.init()
@@ -182,7 +182,7 @@ struct ReaderPDFColorChoices: View {
 
     private var customColorControls: some View {
         let saved = palette.values[role] ?? resolve(defaultColor)
-        let define: (Color) -> Void = { color in
+        let define: @MainActor @Sendable (Color) -> Void = { color in
             let apply = isCustomColorSelected
             let value = resolve(color)
             palette.values[role] = value
