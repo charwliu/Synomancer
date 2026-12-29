@@ -206,7 +206,9 @@ struct ViewerToolProperties: View {
     @Binding var tolerance: CGFloat
     let close: () -> Void
     var editing = false
-    var accessory: AnyView? = nil
+    var embedded = false
+    var openNote: (() -> Void)?
+    var canOpenNote = true
 
     private var initial: PDFInkColor { markup?.defaultColor ?? tool.defaultColor }
     private var tint: Color {
@@ -503,7 +505,7 @@ struct ViewerToolProperties: View {
     }
 
     var body: some View {
-        if editing && accessory == nil {
+        if embedded {
             controls
         } else {
             ScrollView {
@@ -515,7 +517,9 @@ struct ViewerToolProperties: View {
                             .labelStyle(.iconOnly).buttonStyle(.borderless)
                     }
                     controls
-                    accessory
+                    if tool == .note, let openNote {
+                        Button("Open Note", action: openNote).disabled(!canOpenNote)
+                    }
                 }.padding(14)
             }
         }

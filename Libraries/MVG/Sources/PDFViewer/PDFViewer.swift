@@ -2329,17 +2329,10 @@ private struct ViewerScroll: Equatable {
             paintDraft.stroke = pen == original ? nil : pen
         }, style: style, markup: selectedMarkup,
             color: color, tolerance: $eraseTolerance, close: finishProperties, editing: true,
-            accessory: workspace == nil ? nil : AnyView(selectionOptions(item, tool: tool)))
-    }
-
-    @ViewBuilder private func selectionOptions(_ item: PDFReadingAnnotation, tool: ViewerTool) -> some View {
-        if tool == .note {
-            Button("Open Note") { detailedNote = false; model.inlineText = true }
-                .disabled(paintDraft.changed || noteIcon != nil)
-        }
-        DisclosureGroup("Annotation Details") {
-            additionalProperties(item, selected: tool)
-        }.id(item.kind)
+            embedded: workspace == nil, openNote: {
+                detailedNote = false
+                model.inlineText = true
+            }, canOpenNote: !paintDraft.changed && noteIcon == nil)
     }
 
     @ViewBuilder private func additionalProperties(_ item: PDFReadingAnnotation, selected: ViewerTool?) -> some View {
