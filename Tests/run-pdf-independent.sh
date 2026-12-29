@@ -61,7 +61,7 @@ xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-ma
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Libraries/PDF/Sources/PDF/PDFRendering.swift \
     Applications/Synomancer/Reader/ReaderPDFPrinting.swift Applications/Synomancer/Utilities/AppInterfaceLanguage.swift \
-    Tests/PDFPrintCheck.swift "${core[@]}" -lc++ -licucore -lz -o "$bin/PDFPrintCheck"
+    Tests/PDFPrintCheck.swift "${core[@]}" "$bin/MVG.o" "$bin/PDFRenderer.o" -lc++ -licucore -lz -o "$bin/PDFPrintCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -module-name BookCompression -emit-module -emit-module-path "$out/BookCompression.swiftmodule" \
     -emit-library -static Libraries/EBook/Sources/BookCompression/*.swift -o "$out/libBookCompression.a"

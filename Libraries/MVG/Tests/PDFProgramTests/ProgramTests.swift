@@ -1004,7 +1004,27 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    func testProtectedMetalPrintIncludesOnlyPrintableAppearances() throws {
+        PDFMetalDocument.installPageDrawing()
+        let source = fixture("0 g 14 20 12 12 re f", form: "0 g 0 0 10 10 re f", annotation: """
+            /Annots [<< /Subtype /Stamp /Rect [35 20 47 32] /AP << /N 5 0 R >> /F 4 >>
+                     << /Subtype /Stamp /Rect [55 20 67 32] /AP << /N 5 0 R >> /F 0 >>]
+            """)
+        try checkProtectedBitmapPrint(source) { image, _ in
+            XCTAssertEqual(image.width, 166)
+            XCTAssertEqual(image.height, 125)
+            let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+            func sample(_ x: Int) -> UInt8 {
+                bytes[44 * image.height / 60 * image.bytesPerRow + (x - 8) * image.width / 80 * 4]
+            }
+            XCTAssertEqual(sample(20), 0)
+            XCTAssertEqual(sample(41), 0)
+            XCTAssertEqual(sample(61), 255)
+        }
+    }
+
     func testLayerUsageProtectedBitmapPrint() throws {
+        PDFMetalDocument.installPageDrawing()
         let source = usageLayers("""
             /OC /Screen BDC 14 20 12 12 re f EMC /OC /Paper BDC 35 20 12 12 re f EMC
             /OC /Never BDC 55 20 12 12 re f EMC
@@ -12810,6 +12830,32 @@ extension ProgramTests {
             XCTAssertGreaterThan(ink[.mvg, default: 0], 0)
             print("Verified Metal against reference", revision.reader.count, file.lastPathComponent, ink)
         }
+    }
+
+    func testPrintExportPreservesDestinationOnCancellation() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let target = dir.appendingPathComponent("Saved.pdf")
+        let previous = fixture("0 g 10 10 20 20 re f")
+        try previous.write(to: target)
+        let data = fixture("0 g 12 20 40 20 re f", rotation: 90, second: "0 g 40 30 10 10 re f")
+        let task = Task {
+            let pages = try PDFPrintPages(data)
+            withUnsafeCurrentTask { $0?.cancel() }
+            try pages.write(to: target)
+        }
+        do {
+            try await task.value
+            XCTFail("Cancelled print export succeeded")
+        } catch is CancellationError {}
+        XCTAssertEqual(try Data(contentsOf: target), previous)
+        let pages = try PDFPrintPages(data)
+        try pages.write(to: target)
+        let reopened = try PDFPrintPages(Data(contentsOf: target), sizes: pages.sizes)
+        XCTAssertEqual(reopened.sizes.count, 2)
+        XCTAssertThrowsError(try pages.write(to: dir))
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: dir.path), ["Saved.pdf"])
     }
 
     @MainActor func testPrintBooksWhenProvided() async throws {

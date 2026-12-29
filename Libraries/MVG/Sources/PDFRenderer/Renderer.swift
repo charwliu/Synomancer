@@ -543,7 +543,7 @@ extension PDFMetalDocument {
         let target = frame.intersection(context.boundingBoxOfClipPath.integral)
         guard !target.isEmpty else { return }
         guard let w = Int(exactly: target.width), let h = Int(exactly: target.height),
-              w > 0, h > 0, w <= 8192, h <= 8192, w * h <= 16_000_000,
+              w > 0, h > 0, w <= 8192, h <= 8192, w * h <= 16 << 20,
               max(frame.width, frame.height) < 1e7 else { throw PDFUnsupported("bitmap dimensions") }
         let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -target.minX, ty: target.maxY)
         let matrix = geometry.userToPage.inverted().concatenating(transform).concatenating(flip)

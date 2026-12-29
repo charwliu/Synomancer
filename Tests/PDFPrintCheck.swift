@@ -1,11 +1,38 @@
 import AppKit
+import PDFRenderer
 @_spi(PDFRendering) import PDFCore
 
 enum ReaderFailure: Error { case storage(String) }
 extension PDFDocument: PDFRenderSource {}
 
 @main struct PDFPrintCheck {
+    private static func checkSquareRaster() throws {
+        var paper = CGRect(x: 0, y: 0, width: 1200, height: 1200)
+        let bytes = NSMutableData()
+        guard let consumer = CGDataConsumer(data: bytes),
+              let context = CGContext(consumer: consumer, mediaBox: &paper, nil) else {
+            throw PDFUnsupported("square print fixture")
+        }
+        context.beginPDFPage(nil)
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(paper.insetBy(dx: 300, dy: 300))
+        context.endPDFPage()
+        context.closePDF()
+        guard let provider = CGDataProvider(data: bytes as CFData),
+              let document = CGPDFDocument(provider), let page = document.page(at: 1) else {
+            throw PDFUnsupported("square print page")
+        }
+        let image = try PDFPrintPages.raster(page, dpi: 300) { _ in }
+        guard image.width == 4096, image.height == 4096,
+              let data = image.dataProvider?.data, let pixels = CFDataGetBytePtr(data),
+              pixels[0] == 255, pixels[image.bytesPerRow * 2048 + 2048 * 4] == 0 else {
+            throw PDFUnsupported("square print pixels")
+        }
+    }
+
     @MainActor static func main() async throws {
+        PDFMetalDocument.installPageDrawing()
+        try checkSquareRaster()
         NSApplication.shared.setActivationPolicy(.prohibited)
         for permissions: CGPDFAccessPermissions in [[], .allowsLowQualityPrinting, .allowsHighQualityPrinting] {
             let options = [kCGPDFContextOwnerPassword: "owner", kCGPDFContextUserPassword: "user",

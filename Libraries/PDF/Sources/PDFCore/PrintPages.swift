@@ -46,16 +46,16 @@ public enum PDFPrintScalingMode: Int, Sendable {
         context.saveGState()
         context.translateBy(x: 0, y: size.height)
         context.scaleBy(x: 1, y: -1)
-        if document.hasOptionalContent {
+        if let draw = PDFPageDrawing.current {
+            context.concatenate(geometry.userToPage)
+            context.clip(to: geometry.userBounds)
+            try draw(page, .cropBox, .print, context)
+        } else {
             // Keep protected pages in the permission-limited bitmap. Never
             // create an unencrypted PDF as an intermediate print source.
             let program = try PageProgram(page: page, geometry: geometry, cache: PageFontCache(), annotations: .print)
             var ramps = RedactionRamps()
             _ = try program.writeRedacted(to: context, masks: [], style: .erase, ramps: &ramps, bitmap: true)
-        } else {
-            context.concatenate(geometry.userToPage)
-            context.clip(to: geometry.userBounds)
-            context.drawPDFPage(page)
         }
         context.restoreGState()
         try overlay(context)
@@ -90,28 +90,67 @@ public enum PDFPrintScalingMode: Int, Sendable {
     /// Emit only printed marks. The source may contain an incremental history
     /// or non-printing annotations and must never be sent directly to the spooler.
     public func write(to url: URL) throws {
+        guard url.isFileURL else { throw PDFUnsupported("print destination") }
+        try Task.checkCancellation()
+        let manager = FileManager.default
+        let directory = try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                        appropriateFor: url, create: true)
+        defer { try? manager.removeItem(at: directory) }
+        let staged = directory.appendingPathComponent("Print.pdf")
+        try render(to: staged)
+        try Task.checkCancellation()
+        guard let result = CGPDFDocument(staged as CFURL), result.numberOfPages == sizes.count else {
+            throw PDFUnsupported("incomplete print job")
+        }
+        for (index, size) in sizes.enumerated() {
+            try Task.checkCancellation()
+            let page = try require(result.page(at: index + 1))
+            let actual = page.getBoxRect(.mediaBox)
+            guard abs(size.width - actual.width) < 0.01, abs(size.height - actual.height) < 0.01 else {
+                throw PDFUnsupported("print dimensions")
+            }
+        }
+        try Task.checkCancellation()
+        if manager.fileExists(atPath: url.path) {
+            guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw PDFUnsupported("print destination")
+            }
+            _ = try manager.replaceItemAt(url, withItemAt: staged)
+        } else {
+            try manager.moveItem(at: staged, to: url)
+        }
+    }
+
+    private func render(to url: URL) throws {
         guard let output = CGContext(url as CFURL, mediaBox: nil, nil) else {
             throw PDFUnsupported("print destination")
         }
         defer { output.closePDF() }
         for (index, size) in sizes.enumerated() {
             try Task.checkCancellation()
-            autoreleasepool {
+            try autoreleasepool {
                 var paper = CGRect(origin: .zero, size: size)
                 let box = Data(bytes: &paper, count: MemoryLayout<CGRect>.size)
                 output.beginPDFPage([kCGPDFContextMediaBox: box] as CFDictionary)
-                draw(index, in: paper, context: output)
-                output.endPDFPage()
+                defer { output.endPDFPage() }
+                try render(index, in: paper, context: output, scalingMode: .pageScaleNone, autoRotate: false)
             }
         }
     }
 
     public func draw(_ index: Int, in paper: CGRect, context: CGContext,
                      scalingMode: PDFPrintScalingMode = .pageScaleDownToFit, autoRotate: Bool = true) {
+        try? render(index, in: paper, context: context, scalingMode: scalingMode, autoRotate: autoRotate)
+    }
+
+    private func render(_ index: Int, in paper: CGRect, context: CGContext,
+                        scalingMode: PDFPrintScalingMode, autoRotate: Bool) throws {
         // UIKit may call the page renderer off the main actor.
         lock.lock()
         defer { lock.unlock() }
-        guard sizes.indices.contains(index), let page = document.page(at: index + 1), !paper.isEmpty else { return }
+        guard sizes.indices.contains(index), let page = document.page(at: index + 1), !paper.isEmpty else {
+            throw PDFUnsupported("print page")
+        }
         let size = sizes[index]
         let rotate = autoRotate && ((size.width > size.height) != (paper.width > paper.height))
         let width = rotate ? paper.height : paper.width
@@ -131,38 +170,24 @@ public enum PDFPrintScalingMode: Int, Sendable {
         let rect = CGRect(x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height)
         context.clip(to: rect)
         if let protectedDPI {
-            if let image = try? Self.raster(page, dpi: protectedDPI, overlay: { _ in }) {
-                context.draw(image, in: rect)
-            }
+            let image = try Self.raster(page, dpi: protectedDPI, overlay: { _ in })
+            context.draw(image, in: rect)
             return
         }
         context.concatenate(page.getDrawingTransform(.cropBox, rect: rect, rotate: 0, preserveAspectRatio: true))
+        // Replay the flattened vector page into the printer's graphics context.
         context.drawPDFPage(page)
     }
 }
 
 extension PDFDocument {
-    /// A protected page cannot be rewritten to flatten annotation streams.
-    /// Require a renderer with overlay support when printable marks are present.
+    /// Printable appearances are part of the protected bitmap. They never
+    /// need a separate, unencrypted revision or a second overlay pass.
     @_spi(PDFRendering) public func validatePrintBody(at index: Int) throws {
-        guard allowsPrinting, isEncrypted, let page = page(at: index)?.pageRef, let dictionary = page.dictionary else {
+        guard allowsPrinting, isEncrypted, let page = page(at: index)?.pageRef else {
             throw PDFUnsupported("printing denied")
         }
-        // Layered pages include their printable appearances in raster(_:dpi:overlay:).
-        if documentRef?.hasOptionalContent == true { return }
-        guard has(dictionary, "Annots") else { return }
-        let entries = try require(list(dictionary, "Annots"))
-        let count = CGPDFArrayGetCount(entries)
-        guard count <= 4096 else { throw PDFUnsupported("print annotation count") }
-        let layers = PageLayers(page, printing: true)
-        let defaults = documentRef?.catalog.flatMap { dict($0, "AcroForm") }
-        for i in 0..<count {
-            var entry: Dict?
-            guard CGPDFArrayGetDictionary(entries, i, &entry), let entry,
-                  try annotationAppearance(entry, printing: true, defaults: defaults, layers: layers) == nil else {
-                throw PDFUnsupported("protected print appearance requires the viewer")
-            }
-        }
+        _ = try PageGeometry(page)
     }
 }
 

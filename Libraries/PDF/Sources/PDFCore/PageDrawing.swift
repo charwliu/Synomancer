@@ -19,7 +19,7 @@ public typealias PDFThumbnailImage = UIImage
         driver.withLock { if $0 == nil { $0 = draw } }
     }
 
-    fileprivate static var current: Driver? { driver.withLock { $0 } }
+    static var current: Driver? { driver.withLock { $0 } }
 }
 
 extension PDFPage {
