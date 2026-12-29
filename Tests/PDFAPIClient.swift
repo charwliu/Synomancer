@@ -294,6 +294,103 @@ import GraphicsCoreCG
         precondition(restored.pageCount == 1 && restored.page(at: 0)?.annotations.first?.contents == "After insertion")
     }
 
+    final class FindEvents: NSObject {
+        var events = [String]()
+        var onMatch: ((PDFSelection) -> Void)?
+
+        @MainActor @objc func record(_ notification: Notification) {
+            let doc = notification.object as! PDFDocument
+            precondition(Thread.isMainThread)
+            switch notification.name {
+            case .PDFDocumentDidBeginFind:
+                precondition(doc.isFinding)
+                events.append("begin")
+            case .PDFDocumentDidEndFind:
+                precondition(!doc.isFinding)
+                events.append("end")
+            case .PDFDocumentDidBeginPageFind, .PDFDocumentDidEndPageFind:
+                let page = notification.userInfo![PDFDocumentPageIndexKey] as! NSNumber
+                let prefix = notification.name == .PDFDocumentDidBeginPageFind ? "+" : "-"
+                events.append(prefix + page.stringValue)
+            case .PDFDocumentDidFindMatch:
+                let match = notification.userInfo![PDFDocumentFoundSelectionKey] as! PDFSelection
+                let page = match.pages.first!
+                precondition(page.document === doc && match.numberOfTextRanges(on: page) == 1)
+                let range = match.range(at: 0, on: page)
+                let selected = (page.string! as NSString).substring(with: range)
+                #if REFERENCE_PDFKIT
+                // The SDK includes the line separator in the range of a line-final word.
+                precondition(selected == match.string || selected == match.string! + "\n")
+                #else
+                precondition(selected == match.string)
+                #endif
+                events.append(match.string!)
+                onMatch?(match)
+            default: preconditionFailure()
+            }
+        }
+    }
+
+    final class FindDelegate: NSObject, PDFDocumentDelegate {
+        var events = [String]()
+        func documentDidBeginDocumentFind(_ notification: Notification) { events.append("begin") }
+        func documentDidEndDocumentFind(_ notification: Notification) { events.append("end") }
+        func didMatchString(_ instance: PDFSelection) { events.append(instance.string!) }
+    }
+
+    @MainActor static func checkFind() async {
+        let doc = PDFDocument(data: fixture())!
+        let observer = FindEvents()
+        let center = NotificationCenter.default
+        for name: Notification.Name in [.PDFDocumentDidBeginFind, .PDFDocumentDidEndFind,
+                                         .PDFDocumentDidBeginPageFind, .PDFDocumentDidEndPageFind, .PDFDocumentDidFindMatch] {
+            center.addObserver(observer, selector: #selector(FindEvents.record(_:)), name: name, object: doc)
+        }
+        defer { center.removeObserver(observer) }
+        func waitForEnd() async {
+            for _ in 0..<500 where doc.isFinding { try! await Task.sleep(for: .milliseconds(10)) }
+            precondition(!doc.isFinding)
+        }
+        doc.beginFindString("Alpha", withOptions: [])
+        precondition(doc.isFinding && observer.events == ["begin"])
+        doc.cancelFindString()
+        precondition(!doc.isFinding && observer.events == ["begin", "end"])
+        observer.events = []
+        doc.beginFindStrings(["beta", "alpha", "Gamma", "Delta"], withOptions: [.caseInsensitive, .backwards])
+        await waitForEnd()
+        precondition(observer.events == ["begin", "+1", "Delta", "-1", "+0", "beta", "Alpha", "Gamma", "-0", "end"],
+                     "\(observer.events)")
+        observer.events = []
+        let delegate = FindDelegate()
+        doc.delegate = delegate
+        doc.beginFindString("gamma", withOptions: .caseInsensitive)
+        await waitForEnd()
+        precondition(delegate.events == ["begin", "Gamma", "end"])
+        precondition(observer.events == ["begin", "+0", "-0", "+1", "-1", "end"])
+        doc.delegate = nil
+        #if !REFERENCE_PDFKIT
+        observer.events = []
+        observer.onMatch = { [weak doc, weak observer] _ in
+            observer?.onMatch = nil
+            doc?.cancelFindString()
+            doc?.beginFindString("Delta", withOptions: [])
+        }
+        doc.beginFindString("a", withOptions: .caseInsensitive)
+        await waitForEnd()
+        precondition(observer.events == ["begin", "+0", "A", "end", "begin", "+0", "-0", "+1", "Delta", "-1", "end"])
+        observer.events = []
+        doc.beginFindString("Alpha", withOptions: [])
+        doc.beginFindString("Delta", withOptions: [])
+        await waitForEnd()
+        precondition(observer.events == ["begin", "end", "begin", "+0", "-0", "+1", "Delta", "-1", "end"])
+        observer.events = []
+        doc.beginFindString("Alpha", withOptions: [])
+        doc.exchangePage(at: 0, withPageAt: 1)
+        await waitForEnd()
+        precondition(observer.events == ["begin", "end"])
+        #endif
+    }
+
     static func checkNamedActions(_ url: URL, verify: Bool) {
         let names: [PDFActionNamedName] = [.nextPage, .previousPage, .firstPage, .lastPage, .goBack, .goForward,
                                            .goToPage, .find, .print, .zoomIn, .zoomOut]
@@ -1841,6 +1938,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--find") {
+            await checkFind()
+            return
+        }
         if args.contains("--named") {
             checkNamedActions(output, verify: args.contains("--verify"))
             return

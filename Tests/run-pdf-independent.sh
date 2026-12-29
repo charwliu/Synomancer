@@ -110,6 +110,10 @@ if bash Tests/check-pdf-host.sh "$audit" >"$out/nested-audit.log" 2>&1; then
 fi
 grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.xpc/Contents/MacOS/Worker'
 echo "Verified rejection of a nested PDFKit dependency"
+for client in PDFKitReference PDFAPIClient; do
+    "$bin/$client" "$out" --find
+done
+echo "Verified asynchronous find notifications, cancellation and delegate delivery"
 for writer in PDFKitReference PDFAPIClient; do
     "$bin/$writer" "$out/named-$writer.pdf" --named
     "$bin/PDFAPIClient" "$out/named-$writer.pdf" --named --verify

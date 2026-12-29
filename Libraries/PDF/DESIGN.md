@@ -294,7 +294,7 @@ func addCallout(to page: PDFPage) throws {
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
 | 1 | 建立接口清单和对照用例 | 以各平台 SDK 导入 Swift 后可见的公开声明为基准，逐项记录可用版本、签名、项目模块、编译结果和行为用例。先覆盖宿主和现有客户端调用，再补齐其余公开声明。未测试项保持未核验。 |
-| 2 | 文档、页面、选择与搜索 | `PDFDocument.copy()`、`findString(_:withOptions:)`、`PDFPage.selection(for:)` 和 `PDFSelection.numberOfTextRanges(on:)` 抽查可编译。先补 `PDFDocumentDelegate`、`delegate`、`isFinding`、`beginFindString(_:withOptions:)`、`cancelFindString()`，核对搜索结果、取消后的状态与通知顺序。 |
+| 2 | 文档、页面、选择与搜索 | `PDFDocument.copy()`、`findString(_:withOptions:)`、`PDFPage.selection(for:)` 和 `PDFSelection.numberOfTextRanges(on:)` 抽查可编译。已核验异步单词和多词查找、反向逐页通知、代理交付和取消。其余代理回调仍需单独核验。 |
 | 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。已接入阅读器常用批注键的读写。已验证 `PDFActionNamed` 链接和目录。继续补 `PDFAppearanceCharacteristics`、`PDFActionRemoteGoTo`、`PDFActionResetForm`。用保存重开核对可观察属性和链接目标。 |
 | 4 | 视图与代理 | 调用方目前找不到顶层 `PDFView(frame:)`、`PDFViewDelegate`、`PDFThumbnailView` 和 `PDFPageOverlayViewProvider`。现有 `PDFViewer.PDFView` 是嵌套 SwiftUI 视图。按 AppKit 和 UIKit 分别验证初始化、文档绑定、坐标转换、导航和代理回调。 |
 | 5 | 收齐其余公开接口 | 按清单补齐写入选项、权限、通知、常量、类型别名和其余平台特有声明。核查系统可用、已弃用及明确不可用的区别。签名和表单仅按 SDK 对外公开的调用约定验收。 |
@@ -302,16 +302,22 @@ func addCallout(to page: PDFPage) throws {
 ### 兼容验收方法
 
 1. 使用 [Swift 对照客户端](../../Tests/PDFAPIClient.swift) 和 [独立回归入口](../../Tests/run-pdf-independent.sh) 对同一段调用做双侧编译。仅单侧执行的扩展测试单列，不能据此判定两侧源码兼容。用 [独立 PDFCore 客户端](../../Tests/run-pdf-core.sh) 检查不引入视图层时的公开接口。
-2. 对缺口逐项增加编译用例。以下为本次抽查中的最小示例，系统侧使用 `import PDFKit`，项目侧使用 `import PDFCore`。项目侧尚缺异步搜索成员。
+2. 对缺口逐项增加编译用例。以下为本次抽查中的最小示例，系统侧使用 `import PDFKit`，项目侧使用 `import PDFCore`。两侧使用相同的主线程查找调用。
 
 ```swift
-func startSearch(_ document: PDFDocument, query: String) {
+@MainActor func startSearch(_ document: PDFDocument, query: String) {
     if document.isFinding { document.cancelFindString() }
     document.beginFindString(query, withOptions: [])
 }
 ```
 
 3. 分开记录“可编译”和“行为已核验”。对已实现的调用核对默认值、对象关系、返回结果、权限失败、保存重开及可取消操作。占位实现、固定空值或忽略参数不能作为行为通过的证据。以每个平台的公开声明清单和双侧编译结果判断源码兼容覆盖范围。
+
+### 异步搜索交接
+
+`PDFDocument` 的 `beginFindString`、`beginFindStrings`、`isFinding`、`cancelFindString` 和弱引用 `delegate` 在主执行器使用。非加密文件由独立 actor 读取同一修订的页面，首个命中时将解码结果放入该修订的四页缓存。加密文档逐页使用已解锁的会话，不另存密码。换页序、换修订、取消或重启后停止交付旧结果。启动新搜索时先结束旧搜索。
+
+每页使用从零开始的 `PDFDocumentPageIndexKey`。反向搜索倒序访问页面，页内按输入关键词顺序搜索。代理实现 `didMatchString` 时独占命中回调，否则通过 `.PDFDocumentDidFindMatch` 的 `PDFDocumentFoundSelectionKey` 交付当前文档的选区。结束通知发出前清除 `isFinding`。系统样例行尾词的范围可包含换行，PDFCore 的 UTF-16 范围只包含命中文字。此接口按页搜索，跨页检索沿用阅读器现有索引。
 
 ### 独立绘制问题记录
 

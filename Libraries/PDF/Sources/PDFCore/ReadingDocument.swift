@@ -24,7 +24,7 @@ public enum PDFOpenError: Error, Equatable {
 public final class PDFReadingSnapshot {
     let document: CGPDFDocument
     public let count: Int
-    fileprivate let identity = UUID()
+    let identity: UUID
     private let cache = PageFontCache()
     var namedTargets: [Data: List]?
     var pageNumbers: [Dict: Int]?
@@ -41,7 +41,8 @@ public final class PDFReadingSnapshot {
         self.init(document: try openReadingSource(data, password: password))
     }
 
-    init(document source: CGPDFDocument) {
+    init(document source: CGPDFDocument, identity: UUID = UUID()) {
+        self.identity = identity
         isEncrypted = source.isEncrypted
         accessPermissions = PDFAccessPermissions(document: source)
         allowsPrinting = source.allowsPrinting
@@ -78,9 +79,16 @@ public final class PDFReadingSnapshot {
                 records: engine.records, spans: engine.spans, order: structure.order(page, engine), displayWidth: displayWidth)
         }
         try Task.checkCancellation()
+        remember(index)
+        return index
+    }
+
+    // Search may have decoded this page in a separate snapshot of the same revision.
+    func remember(_ index: PDFReadingPage) {
+        guard index.identity == identity else { return }
+        recent.removeAll { $0.number == index.number && $0.displayWidth == index.displayWidth }
         if recent.count == 4 { recent.removeFirst() }
         recent.append(index)
-        return index
     }
 }
 

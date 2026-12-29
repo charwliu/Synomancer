@@ -52,6 +52,10 @@ public final class PDFDocument: NSObject, NSCopying {
     public private(set) var documentURL: URL?
     let identity = UUID()
     private(set) var pageOrderVersion: UInt64 = 0
+    @MainActor public weak var delegate: PDFDocumentDelegate?
+    @MainActor var findSession: DocumentFind?
+    var findData: Data { source }
+    var findSnapshot: PDFReadingSnapshot? { reader }
     private var root: PDFOutline?
     private var loadedOutline = false
     private var replacedOutline = false
