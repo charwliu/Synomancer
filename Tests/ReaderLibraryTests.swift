@@ -9982,19 +9982,31 @@ struct ReaderLibraryTests {
         precondition(CGPDFDictionaryGetString(popup!, "Vendor", nil))
         let stage = directory.appending(path: "Unindexed.pdf")
         for (name, text, duplicate) in [(mark.id, "Conflict", false), (mark.id, "Note", true),
-                                        (String(repeating: "b", count: 64), "Note", false), (mark.id, "Note", false)] {
+                                        (String(repeating: "b", count: 64), "Note", false), (mark.id, "File edit", false)] {
             let bytes = fixture(name: name, text: text, duplicate: duplicate)
             try bytes.write(to: stage)
             let revision = try await library.savePDFRevision(from: stage, bookID: book.id,
                 expectedParent: book.pdfRevisionID, pages: ReaderPDFAnchor.originalPages(count: 1))
             book.pdfRevisionID = revision.id
+            var libraryEdit = mark
+            libraryEdit.contents = "Library edit"
+            if text == "Conflict" {
+                try await library.applyPDFMarkEdits([.init(before: mark, after: libraryEdit)], for: book.id)
+            }
             let snapshot = try await library.independentPDFSnapshot(book: book, original: target)
             precondition(snapshot.data == bytes)
-            if name != mark.id || text != "Note" || duplicate {
+            if text == "Conflict" {
+                let current = try await library.pdfMarks(for: book.id)
+                precondition(current == [libraryEdit])
+                try await library.applyPDFMarkEdits([.init(before: libraryEdit, after: mark)], for: book.id)
+            }
+            if name != mark.id || text == "Conflict" || duplicate {
                 precondition(snapshot.state == nil)
                 continue
             }
             let state = try expect(snapshot.state)
+            let unchanged = try await library.pdfMarks(for: book.id)
+            precondition(unchanged == [mark])
             let editor = try PDFEditingDocument(data: bytes)
             try await editor.apply([.init(page: 1, action: .note(at: CGPoint(x: 90, y: 90), text: "New", color: .red))],
                                    expected: editor.revision)
@@ -10005,6 +10017,7 @@ struct ReaderLibraryTests {
             let items = try await PDFReadingDocument(data: reopened.data).annotations(1)
             precondition(reopened.state != nil && reopened.data == saved && items.count == 2)
             precondition(items.filter { $0.identifier == mark.id }.count == 1 && items.flatMap(\.reviewHistory).count == 1)
+            precondition(items.first { $0.identifier == mark.id }?.contents == "File edit")
         }
     }
 

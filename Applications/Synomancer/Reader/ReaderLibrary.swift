@@ -1884,10 +1884,13 @@ actor ReaderLibrary {
             }
             let missing = Set(absent.map(\.id))
             let suppressed = absent.filter { versions[$0.id] == $0.version }
+            let unindexed = exact && prior == nil && selected != nil && fallback.isEmpty
+            let reference = unindexed && saved != nil ? try savedPDFBase(book) ?? original : original
             let snapshot = try database.transaction {
-                guard let result = try snapshotPDFMarks(at: original, order: order, scope: scope,
+                guard let result = try snapshotPDFMarks(at: reference, order: order, scope: scope,
                     fallback: relevant.filter { !missing.contains($0.id) }, database: database,
-                    originalInput: originalInput, verified: (source, bytes, Set(suppressed.map(\.id)))) else {
+                    originalInput: originalInput, verified: (source, bytes, Set(suppressed.map(\.id))),
+                    unindexedRevision: unindexed) else {
                     // A failed projection must also roll back any assigned mark versions.
                     throw ReaderFailure.unsupportedPDFEdit
                 }
@@ -2570,7 +2573,8 @@ actor ReaderLibrary {
     private func snapshotPDFMarks(at url: URL, order: ReaderPDFPageOrder, scope: ReaderBookGeneration,
                                   fallback: [ReaderPDFEmbeddedAnnotation], database: ReaderDatabase,
                                   originalInput: Bool, reference: URL? = nil,
-                                  verified: (source: PDFCatalogSource, data: Data, suppressed: Set<String>)? = nil)
+                                  verified: (source: PDFCatalogSource, data: Data, suppressed: Set<String>)? = nil,
+                                  unindexedRevision: Bool = false)
         throws -> (manifest: [ReaderPDFEmbeddedAnnotation], bytes: Data?)? {
         let records = try pdfAnnotationPresentation(for: scope, embedded: fallback, database: database)
         var presentation = records
@@ -2632,6 +2636,21 @@ actor ReaderLibrary {
                 guard try source.verifiesSnapshot(unindexed) else { return nil }
             }
             let unindexedPages = Set(unindexed.values)
+            var unchanged = Set<String>()
+            if unindexedRevision, !unindexed.isEmpty {
+                // An older revision can contain file-only edits. Compare the live
+                // records with the immutable original, never with the last save.
+                let data = try Data(contentsOf: url)
+                if Self.pdfIdentity(data).fingerprint == scope.bookID,
+                   let original = PDFCatalogSource(url: url, data: data) {
+                    for page in Set(imported.map(\.pageIndex)) where (0..<original.pageCount).contains(page) {
+                        try original.forEachAnnotation(on: page + 1) { record, dictionary in
+                            if let initial = ReaderPDFAnnotations.importedMark(record, in: dictionary, index: page, scope: scope),
+                               initial == live[initial.id] { unchanged.insert(initial.id) }
+                        }
+                    }
+                }
+            }
             for (index, pageID) in order.ids.enumerated() {
                 guard originalInput || base != nil || priorPages.contains(pageID) || unindexedPages.contains(index + 1),
                       let original = ReaderPDFAnchor.originalIndex(of: pageID) else { continue }
@@ -2655,7 +2674,9 @@ actor ReaderLibrary {
                         else { return }
                         embedded.id = name
                         embedded.nativeOriginID = mark.nativeOriginID
-                        guard embedded == mark, handled.insert(name).inserted else { return }
+                        guard embedded.kind == mark.kind, embedded.pageID == mark.pageID,
+                              embedded == mark || unchanged.contains(name),
+                              handled.insert(name).inserted else { return }
                         manifest.append(.init(id: name, pageID: pageID, version: try database.versionPDFAnnotation(name),
                                               nativeOriginID: mark.nativeOriginID))
                         return
