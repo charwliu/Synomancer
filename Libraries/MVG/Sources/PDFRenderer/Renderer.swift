@@ -560,7 +560,7 @@ extension PDFMetalDocument {
         let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -target.minX, ty: target.maxY)
         let matrix = geometry.userToPage.inverted().concatenating(transform).concatenating(flip)
         let request = try RenderRequest.pdfPage(pageToPixels: GraphicsCG.transform(matrix),
-            region: PixelRegion(x: 0, y: 0, width: w, height: h))
+            region: PixelRegion(x: 0, y: 0, width: w, height: h), antialias: PDFPageDrawing.shouldAntiAlias)
         let program = try PageProgram(page: page, geometry: geometry, cache: PageFontCache(),
                                       pixels: frame.size, annotations: annotations,
                                       displayZoom: annotations == .screen ? 1 : nil)

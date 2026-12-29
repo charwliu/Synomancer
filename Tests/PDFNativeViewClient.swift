@@ -702,11 +702,11 @@ private final class LegacyMark: PDFAnnotation {
         precondition(view.convert(page.bounds(for: .cropBox), from: page) == original)
     }
 
-    @MainActor private static func textFixture(_ body: String, geometry: String = "") -> Data {
+    @MainActor private static func textFixture(_ body: String, geometry: String = "", resources: String = "") -> Data {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \(geometry) /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \(geometry) /Resources << \(resources) /Font << /F 4 0 R >> >> /Contents 5 0 R >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             "<< /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
         ]
@@ -718,6 +718,43 @@ private final class LegacyMark: PDFAnnotation {
         }
         bytes.append(Data("\(table)trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n\(bytes.count)\n%%EOF\n".utf8))
         return bytes
+    }
+
+    @MainActor static func checkAntialiasing() {
+        let doc = PDFDocument(data: textFixture("""
+            BT /F 17 Tf 20 130 Td (Sample) Tj ET
+            1.3 w 20 40 m 270 90 l S
+            0.5 g 230 140 40 40 re f
+            /Fade gs 0 g 230.25 100.25 40 25 re f
+            """, resources: "/ExtGState << /Fade << /ca 0.4 >> >>"))!
+        let page = doc.page(at: 0)!
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        precondition(view.shouldAntiAlias)
+        view.document = doc
+        func render(_ smooth: Bool) -> [UInt8] {
+            view.shouldAntiAlias = smooth
+            precondition(view.shouldAntiAlias == smooth)
+            let context = CGContext(data: nil, width: 300, height: 200, bitsPerComponent: 8, bytesPerRow: 300,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(view.bounds)
+            view.draw(page, to: context)
+            return Array(UnsafeBufferPointer(start: context.data!.assumingMemoryBound(to: UInt8.self), count: 60000))
+        }
+        let smooth = render(true)
+        let sharp = render(false)
+        for rows in [40..<90, 100..<170] {
+            let indices = rows.flatMap { y in (0..<210).map { x in y * 300 + x } }
+            precondition(indices.contains { smooth[$0] > 0 && smooth[$0] < 255 })
+            precondition(indices.contains { sharp[$0] == 0 })
+            precondition(indices.allSatisfy { sharp[$0] == 0 || sharp[$0] == 255 })
+        }
+        let gray = 40 * 300 + 250
+        precondition(sharp[gray] == smooth[gray] && (1...254).contains(sharp[gray]))
+        let translucent = 85 * 300 + 250
+        precondition((1...254).contains(sharp[translucent]) && sharp[translucent] == smooth[translucent])
+        precondition(sharp[85 * 300 + 230] == sharp[translucent])
+        precondition(render(true) == smooth)
     }
 
     @MainActor static func checkGreeking() {
@@ -999,6 +1036,7 @@ private final class LegacyMark: PDFAnnotation {
         }
         #endif
         if CommandLine.arguments.contains("--rows") { checkRows(); return }
+        checkAntialiasing()
         checkGreeking()
         checkWebLinks()
         checkViewActions()

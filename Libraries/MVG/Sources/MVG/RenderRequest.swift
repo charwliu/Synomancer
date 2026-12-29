@@ -44,7 +44,7 @@ public struct RenderRequest: Sendable {
     public let sampling: MVGSampling
     public let text: MVGTextMode
     public let output: ColorSpace
-    enum PageAtlas: Sendable { case outlines, quarterPixelOutlines, pageLocal }
+    enum PageAtlas: Sendable { case outlines, quarterPixelOutlines, pageLocal, singleSample }
     let pageAtlas: PageAtlas?
 
     public init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling = .analytic,
@@ -61,9 +61,11 @@ public struct RenderRequest: Sendable {
 
     /// The caller retains the prepared viewport. Glyphs are local to this
     /// recording and do not need a second CPU atlas cache between submissions.
-    @_spi(PDFReplay) public static func pdfPage(pageToPixels: Affine2D, region: PixelRegion) throws -> RenderRequest {
-        try RenderRequest(pageToPixels: pageToPixels, region: region, sampling: .analytic, text: .atlas,
-                          output: .sRGB, pageAtlas: .pageLocal)
+    @_spi(PDFReplay) public static func pdfPage(pageToPixels: Affine2D, region: PixelRegion,
+                                         antialias: Bool = true) throws -> RenderRequest {
+        try RenderRequest(pageToPixels: pageToPixels, region: region, sampling: .analytic,
+                          text: antialias ? .atlas : .outlines, output: .sRGB,
+                          pageAtlas: antialias ? .pageLocal : .singleSample)
     }
 
     private init(pageToPixels: Affine2D, region: PixelRegion, sampling: MVGSampling,
@@ -94,8 +96,9 @@ public struct RenderRequest: Sendable {
             case .atlas: .glyphAtlas
             }
         }
+        let aa: Antialiasing = pageAtlas == .singleSample ? .singleSample : (sampling == .analytic ? .area : .msaa4)
         var options = try RenderOptions(canvas: area, pageToPixels: shift.compose(pageToPixels), region: area,
-                                 antialiasing: sampling == .analytic ? .area : .msaa4, textRasterization: mode)
+                                        antialiasing: aa, textRasterization: mode)
         options.gridOffset = SIMD2(RenderOptions.gridCoordinate(region.x), RenderOptions.gridCoordinate(region.y))
         return options
     }

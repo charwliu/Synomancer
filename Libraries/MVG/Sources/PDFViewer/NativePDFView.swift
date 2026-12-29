@@ -131,6 +131,10 @@ private final class PDFScroller: UIScrollView {
     }
     #endif
     #if os(macOS)
+    public var shouldAntiAlias = true {
+        didSet { if shouldAntiAlias != oldValue { surface.invalidate(viewport) } }
+    }
+
     /// Maximum device-space type size to represent by simplified glyph bounds.
     public var greekingThreshold: CGFloat = 0 {
         didSet { if greekingThreshold != oldValue { surface.invalidate(viewport) } }
@@ -1165,8 +1169,10 @@ private final class PDFScroller: UIScrollView {
     private func drawContent(_ page: PDFPage, to context: CGContext) {
         PDFPageDrawing.$imageQuality.withValue(interpolationQuality.sampling) {
             #if os(macOS)
-            PDFPageDrawing.$greekingThreshold.withValue(greekingThreshold) {
-                page.draw(with: displayBox, to: context)
+            PDFPageDrawing.$shouldAntiAlias.withValue(shouldAntiAlias) {
+                PDFPageDrawing.$greekingThreshold.withValue(greekingThreshold) {
+                    page.draw(with: displayBox, to: context)
+                }
             }
             #else
             page.draw(with: displayBox, to: context)

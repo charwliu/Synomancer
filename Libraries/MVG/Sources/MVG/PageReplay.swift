@@ -226,7 +226,9 @@ final class PageReplay {
                 }
                 if pending != nil { try MVGFrameTrace.measure(.glyphs) { try finishInstances() } }
             }
-            if options.antialiasing != .area,
+            // The single-sample path must cover glyph outlines in the same
+            // pass as shapes. The separate text layer always smooths edges.
+            if options.antialiasing != .area, options.antialiasing != .singleSample,
                case .text(let run, let brush, let state) = command {
                 guard state.blend == .normal else { throw MVGError.unsupportedFeature }
                 let group = plan.spatial.textGroups[index]

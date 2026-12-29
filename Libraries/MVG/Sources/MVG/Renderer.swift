@@ -3,10 +3,11 @@ import Metal
 
 /// Coverage sampling applied to vector boundaries before shading.
 public enum Antialiasing: Sendable, CaseIterable {
-    case area, msaa4, msaa8, msaa16
+    case area, msaa4, msaa8, msaa16, singleSample
 
     var kernel: String {
         switch self {
+        case .singleSample: "fine_msaa1"
         case .area: "fine_area"
         case .msaa4: "fine_msaa4"
         case .msaa8: "fine_msaa8"

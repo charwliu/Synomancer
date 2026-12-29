@@ -681,7 +681,16 @@ extension SubmissionTests {
                 let ticket = try renderer.encode(prepared, into: result, commandBuffer: command)
                 command.commit()
                 try await ticket.completion()
-                XCTAssertTrue(pixels(result) == pixels(reference.texture), "Coverage changed at \(scale)x, \(aa)")
+                if aa == .singleSample {
+                    let expected: [UInt32] = (0..<1024).map { i in
+                        let x = (Double(i % 32) + 0.5) / scale
+                        let y = (Double(i / 32) + 0.5) / scale
+                        return (2.25..<7.25).contains(x) && (10.5..<20.5).contains(y) ? 0xffff_ffff : 0
+                    }
+                    XCTAssertEqual(pixels(result), expected)
+                } else {
+                    XCTAssertTrue(pixels(result) == pixels(reference.texture), "Coverage changed at \(scale)x, \(aa)")
+                }
             }
         }
     }

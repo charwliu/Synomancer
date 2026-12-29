@@ -82,6 +82,7 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
     mark.draw(with: .cropBox)
     first.draw(with: .cropBox)
     first.transformContext(for: .cropBox)
+    view.shouldAntiAlias = true
     view.greekingThreshold = 0
     view.draw(first)
     view.drawPagePost(first)

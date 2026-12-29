@@ -66,7 +66,8 @@ extension PageReplay {
             let toPixels = Affine2D(scaleX: width / tile.width, y: height / tile.height)
                 .translatedBy(x: -tile.minX, y: -tile.minY)
             let options = RenderOptions(canvas: size, pageToPixels: toPixels, region: size,
-                                        antialiasing: .area, textRasterization: self.options.textRasterization,
+                                        antialiasing: self.options.antialiasing == .singleSample ? .singleSample : .area,
+                                        textRasterization: self.options.textRasterization,
                                         textAntialiasing: self.options.textAntialiasing)
             let replay = PageReplay(options: options, wide: wide, atlas: atlasCache, patternFallbackBudget: patternFallbackBudget)
             try replay.record(child)

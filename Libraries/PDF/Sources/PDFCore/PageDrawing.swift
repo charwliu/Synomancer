@@ -14,6 +14,7 @@ public typealias PDFThumbnailImage = UIImage
 @_spi(PDFRendering) public enum PDFPageDrawing {
     // Scope sampling to this view draw. Concurrent readers and offscreen
     // exports retain the interpolation specified in the source PDF.
+    @TaskLocal public static var shouldAntiAlias = true
     @TaskLocal public static var greekingThreshold: CGFloat = 0
     @TaskLocal public static var imageQuality: CGInterpolationQuality = .default
 

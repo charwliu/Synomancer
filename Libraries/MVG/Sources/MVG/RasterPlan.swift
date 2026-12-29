@@ -227,7 +227,7 @@ struct RasterPlan: Sendable {
                 // its opacity to bytes before a precision-sensitive filter reads it.
                 surfaces.append(.init(width: size.width, height: size.height,
                                       floating: wide || preciseInput))
-                try append(tile.scene, sources: tile.inputs, aa: .area, target: id, rect: size, preciseInput: preciseInput)
+                try append(tile.scene, sources: tile.inputs, aa: aa == .singleSample ? aa : .area, target: id, rect: size, preciseInput: preciseInput)
             case .bitmap(let image, let tint):
                 // Keep the requested working space. Rounding linear map samples
                 // through sRGB8 before the filter decodes them shifts coordinates.
