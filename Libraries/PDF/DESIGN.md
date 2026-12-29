@@ -2,9 +2,49 @@
 
 **首版接口**　[九包接口契约](../GraphicsContracts.md) · Swift 6 · macOS 14 / iOS 17
 
-目标是逐步承接现有 Reader 的 PDF 能力。PDF 内部分 PDFCore、PDFDocument、PDFLayout、PDFText、PDFSearch、PDFAnnotation、PDFEditing。原生解码通过内部 Apple 适配层完成。PDFFrameRendering 定义帧请求，PDFMetalRenderer 承接现有 Metal 路径。PDFKitInteraction 只负责原生交互。[独立 PDF 引擎与 MVG 绘制](#独立-pdf-引擎与-mvg-绘制)说明增量演进方案。首版冻结接口继续有效。
+当前设计目标是与系统 PDFKit 的 Swift 公开接口保持源码兼容。宿主已采用 PDFViewer、PDFRenderer 和 PDFCore。旧版模块拆分、绘制路径和阶段编号供查阅历史设计，当前优先级以接口核查为准。
 
-[从文档修订到显示帧](#从文档修订到显示帧) · [独立 PDF 引擎与 MVG 绘制](#独立-pdf-引擎与-mvg-绘制) · [分阶段验收](#分阶段验收) · [冻结接口](#冻结接口) · [迁移验收](#迁移验收) · [实施进展](#实施进展)
+[Swift 公开接口兼容](#swift-公开接口兼容) · [从文档修订到显示帧](#从文档修订到显示帧) · [独立 PDF 引擎与 MVG 绘制](#独立-pdf-引擎与-mvg-绘制) · [分阶段验收](#分阶段验收) · [冻结接口](#冻结接口) · [迁移验收](#迁移验收) · [实施进展](#实施进展)
+
+## Swift 公开接口兼容
+
+**验收目标**　让使用 Apple PDFKit 公开 Swift 接口的调用方切换到本项目模块后继续编译。允许调整模块导入及显式模块限定名，保留调用方的类型、参数标签、重载选择、返回值和可选性。按平台和可用版本核对协议遵循、继承与可重写点、代理、通知、错误和并发隔离。系统 PDFKit 保留为接口参照和交叉读写对照。
+
+本目标不要求替换或卸载系统框架、同名模块、二进制或 Objective-C 运行时兼容，也不要求重写 CGPDF、移除全部旧宿主代码或复刻阅读器交互。下文 P0 至 P4 和冻结接口记录原引擎演进方案，保留其历史含义。当前工作按本节排序。绘制质量、内存和宿主迁移分开跟踪。
+
+### 接口核查与工作顺序
+
+以本机 macOS 27.3 SDK、Swift 6.4.4、Swift 6 语言模式和 arm64 macOS 14 部署目标做首轮抽查。相同调用分别导入 `PDFKit` 和 `PDFCore`、`PDFViewer`。系统侧通过类型检查，项目侧缺口如下。尚未完成全量符号比对或 iOS SDK 核查。
+
+| 顺序 | 范围 | 已有证据和下一步 |
+| --- | --- | --- |
+| 1 | 建立接口清单和对照用例 | 以各平台 SDK 导入 Swift 后可见的公开声明为基准，逐项记录可用版本、签名、项目模块、编译结果和行为用例。先覆盖宿主和现有客户端调用，再补齐其余公开声明。未测试项保持未核验。 |
+| 2 | 文档、页面、选择与搜索 | `PDFDocument.copy()`、`findString(_:withOptions:)`、`PDFPage.selection(for:)` 和 `PDFSelection.numberOfTextRanges(on:)` 抽查可编译。先补 `PDFDocumentDelegate`、`delegate`、`isFinding`、`beginFindString(_:withOptions:)`、`cancelFindString()`，核对搜索结果、取消后的状态与通知顺序。 |
+| 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。补 `annotationKeyValues`、`value(forAnnotationKey:)` 及相关写入接口、`PDFAppearanceCharacteristics`、`PDFActionNamed`、`PDFActionRemoteGoTo`、`PDFActionResetForm`。用保存重开核对可观察属性和链接目标。 |
+| 4 | 视图与代理 | 调用方目前找不到顶层 `PDFView(frame:)`、`PDFViewDelegate`、`PDFThumbnailView` 和 `PDFPageOverlayViewProvider`。现有 `PDFViewer.PDFView` 是嵌套 SwiftUI 视图。按 AppKit 和 UIKit 分别验证初始化、文档绑定、坐标转换、导航和代理回调。 |
+| 5 | 收齐其余公开接口 | 按清单补齐写入选项、权限、通知、常量、类型别名和其余平台特有声明。核查系统可用、已弃用及明确不可用的区别。签名和表单仅按 SDK 对外公开的调用约定验收。 |
+
+### 兼容验收方法
+
+1. 使用 [Swift 对照客户端](../../Tests/PDFAPIClient.swift) 和 [独立回归入口](../../Tests/run-pdf-independent.sh) 对同一段调用做双侧编译。仅单侧执行的扩展测试单列，不能据此判定两侧源码兼容。用 [独立 PDFCore 客户端](../../Tests/run-pdf-core.sh) 检查不引入视图层时的公开接口。
+2. 对缺口逐项增加编译用例。以下为本次抽查中的最小示例，系统侧使用 `import PDFKit`，项目侧使用 `import PDFCore`。项目侧尚缺异步搜索成员。
+
+```swift
+func startSearch(_ document: PDFDocument, query: String) {
+    if document.isFinding { document.cancelFindString() }
+    document.beginFindString(query, withOptions: [])
+}
+```
+
+3. 分开记录“可编译”和“行为已核验”。对已实现的调用核对默认值、对象关系、返回结果、权限失败、保存重开及可取消操作。占位实现、固定空值或忽略参数不能作为行为通过的证据。以每个平台的公开声明清单和双侧编译结果判断源码兼容覆盖范围。
+
+### 独立绘制问题记录
+
+在 `dfc86154` 的隔离诊断构建中，按文件逐页调用 `PDFMetalDocument.pageImage(page:width:)`，宽度 1,224 像素，含屏幕批注。14 份样书共 4,721 页，4,720 页返回图像，唯一失败为 466 页版《缠浪分析.pdf》第 150 页的 `capacityExceeded`。三份各 6 页的带批注版本均完成。这里只核对图像返回和尺寸，未逐页核对视觉正确性。
+
+该页主内容流只有 581 字节，引用 `/Fm88`。在 [Metal 分配计划](../MVG/Sources/MVG/MetalWork.swift) 中，输出纹理计 8.75 MiB，1,402 个中间表面合计预估 831.33 MiB，首个方案总计 846.75 MiB，超过 512 MiB 默认 GPU 预算。该值是提交前预估，不能当作实测常驻内存。此例未触发解释器指令上限。
+
+同一页在 1,224 × 1,732 像素网格上按 512 像素边长调用 `render(page:pixels:region:)`，12 块全部返回，MVG 统计的 GPU 峰值约 79.87 MiB。后续绘制工作先验证中间纹理复用、分块拼接与整页像素一致性，再处理合成页中空图形状态和指令计数。该项独立于 Swift 接口兼容验收。
 
 ## 从文档修订到显示帧
 
