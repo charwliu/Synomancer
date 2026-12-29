@@ -10,6 +10,17 @@ public typealias PDFPlatformView = UIView
 public typealias PDFEdgeInsets = UIEdgeInsets
 #endif
 
+public enum PDFInterpolationQuality: Int, Sendable {
+    case none, low, high
+    fileprivate var sampling: CGInterpolationQuality {
+        switch self {
+        case .none: .none
+        case .low: .low
+        case .high: .high
+        }
+    }
+}
+
 public enum PDFDisplayDirection: Int, Sendable { case vertical, horizontal }
 
 extension Notification.Name {
@@ -98,7 +109,17 @@ private final class PDFScroller: UIScrollView {
     }
     #else
     private let scroll = PDFScroller(frame: .zero)
+    open override var backgroundColor: UIColor! {
+        get { super.backgroundColor ?? .systemGray }
+        set { super.backgroundColor = newValue ?? .systemGray }
+    }
     #endif
+    public var interpolationQuality: PDFInterpolationQuality = .high {
+        didSet { if interpolationQuality != oldValue { surface.invalidate(viewport) } }
+    }
+    public var pageShadowsEnabled = true {
+        didSet { if pageShadowsEnabled != oldValue { surface.invalidate(viewport) } }
+    }
     public var documentView: PDFPlatformView? { canvas }
     public weak var delegate: PDFViewDelegate?
     public weak var pageOverlayViewProvider: PDFPageOverlayViewProvider? {
@@ -212,12 +233,15 @@ private final class PDFScroller: UIScrollView {
         scroll.frame = bounds
         addSubview(scroll)
         #if os(macOS)
-        scroll.backgroundColor = .windowBackgroundColor
+        scroll.backgroundColor = .underPageBackgroundColor
         scroll.documentView = canvas
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
                                                name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         #else
+        backgroundColor = .systemGray
+        scroll.backgroundColor = .clear
+        surface.isOpaque = false
         surface.backgroundColor = .clear
         surface.isUserInteractionEnabled = false
         canvas.backgroundColor = .clear
@@ -874,7 +898,9 @@ private final class PDFScroller: UIScrollView {
     }
 
     open func draw(_ page: PDFPage, to context: CGContext) {
-        page.draw(with: displayBox, to: context)
+        PDFPageDrawing.$imageQuality.withValue(interpolationQuality.sampling) {
+            page.draw(with: displayBox, to: context)
+        }
     }
 
     /// Post-page content uses view coordinates, including the current scroll offset.
@@ -899,15 +925,27 @@ private final class PDFScroller: UIScrollView {
     fileprivate func paint(_ dirty: CGRect, _ context: CGContext) {
         guard let document else { return }
         for page in visiblePages {
-            guard let frame = frames[document.index(for: page)], frame.intersects(dirty) else { continue }
+            guard let frame = frames[document.index(for: page)] else { continue }
+            let footprint = pageShadowsEnabled ? frame.insetBy(dx: -6, dy: -6) : frame
+            guard footprint.intersects(dirty) else { continue }
             context.saveGState()
-            context.clip(to: frame.intersection(dirty))
+            context.clip(to: dirty)
+            context.saveGState()
+            if pageShadowsEnabled {
+                context.setShadow(offset: CGSize(width: 0, height: 1), blur: 3,
+                                  color: CGColor(gray: 0, alpha: 0.35))
+            }
             context.setFillColor(gray: 1, alpha: 1)
             context.fill(frame)
+            context.restoreGState()
+            context.clip(to: frame)
             context.saveGState()
             context.translateBy(x: frame.minX, y: frame.maxY)
             context.scaleBy(x: scale, y: -scale)
-            draw(page, to: context)
+            context.interpolationQuality = interpolationQuality.sampling
+            PDFPageDrawing.$imageQuality.withValue(interpolationQuality.sampling) {
+                draw(page, to: context)
+            }
             context.restoreGState()
             let origin = canvas.convert(CGPoint.zero, from: self)
             let x = canvas.convert(CGPoint(x: 1, y: 0), from: self)

@@ -12,6 +12,10 @@ public typealias PDFThumbnailImage = UIImage
 /// The host installs its page renderer before opening documents. Keep PDFCore
 /// usable without a dependency on the viewer or a Metal device.
 @_spi(PDFRendering) public enum PDFPageDrawing {
+    // Scope sampling to this view draw. Concurrent readers and offscreen
+    // exports retain the interpolation specified in the source PDF.
+    @TaskLocal public static var imageQuality: CGInterpolationQuality = .default
+
     public typealias Driver = @Sendable (CGPDFPage, CGPDFBox, AnnotationMode, CGContext) throws -> Void
     private static let driver = OSAllocatedUnfairLock<Driver?>(initialState: nil)
 

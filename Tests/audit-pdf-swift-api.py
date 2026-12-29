@@ -50,6 +50,16 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
 
 @available(macOS 15, iOS 18, *)
 @MainActor func check(_ document: PDFDocument, _ first: PDFPage, _ last: PDFPage, _ view: PDFView) {
+    let thumbnails = PDFThumbnailView(frame: .zero)
+    thumbnails.backgroundColor = .clear
+    view.backgroundColor = .white
+    #if os(macOS)
+    let _: NSColor = view.backgroundColor
+    #else
+    let _: UIColor = view.backgroundColor
+    #endif
+    view.pageShadowsEnabled = true
+    for quality in [PDFInterpolationQuality.none, .low, .high] { view.interpolationQuality = quality }
     let _: [Notification.Name] = [.PDFViewAnnotationWillHit, .PDFViewAnnotationHit,
                                   .PDFViewCopyPermission, .PDFViewPrintPermission]
     #if os(macOS)

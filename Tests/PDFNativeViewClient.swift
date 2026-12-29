@@ -454,6 +454,103 @@ extension Overlays: PDFPageOverlayViewProvider {}
     }
     #endif
 
+    @MainActor static func checkViewAppearance() {
+        let view = PDFView(frame: NSRect(x: 0, y: 0, width: 120, height: 120))
+        let thumbs = PDFThumbnailView(frame: view.bounds)
+        precondition(view.pageShadowsEnabled && view.interpolationQuality == .high)
+        precondition(view.backgroundColor == .underPageBackgroundColor)
+        precondition(thumbs.backgroundColor?.alphaComponent == 0)
+        view.backgroundColor = .orange
+        thumbs.backgroundColor = .blue
+        precondition(view.backgroundColor == .orange && thumbs.backgroundColor == .blue)
+        thumbs.backgroundColor = nil
+        #if !REFERENCE_PDFKIT
+        precondition(thumbs.backgroundColor == nil)
+        #endif
+        func bitmap(_ side: Int) -> CGContext {
+            CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        }
+        let source = bitmap(2)
+        source.setFillColor(gray: 0, alpha: 1)
+        source.fill(CGRect(x: 0, y: 0, width: 1, height: 2))
+        source.setFillColor(gray: 1, alpha: 1)
+        source.fill(CGRect(x: 1, y: 0, width: 1, height: 2))
+        let image = NSImage(cgImage: source.makeImage()!, size: CGSize(width: 2, height: 2))
+        let inserted = PDFPage(image: image, options: [.mediaBox: NSValue(rect: NSRect(x: 0, y: 0, width: 40, height: 40)),
+                                                  .upscaleIfSmaller: true])!
+        let document = PDFDocument()
+        document.insert(inserted, at: 0)
+        let page = document.page(at: 0)!
+        view.document = document
+        view.scaleFactor = 1
+        view.layoutDocumentView()
+        let original = view.convert(page.bounds(for: .cropBox), from: page)
+        func row(_ quality: PDFInterpolationQuality) -> [UInt8] {
+            let ctx = bitmap(40)
+            view.interpolationQuality = quality
+            view.draw(page, to: ctx)
+            let bytes = ctx.data!.assumingMemoryBound(to: UInt8.self)
+            return (0..<40).map { bytes[(800 + $0) * 4] }
+        }
+        let high = row(.high)
+        let nearest = row(.none)
+        precondition(nearest == Array(repeating: UInt8(0), count: 20) + Array(repeating: UInt8(255), count: 20))
+        for smooth in [high, row(.low)] {
+            precondition(smooth[19] > 0 && smooth[19] < smooth[20] && smooth[20] < 255)
+        }
+        precondition(row(.high) == high)
+        #if !REFERENCE_PDFKIT
+        let surface = view.documentView!.subviews.first!
+        func shadowPixels(_ enabled: Bool) -> Int {
+            view.pageShadowsEnabled = enabled
+            let ctx = bitmap(120)
+            ctx.translateBy(x: 0, y: 120)
+            ctx.scaleBy(x: 1, y: -1)
+            ctx.translateBy(x: -surface.bounds.minX, y: -surface.bounds.minY)
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+            surface.draw(surface.bounds)
+            let pixels = ctx.data!.assumingMemoryBound(to: UInt8.self)
+            return (0..<14400).filter { (1...254).contains(pixels[$0 * 4 + 3]) }.count
+        }
+        let plain = shadowPixels(false)
+        precondition(shadowPixels(true) > plain)
+        precondition(shadowPixels(false) == plain)
+        // The nearest-neighbor setting must not escape into a direct page draw.
+        view.interpolationQuality = .none
+        let direct = bitmap(40)
+        page.draw(with: .cropBox, to: direct)
+        let bytes = direct.data!.assumingMemoryBound(to: UInt8.self)
+        precondition((0..<40).map { bytes[(800 + $0) * 4] } == high)
+        let stripes = bitmap(512)
+        stripes.setFillColor(gray: 1, alpha: 1)
+        stripes.fill(CGRect(x: 0, y: 0, width: 512, height: 512))
+        stripes.setFillColor(gray: 0, alpha: 1)
+        for x in stride(from: 0, to: 512, by: 17) {
+            stripes.fill(CGRect(x: x, y: 0, width: 6, height: 512))
+        }
+        let large = NSImage(cgImage: stripes.makeImage()!, size: CGSize(width: 40, height: 40))
+        let reduced = PDFDocument()
+        reduced.insert(PDFPage(image: large)!, at: 0)
+        let second = PDFView(frame: view.bounds)
+        second.document = reduced
+        func shrink(_ quality: PDFInterpolationQuality) -> Data {
+            second.interpolationQuality = quality
+            let ctx = bitmap(40)
+            second.draw(reduced.page(at: 0)!, to: ctx)
+            return Data(bytes: ctx.data!, count: 40 * 40 * 4)
+        }
+        let best = shrink(.high)
+        precondition(best != shrink(.low) && best != shrink(.none))
+        precondition(best == shrink(.high) && view.interpolationQuality == .none)
+        #else
+        view.pageShadowsEnabled = false
+        #endif
+        precondition(view.convert(page.bounds(for: .cropBox), from: page) == original)
+    }
+
     @MainActor static func checkAreas() {
         let masks: [PDFAreaOfInterest] = [.pageArea, .textArea, .annotationArea, .linkArea, .controlArea,
                                          .textFieldArea, .iconArea, .popupArea, .imageArea, .anyArea]
@@ -541,6 +638,7 @@ extension Overlays: PDFPageOverlayViewProvider {}
         }
         #endif
         if CommandLine.arguments.contains("--rows") { checkRows(); return }
+        checkViewAppearance()
         checkAreas()
         checkReset()
         #if !REFERENCE_PDFKIT

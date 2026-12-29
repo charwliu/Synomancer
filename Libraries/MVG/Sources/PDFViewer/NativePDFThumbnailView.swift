@@ -106,7 +106,7 @@ private final class ThumbnailCell: UIView {
     public var allowsMultipleSelection = false {
         didSet { if !allowsMultipleSelection { selection.removeAll(); refresh() } }
     }
-    public var backgroundColor: NSColor? {
+    public var backgroundColor: NSColor? = .clear {
         didSet {
             scroll.drawsBackground = backgroundColor != nil
             scroll.backgroundColor = backgroundColor ?? .clear
@@ -116,6 +116,10 @@ private final class ThumbnailCell: UIView {
     private var viewport: CGRect { scroll.contentView.bounds }
     #else
     private let scroll = ThumbnailScroll(frame: .zero)
+    open override var backgroundColor: UIColor? {
+        get { super.backgroundColor }
+        set { super.backgroundColor = newValue }
+    }
     private let strip = UIView(frame: .zero)
     public var layoutMode: PDFThumbnailLayoutMode = .vertical { didSet { reload() } }
     public var contentInset: UIEdgeInsets = .zero { didSet { scroll.contentInset = contentInset; reload() } }
@@ -153,6 +157,9 @@ private final class ThumbnailCell: UIView {
         NotificationCenter.default.addObserver(self, selector: #selector(refresh),
             name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         #else
+        backgroundColor = .clear
+        scroll.backgroundColor = .clear
+        strip.backgroundColor = .clear
         scroll.owner = self
         scroll.addSubview(strip)
         strip.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped(_:))))

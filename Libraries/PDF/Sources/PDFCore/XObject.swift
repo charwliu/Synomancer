@@ -122,6 +122,7 @@ extension Interpreter {
             }
             var interpolate: CGPDFBoolean = 0
             CGPDFDictionaryGetBoolean(d, "Interpolate", &interpolate)
+            if imageQuality == .none { interpolate = 0 }
             // Keep native samples for semantic programs and zoomed views.
             // A high-DPI tiled page can far exceed the scene budget at its source resolution.
             var width = w, height = h
@@ -337,7 +338,8 @@ extension Interpreter {
                                                   width: vImagePixelCount(gridWidth), rowBytes: gridWidth * 4)
                         var output = vImage_Buffer(data: dst.baseAddress, height: vImagePixelCount(height),
                                                    width: vImagePixelCount(width), rowBytes: width * 4)
-                        guard vImageScale_ARGB8888(&input, &output, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
+                        let flags = imageQuality == .low ? kvImageNoFlags : kvImageHighQualityResampling
+                        guard vImageScale_ARGB8888(&input, &output, nil, vImage_Flags(flags)) == kvImageNoError
                         else { throw PDFUnsupported("image resampling") }
                     }
                 }

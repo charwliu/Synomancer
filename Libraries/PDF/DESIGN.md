@@ -325,7 +325,7 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 158 条没有同路径候选。iOS 记录 601 条，其中 44 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查视图图像插值、页面阴影和缩略图背景。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 151 条没有同路径候选。iOS 记录 601 条，其中 35 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查旧 ReaderPDFNavigation 在 iPad 上使用的分页控制器切换。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -364,6 +364,14 @@ python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived
 `PDFThumbnailView.pdfView` 弱引用主视图，选中当前物理页并在导航后滚动到该页。默认缩略图为 80 × 100 点。只为可见行或列保留图像，复用主视图已注册的 Metal 驱动和 `PDFPage.thumbnail(of:for:)`。通过 `annotationsChanged(on:)` 更新对应页的缩略图，即使该页当前不在主视口内。更换文档、页序或显示框后重新生成可见项。
 
 macOS 默认单列，`maximumNumberOfColumns = 0` 自动适配可用宽度。可选的 Shift 连选、Command 切换选中和拖动重排沿用页面对象身份。拖动只在允许组装文档时调用 `applyPageOrder`，成功后发送 `.PDFThumbnailViewDocumentEdited`，保存由调用方负责。macOS 对照客户端验证属性、翻页联动，独立侧还模拟点击、多选、拖动、保存重开及非当前页的批注增删。iPad 支持横排、竖排和 `contentInset`，仅做编译验证。
+
+### 视图图像采样、阴影与背景
+
+`PDFView.interpolationQuality` 默认为 `.high`。视图在同步绘制范围内传递采样等级。PDFCore 在解释页面和批注图像时读取设置，打印和无目标像素尺寸的语义解析不采用视图设置。原本要求最近邻的 PDF 图像保持硬边。`.none` 禁用普通图像和模板图像的插值。`.low` 和 `.high` 在放大时使用 Metal 线性采样，满足预缩小条件的大图分别采用标准和高质量的 vImage 重采样。不会把最终页面位图再整体模糊。比较采样特征，未要求 Metal 的滤波核逐像素复现系统 PDFKit。
+
+`pageShadowsEnabled` 默认开启。阴影绘制在页面内容裁剪前，切换只重绘视口，保持页面框、缩放和命中坐标不变。macOS 视图默认使用 `NSColor.underPageBackgroundColor`，缩略图默认透明。iPad 使用系统灰色页面背景和透明滚动层，缩略图背景允许为空。两端同一 Swift 客户端均编译，iPad 未做运行验证。
+
+macOS 回归对照 2×2 黑白图放大后的硬边和灰阶过渡，独立客户端另测 512×512 条纹图缩小、视图之间的采样隔离、直接绘制、阴影开关前后的边缘像素和页面位置。旧阅读器的 `ReaderPDFNavigation` 在 iPad 稳定翻页模式中还会读取 `isUsingPageViewController` 并调用 `usePageViewController(false)`，该依赖需要独立交接。
 
 ### 从平台图像创建页面
 

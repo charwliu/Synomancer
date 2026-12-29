@@ -264,7 +264,9 @@ final class Interpreter {
     let cache: PageFontCache
     let page: CGPDFPage
     let scale: CGSize?
+    let imageQuality: CGInterpolationQuality
     init(cache: PageFontCache, page: CGPDFPage, scale: CGSize?, printing: Bool = false, displayZoom: CGFloat? = nil) {
+        imageQuality = printing || scale == nil ? .default : PDFPageDrawing.imageQuality
         layers = PageLayers(page, printing: printing, displayZoom: displayZoom)
         self.cache = cache
         self.page = page
