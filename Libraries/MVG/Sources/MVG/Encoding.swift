@@ -79,7 +79,11 @@ struct Encoding {
     private(set) var clipDepth = 0
     var clips = 0
     var info = 0
-    private var rampIDs: [Gradient: UInt32] = [:]
+    private struct RampKey: Hashable {
+        let gradient: Gradient
+        let radialEndpoints: Bool
+    }
+    private var rampIDs: [RampKey: UInt32] = [:]
     private var previous: Transform?
 
     private var byteLimit: Int
@@ -321,9 +325,20 @@ struct Encoding {
         try finish(closed: false)
     }
 
-    private mutating func ramp(_ gradient: Gradient) throws -> UInt32 {
-        if let id = rampIDs[gradient] { return id }
+    private mutating func ramp(_ gradient: Gradient, radial: Bool = false) throws -> UInt32 {
         let stops = gradient.stops
+        // Radial distances fall between palette samples. Interpolate exact
+        // byte endpoints at the actual distance instead of snapping to 1/511.
+        let endpoints = radial && !wide && !preciseGradients && gradient.interpolation == .sRGB &&
+            stops.count == 2 && stops[0].offset == 0 && stops[1].offset == 1 && stops.allSatisfy {
+                let value = $0.color.value
+                return value.w == 1 && (0..<3).allSatisfy { channel in
+                    let byte = value[channel] * 255
+                    return (0...255).contains(byte) && byte.rounded() == byte
+                }
+            }
+        let key = RampKey(gradient: gradient, radialEndpoints: endpoints)
+        if let id = rampIDs[key] { return id }
         guard !stops.isEmpty, rampIDs.count < 16384, stops.allSatisfy({ (0...1).contains($0.offset) }),
             zip(stops, stops.dropFirst()).allSatisfy({ $0.offset <= $1.offset })
         else {
@@ -339,7 +354,7 @@ struct Encoding {
         let id: UInt32
         // A nearest lookup in the packed 512-sample ramp can cross a
         // transfer threshold even when the destination surface is floating.
-        if !encodeAfterMix, !preciseGradients, stops.count == 2, stops[0].offset == 0, stops[1].offset == 1 {
+        if !endpoints, !encodeAfterMix, !preciseGradients, stops.count == 2, stops[0].offset == 0, stops[1].offset == 1 {
             let required = ramps.count + 512 * (rampStride / 4)
             if required > ramps.capacity {
                 let size = try reservation(for: required, capacity: ramps.capacity)
@@ -415,7 +430,7 @@ struct Encoding {
             // Bits 30 and 29 describe linear float stops and straight alpha.
             if encodeAfterMix { knots[base] |= premultiplied ? 0x4000_0000 : 0x6000_0000 }
         }
-        rampIDs[gradient] = id
+        rampIDs[key] = id
         return id
     }
 
@@ -443,7 +458,7 @@ struct Encoding {
             let tangent = g.innerRatio == 0 &&
                 abs(hypot(g.focalOffset.x, g.focalOffset.y) - 1) <= 8 * Double.ulpOfOne
             let encodedInner = tangent ? -r : inner
-            data += [try ramp(g)] + focus.words + c.words + [encodedInner.bitPattern, r.bitPattern]
+            data += [try ramp(g, radial: true)] + focus.words + c.words + [encodedInner.bitPattern, r.bitPattern]
         case .sweep(let g, let c, let a, let b):
             guard c.valid, a.isFinite, b.isFinite, a != b else { throw VectorError.invalidPaint }
             draws.append(596)

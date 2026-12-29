@@ -110,6 +110,31 @@ extension RenderingTests {
         }
     }
 
+    func testRadialAndLinearPaletteReuseInBothOrders() throws {
+        let gradient = Gradient([.init(0, .black), .init(1, .white)])
+        let radial = Paint.radial(gradient, center: Point(0, 0), radius: 64)
+        let linear = Paint.linear(gradient, from: .zero, to: Point(64, 0))
+        let renderer = try VectorRenderer()
+        for radialFirst in [true, false] {
+            var scene = Scene()
+            for y in [0, 4, 8, 12] {
+                let useRadial = y.isMultiple(of: 8) == radialFirst
+                scene.fill(.rect(0, Float(y), 64, 4), with: useRadial ? radial : linear)
+            }
+            let encoding = try Encoding(scene, images: [])
+            XCTAssertEqual(encoding.rampRows, 1)
+            XCTAssertEqual(encoding.knots.count, 5)
+            let image = try renderer.render(scene, width: 64, height: 16)
+            for y in 0..<16 where (y / 4).isMultiple(of: 2) == radialFirst {
+                for x in 0..<64 {
+                    let t = min(1, hypot(Double(x) + 0.5, Double(y) + 0.5) / 64)
+                    let gray = UInt32((255 * t).rounded())
+                    XCTAssertEqual(pixel(image, x, y), 0xff00_0000 | gray * 0x010101)
+                }
+            }
+        }
+    }
+
     func testMixedRampStorageAndTwoDimensionalHardEdges() throws {
         let renderer = try VectorRenderer()
         let ring = Gradient([.init(0.25, .black), .init(0.25, .white),

@@ -2519,6 +2519,38 @@ extension ResvgSuiteTests {
             XCTAssertTrue(same(56, 156, 374, 48, dx: 0, dy: 50))
         case "struct-image-13-f.svg", "struct-image-14-f.svg", "struct-image-15-f.svg":
             checkPNG16Icons(name, rgba)
+        case "pservers-grad-06-b.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            // Undo translate(240,155) skewX(45) at the device pixel center.
+            for y in 110..<160 {
+                for x in 20..<460 {
+                    let t = min(1, hypot(Double(x - y - 85), Double(y) - 154.5) / 60)
+                    let expected: [UInt8] = [UInt8((255 * t).rounded()), UInt8((165 * t).rounded()), 0, 255]
+                    let i = offset(x, y)
+                    XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual(expected), "skewed radial (\(x),\(y))")
+                }
+            }
+        case "pservers-grad-11-b.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            // The 40-unit miter stroke expands the second rectangle by 20
+            // on both axes. Its interior is transparent, including at the center.
+            for y in 10..<150 {
+                for x in 10..<440 where x < 220 || x >= 230 {
+                    let i = (y * 480 + x) * 4
+                    if (270..<400).contains(x) && (50..<110).contains(y) {
+                        XCTAssertTrue(rgba[i..<(i + 4)].allSatisfy { $0 == 0 })
+                        continue
+                    }
+                    let fill = x < 220
+                    let dx = Double(x) + 0.5 - (fill ? 75 : 295)
+                    let dy = Double(y) + 0.5 - 100
+                    let t = min(1, hypot(dx, dy) / (fill ? 130 : 150))
+                    let color = fill ? [34 * t, 238 * t, 153 - 119 * t] :
+                                       [238 + 17 * t, 34 + 221 * t, 34 + 68 * t]
+                    let expected = color.map { UInt8($0.rounded()) } + [255]
+                    XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual(expected), "radial (\(x),\(y))")
+                }
+            }
         case "painting-render-01-b.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             XCTAssertTrue(same(41, 81, 298, 38, dx: 0, dy: 80))
@@ -3567,8 +3599,16 @@ extension ResvgSuiteTests {
                 let count = zip(bytes, expected).filter { $0 != $1 }.count
                 XCTAssertEqual(count, 0, name)
             }
-            if name == "coords-viewattr-03-b.svg" || name == "painting-marker-03-f.svg" || name == "painting-render-01-b.svg" {
-                let (left, top, width) = name == "coords-viewattr-03-b.svg" ? (350, 185, 90) : name == "painting-render-01-b.svg" ? (35, 214, 312) : (55, 205, 370)
+            let replay: (Int, Int, Int)?
+            switch name {
+            case "coords-viewattr-03-b.svg": replay = (350, 185, 90)
+            case "painting-marker-03-f.svg": replay = (55, 205, 370)
+            case "painting-render-01-b.svg": replay = (35, 214, 312)
+            case "pservers-grad-11-b.svg": replay = (13, 43, 429)
+            case "pservers-grad-06-b.svg": replay = (127, 93, 189)
+            default: replay = nil
+            }
+            if let (left, top, width) = replay {
                 let pitch = width * 4
                 let compiled = try await renderer.compile(SVGRecorder.record(scene))
                 let request = try RenderRequest(pageToPixels: .identity,

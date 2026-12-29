@@ -169,10 +169,10 @@
   },
   "pservers-grad-11-b.svg": {
     "category": "reference",
-    "review": "四个径向渐变位置和色序符合描述，描边与文字边界仍有差异。",
+    "review": "矩形径向渐变填充、描边和透明内孔共 58800 个像素与独立几何 RGBA 相同，局部重放一致。文字与整页 PNG 差异仍待核查。",
     "verdict": "pending",
     "reviewedRGBA": [
-      "da8fa081913678bbecce602cf1c3ecc209cd6f8fe7c2f8872d27817b8daed522"
+      "64fbd3315ea13c3d4ccb53a94b8e100eeed3e8123d81259e974f2ae359b13bcf"
     ]
   },
   "pservers-grad-13-b.svg": {

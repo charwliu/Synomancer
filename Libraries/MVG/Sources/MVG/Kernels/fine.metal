@@ -425,7 +425,7 @@ void fine_rasterizer(uint3 global_id [[thread_position_in_grid]],
                 // nonnegative-radius solution in the original paint direction.
                 float t;
                 if (all(rad.delta == 0.0f)) {
-                    t = (length(p) - r) / dr;
+                    t = (precise::length(p) - r) / dr;
                 } else {
                     float b = dot(p, rad.delta) + r * dr;
                     float c = dot(p, p) - r * r;
