@@ -1636,7 +1636,12 @@ struct ReaderLibraryView: View {
             .textFieldStyle(.roundedBorder)
         } else {
             HStack(alignment: .top) {
-                Text(book.title).font(.title2.weight(.semibold)).textSelection(.enabled)
+                Text(book.title)
+                    .font(.title2.weight(.semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(Text(verbatim: book.title))
                 if book.removedAt == nil {
                     Spacer(minLength: 4)
                     Button("Edit Book Details", systemImage: "pencil") { editMetadata(book) }
@@ -1645,7 +1650,14 @@ struct ReaderLibraryView: View {
                         .help("Edit Book Details")
                 }
             }
-            if !book.author.isEmpty { Text(book.author).foregroundStyle(.secondary).textSelection(.enabled) }
+            if !book.author.isEmpty {
+                Text(book.author)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(Text(verbatim: book.author))
+            }
         }
     }
 
