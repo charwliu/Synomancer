@@ -290,7 +290,9 @@ final class PageFont {
                 capHeight: nil, xHeight: nil)
         }
         let mappingCost = (cidEncoding?.mappingCost ?? 0) + (verticalMetrics?.cost ?? 0)
-        if (mappedType1 && !compact) || (subtype == "TrueType" && metricsOnly) {
+        let classic = mappedType1 && !compact && !metricsOnly && !has(root, "Encoding")
+            ? stream(descriptor, "FontFile").flatMap { try? ClassicType1($0) } : nil
+        if (mappedType1 && !compact && classic == nil) || (subtype == "TrueType" && metricsOnly) {
             source = nil
             darkened = nil
             darkFace = nil
@@ -314,7 +316,10 @@ final class PageFont {
             return
         }
         let bytes: Data
-        if compact || name(font, "Subtype") == "CIDFontType0" {
+        if let classic {
+            bytes = classic.bytes
+            builtInGlyphs = classic.glyphs
+        } else if compact || name(font, "Subtype") == "CIDFontType0" {
             let file = try require(stream(descriptor, "FontFile3"), "embedded CFF")
             let fields = try require(CGPDFStreamGetDictionary(file))
             let type = name(fields, "Subtype")

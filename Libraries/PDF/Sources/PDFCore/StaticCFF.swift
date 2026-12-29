@@ -72,7 +72,7 @@ enum StaticCFF {
         return bytes
     }
 
-    private static func cff(_ programs: [Data], name: String, bounds: Data, labels: [String]?) -> Data {
+    static func cff(_ programs: [Data], name: String, bounds: Data, labels: [String]?) -> Data {
         let header = Data([1, 0, 4, 4]) + index([Data(name.utf8)])
         let names = labels ?? (1..<programs.count).map { "gid\($0)" }
         let strings = index(names.map { Data($0.utf8) }) + word(0)

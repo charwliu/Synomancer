@@ -500,7 +500,7 @@ import PDF
 
 [PDF 包](Package.swift) 提供 PDFCore、PDFCatalogCore、PDFLabelCore 和旧阅读器使用的 PDF 产品。PDFObjectStore 是包内目标。PDFCore 的独立调用方只需检出 PDF 和 GraphicsCore 两个包。运行 `bash Tests/run-pdf-core.sh` 可在隔离目录验证这一依赖关系、保存重开和 PDFKit 链接检查。
 
-[PDFRenderer](../MVG/Package.swift) 是 MVG 包的可选渲染产品。它通过 PDFRendering SPI 访问页面命令缓存、批注模式和打印操作。PDFCore 通过 CGPDF 读取对象和解码内容流，受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。普通 JPEG 通过 GraphicsCore 解码，JPEG 2000 通过 ImageIO 解码。未指定 Decode 的 8 位 ICC 灰度与 RGB 图像可直接转换为 sRGB 上传到 MVG。图像 Intent 优先于图形状态中的 ri。图像和画笔共享页内 ICC 缓存和预算。独立阅读器提供页面标签、链接和批注编辑，旧阅读器的交互仍依赖 PDFKit。
+[PDFRenderer](../MVG/Package.swift) 是 MVG 包的可选渲染产品。它通过 PDFRendering SPI 访问页面命令缓存、批注模式和打印操作。PDFCore 通过 CGPDF 读取对象和解码内容流，受限词法器逐条检查操作符。页面命令、字形定位和带 MCID 或 ActualText 原始字节的标记区间可独立检查。嵌入式 WinAnsi 或 MacRoman TrueType、Identity-H CIDFontType2 和样书使用的 CIDFontType0C 通过 GraphicsCoreHB 按字形编号读取轮廓。普通 JPEG 和 JPEG 2000 均通过 GraphicsCore 解码。未指定 Decode 的 8 位 ICC 灰度与 RGB 图像可直接转换为 sRGB 上传到 MVG。图像 Intent 优先于图形状态中的 ri。图像和画笔共享页内 ICC 缓存和预算。独立阅读器提供页面标签、链接和批注编辑，旧阅读器的交互仍依赖 PDFKit。
 
 PDFMetalDocument 按修订持有文档，按页码、裁切框、旋转和输出像素尺寸缓存最近一页的编译结果。MVG 直接栅格化路径与源图像。两个库 target 都不导入 PDFKit 或 Core Text。旧 PDF 包仍可单独构建。旧阅读器曾默认使用 Quartz。旧阅读器选择 MVG 后，PDFView 保留布局、手势和命中，原生瓦片暂停正文绘制。视口的所有页完成后一起提交，跨页边界或大范围跳转可能短暂显示底色。不支持的指令、字体或设备错误会显示诊断并提供手动切回 Quartz 的按钮。动态表单、复杂透明组、竖排字体、Type 3、加密文件解锁和全部交互高亮尚未达到替换原路径的条件。
 
@@ -561,9 +561,11 @@ PDF 为每页创建独立字体作用域，复用同一视口时由文档持有�
 
 PDFMetalDocument 解析文档后异步创建设备和队列，首个页面可以同步解释和记录内容，编译显示列表时才等待设备。无效或加密文档仍由构造器拒绝。设备或队列创建错误通过 render 抛出，无法创建驱动时 usage 返回零，不自动切换绘制后端。
 
+[经典 Type 1 字体](Sources/PDFCore/ClassicType1.swift) 支持有字宽、ToUnicode 和内置编码的二进制 FontFile 子集。仅解析千单位矩阵的填充字形，将直线、三次曲线和边距转换为 CFF，由 HarfBuzz 读取轮廓。保留 PDF 字宽和 Unicode 映射。不执行 PostScript。遇到子程序调用、复合字形或不支持的矩阵时仍可读取文本度量，可见绘制会报告缺少轮廓。
+
 普通 JPEG 图像对象和内联图像共用 GraphicsCore 的 `RasterDecoder.jpegSamples`。图像对象在解码时校验尺寸、位深和分量数，按 DCT 过滤器的 `ColorTransform` 读取样本。随后沿用原始样本的 PDF 处理流程，应用 `Decode`、色彩配置和蒙版。RGB 和灰度 JPEG 也支持反向映射。
 
-[JPEG 2000 图像](Sources/PDFCore/XObject.swift) 支持直接使用 `/JPXDecode` 的不透明图像对象。省略 `/ColorSpace` 时使用图像内嵌的 RGB、灰度或 CMYK 色彩空间。解码前核对像素尺寸和图像预算，ImageIO 负责读取样本，vImage 转为 sRGB，随后进入原有 Metal 合成路径。暂不支持内嵌透明度、颜色键、索引调色板或带 Matte 的 JPEG 2000 图像。
+[JPEG 2000 图像](Sources/PDFCore/XObject.swift) 支持直接使用 `/JPXDecode` 的不透明图像对象。省略 `/ColorSpace` 时使用图像内嵌的 RGB、灰度或 CMYK 色彩空间。解码前核对像素尺寸和图像预算。GraphicsCore 的 OpenJPEG 适配层处理 JP2 和 J2K。若 PDF 指定色彩空间，返回归一化的八位分量供 PDF 使用，否则根据内嵌色彩空间生成 sRGB。暂不支持内嵌透明度、颜色键、索引调色板或带 Matte 的 JPEG 2000 图像。
 
 每个文档使用独立队列，以一个 1×1 空字形和清屏预热计算与渲染。进程内分别缓存最近设备的字形和矢量管线，按设备对象身份匹配，文档不会共享页内容、图集或输出纹理。MVG 自有的 PDF sRGB 矢量输出直接写入 BGRA 纹理，外部目标保留原来的转换流程。无蒙版的 PDF 原始图像为不透明 RGBA，JPEG 解码已预乘，上传时都可以跳过逐像素预乘和临时缓冲。
 

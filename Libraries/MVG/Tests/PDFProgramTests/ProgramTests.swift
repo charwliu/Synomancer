@@ -4602,7 +4602,8 @@ final class ProgramTests: XCTestCase {
     func testJPEG2000EmbeddedColorSpace() throws {
         // Lossless 2 x 1 red/green RGB image encoded with OpenJPEG.
         let image = try XCTUnwrap(Data(base64Encoded: "AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAAQAAAAIAAwcHAAAAAAAPY29scgEAAAAAABAAAACWanAyY/9P/1EALwAAAAAAAgAAAAEAAAAAAAAAAAAAAAIAAAABAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQAEBAAB/1wABEBA/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AACgAAAAAAHgAB/5PPtAwHg3/fgBAMBd+AEABX/9k="))
-        func sample(_ fields: String, width: Int = 2) throws -> [UInt8] {
+        func sample(_ fields: String, width: Int = 2, codestream: Data? = nil) throws -> [UInt8] {
+            let image = codestream ?? image
             let token = String(repeating: "x", count: image.count)
             let object = """
             << /Type /XObject /Subtype /Image /Width \(width) /Height 1 /Filter /JPXDecode
@@ -4622,6 +4623,11 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(try sample("/BitsPerComponent 8 /ColorSpace /DeviceRGB"), expected)
         XCTAssertThrowsError(try sample("", width: 3))
         XCTAssertThrowsError(try sample("/SMaskInData 1"))
+        XCTAssertThrowsError(try sample("/ColorSpace /DeviceGray"))
+        XCTAssertEqual(try sample("/ColorSpace /DeviceRGB /Decode [1 0 1 0 1 0]"), expected)
+        let marker = try XCTUnwrap(image.range(of: Data([0xff, 0x4f, 0xff, 0x51])))
+        let stream = Data(image[marker.lowerBound...])
+        XCTAssertEqual(try sample("/ColorSpace /DeviceRGB", codestream: stream), expected)
     }
 
     @MainActor func testInlineJPEGAndCMYK() async throws {
@@ -5018,6 +5024,43 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(try PDFReadingSnapshot(data: sample(3)).text(1).text, "中")
         XCTAssertTrue(try program(sample(3)).commands.isEmpty)
         XCTAssertThrowsError(try program(sample(0)))
+    }
+
+    func testClassicType1BuiltInOutline() throws {
+        let header = "/FontType 1 def /PaintType 0 def /FontMatrix [0.001 0 0 0.001 0 0] def " +
+            "/FontBBox [0 0 500 500] def /Encoding 256 array dup 33 /box put def currentfile eexec\n"
+        // Binary Type 1 subset with .notdef and a 144 x 200 rectangle at x = 50.
+        let body = try XCTUnwrap(Data(base64Encoded:
+            "2dZvY3D90TuhGS9/VjqAWVugHe8HJgyszOSdIdYzx0ZDkk6eYwUzaa7I9re2MgQ4xMSSfOXmU16yVILzDMThBAq74rFNKfnP6iw+PsjYpjOh2Hjd3fuyGNRb8SL+R/+vYSy4osrOvWQuWzM/tqVBhc+TExAKq8NdiYo3bl6K0j5khiU="))
+        let bytes = Data(header.utf8) + body
+        let hex = bytes.map { String(format: "%02X", $0) }.joined() + ">"
+        let cmap = "1 beginbfchar <21> <4E2D> endbfchar"
+        func sample(_ length: Int) -> Data {
+            fixture("BT /T 12 Tf 12 42 Td <21> Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type1 /BaseFont /Subset /FirstChar 33 /LastChar 33 /Widths [750]
+                    /FontDescriptor << /Ascent 900 /Descent -100 /FontFile 12 0 R >> /ToUnicode 11 0 R >>
+                    """,
+                    "<< /Length \(cmap.utf8.count) >>\nstream\n\(cmap)\nendstream",
+                    """
+                    << /Length \(hex.count) /Filter /ASCIIHexDecode /Length1 \(header.utf8.count) /Length2 \(length) >>
+                    stream
+                    \(hex)
+                    endstream
+                    """
+                ])
+        }
+        let file = sample(body.count)
+        let page = try program(file)
+        let fonts = try XCTUnwrap(page.resources.fonts)
+        let face = try XCTUnwrap(fonts.fonts.first)
+        let glyph = try XCTUnwrap(page.glyphs.first)
+        let path = try XCTUnwrap(fonts.outline(glyph.id, in: face))
+        guard case .move(let start) = path.first else { return XCTFail("missing Type 1 move") }
+        XCTAssertEqual(start.x, 0.05, accuracy: 0.0001)
+        XCTAssertEqual(try PDFReadingSnapshot(data: file).text(1).text, "中")
+        XCTAssertThrowsError(try program(sample(body.count + 1)))
     }
 
     func testEmbeddedType1CustomEncodingUsesUnicodeAndWidths() throws {
