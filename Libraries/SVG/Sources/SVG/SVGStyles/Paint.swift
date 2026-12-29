@@ -139,13 +139,12 @@ extension CSSComputedStyle {
      */
     func svgPaint(in space: EffectSpace, resolver: GradientResolver,
                   patterns: [String: PaintBinding], context: MarkerContext?, world: Affine2D,
-                  dashLength: @escaping (String?, String) throws -> Double) throws -> Paint? {
-        let user = space.user
+                  strokeWidth: Double, dashLength: @escaping (String?, String) throws -> Double) throws -> Paint? {
         let fill = try paintBrush("fill", in: space, resolver: resolver,
                                   pattern: patterns["fill"], context: context, world: world)
         var stroke = try paintBrush("stroke", in: space, resolver: resolver,
                                     pattern: patterns["stroke"], context: context, world: world)
-        let style = try stroke == nil ? nil : svgStrokeStyle(user: user, dashLength: dashLength)
+        let style = try stroke == nil ? nil : svgStrokeStyle(width: strokeWidth, dashLength: dashLength)
         if style == nil { stroke = nil }
         guard fill != nil || stroke != nil else { return nil }
         let rule: FillRule = paintToken("fill-rule")?.lowercased() == "evenodd" ? .evenOdd : .nonZero
@@ -154,8 +153,7 @@ extension CSSComputedStyle {
 
     // The stroke box includes the full undashed outline. Resolve its pen without
     // binding paints or resolving font-dependent dash lengths a second time.
-    func svgStrokeStyle(user: Size2D, dashLength: ((String?, String) throws -> Double)? = nil) throws -> StrokeStyle? {
-        let width = try svgLength(self["stroke-width"]?.tokens, basis: user.diagonal, viewport: user, fallback: 1)
+    func svgStrokeStyle(width: Double, dashLength: ((String?, String) throws -> Double)? = nil) throws -> StrokeStyle? {
         guard width > 0 else { return nil }
         let caps: [String: LineCap] = ["butt": .butt, "round": .round, "square": .square]
         let joins: [String: LineJoin] = ["round": .round, "bevel": .bevel]

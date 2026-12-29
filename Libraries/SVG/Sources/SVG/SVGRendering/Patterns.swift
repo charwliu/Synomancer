@@ -115,15 +115,16 @@ extension SceneBuilder {
         }
         let space = EffectSpace(bounds: measure.bounds, viewport: viewport)
         let user = space.user
+        let length = strokeLengthResolver(id, style: style, user: user)
+        let width = try length(style["stroke-width"]?.tokens, "stroke-width")
         var patterns: [String: PaintBinding] = [:]
         for name in ["fill", "stroke"] {
-            let strokeWidth = name == "stroke" ? style["stroke-width"]?.tokens : nil
             patterns[name] = try paintBinding(style[name]?.tokens, style: style, in: space, world: world,
-                                              strokeWidth: strokeWidth)
+                                              strokeWidth: name == "stroke" ? width : nil)
         }
         let paint = try style.svgPaint(in: space, resolver: gradients,
                                        patterns: patterns, context: output.context, world: world,
-                                       dashLength: dashResolver(id, style: style, user: user))
+                                       strokeWidth: width, dashLength: length)
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let markers = try ["marker-start", "marker-mid", "marker-end"].map { try reference(style[$0]?.tokens, "marker") }
         let marked = markers.contains { $0 != nil }
@@ -145,7 +146,6 @@ extension SceneBuilder {
             for part in order {
                 if part == "markers" {
                     if marked {
-                        let width = try svgLength(style["stroke-width"]?.tokens, basis: user.diagonal, viewport: user, fallback: 1)
                         try drawMarkers(path, ignored: node.arcInteriors, ids: markers, width: width,
                                         context: paint, patterns: patterns, user: user, world: world,
                                         generatedShape: ["rect", "circle", "ellipse"].contains(node.name))
@@ -201,14 +201,14 @@ extension SceneBuilder {
     }
 
     func paintBinding(_ token: String?, style: CSSComputedStyle, in space: EffectSpace, world: Affine2D,
-                      strokeWidth: String? = nil) throws -> PaintBinding? {
+                      strokeWidth: Double? = nil) throws -> PaintBinding? {
         let channel = UsePaintBinding.channel(token)
         let binding = channel.flatMap { usePaints[$0] }
         let reference = patternReference(token)
         let marker = output.context
         let markerTile = channel.flatMap { marker?.pattern($0) }
         guard binding != nil || reference != nil || markerTile != nil else { return nil }
-        if let strokeWidth, try svgLength(strokeWidth, basis: space.user.diagonal, viewport: space.user) == 0 {
+        if let strokeWidth, strokeWidth <= 0 {
             return .brush(nil)
         }
         if let binding { return try contextualPaint(binding, world: world) }

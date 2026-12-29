@@ -143,6 +143,24 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(styles[2].dash, [2, 1])
     }
 
+    func testStrokeWidthInNestedViewport() throws {
+        let drawing = try document("""
+        <svg width="200" height="100" stroke="red" font-size="10">
+          <svg width="100" height="100" viewBox="0 0 50 50">
+            <g font-size="12" stroke-width="calc(0.5em + 2vw)" stroke-dasharray="1em 10%">
+              <path d="M0 10H50" font-size="20"/>
+            </g>
+            <path d="M0 20H50" writing-mode="vertical-rl" stroke-width="3vb"/>
+            <path d="M0 30H50" stroke-width="8%"/>
+            <path d="M0 40H50"/>
+          </svg>
+        </svg>
+        """).scene()
+        let pens = paths(drawing).compactMap { $0.paint.style }
+        XCTAssertEqual(pens.map { $0.width }, [10, 6, 4, 1])
+        XCTAssertEqual(pens.first?.dash, [12, 5])
+    }
+
     func testDashUnitsInNestedViewport() throws {
         let drawing = try document("""
         <svg width="200" height="100" stroke="red" font-size="10">

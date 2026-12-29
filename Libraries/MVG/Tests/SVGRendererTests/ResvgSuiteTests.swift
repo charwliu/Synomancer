@@ -1963,6 +1963,32 @@ extension ResvgSuiteTests {
 
     // Additional checks only. The unmodified full PNG comparison still includes
     // the overlay and labels, and uses the same acceptance thresholds.
+    private func checkW3CStrokeWidths(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C stroke size") }
+        // Two coincident 3-unit strokes, black over red. Each outer row
+        // covers half a pixel twice, leaving 1/4 red and 3/4 opacity.
+        var peak = [0, 0, 0, 0]
+        for (x, y, vertical) in [(20, 20, false), (20, 40, false), (120, 20, true),
+                                  (140, 20, true), (220, 20, false), (220, 40, false)] {
+            for t in 0..<40 {
+                for d in -3...2 {
+                    let px = x + (vertical ? d : t), py = y + (vertical ? t : d)
+                    let expected: [Int]
+                    switch d {
+                    case -2, 1: expected = [64, 0, 0, 191]
+                    case -1, 0: expected = [0, 0, 0, 255]
+                    default: expected = [0, 0, 0, 0]
+                    }
+                    for c in 0..<4 {
+                        peak[c] = max(peak[c], abs(Int(pixels[(py * 480 + px) * 4 + c]) - expected[c]))
+                    }
+                }
+            }
+        }
+        print("W3C stroke coverage RGBA peak=\(peak)")
+        XCTAssertLessThanOrEqual(peak.max()!, 1)
+    }
+
     private func checkW3CDashCoverage(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C dash size") }
         // Scale 1.8 gives an exact grid of tenths. Count covered intervals
@@ -2412,6 +2438,7 @@ extension ResvgSuiteTests {
             if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
+            if name == "paths-data-19-f.svg" { checkW3CStrokeWidths(bytes) }
             if name == "painting-stroke-06-t.svg" { checkW3CDashCoverage(bytes) }
             if name == "filters-light-02-f.svg" { checkW3CDistantLights(bytes) }
             if name == "filters-turb-01-f.svg" { checkW3CTurbulenceOctaves(bytes) }

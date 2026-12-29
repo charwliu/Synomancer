@@ -837,6 +837,39 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    func testNestedStrokeViewportUnits() async throws {
+        // The CSS viewport is 200 x 100. The nested normalized diagonal is 50,
+        // and each local unit spans two device pixels.
+        let drawing = try scene("""
+        <svg width="200" height="100">
+          <svg x="20" width="100" height="100" viewBox="0 0 50 50">
+            <g stroke="red" fill="none">
+              <path d="M0 5H50" stroke-width="2vw"/>
+              <path d="M0 15H50" writing-mode="vertical-rl" stroke-width="4vi"/>
+              <g font-size="12" stroke-width="calc(0.25em + 0.5vw)">
+                <path font-size="20" d="M0 25H50"/>
+              </g>
+              <path d="M0 35H50" stroke-width="4vh"/>
+              <path d="M0 45H50" stroke-width="8%"/>
+            </g>
+          </svg>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "nested stroke viewport")
+        var mismatches = [Int](repeating: 0, count: 5)
+        for y in 0..<100 {
+            let row = y / 20
+            for x in 0..<200 {
+                let on = (20..<120).contains(x) && (6..<14).contains(y % 20)
+                let value: UInt8 = on ? 255 : 0
+                let i = (y * 200 + x) * 4
+                if !pixels[i..<(i + 4)].elementsEqual([value, 0, 0, value]) { mismatches[row] += 1 }
+            }
+        }
+        print("Nested stroke RGBA mismatches \(mismatches)")
+        XCTAssertEqual(mismatches, [0, 0, 0, 0, 0])
+    }
+
     func testNestedDashViewportUnits() async throws {
         // The CSS viewport is 200 x 100. The nested normalized diagonal is 50,
         // and each local unit spans two device pixels.

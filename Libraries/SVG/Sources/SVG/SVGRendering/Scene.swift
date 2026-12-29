@@ -879,7 +879,7 @@ final class SceneBuilder {
                 guard outline.path.count <= segments else { throw SVGError.limitExceeded }
                 sizedShape = outline
                 origin = origin ?? "0 0"
-                if strokeBox, let pen = try originStroke(style, user: user, bounds:
+                if strokeBox, let pen = try originStroke(id, style: style, user: user, bounds:
                     outline.roundedBox?.bounds ?? measures[id]?.bounds ??
                     PathMeasure.bounds(of: outline.path, transformedBy: .identity)) {
                     // Moving the pivot changes translation only. The linear part already
@@ -1068,7 +1068,7 @@ final class SceneBuilder {
             if let geometry {
                 // Cubic quarter arcs can overshoot the true conic after an axis mix.
                 // The host paint must use the geometric box, not the drawn approximation.
-                if geometry.stroke, let pen = try originStroke(style, user: user, bounds:
+                if geometry.stroke, let pen = try originStroke(id, style: style, user: user, bounds:
                     originMeasure?.bounds ?? sizedShape?.roundedBox?.bounds ?? measures[id]?.bounds ??
                     PathMeasure.bounds(of: path, transformedBy: .identity)) {
                     let measure = try originMeasure ?? measures[id] ?? PathMeasure(path, tolerance: 0.1)
@@ -1104,7 +1104,7 @@ final class SceneBuilder {
             if clipBox == .stroke || clipAncestor?.needsStroke == true {
                 // Visibility suppresses ink and hits, but an ancestor's stroke box
                 // still includes the undashed pen. Avoid emitting hidden effects.
-                let stroke = try visible ? paint?.style : originStroke(style, user: user, bounds: measure.bounds)
+                let stroke = try visible ? paint?.style : originStroke(id, style: style, user: user, bounds: measure.bounds)
                 if let stroke {
                     (strokeBounds, strokeProjection) = try clipStrokeBounds(path, shape: node.name, measure: measure,
                         cornerRadii: cornerRadii, stroke: stroke, world: world,
@@ -1233,8 +1233,9 @@ final class SceneBuilder {
         let fixedToLocal: Affine2D?
     }
 
-    func textPen(_ cells: Rect2D, style: CSSComputedStyle, user: Size2D, world: Affine2D) throws -> TextPen? {
-        guard let stroke = try originStroke(style, user: user, bounds: cells) else { return nil }
+    func textPen(_ cells: Rect2D, id: Int, inlineStyles: [Int: CSSComputedStyle],
+                 style: CSSComputedStyle, user: Size2D, world: Affine2D) throws -> TextPen? {
+        guard let stroke = try originStroke(id, style: style, user: user, inlineStyles: inlineStyles, bounds: cells) else { return nil }
         let fixed = style["vector-effect"]?.tokens == "non-scaling-stroke"
         let inverse = try fixed ? Geometry64.inverse(strokePen(world, nonScaling: true)) : nil
         return TextPen(radius: stroke.width / 2, fixedToLocal: inverse)
@@ -1250,9 +1251,14 @@ final class SceneBuilder {
                        pen.radius * (abs(transform.b) + abs(transform.d)))
     }
 
-    private func originStroke(_ style: CSSComputedStyle, user: Size2D,
+    private func originStroke(_ id: Int, style: CSSComputedStyle, user: Size2D,
+                              inlineStyles: [Int: CSSComputedStyle] = [:],
                               bounds: @autoclosure () throws -> Rect2D) throws -> StrokeStyle? {
         guard let token = style["stroke"]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
+        func pen() throws -> StrokeStyle? {
+            let length = strokeLengthResolver(id, style: style, user: user, inlineStyles: inlineStyles)
+            return try style.svgStrokeStyle(width: length(style["stroke-width"]?.tokens, "stroke-width"))
+        }
         // Resolve local URLs with the same fallback rules as drawing. A nil brush
         // removes the pen, while a transparent brush still has stroke geometry.
         if let address = CSSSyntax.address(token[...], quoted: false), address.url.hasPrefix("#") {
@@ -1267,7 +1273,7 @@ final class SceneBuilder {
             if case .brush(nil) = try contextSource(binding, probe: binding.measuring ? bounds() : nil) {
                 return nil
             }
-            return try style.svgStrokeStyle(user: user)
+            return try pen()
         }
         switch token.lowercased() {
         case "none": return nil
@@ -1275,7 +1281,7 @@ final class SceneBuilder {
             return nil
         case "context-stroke" where output.context?.paint?.stroke == nil && output.context?.pattern("stroke") == nil:
             return nil
-        default: return try style.svgStrokeStyle(user: user)
+        default: return try pen()
         }
     }
 
@@ -1488,7 +1494,7 @@ final class SceneBuilder {
         return styles
     }
 
-    func dashResolver(_ id: Int, style: CSSComputedStyle, user: Size2D,
+    func strokeLengthResolver(_ id: Int, style: CSSComputedStyle, user: Size2D,
                       inlineStyles: [Int: CSSComputedStyle] = [:]) -> (String?, String) throws -> Double {
         var ancestry: [CSSComputedStyle]?
         var measurements: [Int: ShapeFontLengths] = [:]
@@ -1497,7 +1503,8 @@ final class SceneBuilder {
         let viewport = self.viewport.size
         let vertical = style.verticalViewportInlineAxis
         return { token, property in
-            try svgLength(token, basis: user.diagonal, viewport: viewport, verticalInlineAxis: vertical) { units, basis in
+            try svgLength(token, basis: user.diagonal, viewport: viewport, fallback: property == "stroke-width" ? 1 : 0,
+                          verticalInlineAxis: vertical) { units, basis in
                 let styles = try ancestry ?? self.fontStyles(id, style: style, usingSceneAncestry: true, inlineStyles: inlineStyles)
                 ancestry = styles
                 // Inherited font units retain the declaring element's metrics.

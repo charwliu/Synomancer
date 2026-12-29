@@ -188,7 +188,7 @@ extension SceneBuilder {
             var stroke: Rect2D?
             func measuredStroke() throws -> Rect2D {
                 if let stroke { return stroke }
-                pen = try textPen(cells, style: part.style, user: user, world: world)
+                pen = try textPen(cells, id: part.node, inlineStyles: content.styles, style: part.style, user: user, world: world)
                 let box = try expandedStrokeBounds(cells, padding: textPadding(pen, in: .identity))
                 stroke = box
                 return box
@@ -435,18 +435,18 @@ extension SceneBuilder {
         }
         let space = EffectSpace(bounds: ink.measure.bounds, viewport: viewport)
         let user = space.user
+        let length = strokeLengthResolver(part.node, style: part.style, user: user, inlineStyles: content.styles)
+        let width = try length(part.style["stroke-width"]?.tokens, "stroke-width")
         var patterns: [String: PaintBinding] = [:]
         for name in ["fill", "stroke"] {
-            let strokeWidth = name == "stroke" ? part.style["stroke-width"]?.tokens : nil
             let bounds = objectBounds[content.paintOwner(name, at: part.node)] ?? space.bounds
             patterns[name] = try paintBinding(part.style[name]?.tokens, style: part.style,
                                               in: EffectSpace(bounds: bounds, viewport: viewport),
-                                              world: world, strokeWidth: strokeWidth)
+                                              world: world, strokeWidth: name == "stroke" ? width : nil)
         }
         guard let paint = try part.style.svgPaint(in: space, resolver: gradients, patterns: patterns,
                                                   context: output.context, world: world,
-                                                  dashLength: dashResolver(part.node, style: part.style, user: user,
-                                                                           inlineStyles: content.styles)) else { return }
+                                                  strokeWidth: width, dashLength: length) else { return }
         let commandStart = output.commands.count
         let groupIndex = try part.node == root || insideOwnGroup ? nil : reserveGroup(part.style)
         let start = output.regions.count
