@@ -12,6 +12,7 @@ void gc_apply_profile(uint8_t *rgba, size_t count, const uint8_t *icc, size_t le
 void gc_png_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n);
 void gc_cmyk(uint8_t *ink, size_t count, const uint8_t *icc, size_t len);
 void gc_jpeg(GCRaster *result, const uint8_t *data, size_t n, int maximum);
+GCRaster gc_jpeg2000(const uint8_t *p, size_t n, int maximum, bool boxed);
 GCRaster gc_tiff(const uint8_t *p, size_t n, int maximum, int index);
 void gc_finish(GCRaster *result, const uint8_t *raw, int maximum);
 typedef struct GCAPNG GCAPNG;

@@ -6,6 +6,111 @@ import struct GraphicsCore.RGBColor
 import class GraphicsCore.RasterPixels
 
 final class RasterDecoderTests: XCTestCase {
+    // Lossless 2x1 OpenJPEG fixtures, one resolution, no chroma subsampling.
+    func testJPEG2000ContainerAndCodestream() throws {
+        let jp2 = try XCTUnwrap(Data(base64Encoded: rgbJP2, options: .ignoreUnknownCharacters))
+        let start = try XCTUnwrap(jp2.range(of: Data("jp2c".utf8))).upperBound
+        let j2k = Data(jp2[start...])
+        for (data, mime) in [(jp2, "image/jp2"), (j2k, "image/j2k")] {
+            let info = try XCTUnwrap(RasterDecoder.decode(data, mimeType: mime))
+            XCTAssertEqual(info.size.width, 2)
+            XCTAssertEqual(info.size.height, 1)
+            XCTAssertEqual(info.frameCount, 1)
+            XCTAssertNil(info.pixels)
+            let pixels = try XCTUnwrap(RasterDecoder.decode(data, mimeType: mime, maxSize: 8)?.pixels)
+            XCTAssertEqual(Array(pixels.bytes), [255, 0, 0, 255, 0, 255, 0, 255])
+            let small = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 1)?.pixels)
+            XCTAssertEqual(Array(small.bytes), [128, 128, 0, 255])
+            XCTAssertNil(RasterDecoder.decode(data, frameIndex: 1))
+            XCTAssertNil(RasterDecoder.decode(data, mimeType: "image/jpeg"))
+            XCTAssertNil(RasterDecoder.decode(data.dropLast(8), maxSize: 2))
+        }
+        var oversized = j2k
+        oversized.replaceSubrange(8..<12, with: [0, 0, 128, 1])
+        XCTAssertNil(RasterDecoder.decode(oversized))
+        var tiled = j2k
+        tiled.replaceSubrange(8..<12, with: [0, 0, 16, 1])
+        tiled.replaceSubrange(24..<28, with: [0, 0, 0, 1])
+        XCTAssertNil(RasterDecoder.decode(tiled))
+        var invalid = jp2
+        invalid.replaceSubrange((start-8)..<(start-4), with: [0, 0, 0, 4])
+        XCTAssertNil(RasterDecoder.decode(invalid))
+    }
+
+    func testJPEG2000PaletteExpansionLimit() throws {
+        let source = try XCTUnwrap(Data(base64Encoded: grayJP2, options: .ignoreUnknownCharacters))
+        let header = try XCTUnwrap(source.range(of: Data("jp2h".utf8))).lowerBound
+        let end = try XCTUnwrap(source.range(of: Data("jp2c".utf8))).lowerBound - 4
+        // One codestream component can expand to many full-size palette planes.
+        func palette(_ columns: UInt8) -> Data {
+            var data = source
+            let size = 11 + columns * 2
+            data[header - 1] += size
+            data.insert(contentsOf: [0, 0, 0, size] + Array("pclr".utf8) + [0, 1, columns]
+                + Array(repeating: UInt8(7), count: Int(columns))
+                + Array(repeating: UInt8(0), count: Int(columns)), at: end)
+            return data
+        }
+        XCTAssertNotNil(RasterDecoder.decode(palette(4)))
+        XCTAssertNil(RasterDecoder.decode(palette(5)))
+    }
+
+    func testJPEG2000PrecisionAndAlpha() throws {
+        let gray = try XCTUnwrap(Data(base64Encoded: grayJP2, options: .ignoreUnknownCharacters))
+        let alpha = try XCTUnwrap(Data(base64Encoded: alphaJP2, options: .ignoreUnknownCharacters))
+        let mono = try XCTUnwrap(RasterDecoder.decode(gray, maxSize: 2)?.pixels)
+        XCTAssertEqual(Array(mono.bytes), [128, 128, 128, 255, 255, 255, 255, 255])
+        let rgba = try XCTUnwrap(RasterDecoder.decode(alpha, maxSize: 2)?.pixels)
+        XCTAssertEqual(Array(rgba.bytes), [128, 0, 0, 128, 0, 255, 0, 255])
+        let small = try XCTUnwrap(RasterDecoder.decode(alpha, maxSize: 1)?.pixels)
+        XCTAssertEqual(Array(small.bytes), [64, 128, 0, 192])
+    }
+
+    func testJPEG2000ColorModels() throws {
+        // Independent components with JP2 enumerated color spaces 18 (sYCC) and 12 (CMYK).
+        let ycc = try XCTUnwrap(Data(base64Encoded: yccJP2, options: .ignoreUnknownCharacters))
+        let cmyk = try XCTUnwrap(Data(base64Encoded: cmykJP2, options: .ignoreUnknownCharacters))
+        let rgb = try XCTUnwrap(RasterDecoder.decode(ycc, maxSize: 2)?.pixels)
+        XCTAssertEqual(Array(rgb.bytes), [254, 0, 0, 255, 128, 128, 128, 255])
+        let ink = try XCTUnwrap(RasterDecoder.decode(cmyk, maxSize: 2)?.pixels)
+        XCTAssertEqual(Array(ink.bytes), [0, 255, 255, 255, 0, 0, 0, 255])
+    }
+
+    private let yccJP2 = """
+    AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAAQAAAAIAAwcHAAAAAAAP
+    Y29scgEAAAAAABIAAACVanAyY/9P/1EALwAAAAAAAgAAAAEAAAAAAAAAAAAAAAIAAAABAAAAAAAAAAAAAwcBAQcB
+    AQcBAf9SAAwAAAABAAAEBAAB/1wABEBA/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AA
+    CgAAAAAAHQAB/5PH1AQGa8fUBAfbz7QIBB//2Q==
+    """
+
+    private let cmykJP2 = """
+    AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAAQAAAAIABAcHAAAAAAAP
+    Y29scgEAAAAAAAwAAACganAyY/9P/1EAMgAAAAAAAgAAAAEAAAAAAAAAAAAAAAIAAAABAAAAAAAAAAAABAcBAQcB
+    AQcBAQcBAf9SAAwAAAABAAAEBAAB/1wABEBA/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40
+    /5AACgAAAAAAJQAB/5PfgCALsop/34AQCT/fgBAJP9+AGAWi3f/Z
+    """
+
+    private let rgbJP2 = """
+    AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAAQAAAAIAAwcHAAAAAAAP
+    Y29scgEAAAAAABAAAACWanAyY/9P/1EALwAAAAAAAgAAAAEAAAAAAAAAAAAAAAIAAAABAAAAAAAAAAAAAwcBAQcB
+    AQcBAf9SAAwAAAABAQAEBAAB/1wABEBA/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AA
+    CgAAAAAAHgAB/5PPtAwHg3/fgBAMBd+AEABX/9k=
+    """
+
+    private let grayJP2 = """
+    AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAAQAAAAIAAQ8HAAAAAAAP
+    Y29scgEAAAAAABEAAACGanAyY/9P/1EAKQAAAAAAAgAAAAEAAAAAAAAAAAAAAAIAAAABAAAAAAAAAAAAAQ8BAf9S
+    AAwAAAABAAAEBAAB/1wABECA/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AACgAAAAAA
+    FAAB/5PP/DAICxv/2Q==
+    """
+
+    private let alphaJP2 = """
+    AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAAQAAAAIABAcHAAAAAAAP
+    Y29scgEAAAAAABAAAACeanAyY/9P/1EAMgAAAAAAAgAAAAEAAAAAAAAAAAAAAAIAAAABAAAAAAAAAAAABAcBAQcB
+    AQcBAQcBAf9SAAwAAAABAQAEBAAB/1wABEBA/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40
+    /5AACgAAAAAAIwAB/5PPtAwHg3/fgBAMBd+AEABXz7QICxf/2Q==
+    """
+
     func testSharedColorAndRasterContract() throws {
         let color = try XCTUnwrap(RGBColor(.init(-0.25, 0.5, 1.5, 0.75), in: .extendedSRGB))
         XCTAssertEqual(try color.boundedSRGBA().components, .init(0, 0.5, 1, 0.75))

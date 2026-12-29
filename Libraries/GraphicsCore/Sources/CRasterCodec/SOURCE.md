@@ -4,6 +4,16 @@ Only GCRaster.h is exported. The C adapters consume bounded in-memory inputs.
 All codec sources are built into CRasterCodec for macOS and iOS. Deflate uses
 the SDK zlib. No external codec installation is needed.
 
+- [OpenJPEG 2.5.4](https://github.com/uclouvain/openjpeg/archive/refs/tags/v2.5.4.tar.gz)
+  SHA-256 a695fbe19c0165f295a8531b1e4e855cd94d0875d2f88ec4b61080677e27188a.
+  The openjpeg/ directory contains the default OPENJPEG_SRCS library C files,
+  headers, CMake-generated opj_config.h and opj_config_private.h for Darwin
+  (BUILD_CODEC=OFF, BUILD_SHARED_LIBS=OFF), and LICENSE. No command-line
+  tools or file-backed streams are used by the adapter. Includes upstream
+  backports 91d08b11a72764f6d199f32fa0c1b1abd4edc2ad (j2k.c) and
+  839936aa33eb8899bbbd80fda02796bb65068951 (pi.c).
+  Local change in jp2.c: reject palettes with more than four columns before
+  expanding a single component into multiple full-size image planes.
 - stb_image.h 2.30 moved unchanged from EBook/CBookRaster. See the license
   at the end of the file. Used for PNG, GIF, BMP and JPEG header inspection.
 - [libjpeg-turbo 3.2.2](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/download/3.2.2/libjpeg-turbo-3.2.2.tar.gz)

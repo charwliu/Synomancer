@@ -180,6 +180,8 @@ void gc_release_raster(uint8_t *pixels) { free(pixels); }
 static GCRaster decode(const uint8_t *p, size_t n, int maximum, int index, GCAPNG **stream) {
     GCRaster r = {0};
     if (!p || index < 0 || index >= GCMaxFrames || n < 12 || n > 48 * 1024 * 1024 || maximum < 0) return r;
+    if (!memcmp(p, "\0\0\0\x0cjP  \r\n\x87\n", 12)) return index ? r : gc_jpeg2000(p, n, maximum, true);
+    if (!memcmp(p, "\xff\x4f\xff\x51", 4)) return index ? r : gc_jpeg2000(p, n, maximum, false);
     if (!memcmp(p, "II", 2) || !memcmp(p, "MM", 2)) return gc_tiff(p, n, maximum, index);
     if (!memcmp(p, "RIFF", 4) && !memcmp(p + 8, "WEBP", 4)) return decode_webp(p, n, maximum, index);
     int w, h, channels;

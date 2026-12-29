@@ -25,7 +25,7 @@ let package = Package(
         .target(name: "GraphicsCoreHBCG", dependencies: ["GraphicsCore", "GraphicsCoreHB"]),
         .testTarget(name: "GraphicsCoreHBTests", dependencies: ["GraphicsCore", "GraphicsCoreHB", "GraphicsCoreHBCG"]),
         .target(name: "CRasterCodec",
-                exclude: ["SOURCE.md", "webp/COPYING", "webp/AUTHORS", "webp/PATENTS", "lcms/LICENSE", "tiff/LICENSE.md", "jpeg/LICENSE.md", "jpeg/README.ijg"],
+                exclude: ["SOURCE.md", "webp/COPYING", "webp/AUTHORS", "webp/PATENTS", "lcms/LICENSE", "tiff/LICENSE.md", "jpeg/LICENSE.md", "jpeg/README.ijg", "openjpeg/LICENSE"],
                 cSettings: [.define("WEBP_USE_THREAD"), .headerSearchPath("webp"), .headerSearchPath("lcms"), .headerSearchPath("tiff"), .headerSearchPath("jpeg")],
                 linkerSettings: [.linkedLibrary("z")]),
         .target(name: "GraphicsCore", dependencies: ["CRasterCodec"]),

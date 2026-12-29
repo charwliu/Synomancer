@@ -161,6 +161,8 @@ SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 
 
 [RasterPixels](Sources/GraphicsCore/Image/RasterPixels.swift) 按从上到下的行序保存预乘 RGBA8 或单通道覆盖率。行步长可含填充，必须容纳整行，Data 必须容纳全部行。[RasterDecoder](Sources/GraphicsCore/Image/RasterDecoder.swift) 省略 maxSize 时仅读元数据，传入正值时解码指定帧。RasterInput.size 表示原图尺寸，缩小后的尺寸取自 pixels。RasterAnimationDecoder 在锁内推进单个游标，每帧独立持有像素。入口已取消、解码失败或到达尾部时 next() 返回 nil，重新播放需新建游标。
 
+JPEG 2000 静态图通过内置 OpenJPEG 读取 JP2 容器（`image/jp2`）和 J2K 裸码流（`image/j2k`）。解码前检查 SIZ 中的尺寸、分量数（1–4）和瓦片数（最多 4096），调色板扩展也限制为最多 4 个分量。仅查询尺寸时不解码像素。JP2 支持灰度、RGB、sYCC、CMYK 和末通道透明度，复用 ICC 转换及预乘缩略图流程。无色彩信息的裸码流按灰度、灰度加 Alpha、RGB 或 RGBA 解释。此接口输出显示像素，不提供 PDF 原始分量。
+
 - [图片](Sources/GraphicsCore/Image/ImageResource.swift) 接受已解码字节。[资源表](Sources/GraphicsCore/Resource/ResourceTable.swift) 对每个 ImageID 只计费一次，计入行填充和 ICC。相同键的不同修订可同时持有。查不到指定修订时区分跨域、过期和缺失。
 - [共享高斯核](Sources/GraphicsCore/Image/GaussianKernel.swift) 作为 Rendering SPI 提供设备像素下的直接卷积权重和有采样上限的宽核计划。系统和 Metal 渲染器各自负责前缀和计算、表面保留及资源计费。
 - [字体](Sources/GraphicsCore/Font/Font.swift) 校验请求、度量和字形位图，单个字形上限为 64 MiB。[文本绘制对象](Sources/GraphicsCore/Text/GlyphRun.swift) 持有实际字体租约。
