@@ -295,6 +295,73 @@ import GraphicsCoreCG
     }
 
     #if !REFERENCE_PDFKIT
+    static func checkAppearances(in directory: URL) throws {
+        let red = PDFInkColor(red: 1, green: 0, blue: 0)
+        let blue = PDFInkColor(red: 0, green: 0, blue: 1)
+        let art = try PDFVectorAppearance(size: .init(width: 100, height: 50), commands: [
+            .fill([.move(.init(x: 0, y: 0)), .line(.init(x: 20, y: 0)),
+                   .line(.init(x: 0, y: 50)), .close], color: red),
+            .stroke([.move(.init(x: 10, y: 5)), .quad(.init(x: 50, y: 42), .init(x: 95, y: 5))],
+                    color: blue, width: 2),
+            .text("复核 OK", in: .init(origin: .init(x: 24, y: 23), size: .init(width: 70, height: 26)),
+                  size: 12, color: red)
+        ])
+        precondition((try? PDFVectorAppearance(size: art.size, commands: [
+            .stroke([.line(.init(x: .nan, y: 0))], color: blue, width: 2)
+        ])) == nil)
+        let context = CGContext(data: nil, width: 8, height: 6, bitsPerComponent: 8, bytesPerRow: 32,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.clear(CGRect(x: 0, y: 0, width: 8, height: 6))
+        context.setFillColor(red: 0, green: 1, blue: 0, alpha: 0.6)
+        context.fill(CGRect(x: 0, y: 0, width: 4, height: 6))
+        let image = try PDFStampImage(context.makeImage()!)
+        let box = CGRect(x: 30, y: 35, width: 120, height: 50)
+        let doc = PDFDocument(data: fixture(rotation: 90))!
+        let first = PDFAnnotation(bounds: box, forType: .square)
+        first.appearance = .vector(art)
+        first.contents = "Original"
+        let second = PDFAnnotation(bounds: box, forType: .circle)
+        second.appearance = .image(image)
+        let stamp = PDFAnnotation(bounds: box, forType: .stamp)
+        stamp.stamp = .image(image)
+        stamp.appearance = .vector(art)
+        for mark in [first, second, stamp] {
+            try mark.regenerateAppearance()
+            doc.page(at: 0)!.addAnnotation(mark)
+        }
+        let bytes = try doc.serialized()
+        try bytes.write(to: directory.appendingPathComponent("appearances.pdf"))
+        let saved = PDFDocument(data: bytes)!
+        let marks = saved.page(at: 0)!.annotations
+        precondition(marks.count == 3 && marks[2].stamp == .image(image))
+        guard case .imported(let vector) = marks[0].appearance else { preconditionFailure() }
+        marks[0].appearance = .imported(vector)
+        let same = try saved.serialized()
+        precondition(same == bytes)
+        marks[0].userName = "Reviewer"
+        marks[1].contents = "Image"
+        let metadata = try saved.serialized()
+        try metadata.write(to: directory.appendingPathComponent("appearances-metadata.pdf"))
+        let target = PDFDocument(data: fixture(rotation: 270))!
+        let transferred = PDFAnnotation(bounds: box, forType: .square)
+        transferred.appearance = .imported(marks[1].importedAppearance!)
+        transferred.contents = "Destination"
+        target.page(at: 0)!.addAnnotation(transferred)
+        let migrated = try target.serialized()
+        try migrated.write(to: directory.appendingPathComponent("appearances-imported.pdf"))
+        let reopened = PDFDocument(data: migrated)!
+        precondition(reopened.page(at: 0)!.annotations[0].importedAppearance != nil)
+        marks[1].appearance = .imported(vector)
+        marks[0].appearance = .automatic
+        marks[2].appearance = nil
+        let reset = try saved.serialized()
+        try reset.write(to: directory.appendingPathComponent("appearances-reset.pdf"))
+        let final = PDFDocument(data: reset)!
+        let results = final.page(at: 0)!.annotations
+        precondition(results[0].appearance == nil && results[1].appearance != nil)
+        precondition(results[2].appearance == nil && results[2].stamp == .image(image))
+    }
+
     static func checkPens(in directory: URL) throws {
         let doc = PDFDocument(data: fixture(rotation: 270))!
         let frame = CGRect(x: 30, y: 35, width: 120, height: 50)
@@ -1746,6 +1813,7 @@ import GraphicsCoreCG
         precondition(line.string == "Alpha beta")
         #if !REFERENCE_PDFKIT
         checkTaggedSelection()
+        try! checkAppearances(in: output.deletingLastPathComponent())
         try! checkPens(in: output.deletingLastPathComponent())
         try! checkWaves(in: output.deletingLastPathComponent())
         try! checkStampContent(in: output.deletingLastPathComponent())

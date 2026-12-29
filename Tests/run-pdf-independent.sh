@@ -242,6 +242,35 @@ def stamps(file):
     return [(mark, objects["obj:" + mark["/AP"]["/N"]]["stream"])
             for mark in map(resolve, resolve(page["/Annots"]))]
 
+initial = stamps("appearances.pdf")
+metadata = stamps("appearances-metadata.pdf")
+reset = stamps("appearances-reset.pdf")
+transferred, foreign_form = stamps("appearances-imported.pdf")[0]
+assert len(initial) == len(metadata) == len(reset) == 3
+for (first, a), (changed, b) in zip(initial, metadata):
+    assert first["/AP"] == changed["/AP"] and first["/NM"] == changed["/NM"] and a == b
+assert metadata[0][0]["/T"] == "u:Reviewer" and metadata[1][0]["/Contents"] == "u:Image"
+assert reset[1][0]["/AP"] == initial[0][0]["/AP"] and reset[1][1] == initial[0][1]
+assert "/SynomancerAppearance" not in reset[0][0] and "/SynomancerBaseAppearance" not in reset[2][0]
+assert "/SynomancerBaseAppearance" in initial[2][0]
+assert initial[0][1]["dict"]["/BBox"] == [0, 0, 100, 50]
+assert b" c " in base64.b64decode(initial[0][1]["data"])
+assert transferred["/Subtype"] == "/Square" and transferred["/Contents"] == "u:Destination"
+assert transferred["/NM"] != initial[1][0]["/NM"] and foreign_form["data"] == initial[1][1]["data"]
+
+def image_samples(file, form):
+    path = pathlib.Path(sys.argv[1]) / file
+    pdf = json.loads(subprocess.check_output(["qpdf", "--json", "--json-stream-data=inline", path]))
+    objects = pdf["qpdf"][1]
+    image = objects["obj:" + form["dict"]["/Resources"]["/XObject"]["/StampImage"]]["stream"]
+    mask = objects["obj:" + image["dict"]["/SMask"]]["stream"]
+    return image["data"], mask["data"]
+
+original_samples = image_samples("appearances.pdf", initial[1][1])
+assert original_samples == image_samples("appearances-imported.pdf", foreign_form)
+assert original_samples == image_samples("appearances-reset.pdf", reset[2][1])
+print("Verified custom vector and image forms, metadata reuse, reset and cross-document soft masks")
+
 pens = stamps("pens.pdf")
 edited_pens = stamps("pens-edited.pdf")
 assert len(pens) == len(edited_pens) == 4

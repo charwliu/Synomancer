@@ -1,6 +1,23 @@
 import Foundation
 
 extension PDFObjectStore {
+    /// Transfer only the normal Form and its dependencies, never the parent annotation.
+    package func normalAppearance(from source: PDFObjectStore, page: Int, index: Int) throws -> PDFObjectReference {
+        guard source.pages.indices.contains(page),
+              let list = try source.object(source.pages[page]).dictionary?["Annots"],
+              let entries = try source.resolve(list).array, entries.indices.contains(index),
+              let ap = try source.dictionary(entries[index])["AP"],
+              let normal = try source.dictionary(ap)["N"], let ref = normal.reference,
+              let form = try source.object(ref).dictionary, form["Subtype"]?.name == "Form",
+              form["BBox"] != nil else { throw PDFObjectError.unsupported }
+        if source === self { return ref }
+        let copier = PageImporter(source: source, destination: self)
+        _ = try copier.copy(normal)
+        try copier.finish()
+        guard let result = copier.mapping[ref] else { throw PDFObjectError.invalid }
+        return result
+    }
+
     /// Import just the artwork of detached stamps. Never transplant page,
     /// action or reply references into a different document.
     package func stampArtwork(from source: PDFObjectStore, entries: [String: (page: Int, index: Int)]) throws

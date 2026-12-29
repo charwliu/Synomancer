@@ -139,6 +139,7 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let annotationOpacity: Double?
     public let annotationStroke: PDFAnnotationStroke?
     public let penStyle: PDFPenStyle?
+    public let hasCustomAppearance: Bool
     @_spi(PDFRendering) public let textFrame: CGRect?
     @_spi(PDFRendering) public let textStyle: PDFTextBoxStyle?
     @_spi(PDFRendering) public let taperedInk: Bool
@@ -361,7 +362,8 @@ extension PDFReadingDocument {
             let validBorder = !has(annotation, "BE") || (try? PDFAnnotationStroke.read(annotation, kind: kind)) != nil
             var brush = kind == "Ink" ? try? PDFPenStyle.read(annotation, width: 1) : nil
             let editableInk = kind != "Ink" || brush != nil
-            if editableInk, validBorder, PDFInkColor.supportsColor(kind), !["AS", "Rotate", "RC", "A", "AA", "Path", "Measure", "BM", "LL", "Cap"]
+            let custom = has(annotation, "SynomancerAppearance")
+            if !custom, editableInk, validBorder, PDFInkColor.supportsColor(kind), !["AS", "Rotate", "RC", "A", "AA", "Path", "Measure", "BM", "LL", "Cap"]
                 .contains(where: { has(annotation, $0) }) {
                 if has(annotation, "C") {
                     if PDFAnnotationStroke.isClosed(kind), let values = list(annotation, "C"), CGPDFArrayGetCount(values) == 0 {
@@ -425,7 +427,7 @@ extension PDFReadingDocument {
                 .init(
                     id: index, kind: kind,
                     annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke, penStyle: brush,
-                    textFrame: styled?.0, textStyle: styled?.1,
+                    hasCustomAppearance: custom, textFrame: styled?.0, textStyle: styled?.1,
                     taperedInk: brush?.tip == .fountain,
                     signaturePaths: (try? signaturePaths()) ?? [],
                     isHandwrittenSignature: signature,
@@ -434,7 +436,7 @@ extension PDFReadingDocument {
                     markupRegions: PDFMarkupStyle(rawValue: kind) == nil ? [] : markupBoxes(annotation, geometry: geometry),
                     hasStampAppearance: kind == "Stamp" && dict(annotation, "AP").flatMap { stream($0, "N") } != nil,
                     stampRotation: try? integer(annotation, "SynomancerDesignRotation"),
-                    stampColor: kind == "Stamp" ? try? PDFInkColor.read(annotation, key: "C") : nil,
+                    stampColor: !custom && kind == "Stamp" ? try? PDFInkColor.read(annotation, key: "C") : nil,
                     shapePoints: (try? editablePoints()) ?? [],
                     interiorColor: fill, interiorOpacity: fillAlpha,
                     noteSize: try? integer(annotation, "SynomancerNoteSize"),
@@ -484,7 +486,7 @@ struct StampSamples {
         var entry: Dict?
         guard let dictionary = page.dictionary, let items = list(dictionary, "Annots"),
               (0..<CGPDFArrayGetCount(items)).contains(index), CGPDFArrayGetDictionary(items, index, &entry),
-              let entry, name(entry, "Subtype") == "Stamp", let ap = dict(entry, "AP"),
+              let entry, name(entry, "Subtype") == "Stamp", let ap = dict(entry, "SynomancerBaseAppearance") ?? dict(entry, "AP"),
               let form = stream(ap, "N"), let fields = CGPDFStreamGetDictionary(form),
               let resources = dict(fields, "Resources"), let objects = dict(resources, "XObject"),
               let image = stream(objects, "StampImage"), let spec = CGPDFStreamGetDictionary(image) else { return nil }

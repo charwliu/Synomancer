@@ -446,6 +446,10 @@ public final class PDFAnnotation: NSObject, NSCopying {
     private var baseTextStyle: PDFTextBoxStyle?
     fileprivate var textDirty = false
     fileprivate var explicitOpacity: CGFloat?
+    /// Nil leaves ordinary imported artwork untouched. Automatic explicitly requests regeneration.
+    public var appearance: PDFAnnotationAppearance?
+    public fileprivate(set) var importedAppearance: PDFImportedAppearance?
+    fileprivate var originalAppearance: PDFAnnotationAppearance?
     fileprivate var forceAppearance = false
     public fileprivate(set) var isHandwrittenSignature = false
     public var noteStyle: PDFNoteStyle?
@@ -926,6 +930,9 @@ public final class PDFAnnotation: NSObject, NSCopying {
         originalAuthor = item.originalAuthor
         originalDate = item.originalDate
         quadrilateralPoints = item.quadrilateralPoints
+        appearance = item.appearance
+        importedAppearance = item.importedAppearance
+        originalAppearance = item.originalAppearance
         originalPaths = item.originalPaths
         storedPen = item.storedPen
         originalPen = item.originalPen
@@ -1027,6 +1034,9 @@ public final class PDFAnnotation: NSObject, NSCopying {
 
     public func validate() throws {
         try validateNote()
+        if appearance != nil, !supportsRedraw || type == "Widget" || type == "Link" || type == "Popup" {
+            throw PDFUnsupported("annotation appearance subtype")
+        }
         if let underlineStyle {
             guard type == "Squiggly" else { throw PDFUnsupported("wave subtype") }
             try underlineStyle.validate()
@@ -1120,6 +1130,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
         result.noteStyle = noteStyle
+        result.appearance = appearance
         result.underlineStyle = underlineStyle
         result.penStyle = penStyle
         result.isHandwrittenSignature = isHandwrittenSignature
@@ -1353,6 +1364,15 @@ extension PDFPage {
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
             let mark = PDFAnnotation(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
             mark.page = self
+            if !reader.isEncrypted, reader.allowsCopying, let ap = dict(item, "AP"),
+               let normal = stream(ap, "N"), let form = CGPDFStreamGetDictionary(normal), name(form, "Subtype") == "Form" {
+                let imported = PDFImportedAppearance(source: source, page: index, index: i)
+                mark.importedAppearance = imported
+                if has(item, "SynomancerAppearance") {
+                    mark.appearance = .imported(imported)
+                    mark.originalAppearance = mark.appearance
+                }
+            }
             mark.isHandwrittenSignature = isSignatureAnnotation(item)
             if kind == "Text", let size = try? integer(item, "SynomancerNoteSize"), (6...48).contains(size),
                let weight = PDFNoteStyle.Weight(rawValue: (try? integer(item, "SynomancerNoteStyle")) ?? 0) {
@@ -1554,6 +1574,12 @@ extension PDFPage {
 
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation]) throws {
         for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
+        for mark in marks ?? [] where mark.appearance != mark.originalAppearance {
+            guard mark.supportsRedraw, !mark.isNewWidget, mark.popupOwner == nil,
+                  mark.type != "Widget", mark.type != "Link", mark.type != "Popup" else {
+                throw PDFUnsupported("annotation appearance subtype")
+            }
+        }
         for mark in marks ?? [] where !mark.isNewWidget && mark.popupOwner == nil {
             if mark.originalMarkup != nil, mark.type == "Redact" {
                 throw PDFUnsupported("use permanent redaction for content removal")
@@ -1638,7 +1664,9 @@ extension PDFPage {
                     edits.append(edit)
                     continue
                 }
-                if mark.textDirty || mark.stampDirty || mark.forceAppearance || mark.explicitOpacity != nil
+                if mark.appearance != mark.originalAppearance
+                    || (mark.appearance != nil && (mark.originalMarkup != mark.markupStyle || mark.originalIcon != mark.iconType))
+                    || mark.textDirty || mark.stampDirty || mark.forceAppearance || mark.explicitOpacity != nil
                     || (mark.type == "FreeText" && mark.supportsRedraw && mark.contents != original.contents)
                     || (mark.namedStamp && mark.stampName != mark.originalStampName)
                     || mark.vertices != mark.originalVertices || mark.shapeStyle != mark.originalShape

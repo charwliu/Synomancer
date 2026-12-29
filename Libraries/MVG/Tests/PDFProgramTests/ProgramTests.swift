@@ -6973,6 +6973,59 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(saved.page(at: 0)?.annotations.first?.border?.dashPattern as? [NSNumber], [7, 4])
     }
 
+    @MainActor func testExplicitAnnotationArtworkScreenPrintAndTransfer() async throws {
+        func pixels(_ data: Data, printing: Bool = false) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 180,
+                size: CGSize(width: 180, height: 240), annotations: printing ? .print : .screen)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let canvas = try PDFVectorAppearance(size: .init(width: 50, height: 30), commands: [
+            .fill([.move(.init(x: 0, y: 0)), .line(.init(x: 50, y: 0)), .line(.init(x: 0, y: 30)), .close],
+                  color: .init(red: 0, green: 0, blue: 1)),
+            .text("审阅", in: .init(origin: .init(x: 15, y: 8), size: .init(width: 32, height: 20)),
+                  size: 10, color: .init(red: 1, green: 0, blue: 0))
+        ])
+        let source = fixture("", rotation: 90)
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let box = CGRect(x: 18, y: 20, width: 60, height: 40)
+        let mark = PDFAnnotation(bounds: box, forType: .square)
+        mark.appearance = .vector(canvas)
+        mark.shouldPrint = true
+        doc.page(at: 0)?.addAnnotation(mark)
+        let saved = try doc.serialized()
+        let screen = try await pixels(saved)
+        let printed = try await pixels(saved, printing: true)
+        let blank = try await pixels(source)
+        XCTAssertNotEqual(screen, blank)
+        XCTAssertEqual(screen, printed)
+        let original = try XCTUnwrap(PDFDocument(data: saved))
+        let loaded = try XCTUnwrap(original.page(at: 0)?.annotations.first)
+        let art = try XCTUnwrap(loaded.importedAppearance)
+        let records = try await PDFReadingDocument(data: saved).annotations(1)
+        XCTAssertEqual(records.first?.hasCustomAppearance, true)
+        var edit = PDFEdit(page: 1, action: .comment(index: 0, text: "Keep artwork"))
+        edit.annotationColor = .init(red: 0, green: 1, blue: 0)
+        XCTAssertThrowsError(try PDFEditingDocument.applying([edit], to: saved, calculation: nil))
+        let target = try XCTUnwrap(PDFDocument(data: source))
+        let circle = PDFAnnotation(bounds: box, forType: .circle)
+        circle.appearance = .imported(art)
+        target.page(at: 0)?.addAnnotation(circle)
+        let moved = try await pixels(target.serialized())
+        XCTAssertEqual(screen, moved)
+        loaded.color = .green
+        loaded.contents = "New comment"
+        let edited = try await pixels(original.serialized())
+        XCTAssertEqual(screen, edited)
+        loaded.appearance = .automatic
+        let restored = try await pixels(original.serialized())
+        XCTAssertNotEqual(screen, restored)
+        let link = PDFAnnotation(bounds: box, forType: .link)
+        link.appearance = .vector(canvas)
+        XCTAssertThrowsError(try link.validate())
+        target.page(at: 0)?.addAnnotation(link)
+        XCTAssertThrowsError(try target.serialized())
+    }
+
     @MainActor func testPressureInkReplayAndViewerEdits() async throws {
         func pixels(_ data: Data) async throws -> Data {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 180,

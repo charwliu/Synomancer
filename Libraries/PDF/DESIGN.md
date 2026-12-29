@@ -71,7 +71,7 @@
 | 文本兼容属性 | `font: PDFAnnotationFont?`、`fontColor: PDFAnnotationColor?`、`alignment: NSTextAlignment`。字体按平台映射到 NSFont 或 UIFont |
 | 待补标准子类型 | `PDFAnnotationSubtype` 已提供 `.polygon` 和 `.polyLine`，仍需补充 `.redact` 对应的 `/Redact`。创建涂黑标记与执行不可逆的内容移除是两个操作 |
 
-下面列出目标接口。其中通用 `appearance` 尚待实现。已经存在的 [PDFTextBoxStyle](Sources/PDFCore/StyledText.swift)、[PDFVectorStamp](Sources/PDFCore/VectorStamp.swift) 和 [PDFStampImage](Sources/PDFCore/StampImage.swift) 直接复用，补足客户端读回需要的访问器。
+下面列出已提供的公开接口。已经存在的 [PDFTextBoxStyle](Sources/PDFCore/StyledText.swift)、[PDFVectorStamp](Sources/PDFCore/VectorStamp.swift) 和 [PDFStampImage](Sources/PDFCore/StampImage.swift) 直接复用，补足客户端读回需要的访问器。
 
 ```swift
 public final class PDFAnnotation: NSObject, NSCopying {
@@ -93,6 +93,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
     public var canEditInkAppearance: Bool { get }
     public var underlineStyle: PDFUnderlineStyle?
     public var appearance: PDFAnnotationAppearance?
+    public var importedAppearance: PDFImportedAppearance? { get }
 
     public func validate() throws
     public func regenerateAppearance() throws
@@ -161,7 +162,18 @@ public struct PDFUnderlineStyle: Sendable, Equatable {
     public init(amplitude: Double = 0.75, wavelength: Double = 6, lineWidth: Double = 0.6)
 }
 
-public enum PDFAnnotationAppearance {
+public struct PDFVectorAppearance: Sendable, Equatable {
+    public enum Command: Sendable, Equatable {
+        case fill([PathElement2D], color: PDFInkColor)
+        case stroke([PathElement2D], color: PDFInkColor, width: Double)
+        case text(String, in: Rect2D, size: Double, color: PDFInkColor)
+    }
+    public let size: Size2D
+    public let commands: [Command]
+    public init(size: Size2D, commands: [Command]) throws
+}
+
+public enum PDFAnnotationAppearance: Sendable, Equatable {
     case automatic
     case image(PDFStampImage)
     case vector(PDFVectorAppearance)
@@ -169,7 +181,11 @@ public enum PDFAnnotationAppearance {
 }
 ```
 
-`PDFVectorAppearance` 和 `PDFImportedAppearance` 是待设计的外观载体。前者承载可序列化的 GraphicsCore 路径、填充、描边和文字，后者保留导入外观及其资源。先实现现有动作可以表达的类型，再决定通用矢量外观所需的最小接口。压感参数本身无法还原逐点压力，笔迹验收必须覆盖原始采样或可保真的轮廓。
+矢量画布采用左下角为原点的局部坐标，按两个轴分别缩放到批注矩形。填充、描边、文字按命令顺序绘制，文字由 GraphicsCoreHB 生成轮廓。图片保留原始分辨率和透明蒙版。设置 `PDFAnnotation.appearance` 或 `PDFSnapshotAnnotation.appearance` 后生成标准 `/AP /N`。图片章被覆盖时另存原始图片外观，清除覆盖可恢复图片。
+
+`importedAppearance` 提供对已保存的单个普通 Form 外观的只读访问。可将其赋给另一枚可重绘的批注。同一文档复用原对象，跨文档复制资源并重新编号。仅复制外观，不会把作者、标识和评论移交给目标批注。加密或禁止复制的源文件及按状态选择的外观不提供此接口。显式外观重开后读作 `.imported`，保留绘制结果，无法反推原始命令或可编辑文字。导入外观使用原流内的颜色与透明度。`PDFReadingAnnotation.hasCustomAppearance` 可用于限制会替换外观的直接编辑。通过 `.automatic` 恢复按属性绘制。链接、表单、弹窗和无法重建的外部批注不接受通用外观覆盖。
+
+压感参数本身无法还原逐点压力，笔迹验收必须覆盖原始采样或可保真的轮廓。
 
 #### 九个旧绘制子类的对应关系
 

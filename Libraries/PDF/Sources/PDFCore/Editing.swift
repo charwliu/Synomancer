@@ -603,8 +603,35 @@ struct AnnotationWriter {
         if let pen, pen.hidden { extra += try " /SynomancerStrokeWidth " + numberString(pen.width) }
         extra += hatch.attributes
         let states = try styled?.states ?? snapshot?.drawing?.resources ?? hatch.state(alpha: alpha)
-        let appearance = try form(box: box, rgb: rgb, body: body, alpha: alpha, fillAlpha: interior?.alpha,
+        let appearance: PDFObjectReference
+        var overrideFields = [String: Data]()
+        if let custom = snapshot?.appearance, custom.overridesDefault {
+            switch custom {
+            case .image(let image):
+                let imageBody = try image.paint(in: bounds, signature: false, rotation: 0, transform: .identity)
+                let images = try "/XObject << /StampImage \(image.write(to: store)) >>"
+                appearance = try form(box: box, rgb: rgb, body: imageBody, alpha: alpha, resources: images, states: "")
+            case .vector(let vector):
+                let canvas = try "[0 0 \(numberString(vector.size.width)) \(numberString(vector.size.height))]"
+                appearance = try form(box: canvas, rgb: rgb, body: vector.body, alpha: alpha, resources: "", states: "")
+            case .imported(let source):
+                appearance = try source.write(to: store)
+            case .automatic: throw PDFUnsupported("automatic appearance override")
+            }
+            overrideFields["SynomancerAppearance"] = Data("1".utf8)
+            // The native stamp image is itself stored in a Form. Keep it independently
+            // so removing an override restores the original image and alpha mask.
+            if case .imageStamp = action {
+                let base = try form(box: box, rgb: rgb, body: body, alpha: alpha, resources: resources, states: states)
+                overrideFields["SynomancerBaseAppearance"] = Data("<< /N \(base.token) >>".utf8)
+            }
+            for (key, value) in overrideFields.sorted(by: { $0.key < $1.key }) {
+                extra += " /\(key) " + String(decoding: value, as: UTF8.self)
+            }
+        } else {
+            appearance = try form(box: box, rgb: rgb, body: body, alpha: alpha, fillAlpha: interior?.alpha,
                                   resources: resources, states: states)
+        }
         if let reply {
             extra += try " /IRT \(reply.parent.token) /RT /R /T \(stringToken(reply.author)) /Popup \(reply.popup.token)"
         }
@@ -642,6 +669,10 @@ struct AnnotationWriter {
                 patch["LE"] = Data(lineFields.ends.utf8)
             }
             var kept = replacing.fields
+            for key in ["SynomancerAppearance", "SynomancerBaseAppearance"] {
+                kept.removeValue(forKey: key)
+                patch[key] = overrideFields[key]
+            }
             if let inkStyle {
                 kept.removeValue(forKey: "SynomancerTapered")
                 if inkStyle.tip == .fountain { patch["SynomancerTapered"] = Data("1".utf8) }
@@ -1179,6 +1210,10 @@ public actor PDFEditingDocument {
                                                                 metadata: fields)
                         if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
+                        if annotation["SynomancerAppearance"] != nil,
+                           edit.textReplacement != nil || edit.stampReplacement != nil || edit.stampTurn != nil || edit.signatureTint != nil {
+                            throw PDFUnsupported("clear custom appearance before replacing artwork")
+                        }
                         if let replacement = edit.textReplacement {
                             guard visible, subtype == "FreeText",
                                   case .styledText(_, let value, _) = replacement, value == text,
@@ -1238,7 +1273,7 @@ public actor PDFEditingDocument {
                         }
                         var changes = edit.metadata.fields
                         changes["Contents"] = try Data(stringToken(text).utf8)
-                        if subtype == "Stamp", annotation["SynomancerStampAngle"] != nil {
+                        if annotation["SynomancerAppearance"] == nil, subtype == "Stamp", annotation["SynomancerStampAngle"] != nil {
                             var nativeStamp: Dict?
                             guard let native, CGPDFArrayGetDictionary(native, i, &nativeStamp), let nativeStamp else {
                                 throw PDFUnsupported("stamp metadata")
@@ -1258,7 +1293,7 @@ public actor PDFEditingDocument {
                         if edit.markupStyle != nil || edit.noteIcon != nil || edit.annotationColor != nil || edit.changeTaper != nil
                             || edit.annotationOpacity != nil || edit.interior != nil || edit.annotationStroke != nil {
                             var item: Dict?
-                            guard visible, PDFInkColor.supportsColor(subtype),
+                            guard annotation["SynomancerAppearance"] == nil, visible, PDFInkColor.supportsColor(subtype),
                                   edit.markupStyle == nil || PDFMarkupStyle(rawValue: subtype) != nil,
                                   edit.noteIcon == nil || subtype == "Text",
                                   !["AS", "Rotate", "RC", "A", "AA"].contains(where: { annotation[$0] != nil }),
@@ -1344,6 +1379,8 @@ public actor PDFEditingDocument {
                                 changes["C"] = try color.encoded()
                             }
                             changes["AP"] = Data("<< /N \(appearance.token) >>".utf8)
+                        } else if annotation["SynomancerAppearance"] != nil {
+                            // A plain comment does not replace explicitly assigned artwork.
                         } else if subtype == "FreeText", annotation["SynomancerText"] == nil || annotation["SynomancerTextStyle"] != nil {
                             var item: Dict?
                             guard annotation["RC"] == nil, let native, CGPDFArrayGetDictionary(native, i, &item), let item
