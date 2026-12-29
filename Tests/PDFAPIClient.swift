@@ -328,6 +328,28 @@ import PDFCore
         }
     }
 
+    static func checkStamp(_ output: URL, edit: Bool, verify: Bool) {
+        if !edit && !verify {
+            let document = PDFDocument(data: fixture())!
+            let stamp = PDFAnnotation(bounds: CGRect(x: 28, y: 52, width: 120, height: 32),
+                                      forType: .stamp, withProperties: nil)
+            stamp.stampName = "/Draft"
+            stamp.contents = "Review 1"
+            stamp.color = .blue
+            document.page(at: 0)!.addAnnotation(stamp)
+            precondition(document.write(to: output))
+        }
+        let document = PDFDocument(url: output)!
+        let stamp = document.page(at: 0)!.annotations.first { $0.type == "Stamp" }!
+        precondition(stamp.stampName == (verify ? "/For Public Release" : "/Draft"))
+        precondition(stamp.contents == (verify ? "Review 2" : "Review 1"))
+        if edit {
+            stamp.stampName = "/For Public Release"
+            stamp.contents = "Review 2"
+            precondition(document.write(to: output.deletingPathExtension().appendingPathExtension("edited.pdf")))
+        }
+    }
+
     static func checkLine(_ directory: URL, edit: Bool, verify: Bool) {
         let original = directory.appendingPathComponent("line-reference.pdf")
         let edited = directory.appendingPathComponent("line-edited.pdf")
@@ -388,6 +410,10 @@ import PDFCore
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--stamp") {
+            checkStamp(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--rotation") {
             checkRotation(output, verify: args.contains("--verify"))
             return

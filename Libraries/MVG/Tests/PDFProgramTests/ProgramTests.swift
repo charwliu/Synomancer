@@ -6018,6 +6018,52 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testSwiftNamedStampRoundTrip() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let source = fixture("", rotation: 90)
+        let document = try XCTUnwrap(PDFDocument(data: source))
+        let stamp = PDFAnnotation(bounds: CGRect(x: 16, y: 28, width: 60, height: 20), forType: .stamp,
+                                  withProperties: [PDFAnnotationKey.iconName: "Draft"])
+        stamp.contents = "Independent comment"
+        stamp.color = .blue
+        try XCTUnwrap(document.page(at: 0)).addAnnotation(stamp)
+        let initial = try document.serialized()
+        let reopened = try XCTUnwrap(PDFDocument(data: initial))
+        let mark = try XCTUnwrap(reopened.page(at: 0)?.annotations.first)
+        XCTAssertEqual(mark.stampName, "/Draft")
+        XCTAssertEqual(mark.bounds, stamp.bounds)
+        let before = try await pixels(initial)
+        let blank = try await pixels(source)
+        XCTAssertNotEqual(before, blank)
+        mark.stampName = "A/B #1"
+        let saved = try reopened.serialized()
+        let after = try await pixels(saved)
+        XCTAssertNotEqual(after, before)
+        let final = try XCTUnwrap(PDFDocument(data: saved))
+        let renamed = try XCTUnwrap(final.page(at: 0)?.annotations.first)
+        XCTAssertEqual(renamed.stampName, "/A/B #1")
+        XCTAssertEqual(renamed.contents, stamp.contents)
+        renamed.stampName = "invalid\nname"
+        XCTAssertThrowsError(try final.serialized())
+        renamed.stampName = String(repeating: "x", count: 128)
+        XCTAssertThrowsError(try final.serialized())
+
+        let imported = fixture("", form: "1 0 0 rg 0 0 10 10 re f", annotation: "/Annots [10 0 R]",
+            extraObjects: ["<< /Type /Annot /Subtype /Stamp /Name (Imported) /Rect [20 30 70 50] /AP << /N 5 0 R >> >>"])
+        let other = try XCTUnwrap(PDFDocument(data: imported))
+        let custom = try XCTUnwrap(other.page(at: 0)?.annotations.first)
+        XCTAssertEqual(custom.stampName, "Imported")
+        custom.stampName = "/Approved"
+        let modified = try other.serialized()
+        let originalPixels = try await pixels(imported)
+        let modifiedPixels = try await pixels(modified)
+        XCTAssertEqual(originalPixels, modifiedPixels)
+        XCTAssertEqual(PDFDocument(data: modified)?.page(at: 0)?.annotations.first?.stampName, "/Approved")
+    }
+
     @MainActor func testSwiftInkMutablePathsAndRotation() async throws {
         func pixels(_ data: Data) async throws -> Data {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 180,

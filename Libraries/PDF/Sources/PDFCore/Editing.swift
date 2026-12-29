@@ -362,7 +362,11 @@ struct AnnotationWriter {
             bounds = box.applying(map)
             let angle = (stamp.rotation + Int((atan2(map.b, map.a) * 2 / .pi).rounded()) * 90 + 360) % 360
             body = try stamp.paint(in: bounds, angle: angle)
-            extra = "/Name /\(stamp.name)"
+            if let token = snapshot?.stampToken {
+                extra = "/Name \(token) /SynomancerNamedStamp true"
+            } else {
+                extra = "/Name /\(stamp.name)"
+            }
             if snapshot == nil {
                 let text = stamp.detail.map { stamp.label + "\n" + $0 } ?? stamp.label
                 extra += try " /Contents \(stringToken(text))"
@@ -451,7 +455,8 @@ struct AnnotationWriter {
         if preserveMetadata {
             guard let replacing, let snapshot,
                   replacing.subtype == kind || (quadPoints != nil && PDFMarkupStyle(rawValue: replacing.subtype) != nil),
-                  quadPoints != nil || inkList != nil || lineFields != nil || kind == "Square" || kind == "Circle" || kind == "Text" else {
+                  quadPoints != nil || inkList != nil || lineFields != nil || snapshot.stampToken != nil
+                    || kind == "Square" || kind == "Circle" || kind == "Text" else {
                 throw PDFUnsupported("annotation redraw type")
             }
             // Keep the cloned discussion references, identifier, author and unknown extension keys.

@@ -16,6 +16,7 @@ public struct PDFSnapshotAnnotation: Sendable {
     let drawing: PDFSnapshotDrawing?
     var stroke: AnnotationStroke?
     var replaceBorder = false
+    var stampToken: String?
     var annotationFlags = 4
     var omitAuthor = false
     public var noteIcon: PDFTextAnnotationIconType = .note

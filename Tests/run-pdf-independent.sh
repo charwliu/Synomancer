@@ -98,6 +98,13 @@ if bash Tests/check-pdf-host.sh "$audit" >"$out/nested-audit.log" 2>&1; then
 fi
 grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.xpc/Contents/MacOS/Worker'
 echo "Verified rejection of a nested PDFKit dependency"
+for writer in PDFKitReference PDFAPIClient; do
+    "$bin/$writer" "$out/stamp-$writer.pdf" --stamp
+    "$bin/PDFAPIClient" "$out/stamp-$writer.pdf" --stamp --edit
+    "$bin/PDFAPIClient" "$out/stamp-$writer.edited.pdf" --stamp --verify
+    "$bin/PDFKitReference" "$out/stamp-$writer.edited.pdf" --stamp --verify
+done
+echo "Verified named stamps, comments and escaped names with both readers"
 "$bin/PDFKitReference" "$out/rotation-system.pdf" --rotation
 "$bin/PDFAPIClient" "$out/rotation-system.pdf" --rotation --verify
 "$bin/PDFAPIClient" "$out/rotation-client.pdf" --rotation

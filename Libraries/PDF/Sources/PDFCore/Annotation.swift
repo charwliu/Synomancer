@@ -16,6 +16,7 @@ public struct PDFAnnotationSubtype: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let widget = Self(rawValue: "/Widget")
+    public static let stamp = Self(rawValue: "/Stamp")
     public static let ink = Self(rawValue: "/Ink")
     public static let link = Self(rawValue: "/Link")
     public static let text = Self(rawValue: "/Text")
@@ -117,6 +118,30 @@ public final class PDFAnnotation {
         }
     }
     public var contents: String?
+    public var stampName: String?
+    fileprivate var originalStampName: String?
+    fileprivate var namedStamp = false
+
+    /// PDFKit returns a leading slash on reopened stamps. Escape the name
+    /// independently of the visible label and the annotation comment.
+    private func stampDesign() throws -> (token: String, label: String) {
+        let raw = stampName ?? "Draft"
+        let label = raw.hasPrefix("/") ? String(raw.dropFirst()) : raw
+        guard (1...127).contains(label.utf8.count),
+              !label.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !label.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains)
+        else { throw PDFUnsupported("stamp name") }
+        var token = "/"
+        for byte in label.utf8 {
+            if (33...126).contains(byte), !"()<>[]{}/%#".utf8.contains(byte) {
+                token.unicodeScalars.append(UnicodeScalar(byte))
+            } else {
+                token += String(format: "#%02X", byte)
+            }
+        }
+        return (token, label)
+    }
+
     public var iconType: PDFTextAnnotationIconType = .note
     fileprivate var originalIcon: PDFTextAnnotationIconType = .note
     public var modificationDate: Date?
@@ -162,6 +187,10 @@ public final class PDFAnnotation {
 
     fileprivate func metadataChanges() throws -> AnnotationMetadata {
         var change = AnnotationMetadata()
+        if type == "Stamp", original != nil, stampName != originalStampName {
+            if stampName == nil { change.removing.insert("Name") }
+            else { change.fields["Name"] = try Data(stampDesign().token.utf8) }
+        }
         if original == nil || annotationFlags != originalFlags {
             change.restoresDisplay = originalFlags & 32 != 0 && shouldDisplay
             change.fields["F"] = Data(String(annotationFlags).utf8)
@@ -365,6 +394,10 @@ public final class PDFAnnotation {
         self.bounds = bounds
         type = String(subtype.rawValue.drop(while: { $0 == "/" }))
         originalMarkup = markupStyle
+        if type == "Stamp" {
+            stampName = (properties?[PDFAnnotationKey.iconName] ?? properties?["/Name"]) as? String
+            color = .black
+        }
         if type == "Text" {
             let value = properties?[PDFAnnotationKey.iconName] ?? properties?["/Name"]
             let token = (value as? PDFAnnotationTextIconType)?.rawValue ?? (value as? String)
@@ -423,6 +456,10 @@ public final class PDFAnnotation {
             if style == .highlight { alpha *= 0.32 }
         } else {
             switch type {
+            case "Stamp":
+                let design = try stampDesign()
+                let stamp = try PDFVectorStamp(name: "Named", label: design.label, color: ink)
+                action = .vectorStamp(in: bounds, stamp: stamp)
             case "Text": action = .note(at: CGPoint(x: bounds.midX, y: bounds.midY), text: contents ?? "", color: ink)
             case "FreeText": action = .freeText(in: bounds, text: contents ?? "", size: 12, color: ink)
             case "Ink": action = .ink(paths: try inkStrokes(), width: borderWidth, color: ink)
@@ -441,6 +478,7 @@ public final class PDFAnnotation {
         }
         var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
+        if type == "Stamp" { result.stampToken = try stampDesign().token }
         result.annotationFlags = annotationFlags
         result.omitAuthor = userName == nil
         if type == "Text" {
@@ -665,6 +703,13 @@ extension PDFPage {
                 }
             }
             mark.supportsRedraw = PDFMarkupStyle(rawValue: kind) != nil || kind == "Square" || kind == "Circle"
+            if kind == "Stamp" {
+                mark.stampName = name(item, "Name").map { "/" + $0 } ?? PDFCore.string(item, "Name")
+                mark.originalStampName = mark.stampName
+                var generated: CGPDFBoolean = 0
+                mark.namedStamp = CGPDFDictionaryGetBoolean(item, "SynomancerNamedStamp", &generated) && generated != 0
+                mark.supportsRedraw = mark.namedStamp
+            }
             if kind == "Text" {
                 let icon = PDFTextAnnotationIconType(name: name(item, "Name") ?? "Note")
                 mark.iconType = icon ?? .note
@@ -813,7 +858,8 @@ extension PDFPage {
             }
             guard mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
             if let original = mark.original {
-                if changedPoints || mark.changedLine || mark.changedInk || mark.changedBorder || mark.interiorColor != mark.originalInterior
+                if (mark.namedStamp && mark.stampName != mark.originalStampName)
+                    || changedPoints || mark.changedLine || mark.changedInk || mark.changedBorder || mark.interiorColor != mark.originalInterior
                     || mark.bounds.size != original.bounds.size || mark.color != original.color {
                     guard mark.supportsRedraw, try reader.geometry(index + 1).userBounds
                         .insetBy(dx: -0.00001, dy: -0.00001).contains(mark.bounds) else {
