@@ -207,6 +207,19 @@ struct ReaderCommands: Commands {
             }
             Divider()
             command("Import Books", importBooks, key: "o", modifiers: [.command, .shift])
+            #if os(macOS)
+            // Our Window/WindowGroup scenes do not create a DocumentGroup
+            // save section. Append to the existing File > Open group.
+            Divider()
+            command("Save", book?.savePDF, key: "s")
+            command("Save As…", book?.savePDFAs, key: "s", modifiers: [.command, .shift])
+            Divider()
+            command(book?.exportTitle ?? "Export", book?.export, key: "e", modifiers: [.command, .shift])
+            if menu[.original] != nil { item("Export Original PDF", .original) }
+            item("Export Flattened Copy", .flattened)
+            if let summaryExport = menu.summaryExport { summaryExport() }
+            if let share = menu.share { share() }
+            #endif
         }
         CommandGroup(after: .undoRedo) {
             if let book, book.supportsPDFHistory {
@@ -221,16 +234,6 @@ struct ReaderCommands: Commands {
             }
         }
         #if os(macOS)
-        CommandGroup(replacing: .saveItem) {
-            command("Save", book?.savePDF, key: "s")
-            command("Save As…", book?.savePDFAs, key: "s", modifiers: [.command, .shift])
-            Divider()
-            command(book?.exportTitle ?? "Export", book?.export, key: "e", modifiers: [.command, .shift])
-            if menu[.original] != nil { item("Export Original PDF", .original) }
-            item("Export Flattened Copy", .flattened)
-            if let summaryExport = menu.summaryExport { summaryExport() }
-            if let share = menu.share { share() }
-        }
         CommandGroup(after: .pasteboard) {
             Divider()
             pageItems
