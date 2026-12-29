@@ -242,7 +242,21 @@ struct ViewerAnnotations: View {
                             if !rows.isEmpty {
                                 Text(verbatim: revision.numbering.title(page.id))
                                     .font(.caption.bold()).foregroundStyle(.secondary)
-                                ForEach(rows) { mark in row(mark) }
+                                ForEach(rows) { mark in
+                                    VStack(alignment: .leading, spacing: 5) {
+                                        row(mark)
+                                        if inlineEnabled && !isSelectingAnnotations &&
+                                            (mark.item.supportsEditing || !mark.item.reviewHistory.isEmpty) {
+                                            AnnotationDiscussion(item: mark.item, writable: mark.item.supportsEditing && revision.canEditPages) { action in
+                                                guard canManageAnnotations else { return }
+                                                model.edit([PDFEdit(page: mark.page, action: action)], autosave: true)
+                                            }
+                                            .id(page.generation)
+                                            .disabled(model.operation)
+                                            .padding(.horizontal, 8)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }.padding(10)
@@ -278,6 +292,7 @@ struct ViewerAnnotations: View {
             .applying(revision.geometries[mark.page - 1].userToPage.inverted())
         model.navigate(to: mark.page, point: point)
         if inlineEnabled, mark.item.textStyle != nil, mark.item.supportsEditing, revision.canEditPages {
+            model.active = nil
             model.inlineEdit.bodyMode = false
             model.inlineEdit.begin(page: mark.page, size: revision.sizes[mark.page - 1], at: .zero, end: .zero,
                                    callout: false, item: mark.item, typing: false)
@@ -545,5 +560,77 @@ struct ViewerAnnotations: View {
     private func annotationListDate(_ date: Date?) -> Text {
         if let date { return Text(date, format: .dateTime.month(.abbreviated).day().hour().minute()) }
         return Text("Unknown Date")
+    }
+}
+
+// Discussion drafts belong to the card, not the selected tool's live style draft.
+private struct AnnotationDiscussion: View {
+    let item: PDFReadingAnnotation
+    let writable: Bool
+    let apply: (PDFPageEdit) -> Void
+    private enum Mode { case comment, reply, review }
+    @State private var mode = Mode.comment
+    @State private var expanded = false
+    @State private var comment = ""
+    @State private var reply = ""
+    @State private var status: PDFReviewState?
+    @State private var author = ""
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            if expanded {
+                VStack(alignment: .leading, spacing: 10) {
+                    if let review = item.review {
+                        Label(review.state.label, systemImage: "clock.arrow.circlepath")
+                        ForEach(item.reviewHistory.indices.reversed(), id: \.self) { index in
+                            let record = item.reviewHistory[index]
+                            VStack(alignment: .leading) {
+                                Text(record.state.label)
+                                if let author = record.author { Text(author) }
+                                if let date = record.date { Text(date, format: .dateTime.year().month().day().hour().minute()) }
+                            }.font(.caption)
+                        }
+                    }
+                    if writable {
+                        Picker("Review", selection: $mode) {
+                            if item.textStyle == nil { Text("Comment").tag(Mode.comment) }
+                            Text("Reply").tag(Mode.reply)
+                            Text("Review").tag(Mode.review)
+                        }.pickerStyle(.segmented)
+                        switch mode {
+                        case .comment:
+                            TextField("Comment", text: $comment, axis: .vertical).lineLimit(2...8)
+                            Button("Save") { apply(.comment(index: item.id, text: comment)) }
+                                .disabled(comment == (item.contents ?? "") || comment.utf8.count > 32768)
+                        case .reply:
+                            TextField("Reply", text: $reply, axis: .vertical).lineLimit(1...8)
+                            Button("Add reply") { apply(.reply(index: item.id, text: reply, author: "")) }
+                                .disabled(reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || reply.utf8.count > 32768)
+                        case .review:
+                            Picker("Review status", selection: $status) {
+                                Text("No change").tag(nil as PDFReviewState?)
+                                ForEach(PDFReviewState.allCases, id: \.self) { state in
+                                    Text(state.label).tag(Optional(state))
+                                }
+                            }.pickerStyle(.menu)
+                            if let status {
+                                TextField("Reviewer (optional)", text: $author)
+                                Button("Add Review") {
+                                    let name = author.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    apply(.review(index: item.id, state: status, author: name.isEmpty ? nil : name))
+                                }.disabled(author.utf8.count > 512)
+                            }
+                        }
+                    }
+                }.textFieldStyle(.roundedBorder)
+            }
+        } label: {
+            Label("Review", systemImage: "text.bubble").font(.caption)
+        }.onAppear {
+            if !expanded {
+                comment = item.contents ?? ""
+                if item.textStyle != nil { mode = .reply }
+            }
+        }
     }
 }

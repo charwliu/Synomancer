@@ -186,7 +186,7 @@ struct ReaderPDFWorkspace: View {
                 case .ai: chat
                 case .search: content.panelContent(.search, didNavigate)
                 }
-            }.disabled(content.editingProperties)
+            }.disabled(current == .annotations ? !content.allowsAnnotationList : content.editingProperties)
         } tools: {
             documentToolbar
         }

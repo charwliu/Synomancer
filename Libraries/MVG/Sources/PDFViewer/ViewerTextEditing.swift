@@ -344,7 +344,7 @@ struct ViewerTextProperties: View {
                         }
                         if !edit.typing { Button("Edit") { edit.typing = true } }
                         Spacer()
-                        if draft.original != nil || draft.paragraph?.frame != nil {
+                        if draft.paragraph?.frame != nil {
                             Button(role: .destructive) { deleting = true } label: { Image(systemName: "trash") }
                                 .confirmationDialog("Delete?", isPresented: $deleting) {
                                     Button("Delete", role: .destructive) { edit.save(model, remove: true) }

@@ -436,7 +436,7 @@ private struct ViewerScroll: Equatable {
     private var editingProperties: Bool {
         guard workspace != nil, floatingTarget == nil else { return false }
         if let item = model.active?.1 {
-            return item.field == nil && item.kind != "Link" && usesReviewPanel
+            return item.field == nil && item.kind != "Link" && item.supportsEditing && model.current?.canEditPages == true
         }
         return model.inlineEdit.draft != nil || model.textBox != nil || stampTarget != nil
     }
@@ -459,10 +459,15 @@ private struct ViewerScroll: Equatable {
     private var properties: AnyView? {
         if let inspector { return AnyView(pageInspector(inspector)) }
         let edit = model.inlineEdit
-        if workspace != nil, edit.draft != nil || edit.bodyMode || (tools != nil && (tool == .freeText || tool == .callout) && !editingProperties) {
+        if workspace != nil, edit.draft != nil || (!editingProperties && (edit.bodyMode || (tools != nil && (tool == .freeText || tool == .callout)))) {
             return AnyView(ViewerTextProperties(model: model, edit: edit,
                 callout: edit.draft == nil ? tool == .callout : !edit.points.isEmpty,
                 close: { choose(.scroll) }).accessibilityIdentifier("ReaderPDFAnnotationProperties"))
+        }
+        if editingProperties, let (_, item) = model.active, item.supportsEditing,
+           model.current?.canEditPages == true, let tool = selectedTool(item), let ink = item.annotationColor {
+            return AnyView(selectedControls(item, tool: tool, ink: ink)
+                .disabled(model.operation).accessibilityIdentifier("ReaderPDFAnnotationProperties"))
         }
         if editingProperties {
             return AnyView(ScrollView { notePanel }.disabled(model.operation).accessibilityIdentifier("ReaderPDFAnnotationProperties"))
@@ -559,6 +564,9 @@ private struct ViewerScroll: Equatable {
         public let properties: AnyView?
         public let editingProperties: Bool
         public let allowsPageInteraction: Bool
+        public var allowsAnnotationList: Bool {
+            !busy && (!editingProperties || (document.viewer.movableSelection && document.viewer.inspector == nil))
+        }
         public let document: PDFView
         public var placement: Placement? {
             activeStamp == nil || document.viewer.replacingPlacement ? document.viewer.placement : nil
@@ -2320,7 +2328,65 @@ private struct ViewerScroll: Equatable {
             } else { return }
             paintDraft.stroke = pen == original ? nil : pen
         }, style: style, markup: selectedMarkup,
-            color: color, tolerance: $eraseTolerance, close: closeNote, editing: true)
+            color: color, tolerance: $eraseTolerance, close: finishProperties, editing: true,
+            accessory: workspace == nil ? nil : AnyView(selectionOptions(item, tool: tool)))
+    }
+
+    @ViewBuilder private func selectionOptions(_ item: PDFReadingAnnotation, tool: ViewerTool) -> some View {
+        if tool == .note {
+            Button("Open Note") { detailedNote = false; model.inlineText = true }
+                .disabled(paintDraft.changed || noteIcon != nil)
+        }
+        DisclosureGroup("Annotation Details") {
+            additionalProperties(item, selected: tool)
+        }.id(item.kind)
+    }
+
+    @ViewBuilder private func additionalProperties(_ item: PDFReadingAnnotation, selected: ViewerTool?) -> some View {
+        if let opacity = item.annotationOpacity, selected == nil || selected == .select || selected == .note {
+            let original = PDFMarkupStyle(rawValue: item.kind)
+            let value = original.flatMap { markupDraft?.opacity(from: $0, alpha: opacity) } ?? opacity
+            OpacitySlider(title: "Opacity", initial: value, draft: $paintDraft.opacity)
+        }
+        let endpoints = item.kind == "Line" || item.kind == "PolyLine"
+        if let pen = item.annotationStroke {
+            DisclosureGroup("Advanced Line Settings") {
+                StrokeControls(initial: pen, endpoints: endpoints,
+                               draft: $paintDraft.stroke)
+            }
+        }
+        let pen = paintDraft.stroke ?? item.annotationStroke
+        let fillableEnd = [pen?.start, pen?.end].contains {
+            guard let end = $0 else { return false }
+            return end != .none && end != .openArrow
+        }
+        if !["Square", "Circle", "Polygon"].contains(item.kind), item.interiorColor != nil || fillableEnd {
+            let filled = item.interiorColor != nil
+            Toggle("Fill", isOn: Binding(get: { paintDraft.fillEnabled ?? filled }, set: {
+                paintDraft.fillEnabled = $0 == filled ? nil : $0
+                if !$0 {
+                    paintDraft.fillColor = nil
+                    paintDraft.fillOpacity = nil
+                }
+            }))
+            if paintDraft.fillEnabled ?? filled {
+                AnnotationColorPicker(title: "Fill color", initial: item.interiorColor ?? .yellow,
+                                      draft: $paintDraft.fillColor)
+                OpacitySlider(title: "Fill opacity", initial: item.interiorOpacity ?? 0.25,
+                              draft: $paintDraft.fillOpacity)
+            }
+        }
+        if let icon = item.noteIcon { iconPicker(icon) }
+        if let style = PDFMarkupStyle(rawValue: item.kind) {
+            Picker("Markup style", selection: Binding(get: { markupDraft ?? style }, set: {
+                markupDraft = $0 == style ? nil : $0
+            })) {
+                Text("Highlight").tag(PDFMarkupStyle.highlight)
+                Text("Underline").tag(PDFMarkupStyle.underline)
+                Text("Strikethrough").tag(PDFMarkupStyle.strikeOut)
+                Text("Squiggly underline").tag(PDFMarkupStyle.squiggly)
+            }.pickerStyle(.menu)
+        }
     }
 
     private var notePanel: some View {
@@ -2337,7 +2403,7 @@ private struct ViewerScroll: Equatable {
                 } else {
                     Text(item.kind).font(.headline)
                 }
-                if let review = item.review {
+                if !editingProperties, let review = item.review {
                     DisclosureGroup {
                         LazyVStack(alignment: .leading, spacing: 8) {
                             ForEach(item.reviewHistory.indices.reversed(), id: \.self) { index in
@@ -2386,7 +2452,7 @@ private struct ViewerScroll: Equatable {
                     } else {
                         Text(field.password ? "••••" : field.value ?? "").textSelection(.enabled)
                     }
-                } else if replyDraft != nil {
+                } else if workspace == nil, replyDraft != nil {
                     Text(item.contents ?? "").lineLimit(3)
                     TextEditor(text: Binding(get: { replyDraft ?? "" }, set: { replyDraft = $0 }))
                         .frame(minHeight: 100)
@@ -2406,90 +2472,45 @@ private struct ViewerScroll: Equatable {
                             selectedControls(item, tool: selected, ink: ink)
                         } else {
                             AnnotationColorPicker(title: "Annotation color", initial: ink, draft: $paintDraft.color)
+                            if workspace != nil { additionalProperties(item, selected: nil) }
                         }
-                        if let opacity = item.annotationOpacity, selected == nil || selected == .select || selected == .note {
-                            let original = PDFMarkupStyle(rawValue: item.kind)
-                            let value = original.flatMap { markupDraft?.opacity(from: $0, alpha: opacity) } ?? opacity
-                            OpacitySlider(title: "Opacity", initial: value, draft: $paintDraft.opacity)
-                        }
-                        let endpoints = item.kind == "Line" || item.kind == "PolyLine"
-                        if let pen = item.annotationStroke {
-                            DisclosureGroup("Advanced Line Settings") {
-                                StrokeControls(initial: pen, endpoints: endpoints,
-                                               draft: $paintDraft.stroke)
-                            }
-                        }
-                        let pen = paintDraft.stroke ?? item.annotationStroke
-                        let fillableEnd = [pen?.start, pen?.end].contains {
-                            guard let end = $0 else { return false }
-                            return end != .none && end != .openArrow
-                        }
-                        if !["Square", "Circle", "Polygon"].contains(item.kind), item.interiorColor != nil || fillableEnd {
-                            let filled = item.interiorColor != nil
-                            Toggle("Fill", isOn: Binding(get: { paintDraft.fillEnabled ?? filled }, set: {
-                                paintDraft.fillEnabled = $0 == filled ? nil : $0
-                                if !$0 {
-                                    paintDraft.fillColor = nil
-                                    paintDraft.fillOpacity = nil
+                    }
+                    if workspace == nil {
+                        additionalProperties(item, selected: selectedTool(item))
+                        DisclosureGroup("Review") {
+                            Picker("Review status", selection: $reviewDraft) {
+                                Text("No change").tag(nil as PDFReviewState?)
+                                ForEach(PDFReviewState.allCases, id: \.self) { state in
+                                    Text(state.label).tag(Optional(state))
                                 }
-                            }))
-                            if paintDraft.fillEnabled ?? filled {
-                                AnnotationColorPicker(title: "Fill color", initial: item.interiorColor ?? .yellow,
-                                                      draft: $paintDraft.fillColor)
-                                OpacitySlider(title: "Fill opacity", initial: item.interiorOpacity ?? 0.25,
-                                              draft: $paintDraft.fillOpacity)
+                            }.pickerStyle(.menu)
+                            if reviewDraft != nil {
+                                TextField("Reviewer (optional)", text: $reviewer)
+                                if reviewer.utf8.count > 512 { Text("Reviewer name is too long").foregroundStyle(.red) }
                             }
                         }
-                    }
-                    if let icon = item.noteIcon { iconPicker(icon) }
-                    if let style = PDFMarkupStyle(rawValue: item.kind) {
-                        Picker("Markup style", selection: Binding(get: { markupDraft ?? style }, set: {
-                            markupDraft = $0 == style ? nil : $0
-                        })) {
-                            Text("Highlight").tag(PDFMarkupStyle.highlight)
-                            Text("Underline").tag(PDFMarkupStyle.underline)
-                            Text("Strikethrough").tag(PDFMarkupStyle.strikeOut)
-                            Text("Squiggly underline").tag(PDFMarkupStyle.squiggly)
-                        }.pickerStyle(.menu)
-                    }
-                    DisclosureGroup("Review") {
-                        Picker("Review status", selection: $reviewDraft) {
-                            Text("No change").tag(nil as PDFReviewState?)
-                            ForEach(PDFReviewState.allCases, id: \.self) { state in
-                                Text(state.label).tag(Optional(state))
-                            }
-                        }.pickerStyle(.menu)
-                        if reviewDraft != nil {
-                            TextField("Reviewer (optional)", text: $reviewer)
-                            if reviewer.utf8.count > 512 { Text("Reviewer name is too long").foregroundStyle(.red) }
-                        }
-                    }
-                    if item.kind == "Text", workspace != nil {
-                        Button("Open Note") { detailedNote = false; model.inlineText = true }
-                            .disabled(paintDraft.changed || noteIcon != nil || reviewDraft != nil)
-                    } else {
                         DisclosureGroup("Comment") {
                             TextEditor(text: $model.draft).frame(minHeight: 100)
                         }
-                    }
-                    let changed = paintDraft.changed || markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? "")
-                    HStack {
-                        Button("Delete", role: .destructive) {
-                            model.edit([.init(page: page, action: .remove(index: item.id))])
-                            closeNote()
+                        let changed = paintDraft.changed || markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? "")
+                        HStack {
+                            Button("Delete", role: .destructive) {
+                                model.edit([.init(page: page, action: .remove(index: item.id))])
+                                closeNote()
+                            }
+                            Spacer()
+                            Button("Reply") { replyDraft = "" }
+                                .disabled(changed || reviewDraft != nil)
+                            if let reviewDraft {
+                                Button("Add Review") {
+                                    let author = reviewer.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    model.edit([PDFEdit(page: page, action: .review(index: item.id,
+                                        state: reviewDraft, author: author.isEmpty ? nil : author))])
+                                }.disabled(changed || reviewer.utf8.count > 512)
+                            }
                         }
-                        Spacer()
-                        Button("Reply") { replyDraft = "" }
-                            .disabled(changed || reviewDraft != nil)
-                        if let reviewDraft {
-                            Button("Add Review") {
-                                let author = reviewer.trimmingCharacters(in: .whitespacesAndNewlines)
-                                model.edit([PDFEdit(page: page, action: .review(index: item.id,
-                                    state: reviewDraft, author: author.isEmpty ? nil : author))])
-                            }.disabled(changed || reviewer.utf8.count > 512)
-                        }
                     }
-                } else {
+                } else if !editingProperties {
                     Text(item.contents ?? "")
                 }
             } else if let (page, box) = model.linkBox {
@@ -2631,7 +2652,7 @@ private struct ViewerChoice: View {
     }
 }
 
-private extension PDFReviewState {
+extension PDFReviewState {
     var label: LocalizedStringKey {
         switch self {
         case .accepted: "Accepted"

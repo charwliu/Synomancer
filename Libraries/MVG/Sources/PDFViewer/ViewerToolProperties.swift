@@ -206,6 +206,7 @@ struct ViewerToolProperties: View {
     @Binding var tolerance: CGFloat
     let close: () -> Void
     var editing = false
+    var accessory: AnyView? = nil
 
     private var initial: PDFInkColor { markup?.defaultColor ?? tool.defaultColor }
     private var tint: Color {
@@ -502,7 +503,7 @@ struct ViewerToolProperties: View {
     }
 
     var body: some View {
-        if editing {
+        if editing && accessory == nil {
             controls
         } else {
             ScrollView {
@@ -514,6 +515,7 @@ struct ViewerToolProperties: View {
                             .labelStyle(.iconOnly).buttonStyle(.borderless)
                     }
                     controls
+                    accessory
                 }.padding(14)
             }
         }

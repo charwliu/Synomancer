@@ -168,7 +168,6 @@ struct ReaderPDFPlacementPanel: View {
             Button(signed ? "Replace Signature" : "Replace Stamp", systemImage: "arrow.triangle.2.circlepath") {
                 content.replacePlacement(signed ? .signature : .stamp)
             }
-            Button("Delete", systemImage: "trash", role: .destructive) { content.deleteStamp() }
             if let properties = content.properties {
                 DisclosureGroup("Annotation Details") { properties.frame(height: 300) }
             }
