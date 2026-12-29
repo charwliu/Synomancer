@@ -108,6 +108,8 @@ func highlight(_ query: String, in input: URL, savingTo output: URL) -> Bool {
 - 对 `.comment` 编辑设置 `PDFEdit.annotationOpacity`，范围为 0 到 1，显式值优先于标记切换的默认值。用 `edit.interior = .fill(color: .yellow, opacity: 0.25)` 添加填充，传入 `nil` 颜色可保留已有灰度、RGB 或 CMYK 分量，`.clear` 移除填充。若原填充继承描边不透明度，单独调整描边时会把原值显式写入 `/ca`，同步更新标准外观。
 - 通过 `PDFReadingAnnotation.annotationStroke` 读取手绘、直线、折线、多边形、矩形和椭圆的线型。对 `.comment` 编辑设置 `PDFEdit.annotationStroke` 可一次更新线宽、虚线数组和端点。空数组表示实线。阅读器提供虚线、点线和恢复导入图案的选项。
 - 直线和折线各端可选无装饰、方形、圆形、菱形、开放或闭合箭头。增粗或添加端点时按需扩展批注边界及外观流边界。矩形和椭圆相应调整内缩值，保持原来的描边中心线。缩小线宽时保留已有边界。
+- 在批注编辑面板选择审核状态，可选填审阅者。用 `PDFPageEdit.review(index:state:author:)` 追加一条隐藏的标准审核回复，支持接受、拒绝、取消、完成和重置。审阅者上限为 512 个 UTF-8 字节，省略时不写入用户名。审核时间使用当前 UTC 时间。单独审核不会更改原评论、作者或外观。可以与评论、样式或普通回复一起提交并撤销。
+- `PDFReadingAnnotation.reviewHistory` 汇总直接或链式审核回复，按修改时间排序，同一秒内按页面批注顺序排列。`review` 是最新状态。重置会追加一条 `None` 记录。删除批注会同时移除其审核记录，普通回复保留并解除关联。书库的完成标记仅对应 `Completed`，书库快照同步仍以完成标记为准。
 - 阅读器编辑标记时可同时切换样式和修改评论。仅切换样式会保留原选区的坐标顺序、标识符、作者和讨论关系，重新生成外观。转为高亮时不透明度最高为 0.32，默认高亮转为线条时恢复不透明。带动作、旋转或复杂外观状态的批注可能拒绝转换。
 - 便签（`.text`）的 `iconType` 支持 `.comment`、`.key`、`.note`、`.help`、`.newParagraph`、`.paragraph` 和 `.insert`，默认值为 `.note`。可在初始化时传入 `[PDFAnnotationKey.iconName: PDFAnnotationTextIconType.help]`。阅读器可在新建和编辑便签时选择图标，保存时同步写入 `/Name` 和矢量外观。只改备注会保留已有外观。导入的自定义图标不提供标准图标选择器。
 - 直线批注使用 `.line`。相对批注矩形左下角设置 `startPoint` 和 `endPoint`，两个端点须在矩形内且不能重合。用 `startLineStyle` 和 `endLineStyle` 分别设置 `PDFLineStyle` 的 `.none`、`.square`、`.circle`、`.diamond`、`.openArrow` 或 `.closedArrow`。可调用 `PDFAnnotation.name(for:)` 和 `PDFAnnotation.lineStyle(fromName:)` 转换带斜杠的名称。线端外观受批注矩形裁剪，请为装饰留出空间。暂不支持重绘带引线、测量或说明文字的复杂直线。

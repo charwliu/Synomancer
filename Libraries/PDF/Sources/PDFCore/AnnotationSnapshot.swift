@@ -268,7 +268,7 @@ extension PDFEditingDocument {
                 array.append(token)
                 guard let review = reviews?[name] else { return }
                 let ref = try store.allocate()
-                let state = review.completed ? "Completed" : "None"
+                let state = review.state.rawValue
                 var fields = "<< /Type /Annot /Subtype /Text /P \(id.token) /Rect [0 0 1 1] /F 26"
                 fields += " /IRT \(String(decoding: token, as: UTF8.self)) /StateModel (Review) /State (\(state))"
                 if let author = review.author { fields += try " /T \(stringToken(author))" }

@@ -293,6 +293,8 @@ private struct ViewerScroll: Equatable {
     @State private var scope = UUID()
     @State private var exporting = false
     @State private var importingFile = false
+    @State private var reviewDraft: PDFReviewState?
+    @State private var reviewer = ""
     @State private var replyDraft: String?
     @State private var paintDraft = PaintDraft()
     @State private var markupDraft: PDFMarkupStyle?
@@ -585,7 +587,7 @@ private struct ViewerScroll: Equatable {
                 get: { model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil || stampTarget != nil },
                 set: { if !$0 { closeNote() } })
         ) {
-            if model.active?.1.annotationColor != nil {
+            if usesReviewPanel {
                 ScrollView { notePanel }.frame(idealWidth: 420, idealHeight: 480)
             } else { notePanel }
         }
@@ -1049,6 +1051,7 @@ private struct ViewerScroll: Equatable {
             case .annotations:
                 ViewerAnnotations(model: model, revision: revision, page: model.displayPage)
                     .id(model.displayPage)
+                    .id(revision.id)
             case .thumbnails:
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -1419,6 +1422,8 @@ private struct ViewerScroll: Equatable {
         paintDraft = PaintDraft()
         markupDraft = nil
         noteIcon = nil
+        reviewDraft = nil
+        reviewer = ""
         replyDraft = nil
         model.active = nil
         model.note = nil
@@ -1426,11 +1431,30 @@ private struct ViewerScroll: Equatable {
         model.textBox = nil
         stampTarget = nil
     }
+    private var usesReviewPanel: Bool {
+        guard let item = model.active?.1 else { return false }
+        return item.supportsEditing || !item.reviewHistory.isEmpty
+    }
+
     private var notePanel: some View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: 14) {
             if let (page, item) = model.active {
                 Text(item.kind).font(.headline)
+                if let review = item.review {
+                    DisclosureGroup {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(item.reviewHistory.indices.reversed(), id: \.self) { index in
+                                let record = item.reviewHistory[index]
+                                VStack(alignment: .leading) {
+                                    Text(record.state.label)
+                                    if let author = record.author { Text(author) }
+                                    if let date = record.date { Text(date, format: .dateTime.year().month().day().hour().minute()) }
+                                }.font(.caption)
+                            }
+                        }
+                    } label: { Label(review.state.label, systemImage: "clock.arrow.circlepath") }
+                }
                 if item.kind == "Link" {
                     ViewerLink(model: model, page: page, box: item.bounds, existing: item, close: closeNote)
                 } else if model.current?.editor == nil {
@@ -1524,7 +1548,18 @@ private struct ViewerScroll: Equatable {
                             Text("Squiggly underline").tag(PDFMarkupStyle.squiggly)
                         }.pickerStyle(.menu)
                     }
+                    Picker("Review status", selection: $reviewDraft) {
+                        Text("No change").tag(nil as PDFReviewState?)
+                        ForEach(PDFReviewState.allCases, id: \.self) { state in
+                            Text(state.label).tag(Optional(state))
+                        }
+                    }.pickerStyle(.menu)
+                    if reviewDraft != nil {
+                        TextField("Reviewer (optional)", text: $reviewer)
+                        if reviewer.utf8.count > 512 { Text("Reviewer name is too long").foregroundStyle(.red) }
+                    }
                     TextEditor(text: $model.draft).frame(minHeight: 100)
+                    let changed = paintDraft.changed || markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? "")
                     HStack {
                         Button("Delete", role: .destructive) {
                             model.edit([.init(page: page, action: .remove(index: item.id))])
@@ -1532,15 +1567,21 @@ private struct ViewerScroll: Equatable {
                         }
                         Spacer()
                         Button("Reply") { replyDraft = "" }
-                            .disabled(paintDraft.changed || markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? ""))
+                            .disabled(changed || reviewDraft != nil)
                         Button("Update") {
                             var edit = PDFEdit(page: page, action: .comment(index: item.id, text: model.draft))
                             if item.annotationColor != nil { paintDraft.apply(to: &edit, item: item) }
                             if item.noteIcon != nil { edit.noteIcon = noteIcon }
                             if PDFMarkupStyle(rawValue: item.kind) != nil { edit.markupStyle = markupDraft }
-                            model.edit([edit])
+                            var edits = changed ? [edit] : []
+                            if let reviewDraft {
+                                let author = reviewer.trimmingCharacters(in: .whitespacesAndNewlines)
+                                edits.append(PDFEdit(page: page, action: .review(index: item.id,
+                                    state: reviewDraft, author: author.isEmpty ? nil : author)))
+                            }
+                            model.edit(edits)
                             closeNote()
-                        }
+                        }.disabled(reviewDraft == nil ? !changed : reviewer.utf8.count > 512)
                     }
                 } else {
                     Text(item.contents ?? "")
@@ -1582,7 +1623,7 @@ private struct ViewerScroll: Equatable {
                 }.disabled(model.draft.isEmpty)
             }
             Button("Close") { closeNote() }
-        }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: model.active?.1.annotationColor != nil ? nil : (model.textBox == nil ? 260 : 460))
+        }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: usesReviewPanel ? nil : (model.textBox == nil ? 260 : 460))
     }
 }
 
@@ -1694,6 +1735,18 @@ private struct ViewerChoice: View {
     }
 }
 
+private extension PDFReviewState {
+    var label: LocalizedStringKey {
+        switch self {
+        case .accepted: "Accepted"
+        case .rejected: "Rejected"
+        case .cancelled: "Cancelled"
+        case .completed: "Completed"
+        case .reset: "No status"
+        }
+    }
+}
+
 private struct ViewerAnnotations: View {
     let model: ViewerModel
     let revision: ViewerRevision
@@ -1715,6 +1768,7 @@ private struct ViewerAnnotations: View {
                         Text((item.author?.isEmpty == false ? item.author : nil) ?? item.kind)
                             .font(.caption)
                         Text(item.field?.name ?? item.contents ?? item.kind)
+                        if let review = item.review { Text(review.state.label).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
             }

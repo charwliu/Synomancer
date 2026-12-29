@@ -1,5 +1,9 @@
 import CoreGraphics
 import Foundation
+import PDFCatalogCore
+
+public typealias PDFAnnotationReview = PDFCatalogAnnotation.Review
+public typealias PDFReviewState = PDFAnnotationReview.State
 
 /// Actions are inert data. Only an explicit user gesture may follow a link.
 public enum PDFReadingLink: Sendable, Equatable {
@@ -145,6 +149,8 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let isLocked: Bool
     /// Parent index in the same revision's /Annots array.
     public let replyTo: Int?
+    public let reviewHistory: [PDFAnnotationReview]
+    public var review: PDFAnnotationReview? { reviewHistory.last }
     public let popupBounds: CGRect?
     public let field: PDFReadingField?
     public let link: PDFReadingLink?
@@ -297,6 +303,7 @@ extension PDFReadingDocument {
             var entry: Dict?
             if CGPDFArrayGetDictionary(annotations, index, &entry), let entry { indices[entry] = index }
         }
+        let reviews = PDFCatalogAnnotation.reviewHistory(in: pageDict)
         var result = [PDFReadingAnnotation]()
         for index in 0..<count {
             try Task.checkCancellation()
@@ -348,7 +355,8 @@ extension PDFReadingDocument {
                     contents: field?.password == true ? nil : string(annotation, "Contents"),
                     identifier: string(annotation, "NM", limit: 1024), author: string(annotation, "T", limit: 4096),
                     isLocked: flags & 0x2c0 != 0 || has(annotation, "StateModel") || has(annotation, "StructParent"),
-                    replyTo: dict(annotation, "IRT").flatMap { indices[$0] }, popupBounds: popupBounds,
+                    replyTo: dict(annotation, "IRT").flatMap { indices[$0] }, reviewHistory: reviews[index] ?? [],
+                    popupBounds: popupBounds,
                     field: field,
                     link: destination?.link, destinationPoint: destination?.point))
         }

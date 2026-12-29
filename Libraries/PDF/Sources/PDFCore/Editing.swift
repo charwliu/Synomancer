@@ -92,6 +92,7 @@ public enum PDFPageEdit: Sendable {
     case reshapeLink(index: Int, in: CGRect, to: PDFReadingLink?)
     case comment(index: Int, text: String)
     case reply(index: Int, text: String, author: String)
+    case review(index: Int, state: PDFReviewState, author: String?)
     case move(index: Int, by: CGSize)
     case remove(index: Int)
     case rotate(quarterTurns: Int)
@@ -698,7 +699,7 @@ public actor PDFEditingDocument {
                 case .move(let i, _), .comment(let i, _), .reshapeLink(let i, _, _):
                     if edit.metadata.mode != .widget { changing.insert(i) }
                 case .remove(let i): deleting.insert(i)
-                case .reply(let i, _, _): replying.insert(i)
+                case .reply(let i, _, _), .review(let i, _, _): replying.insert(i)
                 default: break
                 }
             }
@@ -743,6 +744,18 @@ public actor PDFEditingDocument {
                     default: throw PDFUnsupported("field action")
                     }
                     if let id = old[i].reference { try store.replace(id, with: updated) } else { entries[i] = updated }
+                case .review(let i, let state, let author):
+                    guard let parent = relations.refs[i], let item = relations.fields[i],
+                          item["StateModel"] == nil, item["Parent"] == nil,
+                          (author?.utf8.count ?? 0) <= 512 else { throw PDFUnsupported("review target") }
+                    let response = try store.allocate()
+                    let stamp = snapshotDate(Date())
+                    var status = "<< /Type /Annot /Subtype /Text /P \(ref.token) /Rect [0 0 1 1] /F 26"
+                    status += " /IRT \(parent.token) /RT /R /StateModel (Review) /State (\(state.rawValue))"
+                    status += " /NM (\(UUID().uuidString)) /CreationDate (\(stamp)) /M (\(stamp))"
+                    if let author, !author.isEmpty { status += try " /T \(stringToken(author))" }
+                    try store.replace(response, with: Data((status + " >>").utf8))
+                    entries.append(Data(response.token.utf8))
                 case .reply(let i, let text, let author):
                     guard let parent = relations.refs[i], let item = relations.fields[i],
                           item["StateModel"] == nil, item["Parent"] == nil,

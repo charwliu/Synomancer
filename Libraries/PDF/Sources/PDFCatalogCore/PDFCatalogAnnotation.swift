@@ -17,12 +17,25 @@ public struct PDFCatalogAnnotation: Sendable {
     public let review: Review?
 
     public struct Review: Equatable, Sendable {
-        public let completed: Bool
+        public enum State: String, CaseIterable, Sendable {
+            case accepted = "Accepted"
+            case rejected = "Rejected"
+            case cancelled = "Cancelled"
+            case completed = "Completed"
+            case reset = "None"
+        }
+
+        public let state: State
+        public var completed: Bool { state == .completed }
         public let author: String?
         public let date: Date?
 
         public init(completed: Bool, author: String?, date: Date?) {
-            self.completed = completed
+            self.init(state: completed ? .completed : .reset, author: author, date: date)
+        }
+
+        public init(state: State, author: String?, date: Date?) {
+            self.state = state
             self.author = author
             self.date = date
         }
@@ -75,6 +88,33 @@ public struct PDFCatalogAnnotation: Sendable {
     }
 
     public static func reviewReplies(in dictionary: CGPDFDictionaryRef) -> (parents: [Int: Int], states: [Int: Review]) {
+        let records = reviewRecords(in: dictionary)
+        var latest = [Int: Int]()
+        for (index, parent) in records.parents {
+            let date = records.states[index]?.date ?? .distantPast
+            if let prior = latest[parent], (records.states[prior]?.date ?? .distantPast, prior) > (date, index) { continue }
+            latest[parent] = index
+        }
+        return (records.parents, latest.compactMapValues { records.states[$0] })
+    }
+
+    /// Resolve chained status replies once, ignoring cycles. Page array order
+    /// breaks ties because ordinary PDF timestamps only have second precision.
+    public static func reviewHistory(in dictionary: CGPDFDictionaryRef) -> [Int: [Review]] {
+        let records = reviewRecords(in: dictionary)
+        let indices = records.parents.keys.sorted {
+            (records.states[$0]?.date ?? .distantPast, $0) < (records.states[$1]?.date ?? .distantPast, $1)
+        }
+        var history = [Int: [Review]]()
+        for i in indices {
+            if let parent = records.parents[i], let review = records.states[i] {
+                history[parent, default: []].append(review)
+            }
+        }
+        return history
+    }
+
+    private static func reviewRecords(in dictionary: CGPDFDictionaryRef) -> (parents: [Int: Int], states: [Int: Review]) {
         var annotations: CGPDFArrayRef?
         guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations else { return ([:], [:]) }
         var dictionaries: [CGPDFDictionaryRef: Int] = [:]
@@ -93,14 +133,13 @@ public struct PDFCatalogAnnotation: Sendable {
                   target != index else { continue }
             targets[index] = target
             let author = string("T", in: entry)
-            states[index] = Review(completed: string("State", in: entry) == "Completed",
-                                   author: author.flatMap { $0.utf8.count <= 512 ? $0 : nil },
+            let state = string("State", in: entry, limit: 64).flatMap(Review.State.init(rawValue:)) ?? .reset
+            states[index] = Review(state: state, author: author.flatMap { $0.utf8.count <= 512 ? $0 : nil },
                                    date: pdfDate("M", in: entry) ?? pdfDate("CreationDate", in: entry))
         }
         var parents: [Int: Int] = [:]
         var invalid = Set<Int>()
-        var latest: [Int: Int] = [:]
-        for (index, review) in states {
+        for index in states.keys {
             var chain = Set<Int>()
             var target = index
             // A subsequent review can reply to the previous review instead of the original mark.
@@ -110,11 +149,8 @@ public struct PDFCatalogAnnotation: Sendable {
             }
             guard targets[target] == nil else { invalid.formUnion(chain); continue }
             for reply in chain { parents[reply] = target }
-            let date = review.date ?? .distantPast
-            if let previous = latest[target], (states[previous]?.date ?? .distantPast, previous) > (date, index) { continue }
-            latest[target] = index
         }
-        return (parents, latest.compactMapValues { states[$0] })
+        return (parents, states)
     }
 
 }
