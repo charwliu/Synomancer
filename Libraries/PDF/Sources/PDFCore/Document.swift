@@ -65,12 +65,12 @@ public final class PDFDocument: NSObject, NSCopying {
     // The synchronous reader can also be owned by a worker. Only enter the
     // UI delegate on its executor, without passing the live reader to a task.
     private var pageFactory: (@MainActor @Sendable () -> PDFPage.Type?)?
-    private var annotationFactory: (@MainActor @Sendable (String) -> PDFAnnotation.Type?)?
+    private var annotationFactory: (@MainActor @Sendable (String, String?) -> PDFAnnotation.Type?)?
     var usesAnnotationFactory: Bool { annotationFactory != nil && Thread.isMainThread }
 
-    func annotationClass(for kind: String) -> PDFAnnotation.Type {
+    func annotationClass(for kind: String, field: String?) -> PDFAnnotation.Type {
         guard let annotationFactory, Thread.isMainThread else { return PDFAnnotation.self }
-        return MainActor.assumeIsolated { annotationFactory(kind) } ?? PDFAnnotation.self
+        return MainActor.assumeIsolated { annotationFactory(kind, field) } ?? PDFAnnotation.self
     }
 
     private var unlocked: (@MainActor @Sendable () -> Void)?
@@ -84,16 +84,16 @@ public final class PDFDocument: NSObject, NSCopying {
             }
             annotationFactory = nil
             if delegate?.responds(to: #selector(PDFDocumentDelegate.class(forAnnotationType:))) == true {
-                annotationFactory = { [weak self] kind in
+                annotationFactory = { [weak self] kind, _ in
                     self?.delegate?.class?(forAnnotationType: kind) as? PDFAnnotation.Type
                 }
             }
             #if os(macOS)
             if delegate?.responds(to: #selector(PDFDocumentDelegate.class(forAnnotationClass:))) == true {
                 let modern = annotationFactory
-                annotationFactory = { [weak self] kind in
-                    if let result = modern?(kind), result != PDFAnnotation.self { return result }
-                    return self?.delegate?.class?(forAnnotationClass: PDFAnnotation.legacyClass(for: kind)) as? PDFAnnotation.Type
+                annotationFactory = { [weak self] kind, field in
+                    if let result = modern?(kind, field), result != PDFAnnotation.self { return result }
+                    return self?.delegate?.class?(forAnnotationClass: PDFAnnotation.legacyClass(for: kind, field: field)) as? PDFAnnotation.Type
                 }
             }
             #endif

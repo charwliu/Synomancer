@@ -730,6 +730,64 @@ import GraphicsCoreCG
         }
     }
 
+    @MainActor static func checkLegacyWidgets(_ file: URL, verify: Bool) throws {
+        if verify {
+            let doc = PDFDocument(url: file)!
+            let factory = LegacyFactory()
+            doc.delegate = factory
+            let marks = doc.page(at: 0)!.annotations
+            let text = marks.first { $0.fieldName == "notes" }!
+            let choice = marks.first { $0.fieldName == "menu" }!
+            let button = marks.first { $0.fieldName == "check" }!
+            precondition(text.widgetStringValue == "Hello" && text.isMultiline && text.maximumLength == 32)
+            precondition(choice.choices == ["One", "Two"] && choice.widgetStringValue == "Two")
+            precondition(button.buttonWidgetState == .onState)
+            #if !REFERENCE_PDFKIT
+            precondition(text is PDFAnnotationTextWidget && choice is PDFAnnotationChoiceWidget)
+            precondition(button is PDFAnnotationButtonWidget)
+            precondition(factory.calls.filter { $0 == "Widget" }.count == 3)
+            #endif
+            return
+        }
+        #if !REFERENCE_PDFKIT
+        let input = fixture(entries: """
+            /Annots [<< /Subtype /Widget /Rect [25 30 75 60] /Parent << /FT /Tx /T (parent) >> >>
+                     << /Subtype /Widget /Rect [25 65 75 95] /FT /Sig /T (signature) >>]
+            """)
+        let inherited = PDFDocument(data: input)!
+        let factory = LegacyFactory()
+        inherited.delegate = factory
+        let marks = inherited.page(at: 0)!.annotations
+        precondition(marks.first is PDFAnnotationTextWidget && marks.first?.fieldName == "parent")
+        precondition(type(of: marks[1]) == PDFAnnotation.self)
+        #endif
+        let doc = PDFDocument(data: fixture())!
+        let page = doc.page(at: 0)!
+        let box = CGRect(x: 25, y: 32, width: 90, height: 24)
+        let text = PDFAnnotationTextWidget(bounds: box)
+        text.setFieldName("notes")
+        text.setMaximumLength(32)
+        text.setIsMultiline(true)
+        text.setAttributedStringValue(NSAttributedString(string: "Hello", attributes: [.font: NSFont.systemFont(ofSize: 13)]))
+        precondition(text.attributedStringValue().string == "Hello" && text.stringValue() == "Hello")
+        text.setRotation(90)
+        precondition(text.rotation() == 90)
+        text.setRotation(0)
+        let choice = PDFAnnotationChoiceWidget(bounds: box.offsetBy(dx: 0, dy: 32))
+        precondition(choice.isListChoice())
+        choice.setFieldName("menu")
+        choice.setChoices(["One", "Two"])
+        choice.setStringValue("Two")
+        let button = PDFAnnotationButtonWidget(bounds: CGRect(x: 25, y: 96, width: 18, height: 18))
+        button.setFieldName("check")
+        button.setControlType(.checkBoxControl)
+        button.setOnStateValue("Yes")
+        button.setState(1)
+        precondition(button.state() == 1)
+        for mark in [text, choice, button] as [PDFAnnotation] { page.addAnnotation(mark) }
+        try doc.dataRepresentation()!.write(to: file)
+    }
+
     @MainActor static func checkLegacyClasses(_ file: URL, verify: Bool) throws {
         if verify {
             let doc = PDFDocument(url: file)!
@@ -3534,6 +3592,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--legacy-widgets") {
+            try! checkLegacyWidgets(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--legacy-classes") {
             try! checkLegacyClasses(output, verify: args.contains("--verify"))
             return

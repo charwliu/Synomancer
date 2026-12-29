@@ -4,7 +4,7 @@ import AppKit
 // Old PDFKit clients use methods where the modern base class exposes properties.
 // Keep the model on PDFAnnotation, including geometry relative to its bounds.
 extension PDFAnnotation {
-    static func legacyClass(for kind: String) -> PDFAnnotation.Type {
+    static func legacyClass(for kind: String, field: String?) -> PDFAnnotation.Type {
         switch kind {
         case "Circle": PDFAnnotationCircle.self
         case "Square": PDFAnnotationSquare.self
@@ -16,6 +16,13 @@ extension PDFAnnotation {
         case "Link": PDFAnnotationLink.self
         case "Popup": PDFAnnotationPopup.self
         case "Stamp": PDFAnnotationStamp.self
+        case "Widget":
+            switch field {
+            case "Tx": PDFAnnotationTextWidget.self
+            case "Ch": PDFAnnotationChoiceWidget.self
+            case "Btn": PDFAnnotationButtonWidget.self
+            default: PDFAnnotation.self
+            }
         default: PDFAnnotation.self
         }
     }
@@ -32,6 +39,7 @@ extension PDFAnnotation {
         case is PDFAnnotationLink.Type: .link
         case is PDFAnnotationPopup.Type: .popup
         case is PDFAnnotationStamp.Type: .stamp
+        case is PDFAnnotationTextWidget.Type, is PDFAnnotationChoiceWidget.Type, is PDFAnnotationButtonWidget.Type: .widget
         default: nil
         }
     }
@@ -105,5 +113,103 @@ open class PDFAnnotationPopup: PDFAnnotation {
 open class PDFAnnotationStamp: PDFAnnotation {
     open func name() -> String! { stampName ?? "" }
     open func setName(_ name: String!) { stampName = name }
+}
+
+open class PDFAnnotationTextWidget: PDFAnnotation {
+    open func fieldName() -> String! { super.fieldName }
+    open func setFieldName(_ value: String!) { super.fieldName = value }
+    open func font() -> NSFont! { super.font }
+    open func setFont(_ value: NSFont!) { super.font = value }
+    open func fontColor() -> NSColor! { super.fontColor }
+    open func setFontColor(_ value: NSColor!) { super.fontColor = value }
+    open func backgroundColor() -> NSColor! { super.backgroundColor }
+    open func setBackgroundColor(_ value: NSColor!) { super.backgroundColor = value }
+    open func alignment() -> NSTextAlignment { super.alignment }
+    open func setAlignment(_ value: NSTextAlignment) { super.alignment = value }
+    open func isMultiline() -> Bool { super.isMultiline }
+    open func setIsMultiline(_ value: Bool) { super.isMultiline = value }
+    open func maximumLength() -> Int { super.maximumLength }
+    open func setMaximumLength(_ value: Int) { super.maximumLength = value }
+    open func stringValue() -> String! { super.widgetStringValue }
+    open func setStringValue(_ value: String!) { super.widgetStringValue = value }
+
+    open func rotation() -> Int { widgetLook?.rotation ?? 0 }
+    open func setRotation(_ rotation: Int32) {
+        let look = widgetLook ?? PDFAppearanceCharacteristics()
+        look.rotation = Int(rotation)
+        widgetLook = look
+    }
+
+    open func attributedStringValue() -> NSAttributedString! {
+        guard let text = widgetStringValue else { return nil }
+        var attributes = [NSAttributedString.Key: Any]()
+        attributes[.font] = super.font
+        attributes[.foregroundColor] = super.fontColor
+        return NSAttributedString(string: text, attributes: attributes)
+    }
+
+    open func setAttributedStringValue(_ value: NSAttributedString!) {
+        widgetStringValue = value?.string
+        guard let value, value.length > 0 else { return }
+        let attributes = value.attributes(at: 0, effectiveRange: nil)
+        if let font = attributes[.font] as? NSFont { super.font = font }
+        if let color = attributes[.foregroundColor] as? NSColor { super.fontColor = color }
+    }
+}
+
+open class PDFAnnotationChoiceWidget: PDFAnnotation {
+    open func fieldName() -> String! { super.fieldName }
+    open func setFieldName(_ value: String!) { super.fieldName = value }
+    open func font() -> NSFont! { super.font }
+    open func setFont(_ value: NSFont!) { super.font = value }
+    open func fontColor() -> NSColor! { super.fontColor }
+    open func setFontColor(_ value: NSColor!) { super.fontColor = value }
+    open func backgroundColor() -> NSColor! { super.backgroundColor }
+    open func setBackgroundColor(_ value: NSColor!) { super.backgroundColor = value }
+    open func isListChoice() -> Bool { super.isListChoice }
+    open func setIsListChoice(_ value: Bool) { super.isListChoice = value }
+    open func stringValue() -> String! { super.widgetStringValue }
+    open func setStringValue(_ value: String!) { super.widgetStringValue = value }
+
+    open func choices() -> [Any]! { super.choices }
+    open func setChoices(_ options: [Any]!) {
+        guard let options else { super.choices = nil; super.values = nil; return }
+        var labels = [String](), exports = [String]()
+        for item in options {
+            if let label = item as? String {
+                labels.append(label)
+                exports.append(label)
+            } else if let pair = item as? [String], pair.count == 2 {
+                labels.append(pair[1])
+                exports.append(pair[0])
+            } else { return }
+        }
+        super.choices = labels
+        super.values = exports == labels ? nil : exports
+    }
+}
+
+open class PDFAnnotationButtonWidget: PDFAnnotation {
+    open func fieldName() -> String! { super.fieldName }
+    open func setFieldName(_ value: String!) { super.fieldName = value }
+    open func font() -> NSFont! { super.font }
+    open func setFont(_ value: NSFont!) { super.font = value }
+    open func fontColor() -> NSColor! { super.fontColor }
+    open func setFontColor(_ value: NSColor!) { super.fontColor = value }
+    open func backgroundColor() -> NSColor! { super.backgroundColor }
+    open func setBackgroundColor(_ value: NSColor!) { super.backgroundColor = value }
+    open func allowsToggleToOff() -> Bool { super.allowsToggleToOff }
+    open func setAllowsToggleToOff(_ value: Bool) { super.allowsToggleToOff = value }
+    open func caption() -> String! { super.caption }
+    open func setCaption(_ value: String!) { super.caption = value }
+    open func controlType() -> PDFWidgetControlType { super.widgetControlType }
+    open func setControlType(_ value: PDFWidgetControlType) { super.widgetControlType = value }
+    open func onStateValue() -> String! { super.buttonWidgetStateString }
+    open func setOnStateValue(_ value: String!) { super.buttonWidgetStateString = value }
+
+    open func state() -> Int { buttonWidgetState.rawValue }
+    open func setState(_ value: Int) {
+        if let state = PDFWidgetCellState(rawValue: value) { buttonWidgetState = state }
+    }
 }
 #endif

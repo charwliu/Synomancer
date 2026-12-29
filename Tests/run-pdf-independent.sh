@@ -370,6 +370,13 @@ for legacy in "$out/reference/legacy-classes.pdf" "$out/legacy-classes.pdf"; do
     "$bin/PDFAPIClient" "$legacy" --legacy-classes --verify
 done
 qpdf --check "$out/legacy-classes.pdf" >/dev/null
+"$bin/PDFKitReference" "$out/reference/legacy-widgets.pdf" --legacy-widgets
+"$bin/PDFAPIClient" "$out/legacy-widgets.pdf" --legacy-widgets
+for legacy in "$out/reference/legacy-widgets.pdf" "$out/legacy-widgets.pdf"; do
+    "$bin/PDFKitReference" "$legacy" --legacy-widgets --verify
+    "$bin/PDFAPIClient" "$legacy" --legacy-widgets --verify
+done
+qpdf --check "$out/legacy-widgets.pdf" >/dev/null
 echo "Verified macOS legacy annotation subclasses, factories and reciprocal reading"
 "$bin/PDFKitReference" "$out/reference/system.pdf" >"$out/reference/system.txt"
 "$bin/PDFAPIClient" "$out/client.pdf" >"$out/reference/client.txt"

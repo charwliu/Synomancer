@@ -232,8 +232,10 @@ struct WidgetInfo {
         var value: String?
         if !password {
             if let d = owner("V") {
-                if checkbox { value = try require(name(d, "V")) }
-                else if type == "Tx" { value = try require(string(d, "V")) }
+                if checkbox {
+                    // Legacy PDFKit checkboxes can store a string instead of a name and omit /AS.
+                    value = try require(name(d, "V") ?? string(d, "V", limit: 4096))
+                } else if type == "Tx" { value = try require(string(d, "V")) }
                 else { value = string(d, "V") ?? name(d, "V") }
             } else if checkbox { value = name(item, "AS") }
         }

@@ -1068,10 +1068,24 @@ open class PDFAnnotation: NSObject, NSCopying, NSSecureCoding, PDFAnnotationStyl
             quadrilateralPoints = [CGPoint(x: 0, y: bounds.height), CGPoint(x: bounds.width, y: bounds.height),
                                    .zero, CGPoint(x: bounds.width, y: 0)].map(Self.value)
         }
-        if subtype == .freeText {
-            font = .systemFont(ofSize: NSFont.systemFontSize)
-            fontColor = .black
+        if subtype == .widget {
+            if self is PDFAnnotationButtonWidget {
+                widgetFieldType = .button
+                fieldName = "button0"
+            } else if self is PDFAnnotationChoiceWidget {
+                widgetFieldType = .choice
+                fieldName = "choice0"
+                choices = []
+                isListChoice = true
+                font = NSFont(name: "Helvetica", size: 12)
+            } else {
+                fieldName = "text0"
+            }
         }
+        if subtype == .freeText || (subtype == .widget && font == nil) {
+            font = .systemFont(ofSize: NSFont.systemFontSize)
+        }
+        if subtype == .freeText || subtype == .widget { fontColor = .black }
     }
 
     public convenience init(dictionary: [AnyHashable: Any], for page: PDFPage?) {
@@ -1794,7 +1808,8 @@ extension PDFPage {
             }
             let r = try numbers(list(item, "Rect"), 4)
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
-            let annotationClass = document?.annotationClass(for: kind) ?? PDFAnnotation.self
+            let field = kind == "Widget" && document?.usesAnnotationFactory == true ? try? WidgetInfo(item).field.type : nil
+            let annotationClass = document?.annotationClass(for: kind, field: field) ?? PDFAnnotation.self
             let mark = annotationClass.init(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
             guard snapshot === reader, self.pageRef === pageRef, mark.page == nil else {
                 throw PDFUnsupported("page changed during annotation initialization")
