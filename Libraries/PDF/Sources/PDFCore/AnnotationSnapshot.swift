@@ -27,6 +27,7 @@ public struct PDFSnapshotAnnotation: Sendable {
     public var isHandwrittenSignature = false
     var annotationFlags = 4
     var omitAuthor = false
+    public var underlineStyle: PDFUnderlineStyle?
     var noteStyle: PDFNoteStyle?
     public var noteIcon: PDFTextAnnotationIconType = .note
     var lineEnds: (PDFLineStyle, PDFLineStyle)?

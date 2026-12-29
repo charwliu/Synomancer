@@ -295,6 +295,48 @@ import GraphicsCoreCG
     }
 
     #if !REFERENCE_PDFKIT
+    static func checkWaves(in directory: URL) throws {
+        for rotation in [0, 90, 180, 270] {
+            let doc = PDFDocument(data: fixture(rotation: rotation))!
+            let mark = PDFAnnotation(bounds: CGRect(x: 29, y: 60, width: 100, height: 45), forType: .squiggly)
+            let points = [CGPoint(x: 0, y: 40), CGPoint(x: 74, y: 45),
+                          CGPoint(x: 0, y: 25), CGPoint(x: 74, y: 30),
+                          CGPoint(x: 0, y: 17), CGPoint(x: 46, y: 17),
+                          CGPoint(x: 0, y: 0), CGPoint(x: 46, y: 0),
+                          CGPoint(x: 82, y: 0), CGPoint(x: 82, y: 45),
+                          CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 45)]
+            mark.quadrilateralPoints = points.map { NSValue(point: $0) }
+            mark.underlineStyle = .init(amplitude: 1, wavelength: 5, lineWidth: 0.8)
+            mark.contents = "Three waves"
+            doc.page(at: 0)!.addAnnotation(mark)
+            let data = try doc.serialized()
+            let saved = PDFDocument(data: data)!
+            let loaded = saved.page(at: 0)!.annotations.first!
+            precondition(loaded.quadrilateralPoints?.map(\.pointValue) == points)
+            precondition(loaded.underlineStyle == mark.underlineStyle)
+            precondition((loaded.copy() as? PDFAnnotation)?.underlineStyle == mark.underlineStyle)
+            loaded.underlineStyle = mark.underlineStyle
+            let unchanged = try saved.serialized()
+            precondition(unchanged == data)
+            loaded.underlineStyle?.wavelength = .nan
+            precondition((try? loaded.validate()) == nil && (try? saved.serialized()) == nil)
+            loaded.underlineStyle = .init(amplitude: 1.5, wavelength: 8, lineWidth: 1.2)
+            let revised = try saved.serialized()
+            let other = PDFDocument(data: revised)!
+            let updated = other.page(at: 0)!.annotations.first!
+            precondition(updated.underlineStyle == loaded.underlineStyle && updated.contents == mark.contents)
+            updated.underlineStyle = nil
+            let reset = try other.serialized()
+            let plain = PDFDocument(data: reset)!
+            precondition(plain.page(at: 0)!.annotations.first!.underlineStyle == nil)
+            if rotation == 90 {
+                try data.write(to: directory.appendingPathComponent("waves.pdf"))
+                try revised.write(to: directory.appendingPathComponent("waves-revised.pdf"))
+                try reset.write(to: directory.appendingPathComponent("waves-reset.pdf"))
+            }
+        }
+    }
+
     static func checkStampContent(in directory: URL) throws {
         let document = PDFDocument(data: fixture(rotation: 90))!
         let page = document.page(at: 0)!
@@ -1636,6 +1678,7 @@ import GraphicsCoreCG
         precondition(line.string == "Alpha beta")
         #if !REFERENCE_PDFKIT
         checkTaggedSelection()
+        try! checkWaves(in: output.deletingLastPathComponent())
         try! checkStampContent(in: output.deletingLastPathComponent())
         try! checkShapeProperties(in: output.deletingLastPathComponent())
         try! checkCallout(in: output.deletingLastPathComponent())

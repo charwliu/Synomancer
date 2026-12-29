@@ -1,4 +1,5 @@
 import CoreGraphics
+import GraphicsCoreCG
 import Foundation
 import PDFObjectStore
 
@@ -534,6 +535,7 @@ struct GeneratedAppearance {
             let icon = noteIcon ?? PDFTextAnnotationIconType(name: name(item, "Name") ?? "Note") ?? .note
             body += try paint(tint) + icon.appearance(in: box)
         case "Highlight", "Underline", "StrikeOut", "Squiggly":
+            let wave = kind == "Squiggly" ? try PDFUnderlineStyle.read(item) : nil
             let quads = try points(list(item, "QuadPoints"), minimum: 4)
             guard quads.count.isMultiple(of: 4), !tint.isEmpty else { throw PDFUnsupported("markup") }
             body += try paint(tint)
@@ -551,6 +553,9 @@ struct GeneratedAppearance {
                     body += try path([mid(upper.0, lower.0), mid(upper.1, lower.1)], closed: false)
                 } else if kind == "Underline" {
                     body += try path([lower.0, lower.1], closed: false)
+                } else if let wave {
+                    body += try wave.path(GraphicsCG.point(a), GraphicsCG.point(b),
+                                          GraphicsCG.point(c), GraphicsCG.point(d), remaining: &remaining)
                 } else {
                     body += try squiggle(from: lower.0, to: lower.1, remaining: &remaining)
                 }

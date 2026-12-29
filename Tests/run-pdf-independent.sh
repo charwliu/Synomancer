@@ -189,7 +189,7 @@ mkdir "$out/reference"
 "$bin/PDFKitReference" "$out/reference/system.pdf" >"$out/reference/system.txt"
 "$bin/PDFAPIClient" "$out/client.pdf" >"$out/reference/client.txt"
 python3 - "$out" <<'PYTHON'
-import json, pathlib, subprocess, sys
+import base64, json, pathlib, subprocess, sys
 
 def callout(file):
     path = pathlib.Path(sys.argv[1]) / file
@@ -214,6 +214,20 @@ assert original["/Rect"] == stream["dict"]["/BBox"] and stream != updated
 assert original["/CL"] == [36, 42, 70, 75, 90, 75] and original["/LE"] == "/ClosedArrow"
 assert all(original[key] == color[key] for key in ("/NM", "/CL", "/LE", "/RD", "/Rect", "/SynomancerFont", "/BS"))
 print("Verified callout coordinates, metadata-only AP reuse and text recoloring")
+
+waves, _, first_wave = callout("waves.pdf")
+changed, _, second_wave = callout("waves-revised.pdf")
+plain, _, default_wave = callout("waves-reset.pdf")
+assert waves["/SynomancerUnderlineStyle"] == [1, 5, 0.8]
+assert changed["/SynomancerUnderlineStyle"] == [1.5, 8, 1.2]
+assert "/SynomancerUnderlineStyle" not in plain
+for key in ("/Rect", "/QuadPoints", "/NM", "/Contents"):
+    assert waves[key] == changed[key] == plain[key]
+for wave, width, segments in [(first_wave, b"0.800000", 66), (second_wave, b"1.200000", 40), (default_wave, b"0.8", 0)]:
+    operators = base64.b64decode(wave["data"])
+    assert operators.count(width + b" w ") == 3 and operators.count(b" m ") == 3
+    assert operators.count(b" c ") == segments
+print("Verified wave periods, widths, quad preservation and style reset")
 
 def stamps(file):
     path = pathlib.Path(sys.argv[1]) / file

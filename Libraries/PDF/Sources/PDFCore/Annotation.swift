@@ -153,6 +153,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         set {
             guard markupStyle != nil || originalMarkup != nil, let newValue else { return }
             type = newValue.rawValue
+            if newValue != .squiggly { underlineStyle = nil }
         }
     }
     public var markupType: PDFMarkupType {
@@ -568,6 +569,8 @@ public final class PDFAnnotation: NSObject, NSCopying {
             alignment: alignment == .center ? 1 : alignment == .right ? 2 : 0)
     }
     /// Top left, top right, bottom left, bottom right in annotation-local coordinates.
+    public var underlineStyle: PDFUnderlineStyle?
+    fileprivate var originalUnderline: PDFUnderlineStyle?
     public var quadrilateralPoints: [NSValue]?
     /// Stroke coordinates are local to the annotation's lower-left corner.
     public private(set) var paths: [PDFAnnotationPath]?
@@ -912,6 +915,8 @@ public final class PDFAnnotation: NSObject, NSCopying {
         endLineStyle = item.endLineStyle
         originalLine = item.originalLine
         originalPoints = item.originalPoints
+        underlineStyle = item.underlineStyle
+        originalUnderline = item.originalUnderline
         originalOpacity = item.originalOpacity
         interiorColor = item.interiorColor
         originalInterior = item.originalInterior
@@ -1002,6 +1007,10 @@ public final class PDFAnnotation: NSObject, NSCopying {
 
     public func validate() throws {
         try validateNote()
+        if let underlineStyle {
+            guard type == "Squiggly" else { throw PDFUnsupported("wave subtype") }
+            try underlineStyle.validate()
+        }
         guard !incompatibleStamp, [0, 90, 180, 270].contains(rotation) else { throw PDFUnsupported("stamp content or rotation") }
         if type == "Stamp" {
             if opaqueStamp {
@@ -1087,6 +1096,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
         result.noteStyle = noteStyle
+        result.underlineStyle = underlineStyle
         result.isHandwrittenSignature = isHandwrittenSignature
         if type == "Stamp" {
             result.authoredStamp = true
@@ -1333,6 +1343,10 @@ extension PDFPage {
             if PDFReadingAnnotation.editableKinds.contains(kind), let panel = dict(item, "Popup") {
                 owners.append((mark, item, panel))
             }
+            if kind == "Squiggly" {
+                mark.underlineStyle = try? PDFUnderlineStyle.read(item)
+                mark.originalUnderline = mark.underlineStyle
+            }
             if mark.originalMarkup != nil, let array = list(item, "QuadPoints") {
                 let count = CGPDFArrayGetCount(array)
                 if (8...65536).contains(count), count.isMultiple(of: 8), let values = try? numbers(array, count) {
@@ -1514,6 +1528,7 @@ extension PDFPage {
                 throw PDFUnsupported("use permanent redaction for content removal")
             }
             let metadata = try mark.metadataChanges()
+            if mark.underlineStyle != nil, mark.type != "Squiggly" { throw PDFUnsupported("wave subtype") }
             let changedPoints = mark.quadrilateralPoints != mark.originalPoints
             if changedPoints, mark.quadrilateralPoints == nil || PDFMarkupStyle(rawValue: mark.type ?? "") == nil {
                 throw PDFUnsupported("missing or non-markup quads")
@@ -1595,6 +1610,7 @@ extension PDFPage {
                     || (mark.type == "FreeText" && mark.supportsRedraw && mark.contents != original.contents)
                     || (mark.namedStamp && mark.stampName != mark.originalStampName)
                     || mark.vertices != mark.originalVertices || mark.shapeStyle != mark.originalShape
+                    || mark.underlineStyle != mark.originalUnderline
                     || changedPoints || mark.changedLine || mark.changedInk || mark.changedBorder || mark.interiorColor != mark.originalInterior
                     || mark.bounds.size != original.bounds.size || mark.color != original.color {
                     guard mark.supportsRedraw, try reader.geometry(index + 1).userBounds

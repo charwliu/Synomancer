@@ -6863,6 +6863,33 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(empty, reference)
     }
 
+    @MainActor func testSwiftWavesWithoutAppearanceMatchSavedCurves() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240,
+                size: CGSize(width: 240, height: 180), annotations: .screen)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let blank = try await pixels(fixture(""))
+        for quad in ["18 40 78 40 18 20 78 20", "18 20 78 20 78 40 18 40"] {
+            let source = fixture("", annotation: "/Annots [10 0 R]", extraObjects: [
+                "<< /Type /Annot /Subtype /Squiggly /Rect [18 20 78 40] /QuadPoints [\(quad)] /C [1 0 0] /SynomancerUnderlineStyle [1 6 1] >>"
+            ])
+            let before = try await pixels(source)
+            XCTAssertNotEqual(before, blank)
+            let doc = try XCTUnwrap(PDFDocument(data: source))
+            let mark = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+            XCTAssertEqual(mark.underlineStyle, PDFUnderlineStyle(amplitude: 1, wavelength: 6, lineWidth: 1))
+            try mark.regenerateAppearance()
+            let after = try await pixels(doc.serialized())
+            XCTAssertEqual(before, after)
+            mark.underlineStyle?.amplitude = 11
+            XCTAssertThrowsError(try doc.serialized())
+            mark.underlineStyle = nil
+            let plain = try await pixels(doc.serialized())
+            XCTAssertNotEqual(after, plain)
+        }
+    }
+
     @MainActor func testSwiftBorderEditingAndAppearance() async throws {
         func pixels(_ data: Data) async throws -> Data {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240,

@@ -1,4 +1,5 @@
 import CoreGraphics
+import GraphicsCoreCG
 import Foundation
 import PDFObjectStore
 import PDFCatalogCore
@@ -333,7 +334,12 @@ struct AnnotationWriter {
                 case .underline: body += "0.8 w \(v[3]) m \(v[2]) l S\n"
                 case .squiggly:
                     margin = 2
-                    body += try "0.8 w " + squiggle(from: p[3], to: p[2], remaining: &remaining) + "S\n"
+                    if let wave = snapshot?.underlineStyle {
+                        body += try wave.path(GraphicsCG.point(p[0]), GraphicsCG.point(p[1]),
+                                              GraphicsCG.point(p[3]), GraphicsCG.point(p[2]), remaining: &remaining) + "S\n"
+                    } else {
+                        body += try "0.8 w " + squiggle(from: p[3], to: p[2], remaining: &remaining) + "S\n"
+                    }
                 case .strikeOut:
                     func middle(_ a: CGPoint, _ b: CGPoint) throws -> String {
                         try pointString(CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2))
@@ -584,6 +590,10 @@ struct AnnotationWriter {
             if !drawing.ink { extra = drawing.attributes }
             body = drawing.body
         }
+        if let wave = snapshot?.underlineStyle {
+            guard kind == "Squiggly" else { throw PDFUnsupported("wave subtype") }
+            extra += try " /\(PDFUnderlineStyle.key) \(wave.token())"
+        }
         let shapeAttributes = extra
         var identifier = "(\(UUID().uuidString))"
         if let snapshot {
@@ -637,6 +647,7 @@ struct AnnotationWriter {
             for (key, value) in metadata { patch[key] = value }
             if kind == "Text" { patch["Name"] = Data(snapshot.noteIcon.token.utf8) }
             if let quadPoints {
+                if let wave = snapshot.underlineStyle { patch[PDFUnderlineStyle.key] = try Data(wave.token().utf8) }
                 patch["QuadPoints"] = quadPoints
                 patch["Subtype"] = Data("/\(kind)".utf8)
             }
@@ -649,6 +660,7 @@ struct AnnotationWriter {
                 patch["LE"] = Data(lineFields.ends.utf8)
             }
             var kept = replacing.fields
+            if quadPoints != nil { kept.removeValue(forKey: PDFUnderlineStyle.key) }
             if snapshot.authoredStamp {
                 for key in ["Name", "SynomancerNamedStamp", "SynomancerDesignRotation", "SynomancerStampSource",
                             "SynomancerStampLabel", "SynomancerStampDetail", "SynomancerSignatureFont",
