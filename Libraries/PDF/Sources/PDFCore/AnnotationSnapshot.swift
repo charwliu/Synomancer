@@ -14,6 +14,8 @@ public struct PDFSnapshotAnnotation: Sendable {
     let opacity: CGFloat
     let action: PDFPageEdit
     let drawing: PDFSnapshotDrawing?
+    var pen: PDFAnnotationStroke?
+    var cornerRadius: CGFloat = 0
     var stroke: AnnotationStroke?
     var replaceBorder = false
     var popup: PopupWindow?

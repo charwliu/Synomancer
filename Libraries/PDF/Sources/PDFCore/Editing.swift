@@ -271,7 +271,7 @@ struct AnnotationWriter {
         var stroke = snapshot?.stroke
         var interior = snapshot?.interior
         let signatureInk = toolStyle?.signatureInk == true || snapshot?.isHandwrittenSignature == true
-        let pen = toolStyle?.annotationStroke
+        let pen = toolStyle?.annotationStroke ?? snapshot?.pen
         let hatch = pen?.hatch ?? PDFAnnotationHatch()
         if let pen {
             let subtype: String
@@ -285,7 +285,7 @@ struct AnnotationWriter {
             }
             guard requested == pen.width else { throw PDFUnsupported("stroke width mismatch") }
             stroke = try pen.validated(for: subtype)
-            if pen.hidden && toolStyle?.interior == nil && hatch.pattern == .none {
+            if pen.hidden && toolStyle?.interior == nil && interior == nil && hatch.pattern == .none {
                 throw PDFUnsupported("shape without stroke or fill")
             }
             if case .fill(let ink?, let opacity) = toolStyle?.interior {
@@ -415,6 +415,10 @@ struct AnnotationWriter {
                 shape = outline
             } else if kind == "Circle" {
                 shape = try ellipsePath(bounds)
+            } else if let radius = snapshot?.cornerRadius, radius > 0 {
+                extra += try " /SynomancerCornerRadius " + numberString(radius)
+                shape = try PDFSnapshotDrawing.encode(CGPath(roundedRect: bounds, cornerWidth: radius,
+                                                               cornerHeight: radius, transform: nil))
             } else {
                 shape = try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re"
             }
@@ -483,6 +487,14 @@ struct AnnotationWriter {
                 if closed { shape += "h " }
             }
             body += try hatch.appearance(shape, in: bounds, fill: closed && interior != nil, stroke: pen?.hidden != true, tint: hatchTint(tint))
+            if !closed, let pen, pen.start != .none || pen.end != .none {
+                extra += " /LE [\(pen.start.token) \(pen.end.token)]"
+                body += " [] 0 d\n"
+                body += try pen.start.appearance(from: locations[1], tip: locations[0], width: width, filled: interior != nil) + "\n"
+                body += try pen.end.appearance(from: locations[locations.count - 2], tip: locations[locations.count - 1],
+                                               width: width, filled: interior != nil)
+                margin = max(margin, width * 4)
+            }
         case .vectorStamp(let box, let stamp):
             kind = "Stamp"
             color = stamp.color
@@ -563,6 +575,7 @@ struct AnnotationWriter {
             if !drawing.ink { extra = drawing.attributes }
             body = drawing.body
         }
+        let shapeAttributes = extra
         var identifier = "(\(UUID().uuidString))"
         if let snapshot {
             guard (0...1).contains(snapshot.opacity), !snapshot.bounds.isEmpty, !snapshot.bounds.isInfinite else {
@@ -602,7 +615,7 @@ struct AnnotationWriter {
             guard let replacing, let snapshot,
                   replacing.subtype == kind || (quadPoints != nil && PDFMarkupStyle(rawValue: replacing.subtype) != nil),
                   quadPoints != nil || inkList != nil || lineFields != nil || snapshot.stampToken != nil
-                    || kind == "Square" || kind == "Circle" || kind == "Text" || styled != nil else {
+                    || kind == "Square" || kind == "Circle" || kind == "Text" || styled != nil || snapshot.pen != nil else {
                 throw PDFUnsupported("annotation redraw type")
             }
             // Keep the cloned discussion references, identifier, author and unknown extension keys.
@@ -645,6 +658,21 @@ struct AnnotationWriter {
                     kept.removeValue(forKey: key)
                 }
                 patch["C"] = Data("[\(styled.background)]".utf8)
+            }
+            if let pen = snapshot.pen {
+                for key in ["Vertices", "LE", "BS", "Border", "RD", "IC", "ca", "BE", "SynomancerFreeformCloud",
+                            "SynomancerStrokeWidth", "SynomancerCornerRadius", "SynomancerHatch",
+                            "SynomancerHatchRotation", "ReaddleHatchingType"] {
+                    kept.removeValue(forKey: key)
+                    patch.removeValue(forKey: key)
+                }
+                var updated = try PDFObjectStore.encode(kept, replacing: patch)
+                updated.removeLast(2)
+                updated.append(Data(" \(shapeAttributes)".utf8))
+                if pen.hidden { updated.append(Data(try " /SynomancerStrokeWidth \(numberString(pen.width))".utf8)) }
+                updated.append(Data(" \(pen.hatch.attributes) >>".utf8))
+                try store.replace(annotation, with: updated)
+                return Data(annotation.token.utf8)
             }
             var updated = try PDFObjectStore.encode(kept, replacing: patch)
             if let styled {

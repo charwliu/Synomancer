@@ -31,6 +31,8 @@ public struct PDFAnnotationSubtype: RawRepresentable, Hashable, Sendable {
     public static let line = Self(rawValue: "/Line")
     public static let square = Self(rawValue: "/Square")
     public static let circle = Self(rawValue: "/Circle")
+    public static let polygon = Self(rawValue: "/Polygon")
+    public static let polyLine = Self(rawValue: "/PolyLine")
 }
 
 public enum PDFLineStyle: Int, Sendable {
@@ -88,6 +90,24 @@ public struct PDFAnnotationKey: RawRepresentable, Hashable, Sendable {
 
 public enum PDFMarkupType: Int, Sendable {
     case highlight, strikeOut, underline, redact
+}
+
+public struct PDFShapeStyle: Sendable, Equatable {
+    public enum BorderEffect: Sendable, Equatable { case solid, cloudy(intensity: CGFloat) }
+    public var borderEffect: BorderEffect
+    public var cornerRadius: CGFloat
+    public var fillOpacity: CGFloat
+    public var hatch: PDFAnnotationHatch
+    public var strokeHidden: Bool
+
+    public init(borderEffect: BorderEffect = .solid, cornerRadius: CGFloat = 0, fillOpacity: CGFloat = 1,
+                hatch: PDFAnnotationHatch = .init(), strokeHidden: Bool = false) {
+        self.borderEffect = borderEffect
+        self.cornerRadius = cornerRadius
+        self.fillOpacity = fillOpacity
+        self.hatch = hatch
+        self.strokeHidden = strokeHidden
+    }
 }
 
 public struct PDFNoteStyle: Sendable, Equatable {
@@ -331,10 +351,12 @@ public final class PDFAnnotation: NSObject, NSCopying {
             let before = bounds
             guard newValue != before else { return }
             frame = newValue
-            guard var value = leader, !before.isEmpty, !newValue.isEmpty else { return }
+            guard leader != nil || vertices != nil, !before.isEmpty, !newValue.isEmpty else { return }
             let transform = CGAffineTransform(translationX: newValue.minX, y: newValue.minY)
                 .scaledBy(x: newValue.width / before.width, y: newValue.height / before.height)
                 .translatedBy(x: -before.minX, y: -before.minY)
+            if let vertices { self.vertices = vertices.map { $0.applying(transform) } }
+            guard var value = leader else { return }
             value.textBounds = value.textBounds.applying(transform)
             value.tip = value.tip.applying(transform)
             value.knee = value.knee?.applying(transform)
@@ -505,7 +527,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         Line(start: startPoint, end: endPoint, first: startLineStyle, last: endLineStyle)
     }
     private var originalLine: Line?
-    fileprivate var changedLine: Bool { type == "Line" && line != originalLine }
+    fileprivate var changedLine: Bool { (type == "Line" || type == "PolyLine") && line != originalLine }
 
     fileprivate func loadLine(_ item: Dict) throws {
         defer { originalLine = line }
@@ -529,7 +551,71 @@ public final class PDFAnnotation: NSObject, NSCopying {
     fileprivate var originalOpacity: CGFloat?
     public var interiorColor: PDFAnnotationColor?
     fileprivate var originalInterior: PDFAnnotationColor?
-    fileprivate var isShape: Bool { type == "Square" || type == "Circle" || type == "Line" }
+    public var vertices: [CGPoint]?
+    public var shapeStyle: PDFShapeStyle?
+    fileprivate var originalVertices: [CGPoint]?
+    fileprivate var originalShape: PDFShapeStyle?
+    fileprivate var isVertexShape: Bool { type == "Polygon" || type == "PolyLine" }
+    fileprivate var isShape: Bool { type == "Square" || type == "Circle" || type == "Line" || isVertexShape }
+
+    fileprivate func readShape(_ item: Dict, kind: String) throws {
+        let pen = try PDFAnnotationStroke.read(item, kind: kind)
+        if isVertexShape {
+            let list = try require(list(item, "Vertices"))
+            let count = CGPDFArrayGetCount(list)
+            guard (4...16384).contains(count), count.isMultiple(of: 2) else { throw PDFUnsupported("annotation vertices") }
+            let coordinates = try numbers(list, count)
+            vertices = stride(from: 0, to: count, by: 2).map { CGPoint(x: coordinates[$0], y: coordinates[$0 + 1]) }
+            originalVertices = vertices
+            startLineStyle = pen.start
+            endLineStyle = pen.end
+            originalLine = line
+        }
+        if PDFAnnotationStroke.isClosed(kind) {
+            var radius: CGFloat = 0
+            CGPDFDictionaryGetNumber(item, "SynomancerCornerRadius", &radius)
+            let opacity = try interiorColor.map { try colorComponents($0)[3] } ?? 1
+            shapeStyle = PDFShapeStyle(borderEffect: pen.cloudIntensity.map { .cloudy(intensity: $0) } ?? .solid,
+                cornerRadius: radius, fillOpacity: opacity, hatch: pen.hatch, strokeHidden: pen.hidden)
+            originalShape = shapeStyle
+            if pen.hidden && has(item, "SynomancerStrokeWidth") {
+                border?.lineWidth = pen.width
+                originalBorder = border?.copy() as? PDFBorder
+            }
+        }
+    }
+
+    private func shapePen() throws -> PDFAnnotationStroke? {
+        guard let type, isShape else {
+            guard shapeStyle == nil, vertices == nil else { throw PDFUnsupported("shape attributes") }
+            return nil
+        }
+        guard isVertexShape == (vertices != nil) else { throw PDFUnsupported("annotation vertices") }
+        guard isVertexShape || shapeStyle != nil || originalShape != nil else { return nil }
+        let stroke = try border?.validated(allowZero: PDFAnnotationStroke.isClosed(type))
+        var pen = PDFAnnotationStroke(width: stroke?.width ?? 1, dash: stroke?.dash ?? [],
+                                      start: startLineStyle, end: endLineStyle)
+        if let style = shapeStyle {
+            guard PDFAnnotationStroke.isClosed(type), (0...1).contains(style.fillOpacity),
+                  (0...min(bounds.width, bounds.height) / 2).contains(style.cornerRadius),
+                  style.cornerRadius == 0 || (type == "Square" && style.borderEffect == .solid)
+            else { throw PDFUnsupported("shape style") }
+            pen.hidden = style.strokeHidden
+            pen.hatch = style.hatch
+            if case .cloudy(let value) = style.borderEffect { pen.cloudIntensity = value }
+            guard !pen.hidden || interiorColor != nil || pen.hatch.pattern != .none else {
+                throw PDFUnsupported("invisible shape")
+            }
+        }
+        if let vertices {
+            let minCount = type == "Polygon" ? 3 : 2
+            guard (minCount...8192).contains(vertices.count),
+                  vertices.allSatisfy({ $0.x.isFinite && $0.y.isFinite && bounds.insetBy(dx: -0.0001, dy: -0.0001).contains($0) }),
+                  Set(try vertices.map(pointString)).count >= minCount else { throw PDFUnsupported("invalid vertices") }
+        }
+        _ = try pen.validated(for: type)
+        return pen
+    }
     public var border: PDFBorder?
     fileprivate var originalBorder: PDFBorder?
     fileprivate var changedBorder: Bool {
@@ -632,6 +718,10 @@ public final class PDFAnnotation: NSObject, NSCopying {
     }
 
     private init(copying item: PDFAnnotation, remapping documents: (PDFDocument, PDFDocument)?) {
+        vertices = item.vertices
+        originalVertices = item.originalVertices
+        shapeStyle = item.shapeStyle
+        originalShape = item.originalShape
         noteStyle = item.noteStyle
         originalNoteStyle = item.originalNoteStyle
         isHandwrittenSignature = item.isHandwrittenSignature
@@ -764,6 +854,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         guard !bounds.isEmpty, !bounds.isInfinite, (0...1).contains(opacity) else {
             throw PDFUnsupported("annotation bounds or opacity")
         }
+        _ = try shapePen()
         if type != "FreeText", textDirty || baseTextStyle != nil || leader != nil {
             throw PDFUnsupported("text attributes on non-text annotation")
         }
@@ -809,6 +900,8 @@ public final class PDFAnnotation: NSObject, NSCopying {
             case "Line":
                 action = try .line(from: absolute(startPoint), to: absolute(endPoint), arrow: false,
                                    width: borderWidth, color: ink)
+            case "PolyLine", "Polygon":
+                action = .polyline(points: try require(vertices), closed: type == "Polygon", width: borderWidth, color: ink)
             case "Square": action = .square(bounds, width: borderWidth, color: ink)
             case "Circle": action = .ellipse(bounds, width: borderWidth, color: ink)
             default: throw PDFUnsupported("annotation subtype")
@@ -839,12 +932,14 @@ public final class PDFAnnotation: NSObject, NSCopying {
             result.replaceBorder = changedBorder
         }
         if isShape {
-            result.replaceInterior = interiorColor != originalInterior
+            result.pen = try shapePen()
+            result.cornerRadius = shapeStyle?.cornerRadius ?? 0
+            result.replaceInterior = interiorColor != originalInterior || shapeStyle != originalShape
             result.keepStrokeColor = original?.color == color
             if let interiorColor {
                 let rgba = try colorComponents(interiorColor)
                 let rgb = try rgba.prefix(3).map(numberString).joined(separator: " ")
-                result.interior = (rgb, rgba[3])
+                result.interior = (rgb, shapeStyle?.fillOpacity ?? rgba[3])
             }
         }
         return result
@@ -1071,7 +1166,7 @@ extension PDFPage {
                     mark.originalPoints = mark.quadrilateralPoints
                 }
             }
-            mark.supportsRedraw = PDFMarkupStyle(rawValue: kind) != nil || kind == "Square" || kind == "Circle"
+            mark.supportsRedraw = PDFMarkupStyle(rawValue: kind) != nil || kind == "Square" || kind == "Circle" || mark.isVertexShape
             if kind == "Stamp" {
                 mark.stampName = name(item, "Name").map { "/" + $0 } ?? PDFCore.string(item, "Name")
                 mark.originalStampName = mark.stampName
@@ -1104,8 +1199,8 @@ extension PDFPage {
                     mark.originalOpacity = opacity
                 } else { mark.supportsRedraw = false }
             }
-            if ["Square", "Circle", "Line", "Ink", "Link"].contains(kind) {
-                if (!mark.isShape && has(item, "IC")) || has(item, "BE") { mark.supportsRedraw = false }
+            if mark.isShape || ["Ink", "Link"].contains(kind) {
+                if (!mark.isShape && has(item, "IC")) || (!PDFAnnotationStroke.isClosed(kind) && has(item, "BE")) { mark.supportsRedraw = false }
                 do {
                     if let border = try PDFBorder.read(item) { mark.border = border }
                 } catch is PDFUnsupported {
@@ -1117,7 +1212,10 @@ extension PDFPage {
             try mark.loadMetadata(item)
             mark.layerVisible = (try? layers.allows(item)) ?? false
             if mark.isShape {
-                do { try mark.loadShapeColors(item) }
+                do {
+                    try mark.loadShapeColors(item)
+                    if kind != "Line" { try mark.readShape(item, kind: kind) }
+                }
                 catch is PDFUnsupported { mark.supportsRedraw = false }
             } else if PDFInkColor.supportsColor(kind) {
                 let opacity = kind == "Text" ? mark.originalOpacity ?? 1 : 1
@@ -1244,7 +1342,7 @@ extension PDFPage {
                 throw PDFUnsupported("missing or non-markup quads")
             }
             if mark.interiorColor != nil, !mark.isShape { throw PDFUnsupported("annotation interior color") }
-            if mark.changedBorder, !["FreeText", "Square", "Circle", "Line", "Ink", "Link"].contains(mark.type ?? "") {
+            if mark.changedBorder, !mark.isVertexShape, !["FreeText", "Square", "Circle", "Line", "Ink", "Link"].contains(mark.type ?? "") {
                 throw PDFUnsupported("annotation border type")
             }
             if mark.type == "Link" {
@@ -1295,6 +1393,7 @@ extension PDFPage {
                 if mark.textDirty || mark.forceAppearance || mark.explicitOpacity != nil
                     || (mark.type == "FreeText" && mark.supportsRedraw && mark.contents != original.contents)
                     || (mark.namedStamp && mark.stampName != mark.originalStampName)
+                    || mark.vertices != mark.originalVertices || mark.shapeStyle != mark.originalShape
                     || changedPoints || mark.changedLine || mark.changedInk || mark.changedBorder || mark.interiorColor != mark.originalInterior
                     || mark.bounds.size != original.bounds.size || mark.color != original.color {
                     guard mark.supportsRedraw, try reader.geometry(index + 1).userBounds

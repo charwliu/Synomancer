@@ -285,6 +285,55 @@ import PDFRenderer
     }
 
     #if !REFERENCE_PDFKIT
+    static func checkShapeProperties(in directory: URL) throws {
+        let doc = PDFDocument(data: fixture(rotation: 90))!
+        let page = doc.page(at: 0)!
+        let frame = CGRect(x: 30, y: 28, width: 125, height: 85)
+        let points = [CGPoint(x: 42, y: 40), CGPoint(x: 110, y: 70), CGPoint(x: 53, y: 99)]
+        let polygon = PDFAnnotation(bounds: frame, forType: .polygon)
+        polygon.vertices = points
+        polygon.interiorColor = .green
+        polygon.border?.lineWidth = 3
+        polygon.shapeStyle = .init(fillOpacity: 0.4, hatch: .init(.crosshatch, angle: 45), strokeHidden: true)
+        let polyline = PDFAnnotation(bounds: frame, forType: .polyLine)
+        polyline.vertices = points
+        polyline.startLineStyle = .openArrow
+        polyline.endLineStyle = .closedArrow
+        let rounded = PDFAnnotation(bounds: frame, forType: .square)
+        rounded.shapeStyle = .init(cornerRadius: 8)
+        for mark in [polygon, polyline, rounded] {
+            try mark.validate()
+            page.addAnnotation(mark)
+        }
+        let raw = try doc.serialized()
+        try raw.write(to: directory.appendingPathComponent("public-shapes.pdf"))
+        let loaded = PDFDocument(data: raw)!
+        let annotations = loaded.page(at: 0)!.annotations
+        precondition(annotations.count == 3)
+        precondition(annotations[0].vertices == points && annotations[0].shapeStyle?.hatch == polygon.shapeStyle?.hatch)
+        precondition(annotations[0].shapeStyle?.strokeHidden == true)
+        precondition(abs(annotations[0].shapeStyle!.fillOpacity - 0.4) < 1e-12)
+        precondition(annotations[0].border?.lineWidth == 3 && annotations[1].vertices == points)
+        precondition(annotations[1].startLineStyle == .openArrow && annotations[1].endLineStyle == .closedArrow)
+        precondition(annotations[2].shapeStyle?.cornerRadius == 8)
+        let unchanged = try loaded.serialized()
+        precondition(raw == unchanged)
+        annotations[0].shapeStyle?.strokeHidden = false
+        annotations[0].shapeStyle?.hatch.rotate()
+        annotations[1].bounds = frame.offsetBy(dx: 5, dy: 3)
+        annotations[1].endLineStyle = .diamond
+        annotations[2].shapeStyle = .init(borderEffect: .cloudy(intensity: 1))
+        let revised = try loaded.serialized()
+        try revised.write(to: directory.appendingPathComponent("public-shapes-updated.pdf"))
+        let result = PDFDocument(data: revised)!
+        let edited = result.page(at: 0)!.annotations
+        precondition(edited[0].shapeStyle == annotations[0].shapeStyle && edited[0].border?.lineWidth == 3)
+        precondition(edited[1].endLineStyle == .diamond && edited[1].vertices?.first == CGPoint(x: 47, y: 43))
+        precondition(edited[2].shapeStyle?.borderEffect == .cloudy(intensity: 1))
+        edited[0].vertices = [.zero]
+        do { _ = try result.serialized(); preconditionFailure() } catch is PDFUnsupported {}
+    }
+
     static func checkCallout(in directory: URL) throws {
         for (kind, marker, expected) in [
             ("Stamp", "/ReaddleSignType 1", true), ("Stamp", "/Name /Signature", true),
@@ -1487,6 +1536,7 @@ import PDFRenderer
         precondition(line.string == "Alpha beta")
         #if !REFERENCE_PDFKIT
         checkTaggedSelection()
+        try! checkShapeProperties(in: output.deletingLastPathComponent())
         try! checkCallout(in: output.deletingLastPathComponent())
         #endif
         let entire = doc.selectionForEntireDocument!
