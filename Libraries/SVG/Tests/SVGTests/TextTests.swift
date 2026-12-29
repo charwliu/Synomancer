@@ -1273,6 +1273,21 @@ extension TextTests {
         XCTAssertEqual(runs[4].runToUser.ty, 120, accuracy: 0.1)
     }
 
+    func testInheritedXMLSpace() throws {
+        func collected(_ body: String) throws -> String {
+            try XCTUnwrap(layouts(scene(body)).first).geometry.mapping.coverage.source.text
+        }
+        let text = "<text y='48'> A&#9; B </text>"
+        XCTAssertEqual(try collected("<g xml:space='preserve'><g>\(text)</g></g>"), " A  B ")
+        XCTAssertEqual(try collected("<g xml:space='preserve'><g xml:space='default'>\(text)</g></g>"), "A B")
+        XCTAssertEqual(try collected("""
+        <g xml:space="preserve"><text y="48"> A<tspan xml:space="default">  B</tspan>  C </text></g>
+        """), " A B  C ")
+        let defs = "<defs xml:space='preserve'><text id='pair' y='48'> A  B </text></defs>"
+        XCTAssertEqual(try collected(defs + "<use href='#pair'/>"), "A B")
+        XCTAssertEqual(try collected(defs + "<use href='#pair' xml:space='preserve'/>"), " A  B ")
+    }
+
     func testRTLAnchorExcludesVisualLeadingDelta() throws {
         for body in ["בבב", "ב<tspan fill='red'>ב</tspan>ב"] {
             for length in ["", "textLength='72'"] {

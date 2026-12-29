@@ -224,8 +224,7 @@ final class TextContent {
             guard let value = try builder.referencedText(from: id) else { return }
             referenceText = value
         } else { referenceText = nil }
-        let xml = node.qualified["http://www.w3.org/XML/1998/namespace"]?["space"]
-        let keep = xml.map { $0 == "preserve" } ?? preserve
+        let keep = node.preservesXMLSpace ?? preserve
         // unicode-bidi itself is not inherited. Ordinary descendants remain
         // inside the current embedding until they open another one.
         let mode = style["unicode-bidi"]?.tokens.lowercased()

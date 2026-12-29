@@ -128,7 +128,8 @@ extension SceneBuilder {
         let language = inheritedLanguage.flatMap { $0.isEmpty ? nil : $0 }
         let base = try FontRequest(descriptor: .init(families: ["serif"]), size: 16, style: .normal,
                                    language: language, script: nil, features: FontFeatures([:]), orientation: .horizontal)
-        try content.collect(id, style: style, parent: base, parentSize: base.size, path: nil, link: link, preserve: false)
+        let preserve = inheritedTextAttribute(for: id, \.preservesXMLSpace) ?? false
+        try content.collect(id, style: style, parent: base, parentSize: base.size, path: nil, link: link, preserve: preserve)
         guard !content.parts.isEmpty else { return (nil, nil) }
         try gradients.charge(content.positions.count)
         guard let text = try documentTextProvider(for: content.parts) else { throw SVGError.unsupported("text provider") }

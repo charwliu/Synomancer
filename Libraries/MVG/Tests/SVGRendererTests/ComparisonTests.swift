@@ -10568,6 +10568,27 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testInheritedXMLSpacePixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-family="Boxes" font-size="40" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/><glyph unicode=" " horiz-adv-x="250"/>
+            </font>
+            <text id="pair" x="48" y="26" text-anchor="middle"> A  A </text>
+          </defs>
+          <g xml:space="preserve">
+            <text x="48" y="26" text-anchor="middle"> A  A </text>
+            <use href="#pair" y="32"/>
+            <use href="#pair" y="64" xml:space="default"/>
+          </g>
+        </svg>
+        """)
+        // Preserved advance 80 with a leading space, collapsed advance 50.
+        try await checkSpacingPixels(drawing, label: "inherited xml space",
+                                     rows: [(26, 18, 58), (58, 18, 58), (90, 23, 53)])
+    }
+
     func testRTLVisualDeltaPixels() async throws {
         func rows(_ body: String) throws -> SVGScene {
             try scene("""

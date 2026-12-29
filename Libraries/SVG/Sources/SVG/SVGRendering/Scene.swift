@@ -1021,7 +1021,7 @@ final class SceneBuilder {
                 }
             }
         case "text":
-            let inheritedLanguage = inheritedTextLanguage(for: id)
+            let inheritedLanguage = inheritedTextAttribute(for: id, \.languageAttribute)
             // Inline filter groups need the already painted text prefix as well
             // as completed siblings of the outer text element.
             let index = stack.count
@@ -1427,19 +1427,19 @@ final class SceneBuilder {
                      halfWidth * (abs(normal.y) + abs(extensionAlongLine.y)))
     }
 
-    private func inheritedTextLanguage(for id: Int) -> String? {
+    func inheritedTextAttribute<T>(for id: Int, _ attribute: KeyPath<Element, T?>) -> T? {
         let outputID = ObjectIdentifier(output)
         var root = id
         // Instance frames include the <use> hosts in inheritance order.
         for frame in stack.reversed().prefix(while: { $0.outputID == outputID }) {
             root = frame.id
-            if let language = document.nodes[root].languageAttribute { return language }
+            if let value = document.nodes[root][keyPath: attribute] { return value }
         }
         // An isolated definition keeps the source ancestry above its expansion root.
         var ancestor = document.nodes[root].parent
         while let index = ancestor {
             let node = document.nodes[index]
-            if let language = node.languageAttribute { return language }
+            if let value = node[keyPath: attribute] { return value }
             ancestor = node.parent
         }
         return nil
