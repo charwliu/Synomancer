@@ -224,6 +224,79 @@ struct ViewerRevision: Sendable {
     var hits = [PDFTextMatch]()
     var hitIndex = 0
     var operation = false
+    struct StylePreview {
+        let id = UUID()
+        let revision: UUID
+        let page, slot: Int
+        let renderer: PDFMetalDocument
+    }
+    private(set) var stylePreview: StylePreview?
+    private(set) var retainedSelection: UUID?
+    @ObservationIgnored private var nextPreview: PDFEdit?
+    @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var styleTask: Task<Void, Never>?
+
+    func cancelStyle() {
+        styleTask?.cancel()
+        styleTask = nil
+        previewTask?.cancel()
+        previewTask = nil
+        nextPreview = nil
+        stylePreview = nil
+    }
+
+    // An isolated renderer previews only the annotation layer. A burst of
+    // slider events generates one journal entry and one coordinated write.
+    func scheduleStyle(_ command: PDFEdit?, page: Int, slot: Int) {
+        styleTask?.cancel()
+        guard let command, let revision = current, let editor = revision.editor, !operation else {
+            cancelStyle()
+            return
+        }
+        // Throttle instead of debouncing preview frames. Never have more
+        // than one preview in flight and drop superseded intermediate values.
+        nextPreview = command
+        if previewTask == nil {
+            previewTask = Task {
+                defer { if !Task.isCancelled { previewTask = nil } }
+                while let command = nextPreview, !Task.isCancelled {
+                    nextPreview = nil
+                    do {
+                        let renderer = try await Self.previewRenderer(command, editor: editor, revision: revision)
+                        guard !Task.isCancelled, current?.id == revision.id, active?.0 == page, active?.1.id == slot else { return }
+                        stylePreview = StylePreview(revision: revision.id, page: page, slot: slot, renderer: renderer)
+                    } catch {
+                        // The final transaction reports validation errors.
+                        if Task.isCancelled { return }
+                    }
+                    try? await Task.sleep(for: .milliseconds(40))
+                }
+            }
+        }
+        styleTask = Task {
+            do { try await Task.sleep(for: .milliseconds(380)) } catch { return }
+            guard current?.id == revision.id, active?.0 == page, active?.1.id == slot else { return }
+            commitStyle(command, page: page, slot: slot)
+        }
+    }
+
+    nonisolated private static func previewRenderer(_ command: PDFEdit, editor: PDFEditingDocument,
+                                                   revision: ViewerRevision) async throws -> PDFMetalDocument {
+        let data = try await editor.previewAnnotation(command, expected: revision.id)
+        try Task.checkCancellation()
+        let renderer = try PDFMetalDocument(viewerData: data, password: nil)
+        await renderer.shareDisplayDriver(with: revision.renderer)
+        return renderer
+    }
+
+    func commitStyle(_ command: PDFEdit, page: Int, slot: Int, retain: Bool = true) {
+        styleTask?.cancel()
+        styleTask = nil
+        previewTask?.cancel()
+        change(damage: .annotations([page: [slot]]), styleTarget: (page, slot, retain)) { editor, id in
+            try await editor.apply([command], expected: id)
+        }
+    }
     var searching = false
     private(set) var layerWidth: CGFloat?
 
@@ -281,6 +354,7 @@ struct ViewerRevision: Sendable {
         let request = UUID()
         opening = request
         cancel()
+        cancelStyle()
         current = nil
         undoDamage.removeAll()
         redoDamage.removeAll()
@@ -343,9 +417,14 @@ struct ViewerRevision: Sendable {
     }
 
     func save() async {
-        guard !operation, canWrite, let revision = current, let baseline, let writer else { return }
+        guard !operation else { return }
         operation = true
         defer { operation = false }
+        await writeCurrent()
+    }
+
+    private func writeCurrent() async {
+        guard canWrite, let revision = current, let baseline, let writer else { return }
         do {
             try await writer(baseline, revision.copy.data, revision.reader.count)
             guard current?.id == revision.id else { return }
@@ -401,6 +480,7 @@ struct ViewerRevision: Sendable {
     func redo() { change(direction: .redo) { editor, _ in await editor.redo() } }
 
     func change(target: Int? = nil, damage: Damage = .document, direction: Direction = .edit,
+                styleTarget: (page: Int, slot: Int, retain: Bool)? = nil,
                 _ action: @Sendable @escaping (PDFEditingDocument, UUID) async throws -> Void) {
         guard let old = current, let editor = old.editor, !operation else { return }
         cancel()
@@ -417,7 +497,11 @@ struct ViewerRevision: Sendable {
                 let reusable: ViewerRevision?
                 if case .annotations = change { reusable = old } else { reusable = nil }
                 var updated = try await ViewerRevision.load(editor, origins: old.origins, reusingLayoutOf: reusable)
-                guard current?.id == old.id, updated.id != old.id else { return }
+                guard current?.id == old.id else { return }
+                guard updated.id != old.id else {
+                    if styleTarget != nil { cancelStyle() }
+                    return
+                }
                 await updated.renderer.shareDisplayDriver(with: old.renderer)
                 guard current?.id == old.id else { return }
                 switch direction {
@@ -438,6 +522,21 @@ struct ViewerRevision: Sendable {
                         updated.overlays[page] = .init(previous: previous, current: updated.id, slots: slots)
                     }
                 }
+                retainedSelection = nil
+                if let target = styleTarget, target.retain,
+                   let items = try? await updated.reader.annotations(target.page, displayWidth: layerWidth),
+                   let item = items.first(where: { $0.id == target.slot }) {
+                    guard current?.id == old.id else { return }
+                    if inlineEdit.draft?.page == target.page, inlineEdit.draft?.original?.id == target.slot {
+                        inlineEdit.accept(item)
+                        retainedSelection = updated.id
+                    } else if active?.0 == target.page, active?.1.id == target.slot {
+                        active = (target.page, item)
+                        retainedSelection = updated.id
+                    }
+                }
+                guard current?.id == old.id else { return }
+                cancelStyle()
                 selection = []
                 hits = []
                 current = updated
@@ -445,7 +544,14 @@ struct ViewerRevision: Sendable {
                 canWrite = baseline != nil
                 displayPage = min(updated.reader.count, max(1, target ?? displayPage))
                 if updated.bodyID != old.bodyID || target != nil { jump = displayPage }
-            } catch { self.error = String(describing: error) }
+                if styleTarget != nil {
+                    if writer != nil && canWrite { await writeCurrent() }
+                    else { error = String(localized: "This PDF cannot be saved in place. Save a copy to keep your changes.") }
+                }
+            } catch {
+                cancelStyle()
+                self.error = String(describing: error)
+            }
         }
     }
 

@@ -795,6 +795,14 @@ public actor PDFEditingDocument {
         revision = UUID()
     }
 
+    @_spi(PDFRendering) public func previewAnnotation(_ edit: PDFEdit, expected: UUID) throws -> Data {
+        try Task.checkCancellation()
+        guard revision == expected, formInputs == nil, case .comment = edit.action else {
+            throw PDFUnsupported("invalid annotation preview")
+        }
+        return try Self.applying([edit], to: source, calculation: calculation)
+    }
+
     public func apply(_ commands: [PDFEdit], expected: UUID) throws {
         guard expected == revision else { throw PDFUnsupported("stale edit") }
         guard (1...4096).contains(commands.count) else { throw PDFUnsupported("transaction size") }

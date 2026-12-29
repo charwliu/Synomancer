@@ -422,7 +422,7 @@ private struct ViewerScroll: Equatable {
     }
 
     // A clean selection can still be moved or dismissed. Once the user edits
-    // the inspector, its Update/Close controls own the draft.
+    // the inspector, keep the target stable until the edit is committed.
     private var movableSelection: Bool {
         guard let item = model.active?.1, item.supportsEditing, floatingTarget == nil,
               !detailedNote, tool == .scroll || tool == .move || tool == .select else { return false }
@@ -814,11 +814,22 @@ private struct ViewerScroll: Equatable {
             tools = nil
             await model.open(file, initial: initialPage, access: access)
         }
+        .onChange(of: inspectorValues) { old, new in
+            guard let old, let new, old.revision == new.revision, old.page == new.page, old.slot == new.slot,
+                  let (page, item) = model.active else { return }
+            model.scheduleStyle(pendingEdit(item, page: page), page: page, slot: item.id)
+        }
         .onChange(of: model.current?.id) { previous, _ in
             if previous != nil {
                 speech?.stop()
-                model.inlineEdit.clear()
-                closeNote()
+                if let id = model.current?.id, model.retainedSelection == id {
+                    paintDraft = PaintDraft()
+                    markupDraft = nil
+                    noteIcon = nil
+                } else {
+                    model.inlineEdit.clear()
+                    closeNote()
+                }
                 if placement == .oneTimeSignature { placement = nil }
                 replacingPlacement = false
             }
@@ -2089,9 +2100,13 @@ private struct ViewerScroll: Equatable {
         }
     }
 
-    private struct PaintDraft {
+    private struct NoteFont: Equatable {
+        let size, style: Int
+    }
+
+    private struct PaintDraft: Equatable {
         var tapered: Bool?
-        var noteFont: (size: Int, style: Int)?
+        var noteFont: NoteFont?
         var stroke: PDFAnnotationStroke?
         var color: PDFInkColor?
         var opacity: Double?
@@ -2105,7 +2120,7 @@ private struct ViewerScroll: Equatable {
         func apply(to edit: inout PDFEdit, item: PDFReadingAnnotation) {
             edit.annotationStroke = stroke
             edit.changeTaper = tapered
-            edit.noteFont = noteFont
+            edit.noteFont = noteFont.map { ($0.size, $0.style) }
             edit.annotationColor = color
             edit.annotationOpacity = opacity
             if fillEnabled == false {
@@ -2169,7 +2184,44 @@ private struct ViewerScroll: Equatable {
         }.pickerStyle(.menu)
     }
 
+    private struct InspectorValues: Equatable {
+        let revision: UUID
+        let page, slot: Int
+        let paint: PaintDraft
+        let markup: PDFMarkupStyle?
+        let icon: PDFTextAnnotationIconType?
+        let text: String
+    }
+
+    private var inspectorValues: InspectorValues? {
+        guard let current = model.current, current.canEditPages, let (page, item) = model.active,
+              item.supportsEditing, item.field == nil, item.kind != "Link",
+              floatingTarget == nil, replyDraft == nil else { return nil }
+        return InspectorValues(revision: current.id, page: page, slot: item.id, paint: paintDraft,
+                               markup: markupDraft, icon: noteIcon, text: model.draft)
+    }
+
+    private func pendingEdit(_ item: PDFReadingAnnotation, page: Int) -> PDFEdit? {
+        guard paintDraft.changed || markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? "") else {
+            return nil
+        }
+        var edit = PDFEdit(page: page, action: .comment(index: item.id, text: model.draft))
+        if item.annotationColor != nil { paintDraft.apply(to: &edit, item: item) }
+        if item.noteIcon != nil { edit.noteIcon = noteIcon }
+        if PDFMarkupStyle(rawValue: item.kind) != nil { edit.markupStyle = markupDraft }
+        return edit
+    }
+
+    private func finishProperties() {
+        if let (page, item) = model.active, inspectorValues != nil, let edit = pendingEdit(item, page: page) {
+            model.commitStyle(edit, page: page, slot: item.id, retain: false)
+        } else {
+            closeNote()
+        }
+    }
+
     private func closeNote() {
+        model.cancelStyle()
         detailedNote = false
         paintDraft = PaintDraft()
         markupDraft = nil
@@ -2239,15 +2291,18 @@ private struct ViewerScroll: Equatable {
             if tool == .ink { paintDraft.tapered = value.tapered == item.taperedInk ? nil : value.tapered }
             if tool == .note {
                 let same = value.fontSize == (item.noteSize ?? 12) && value.noteStyle == (item.noteStyle ?? 0)
-                paintDraft.noteFont = same ? nil : (value.fontSize, value.noteStyle)
+                paintDraft.noteFont = same ? nil : NoteFont(size: value.fontSize, style: value.noteStyle)
             }
             paintDraft.opacity = value.opacity == (item.annotationOpacity ?? 1) ? nil : value.opacity
             paintDraft.fillEnabled = value.filled == (item.interiorColor != nil) ? nil : value.filled
             paintDraft.fillColor = value.filled && value.fill != (item.interiorColor ?? .yellow) ? value.fill : nil
             paintDraft.fillOpacity = value.filled && value.fillOpacity != (item.interiorOpacity ?? 0.25) ? value.fillOpacity : nil
         })
-        return ViewerToolProperties(tool: tool, choose: choose, style: style, markup: .constant(markup),
-            color: color, tolerance: $eraseTolerance, close: closeNote, editing: true).controls
+        let selectedMarkup = Binding<PDFMarkupStyle?>(get: { markup }, set: { next in
+            markupDraft = next == PDFMarkupStyle(rawValue: item.kind) ? nil : next
+        })
+        return ViewerToolProperties(tool: tool, choose: choose, style: style, markup: selectedMarkup,
+            color: color, tolerance: $eraseTolerance, close: closeNote, editing: true)
     }
 
     private var notePanel: some View {
@@ -2255,7 +2310,12 @@ private struct ViewerScroll: Equatable {
         return VStack(alignment: .leading, spacing: 14) {
             if let (page, item) = model.active {
                 if let selected = selectedTool(item) {
-                    Text((markupDraft ?? PDFMarkupStyle(rawValue: item.kind))?.toolTitle ?? selected.title).font(.headline)
+                    HStack {
+                        Text((markupDraft ?? PDFMarkupStyle(rawValue: item.kind))?.toolTitle ?? selected.title).font(.headline)
+                        Spacer()
+                        Button("Close Properties", systemImage: "xmark", action: finishProperties)
+                            .labelStyle(.iconOnly).buttonStyle(.borderless)
+                    }
                 } else {
                     Text(item.kind).font(.headline)
                 }
@@ -2374,21 +2434,25 @@ private struct ViewerScroll: Equatable {
                             Text("Squiggly underline").tag(PDFMarkupStyle.squiggly)
                         }.pickerStyle(.menu)
                     }
-                    Picker("Review status", selection: $reviewDraft) {
-                        Text("No change").tag(nil as PDFReviewState?)
-                        ForEach(PDFReviewState.allCases, id: \.self) { state in
-                            Text(state.label).tag(Optional(state))
+                    DisclosureGroup("Review") {
+                        Picker("Review status", selection: $reviewDraft) {
+                            Text("No change").tag(nil as PDFReviewState?)
+                            ForEach(PDFReviewState.allCases, id: \.self) { state in
+                                Text(state.label).tag(Optional(state))
+                            }
+                        }.pickerStyle(.menu)
+                        if reviewDraft != nil {
+                            TextField("Reviewer (optional)", text: $reviewer)
+                            if reviewer.utf8.count > 512 { Text("Reviewer name is too long").foregroundStyle(.red) }
                         }
-                    }.pickerStyle(.menu)
-                    if reviewDraft != nil {
-                        TextField("Reviewer (optional)", text: $reviewer)
-                        if reviewer.utf8.count > 512 { Text("Reviewer name is too long").foregroundStyle(.red) }
                     }
                     if item.kind == "Text", workspace != nil {
                         Button("Open Note") { detailedNote = false; model.inlineText = true }
                             .disabled(paintDraft.changed || noteIcon != nil || reviewDraft != nil)
                     } else {
-                        TextEditor(text: $model.draft).frame(minHeight: 100)
+                        DisclosureGroup("Comment") {
+                            TextEditor(text: $model.draft).frame(minHeight: 100)
+                        }
                     }
                     let changed = paintDraft.changed || markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? "")
                     HStack {
@@ -2399,19 +2463,13 @@ private struct ViewerScroll: Equatable {
                         Spacer()
                         Button("Reply") { replyDraft = "" }
                             .disabled(changed || reviewDraft != nil)
-                        Button("Update") {
-                            var edit = PDFEdit(page: page, action: .comment(index: item.id, text: model.draft))
-                            if item.annotationColor != nil { paintDraft.apply(to: &edit, item: item) }
-                            if item.noteIcon != nil { edit.noteIcon = noteIcon }
-                            if PDFMarkupStyle(rawValue: item.kind) != nil { edit.markupStyle = markupDraft }
-                            var edits = changed ? [edit] : []
-                            if let reviewDraft {
+                        if let reviewDraft {
+                            Button("Add Review") {
                                 let author = reviewer.trimmingCharacters(in: .whitespacesAndNewlines)
-                                edits.append(PDFEdit(page: page, action: .review(index: item.id,
-                                    state: reviewDraft, author: author.isEmpty ? nil : author)))
-                            }
-                            model.edit(edits)
-                        }.disabled(reviewDraft == nil ? !changed : reviewer.utf8.count > 512)
+                                model.edit([PDFEdit(page: page, action: .review(index: item.id,
+                                    state: reviewDraft, author: author.isEmpty ? nil : author))])
+                            }.disabled(changed || reviewer.utf8.count > 512)
+                        }
                     }
                 } else {
                     Text(item.contents ?? "")
@@ -2443,7 +2501,9 @@ private struct ViewerScroll: Equatable {
                 ViewerTextBox(model: model, page: page, box: box, size: revision.sizes[page - 1], close: closeNote,
                               style: styleBinding(tool == .callout ? .callout : .freeText), startsWithLeader: tool == .callout)
             }
-            Button("Close") { closeNote() }
+            if model.active.map({ selectedTool($0.1) == nil }) ?? true {
+                Button("Close") { finishProperties() }
+            }
         }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: usesReviewPanel || editingProperties ? nil : (model.textBox == nil ? 260 : 460))
     }
 }

@@ -7,8 +7,8 @@ private struct ReaderPDFMarkupStyle: Hashable {
 }
 
 @available(macOS 15, iOS 18, *)
-private struct ReaderPDFMarkupPreview: TextRenderer {
-    let style: ReaderPDFMarkupStyle?
+struct ReaderPDFMarkupPreview: TextRenderer {
+    private let style: ReaderPDFMarkupStyle?
 
     init(kind: PDFMarkupStyle, color: Color) { style = .init(kind: kind, color: color) }
     init() { style = nil }

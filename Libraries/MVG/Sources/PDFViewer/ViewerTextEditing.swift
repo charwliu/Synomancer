@@ -121,7 +121,12 @@ struct ViewerTextFormat: Equatable {
         draft = Draft(page: page, original: item, paragraph: paragraph, initial: format, frame: box, points: points)
     }
 
-    func save(_ model: ViewerModel, remove: Bool = false) {
+    func accept(_ item: PDFReadingAnnotation) {
+        guard let draft else { return }
+        self.draft = Draft(page: draft.page, original: item, paragraph: nil, initial: format, frame: box, points: points)
+    }
+
+    func save(_ model: ViewerModel, remove: Bool = false, retain: Bool = false) {
         guard let draft, !model.operation else { return }
         if remove, let item = draft.original {
             model.edit([PDFEdit(page: draft.page, action: .remove(index: item.id))])
@@ -130,7 +135,7 @@ struct ViewerTextFormat: Equatable {
         let value = remove ? "" : text
         let old = draft.paragraph?.text ?? draft.original?.contents ?? ""
         if value == old && (value.isEmpty || (draft.frame == box && format == draft.initial && points == draft.points)) {
-            clear()
+            if !retain { clear() }
             return
         }
         if let paragraph = draft.paragraph {
@@ -153,8 +158,10 @@ struct ViewerTextFormat: Equatable {
             if let item = draft.original {
                 edit = PDFEdit(page: draft.page, action: .comment(index: item.id, text: value))
                 edit.textReplacement = action
+                model.commitStyle(edit, page: draft.page, slot: item.id, retain: retain)
+            } else {
+                model.edit([edit])
             }
-            model.edit([edit])
         } catch { model.error = String(describing: error) }
     }
 }
@@ -310,20 +317,10 @@ struct ViewerTextProperties: View {
         }.disabled(name == font.fontName)
     }
 
-    private func palette(_ colors: [PDFInkColor], choose: @escaping (PDFInkColor) -> Void) -> some View {
-        HStack {
-            ForEach(colors.indices, id: \.self) { i in
-                Button { choose(colors[i]) } label: {
-                    Circle().fill(colors[i].swatch).overlay(Circle().stroke(.secondary, lineWidth: 0.5))
-                        .frame(width: 22, height: 22)
-                }.buttonStyle(.plain)
-            }
-        }
-    }
-
-    private func color(_ title: LocalizedStringKey, _ binding: Binding<PDFInkColor>) -> some View {
-        PDFViewer.AnnotationColorPicker(title: title, initial: binding.wrappedValue,
-            draft: Binding(get: { binding.wrappedValue }, set: { if let value = $0 { binding.wrappedValue = value } }))
+    private func color(_ title: LocalizedStringKey, _ binding: Binding<PDFInkColor>, presets: [Color]) -> some View {
+        ReaderPDFColorChoices(title: title,
+            selection: Binding(get: { binding.wrappedValue }, set: { if let value = $0 { binding.wrappedValue = value } }),
+            defaultColor: .black, presets: presets)
     }
 
     var body: some View {
@@ -332,13 +329,19 @@ struct ViewerTextProperties: View {
                 HStack {
                     Text(edit.bodyMode ? "Edit body text" : callout ? "Callout" : "Text box").bold()
                     Spacer()
-                    Button { if edit.draft == nil { close() } else { edit.cancel() } } label: {
+                    Button {
+                        if edit.draft == nil { close() }
+                        else if edit.draft?.original != nil && !edit.typing { edit.save(model) }
+                        else { edit.cancel() }
+                    } label: {
                         Image(systemName: "xmark")
                     }.keyboardShortcut(.cancelAction)
                 }
                 if let draft = edit.draft {
                     HStack {
-                        Button("Done") { edit.save(model) }.keyboardShortcut(.return, modifiers: .command)
+                        if edit.typing || draft.original == nil {
+                            Button("Done") { edit.save(model) }.keyboardShortcut(.return, modifiers: .command)
+                        }
                         if !edit.typing { Button("Edit") { edit.typing = true } }
                         Spacer()
                         if draft.original != nil || draft.paragraph?.frame != nil {
@@ -368,10 +371,7 @@ struct ViewerTextProperties: View {
                 }
                 Stepper(value: $edit.format.size, in: 4...144) { Text("Size \(Int(edit.format.size)) pt") }
                 HStack { trait(true); trait(false) }
-                color("Text Color", $edit.format.ink)
-                palette([.init(red: 1, green: 0, blue: 0), .init(red: 0, green: 0, blue: 0),
-                         .init(red: 0, green: 0.4, blue: 1), .init(red: 0, green: 0.7, blue: 0.25),
-                         .init(red: 1, green: 0.5, blue: 0)]) { edit.format.ink = $0 }
+                color("Text Color", $edit.format.ink, presets: [.red, .black, .blue, .green, .orange])
                 if edit.bodyMode {
                     Picker("Alignment", selection: $edit.format.alignment) {
                         Image(systemName: "text.alignleft").tag("left")
@@ -380,29 +380,23 @@ struct ViewerTextProperties: View {
                         Image(systemName: "text.justify").tag("justified")
                     }.pickerStyle(.segmented)
                 } else {
-                    PDFViewer.AnnotationColorPicker(title: "Background Color", initial: .init(red: 1, green: 1, blue: 1),
-                                                    draft: $edit.format.paper)
-                    palette([.init(red: 1, green: 1, blue: 1), .init(red: 0.5, green: 0.5, blue: 0.5),
-                             .init(red: 1, green: 0.9, blue: 0), .init(red: 0, green: 0.7, blue: 0.25)]) {
-                        edit.format.paper = $0
-                    }
-                    Button("Clear Background") { edit.format.paper = nil }
+                    ReaderPDFColorChoices(title: "Background Color", selection: $edit.format.paper,
+                        defaultColor: .clear, presets: callout ? [.white, .gray, .green, .blue] : [.white, .gray, .yellow, .green],
+                        allowsClear: true)
                     HStack {
                         Button { rotate(90) } label: { Image(systemName: "rotate.left") }
                         Button { rotate(270) } label: { Image(systemName: "rotate.right") }
                     }
                     if callout {
                         Divider()
-                        color("Border Color", $edit.format.edge)
-                        Stepper(value: $edit.format.width, in: 0...24, step: 0.5) {
-                            Text("Width \(edit.format.width, specifier: "%.1f")")
+                        color("Border Color", $edit.format.edge, presets: [.red, .black, .blue, .green])
+                        Text("Border Thickness").foregroundStyle(.secondary)
+                        HStack {
+                            Slider(value: $edit.format.width, in: 0...24, step: 0.5).accessibilityLabel("Border Thickness")
+                            Text("\(edit.format.width, format: .number) pt").monospacedDigit()
                         }
-                        Picker("Line Style", selection: $edit.format.dash) {
-                            Text("Solid").tag([CGFloat]())
-                            Text("Dashed").tag([CGFloat(5), 3])
-                            Text("Dotted").tag([CGFloat(1), 2])
-                        }
-                        Picker("Line Ending", selection: $edit.format.ending) {
+                        ReaderPDFBorderStyles(selection: $edit.format.dash, dashed: [5, 3], dotted: [1, 2])
+                        Picker("Arrowhead", selection: $edit.format.ending) {
                             Text("None").tag(PDFTextBoxStyle.Ending.none)
                             Text("Open Arrow").tag(PDFTextBoxStyle.Ending.open)
                             Text("Closed Arrow").tag(PDFTextBoxStyle.Ending.closed)
@@ -413,6 +407,13 @@ struct ViewerTextProperties: View {
                 }
             }.padding()
         }.disabled(model.operation)
+        .task(id: edit.format) {
+            guard let draft = edit.draft, draft.original != nil, edit.format != draft.initial else { return }
+            do { try await Task.sleep(for: .milliseconds(380)) } catch { return }
+            guard !Task.isCancelled, edit.draft?.original?.id == draft.original?.id,
+                  edit.draft?.page == draft.page, !edit.text.isEmpty else { return }
+            edit.save(model, retain: true)
+        }
     }
 
     private func rotate(_ angle: Int) {

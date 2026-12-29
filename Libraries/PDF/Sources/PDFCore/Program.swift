@@ -122,14 +122,15 @@ public struct PageProgram: Sendable {
 
     @_spi(PDFRendering) public init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
                  annotations: AnnotationMode = .screen, displayZoom: CGFloat? = nil, appearancesOnly: Bool = false,
-                 excludingAnnotation: Int? = nil) throws {
+                 excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil) throws {
         try self.init(page: page, geometry: geometry, cache: cache, pixels: pixels, annotations: annotations,
-                      displayZoom: displayZoom, redactionCuts: [], appearancesOnly: appearancesOnly, excludingAnnotation: excludingAnnotation)
+                      displayZoom: displayZoom, redactionCuts: [], appearancesOnly: appearancesOnly,
+                      excludingAnnotation: excludingAnnotation, onlyAnnotation: onlyAnnotation)
     }
 
     init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
          annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false,
-         excludingAnnotation: Int? = nil) throws {
+         excludingAnnotation: Int? = nil, onlyAnnotation: Int? = nil) throws {
         self.geometry = geometry
         let d = try require(page.dictionary)
         let hasAnnotations = annotations != .omitted && has(d, "Annots")
@@ -139,7 +140,7 @@ public struct PageProgram: Sendable {
             appearanceBounds = try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
                                    defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
                                    displayZoom: annotations == .screen ? displayZoom : nil, collectBounds: appearancesOnly,
-                                   excluding: excludingAnnotation)
+                                   excluding: excludingAnnotation, only: onlyAnnotation)
         }
         for (face, batch) in engine.batches {
             var bitmaps = Set<GlyphID>()

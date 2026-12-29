@@ -612,7 +612,8 @@ extension PDFMetalDocument {
     }
 
     package func annotationLayer(page number: Int, width: CGFloat, size: CGSize, displayScale: CGFloat,
-                                 previous: AnnotationLayer?, changedSlots: Set<Int>, excluding: Int? = nil) async throws -> AnnotationLayer {
+                                 previous: AnnotationLayer?, changedSlots: Set<Int>, excluding: Int? = nil,
+                                 lifting: Int? = nil) async throws -> AnnotationLayer {
         guard let page = document.page(at: number), size.width > 0, size.height > 0,
               displayScale.isFinite, displayScale > 0 else { throw PDFUnsupported("annotation viewport") }
         let pixels = try pagePixels(width: width, size: size, annotations: .screen)
@@ -624,10 +625,12 @@ extension PDFMetalDocument {
         defer { releaseSnapshot() }
         try Task.checkCancellation()
         let program = try PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
-                                      annotations: .screen, displayZoom: zoom, appearancesOnly: true, excludingAnnotation: excluding)
+                                      annotations: .screen, displayZoom: zoom, appearancesOnly: true,
+                                      excludingAnnotation: excluding, onlyAnnotation: lifting)
         // Multiply and other PDF blend modes must see the original backdrop.
         // Replay that composite only in the occupied windows, never into the body surface.
-        let backdrop = program.commands.contains {
+        // A lifted appearance travels over the live page. Never bake the source text into it.
+        let backdrop = lifting == nil && program.commands.contains {
             if case .beginTransparency(_, let mode) = $0 { return mode != .normal }
             return false
         }

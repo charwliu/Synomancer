@@ -133,6 +133,23 @@ struct ViewerPage: View {
 
     @GestureState private var moving: (Int, CGSize)?
 
+    private struct LiftKey: Hashable {
+        let layer: Key
+        let slot: Int
+    }
+    private struct Lift {
+        let key: LiftKey
+        let item: PDFReadingAnnotation
+        let stationary: PDFMetalDocument.AnnotationLayer
+        let floating: PDFMetalDocument.AnnotationLayer
+    }
+    @State private var lift: Lift?
+    @State private var dropped: CGSize?
+    private var liftKey: LiftKey? {
+        guard let slot = moving?.0, hitKey == layerKey else { return nil }
+        return LiftKey(layer: layerKey, slot: slot)
+    }
+
     private func activate(_ item: PDFReadingAnnotation, inline: Bool = false) {
         guard model.current?.id == revision.id, !model.operation, hitKey == layerKey else { return }
         model.dragTask?.cancel()
@@ -172,6 +189,7 @@ struct ViewerPage: View {
                       item.supportsEditing, revision.canEditPages else { return }
                 let delta = movement(item, value.translation)
                 if delta != .zero {
+                    if lift?.key.slot == item.id { dropped = delta }
                     model.edit([.init(page: page, action: .move(index: item.id, by: delta))])
                 }
             }
@@ -203,11 +221,10 @@ struct ViewerPage: View {
         }
         .highPriorityGesture(moveGesture(item), including: draggable ? .all : .subviews)
         .position(x: box.midX * factor, y: box.midY * factor)
-        if selected || moving?.0 == item.id {
-            let offset = movement(item, moving?.0 == item.id ? moving?.1 ?? .zero : .zero)
+        if selected && moving == nil && dropped == nil {
             Rectangle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
                 .frame(width: box.width * factor, height: box.height * factor)
-                .position(x: (box.midX + offset.width) * factor, y: (box.midY + offset.height) * factor)
+                .position(x: box.midX * factor, y: box.midY * factor)
                 .allowsHitTesting(false)
         }
     }
@@ -220,7 +237,7 @@ struct ViewerPage: View {
                 model.active = nil
             }
             ForEach(annotations) { item in hitTarget(item) }
-            if let (number, item) = model.active, number == page, item.supportsEditing, revision.canEditPages,
+            if moving == nil, dropped == nil, let (number, item) = model.active, number == page, item.supportsEditing, revision.canEditPages,
                hitKey == layerKey, let pen = item.annotationStroke, (2...256).contains(item.shapePoints.count) {
                 ViewerShapeHandles(item: item, pen: pen, size: revision.sizes[page - 1], scope: scope, scale: factor) { points in
                     guard model.current?.id == revision.id, model.active?.1.id == item.id,
@@ -232,9 +249,6 @@ struct ViewerPage: View {
                 }
             }
         }
-        .onChange(of: moving?.0) { _, slot in
-            if slot == nil { model.movingAnnotation = false }
-        }
         .onDisappear { if moving != nil { model.movingAnnotation = false } }
     }
 
@@ -244,28 +258,66 @@ struct ViewerPage: View {
         let width: CGFloat
         let scale: CGFloat
         var excluding: Int? = nil
+        var preview: UUID? = nil
     }
+    private var stylePreview: ViewerModel.StylePreview? {
+        guard let preview = model.stylePreview, preview.page == page, preview.revision == revision.id else { return nil }
+        return preview
+    }
+
     private var layerKey: Key {
         let draft = model.inlineEdit.draft
         return Key(id: revision.overlays[page]?.current ?? revision.bodyID, width: width, scale: displayScale,
-                   excluding: draft?.page == page ? draft?.original?.id : nil)
+                   excluding: draft?.page == page ? draft?.original?.id : nil, preview: stylePreview?.id)
     }
 
     @ViewBuilder private var appearanceLayer: some View {
-        if let overlay {
-            let scaleX = width / overlay.pixels.width
-            let scaleY = revision.sizes[page - 1].height * factor / overlay.pixels.height
-            ForEach(overlay.patches) { patch in
-                ViewerPageSurface(frame: patch.frame, transparent: true) { [id = patch.frame.id] in
-                    guard self.overlay?.patches.contains(where: { $0.frame.id == id }) == true else { return }
-                    overlayError = String(localized: "Unable to display PDF annotations.")
-                }
-                .frame(width: patch.region.width * scaleX, height: patch.region.height * scaleY)
-                .position(x: patch.region.midX * scaleX, y: patch.region.midY * scaleY)
-                .allowsHitTesting(false)
-            }
+        if let lift, lift.key.layer == overlayKey, lift.key.slot == moving?.0 || dropped != nil {
+            let delta = dropped ?? movement(lift.item, moving?.1 ?? .zero)
+            surfaces(lift.stationary)
+            surfaces(lift.floating, offset: delta)
+        } else if let overlay {
+            surfaces(overlay)
         }
         if let overlayError { Text(verbatim: overlayError).foregroundStyle(.red) }
+    }
+
+    private func surfaces(_ overlay: PDFMetalDocument.AnnotationLayer, offset: CGSize = .zero) -> some View {
+        let scaleX = width / overlay.pixels.width
+        let scaleY = revision.sizes[page - 1].height * factor / overlay.pixels.height
+        return ForEach(overlay.patches) { patch in
+            ViewerPageSurface(frame: patch.frame, transparent: true) { [id = patch.frame.id] in
+                guard [self.overlay, lift?.stationary, lift?.floating].contains(where: { layer in
+                    layer?.patches.contains(where: { $0.frame.id == id }) == true
+                }) else { return }
+                overlayError = String(localized: "Unable to display PDF annotations.")
+            }
+            .frame(width: patch.region.width * scaleX, height: patch.region.height * scaleY)
+            .position(x: patch.region.midX * scaleX + offset.width * factor,
+                      y: patch.region.midY * scaleY + offset.height * factor)
+            .allowsHitTesting(false)
+        }
+    }
+
+    // Prepare once per gesture. Pointer updates only translate the Metal surfaces.
+    private func prepareLift() async {
+        guard let key = liftKey, let item = annotations.first(where: { $0.id == key.slot }),
+              let overlay, overlayKey == key.layer else { return }
+        do {
+            let size = revision.sizes[page - 1]
+            let floating = try await revision.renderer.annotationLayer(
+                page: page, width: width * displayScale, size: size, displayScale: displayScale,
+                previous: nil, changedSlots: [], lifting: key.slot)
+            guard !floating.patches.isEmpty else { return }
+            try Task.checkCancellation()
+            let stationary = try await revision.renderer.annotationLayer(
+                page: page, width: width * displayScale, size: size, displayScale: displayScale,
+                previous: overlay, changedSlots: [key.slot], excluding: key.slot)
+            guard !Task.isCancelled, liftKey == key else { return }
+            lift = Lift(key: key, item: item, stationary: stationary, floating: floating)
+        } catch {
+            if !Task.isCancelled { overlayError = String(describing: error) }
+        }
     }
 
     var body: some View {
@@ -525,7 +577,7 @@ struct ViewerPage: View {
                     page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale)
                 try Task.checkCancellation()
                 frame = rendered
-                if layerKey.excluding == nil, overlayKey == layerKey, let overlay {
+                if stylePreview == nil, layerKey.excluding == nil, overlayKey == layerKey, let overlay {
                     model.remember(.init(page: page, body: rendered, annotations: overlay), revision: revision.id)
                 }
             } catch is CancellationError { return } catch {
@@ -536,24 +588,42 @@ struct ViewerPage: View {
             let pageText = try? await revision.reader.text(page, displayWidth: width)
             if !Task.isCancelled { text = pageText }
         }
+        .task(id: liftKey) { await prepareLift() }
+        .onChange(of: moving?.0) { _, slot in
+            if slot == nil && dropped == nil { lift = nil }
+            if slot == nil { model.movingAnnotation = false }
+        }
+        .onChange(of: model.operation) { _, busy in
+            if !busy && dropped != nil && overlayKey == layerKey {
+                dropped = nil
+                lift = nil
+            }
+        }
+        .onChange(of: overlayKey) { _, _ in
+            dropped = nil
+            lift = nil
+        }
         .task(id: layerKey) {
             let key = layerKey
             let update = revision.overlays[page]
-            let prior = overlayKey == Key(id: update?.previous ?? revision.bodyID, width: width, scale: displayScale)
-                ? overlay : nil
+            let preview = stylePreview
+            let reusable = overlayKey == Key(id: update?.previous ?? revision.bodyID, width: width, scale: displayScale)
+            let sameBase = overlayKey?.id == key.id && overlayKey?.excluding == nil && key.excluding == nil
+            let prior = (preview == nil ? reusable : sameBase) ? overlay : nil
             overlayError = nil
             do {
-                let next = try await revision.renderer.annotationLayer(
+                let next = try await (preview?.renderer ?? revision.renderer).annotationLayer(
                     page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale,
-                    previous: prior, changedSlots: update?.slots ?? [], excluding: key.excluding)
+                    previous: prior, changedSlots: preview.map { [$0.slot] } ?? update?.slots ?? [], excluding: key.excluding)
                 try Task.checkCancellation()
                 overlay = next
                 overlayKey = key
+                if preview != nil { return }
                 if key.excluding == nil, let frame, frame.pixels == next.pixels {
                     model.remember(.init(page: page, body: frame, annotations: next), revision: revision.id)
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, preview == nil else { return }
                 overlay = nil
                 overlayKey = nil
                 overlayError = String(describing: error)
@@ -565,6 +635,8 @@ struct ViewerPage: View {
             }
         }
         .onDisappear {
+            dropped = nil
+            lift = nil
             frame = nil
             overlay = nil
             overlayKey = nil
