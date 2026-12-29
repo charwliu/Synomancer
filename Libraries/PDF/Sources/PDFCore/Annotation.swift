@@ -681,7 +681,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
     private var localQuads: [PDFMarkupQuad]?
 
     fileprivate func hit(_ point: CGPoint) -> Bool {
-        guard type != "Popup", layerVisible, shouldDisplay, bounds.contains(point) else { return false }
+        guard visibleForDrawing, bounds.contains(point) else { return false }
         guard markupStyle != nil, quadrilateralPoints != nil else { return true }
         if localQuads == nil {
             guard let points = try? markupPoints(relative: true).map(GraphicsCG.point) else { return false }
@@ -1342,6 +1342,9 @@ extension PDFAnnotation {
         }
         set { if isNewWidget { draft.name = newValue } }
     }
+    public var isActivatableTextField: Bool {
+        type == "Widget" && widgetFieldType == .text && visibleForDrawing && !isReadOnly
+    }
     public var isPasswordField: Bool { isNewWidget ? draft.password : widget { info, _ in info.field.password } ?? false }
     public var isReadOnly: Bool {
         get {
@@ -1492,7 +1495,49 @@ extension PDFAnnotation {
     }
 }
 
+public struct PDFAreaOfInterest: OptionSet, Sendable {
+    public let rawValue: Int
+    public init(rawValue: Int) { self.rawValue = rawValue }
+
+    public static let pageArea = Self(rawValue: 1 << 0)
+    public static let textArea = Self(rawValue: 1 << 1)
+    public static let annotationArea = Self(rawValue: 1 << 2)
+    public static let linkArea = Self(rawValue: 1 << 3)
+    public static let controlArea = Self(rawValue: 1 << 4)
+    public static let textFieldArea = Self(rawValue: 1 << 5)
+    public static let iconArea = Self(rawValue: 1 << 6)
+    public static let popupArea = Self(rawValue: 1 << 7)
+    public static let imageArea = Self(rawValue: 1 << 8)
+    public static let anyArea = Self(rawValue: Int.max)
+}
+
 extension PDFPage {
+    @_spi(PDFRendering) public func areas(at point: Point2D) -> PDFAreaOfInterest {
+        guard let user = try? GraphicsCG.point(point) else { return [] }
+        var result: PDFAreaOfInterest = .pageArea
+        if let content = try? readingPage(), let map = try? reader.geometry(index + 1).userToPage {
+            let location = user.applying(map)
+            if content.position(at: location, tolerance: 0) != nil { result.insert(.textArea) }
+            if let p = try? GraphicsCG.point(location), content.imageAreas.contains(where: { $0.contains(p) }) {
+                result.insert(.imageArea)
+            }
+        }
+        guard let mark = annotation(at: user) else { return result }
+        result.insert(.annotationArea)
+        switch mark.type {
+        case "Link": result.insert(.linkArea)
+        case "Text": result.insert(.iconArea)
+        case "Widget" where !mark.isReadOnly:
+            switch mark.widgetFieldType {
+            case .text: result.insert(.textFieldArea)
+            case .button, .choice: result.insert(.controlArea)
+            default: break
+            }
+        default: break
+        }
+        return result
+    }
+
     private func loadAnnotations() throws -> [PDFAnnotation] {
         guard let pageRef, let dictionary = pageRef.dictionary, let entries = list(dictionary, "Annots") else { return [] }
         let layers = PageLayers(pageRef)

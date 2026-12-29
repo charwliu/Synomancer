@@ -206,6 +206,7 @@ final class Interpreter {
     var spans = [PageSpan]()
     var spanStreams = [Int: Stream]()
     var spanImages = [Int: CGRect]()
+    var imageAreas = [ReadingImageArea]()
     private var enclosingImageSpan: Int?
     var images = [ImageResource]()
     var opaqueKnockoutImages = Set<ImageID>()
@@ -335,11 +336,16 @@ final class Interpreter {
             return marked.last(where: { spans[$0.span].mcid != nil })?.span ?? enclosingImageSpan
         }
         func recordImage() {
-            guard reading, let index = imageSpan() else { return }
+            guard reading else { return }
             if case .solid(let color) = state.fill, color.components.w == 0 { return }
             let bounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm).intersection(state.readingClip)
             guard !bounds.isEmpty, !bounds.isInfinite else { return }
-            spanImages[index] = (spanImages[index] ?? .null).union(bounds)
+            let m = state.ctm
+            if m.a * m.d != m.b * m.c, let inverse = try? GraphicsCG.transform(m.inverted()),
+               let rect = try? GraphicsCG.rect(bounds) {
+                imageAreas.append(ReadingImageArea(bounds: rect, inverse: inverse))
+            }
+            if let index = imageSpan() { spanImages[index] = (spanImages[index] ?? .null).union(bounds) }
         }
         // Marked content does not save the graphics state. Suppress painting
         // and extraction while continuing to execute state and cursor changes.

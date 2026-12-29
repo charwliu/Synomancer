@@ -9130,6 +9130,25 @@ final class ProgramTests: XCTestCase {
         XCTAssertNotNil(text.attribute(.font, at: 2, effectiveRange: nil))
     }
 
+    func testPageAreasRespectImageTransformClipAndOverlappingText() throws {
+        let stream = """
+        q 10 15 30 50 re W n 30 0 10 25 15 20 cm /Im Do Q
+        BT /G 10 Tf 16 50 Td (ABC) Tj ET
+        """
+        for angle in [0, 90, 180, 270] {
+            let doc = try XCTUnwrap(PDFDocument(data: fixture(stream, rotation: angle, baseFont: "Helvetica")))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            XCTAssertEqual(page.areas(at: .init(x: 28, y: 32)), [.pageArea, .imageArea])
+            XCTAssertEqual(page.areas(at: .init(x: 17, y: 42)), .pageArea)
+            XCTAssertEqual(page.areas(at: .init(x: 44, y: 32)), .pageArea)
+            let link = PDFAnnotation(bounds: CGRect(x: 15, y: 47, width: 22, height: 14), forType: .link)
+            page.addAnnotation(link)
+            XCTAssertEqual(page.areas(at: .init(x: 18, y: 53)), [.pageArea, .textArea, .annotationArea, .linkArea])
+            link.shouldDisplay = false
+            XCTAssertEqual(page.areas(at: .init(x: 18, y: 53)), [.pageArea, .textArea])
+        }
+    }
+
     func testMarginDragUsesLineBoundariesWithoutChangingHitTesting() throws {
         let stream = "BT /G 10 Tf 16 50 Td (ABC) Tj 0 -25 Td (ABCDEFGH) Tj ET"
         for angle in [0, 90, 180, 270] {

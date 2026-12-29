@@ -655,6 +655,31 @@ private final class PDFScroller: UIScrollView {
         }
     }
 
+    open func areaOfInterest(for cursorLocation: CGPoint) -> PDFAreaOfInterest {
+        guard bounds.contains(cursorLocation), let page = page(for: cursorLocation, nearest: false) else { return [] }
+        let p = convert(cursorLocation, to: page)
+        return page.areas(at: .init(x: p.x, y: p.y))
+    }
+
+    #if os(macOS)
+    open func areaOfInterest(forMouse event: NSEvent) -> PDFAreaOfInterest {
+        areaOfInterest(for: convert(event.locationInWindow, from: nil as NSView?))
+    }
+
+    open func setCursorFor(_ area: PDFAreaOfInterest) {
+        if area.contains(.popupArea) { NSCursor.arrow.set() }
+        else if area.contains(.iconArea) { NSCursor.openHand.set() }
+        else if !area.isDisjoint(with: [.linkArea, .controlArea, .imageArea]) { NSCursor.pointingHand.set() }
+        else if !area.isDisjoint(with: [.textArea, .textFieldArea]) { NSCursor.iBeam.set() }
+        else { NSCursor.arrow.set() }
+    }
+    #else
+    open func areaOfInterest(forMouse event: UIEvent) -> PDFAreaOfInterest {
+        guard let touch = event.allTouches?.first(where: { $0.view?.isDescendant(of: self) == true }) else { return [] }
+        return areaOfInterest(for: touch.location(in: self))
+    }
+    #endif
+
     private var selectionAnchor: (PDFPage, CGPoint, PDFSelectionGranularity)?
 
     private func activate(at location: CGPoint, clicks: Int) {

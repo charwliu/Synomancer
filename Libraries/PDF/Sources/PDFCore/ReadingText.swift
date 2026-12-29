@@ -155,7 +155,22 @@ public struct PDFTextCluster: Sendable {
     public let quads: [PDFTextQuad]
 }
 
+/// Placement only, without retaining image streams or decoded pixels.
+struct ReadingImageArea: Sendable {
+    let bounds: Rect2D
+    let inverse: Affine2D
+
+    func contains(_ p: Point2D) -> Bool {
+        guard p.x >= bounds.origin.x, p.x < bounds.origin.x + bounds.size.width,
+              p.y >= bounds.origin.y, p.y < bounds.origin.y + bounds.size.height else { return false }
+        let x = inverse.a * p.x + inverse.c * p.y + inverse.tx
+        let y = inverse.b * p.x + inverse.d * p.y + inverse.ty
+        return (0...1).contains(x) && (0...1).contains(y)
+    }
+}
+
 public struct PDFReadingPage: Sendable {
+    let imageAreas: [ReadingImageArea]
     public let number: Int
     public let size: CGSize
     public let text: String
@@ -180,7 +195,8 @@ public struct PDFReadingPage: Sendable {
     }
 
     init(number: Int, size: CGSize, identity: UUID, records: [ReadingGlyph], spans: [PageSpan], order: ReadingStructure.Order?,
-         displayWidth: CGFloat? = nil) throws {
+         displayWidth: CGFloat? = nil, imageAreas: [ReadingImageArea] = []) throws {
+        self.imageAreas = imageAreas
         self.displayWidth = displayWidth
         self.number = number
         self.size = size

@@ -76,7 +76,8 @@ public final class PDFReadingSnapshot {
                                                    displayZoom: displayWidth.map { $0 / geometry.size.width })
             return try PDFReadingPage(
                 number: number, size: geometry.size, identity: identity,
-                records: engine.records, spans: engine.spans, order: structure.order(page, engine), displayWidth: displayWidth)
+                records: engine.records, spans: engine.spans, order: structure.order(page, engine),
+                displayWidth: displayWidth, imageAreas: engine.imageAreas)
         }
         try Task.checkCancellation()
         remember(index)

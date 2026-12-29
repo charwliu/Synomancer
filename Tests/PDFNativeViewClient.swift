@@ -367,9 +367,67 @@ extension Overlays: PDFPageOverlayViewProvider {}
     }
     #endif
 
+    @MainActor static func checkAreas() {
+        let masks: [PDFAreaOfInterest] = [.pageArea, .textArea, .annotationArea, .linkArea, .controlArea,
+                                         .textFieldArea, .iconArea, .popupArea, .imageArea, .anyArea]
+        precondition(masks.map(\.rawValue) == [1, 2, 4, 8, 16, 32, 64, 128, 256, Int.max])
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 400, height: 320))
+        let host = NSWindow(contentRect: view.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        host.contentView = view
+        defer { view.document = nil; host.close() }
+        let source = PDFDocument()
+        let page = PDFPage()
+        page.setBounds(CGRect(x: 10, y: 15, width: 160, height: 125), for: .cropBox)
+        page.rotation = 90
+        source.insert(page, at: 0)
+        let doc = PDFDocument(data: source.dataRepresentation()!)!
+        let target = doc.page(at: 0)!
+        view.displayMode = .singlePage
+        view.displayBox = .cropBox
+        view.document = doc
+        view.scaleFactor = 1.5
+        view.layoutDocumentView()
+        let point = view.convert(CGPoint(x: 65, y: 65), from: target)
+        let event = NSEvent.mouseEvent(with: .mouseMoved, location: view.convert(point, to: nil as NSView?),
+            modifierFlags: [], timestamp: 1, windowNumber: host.windowNumber, context: nil,
+            eventNumber: 0, clickCount: 0, pressure: 0)!
+        precondition(view.areaOfInterest(for: CGPoint(x: -10, y: -10)).isEmpty)
+        precondition(view.areaOfInterest(for: point) == .pageArea)
+        let cases: [(PDFAnnotationSubtype, PDFAnnotationWidgetSubtype?, PDFAreaOfInterest)] = [
+            (.text, nil, .iconArea), (.link, nil, .linkArea), (.square, nil, []),
+            (.widget, .button, .controlArea), (.widget, .choice, .controlArea),
+            (.widget, .text, .textFieldArea), (.widget, .signature, [])
+        ]
+        for (kind, field, extra) in cases {
+            let mark = PDFAnnotation(bounds: CGRect(x: 50, y: 50, width: 36, height: 36), forType: kind, withProperties: nil)
+            if let field { mark.widgetFieldType = field; mark.fieldName = "Area" }
+            target.addAnnotation(mark)
+            let expected: PDFAreaOfInterest = [.pageArea, .annotationArea, extra]
+            precondition(view.areaOfInterest(for: point) == expected)
+            precondition(view.areaOfInterest(forMouse: event) == expected)
+            precondition(mark.isActivatableTextField == (field == .text))
+            mark.shouldDisplay = false
+            precondition(view.areaOfInterest(for: point) == .pageArea && !mark.isActivatableTextField)
+            mark.shouldDisplay = true
+            if field != nil {
+                mark.isReadOnly = true
+                precondition(view.areaOfInterest(for: point) == [.pageArea, .annotationArea] && !mark.isActivatableTextField)
+            }
+            target.removeAnnotation(mark)
+        }
+        NSCursor.current.push()
+        defer { NSCursor.pop() }
+        view.setCursorFor([.pageArea, .textArea, .annotationArea, .linkArea])
+        precondition(NSCursor.current == .pointingHand)
+        view.setCursorFor([.pageArea, .annotationArea, .textFieldArea])
+        precondition(NSCursor.current == .iBeam)
+    }
+
     @MainActor static func main() {
         _ = NSApplication.shared
         if CommandLine.arguments.contains("--rows") { checkRows(); return }
+        checkAreas()
         checkReset()
         #if !REFERENCE_PDFKIT
         checkPartialDestinations()

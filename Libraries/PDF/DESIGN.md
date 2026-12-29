@@ -323,7 +323,7 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 215 条没有同路径候选。iOS 记录 601 条，其中 98 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查视图命中区域、批注交互状态和文档代理。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 199 条没有同路径候选。iOS 记录 601 条，其中 83 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查批注交互状态和文档代理。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -354,6 +354,8 @@ python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived
 `rowSize(for:)` 返回应用当前缩放及页间距后的行尺寸。连续布局共享列宽，单页水平连续模式返回整行宽度。页面顺序、旋转或裁切框改变后调用 `layoutDocumentView()` 重算列宽。五页混合尺寸文档在两种方向、四种布局、封面、间距和缩放组合下与系统客户端逐行对照，覆盖 48 组行尺寸及适配比例。
 
 [原生视图客户端](../../Tests/PDFNativeViewClient.swift) 与系统 PDFKit 分别编译并验证页面坐标往返。独立侧另外检查封面双页、RTL、导航历史、选区、覆盖视图和旋转页的离屏 Metal 像素。iPad 只编译。尚未验证真实设备触摸、鼠标拖选或窗口合成。当前使用同步绘制，设置选区时立即刷新，未实现动画。宿主继续负责原阅读器交互和界面迁移。
+
+`areaOfInterest(for:)` 和 `areaOfInterest(forMouse:)` 将视图坐标转回页面坐标。文字、图像与最上层可见批注可以同时命中。图像沿用阅读索引记录变换及裁切包围框，逆变换后检查单位方形，不持有解码像素。非矩形裁切和图像透明像素不做逐像素判断。复制受限时只提供页面及批注区域。文本控件的 `isActivatableTextField` 要求可见且可编辑。macOS 的 `setCursorFor(_:)` 按区域选择链接、控件、文字和便签光标。弹出窗口由宿主单独显示，页面本身不把弹窗字典当作命中区域。
 
 ### 原生缩略图交接
 

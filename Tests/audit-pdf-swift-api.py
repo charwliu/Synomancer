@@ -18,6 +18,8 @@ import Foundation
 @available(macOS 15, iOS 18, *)
 @MainActor func check(_ document: PDFDocument, _ first: PDFPage, _ last: PDFPage, _ view: PDFView) {
     let point = CGPoint(x: 3, y: 4)
+    let _: PDFAreaOfInterest = view.areaOfInterest(for: point)
+    let _: Bool? = first.annotation(at: point)?.isActivatableTextField
     let units: [PDFSelectionGranularity] = [.character, .word, .line]
     let _: PDFSelection? = first.selection(from: point, to: .zero)
     for unit in units {
