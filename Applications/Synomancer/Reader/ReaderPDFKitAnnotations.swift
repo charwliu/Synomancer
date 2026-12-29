@@ -1,5 +1,14 @@
 import CoreText
+#if READER_LIBRARY_TESTS
 import PDFKit
+#else
+import PDFCore
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+#endif
 
 #if os(macOS)
 private typealias AnnotationPath = NSBezierPath
@@ -11,7 +20,7 @@ private final class ReaderPDFStyledFreeText: PDFAnnotation {
     var rotation = 0
     var usesOriginalBounds = false
 
-    // PDFKit may draw the same annotation on background CA threads.
+    // The renderer can draw the same annotation on background threads.
     // Never change its PDF dictionary, even temporarily, from a draw callback.
     override func draw(with box: PDFDisplayBox, in context: CGContext) {
         context.saveGState()
@@ -273,6 +282,9 @@ extension ReaderPDFAnnotations {
                              kind: .textBox, contents: text, textStyle: style)
     }
 
+    #if READER_LIBRARY_TESTS
+    // PDFKit export and dictionary repairs belong to the reference client.
+    // Release saves use PDFCore snapshots, never the drawing callbacks above.
     static func writeSnapshot(_ document: PDFDocument, to url: URL, order: ReaderPDFPageOrder,
                               manifest: [ReaderPDFEmbeddedAnnotation], formSource: URL? = nil,
                               insertedPages: ReaderPDFInsertedPages? = nil) throws {
@@ -396,6 +408,8 @@ extension ReaderPDFAnnotations {
         return try ReaderPDFExportData.representation(of: copy, options: options, formSource: source,
                                                       originalNotes: originalNotes, reviews: reviews)
     }
+
+    #endif
 
     static func originals(on page: PDFPage, index: Int, scope: ReaderBookGeneration,
                           includesDrawingAnnotations: Bool = true, recoversInkOutsideBounds: Bool = true)
@@ -576,15 +590,22 @@ extension ReaderPDFAnnotations {
                                  createdAt: creation ?? annotation.modificationDate ?? Date(timeIntervalSince1970: 0),
                                  libraryGeneration: scope.number == 0 ? nil : scope.number, nativeOriginID: origin,
                                  modifiedAt: annotation.modificationDate)
+        #if READER_LIBRARY_TESTS
         func marked(_ key: String) -> Bool {
             let value = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/" + key)) as? NSNumber
             return value?.doubleValue == 1
         }
+        let signed = marked("SynoSignType") || marked("SignType")
+            || (kind == .ink && marked("SynomancerSignature"))
+            || (kind == .stamp && marked("ReaddleSignType"))
+        #else
+        let signed = annotation.isHandwrittenSignature
+        #endif
         switch kind {
         case .highlight, .underline, .strikeOut, .squiggly:
             mark.quadrilateralPoints = annotation.quadrilateralPoints?.map { pagePoint(point(from: $0), in: bounds) }
         case .ink:
-            if marked("SynoSignType") || marked("SignType") || marked("SynomancerSignature") {
+            if signed {
                 mark.kind = .signature
             }
             if legacyInk {
@@ -606,14 +627,14 @@ extension ReaderPDFAnnotations {
         case .stamp:
             let name = annotation.stampName?.trimmingCharacters(in: CharacterSet(charactersIn: "/")) ?? "Draft"
             let authoredText = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleStampText")) as? String
-            let signature = name == "Signature" || marked("SynoSignType") || marked("SignType") || marked("ReaddleSignType")
+            let signature = name == "Signature" || signed
             setStamp(&mark, name: name, authoredText: authoredText, signature: signature,
                      color: components(annotation.color))
         default:
             break
         }
         let textBox = kind == .textBox
-        // Let PDFKit interpret the recovered operators on a temporary object.
+        // Interpret the recovered operators on a temporary object.
         // The source annotation and its appearance stream must stay untouched.
         let textSource: PDFAnnotation
         if textBox, annotation.value(forAnnotationKey: .defaultAppearance) == nil,
@@ -690,8 +711,9 @@ extension ReaderPDFAnnotations {
                 rubberStamp.authored = authoredStamp
             }
             if mark.nativeStampSignature == true {
-                _ = rubberStamp.setValue(NSNumber(value: 1), forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleSignType"))
-                _ = rubberStamp.setValue(stamp.text, forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleStampText"))
+                guard rubberStamp.setValue(NSNumber(value: 1), forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleSignType")),
+                      rubberStamp.setValue(stamp.text, forAnnotationKey: PDFAnnotationKey(rawValue: "/ReaddleStampText"))
+                else { return nil }
             }
             annotation = rubberStamp
         } else if mark.isStickyNote, forReading || mark.nativeOriginID == nil || mark.noteStyle != nil {
@@ -738,12 +760,12 @@ extension ReaderPDFAnnotations {
             annotation = PDFAnnotation(bounds: bounds, forType: subtype, withProperties: nil)
         }
         if mark.isHandwrittenSignature {
-            _ = annotation.setValue(NSNumber(value: 1), forAnnotationKey: PDFAnnotationKey(rawValue: "/SynoSignType"))
+            guard annotation.setValue(NSNumber(value: 1), forAnnotationKey: PDFAnnotationKey(rawValue: "/SynoSignType")) else { return nil }
         }
         annotation.shouldPrint = true
         annotation.userName = mark.author ?? "Synomancer"
         annotation.modificationDate = mark.displayDate
-        _ = annotation.setValue(mark.id, forAnnotationKey: .name)
+        guard annotation.setValue(mark.id, forAnnotationKey: .name) else { return nil }
         let strokeColor = mark.isStickyNote && mark.color == nil ? .yellow : defaultColor(for: mark)
         annotation.color = strokeColor
 
@@ -826,7 +848,7 @@ extension ReaderPDFAnnotations {
         if forReading, mark.kind.isTextMarkup {
             annotation.contents = nil
             // The PDF ReadOnly flag leaves the mark visible while disabling annotation interaction.
-            setMarkupReadOnly(true, in: annotation)
+            guard setMarkupReadOnly(true, in: annotation) else { return nil }
         }
         return annotation
     }
@@ -1005,10 +1027,11 @@ extension ReaderPDFAnnotations {
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
-    static func setMarkupReadOnly(_ readOnly: Bool, in annotation: PDFAnnotation) {
+    @discardableResult
+    static func setMarkupReadOnly(_ readOnly: Bool, in annotation: PDFAnnotation) -> Bool {
         let flag = 1 << 6
         let flags = (annotation.value(forAnnotationKey: .flags) as? NSNumber)?.intValue ?? 0
-        _ = annotation.setValue(NSNumber(value: readOnly ? flags | flag : flags & ~flag), forAnnotationKey: .flags)
+        return annotation.setValue(NSNumber(value: readOnly ? flags | flag : flags & ~flag), forAnnotationKey: .flags)
     }
 
     private static func apply(_ style: ReaderPDFAnnotationStyle, to annotation: PDFAnnotation,
