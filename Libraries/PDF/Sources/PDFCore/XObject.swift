@@ -7,7 +7,7 @@ import GraphicsCoreCG
 extension Interpreter {
     /// Return the displayed clip bounds for a Form invocation.
     @discardableResult
-    func object(_ s: Stream, _ resources: Dict?, _ depth: Int) throws -> CGRect? {
+    func object(_ s: Stream, _ resources: Dict?, _ depth: Int, key: String? = nil) throws -> CGRect? {
         let d = try require(CGPDFStreamGetDictionary(s))
         if has(d, "OC"), try !layerVisible(require(dict(d, "OC"))) { return nil }
         switch name(d, "Subtype") {
@@ -165,8 +165,16 @@ extension Interpreter {
             guard width * height * 4 <= (64 << 20) - imageBytes else { throw PDFUnsupported("image budget") }
             sourcePixels += w * h
             var format = CGPDFDataFormat.raw
-            var decodedSamples = CGPDFStreamCopyData(s, &format)
-            if compact {
+            var direct: Data?
+            if depth == 0, let key, bits == 8, sourceCount >= 256 * 256 {
+                direct = try imageSource?.samples(page, key: key, info: d, width: w, height: h, channels: channels,
+                                                  output: compact ? (width, height) : (w, h))
+            }
+            var decodedSamples = direct.map { $0 as CFData } ?? CGPDFStreamCopyData(s, &format)
+            if compact, direct != nil {
+                w = width
+                h = height
+            } else if compact {
                 guard format == .raw, let raw = decodedSamples, CFDataGetLength(raw) == sourceCount * channels,
                       let base = CFDataGetBytePtr(raw) else { throw PDFUnsupported("large image samples") }
                 var selected = Data(count: width * height * channels)

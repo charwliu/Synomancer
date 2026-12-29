@@ -222,6 +222,7 @@ final class Interpreter {
     var profileBytes = 0
     var outlines = PageOutlines()
     var batches = [FontID: OutlineBatch]()
+    var imageSource: PageImageSource?
     let cache: PageFontCache
     let page: CGPDFPage
     let scale: CGSize?
@@ -933,7 +934,8 @@ final class Interpreter {
                     try arity(1)
                     guard hiddenAt == nil else { break }
                     let table = try require(dict(require(resources), "XObject"))
-                    let resource = try require(stream(table, args[0].key()))
+                    let key = try args[0].key()
+                    let resource = try require(stream(table, key))
                     let info = try require(CGPDFStreamGetDictionary(resource))
                     if has(info, "OC"), try !layerVisible(require(dict(info, "OC"))) { break }
                     if name(info, "Subtype") == "Image" {
@@ -948,7 +950,7 @@ final class Interpreter {
                     let enclosing = enclosingImageSpan
                     if reading { enclosingImageSpan = imageSpan() }
                     defer { enclosingImageSpan = enclosing }
-                    let form = try object(resource, resources, depth)
+                    let form = try object(resource, resources, depth, key: key)
                     if depth == 0, let movement {
                         let bounds = form ?? CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm)
                         movement.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,

@@ -62,6 +62,7 @@ public actor PDFMetalDocument {
         return task
     }
     private let fonts = PageFontCache()
+    private let imageSource: PageImageSource
     private struct Key: Equatable {
         let page: Int
         let box: Int32
@@ -117,11 +118,13 @@ public actor PDFMetalDocument {
     /// page recording and reports device or queue errors through render.
     public init(data: Data, password: String? = nil) throws {
         document = try openReadingSource(data, password: password)
+        imageSource = PageImageSource(document: document, data: data)
         startup = Self.acquireDriver()
     }
 
     package init(viewerData: Data, password: String?) throws {
         document = try openReadingSource(viewerData, password: password)
+        imageSource = PageImageSource(document: document, data: viewerData)
     }
 
     // Retained patches from earlier revisions use the same device, queue
@@ -169,7 +172,7 @@ public actor PDFMetalDocument {
         return try await submit(work)
     }
 
-    private func preparePage(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
+    func preparePage(page number: Int, box: CGPDFBox = .cropBox, rotation: Int32? = nil,
                              pixels: CGSize, region: CGRect? = nil, annotations: AnnotationMode,
                              displayZoom: CGFloat?, excluding: Int? = nil) async throws -> PreparedScene {
         try Task.checkCancellation()
@@ -209,7 +212,7 @@ public actor PDFMetalDocument {
             try Task.checkCancellation()
             let list = try autoreleasepool {
                 try Self.record(PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
-                                       annotations: annotations, displayZoom: zoom, excludingAnnotation: excluding), pixels: pixels)
+                                       annotations: annotations, displayZoom: zoom, excludingAnnotation: excluding, imageSource: imageSource), pixels: pixels)
             }
             try Task.checkCancellation()
             scene = try await driverTask.value.compilePDF(list)
@@ -224,7 +227,7 @@ public actor PDFMetalDocument {
         return work
     }
 
-    private func submit(_ work: PreparedScene) async throws -> PDFReplayTile {
+    func submit(_ work: PreparedScene) async throws -> PDFReplayTile {
         // Reuse the encoded work, never the previous caller's rendered texture.
         let ticket = try await driverTask.value.submit(work)
         let output = try await withTaskCancellationHandler {
