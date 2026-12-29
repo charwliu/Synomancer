@@ -264,8 +264,10 @@ final class Interpreter {
     let cache: PageFontCache
     let page: CGPDFPage
     let scale: CGSize?
+    private let greekingThreshold: CGFloat
     let imageQuality: CGInterpolationQuality
     init(cache: PageFontCache, page: CGPDFPage, scale: CGSize?, printing: Bool = false, displayZoom: CGFloat? = nil) {
+        greekingThreshold = printing || scale == nil ? 0 : PDFPageDrawing.greekingThreshold
         imageQuality = printing || scale == nil ? .default : PDFPageDrawing.imageQuality
         layers = PageLayers(page, printing: printing, displayZoom: displayZoom)
         self.cache = cache
@@ -379,19 +381,35 @@ final class Interpreter {
             let inkWindow = visible && !vector && font.type3 == nil ? window : nil
             let cidWindow = inkWindow != nil && !font.simple && font.subfonts == nil
                 ? WindowCID(font, darken: darken) : nil
+            let toPage = text.concatenating(state.ctm)
+            // Compare the transformed em, not the glyph height. Keep clipping,
+            // stroked text and knockout geometry on the original outline path.
+            let placeholder: Brush?
+            if greekingThreshold > 0, let scale, visible, !reading, !vector, !state.insideKnockout,
+               font.type3 == nil, case .solid(let color) = state.fill,
+               abs(state.size) * hypot(toPage.c * scale.width, toPage.d * scale.height) <= greekingThreshold {
+                let c = color.components
+                placeholder = .solid(try SRGBA(c.x, c.y, c.z, c.w / 3))
+            } else {
+                placeholder = nil
+            }
             let batch: OutlineBatch?
             // A knockout group can need outlines at group close, before the
             // page's deferred CID batch resolves. Keep screen hinting intact.
-            if visible, !vector, !state.insideKnockout, scale != nil, !font.simple, inkWindow == nil {
+            if placeholder == nil, visible, !vector, !state.insideKnockout, scale != nil, !font.simple, inkWindow == nil {
                 if batches[face] == nil { batches[face] = OutlineBatch(font, darken: darken) }
                 batch = batches[face]
             } else {
                 batch = nil
             }
-            let toPage = text.concatenating(state.ctm)
             let linear = Affine2D(a: basis.a, b: basis.b, c: basis.c, d: basis.d, tx: 0, ty: 0)
+            var blocks = [PathElement2D]()
             var ink = [PositionedGlyph]()
             func flushInk() throws {
+                if let placeholder, !blocks.isEmpty {
+                    try appendDrawing(.path(blocks, Paint(fill: placeholder)), space: nil)
+                    blocks = []
+                }
                 guard !ink.isEmpty else { return }
                 defer { ink = [] }
                 outlines.faces[face] = FontFace(id: face, metrics: font.metrics)
@@ -500,6 +518,24 @@ final class Interpreter {
                         guard segments <= 1_500_000 else { throw PDFUnsupported("outline budget") }
                         if hiddenAt == nil {
                             glyphs.append(PageGlyph(code: CIDEncoding.raw(code), id: id, transform: t, visible: visible))
+                        }
+                        if placeholder != nil, let outline, !outline.isEmpty {
+                            let box: CGRect
+                            if let cached = inkBounds[face]?[id] {
+                                box = cached
+                            } else {
+                                box = try GraphicsCG.path(outline).boundingBox
+                                inkBounds[face, default: [:]][id] = box
+                            }
+                            func corner(_ x: CGFloat, _ y: CGFloat) -> Point2D {
+                                Point2D(x: x * t.a + y * t.c + t.tx, y: x * t.b + y * t.d + t.ty)
+                            }
+                            blocks.append(.move(corner(box.minX, box.minY)))
+                            blocks.append(.line(corner(box.maxX, box.minY)))
+                            blocks.append(.line(corner(box.maxX, box.maxY)))
+                            blocks.append(.line(corner(box.minX, box.maxY)))
+                            blocks.append(.close)
+                            continue
                         }
                         var clipOutline = outline
                         var bitmapBounds: CGRect?

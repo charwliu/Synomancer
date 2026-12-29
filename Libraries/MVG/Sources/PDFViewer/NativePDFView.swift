@@ -130,6 +130,13 @@ private final class PDFScroller: UIScrollView {
         set { super.backgroundColor = newValue ?? .systemGray }
     }
     #endif
+    #if os(macOS)
+    /// Maximum device-space type size to represent by simplified glyph bounds.
+    public var greekingThreshold: CGFloat = 0 {
+        didSet { if greekingThreshold != oldValue { surface.invalidate(viewport) } }
+    }
+    #endif
+
     public var interpolationQuality: PDFInterpolationQuality = .high {
         didSet { if interpolationQuality != oldValue { surface.invalidate(viewport) } }
     }
@@ -1157,7 +1164,13 @@ private final class PDFScroller: UIScrollView {
 
     private func drawContent(_ page: PDFPage, to context: CGContext) {
         PDFPageDrawing.$imageQuality.withValue(interpolationQuality.sampling) {
+            #if os(macOS)
+            PDFPageDrawing.$greekingThreshold.withValue(greekingThreshold) {
+                page.draw(with: displayBox, to: context)
+            }
+            #else
             page.draw(with: displayBox, to: context)
+            #endif
         }
     }
 

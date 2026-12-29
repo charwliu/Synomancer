@@ -702,20 +702,11 @@ private final class LegacyMark: PDFAnnotation {
         precondition(view.convert(page.bounds(for: .cropBox), from: page) == original)
     }
 
-    @MainActor static func checkWebLinks() {
-        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 500, height: 500))
-        precondition(!view.enableDataDetectors)
-        view.enableDataDetectors = true
-        #if !REFERENCE_PDFKIT
-        let host = NSWindow(contentRect: view.bounds, styleMask: .borderless, backing: .buffered, defer: false)
-        host.isReleasedWhenClosed = false
-        host.contentView = view
-        defer { view.document = nil; host.close() }
-        let body = "BT /F 11 Tf 25 105 Td (Visit https://example.org/review today) Tj 0 -30 Td (ftp://example.org/data) Tj ET"
+    @MainActor private static func textFixture(_ body: String, geometry: String = "") -> Data {
         let objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /CropBox [10 15 260 175] /Rotate 90 /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] \(geometry) /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>",
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
             "<< /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
         ]
@@ -726,6 +717,58 @@ private final class LegacyMark: PDFAnnotation {
             bytes.append(Data("\(index + 1) 0 obj\n\(object)\nendobj\n".utf8))
         }
         bytes.append(Data("\(table)trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n\(bytes.count)\n%%EOF\n".utf8))
+        return bytes
+    }
+
+    @MainActor static func checkGreeking() {
+        let doc = PDFDocument(data: textFixture("BT /F 15 Tf 25 105 Td (Hello) Tj ET"))!
+        let page = doc.page(at: 0)!
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        precondition(view.greekingThreshold == 0)
+        view.document = doc
+        let original = page.string
+        func pixels(_ threshold: CGFloat, scale: Int, direct: Bool = false) -> [UInt8] {
+            view.greekingThreshold = threshold
+            precondition(view.greekingThreshold == threshold)
+            let context = CGContext(data: nil, width: 300 * scale, height: 200 * scale,
+                                    bitsPerComponent: 8, bytesPerRow: 300 * scale,
+                                    space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
+            context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            context.setFillColor(gray: 1, alpha: 1)
+            context.fill(CGRect(x: 0, y: 0, width: 300, height: 200))
+            if direct { page.draw(with: .cropBox, to: context) }
+            else { view.draw(page, to: context) }
+            return Array(UnsafeBufferPointer(start: context.data!.assumingMemoryBound(to: UInt8.self),
+                                             count: context.bytesPerRow * context.height))
+        }
+        for scale in [1, 2] {
+            let em = CGFloat(15 * scale)
+            let direct = pixels(0, scale: scale, direct: true)
+            let normal = pixels(0, scale: scale)
+            precondition(normal.min()! < 64 && normal == pixels(em - 1, scale: scale))
+            let blocks = pixels(em, scale: scale)
+            precondition(blocks.min()! > 96 && blocks.min()! < 230 && blocks == pixels(em + 1, scale: scale))
+            #if !REFERENCE_PDFKIT
+            // PDFKit also changes direct page drawing. Keep viewer state local in PDFCore.
+            precondition(direct == pixels(em, scale: scale, direct: true))
+            #endif
+            precondition(direct == pixels(0, scale: scale, direct: true))
+            precondition(normal == pixels(-1, scale: scale))
+        }
+        precondition(original?.contains("Hello") == true && page.string == original)
+    }
+
+    @MainActor static func checkWebLinks() {
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 500, height: 500))
+        precondition(!view.enableDataDetectors)
+        view.enableDataDetectors = true
+        #if !REFERENCE_PDFKIT
+        let host = NSWindow(contentRect: view.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        host.contentView = view
+        defer { view.document = nil; host.close() }
+        let body = "BT /F 11 Tf 25 105 Td (Visit https://example.org/review today) Tj 0 -30 Td (ftp://example.org/data) Tj ET"
+        let bytes = textFixture(body, geometry: "/CropBox [10 15 260 175] /Rotate 90")
         let doc = PDFDocument(data: bytes)!
         let page = doc.page(at: 0)!
         let listener = LinkListener()
@@ -956,6 +999,7 @@ private final class LegacyMark: PDFAnnotation {
         }
         #endif
         if CommandLine.arguments.contains("--rows") { checkRows(); return }
+        checkGreeking()
         checkWebLinks()
         checkViewActions()
         checkViewAppearance()
