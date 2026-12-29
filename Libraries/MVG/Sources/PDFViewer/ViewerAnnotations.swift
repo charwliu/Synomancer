@@ -91,6 +91,7 @@ struct ViewerAnnotations: View {
         let parent: String?
         var id: String { "\(page):\(item.id)" }
         var category: String {
+            if item.kind == "FreeText", item.textStyle?.points.isEmpty == false { return "Callout" }
             guard let stroke = item.annotationStroke else { return item.kind }
             if stroke.cloudIntensity != nil { return item.kind == "Square" ? "Cloud" : "Freeform Cloud" }
             let arrows: [PDFLineStyle] = [.closedArrow, .openArrow]
@@ -201,7 +202,8 @@ struct ViewerAnnotations: View {
     private func kindName(_ kind: String) -> LocalizedStringKey {
         switch kind {
         case "Text": "Note"
-        case "FreeText": "Text box"
+        case "FreeText": "Text Tool"
+        case "Callout": "Callout Tool"
         case "Ink": "Pen"
         case "Square": "Rectangle"
         case "Circle": "Ellipse"

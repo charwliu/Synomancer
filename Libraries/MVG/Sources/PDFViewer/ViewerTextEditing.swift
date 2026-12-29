@@ -170,6 +170,30 @@ private extension PDFInkColor {
     var swatch: Color { Color(red: r, green: g, blue: b) }
 }
 
+struct ViewerTextToolIcon: View {
+    let style: ViewerTextFormat?
+
+    private var font: Font {
+        guard let style, !style.font.isEmpty else { return .system(size: 15, weight: .semibold) }
+        return .custom(style.font, size: 15)
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 2).strokeBorder(.primary, lineWidth: 1.4)
+            RoundedRectangle(cornerRadius: 2).fill(style?.paper?.swatch ?? .clear).padding(2)
+            Text(verbatim: "T")
+                .font(font)
+                .foregroundStyle(style?.ink.swatch ?? .primary)
+            Circle().fill(.primary).frame(width: 4, height: 4).offset(x: -9)
+            Circle().fill(.primary).frame(width: 4, height: 4).offset(x: 9)
+        }
+        .frame(width: 19, height: 19)
+        .frame(width: 23, height: 23)
+        .accessibilityHidden(true)
+    }
+}
+
 struct ViewerTextCanvas: View {
     let model: ViewerModel
     @Bindable var edit: ViewerTextEditing
@@ -287,14 +311,35 @@ struct ViewerTextProperties: View {
     #if os(macOS)
     private var families: [String] { NSFontManager.shared.availableFontFamilies.sorted() }
     private var family: String { NSFont(name: edit.format.font, size: 13)?.familyName ?? "" }
-    private func faces(_ family: String) -> [String] {
-        (NSFontManager.shared.availableMembers(ofFontFamily: family) ?? []).compactMap { $0.first as? String }
+    private func faces(_ family: String) -> [(name: String, title: String)] {
+        (NSFontManager.shared.availableMembers(ofFontFamily: family) ?? []).compactMap { row in
+            guard row.count > 1, let name = row[0] as? String, let title = row[1] as? String else { return nil }
+            return (name, title)
+        }
+    }
+    private func regularFace(_ family: String) -> String {
+        NSFontManager.shared.font(withFamily: family, traits: [], weight: 5, size: edit.format.size)?.fontName
+            ?? faces(family).first?.name ?? ""
     }
     #else
     private var families: [String] { UIFont.familyNames.sorted() }
     private var family: String { UIFont(name: edit.format.font, size: 13)?.familyName ?? "" }
-    private func faces(_ family: String) -> [String] { UIFont.fontNames(forFamilyName: family) }
+    private func faces(_ family: String) -> [(name: String, title: String)] {
+        UIFont.fontNames(forFamilyName: family).map { name in
+            let title = UIFont(name: name, size: 13)?.fontDescriptor.object(forKey: .face) as? String
+            return (name, title ?? name)
+        }
+    }
+    private func regularFace(_ family: String) -> String {
+        let options = faces(family)
+        return options.first { $0.title == "Regular" || $0.name == family }?.name ?? options.first?.name ?? ""
+    }
     #endif
+
+    private var title: LocalizedStringKey {
+        if edit.bodyMode { return "Edit body text" }
+        return callout ? "Callout Tool" : "Text Tool"
+    }
 
     private func trait(_ bold: Bool) -> some View {
         #if os(macOS)
@@ -315,6 +360,8 @@ struct ViewerTextProperties: View {
         return Button { edit.format.font = name } label: {
             Image(systemName: bold ? "bold" : "italic").foregroundStyle(selected ? Color.accentColor : .primary)
         }.disabled(name == font.fontName)
+        .accessibilityLabel(bold ? Text("Bold") : Text("Italic"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private func color(_ title: LocalizedStringKey, _ binding: Binding<PDFInkColor>, presets: [Color]) -> some View {
@@ -325,9 +372,9 @@ struct ViewerTextProperties: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text(edit.bodyMode ? "Edit body text" : callout ? "Callout" : "Text box").bold()
+                    Text(title).font(.headline)
                     Spacer()
                     Button {
                         if edit.draft == nil { close() }
@@ -335,9 +382,9 @@ struct ViewerTextProperties: View {
                         else { edit.cancel() }
                     } label: {
                         Image(systemName: "xmark")
-                    }.keyboardShortcut(.cancelAction)
+                    }.keyboardShortcut(.cancelAction).buttonStyle(.borderless).accessibilityLabel("Close Properties")
                 }
-                if let draft = edit.draft {
+                if let draft = edit.draft, edit.bodyMode || edit.typing || draft.original == nil {
                     HStack {
                         if edit.typing || draft.original == nil {
                             Button("Done") { edit.save(model) }.keyboardShortcut(.return, modifiers: .command)
@@ -352,7 +399,6 @@ struct ViewerTextProperties: View {
                         }
                     }
                 }
-                Divider()
                 Text("Sample").font(edit.format.font.isEmpty ? .system(size: edit.format.size) :
                     .custom(edit.format.font, fixedSize: edit.format.size))
                     .foregroundStyle(edit.format.ink.swatch).lineLimit(1).minimumScaleFactor(0.2)
@@ -360,13 +406,13 @@ struct ViewerTextProperties: View {
                     .rotationEffect(.degrees(edit.bodyMode ? 0 : -Double(edit.format.rotation)))
                     .frame(maxWidth: .infinity, minHeight: 90)
                     .background(.quaternary, in: .rect(cornerRadius: 8)).clipped()
-                Picker("Font", selection: Binding(get: { family }, set: { edit.format.font = faces($0).first ?? "" })) {
+                Picker("Font", selection: Binding(get: { family }, set: { edit.format.font = ($0.isEmpty ? "" : regularFace($0)) })) {
                     Text("System").tag("")
                     ForEach(families, id: \.self) { Text(verbatim: $0).tag($0) }
                 }
                 if !family.isEmpty {
                     Picker("Typeface", selection: $edit.format.font) {
-                        ForEach(faces(family), id: \.self) { Text(verbatim: $0).tag($0) }
+                        ForEach(faces(family), id: \.name) { Text(verbatim: $0.title).tag($0.name) }
                     }
                 }
                 Stepper(value: $edit.format.size, in: 4...144) { Text("Size \(Int(edit.format.size)) pt") }
@@ -384,8 +430,8 @@ struct ViewerTextProperties: View {
                         defaultColor: .clear, presets: callout ? [.white, .gray, .green, .blue] : [.white, .gray, .yellow, .green],
                         allowsClear: true)
                     HStack {
-                        Button { rotate(90) } label: { Image(systemName: "rotate.left") }
-                        Button { rotate(270) } label: { Image(systemName: "rotate.right") }
+                        Button("Left", systemImage: "rotate.left") { rotate(90) }
+                        Button("Right", systemImage: "rotate.right") { rotate(270) }
                     }
                     if callout {
                         Divider()
@@ -405,7 +451,7 @@ struct ViewerTextProperties: View {
                         Slider(value: $edit.format.opacity, in: 0...1)
                     }
                 }
-            }.padding()
+            }.padding(14)
         }.disabled(model.operation)
         .task(id: edit.format) {
             guard let draft = edit.draft, draft.original != nil, edit.format != draft.initial else { return }

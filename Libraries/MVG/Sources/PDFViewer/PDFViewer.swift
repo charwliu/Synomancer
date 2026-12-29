@@ -574,6 +574,10 @@ private struct ViewerScroll: Equatable {
         public func pageSize(_ page: Int) -> CGSize {
             document.revision.sizes.indices.contains(page - 1) ? document.revision.sizes[page - 1] : .zero
         }
+        public func textToolIcon(styled: Bool) -> some View {
+            ViewerTextToolIcon(style: styled ? document.viewer.model.inlineEdit.format : nil)
+        }
+
         public var busy: Bool { document.viewer.model.operation }
         public var activeStamp: (page: Int, item: PDFReadingAnnotation)? {
             guard document.revision.canEditPages, let (page, item) = document.viewer.model.active,
@@ -1326,7 +1330,13 @@ private struct ViewerScroll: Equatable {
     }
 
     private func toolButton(_ item: ViewerTool) -> some View {
-        let selected = tool == item && markupTool == nil
+        let edit = model.inlineEdit
+        let selected: Bool
+        if edit.draft != nil && !edit.bodyMode {
+            selected = item == (edit.points.isEmpty ? .freeText : .callout)
+        } else {
+            selected = tool == item && markupTool == nil && !edit.bodyMode
+        }
         return annotationButton(.init(title: item.title, icon: item.rawValue, selected: selected,
                                       markup: nil, ink: styles[item]?.color ?? item.defaultColor) {
             choose(selected ? .scroll : item)

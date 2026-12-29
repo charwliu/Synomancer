@@ -40,7 +40,7 @@ enum ViewerTool: String, CaseIterable {
         case .polygon: "Polygon"
         case .link: "Add or edit link"
         case .note: "Add note"
-        case .freeText: "Text box"
+        case .freeText: "Text Tool"
         }
     }
 }
@@ -160,6 +160,7 @@ struct ViewerPage: View {
         model.selection = []
         if inlineEnabled, item.textStyle != nil, item.supportsEditing, revision.canEditPages {
             model.active = nil
+            model.inlineEdit.bodyMode = false
             model.inlineEdit.begin(page: page, size: revision.sizes[page - 1], at: .zero, end: .zero,
                                    callout: false, item: item, typing: inline)
         } else if case .page(let target) = item.link {
@@ -377,7 +378,7 @@ struct ViewerPage: View {
                 if model.active != nil {
                     Color.clear.contentShape(Rectangle()).onTapGesture { model.active = nil }
                 }
-                ForEach(annotations.filter { PDFMarkupStyle(rawValue: $0.kind) != nil }) { item in
+                ForEach(annotations.filter { $0.kind == "FreeText" || PDFMarkupStyle(rawValue: $0.kind) != nil }) { item in
                     hitTarget(item)
                 }
             } else if vertexTool {
@@ -492,6 +493,12 @@ struct ViewerPage: View {
                         addShape(.square(box, width: penWidth, color: penColor))
                     } else if tool == .freeText || tool == .callout {
                         if inlineEnabled {
+                            // A click on an existing box edits it. A drag still creates a new box.
+                            if tool == .freeText, box.width < 4, box.height < 4,
+                               let item = annotations.last(where: { $0.kind == "FreeText" && $0.bounds.contains(a) }) {
+                                activate(item)
+                                return
+                            }
                             model.inlineEdit.begin(page: page, size: revision.sizes[page - 1], at: a, end: b,
                                                    callout: tool == .callout)
                             return

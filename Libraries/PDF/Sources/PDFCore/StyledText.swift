@@ -166,9 +166,16 @@ struct StyledText {
             font = string(entry, "SynomancerFont", limit: 512) ?? ""
         } else {
             // Older authoring versions wrote standard DA/CL and a separate border tint.
-            guard has(entry, "DA"), !has(entry, "RC"), !has(entry, "DS"),
-                  !has(entry, "Q") || (try? integer(entry, "Q")) == 0,
-                  has(entry, "CL") || !has(entry, "RD") else { throw PDFUnsupported("complex text box") }
+            guard has(entry, "DA"), !has(entry, "RC"),
+                  !has(entry, "DS") || string(entry, "DS", limit: 4096) == "",
+                  !has(entry, "Q") || (try? integer(entry, "Q")) == 0 else {
+                throw PDFUnsupported("complex text box")
+            }
+            // Some producers explicitly serialize the default zero insets.
+            if !has(entry, "CL"), has(entry, "RD") {
+                let insets = try numbers(list(entry, "RD"), 4)
+                guard insets.allSatisfy({ $0 == 0 }) else { throw PDFUnsupported("text margins") }
+            }
             let info = try GeneratedAppearance.textStyle(entry)
             font = info.font
             let legacy = has(entry, "SynomancerText")

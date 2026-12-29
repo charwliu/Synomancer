@@ -636,6 +636,8 @@ struct ReaderPDFWorkspace: View {
                 ReaderPDFStampToolIcon(color: styled ? Color(cgColor: selectedStamp.color.cgColor) : nil)
             } else if button.icon == "signature", styled, let selectedSignature {
                 ReaderPDFSignaturePreview(preset: selectedSignature).frame(width: 26, height: 20)
+            } else if button.icon == "textformat" {
+                content.textToolIcon(styled: styled)
             } else if button.icon == "note.text" {
                 WorkspaceNoteIcon(color: ink).frame(width: 20, height: 20)
             } else {
