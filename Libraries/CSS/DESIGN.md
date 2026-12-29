@@ -61,6 +61,10 @@ CSS 解析器把颜色值和渐变插值空间统一映射到 `GraphicsCore.Colo
 
 EBook 负责书内导入、授权、原文树、分页环境和用户偏好。SVG 负责实例树、呈现属性、画刷引用和视口。CSS 返回值及其来源。属性消费端决定哪些值影响排版、命中或仅影响绘制。字体族与字重变化需要重新匹配和度量，装饰颜色变化通常只需更新绘制值。继承值、语言及自定义属性变化要检查依赖它们的后代。
 
+交互伪类由宿主提供的 `CSSElementTree.interaction(_:)` 决定。默认返回空集，静态宿主无需实现。带有普通 href 或 XLink href 的 a、area 匹配 :any-link，未访问时匹配 :link，已访问时匹配 :visited。:hover 和 :active 可作用于非链接元素，也可与访问状态组合。宿主逐节点提供状态，包括悬停的祖先。CSS 不读取访问历史，也不从子节点推断祖先状态。
+
+交互状态变化时，宿主可复用解析结果和规则索引，但应使受影响的匹配与计算样式失效，包括组合器涉及的后代和兄弟节点。一次求值内使用同一份状态快照。
+
 解析缓存按内容和基址区分，规则索引依赖导入结果与顺序，匹配缓存还依赖树修订、作用域和环境。计算结果需区分父样式及宿主策略。任何缺少可靠修订的输入只在本次求值内复用。取消或超限不能发布截断的样式表。
 
 ## 冻结接口
@@ -81,6 +85,17 @@ public protocol CSSElementTree: Sendable {
     func parent(_ id: ID) -> ID?
     func children(_ id: ID) -> [ID]
     func presentation(_ id: ID) -> [String: String]
+    func interaction(_ id: ID) -> CSSInteraction
+}
+public struct CSSInteraction: OptionSet, Sendable {
+    public let rawValue: UInt8
+    public init(rawValue: UInt8) { self.rawValue = rawValue }
+    public static let visited = Self(rawValue: 1)
+    public static let hover = Self(rawValue: 2)
+    public static let active = Self(rawValue: 4)
+}
+public extension CSSElementTree {
+    func interaction(_ id: ID) -> CSSInteraction { [] }
 }
 public enum CSSFontSource: Sendable {
     case local(String)

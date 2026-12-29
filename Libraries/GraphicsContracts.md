@@ -50,7 +50,7 @@ PDF、EBook、SwiftMarkdown 之间没有依赖。三者使用各自的页面身�
 
 ## 实现验收单独执行
 
-两个 SDK 分别比对 GraphicsCore、GraphicsCoreCG 和 GraphicsCoreCT 的冻结声明与实际源码导出的公开符号及其声明，再用实际模块检查下游客户端。SVG 与 CSS 的全部冻结公开符号也在两个 SDK 上与实际模块比对，包括 SVG 文档和场景、背景层、渐变画刷、边框、文字装饰和字体请求。下游客户端直接导入实际 SVG 和 CSS 模块。
+两个 SDK 分别比对 GraphicsCore、GraphicsCoreCG 和 GraphicsCoreCT 的冻结声明与实际源码导出的公开符号及其声明，再用实际模块检查下游客户端。联合客户端通过泛型元素树读取 CSSInteraction，检查访问、悬停和按下状态的组合。SVG 与 CSS 的全部冻结公开符号也在两个 SDK 上与实际模块比对，包括 SVG 文档和场景、背景层、渐变画刷、边框、文字装饰和字体请求。下游客户端直接导入实际 SVG 和 CSS 模块。
 
 MVG 与 SVGRenderer 在每个 SDK 上由 SwiftPM 构建，包含包资源访问器和包内依赖。声明模型与产品使用分离的模块搜索路径。同一工具链分别提取主符号图和跨模块扩展图，按 Swift 符号标识比较种类、可见性、声明片段（含默认参数）、协议遵循、继承和协议要求。新增、缺失、冲突或变更都会阻止冻结。跳过编译器合成成员，排除 SPI 和包内接口。符号图不保证枚举原始值、实现语义或二进制兼容性。仅导入实际产品的[客户端](../Tests/MVGResourceTests.swift)检查 SVG 桥、资源、录制、列表身份和异步提交。下游组合客户端也使用实际 MVG 产品。运行 `python3 -B Tests/test_mvg_contracts.py` 可单独检查默认参数、跨模块扩展、协议要求和冲突标识的反向用例。
 

@@ -42,6 +42,9 @@ func systemSample(_ source: any BookSource, layout: ReadingLayout) async throws 
 func resolveSample<T: CSSElementTree>(_ tree: T, id: T.ID, sheets: [CSSSheet],
                                       size: Size2D, lengths: CSSLengthContext,
                                       box: Rect2D, color: ColorValue) throws {
+    let interaction: CSSInteraction = tree.interaction(id)
+    let flags: UInt8 = interaction.intersection([.visited, .hover, .active]).rawValue
+    _ = CSSInteraction(rawValue: flags)
     let cascade = try CSSCascade(sheets: sheets, profile: .xhtml, viewport: size)
     let style = try cascade.style(for: id, in: tree)
     _ = try style.border().radii(in: box, context: lengths)

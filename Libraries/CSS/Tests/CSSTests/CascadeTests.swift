@@ -56,6 +56,39 @@ final class CascadeTests: XCTestCase {
         XCTAssertEqual(try c.style(for: 3, in: Tree())["color"]?.tokens, "blue")
     }
 
+    func testDefaultInteractionAndXLink() throws {
+        struct StaticTree: CSSElementTree {
+            func name(_ id: Int) -> (namespace: String?, local: String) { (nil, "a") }
+            func attribute(_ local: String, namespace: String?, of id: Int) -> String? {
+                id == 1 && local == "href" && namespace == "http://www.w3.org/1999/xlink" ? "#x" : nil
+            }
+            func parent(_ id: Int) -> Int? { nil }
+            func children(_ id: Int) -> [Int] { [] }
+            func presentation(_ id: Int) -> [String: String] { [:] }
+        }
+        let tree = StaticTree()
+        XCTAssertTrue(tree.interaction(1).isEmpty)
+        let sheet = try cascade("""
+            :any-link:link { fill: red }
+            :visited, :hover, :active { stroke: blue }
+            """, profile: .svg)
+        let link = try sheet.style(for: 1, in: tree)
+        XCTAssertEqual(link["fill"]?.tokens, "red")
+        XCTAssertNil(link["stroke"])
+        XCTAssertNil(try sheet.style(for: 2, in: tree)["fill"])
+    }
+
+    func testCombinedInteractionAndReset() throws {
+        let state: CSSInteraction = [.visited, .hover, .active]
+        XCTAssertEqual([CSSInteraction.visited.rawValue, CSSInteraction.hover.rawValue,
+                        CSSInteraction.active.rawValue], [1, 2, 4])
+        let sheet = try cascade("a:visited:hover:active { color: red } a:link { color: blue }")
+        var tree = Tree(linkState: state)
+        XCTAssertEqual(try sheet.style(for: 3, in: tree)["color"]?.tokens, "red")
+        tree.linkState = []
+        XCTAssertEqual(try sheet.style(for: 3, in: tree)["color"]?.tokens, "blue")
+    }
+
     func testInteractiveLinks() throws {
         let sheet = try cascade("""
             :any-link { color:orange }
