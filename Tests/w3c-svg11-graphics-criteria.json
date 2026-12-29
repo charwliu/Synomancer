@@ -113,10 +113,10 @@
   },
   "painting-marker-03-f.svg": {
     "category": "marker",
-    "review": "两行均有 26 个蓝色标记，图形区域仍有 12 个边缘像素相差一个通道单位。",
-    "verdict": "pending",
+    "review": "两行各有 26 个蓝色标记，370×90 图形区域 RGBA 逐字节一致，斜边填充和描边合成通过独立面积对照。",
+    "verdict": "pass",
     "reviewedRGBA": [
-      "5c2cf258b03e89757a2a3e235674bad2d0c10444e5783558f923fc4b518ae80b"
+      "bc1b17e3c2ac015a8a9f0bc7be0396e424cae388e0f1c53b15cdafb41d2d9996"
     ]
   },
   "painting-marker-04-f.svg": {
@@ -124,7 +124,7 @@
     "review": "上排无标记，下排 26 个蓝色标记。",
     "verdict": "pass",
     "reviewedRGBA": [
-      "258224b51df0324da10a7be90a3775014eae524e82b1def86f01665029d975b7"
+      "10d109237efc551498486bf8d6d4e489bec711dd4121970cae04e795cfd856b5"
     ]
   },
   "painting-render-01-b.svg": {

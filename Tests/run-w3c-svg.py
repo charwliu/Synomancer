@@ -167,7 +167,7 @@ SCENE_PROBES = {
 PIXEL_PROBES = {
     "coords-viewattr-03-b": "six equal RGBA figures, analytic even-odd interiors and cropped replay",
     "filters-overview-01-b": "both paint panels against separable Gaussian RGBA coverage",
-    "painting-marker-03-f": "26 blue marker centers in both rows",
+    "painting-marker-03-f": "26 royalblue centers per row, identical RGBA rows, analytic sloped edges and cropped replay",
     "painting-marker-04-f": "no blue centers above, 26 below",
     "pservers-grad-21-b": "three ellipse bounds and paired radial gradient samples",
     "struct-group-03-t": "inherited and explicit property rows",

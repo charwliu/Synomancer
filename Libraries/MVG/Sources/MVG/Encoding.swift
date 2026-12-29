@@ -147,7 +147,13 @@ struct Encoding {
                     .rawValue << 24 | UInt32(Float16(stroke.miterLimit).bitPattern)
                 // Keep both curved and straight segments of a thin compound
                 // stroke on the same device grid, including joins and caps.
-                if t.x.y == 0, t.y.x == 0, max(abs(t.x.x), abs(t.y.y)) * max(1, stroke.width) < 1,
+                if t.x.y == 0, t.y.x == 0,
+                   max(abs(t.x.x), abs(t.y.y)) * max(1, stroke.width) < 1 ||
+                    (t.x.x == 1 && t.y.y == 1 && stroke.width == 1 &&
+                     draw.path.commands.contains {
+                         if case .line = $0 { return true }
+                         return false
+                     }),
                    draw.path.commands.contains(where: {
                        switch $0 {
                        case .quad, .cubic: true

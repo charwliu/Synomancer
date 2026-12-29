@@ -151,7 +151,13 @@ kernel void path_tiling(uint3 global_id [[thread_position_in_grid]],
         if (z == z_next) {
             // 从瓦片底部离开
             auto xt = crossing(start, end, size.y);
-            xt = clamp(xt, minX, size.x);
+            // An integral edge exiting at the bottom-left corner has
+            // an exact intersection. A 0.001 guard would tilt the entire
+            // edge within the tile. Keep x positive for y_edge ownership.
+            bool corner = start.x > 0 && end.x <= 0 &&
+                all(start == rint(start)) && all(end == rint(end)) &&
+                start.x * (end.y - size.y) == -end.x * (size.y - start.y);
+            xt = clamp(xt, corner ? EPSILON : minX, size.x);
             xy1 = float2(xt, size.y);
         } else {
             // 从瓦片侧边离开

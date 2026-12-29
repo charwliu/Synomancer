@@ -323,7 +323,13 @@ final class PageReplay {
             }
             else if let stroke, stroke.join == .round || (
                 matrix.b == 0 && matrix.c == 0 &&
-                max(abs(matrix.a), abs(matrix.d)) * max(1, stroke.width) < 1 &&
+                (max(abs(matrix.a), abs(matrix.d)) * max(1, stroke.width) < 1 ||
+                    (matrix.a == 1 && matrix.d == 1 && stroke.width == 1 &&
+                     matrix.tx == matrix.tx.rounded() && matrix.ty == matrix.ty.rounded() &&
+                     shape.path.contains {
+                         if case .line = $0 { return true }
+                         return false
+                     })) &&
                 shape.path.contains { element in
                     switch element {
                     case .quad, .cubic: true

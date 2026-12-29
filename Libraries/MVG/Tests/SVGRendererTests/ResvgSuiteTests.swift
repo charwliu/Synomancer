@@ -2427,6 +2427,27 @@ extension ResvgSuiteTests {
             }
         case "painting-marker-03-f.svg", "painting-marker-04-f.svg":
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            if name == "painting-marker-03-f.svg" {
+                // Shorthand and individual marker properties differ only by
+                // a 130 px translation. Include all strokes and marker edges.
+                XCTAssertTrue(same(55, 75, 370, 90, dx: 0, dy: 130), name)
+                // Two descending polyline edges lie on 4x+y = 1200 and
+                // 1360. In these cells the centerline cuts off a triangle
+                // of area 1/8. The offset line adds sqrt(17)/8 horizontally.
+                let ink = (1 + sqrt(17.0)) / 8
+                for dy in [0, 130] {
+                    for k in 0..<3 {
+                        for (x, y, gold) in [(274, 103, 0.875), (306, 135, 0.125)] {
+                            let i = offset(x - k, y + 4*k + dy)
+                            let visible = gold * (1 - ink)
+                            let expected = [255 * visible, 215 * visible, 0, 255 * (ink + visible)]
+                            for c in 0..<4 {
+                                XCTAssertEqual(Int(rgba[i+c]), Int(expected[c].rounded()), "\(name) at \(x-k),\(y+4*k+dy) channel \(c)")
+                            }
+                        }
+                    }
+                }
+            }
             // Distinct vertices of the three subpaths, polygon, polyline and two lines.
             let points = [(10,60),(90,140),(10,140),(90,60),(50,70),(80,100),(50,130),(20,100),
                           (100,60),(120,140),(140,60),(160,140),(180,60),(180,100),(100,100),
@@ -2437,6 +2458,9 @@ extension ResvgSuiteTests {
                 for (x, y) in points {
                     let i = offset(50 + x, dy + y)
                     XCTAssertEqual(rgba[i+2] > rgba[i] && rgba[i+2] > rgba[i+1], visible)
+                    if visible {
+                        XCTAssertEqual(Array(rgba[i..<(i + 4)]), [65, 105, 225, 255], "royalblue marker")
+                    }
                 }
             }
         case "struct-group-03-t.svg":
@@ -3472,20 +3496,22 @@ extension ResvgSuiteTests {
                 let count = zip(bytes, expected).filter { $0 != $1 }.count
                 XCTAssertEqual(count, 0, name)
             }
-            if name == "coords-viewattr-03-b.svg" {
+            if name == "coords-viewattr-03-b.svg" || name == "painting-marker-03-f.svg" {
+                let (left, top, width) = name == "coords-viewattr-03-b.svg" ? (350, 185, 90) : (55, 205, 370)
+                let pitch = width * 4
                 let compiled = try await renderer.compile(SVGRecorder.record(scene))
                 let request = try RenderRequest(pageToPixels: .identity,
-                    region: .init(x: 350, y: 185, width: 90, height: 90))
+                    region: .init(x: left, y: top, width: width, height: 90))
                 let tile = try await renderer.render(compiled, request: request)
-                var crop = [UInt8](repeating: 0, count: 90 * 90 * 4)
+                var crop = [UInt8](repeating: 0, count: 90 * pitch)
                 crop.withUnsafeMutableBytes {
-                    tile.texture.getBytes($0.baseAddress!, bytesPerRow: 90 * 4,
-                                          from: MTLRegionMake2D(0, 0, 90, 90), mipmapLevel: 0)
+                    tile.texture.getBytes($0.baseAddress!, bytesPerRow: pitch,
+                                          from: MTLRegionMake2D(0, 0, width, 90), mipmapLevel: 0)
                 }
                 for i in stride(from: 0, to: crop.count, by: 4) { crop.swapAt(i, i + 2) }
                 for y in 0..<90 {
-                    let start = ((185 + y) * w + 350) * 4
-                    XCTAssertTrue(crop[y*360..<(y+1)*360].elementsEqual(bytes[start..<(start+360)]), "crop row \(y)")
+                    let start = ((top + y) * w + left) * 4
+                    XCTAssertTrue(crop[(y * pitch)..<((y + 1) * pitch)].elementsEqual(bytes[start..<(start + pitch)]), "crop row \(y)")
                 }
             }
             checkW3CGeometry(name, bytes)
