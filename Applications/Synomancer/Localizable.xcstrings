@@ -19684,6 +19684,22 @@
         }
       }
     },
+    "Verify Again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新核验"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新核驗"
+          }
+        }
+      }
+    },
     "Verifying Original Passage" : {
       "localizations" : {
         "zh-Hans" : {

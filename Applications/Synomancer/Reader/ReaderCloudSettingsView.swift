@@ -758,6 +758,10 @@ struct ReaderFileAvailabilityView: View {
     @State private var work: Task<Void, Never>?
     @State private var issue: String?
 
+    private var needsRecheck: Bool {
+        report?.ready == false || issue != nil
+    }
+
     private var showsSummary: Bool {
         inline && report?.ready == true && issue == nil
     }
@@ -788,17 +792,21 @@ struct ReaderFileAvailabilityView: View {
                 Label("已登记新书《\(registeredTitle)》", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
             if let issue { Text(verbatim: issue).foregroundStyle(.orange).font(.callout) }
-            HStack {
-                if work != nil { ProgressView().controlSize(.small); Text("待核验…") }
-                else {
-                    Button("刷新") { run { try await refresh() } }
-                    if !showsSummary {
+            if !inline || work != nil || needsRecheck {
+                HStack {
+                    if work != nil {
+                        ProgressView().controlSize(.small)
+                        Text("待核验…")
+                    } else {
+                        if needsRecheck {
+                            Button("Verify Again") { run { try await refresh() } }
+                        }
                         Button("查找授权目录") { run { try await refresh(search: true) } }
                     }
-                }
-                if !inline {
-                    Spacer()
-                    Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                    if !inline {
+                        Spacer()
+                        Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                    }
                 }
             }
         }
