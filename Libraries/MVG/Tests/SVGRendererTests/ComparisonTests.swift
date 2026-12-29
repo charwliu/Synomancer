@@ -10372,6 +10372,29 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testScriptKeywordOutlinePixels() async throws {
+        let drawing = try scene("""
+        <svg width="80" height="48" fill="red" font-family="Boxes" font-size="30">
+          <defs><font horiz-adv-x="5"><font-face font-family="Boxes" units-per-em="10"/>
+            <glyph unicode="A" d="M0 0H3V5H0Z"/>
+          </font></defs>
+          <text x="8" y="30">A<tspan baseline-shift="sub">A</tspan><tspan baseline-shift="super">A</tspan>A</text>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "script outline")
+        var expected = [UInt8](repeating: 0, count: 80 * 48 * 4)
+        for (x, baseline) in [(8, 30), (23, 36), (38, 20), (53, 30)] {
+            for y in (baseline - 15)..<baseline {
+                for column in x..<(x + 9) {
+                    let i = (y * 80 + column) * 4
+                    expected[i] = 255
+                    expected[i + 3] = 255
+                }
+            }
+        }
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testOutlineSubstitutionAndSpacingPixels() throws {
         let defs = """
         <defs><font horiz-adv-x="5"><font-face font-family="Boxes" units-per-em="10"/>

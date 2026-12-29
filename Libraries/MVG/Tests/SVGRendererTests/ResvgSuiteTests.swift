@@ -2439,6 +2439,74 @@ extension ResvgSuiteTests {
         }
     }
 
+    // Stable, text-local coordinates. FontID and instance scopes are random across runs.
+    private struct TextSample: Encodable {
+        let face: String
+        let size: Double
+        let glyph: UInt32
+        let x, y, dx, dy: Double
+    }
+
+    private func checkW3CText(_ scene: SVGScene, name: String) throws {
+        var samples: [TextSample] = []
+        var faces: [FontID: String] = [:]
+        for command in scene.commands {
+            guard case .glyphs(let layout, _) = command else { continue }
+            for run in layout.text.runs {
+                if faces[run.font] == nil {
+                    let resources = layout.text.fonts
+                    let face = try resources.face(run.font)
+                    if let hb = resources as? HBFonts {
+                        faces[run.font] = try hb.names(for: run.font).joined(separator: "|")
+                    } else {
+                        faces[run.font] = "SVG-outline-\(face.metrics.unitsPerEm)"
+                    }
+                }
+                for glyph in run.glyphs {
+                    let origin = map(run.runToUser, glyph.position)
+                    samples.append(TextSample(face: try XCTUnwrap(faces[run.font]), size: run.fontSize,
+                        glyph: glyph.id.value, x: origin.x, y: origin.y, dx: glyph.advance.x, dy: glyph.advance.y))
+                }
+            }
+        }
+        // Only the SVGFreeSansASCII body uses size 30. Its 1000-unit face
+        // gives N 722 units and a -2 kerning adjustment before o.
+        if name == "text-align-02-b.svg" {
+            let line = Array(samples.filter { $0.size == 30 }.suffix(18))
+            XCTAssertEqual(line.map(\.glyph), "Normalsubsupertext".unicodeScalars.map(\.value))
+            let widths = [724, 556, 333, 833, 556, 222, 500, 556, 556, 500, 556, 556, 556, 333, 264, 556, 500, 278]
+            var units = 0
+            for (i, g) in line.enumerated() {
+                XCTAssertEqual(g.face, "SVG-outline-1000")
+                XCTAssertEqual(g.x, Double(units) * 0.03, accuracy: 1e-7, "glyph \(i)")
+                XCTAssertEqual(g.dx, Double(widths[i]) * 0.03, accuracy: 1e-7, "glyph \(i)")
+                XCTAssertEqual(g.y, (6..<9).contains(i) ? 146 : (9..<14).contains(i) ? 130 : 140, accuracy: 1e-7)
+                units += widths[i]
+            }
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        var data = Data("W3C_TEXT ".utf8)
+        data.append(try encoder.encode([name: samples]))
+        data.append(10)
+        FileHandle.standardOutput.write(data)
+    }
+
+    // Move the inline cursor explicitly and undo the displacement on the
+    // following span. This control never invokes either script keyword.
+    private func scriptControl(_ data: Data, name: String) throws -> Data {
+        let horizontal = name == "text-align-02-b.svg"
+        let source = String(decoding: data, as: UTF8.self)
+        let offsets = horizontal ? [("sub", "6"), ("super", "-16"), ("baseline", "10")] :
+            [("sub", "-4.8"), ("baseline", "4.8"), ("super", "8"), ("baseline", "-8")]
+        var xml = source
+        for (keyword, value) in offsets {
+            let range = try XCTUnwrap(xml.range(of: "baseline-shift=\"\(keyword)\""), name)
+            xml.replaceSubrange(range, with: "\(horizontal ? "dy" : "dx")=\"\(value)\"")
+        }
+        return Data(xml.utf8)
+    }
+
     private func w3cInputs() throws -> (W3CSelection, [String: SVGResource], SVGHarfBuzzProvider) {
         guard let path = ProcessInfo.processInfo.environment["MVG_W3C_MANIFEST"] else {
             throw XCTSkip("External W3C suite requires Tests/run-w3c-svg.py")
@@ -2469,6 +2537,7 @@ extension ResvgSuiteTests {
                 continue
             }
             XCTAssertFalse(scene.commands.isEmpty, name)
+            if name.hasPrefix("text-") { try checkW3CText(scene, name: name) }
             if name == "shapes-polyline-02-t.svg" || name == "shapes-polygon-02-t.svg" {
                 // Each fixture supplies its own six equivalent M/L paths.
                 func outlines(width: Double) -> [[PathElement2D]] {
@@ -2531,6 +2600,14 @@ extension ResvgSuiteTests {
                 try Task.checkCancellation()
                 try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
+            }
+            if name == "text-align-02-b.svg" || name == "text-align-06-b.svg" {
+                let control = try SVGDocument(data: scriptControl(data, name: name), source: source, limits: SVGLimits())
+                    .scene(viewport: .init(width: Double(w), height: Double(h)), resources: resources,
+                           text: text, preferredLanguages: ["en"])
+                let expected = try await metalPixels(control, width: w, height: h, renderer: renderer, stage: &stage)
+                let count = zip(bytes, expected).filter { $0 != $1 }.count
+                XCTAssertEqual(count, 0, name)
             }
             if name == "filters-composite-02-b.svg" { checkW3CPorterDuff(bytes) }
             if name == "filters-blend-01-b.svg" { checkW3CBlend(bytes) }

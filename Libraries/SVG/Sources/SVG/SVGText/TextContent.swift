@@ -280,7 +280,14 @@ final class TextContent {
         // shift or `baseline` contributes zero to the enclosing offset.
         var baselineShift = inheritedShift
         if !lists.isEmpty, let raw = style["baseline-shift"]?.tokens {
-            if let number = Double(raw), number.isFinite {
+            // Match the EBook SVG fallback in the absence of script offsets in
+            // FontMetrics. Use the parent em, even when the span changes size.
+            let keyword = raw.lowercased()
+            if keyword == "sub" {
+                baselineShift -= parentSize / 5
+            } else if keyword == "super" {
+                baselineShift += parentSize / 3
+            } else if let number = Double(raw), number.isFinite {
                 baselineShift += number
             } else if let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) {
                 do { baselineShift += try length.resolve(in: fontContext(length.fontUnits, resolved.size)) }

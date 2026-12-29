@@ -693,6 +693,30 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(xs.max()) - XCTUnwrap(xs.min()), 40, accuracy: 0.01)
     }
 
+    func testScriptKeywordsUseParentSizeWithoutChangingAdvances() throws {
+        for mode in ["horizontal-tb", "vertical-rl", "vertical-lr"] {
+            let body = """
+            <text x="90" y="60" writing-mode="\(mode)" font-size="30">A<tspan
+            baseline-shift="sub" font-size="15">B<tspan baseline-shift="super">C</tspan>D</tspan><tspan
+            baseline-shift="SUPER">E</tspan>F</text>
+            """
+            let control = body.replacingOccurrences(of: "\"sub\"", with: "\"-6\"")
+                .replacingOccurrences(of: "\"super\"", with: "\"5\"")
+                .replacingOccurrences(of: "\"SUPER\"", with: "\"10\"")
+            let actual = layouts(try scene(body)), expected = layouts(try scene(control))
+            XCTAssertEqual(actual.count, 6)
+            XCTAssertEqual(expected.count, 6)
+            for (part, reference) in zip(actual, expected) {
+                XCTAssertEqual(part.geometry.mapping.carets.map(\.position),
+                               reference.geometry.mapping.carets.map(\.position), mode)
+                let glyphs = part.text.runs.flatMap(\.glyphs)
+                let other = reference.text.runs.flatMap(\.glyphs)
+                XCTAssertEqual(glyphs.map(\.id), other.map(\.id))
+                XCTAssertEqual(glyphs.map(\.advance), other.map(\.advance))
+            }
+        }
+    }
+
     func testNestedBaselineShiftsKeepTheInlineCursorAndMoveCarets() throws {
         for (mode, axis) in [("horizontal-tb", Point2D(x: 0, y: -1)), ("vertical-rl", Point2D(x: 1, y: 0)),
                              ("vertical-lr", Point2D(x: -1, y: 0))] {

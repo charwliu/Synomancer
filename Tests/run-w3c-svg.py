@@ -134,6 +134,7 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
+    "text-align-02-b": "SVGFreeSansASCII glyph IDs, advances and script baselines",
     "shapes-polyline-02-t": "six equivalent open paths",
     "shapes-polygon-02-t": "six equivalent closed paths",
     "paths-data-19-f": "six paired centerlines and widths",
@@ -141,6 +142,8 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "text-align-02-b": "horizontal scripts against explicit dy",
+    "text-align-06-b": "vertical scripts against explicit dx",
     "paths-data-19-f": "paired stroke coverage",
     "struct-cond-03-t": "two branch interiors",
     "styling-css-04-f": "18 cell centers",
@@ -197,6 +200,22 @@ def check_baseline(cases, rows, baseline):
     return failures
 
 
+def text_evidence(lines, cases):
+    """Keep actual glyph selection and local positions separate from PNG verdicts."""
+    expected = {name for name in cases if name.startswith("text-")}
+    records = {}
+    for line in lines:
+        if "W3C_TEXT " not in line:
+            continue
+        record = json.loads(line.split("W3C_TEXT ", 1)[1])
+        if len(record) != 1 or records.keys() & record.keys():
+            raise ValueError("Duplicate or malformed W3C glyph record")
+        records.update(record)
+    if records.keys() != expected:
+        raise ValueError("Incomplete W3C text diagnostics")
+    return records
+
+
 def report(folder, cases, rows):
     for row in rows:
         row["triage"] = classify(row)
@@ -244,6 +263,8 @@ def main():
     scenes = [line.split("W3C_SCENE ", 1)[1].strip() for line in lines if "W3C_SCENE " in line]
     if Counter(scenes) != Counter(cases):
         raise SystemExit(f"Incomplete scene checks, see {log}")
+    text = text_evidence(lines, cases)
+    (folder / "text-scenes.json").write_text(json.dumps(text, sort_keys=True, indent=2))
     if args.scene_only:
         if run.returncode:
             raise SystemExit(f"SVG scene assertions failed, see {log}")

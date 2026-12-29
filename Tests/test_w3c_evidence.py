@@ -23,3 +23,12 @@ class W3CEvidenceTests(unittest.TestCase):
         self.assertEqual(len(evidence), 1)
         self.assertEqual(evidence[0]["lead"], "matte")
         self.assertIsNone(evidence[0]["outlierShareNearText"])
+
+    def test_text_evidence_requires_each_text_case_once(self):
+        cases = ["text-align-02-b.svg", "paths-data-19-f.svg"]
+        line = 'W3C_TEXT {"text-align-02-b.svg":[{"glyph":78,"dx":21.72,"y":140}]}'
+        records = RUNNER["text_evidence"](["prefix " + line], cases)
+        self.assertEqual(records[cases[0]][0]["dx"], 21.72)
+        for lines in ([], [line, line], [line.replace("align", "another")]):
+            with self.assertRaises(ValueError):
+                RUNNER["text_evidence"](lines, cases)
