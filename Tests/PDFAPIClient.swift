@@ -1693,10 +1693,66 @@ import GraphicsCoreCG
         }
     }
 
-    static func checkSubclassDrawing() {
+    private final class CustomPage: PDFPage {
+        var calls = 0
+        override func draw(with box: PDFDisplayBox, to context: CGContext) {
+            calls += 1
+            super.draw(with: box, to: context)
+        }
+    }
+
+    private final class PageDelegate: NSObject, PDFDocumentDelegate {
+        var requests = 0
+        var unlocks = 0
+        var notices = 0
+        weak var owner: PDFDocument?
+        func classForPage() -> AnyClass {
+            requests += 1
+            return CustomPage.self
+        }
+        func documentDidUnlock(_ notification: Notification) {
+            precondition(notification.name == .PDFDocumentDidUnlock)
+            precondition(notification.object as? PDFDocument === owner && owner?.isLocked == false)
+            unlocks += 1
+        }
+        @objc func observed(_ notification: Notification) {
+            precondition(notification.object as? PDFDocument === owner && owner?.isLocked == false)
+            notices += 1
+        }
+    }
+
+    #if !REFERENCE_PDFKIT
+    private final class InvalidFactory: NSObject, PDFDocumentDelegate {
+        weak var document: PDFDocument?
+        var requests = 0
+        func classForPage() -> AnyClass {
+            requests += 1
+            precondition(document?.page(at: 0) == nil)
+            return NSObject.self
+        }
+    }
+    #endif
+
+    @MainActor static func checkSubclassDrawing() {
+        #if !REFERENCE_PDFKIT
+        let test = PDFDocument(data: fixture())!
+        let invalid = InvalidFactory()
+        invalid.document = test
+        test.delegate = invalid
+        let fallback = test.page(at: 0)!
+        precondition(type(of: fallback) == PDFPage.self && invalid.requests == 1)
+        let replacement = PageDelegate()
+        test.delegate = replacement
+        precondition(test.page(at: 0) === fallback && replacement.requests == 0)
+        #endif
         for angle in [0, 90, 180, 270] {
             let document = PDFDocument(data: fixture(rotation: angle))!
-            let page = document.page(at: 0)!
+            let factory = PageDelegate()
+            document.delegate = factory
+            precondition(document.pageClass == PDFPage.self)
+            let page = document.page(at: 0) as! CustomPage
+            precondition(document.page(at: 0) === page && factory.requests == 1)
+            precondition(page.document === document && page.rotation == angle)
             let frame = CGRect(x: 52, y: 42, width: 64, height: 42)
             let custom = CustomOverlay(bounds: frame, forType: .square, withProperties: nil)
             custom.appearance = "reader"
@@ -1732,7 +1788,7 @@ import GraphicsCoreCG
                 }
                 let overlap = CGPoint(x: frame.midX, y: frame.midY)
                 let outer = CGPoint(x: frame.minX + 6, y: frame.midY)
-                precondition(custom.calls > 0)
+                precondition(page.calls > 0 && custom.calls > 0)
                 precondition(sample(outer, in: result) == [255, 0, 0])
                 precondition(sample(overlap, in: result) == [0, 0, 255])
                 precondition(sample(CGPoint(x: frame.minX - 4, y: frame.midY), in: result) == [0, 0, 255])
@@ -2349,7 +2405,7 @@ import GraphicsCoreCG
         #endif
     }
 
-    static func checkPermissions(_ file: URL) {
+    @MainActor static func checkPermissions(_ file: URL) {
         let bits: [PDFAccessPermissions] = [
             .allowsLowQualityPrinting, .allowsHighQualityPrinting, .allowsDocumentChanges,
             .allowsDocumentAssembly, .allowsContentCopying, .allowsContentAccessibility,
@@ -2373,13 +2429,22 @@ import GraphicsCoreCG
         report(protected, .none)
         precondition(protected.isLocked && !protected.allowsDocumentChanges && !protected.allowsCommenting)
         precondition(!protected.allowsFormFieldEntry && !protected.allowsDocumentAssembly)
+        let observer = PageDelegate()
+        observer.owner = protected
+        protected.delegate = observer
+        NotificationCenter.default.addObserver(observer, selector: #selector(PageDelegate.observed(_:)),
+                                               name: .PDFDocumentDidUnlock, object: protected)
+        defer { NotificationCenter.default.removeObserver(observer) }
         precondition(!protected.unlock(withPassword: "incorrect"))
+        precondition(observer.unlocks == 0 && observer.notices == 0)
         report(protected, .none)
         #if !REFERENCE_PDFKIT
         let lockedCopy = protected.copy() as! PDFDocument
         precondition(lockedCopy.isLocked && lockedCopy.unlock(withPassword: "reader") && protected.isLocked)
         #endif
         precondition(protected.unlock(withPassword: "reader"))
+        precondition(protected.unlock(withPassword: "reader"))
+        precondition(observer.unlocks == 1 && observer.notices == 1)
         report(protected, .user)
         #if !REFERENCE_PDFKIT
         let unlocked = protected.copy() as! PDFDocument

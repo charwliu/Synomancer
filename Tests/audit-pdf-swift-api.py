@@ -14,9 +14,23 @@ import PDFCore
 import PDFViewer
 #endif
 import Foundation
+import CoreGraphics
+
+final class CustomPage: PDFPage {
+    override func draw(with box: PDFDisplayBox, to context: CGContext) {
+        super.draw(with: box, to: context)
+    }
+}
+final class PageDelegate: NSObject, PDFDocumentDelegate {
+    func classForPage() -> AnyClass { CustomPage.self }
+    func documentDidUnlock(_ notification: Notification) {
+        _ = notification.name == .PDFDocumentDidUnlock
+    }
+}
 
 @available(macOS 15, iOS 18, *)
 @MainActor func check(_ document: PDFDocument, _ first: PDFPage, _ last: PDFPage, _ view: PDFView) {
+    let _: AnyClass = document.pageClass
     let point = CGPoint(x: 3, y: 4)
     let _: PDFAreaOfInterest = view.areaOfInterest(for: point)
     let _: Bool? = first.annotation(at: point)?.isActivatableTextField

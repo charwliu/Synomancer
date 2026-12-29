@@ -4,6 +4,7 @@ public let PDFDocumentFoundSelectionKey = "PDFDocumentFoundSelection"
 public let PDFDocumentPageIndexKey = "PDFDocumentPageIndex"
 
 extension Notification.Name {
+    public static let PDFDocumentDidUnlock = Self("PDFDocumentDidUnlock")
     public static let PDFDocumentDidBeginFind = Self("PDFDidBeginDocumentFind")
     public static let PDFDocumentDidEndFind = Self("PDFDidEndDocumentFind")
     public static let PDFDocumentDidBeginPageFind = Self("PDFDidBeginPageFind")
@@ -12,6 +13,8 @@ extension Notification.Name {
 }
 
 @MainActor @objc public protocol PDFDocumentDelegate: NSObjectProtocol {
+    @objc optional func documentDidUnlock(_ notification: Notification)
+    @objc optional func classForPage() -> AnyClass
     @objc optional func documentDidBeginDocumentFind(_ notification: Notification)
     @objc optional func documentDidEndDocumentFind(_ notification: Notification)
     @objc optional func documentDidBeginPageFind(_ notification: Notification)

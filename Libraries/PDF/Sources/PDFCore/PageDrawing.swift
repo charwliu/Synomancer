@@ -69,7 +69,7 @@ extension PDFPage {
         context.concatenate(transform(for: box))
     }
 
-    public func draw(with box: PDFDisplayBox, to context: CGContext) {
+    func drawContents(with box: PDFDisplayBox, to context: CGContext) {
         let rect = bounds(for: box)
         guard let pageRef, !rect.isEmpty, !rect.isInfinite else { return }
         // Keep imported annotations and the native prefix in the normal batch.

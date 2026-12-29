@@ -59,7 +59,24 @@ public final class PDFDocument: NSObject, NSCopying {
     public private(set) var documentURL: URL?
     let identity = UUID()
     private(set) var pageOrderVersion: UInt64 = 0
-    @MainActor public weak var delegate: PDFDocumentDelegate?
+    // The synchronous reader can also be owned by a worker. Only enter the
+    // UI delegate on its executor, without passing the live reader to a task.
+    private var pageFactory: (@MainActor @Sendable () -> PDFPage.Type?)?
+    private var unlocked: (@MainActor @Sendable () -> Void)?
+    @MainActor public weak var delegate: PDFDocumentDelegate? {
+        didSet {
+            guard delegate != nil else {
+                pageFactory = nil
+                unlocked = nil
+                return
+            }
+            pageFactory = { [weak self] in self?.delegate?.classForPage?() as? PDFPage.Type }
+            unlocked = { [weak self] in
+                guard let self else { return }
+                delegate?.documentDidUnlock?(Notification(name: .PDFDocumentDidUnlock, object: self))
+            }
+        }
+    }
     @MainActor var findSession: DocumentFind?
     var findData: Data { source }
     var findSnapshot: PDFReadingSnapshot? { reader }
@@ -315,14 +332,44 @@ public final class PDFDocument: NSObject, NSCopying {
         guard let opened = try? PDFReadingSnapshot(data: source, password: password) else { return false }
         reader = opened
         labels = (try? PDFPageLabels.display(in: opened.document)) ?? []
+        let notification = Notification(name: .PDFDocumentDidUnlock, object: self)
+        if let unlocked, Thread.isMainThread {
+            MainActor.assumeIsolated { unlocked() }
+        }
+        NotificationCenter.default.post(notification)
         return true
     }
+
+    public var pageClass: AnyClass { PDFPage.self }
+    private var constructingPages = Set<Int>()
 
     public func page(at index: Int) -> PDFPage? {
         guard (0..<pageCount).contains(index), let reader else { return nil }
         if let standalone { return standalone }
         if let page = pages[index] { return page }
         guard let ref = reader.document.page(at: index + 1) else { return nil }
+        guard !constructingPages.contains(index) else { return nil }
+        if let pageFactory, Thread.isMainThread {
+            constructingPages.insert(index)
+            defer { constructingPages.remove(index) }
+            let subclass = MainActor.assumeIsolated { pageFactory() }
+            guard reader === self.reader else { return nil }
+            if let subclass, subclass != PDFPage.self {
+                let page = subclass.init()
+                // Both callbacks can change page order. Never attach a stale reference.
+                guard reader === self.reader, page.document == nil else { return nil }
+                page.context = nil
+                page.document = self
+                page.reader = reader
+                page.ref = ref
+                page.source = source
+                page.index = index
+                page.marks = nil
+                page.removed = []
+                pages[index] = page
+                return page
+            }
+        }
         let page = PDFPage(document: self, reader: reader, ref: ref, index: index)
         pages[index] = page
         return page
@@ -713,7 +760,11 @@ public enum PDFDisplayBox: Int, Sendable {
     }
 }
 
-public final class PDFPage: NSObject, NSCopying {
+open class PDFPage: NSObject, NSCopying {
+    open func draw(with box: PDFDisplayBox, to context: CGContext) {
+        drawContents(with: box, to: context)
+    }
+
     // Generate the single immutable US Letter template without a drawing
     // context. Each page receives its own reader and mutable editing state.
     fileprivate static let blank: Data = {
@@ -735,13 +786,15 @@ public final class PDFPage: NSObject, NSCopying {
         return data
     }()
 
-    public override convenience init() {
+    public required override init() {
         let owner = PDFDocument(data: Self.blank)!
-        let reader = owner.reader!
-        self.init(document: owner, reader: reader, ref: reader.document.page(at: 1)!, index: 0)
+        reader = owner.reader!
+        ref = reader.document.page(at: 1)!
+        source = owner.source
+        index = 0
         context = owner
+        super.init()
         owner.standalone = self
-        document = nil
     }
 
     fileprivate var context: PDFDocument?

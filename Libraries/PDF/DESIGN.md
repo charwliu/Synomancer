@@ -319,13 +319,13 @@ func addCallout(to page: PDFPage) throws {
 
 以本机 macOS 和 iPhoneOS SDK，arm64 macOS 14 和 iOS 17 部署目标导出 `PDFKit`、`PDFCore` 和 `PDFViewer` 的 Swift 符号图。按路径筛选候选缺口后，使用同一段调用分别编译。符号图里的重载、继承及导入名称可能不同，不能按路径统计行为覆盖率。macOS SDK 导出报告 `NSAccessibilityElement` 歧义，辅助功能声明仍需单独核查。iPad 仅编译。
 
-在两平台分别构建 PDFViewer Release 后，运行 [接口清单脚本](../../Tests/audit-pdf-swift-api.py)。两个参数分别指向 `xcodebuild -derivedDataPath` 使用的目录。输出保留 SDK 声明、可用性、符号标识与自研模块中的全部同路径候选，区分重载。脚本还对系统与自研模块分别执行 Swift 6 选区客户端的类型检查，不启动应用。
+在两平台分别构建 PDFViewer Release 后，运行 [接口清单脚本](../../Tests/audit-pdf-swift-api.py)。两个参数分别指向 `xcodebuild -derivedDataPath` 使用的目录。输出保留 SDK 声明、可用性、符号标识与自研模块中的全部同路径候选，区分重载。脚本还对系统与自研模块分别执行 Swift 6 选区、批注和页面代理客户端的类型检查，不启动应用。
 
 ```sh
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 196 条没有同路径候选。iOS 记录 601 条，其中 80 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查文档代理和页面子类。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 192 条没有同路径候选。iOS 记录 601 条，其中 76 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查导入批注的子类代理、外观覆盖顺序和命中通知。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -364,6 +364,12 @@ python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived
 `PDFThumbnailView.pdfView` 弱引用主视图，选中当前物理页并在导航后滚动到该页。默认缩略图为 80 × 100 点。只为可见行或列保留图像，复用主视图已注册的 Metal 驱动和 `PDFPage.thumbnail(of:for:)`。通过 `annotationsChanged(on:)` 更新对应页的缩略图，即使该页当前不在主视口内。更换文档、页序或显示框后重新生成可见项。
 
 macOS 默认单列，`maximumNumberOfColumns = 0` 自动适配可用宽度。可选的 Shift 连选、Command 切换选中和拖动重排沿用页面对象身份。拖动只在允许组装文档时调用 `applyPageOrder`，成功后发送 `.PDFThumbnailViewDocumentEdited`，保存由调用方负责。macOS 对照客户端验证属性、翻页联动，独立侧还模拟点击、多选、拖动、保存重开及非当前页的批注增删。iPad 支持横排、竖排和 `contentInset`，仅做编译验证。
+
+### 页面子类与解锁通知
+
+`PDFDocument.pageClass` 返回默认的 `PDFPage.self`。在主线程首次读取未缓存页面时，文档调用弱代理的 `classForPage()`。子类可重写 `draw(with:to:)` 并通过 `super` 绘制正文及批注。代理返回无关类型时使用默认页。已缓存页面保持原对象。创建中递归请求同一页或代理更换了文档修订时，本次请求返回空值。子类初始化时使用独立空白页，返回后才绑定源页，初始化器中写入的临时批注不会导入文档。
+
+`unlock(withPassword:)` 仅在从锁定转为可读后发出一次 `Notification.Name.PDFDocumentDidUnlock`，对象为当前文档。主线程同步调用代理的 `documentDidUnlock(_:)`。错误密码和重复解锁不触发通知。后台独立读取使用默认页并在调用线程发出解锁通知，不跨线程调用主执行器代理。需要自定义页面时，应在主执行器设置代理并首次读取。
 
 ### 异步搜索交接
 
