@@ -446,7 +446,7 @@ private struct ViewerScroll: Equatable {
                          noteSize: styles[.note]?.fontSize ?? 12, noteStyle: styles[.note]?.noteStyle ?? 0)
         }
         guard !detailedNote, let (page, item) = model.active,
-              (item.kind == "Text" && (workspace == nil || model.inlineText || !item.supportsEditing)) || (item.kind == "FreeText" && model.inlineText) else { return nil }
+              item.kind == "Text" || (item.kind == "FreeText" && model.inlineText) else { return nil }
         return .init(page: page, bounds: item.bounds, item: item, isNote: item.kind == "Text",
                      color: item.annotationColor ?? .yellow)
     }
@@ -2580,7 +2580,6 @@ private struct ViewerScroll: Equatable {
             color: color, tolerance: $eraseTolerance, close: finishProperties, editing: true,
             embedded: workspace == nil, openNote: {
                 detailedNote = false
-                model.inlineText = true
             }, canOpenNote: !paintDraft.changed && noteIcon == nil)
     }
 

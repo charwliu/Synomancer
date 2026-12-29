@@ -167,7 +167,7 @@ struct ViewerPage: View {
         } else if case .page(let target) = item.link {
             model.navigate(to: target, point: item.destinationPoint)
         } else {
-            model.inlineText = inline && (item.kind == "FreeText" || item.kind == "Text") && item.supportsEditing && revision.canEditPages
+            model.inlineText = inline && item.kind == "FreeText" && item.supportsEditing && revision.canEditPages
             model.draft = item.field?.value ?? item.contents ?? ""
             model.active = (page, item)
         }
@@ -226,7 +226,7 @@ struct ViewerPage: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { activate(item) }
         Group {
-            if editable && (item.kind == "FreeText" || (inlineEnabled && item.kind == "Text")) {
+            if editable && item.kind == "FreeText" {
                 target.gesture(double.exclusively(before: single))
             } else {
                 target.gesture(single)
@@ -386,7 +386,7 @@ struct ViewerPage: View {
                 if model.active != nil {
                     Color.clear.contentShape(Rectangle()).onTapGesture { model.active = nil }
                 }
-                ForEach(annotations.filter { $0.kind == "FreeText" || $0.kind == "Stamp" || $0.isHandwrittenSignature || PDFMarkupStyle(rawValue: $0.kind) != nil }) { item in
+                ForEach(annotations.filter { $0.kind == "Text" || $0.kind == "FreeText" || $0.kind == "Stamp" || $0.isHandwrittenSignature || PDFMarkupStyle(rawValue: $0.kind) != nil }) { item in
                     hitTarget(item)
                 }
             } else if vertexTool {
@@ -523,8 +523,14 @@ struct ViewerPage: View {
                         addShape(action)
                     }
                 case .note:
-                    model.draft = ""
-                    model.note = (page, local(v.location))
+                    guard hitKey == layerKey else { return }
+                    let point = local(v.location)
+                    if let note = annotations.last(where: { $0.kind == "Text" && $0.bounds.contains(point) }) {
+                        activate(note)
+                    } else {
+                        model.draft = ""
+                        model.note = (page, point)
+                    }
                 default: break
                 }
             }, including: model.inlineEdit.draft != nil || tool == .scroll || tool == .move || tool == .select ? .subviews : .gesture
