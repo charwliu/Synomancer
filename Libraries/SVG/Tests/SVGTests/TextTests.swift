@@ -1273,6 +1273,39 @@ extension TextTests {
         XCTAssertEqual(runs[4].runToUser.ty, 120, accuracy: 0.1)
     }
 
+    func testArabicMarkRetainsShapingOffset() throws {
+        let text = "اللّغة"
+        let provider = SVGHarfBuzzProvider()
+        let input = try TextIndexMap(text).range(0..<text.unicodeScalars.count, in: .unicodeScalar)
+        let font = try FontRequest(descriptor: FontDescriptor(families: ["Geeza Pro"]), size: 48,
+                                   style: .normal, language: "ar", script: nil,
+                                   features: FontFeatures([:]), orientation: .horizontal)
+        let raw = try provider.shape(input, font: font)
+        let glyphs = raw.runs.flatMap(\.glyphs)
+        let mapping = try XCTUnwrap(raw.mapping)
+        XCTAssertTrue(mapping.clusters.contains { $0.source.bounds.count > 1 })
+        let left = 240 - glyphs.reduce(0.0) { $0 + $1.advance.x }
+        for body in [text, "ا<tspan fill='blue'>للّ</tspan>غة"] {
+            let result = try layouts(scene("""
+            <text direction="rtl" xml:lang="ar" font-family="Geeza Pro" font-size="48" x="240" y="80">\(body)</text>
+            """, provider: provider))
+            let runs = result.reversed().flatMap { $0.text.runs }
+            let origins = runs.flatMap { run in run.glyphs.map { run.runToUser.tx + $0.position.x } }
+            XCTAssertEqual(runs.flatMap(\.glyphs).map(\.id), glyphs.map(\.id))
+            for (x, glyph) in zip(origins, glyphs) {
+                XCTAssertEqual(x, left + glyph.position.x, accuracy: 1e-8)
+            }
+            let stops = result.flatMap { $0.geometry.mapping.carets }
+            XCTAssertEqual(stops.count, mapping.carets.count)
+            for caret in mapping.carets {
+                let stop = try XCTUnwrap(stops.first {
+                    $0.point.bounds == caret.point.bounds && $0.affinity == caret.affinity
+                })
+                XCTAssertEqual(stop.position.x, left + caret.position.x, accuracy: 1e-8)
+            }
+        }
+    }
+
     func testArabicJoiningKeepsExplicitAlternateGlyph() throws {
         let parts = try layouts(scene("""
         <defs><font horiz-adv-x="5"><font-face font-family="Boxes" units-per-em="10"/>

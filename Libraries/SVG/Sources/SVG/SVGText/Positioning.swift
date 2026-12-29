@@ -338,9 +338,18 @@ extension SVGTextRequest {
             }
             // Express vertical glyph coordinates in the inline/normal
             // frame. Carets lie on the baseline, independent of glyph bearings.
+            // A leading mark can have a GPOS offset. Anchor the cluster to its
+            // visual pen edge, including when a styled slice retains the full
+            // run's coordinates. A provider without carets keeps its own origin.
+            var inlineOrigin = first.position.x
+            if !vertical, !upright,
+               let begin = edges[lo]?.first(where: { $0.affinity == .downstream }),
+               let end = edges[hi]?.first(where: { $0.affinity == .upstream }) {
+                inlineOrigin = min(begin.position.x, end.position.x)
+            }
             let offset = upright
                 ? Affine2D(a: 0, b: -1, c: 1, d: 0, tx: -base * fontScale, ty: 0)
-                : Affine2D(translationX: -first.position.x * fontScale, y: 0)
+                : Affine2D(translationX: -inlineOrigin * fontScale, y: 0)
             var placement = offset
             if upright && !(vertical && nativeVertical[c.runIndex]) && first.position.x == 0 {
                 // Faces lacking a horizontal vertical-origin inset.

@@ -2447,6 +2447,80 @@ extension ResvgSuiteTests {
         let x, y, dx, dy: Double
     }
 
+    // Shape each line independently of SVG positioning in the pinned font
+    // environment. Record intact HarfBuzz runs without per-cluster transforms.
+    private func markReference(_ scene: SVGScene, name: String) throws -> DisplayList {
+        let recorder = try MVGRecorder(bounds: scene.bounds, resources: scene.resources)
+        let arabic = name == "text-intro-05-t.svg"
+        let short = name == "text-intro-01-t.svg"
+        let phrase = arabic ? "لماذا لا يتكلمون اللّغة العربية فحسب؟" :
+            (short ? "Yiddish: איך קען עסן גלאָז און ..." : "Yiddish: איך קען עסן גלאָז און עס טוט מיר נישט װײ.")
+        let baselines: [Double] = arabic ? [80, 160, 240] : [short ? 215 : 180]
+        let families = arabic ? ["Amiri"] : (short ? ["MissingInAction", "Georgia"] : []) +
+            ["Arial Hebrew", "Arial Unicode MS", "LucidaSansUnicode", "MS-Gothic"]
+        let range = try TextIndexMap(phrase).range(0..<phrase.unicodeScalars.count, in: .unicodeScalar)
+        let rows = scene.commands.compactMap { command -> SVGTextLayout? in
+            guard case let .glyphs(layout, _) = command,
+                  layout.geometry.mapping.coverage.source.text == phrase else { return nil }
+            return layout
+        }
+        XCTAssertEqual(rows.count, baselines.count)
+        for (row, y) in zip(rows, baselines) {
+            let fonts = try XCTUnwrap(row.text.fonts as? HBFonts)
+            let request = try FontRequest(descriptor: FontDescriptor(families: families),
+                size: arabic ? (y == 160 ? 36 : 30) : 17, style: .normal, language: arabic ? "ar" : nil, script: nil,
+                features: FontFeatures([:]), orientation: .horizontal)
+            let raw = try fonts.shape(range, request: request)
+            let glyphs = raw.runs.flatMap(\.glyphs)
+            XCTAssertTrue(glyphs.contains { $0.advance.x == 0 })
+            let left = arabic ? 460 - glyphs.reduce(0.0) { $0 + $1.advance.x } : 10
+            XCTAssertEqual(row.text.runs.flatMap(\.glyphs).map(\.id), glyphs.map(\.id))
+            let origins = row.text.runs.flatMap { run in run.glyphs.map { map(run.runToUser, $0.position) } }
+            XCTAssertEqual(origins.count, glyphs.count)
+            for (actual, glyph) in zip(origins, glyphs) {
+                XCTAssertEqual(actual.x, left + glyph.position.x, accuracy: 1e-8)
+                XCTAssertEqual(actual.y, y + glyph.position.y, accuracy: 1e-8)
+            }
+            try recorder.save()
+            try recorder.concat(.init(a: 1, b: 0, c: 0, d: 1, tx: left, ty: y))
+            try recorder.draw(text: raw, paint: GraphicsCore.Paint(fill: .solid(SRGBA(0, 0, 0))))
+            try recorder.restore()
+        }
+        return try recorder.finish()
+    }
+
+    private var markCases: [String] { ["text-intro-01-t.svg", "text-intro-04-t.svg", "text-intro-05-t.svg"] }
+
+    private func checkMarkPixels(_ bytes: [UInt8], scene: SVGScene, name: String, renderer: MVGRenderer) async throws {
+        let compiled = try await renderer.compile(markReference(scene, name: name))
+        // Exclude the test harness frame and revision line from the independent
+        // control. The full official comparison still includes every pixel.
+        let short = name == "text-intro-01-t.svg"
+        let y = short ? 215 : 180
+        let regions = try name == "text-intro-05-t.svg"
+            ? [PixelRegion(x: 3, y: 3, width: 474, height: 280), PixelRegion(x: 228, y: 48, width: 94, height: 209)]
+            : [PixelRegion(x: 3, y: y - 18, width: 474, height: 26),
+               PixelRegion(x: short ? 80 : 235, y: y - 15, width: 48, height: 22)]
+        for region in regions {
+            let tile = try await renderer.render(compiled, request: RenderRequest(pageToPixels: .identity, region: region))
+            var bgra = [UInt8](repeating: 0, count: region.width * region.height * 4)
+            bgra.withUnsafeMutableBytes {
+                tile.texture.getBytes($0.baseAddress!, bytesPerRow: region.width * 4,
+                    from: MTLRegionMake2D(0, 0, region.width, region.height), mipmapLevel: 0)
+            }
+            var rgba = 0, alpha = 0
+            for i in stride(from: 0, to: bgra.count, by: 4) {
+                let x = i / 4 % region.width, y = i / 4 / region.width
+                let j = ((region.y + y) * 480 + region.x + x) * 4
+                if bytes[j+3] != bgra[i+3] { alpha += 1 }
+                if bytes[j] != bgra[i+2] || bytes[j+1] != bgra[i+1] ||
+                    bytes[j+2] != bgra[i] || bytes[j+3] != bgra[i+3] { rgba += 1 }
+            }
+            XCTAssertEqual(alpha, 0)
+            XCTAssertEqual(rgba, 0)
+        }
+    }
+
     private func checkW3CText(_ scene: SVGScene, name: String) throws {
         var samples: [TextSample] = []
         var faces: [FontID: String] = [:]
@@ -2987,6 +3061,7 @@ extension ResvgSuiteTests {
                 continue
             }
             XCTAssertFalse(scene.commands.isEmpty, name)
+            if markCases.contains(name) { _ = try markReference(scene, name: name) }
             if name == "text-deco-01-b.svg" { checkDecorationScene(scene) }
             if name == "text-text-08-b.svg" { try checkTextOpacityScene(scene) }
             if name.hasPrefix("text-") { try checkW3CText(scene, name: name) }
@@ -3052,6 +3127,10 @@ extension ResvgSuiteTests {
                 try Task.checkCancellation()
                 try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
+            }
+            if markCases.contains(name) {
+                guard w == 480, h == 360 else { return XCTFail("Unexpected mark fixture dimensions") }
+                try await checkMarkPixels(bytes, scene: scene, name: name, renderer: renderer)
             }
             if name == "text-deco-01-b.svg" { checkDecorationPixels(bytes) }
             if name == "text-text-08-b.svg" {

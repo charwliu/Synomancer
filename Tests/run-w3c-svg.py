@@ -134,8 +134,10 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
+    "text-intro-01-t": "raw Yiddish glyph positions",
+    "text-intro-04-t": "raw Yiddish glyph positions",
     "text-intro-02-b": "RTL anchor and logical clusters in normal and override order",
-    "text-intro-05-t": "horizontal RTL anchor edge",
+    "text-intro-05-t": "RTL edge and raw Amiri glyph positions",
     "text-intro-09-b": "RTL anchor and logical clusters in normal and override order",
     "text-fonts-01-t": "listed and generic faces, advances and inherited size",
     "text-fonts-203-t": "ZC regular face advance under a bold parent",
@@ -160,8 +162,10 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "text-intro-01-t": "direct HarfBuzz Yiddish mark replay",
+    "text-intro-04-t": "direct HarfBuzz Yiddish mark replay",
     "text-intro-02-b": "RTL edge against explicit midpoint",
-    "text-intro-05-t": "RTL edge against explicit midpoint",
+    "text-intro-05-t": "RTL midpoint and direct HarfBuzz Arabic mark replay",
     "text-intro-09-b": "RTL edge against explicit midpoint",
     "text-fonts-01-t": "absolute group size against inherited 2em",
     "text-fonts-203-t": "ZC relative weights against explicit 700 and 400",
