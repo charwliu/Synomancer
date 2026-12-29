@@ -294,7 +294,7 @@ private struct ViewerScroll: Equatable {
     @State private var exporting = false
     @State private var importingFile = false
     @State private var replyDraft: String?
-    @State private var colorDraft: PDFInkColor?
+    @State private var paintDraft = PaintDraft()
     @State private var markupDraft: PDFMarkupStyle?
     @State private var noteIcon: PDFTextAnnotationIconType?
     @State private var stampTarget: (revision: UUID, page: Int, signature: Bool)?
@@ -551,7 +551,11 @@ private struct ViewerScroll: Equatable {
             isPresented: Binding(
                 get: { model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil || stampTarget != nil },
                 set: { if !$0 { closeNote() } })
-        ) { notePanel }
+        ) {
+            if model.active?.1.annotationColor != nil {
+                ScrollView { notePanel }.frame(idealWidth: 420, idealHeight: 480)
+            } else { notePanel }
+        }
         .sheet(isPresented: $showObjects) {
             if let editor = model.current?.editor {
                 ViewerObjectMove(model: model, editor: editor, page: model.displayPage)
@@ -1097,13 +1101,55 @@ private struct ViewerScroll: Equatable {
         }
     }
 
+    private struct PaintDraft {
+        var color: PDFInkColor?
+        var opacity: Double?
+        var fillEnabled: Bool?
+        var fillColor: PDFInkColor?
+        var fillOpacity: Double?
+        var changed: Bool {
+            color != nil || opacity != nil || fillEnabled != nil || fillColor != nil || fillOpacity != nil
+        }
+
+        func apply(to edit: inout PDFEdit, item: PDFReadingAnnotation) {
+            edit.annotationColor = color
+            edit.annotationOpacity = opacity
+            if fillEnabled == false {
+                edit.interior = .clear
+            } else if fillEnabled == true || fillColor != nil || fillOpacity != nil {
+                let replacement = item.interiorColor == nil ? fillColor ?? .yellow : fillColor
+                edit.interior = .fill(color: replacement, opacity: fillOpacity ?? item.interiorOpacity ?? 0.25)
+            }
+        }
+    }
+
+    private struct OpacitySlider: View {
+        let title: LocalizedStringKey
+        let initial: Double
+        @Binding var draft: Double?
+
+        var body: some View {
+            let value = Binding(get: { draft ?? initial }, set: {
+                draft = abs($0 - initial) < 0.000001 ? nil : $0
+            })
+            HStack {
+                Text(title)
+                Slider(value: value, in: 0...1, step: 0.01) { Text(title) }
+                    .labelsHidden()
+                Text(value.wrappedValue, format: .percent.precision(.fractionLength(0)))
+                    .monospacedDigit()
+            }
+        }
+    }
+
     private struct AnnotationColorPicker: View {
+        let title: LocalizedStringKey
         @Environment(\.self) private var environment
         let initial: PDFInkColor
         @Binding var draft: PDFInkColor?
 
         var body: some View {
-            ColorPicker("Annotation color", selection: Binding(get: {
+            ColorPicker(title, selection: Binding(get: {
                 let ink = draft ?? initial
                 return Color(.sRGB, red: ink.r, green: ink.g, blue: ink.b)
             }, set: { selected in
@@ -1130,7 +1176,7 @@ private struct ViewerScroll: Equatable {
     }
 
     private func closeNote() {
-        colorDraft = nil
+        paintDraft = PaintDraft()
         markupDraft = nil
         noteIcon = nil
         replyDraft = nil
@@ -1195,7 +1241,28 @@ private struct ViewerScroll: Equatable {
                     }
                 } else if item.supportsEditing, model.current?.canEditPages == true {
                     if let ink = item.annotationColor {
-                        AnnotationColorPicker(initial: ink, draft: $colorDraft)
+                        AnnotationColorPicker(title: "Annotation color", initial: ink, draft: $paintDraft.color)
+                        if let opacity = item.annotationOpacity {
+                            let original = PDFMarkupStyle(rawValue: item.kind)
+                            let value = original.flatMap { markupDraft?.opacity(from: $0, alpha: opacity) } ?? opacity
+                            OpacitySlider(title: "Opacity", initial: value, draft: $paintDraft.opacity)
+                        }
+                        if ["Square", "Circle", "Polygon"].contains(item.kind) || item.interiorColor != nil {
+                            let filled = item.interiorColor != nil
+                            Toggle("Fill", isOn: Binding(get: { paintDraft.fillEnabled ?? filled }, set: {
+                                paintDraft.fillEnabled = $0 == filled ? nil : $0
+                                if !$0 {
+                                    paintDraft.fillColor = nil
+                                    paintDraft.fillOpacity = nil
+                                }
+                            }))
+                            if paintDraft.fillEnabled ?? filled {
+                                AnnotationColorPicker(title: "Fill color", initial: item.interiorColor ?? .yellow,
+                                                      draft: $paintDraft.fillColor)
+                                OpacitySlider(title: "Fill opacity", initial: item.interiorOpacity ?? 0.25,
+                                              draft: $paintDraft.fillOpacity)
+                            }
+                        }
                     }
                     if let icon = item.noteIcon { iconPicker(icon) }
                     if let style = PDFMarkupStyle(rawValue: item.kind) {
@@ -1216,10 +1283,10 @@ private struct ViewerScroll: Equatable {
                         }
                         Spacer()
                         Button("Reply") { replyDraft = "" }
-                            .disabled(colorDraft != nil || markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? ""))
+                            .disabled(paintDraft.changed || markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? ""))
                         Button("Update") {
                             var edit = PDFEdit(page: page, action: .comment(index: item.id, text: model.draft))
-                            if item.annotationColor != nil { edit.annotationColor = colorDraft }
+                            if item.annotationColor != nil { paintDraft.apply(to: &edit, item: item) }
                             if item.noteIcon != nil { edit.noteIcon = noteIcon }
                             if PDFMarkupStyle(rawValue: item.kind) != nil { edit.markupStyle = markupDraft }
                             model.edit([edit])
@@ -1266,7 +1333,7 @@ private struct ViewerScroll: Equatable {
                 }.disabled(model.draft.isEmpty)
             }
             Button("Close") { closeNote() }
-        }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: model.textBox == nil ? 260 : 460)
+        }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: model.active?.1.annotationColor != nil ? nil : (model.textBox == nil ? 260 : 460))
     }
 }
 

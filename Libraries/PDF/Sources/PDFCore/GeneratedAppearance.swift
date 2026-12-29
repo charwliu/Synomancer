@@ -89,10 +89,14 @@ struct GeneratedAppearance {
 
     init(_ item: Dict, replacement: String? = nil, checked: Bool? = nil, defaults: Dict? = nil,
          choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil,
-         markup: PDFMarkupStyle? = nil, ink: PDFInkColor? = nil) throws {
+         markup: PDFMarkupStyle? = nil, ink: PDFInkColor? = nil,
+         opacity override: Double? = nil, interior: PDFInteriorEdit? = nil) throws {
         let original = try require(name(item, "Subtype"))
         let kind = markup?.rawValue ?? original
-        guard (!has(item, "AP") || ink != nil || markup != nil || (kind == "Text" && noteIcon != nil) || choice != nil || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
+        let repaint = ink != nil || markup != nil || override != nil || interior != nil
+        guard interior == nil || PDFInteriorEdit.supported(kind),
+              (!has(item, "AP") || repaint || (kind == "Text" && noteIcon != nil) || choice != nil
+               || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
               !has(item, "Path"), !has(item, "BE"), !has(item, "Measure"),
               !has(item, "LL"), !has(item, "Cap"), !has(item, "BM") else {
             throw PDFUnsupported("custom annotation appearance")
@@ -113,9 +117,17 @@ struct GeneratedAppearance {
             guard (0...1).contains(opacity) else { throw PDFUnsupported("markup opacity") }
             opacity = markup.opacity(from: source, alpha: opacity)
         }
-        alpha = (opacity * 1e6).rounded() / 1e6
-        fillAlpha = try ["Square", "Circle", "Line", "PolyLine"].contains(kind) ? scalar(item, "ca", alpha) : alpha
-        guard (0...1).contains(opacity), (0...1).contains(fillAlpha) else { throw PDFUnsupported("annotation opacity") }
+        let requested = override ?? opacity
+        guard (0...1).contains(opacity), (0...1).contains(requested) else { throw PDFUnsupported("annotation opacity") }
+        alpha = (requested * 1e6).rounded() / 1e6
+        if case .fill(_, let value) = interior {
+            fillAlpha = value
+        } else if PDFInteriorEdit.supported(kind) {
+            fillAlpha = try scalar(item, "ca", opacity)
+        } else {
+            fillAlpha = alpha
+        }
+        guard (0...1).contains(fillAlpha) else { throw PDFUnsupported("annotation fill opacity") }
         func color(_ key: String, default fallback: [Double], from source: Dict? = nil) throws -> [Double] {
             let item = source ?? item
             guard has(item, key) else { return fallback }
@@ -132,7 +144,14 @@ struct GeneratedAppearance {
             return try components.map { try numberString($0) }.joined(separator: " ") + " " + (stroke ? op.uppercased() : op) + "\n"
         }
         let tint = try ink?.checkedComponents() ?? color("C", default: ["Highlight", "Text"].contains(kind) ? [1, 0.84, 0] : [0])
-        let fill = try color("IC", default: [])
+        let fill: [Double]
+        switch interior {
+        case .clear: fill = []
+        case .fill(let ink, _):
+            fill = try ink?.checkedComponents() ?? color("IC", default: [])
+            guard !fill.isEmpty else { throw PDFUnsupported("missing interior color") }
+        case nil: fill = try color("IC", default: [])
+        }
         var width = 1.0
         var dash: List?
         var dashed = false

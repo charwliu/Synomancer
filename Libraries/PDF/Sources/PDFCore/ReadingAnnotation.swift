@@ -132,6 +132,9 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let id: Int
     public let kind: String
     public let annotationColor: PDFInkColor?
+    public let annotationOpacity: Double?
+    public let interiorColor: PDFInkColor?
+    public let interiorOpacity: Double?
     public let noteIcon: PDFTextAnnotationIconType?
     public let bounds: CGRect
     public let contents: String?
@@ -314,6 +317,12 @@ extension PDFReadingDocument {
                     .standardized.applying(geometry.userToPage)
             }
             let destination = kind == "Link" ? snapshot.target(annotation) : nil
+            func opacity(_ key: String, default fallback: Double) -> Double? {
+                guard has(annotation, key) else { return fallback }
+                var value: CGFloat = 0
+                guard CGPDFDictionaryGetNumber(annotation, key, &value), (0...1).contains(value) else { return nil }
+                return value
+            }
             let ink: PDFInkColor?
             if PDFInkColor.supportsColor(kind), !["AS", "Rotate", "RC", "A", "AA", "Path", "Measure", "BM", "BE"]
                 .contains(where: { has(annotation, $0) }) {
@@ -323,10 +332,13 @@ extension PDFReadingDocument {
                     ink = .defaultInk(kind)
                 }
             } else { ink = nil }
+            let alpha = ink == nil ? nil : opacity("CA", default: kind == "Highlight" ? 0.32 : 1)
+            let fill = PDFInteriorEdit.supported(kind) ? try? PDFInkColor.read(annotation, key: "IC") : nil
+            let fillAlpha = fill == nil ? nil : opacity("ca", default: alpha ?? 1)
             result.append(
                 .init(
                     id: index, kind: kind,
-                    annotationColor: ink,
+                    annotationColor: ink, annotationOpacity: alpha, interiorColor: fill, interiorOpacity: fillAlpha,
                     noteIcon: kind == "Text" ? PDFTextAnnotationIconType(name: name(annotation, "Name") ?? "Note") : nil,
                     bounds: bounds,
                     contents: field?.password == true ? nil : string(annotation, "Contents"),

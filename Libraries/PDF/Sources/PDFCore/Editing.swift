@@ -34,6 +34,11 @@ public struct PDFInkColor: Sendable, Equatable {
             ["Text", "Ink", "Square", "Circle", "Line", "PolyLine", "Polygon"].contains(kind)
     }
 
+    func encoded() throws -> Data {
+        let rgb = try checkedComponents().map { try numberString($0) }.joined(separator: " ")
+        return Data("[\(rgb)]".utf8)
+    }
+
     func checkedComponents() throws -> [Double] {
         let values = [r, g, b]
         guard values.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("annotation RGB range") }
@@ -55,7 +60,7 @@ public enum PDFMarkupStyle: String, Sendable {
     case strikeOut = "StrikeOut"
     case squiggly = "Squiggly"
 
-    func opacity(from source: PDFMarkupStyle, alpha: Double) -> Double {
+    @_spi(PDFRendering) public func opacity(from source: PDFMarkupStyle, alpha: Double) -> Double {
         guard source != self else { return alpha }
         if self == .highlight { return min(alpha, 0.32) }
         return source == .highlight && abs(alpha - 0.32) < 0.000001 ? 1 : alpha
@@ -101,11 +106,23 @@ struct AnnotationMetadata: Sendable {
     var isEmpty: Bool { fields.isEmpty && removing.isEmpty }
 }
 
+public enum PDFInteriorEdit: Sendable {
+    case clear
+    /// Leave color nil to retain an existing gray, RGB or CMYK fill.
+    case fill(color: PDFInkColor?, opacity: Double)
+
+    static func supported(_ kind: String) -> Bool {
+        ["Square", "Circle", "Polygon", "Line", "PolyLine"].contains(kind)
+    }
+}
+
 public struct PDFEdit: Sendable {
     let page: Int
     let action: PDFPageEdit
     // A comment and translation must replace the same Annots slot atomically.
     public var annotationColor: PDFInkColor?
+    public var annotationOpacity: Double?
+    public var interior: PDFInteriorEdit?
     @_spi(PDFRendering) public var markupStyle: PDFMarkupStyle?
     @_spi(PDFRendering) public var noteIcon: PDFTextAnnotationIconType?
     var commentTranslation: CGSize?
@@ -860,7 +877,8 @@ public actor PDFEditingDocument {
                             }
                             changes["AP"] = try writer.updatedStamp(nativeStamp, text: text)
                         }
-                        if edit.markupStyle != nil || edit.noteIcon != nil || edit.annotationColor != nil {
+                        if edit.markupStyle != nil || edit.noteIcon != nil || edit.annotationColor != nil
+                            || edit.annotationOpacity != nil || edit.interior != nil {
                             var item: Dict?
                             guard visible, PDFInkColor.supportsColor(subtype),
                                   edit.markupStyle == nil || PDFMarkupStyle(rawValue: subtype) != nil,
@@ -870,16 +888,29 @@ public actor PDFEditingDocument {
                                 throw PDFUnsupported("annotation appearance update")
                             }
                             let generated = try GeneratedAppearance(item, noteIcon: edit.noteIcon,
-                                markup: edit.markupStyle, ink: edit.annotationColor)
+                                markup: edit.markupStyle, ink: edit.annotationColor,
+                                opacity: edit.annotationOpacity, interior: edit.interior)
                             let appearance = try generated.write(to: store)
                             if let style = edit.markupStyle {
                                 changes["Subtype"] = Data("/\(style.rawValue)".utf8)
+                            }
+                            if edit.markupStyle != nil || edit.annotationOpacity != nil {
                                 changes["CA"] = try Data(numberString(generated.alpha).utf8)
+                            }
+                            // A fill without /ca inherits the old /CA. Preserve it
+                            // independently when only the stroke opacity changes.
+                            if edit.interior != nil || (edit.annotationOpacity != nil && PDFInteriorEdit.supported(subtype)
+                                && annotation["IC"] != nil && annotation["ca"] == nil) {
+                                changes["ca"] = try Data(numberString(generated.fillAlpha).utf8)
+                            }
+                            switch edit.interior {
+                            case .clear: changes["IC"] = Data("[]".utf8)
+                            case .fill(let color?, _): changes["IC"] = try color.encoded()
+                            default: break
                             }
                             if let icon = edit.noteIcon { changes["Name"] = Data(icon.token.utf8) }
                             if let color = edit.annotationColor {
-                                let rgb = try color.checkedComponents().map { try numberString($0) }.joined(separator: " ")
-                                changes["C"] = Data("[\(rgb)]".utf8)
+                                changes["C"] = try color.encoded()
                             }
                             changes["AP"] = Data("<< /N \(appearance.token) >>".utf8)
                         } else if subtype == "FreeText", annotation["SynomancerText"] == nil || annotation["SynomancerTextStyle"] != nil {
