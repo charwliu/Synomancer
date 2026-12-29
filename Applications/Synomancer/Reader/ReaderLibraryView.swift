@@ -203,8 +203,18 @@ final class ReaderLibraryPresentation {
         guard canOpen(url) else { return false }
         let source = ReaderImportSource(url)
         let id = ReaderWindow.fileID(url)
-        reader(id).enqueue(source)
+        let destination = reader(id)
+        destination.enqueue(source)
+        #if os(macOS)
+        // SwiftUI orders the receiving library scene front when onOpenURL returns.
+        // Retain the scoped source immediately, then reveal the reader afterwards.
+        DispatchQueue.main.async {
+            guard existingReader(id) === destination else { return }
+            reveal(id, using: openWindow)
+        }
+        #else
         reveal(id, using: openWindow)
+        #endif
         return true
     }
 

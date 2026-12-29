@@ -66,6 +66,28 @@ struct ReaderMacWindowSlotTests {
         let smaller = CGRect(x: 0, y: 0, width: 1280, height: 800)
         precondition(ReaderMacWindowSlot.defaultFrame(builtIn: laptop, available: smaller) == smaller)
         let slot = ReaderMacWindowSlot(defaults: defaults)
+        let older = ReaderMacWindowSlot(defaults: defaults)
+        let latest = ReaderMacWindowSlot(defaults: defaults)
+        let background = makeWindow()
+        let foreground = makeWindow()
+        let library = makeWindow()
+        older.reveal { background.orderFront(nil) }
+        latest.reveal { foreground.orderFront(nil) }
+        precondition(older.claim(background) {})
+        precondition(latest.claim(foreground) {})
+        library.makeKeyAndOrderFront(nil)
+        latest.readerMounted(in: foreground, key: "latest")
+        precondition(NSApp.orderedWindows.first === foreground)
+        older.readerMounted(in: background, key: "older")
+        precondition(NSApp.orderedWindows.first === foreground)
+        library.makeKeyAndOrderFront(nil)
+        latest.readerMounted(in: foreground, key: "latest")
+        precondition(NSApp.orderedWindows.first === library)
+        older.reveal { preconditionFailure("Should reuse the mounted window") }
+        precondition(NSApp.orderedWindows.first === background)
+        for window in [background, foreground, library] { window.close() }
+        print("PASS foreground after mounting, reverse completion, reattachment and explicit reopen")
+
         for (index, key) in ["pdf", "epub"].enumerated() {
             let original = makeWindow()
             precondition(slot.claim(original) {})

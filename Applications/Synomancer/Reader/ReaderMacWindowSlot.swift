@@ -63,6 +63,8 @@ final class ReaderMacWindowSlot: NSObject {
     // WindowPlacementContext does not expose the WindowGroup value. Scope
     // the geometry to this openWindow call, including nested opens.
     private static var openingFrame: CGRect?
+    // SwiftUI can finish mounting multiple requested windows out of order.
+    private static weak var pendingFront: ReaderMacWindowSlot?
 
     static func defaultFrame(builtIn: CGSize?, available: CGRect) -> CGRect {
         let desired = builtIn ?? available.size
@@ -110,7 +112,9 @@ final class ReaderMacWindowSlot: NSObject {
     }
 
     func reveal(key: String? = nil, create: () -> Void) {
+        Self.pendingFront = self
         if let owner {
+            if frameKey != nil { Self.pendingFront = nil }
             if owner.isMiniaturized { owner.deminiaturize(nil) }
             owner.makeKeyAndOrderFront(nil)
             return
@@ -153,6 +157,12 @@ final class ReaderMacWindowSlot: NSObject {
         window.displayIfNeeded()
         window.ignoresMouseEvents = false
         window.alphaValue = 1
+        // Finder delivers the URL to the library scene, which can become key
+        // while this window still hosts its invisible placeholder.
+        if Self.pendingFront === self {
+            Self.pendingFront = nil
+            if !window.isMiniaturized { window.makeKeyAndOrderFront(nil) }
+        }
         let center = NotificationCenter.default
         for name in [NSWindow.willEnterFullScreenNotification, NSWindow.willMiniaturizeNotification,
                      NSWindow.didEndLiveResizeNotification] {
@@ -185,6 +195,7 @@ final class ReaderMacWindowSlot: NSObject {
         saveFrame(notification)
         NotificationCenter.default.removeObserver(self)
         frameKey = nil
+        if Self.pendingFront === self { Self.pendingFront = nil }
         owner = nil
         let action = didClose
         didClose = nil
