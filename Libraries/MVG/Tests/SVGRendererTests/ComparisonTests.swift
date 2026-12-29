@@ -4139,6 +4139,37 @@ extension ComparisonTests {
         }
     }
 
+    func testLinearPNGDisplacementCoordinates() async throws {
+        // External 1x1 PNGs with gAMA=100000, straight R=128, G=153.
+        // The selected RGB components must be independent of map opacity.
+        for (name, encoded) in [
+            ("opaque", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAABGdBTUEAAYagMeiWXwAAAAxJREFUeJxjaJjJAAACtgEaTN8ZVwAAAABJRU5ErkJggg=="),
+            ("translucent", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAABGdBTUEAAYagMeiWXwAAAA1JREFUeJxjaJjJEAsABC0Bd7Hj3T4AAAAASUVORK5CYII=")
+        ] {
+            let xml = """
+            <svg width="44" height="40">
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="44" height="40">
+                <feImage href="map.png" preserveAspectRatio="none" result="map"/>
+                <feDisplacementMap in="SourceGraphic" in2="map" scale="64" color-interpolation-filters="linearRGB"
+                                   xChannelSelector="R" yChannelSelector="G"/>
+              </filter>
+              <rect x="12" y="16" width="16" height="8" fill="red" filter="url(#f)"/>
+            </svg>
+            """
+            let document = try SVGDocument(data: Data(xml.utf8), source: "fixture.svg", limits: SVGLimits())
+            let drawing = try document.scene(resources: [
+                "map.png": SVGResource(bytes: try XCTUnwrap(Data(base64Encoded: encoded)), revision: name)
+            ], text: SVGHarfBuzzProvider())
+            let moved = CGRect(x: 12 - 32.0 / 255, y: 16 - 6.4, width: 16, height: 8)
+            let regions = [try PixelRegion(x: 7, y: 7, width: 12, height: 11),
+                           try PixelRegion(x: 21, y: 12, width: 16, height: 16)]
+            try await checkReferencePixels(drawing, label: "linear-png-\(name)", regions: regions) { x, y in
+                let alpha = UInt8((255 * self.pixelCoverage(x, y, in: moved)).rounded())
+                return [alpha, 0, 0, alpha]
+            }
+        }
+    }
+
     func testDisplacementMapMatchesIndependentPixelGeometry() async throws {
         typealias Coverage = (Int, Int) -> Double
         let source = CGRect(x: 12, y: 12, width: 16, height: 8)

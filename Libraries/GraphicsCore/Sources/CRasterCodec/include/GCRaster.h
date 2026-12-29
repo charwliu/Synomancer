@@ -12,6 +12,9 @@ typedef struct {
 } GCRaster;
 
 GCRaster gc_decode_raster(const uint8_t *bytes, size_t count, int maximum, int index);
+// Static RGB(A)8 PNG with unambiguous linear samples. No resizing or premultiplication.
+int gc_is_linear_png(const uint8_t *bytes, size_t count);
+GCRaster gc_decode_linear_png(const uint8_t *bytes, size_t count, size_t maxPixels);
 void gc_release_raster(uint8_t *pixels);
 
 // A single sequential pass. Each returned raster owns its output pixels.

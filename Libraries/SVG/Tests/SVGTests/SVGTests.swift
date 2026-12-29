@@ -2,6 +2,7 @@ import CSS
 import Foundation
 @_spi(Rendering) import GraphicsCore
 @_spi(MVG) @_spi(Testing) import SVG
+import SVGHBText
 import XCTest
 
 @MainActor
@@ -835,5 +836,24 @@ extension SVGTests {
         </switch></svg>
         """).scene()
         XCTAssertEqual(drawing.hitTest(.init(x: 5, y: 5))?.instance.node, "fallback")
+    }
+}
+
+extension SVGTests {
+    func testLinearFilterAndDisplayImageCacheIsolation() throws {
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAABGdBTUEAAYagMeiWXwAAAAxJREFUeJxjaJjJAAACtgEaTN8ZVwAAAABJRU5ErkJggg=="
+        let resources = ["images/map.png": SVGResource(bytes: try XCTUnwrap(Data(base64Encoded: png)), revision: "1")]
+        let display = "<image href='map.png' width='8' height='8'/>"
+        let filter = "<rect width='8' height='8' filter='url(#f)'/>"
+        for body in [display + filter, filter + display] {
+            let doc = try document("""
+            <svg width="8" height="8"><filter id="f"><feImage href="map.png"/></filter>\(body)</svg>
+            """)
+            let scene = try doc.scene(resources: resources, text: SVGHarfBuzzProvider())
+            let images = scene.resources.images.values
+            XCTAssertEqual(images.count, 2)
+            XCTAssertEqual(images.first { $0.space == .linearSRGB }?.bytes, [128, 153, 0, 255])
+            XCTAssertEqual(images.first { $0.space == .sRGB }?.bytes, [188, 203, 0, 255])
+        }
     }
 }

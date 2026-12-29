@@ -114,7 +114,9 @@ static bool png_icc(uint8_t *rgba, size_t count, const uint8_t *start, size_t le
     return applied;
 }
 
-void gc_png_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n) {
+// A NULL destination only checks whether the original samples are linear.
+// Use the same validated chunk scan for both metadata and display decoding.
+static bool png_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n) {
     uint32_t gamma = 0;
     bool srgb = false;
     const uint8_t *cicp = NULL, *chrm = NULL;
@@ -122,24 +124,26 @@ void gc_png_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n) 
     size_t iccLength = 0;
     for (size_t i = 8; i + 12 <= n;) {
         size_t len = be32(data + i);
-        if (len > n - i - 12) return;
+        if (len > n - i - 12) return false;
         const uint8_t *tag = data + i + 4, *value = tag + 4;
+        if (!rgba && !memcmp(tag, "acTL", 4)) return false;
         if (!memcmp(tag, "IDAT", 4)) {
+            if (!rgba) return gamma == 100000 && !srgb && !cicp && !icc && !chrm;
             // Defer conversion until all metadata is known, regardless of chunk order.
             // Supported full-range RGB cICP descriptions outrank ICC.
             if (cicp && cicp[0] == 1 && cicp[3] == 1) {
-                if (cicp[1] == 13) return;
+                if (cicp[1] == 13) return false;
                 if (cicp[1] == 8) {
                     gamma_to_srgb(rgba, count, 100000);
-                    return;
+                    return false;
                 }
             }
-            if (icc && png_icc(rgba, count, icc, iccLength)) return;
-            if (srgb || cicp || !gamma) return;
+            if (icc && png_icc(rgba, count, icc, iccLength)) return false;
+            if (srgb || cicp || !gamma) return false;
             if (chrm && data[25] != 0 && data[25] != 4 &&
-                png_chromaticities(rgba, count, chrm, gamma)) return;
+                png_chromaticities(rgba, count, chrm, gamma)) return false;
             if (gamma != 45455) gamma_to_srgb(rgba, count, gamma);
-            return;
+            return false;
         }
         if (!memcmp(tag, "sRGB", 4) && len == 1 && value[0] <= 3 && crc32(0, tag, 5) == be32(value + 1)) {
             srgb = true;
@@ -158,4 +162,15 @@ void gc_png_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n) 
         }
         i += len + 12;
     }
+    return false;
+}
+
+void gc_png_profile(uint8_t *rgba, size_t count, const uint8_t *data, size_t n) {
+    png_profile(rgba, count, data, n);
+}
+
+int gc_is_linear_png(const uint8_t *p, size_t n) {
+    return p && n >= 33 && n <= 48 * 1024 * 1024 &&
+        !memcmp(p, "\x89PNG\r\n\x1a\n", 8) && !memcmp(p + 12, "IHDR", 4) &&
+        p[24] == 8 && (p[25] == 2 || p[25] == 6) && png_profile(NULL, 0, p, n);
 }

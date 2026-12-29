@@ -217,6 +217,17 @@ static GCRaster decode(const uint8_t *p, size_t n, int maximum, int index, GCAPN
     return r;
 }
 
+GCRaster gc_decode_linear_png(const uint8_t *p, size_t n, size_t maxPixels) {
+    int w, h, channels;
+    if (!gc_is_linear_png(p, n) || !stbi_info_from_memory(p, (int)n, &w, &h, &channels) ||
+        !valid_extent(w, h) || (size_t)w * h > maxPixels) return (GCRaster){0};
+    int x, y;
+    uint8_t *raw = stbi_load_from_memory(p, (int)n, &x, &y, &channels, 4);
+    if (!raw || x != w || y != h) { stbi_image_free(raw); return (GCRaster){0}; }
+    return (GCRaster){.width=w, .height=h, .pixelWidth=w, .pixelHeight=h,
+                      .orientation=1, .frameCount=1, .mime="image/png", .pixels=raw};
+}
+
 void gc_finish(GCRaster *result, const uint8_t *raw, int maximum) {
     GCRaster r = *result;
     int w = r.orientation >= 5 ? r.height : r.width;

@@ -701,3 +701,7 @@ GraphicsCoreHB 的 FontTables SPI 提供 `shapeWithVerticalEmFallback`。SVGHBTe
 1. 全范围 RGB 的 cICP 原色 1 支持传递函数 13（sRGB）和 8（线性），优先于 iCCP。其他符合结构检查的 cICP 保留原有行为，可使用 iCCP，否则抑制额外的 gAMA 校正。此处未实现 HDR 色调映射。
 2. iCCP 在解压上限内由 Little CMS 转到 sRGB，成功后不再套用指数。无法解压或建立变换时继续检查备用描述。显式 sRGB 保持原样。
 3. 对有效 gAMA 指数 G，逐通道求 (sample / 255)^(100000 / G)，再经分段 sRGB 编码，舍入到 8 位。彩色 PNG 同时提供有效 cHRM 时按其白点和原色构造 RGB 配置。其余使用每图 256 项查找表。45455 沿用 sRGB 兼容传递函数，保留 cHRM 的原色变换。缺少有效指数时不会单凭 cHRM 推断传递函数。
+
+### 线性 PNG 的滤镜输入
+
+普通 RasterDecoder.decode 继续返回预乘 sRGB8。渲染 SPI 的 isLinearPNG 与 linearPNG 复用同一套 PNG 元数据扫描和 CRC 检查，仅在静态 8 位 RGB 或 RGBA、gAMA 为 100000 且没有有效 sRGB、cICP、iCCP、cHRM 声明时保留原始直通通道。其余图片走已有色彩管理。此处沿用缺少原色声明时的 sRGB 原色假设。读取像素前检查编码长度、图像尺寸和调用方像素上限。输出 ImageResource 使用 rgba8、linearSRGB、正向布局，保留原始 Alpha，不缩放、不预乘。

@@ -20,6 +20,27 @@ public struct RasterInput: Sendable {
 }
 
 public enum RasterDecoder {
+    /// Only unambiguous static linear RGB(A)8 PNGs can bypass display conversion.
+    @_spi(Rendering) public static func isLinearPNG(_ bytes: Data) -> Bool {
+        bytes.withUnsafeBytes { gc_is_linear_png($0.bindMemory(to: UInt8.self).baseAddress, $0.count) != 0 }
+    }
+
+    /// Preserve straight color for filter channel selection, including translucent texels.
+    @_spi(Rendering) public static func linearPNG(_ bytes: Data, id: ImageID, maxPixels: Int) throws -> ImageResource? {
+        try Task.checkCancellation()
+        guard maxPixels > 0 else { return nil }
+        let raw = bytes.withUnsafeBytes {
+            gc_decode_linear_png($0.bindMemory(to: UInt8.self).baseAddress, $0.count, maxPixels)
+        }
+        guard let pixels = raw.pixels else { return nil }
+        defer { gc_release_raster(pixels) }
+        try Task.checkCancellation()
+        let w = Int(raw.pixelWidth), h = Int(raw.pixelHeight)
+        return try ImageResource(id: id, width: w, height: h, rowBytes: w * 4,
+                                 format: .rgba8, space: .linearSRGB, orientation: .up,
+                                 bytes: Array(UnsafeBufferPointer(start: pixels, count: w * h * 4)))
+    }
+
     /// Returns oriented dimensions only when maxSize is nil. Otherwise decodes
     /// the selected zero-based frame as premultiplied sRGB RGBA8, without upscaling.
     public static func decode(_ bytes: Data, mimeType: String? = nil, maxSize: Int? = nil,

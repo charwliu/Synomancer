@@ -1,6 +1,7 @@
 import XCTest
 import class GraphicsCore.RasterAnimationDecoder
-import enum GraphicsCore.RasterDecoder
+@_spi(Rendering) import enum GraphicsCore.RasterDecoder
+import struct GraphicsCore.ImageID
 import struct GraphicsCore.RGBColor
 import class GraphicsCore.RasterPixels
 
@@ -317,12 +318,19 @@ extension RasterDecoderTests {
         let data = try XCTUnwrap(Data(base64Encoded: rgba))
         XCTAssertEqual(try decode(data), alpha)
 
+        let id = try ImageID(scope: .zero, key: "map", revision: 1)
+        XCTAssertTrue(RasterDecoder.isLinearPNG(data))
+        XCTAssertNil(try RasterDecoder.linearPNG(data, id: id, maxPixels: 2))
+        let map = try XCTUnwrap(RasterDecoder.linearPNG(data, id: id, maxPixels: 3))
+        XCTAssertEqual(map.bytes, [128, 64, 1, 255, 32, 192, 255, 128, 0, 128, 16, 0])
+
         let srgb: [UInt8] = [0, 0, 0, 1, 115, 82, 71, 66, 0, 174, 206, 28, 233]
         let cicp: [UInt8] = [0, 0, 0, 4, 99, 73, 67, 80, 1, 13, 0, 1, 156, 105, 59, 50]
         for tag in [srgb, cicp] {
             for offset in [33, 49] {
                 var tagged = data
                 tagged.insert(contentsOf: tag, at: offset)
+                XCTAssertFalse(RasterDecoder.isLinearPNG(tagged))
                 XCTAssertEqual(try decode(tagged), raw)
                 tagged[offset + tag.count - 1] ^= 1
                 XCTAssertEqual(try decode(tagged), alpha)
@@ -345,12 +353,14 @@ extension RasterDecoderTests {
         let invalid: [UInt8] = [0, 0, 0, 21, 105, 67, 67, 80, 68, 101, 109, 111, 0, 0, 120, 156, 203, 203, 47, 81, 240, 116, 118, 6, 0, 10, 11, 2, 65, 131, 222, 62, 101]
         var fallback = data
         fallback.insert(contentsOf: invalid, at: 33)
+        XCTAssertFalse(RasterDecoder.isLinearPNG(fallback))
         XCTAssertEqual(try decode(fallback), alpha)
 
         // sRGB primaries with red and blue exchanged, D65 white.
         let swapped: [UInt8] = [0, 0, 0, 32, 99, 72, 82, 77, 0, 0, 122, 38, 0, 0, 128, 132, 0, 0, 58, 152, 0, 0, 23, 112, 0, 0, 117, 48, 0, 0, 234, 96, 0, 0, 250, 0, 0, 0, 128, 232, 95, 221, 109, 53]
         var alternate = data
         alternate.insert(contentsOf: swapped, at: 33)
+        XCTAssertFalse(RasterDecoder.isLinearPNG(alternate))
         XCTAssertEqual(try decode(alternate), [13, 137, 188, 255, 128, 113, 50, 128, 0, 0, 0, 0])
         alternate.replaceSubrange(85..<93, with: [0, 0, 177, 143, 11, 252, 97, 5]) // gAMA 45455
         XCTAssertEqual(try decode(alternate), [1, 64, 128, 255, 128, 96, 16, 128, 0, 0, 0, 0])

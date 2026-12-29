@@ -4,7 +4,7 @@
  */
 
 import Foundation
-import GraphicsCore
+@_spi(Rendering) import GraphicsCore
 import CSS
 import zlib
 
@@ -106,7 +106,7 @@ extension SceneBuilder {
      * @return 计入资源预算的位图或独立 SVG 文档。
      * @throws 当解码器缺失、资源不存在、Base64 无效或输入字节/像素预算超限时抛出错误。
      */
-    private func resource(_ href: String, base: String, nearest: Bool) throws -> ImageContent {
+    private func resource(_ href: String, base: String, nearest: Bool, filter: Bool) throws -> ImageContent {
         let type = embeddedType(href)
         let key: String
         let payload: String?
@@ -122,8 +122,8 @@ extension SceneBuilder {
             if key == document.source { return .vector(document) }
             payload = nil
         }
-        let cacheKey = nearest ? "nearest:" + key : key
-        if let cached = images[cacheKey] { return .raster(cached) }
+        var cacheKey = nearest ? "nearest:" + key : key
+        if !filter, let cached = images[cacheKey] { return .raster(cached) }
         if let cached = embeddedDocuments[key] { return .vector(cached) }
         let bytes: Data, revision: String
         if let payload {
@@ -135,6 +135,12 @@ extension SceneBuilder {
             bytes = input.bytes
             revision = input.revision
         }
+        // A display image and an feImage may use the same URL in either order.
+        // Share ordinary images, but keep linear filter samples in a distinct resource.
+        let linear = filter && (type == nil || type == "auto" || type == "public.png") &&
+            RasterDecoder.isLinearPNG(bytes)
+        if linear { cacheKey = "linear:" + cacheKey }
+        if let cached = images[cacheKey] { return .raster(cached) }
         guard bytes.count <= encodedRemaining, revision.utf8.count <= 4096 else { throw SVGError.limitExceeded }
         encodedRemaining -= bytes.count
         let gzip = bytes.starts(with: [31, 139])
@@ -157,9 +163,19 @@ extension SceneBuilder {
         hash.combine(bytes)
         hash.combine(revision)
         hash.combine(nearest)
+        if linear { hash.combine("linearPNG") }
         let version = UInt64(truncatingIfNeeded: hash.finalize())
         let id = try ImageID(scope: decoder.imageScope, key: type == nil ? key : "data:\(version)", revision: version)
-        let result = try decoder.decode(bytes, type: type == "auto" ? nil : type, id: id, maxPixels: remainingPixels)
+        let result: ImageResource
+        if linear {
+            guard let info = RasterDecoder.decode(bytes), max(info.size.width, info.size.height) <= 16384,
+                  info.size.width * info.size.height <= Double(remainingPixels) else { throw SVGError.limitExceeded }
+            guard let image = try RasterDecoder.linearPNG(bytes, id: id, maxPixels: remainingPixels)
+            else { throw SVGError.invalidDocument }
+            result = image
+        } else {
+            result = try decoder.decode(bytes, type: type == "auto" ? nil : type, id: id, maxPixels: remainingPixels)
+        }
         guard result.width <= remainingPixels / result.height else { throw SVGError.limitExceeded }
         remainingPixels -= result.width * result.height
         images[cacheKey] = result
@@ -172,7 +188,8 @@ extension SceneBuilder {
         let nearest = hint == "crisp-edges" || hint == "optimizespeed"
         let key = ImageNodeKey(node: node, nearest: nearest)
         if let cached = nodeImages[key] { return cached }
-        let content = try resource(href, base: document.base(for: node), nearest: nearest)
+        let content = try resource(href, base: document.base(for: node), nearest: nearest,
+                                   filter: document.nodes[node].name == "feImage")
         nodeImages[key] = content
         return content
     }

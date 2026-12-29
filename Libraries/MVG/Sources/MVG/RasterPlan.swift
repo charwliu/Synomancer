@@ -13,6 +13,7 @@ enum RasterSource: Sendable {
 struct BitmapUpload: Sendable {
     let image: RasterImage
     let tint: RGBA?
+    var floatingSRGB = false
 
     func canCopy(wide: Bool) -> Bool {
         !wide && tint == nil && !image.half && !image.straight && image.space == .sRGB
@@ -20,10 +21,11 @@ struct BitmapUpload: Sendable {
 
     func upload(to texture: any MTLTexture) throws {
         let w = image.width, h = image.height
-        let wide = texture.pixelFormat == .rgba32Float
-        let stride = w * (wide ? 16 : 4)
+        let floating = texture.pixelFormat == .rgba32Float
+        let wide = floating && !floatingSRGB
+        let stride = w * (floating ? 16 : 4)
         let area = MTLRegionMake2D(0, 0, w, h)
-        if canCopy(wide: wide) {
+        if canCopy(wide: floating) {
             image.bytes.withUnsafeBytes {
                 texture.replace(region: area, mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: image.bytesPerRow)
             }
@@ -52,7 +54,7 @@ struct BitmapUpload: Sendable {
                         pixel = try conversion.apply(pixel)
                     }
                     for c in 0..<3 { pixel[c] *= pixel.w }
-                    if wide {
+                    if floating {
                         target.storeBytes(of: pixel, toByteOffset: y * stride + 16 * x, as: SIMD4<Float>.self)
                     } else {
                         for c in 0..<4 {
@@ -214,8 +216,12 @@ struct RasterPlan: Sendable {
                                       floating: wide || preciseInput))
                 try append(tile.scene, sources: tile.inputs, aa: .area, target: id, rect: size, preciseInput: preciseInput)
             case .bitmap(let image, let tint):
+                // Keep the requested working space. Rounding linear map samples
+                // through sRGB8 before the filter decodes them shifts coordinates.
+                let floatingSRGB = !wide && preciseInput && image.space == .linearSRGB
+                let upload = BitmapUpload(image: image, tint: tint, floatingSRGB: floatingSRGB)
                 surfaces.append(.init(width: image.width, height: image.height,
-                                      upload: .init(image: image, tint: tint), floating: wide))
+                                      upload: upload, floating: wide || floatingSRGB))
             case .atlas(let page):
                 surfaces.append(.init(width: Int(page.bounds.width), height: Int(page.bounds.height), floating: wide, renderTarget: true))
                 atlases.append((page, id, surfaces.count))
