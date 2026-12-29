@@ -735,6 +735,53 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(widths, [4, 2])
     }
 
+    func testDecorationFontRelativeLengths() throws {
+        let xml = """
+        <svg width="96" height="96" font-size="32" font-family="Boxes" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="1000"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H500V0Z"/></font>
+            <text id="pair" x="40" y="80" font-size="16" text-decoration="underline"
+              text-decoration-thickness=".125rem" text-underline-offset=".25rem">A</text>
+          </defs>
+          <text x="40" y="16" font-size="16" text-decoration="underline"
+            text-decoration-thickness=".125rem" text-underline-offset=".25rem">A</text>
+          <text x="40" y="48" text-decoration="underline" text-decoration-thickness=".125em"
+            text-underline-offset=".25em"><tspan font-size="16">A</tspan></text>
+          <use href="#pair" font-size="12"/>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "bands.svg", limits: SVGLimits())
+        let drawing = try doc.scene(text: SVGHarfBuzzProvider())
+        var centers = [Double](), widths = [Double]()
+        for command in drawing.commands {
+            guard case .path(let path, let paint, _) = command,
+                  case .move(let point) = path.first, let pen = paint.style else { continue }
+            centers.append(point.y)
+            widths.append(pen.width)
+        }
+        XCTAssertEqual(centers, [24, 56, 88])
+        XCTAssertEqual(widths, [4, 4, 4])
+    }
+
+    func testNestedDecorationLengthOwners() throws {
+        let drawing = try scene("""
+        <text x="8" y="64" font-size="32" text-decoration="underline red"
+          text-decoration-thickness=".125em" text-underline-offset=".25em"><tspan
+          font-size="20" text-decoration="underline blue" text-decoration-thickness=".1em"
+          text-underline-offset=".25em"><tspan font-size="12">A</tspan></tspan></text>
+        """)
+        var centers = [Double](), widths = [Double]()
+        for command in drawing.commands {
+            guard case .path(let path, let paint, _) = command,
+                  case .move(let point) = path.first, let pen = paint.style else { continue }
+            centers.append(point.y)
+            widths.append(pen.width)
+        }
+        XCTAssertEqual(centers, [72, 69])
+        XCTAssertEqual(widths, [4, 2])
+    }
+
     func testDecorationOrderOpacityAndExpansionLimit() throws {
         let result = try scene("""
         <text x="20" y="50" text-decoration="underline line-through red" fill-opacity=".25">A</text>

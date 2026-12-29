@@ -150,10 +150,16 @@ final class TextContent {
     private var paintOwners: [Int: (fill: Int, stroke: Int)] = [:]
     private(set) var styles: [Int: CSSComputedStyle] = [:]
     private var scriptBaselines: [Int: TextBaseline.Script] = [:]
-    private var decorationOwners: [Int: [Int?]] = [:]
+    // A layer with explicit CSS color has no SVG paint owner, but still
+    // resolves relative lengths against its own declaring font.
+    private struct DecorationSource {
+        let paint: Int?
+        let em: Double
+    }
+    private var decorationOwners: [Int: [DecorationSource?]] = [:]
     /// @brief 当前遍历祖先栈上的字符定位列表。
     private var lists: [PositionList] = []
-    private var rootFontSize = 16.0
+    private(set) var rootFontSize = 16.0
     /// @brief 标记上一个输出的字符是否为可折叠空白，用于跨子元素合并连续空白并裁剪尾随空格。
     private var collapsibleSpace = false
 
@@ -174,7 +180,12 @@ final class TextContent {
         return channel == "fill" ? owners.fill : owners.stroke
     }
 
-    func decorationSources(at node: Int) -> [Int?] { decorationOwners[node] ?? [] }
+    func decorationSources(at node: Int) -> [Int?] { decorationOwners[node]?.map { $0?.paint } ?? [] }
+
+    func decorationFontSize(at node: Int, layer: Int) -> Double? {
+        guard let sources = decorationOwners[node], sources.indices.contains(layer) else { return nil }
+        return sources[layer]?.em
+    }
 
     func resolvedBaseline(_ table: TextBaselineTable?) -> TextBaselineTable? {
         guard var table, case .script(let owner) = table.baseline else { return table }
@@ -212,13 +223,6 @@ final class TextContent {
         paintOwners[id] = (style.inheritsProperty("fill") ? parentPaint?.fill ?? id : id,
                            style.inheritsProperty("stroke") ? parentPaint?.stroke ?? id : id)
         styles[id] = style
-        let source = style.decorationLayerSources
-        let parentDecorations = node.parent.flatMap { decorationOwners[$0] } ?? []
-        // Layers from outside the text subtree still use the CSS color snapshot.
-        var decorations = Array<Int?>(repeating: nil, count: max(0, source.inheritedCount - parentDecorations.count))
-        decorations += parentDecorations.prefix(source.inheritedCount)
-        if let own = source.ownUsesCurrentColor { decorations.append(own ? id : nil) }
-        decorationOwners[id] = decorations
         let referenceText: String?
         if node.name == "tref" {
             guard let value = try builder.referencedText(from: id) else { return }
@@ -280,6 +284,13 @@ final class TextContent {
         let local = lists.isEmpty ? CSSComputedStyle(values: values) : style
         let inherited = try node.languageAttribute.map { try parent.localized($0) } ?? parent
         let resolved = try local.svgTextFont(parent: inherited, inheritedSize: parentSize, context: context)
+        let source = style.decorationLayerSources
+        let parentDecorations = node.parent.flatMap { decorationOwners[$0] } ?? []
+        // Layers from outside the text subtree still use the CSS color snapshot.
+        var decorations = Array<DecorationSource?>(repeating: nil, count: max(0, source.inheritedCount - parentDecorations.count))
+        decorations += parentDecorations.prefix(source.inheritedCount)
+        if let own = source.ownUsesCurrentColor { decorations.append(DecorationSource(paint: own ? id : nil, em: resolved.size)) }
+        decorationOwners[id] = decorations
         // SVG writing-mode belongs to the text element, not individual spans.
         let font = try lists.isEmpty ? resolved.request : resolved.request.oriented(parent.orientation)
         let pathID = node.name == "textPath" ? id : path

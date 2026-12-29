@@ -552,7 +552,7 @@ extension SceneBuilder {
             }
         }
         let foreground = try decorations.isEmpty ? [] :
-            drawDecorations(decorations, layout: ink.layout, style: part.style, user: user, warp: ink.warp,
+            drawDecorations(decorations, layout: ink.layout, content: content, part: part, user: user, warp: ink.warp,
                             bindings: decorationPaints, world: world)
         if let paint {
             try drawTextPaint(ink.layout, path: ink.path, fixedStroke: ink.fixedStroke, measure: ink.measure,

@@ -10970,6 +10970,42 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testDecorationFontRelativePixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-size="32" font-family="Boxes" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="1000"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H500V0Z"/></font>
+            <text id="pair" x="40" y="80" font-size="16" text-decoration="underline"
+              text-decoration-thickness=".125rem" text-underline-offset=".25rem">A</text>
+          </defs>
+          <text x="40" y="16" font-size="16" text-decoration="underline"
+            text-decoration-thickness=".125rem" text-underline-offset=".25rem">A</text>
+          <text x="40" y="48" text-decoration="underline" text-decoration-thickness=".125em"
+            text-underline-offset=".25em"><tspan font-size="16">A</tspan></text>
+          <use href="#pair" font-size="12"/>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "decoration relative lengths")
+        // The glyph is 8x8 at 16px. The 32px root / declaring font puts
+        // a 16x4 underline eight units below each baseline.
+        var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+        for baseline in [16, 48, 80] {
+            for (rows, columns) in [((baseline - 8)..<baseline, 40..<48),
+                                    ((baseline + 6)..<(baseline + 10), 40..<56)] {
+                for y in rows {
+                    for x in columns {
+                        let i = (y * 96 + x) * 4
+                        expected[i + 2] = 128
+                        expected[i + 3] = 128
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(pixels.count, expected.count)
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testDecorationBandPixels() async throws {
         let drawing = try scene("""
         <svg version="1.1" width="112" height="64">

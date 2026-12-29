@@ -19,16 +19,18 @@ extension SceneBuilder {
      *
      * @param layers 当前文本片段生效的 CSS 文本装饰层列表。
      * @param layout 已定位的文本绘制对象与行内基线。
-     * @param style 当前文本片段的计算样式，用于求值 `fill-opacity` 与 `currentColor`。
+     * @param content 提供装饰声明处字号和根字号。
+     * @param part 当前片段及其计算样式。
      * @param user 当前视口的用户坐标尺寸。
      * @return 需叠加在字形之上的前景装饰线命令数组（`line-through`）。
      * @throws SVGError 当颜色/长度求值失败或波浪线、虚线与路径段数超出文档限制时抛出。
      * @note 定位后的字形串可能细至单个字素簇；该方法会先合并共线且首尾衔接的基线区间，避免虚线或波浪线在簇边界重置相位。
      */
     func drawDecorations(_ layers: ArraySlice<CSSTextDecoration>, layout: SVGTextLayout,
-                         style: CSSComputedStyle, user: Size2D, warp: TextWarp?,
+                         content: TextContent, part: TextPart, user: Size2D, warp: TextWarp?,
                          bindings: [Int: DecorationInk], world: Affine2D) throws -> [SVGCommand] {
         var foreground: [SVGCommand] = []
+        let style = part.style
         let alpha = try style.opacity("fill-opacity")
         let outlineFont = layout.text.fonts as? SVGOutlineFont
         var spans: [(start: Point2D, end: Point2D, size: Double)] = []
@@ -65,11 +67,13 @@ extension SceneBuilder {
             let length = hypot(d.x, d.y)
             guard length > 0 else { continue }
             let em = span.size
-            let context = try CSSLengthContext(basis: em, em: em, rem: 16, ex: em / 2, ch: em / 2, viewport: user)
             let map = Affine2D(a: d.x / length, b: d.y / length, c: -d.y / length, d: d.x / length,
                                tx: span.start.x, ty: span.start.y)
             for index in layers.indices {
                 let layer = layers[index]
+                let size = content.decorationFontSize(at: part.node, layer: index) ?? em
+                let context = try CSSLengthContext(basis: em, em: size, rem: content.rootFontSize,
+                                                   ex: size / 2, ch: size / 2, viewport: user)
                 let binding = bindings[index]
                 try Task.checkCancellation()
                 // Closed bands need font-space bounds. Plain CSS lines keep
