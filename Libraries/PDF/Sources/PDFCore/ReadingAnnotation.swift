@@ -131,6 +131,7 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     /// Stable only in this document revision and page.
     public let id: Int
     public let kind: String
+    public let noteIcon: PDFTextAnnotationIconType?
     public let bounds: CGRect
     public let contents: String?
     /// Persistent /NM identity, distinct from the revision-local index.
@@ -314,7 +315,9 @@ extension PDFReadingDocument {
             let destination = kind == "Link" ? snapshot.target(annotation) : nil
             result.append(
                 .init(
-                    id: index, kind: kind, bounds: bounds,
+                    id: index, kind: kind,
+                    noteIcon: kind == "Text" ? PDFTextAnnotationIconType(name: name(annotation, "Name") ?? "Note") : nil,
+                    bounds: bounds,
                     contents: field?.password == true ? nil : string(annotation, "Contents"),
                     identifier: string(annotation, "NM", limit: 1024), author: string(annotation, "T", limit: 4096),
                     isLocked: flags & 0x2c0 != 0 || has(annotation, "StateModel") || has(annotation, "StructParent"),

@@ -88,9 +88,9 @@ struct GeneratedAppearance {
     }
 
     init(_ item: Dict, replacement: String? = nil, checked: Bool? = nil, defaults: Dict? = nil,
-         choice: PDFChoiceField? = nil) throws {
+         choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil) throws {
         let kind = try require(name(item, "Subtype"))
-        guard (!has(item, "AP") || choice != nil || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
+        guard (!has(item, "AP") || (kind == "Text" && noteIcon != nil) || choice != nil || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
               !has(item, "Path"), !has(item, "BE"), !has(item, "Measure"),
               !has(item, "LL"), !has(item, "Cap"), !has(item, "BM") else {
             throw PDFUnsupported("custom annotation appearance")
@@ -335,12 +335,8 @@ struct GeneratedAppearance {
                 body += try path(vertices, closed: false) + (stroke ? "S\n" : "n\n")
             }
         case "Text":
-            body += try paint(tint) + "0 G 1 w \(pointString(box.origin)) \(numberString(box.width)) \(numberString(box.height)) re B\n"
-            for fraction in [0.3, 0.5, 0.7] {
-                let y = box.minY + box.height * fraction
-                body += try path([CGPoint(x: box.minX + box.width * 0.2, y: y),
-                                  CGPoint(x: box.maxX - box.width * 0.2, y: y)], closed: false) + "S\n"
-            }
+            let icon = noteIcon ?? PDFTextAnnotationIconType(name: name(item, "Name") ?? "Note") ?? .note
+            body += try paint(tint) + icon.appearance(in: box)
         case "Highlight", "Underline", "StrikeOut", "Squiggly":
             let quads = try points(list(item, "QuadPoints"), minimum: 4)
             guard quads.count.isMultiple(of: 4), !tint.isEmpty else { throw PDFUnsupported("markup") }

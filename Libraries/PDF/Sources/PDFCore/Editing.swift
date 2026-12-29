@@ -66,6 +66,7 @@ public struct PDFEdit: Sendable {
     let page: Int
     let action: PDFPageEdit
     // A comment and translation must replace the same Annots slot atomically.
+    @_spi(PDFRendering) public var noteIcon: PDFTextAnnotationIconType?
     var commentTranslation: CGSize?
     var redraw: PDFSnapshotAnnotation?
     var linkPatch = PDFLinkPatch()
@@ -149,7 +150,7 @@ struct AnnotationWriter {
     func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil,
               reply: (parent: PDFObjectReference, author: String, popup: PDFObjectReference)? = nil,
               replacing: (ref: PDFObjectReference, fields: PDFDictionary, subtype: String)? = nil,
-              preserveMetadata: Bool = false, metadata: [String: Data] = [:]) throws -> Data {
+              noteIcon: PDFTextAnnotationIconType? = nil, preserveMetadata: Bool = false, metadata: [String: Data] = [:]) throws -> Data {
         var quadPoints: Data?
         var inkList: Data?
         var lineFields: (points: String, ends: String)?
@@ -347,12 +348,9 @@ struct AnnotationWriter {
             color = tint
             let center = try convert(p)
             bounds = snapshot?.bounds ?? CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)
-            extra = try "/Name /Note /Contents \(stringToken(text))"
-            body = try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re f 0 G 1 w "
-            for y in [-4.0, 0, 4] {
-                let a = CGPoint(x: center.x - 5, y: center.y + y)
-                body += try "\(pointString(a)) m \(pointString(CGPoint(x:center.x+5,y:a.y))) l S "
-            }
+            let icon = snapshot?.noteIcon ?? noteIcon ?? .note
+            extra = try "/Name \(icon.token) /Contents \(stringToken(text))"
+            body = try icon.appearance(in: bounds)
         default: throw PDFUnsupported("not an annotation")
         }
         guard [color.r, color.g, color.b].allSatisfy({ (0...1).contains($0) }) else {
@@ -392,7 +390,7 @@ struct AnnotationWriter {
         let annotation = try replacing?.ref ?? store.allocate()
         if preserveMetadata {
             guard let replacing, replacing.subtype == kind, let snapshot,
-                  quadPoints != nil || inkList != nil || lineFields != nil || kind == "Square" || kind == "Circle" else {
+                  quadPoints != nil || inkList != nil || lineFields != nil || kind == "Square" || kind == "Circle" || kind == "Text" else {
                 throw PDFUnsupported("annotation redraw type")
             }
             // Keep the cloned discussion references, identifier, author and unknown extension keys.
@@ -403,6 +401,7 @@ struct AnnotationWriter {
                 "AP": Data("<< /N \(appearance.token) >>".utf8), "P": Data(page.token.utf8)
             ]
             for (key, value) in metadata { patch[key] = value }
+            if kind == "Text" { patch["Name"] = Data(snapshot.noteIcon.token.utf8) }
             if let quadPoints { patch["QuadPoints"] = quadPoints }
             if let inkList { patch["InkList"] = inkList }
             if let lineFields {
@@ -816,7 +815,16 @@ public actor PDFEditingDocument {
                             }
                             changes["AP"] = try writer.updatedStamp(nativeStamp, text: text)
                         }
-                        if subtype == "FreeText", annotation["SynomancerText"] == nil || annotation["SynomancerTextStyle"] != nil {
+                        if let icon = edit.noteIcon {
+                            var item: Dict?
+                            guard subtype == "Text", visible, annotation["AS"] == nil, annotation["Rotate"] == nil,
+                                  let native, CGPDFArrayGetDictionary(native, i, &item), let item else {
+                                throw PDFUnsupported("note icon update")
+                            }
+                            let appearance = try GeneratedAppearance(item, noteIcon: icon).write(to: store)
+                            changes["Name"] = Data(icon.token.utf8)
+                            changes["AP"] = Data("<< /N \(appearance.token) >>".utf8)
+                        } else if subtype == "FreeText", annotation["SynomancerText"] == nil || annotation["SynomancerTextStyle"] != nil {
                             var item: Dict?
                             guard annotation["RC"] == nil, let native, CGPDFArrayGetDictionary(native, i, &item), let item
                             else { throw PDFUnsupported("styled text metadata") }
@@ -850,7 +858,9 @@ public actor PDFEditingDocument {
                     } else {
                         entries[i] = nil
                     }
-                default: entries.append(try writer.make(edit.action, crop: CGRect(origin: .zero, size: geometry.size)))
+                default:
+                    entries.append(try writer.make(edit.action, crop: CGRect(origin: .zero, size: geometry.size),
+                                                   noteIcon: edit.noteIcon))
                 }
             }
             let kept = entries.compactMap { $0 }

@@ -14,6 +14,7 @@ import struct PDFCore.PDFTextBoxStyle
 import struct PDFCore.PDFInkColor
 import enum PDFCore.PDFPageEdit
 import enum PDFCore.PDFMarkupStyle
+import enum PDFCore.PDFTextAnnotationIconType
 
 #if os(macOS)
 typealias AnnotationColor = NSColor
@@ -1005,8 +1006,8 @@ enum ReaderPDFAnnotations {
         case .highlight, .underline, .strikeOut, .squiggly:
             if hasPDFArray("QuadPoints", in: dictionary) { mark.quadrilateralPoints = pdfPoints("QuadPoints", in: dictionary) }
         case .note:
-            let icons = ["Comment", "Key", "Note", "Help", "NewParagraph", "Paragraph", "Insert"]
-            style.noteIcon = icons.firstIndex(of: pdfName("Name", in: dictionary) ?? "Note") ?? 2
+            let icon = PDFCore.PDFTextAnnotationIconType(name: pdfName("Name", in: dictionary) ?? "Note")
+            style.noteIcon = (icon ?? .note).rawValue
         case .ink:
             mark.paths = rawInkPaths(in: bounds, dictionary: dictionary).flatMap {
                 normalizedInkPaths($0, in: bounds, lineWidth: style.lineWidth ?? 1, recoversOutsideBounds: true)
@@ -1358,7 +1359,12 @@ enum ReaderPDFAnnotations {
         mark.nativeStyle = nil
         mark.nativeStampName = nil
         mark.nativeStampSignature = nil
-        return try independentSnapshot(mark, page: page)
+        var snapshot = try independentSnapshot(mark, page: page)
+        if source.kind == .note, let raw = source.nativeStyle?.noteIcon,
+           let icon = PDFCore.PDFTextAnnotationIconType(rawValue: raw) {
+            snapshot?.noteIcon = icon
+        }
+        return snapshot
     }
 
     /// Describe library marks without constructing PDFKit pages or annotations.

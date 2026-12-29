@@ -48,6 +48,11 @@ import PDFCore
             } catch ReaderPDFAnnotationChanges.Failure.conflict {}
             let manifest = marks.map { ReaderPDFEmbeddedAnnotation(id: $0.id, pageID: pages[$0.pageIndex], version: version) }
             let number = marks[1].pageIndex + 1
+            var importedNote = marks[1]
+            importedNote.nativeStyle = ReaderPDFAnnotationStyle(displayed: true, printed: true,
+                                                               noteIcon: PDFTextAnnotationIconType.help.rawValue)
+            let rebuilt = try ReaderPDFAnnotations.rebuiltSnapshot(importedNote, page: number)
+            precondition(rebuilt?.noteIcon == .help)
             let unchanged = try compare(catalog, entries: manifest, marks: marks)
             precondition(unchanged.isEmpty)
             do {

@@ -76,6 +76,7 @@ public struct PDFAnnotationKey: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let contents = Self(rawValue: "/Contents")
+    public static let iconName = Self(rawValue: "/Name")
     public static let flags = Self(rawValue: "/F")
     public static let textLabel = Self(rawValue: "/T")
     public static let date = Self(rawValue: "/M")
@@ -85,6 +86,8 @@ public final class PDFAnnotation {
     public fileprivate(set) weak var page: PDFPage?
     public let type: String?
     public var contents: String?
+    public var iconType: PDFTextAnnotationIconType = .note
+    fileprivate var originalIcon: PDFTextAnnotationIconType = .note
     public var modificationDate: Date?
     // /T is the field name on widgets, not the name of the reviewer.
     public var userName: String? {
@@ -330,6 +333,11 @@ public final class PDFAnnotation {
     public init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]?) {
         self.bounds = bounds
         type = String(subtype.rawValue.drop(while: { $0 == "/" }))
+        if type == "Text" {
+            let value = properties?[PDFAnnotationKey.iconName] ?? properties?["/Name"]
+            let token = (value as? PDFAnnotationTextIconType)?.rawValue ?? (value as? String)
+            iconType = token.flatMap(PDFTextAnnotationIconType.init(name:)) ?? .note
+        }
         if isShape || type == "Ink" { border = PDFBorder() }
         if type == "Line" {
             startPoint = CGPoint(x: 0.5, y: 0.5)
@@ -344,7 +352,7 @@ public final class PDFAnnotation {
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
     }
 
-    private static func shapeColor(_ item: Dict, key: String, alpha: CGFloat) throws -> PDFAnnotationColor? {
+    fileprivate static func shapeColor(_ item: Dict, key: String, alpha: CGFloat) throws -> PDFAnnotationColor? {
         guard has(item, key) else { return nil }
         let array = try require(list(item, key))
         let count = CGPDFArrayGetCount(array)
@@ -406,11 +414,15 @@ public final class PDFAnnotation {
             default: throw PDFUnsupported("annotation subtype")
             }
         }
-        if let originalOpacity, components[3] == 1 { alpha = originalOpacity }
+        if type != "Text", let originalOpacity, components[3] == 1 { alpha = originalOpacity }
         var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
         result.annotationFlags = annotationFlags
         result.omitAuthor = userName == nil
+        if type == "Text" {
+            result.noteIcon = iconType
+            result.keepStrokeColor = original?.color == color
+        }
         if type == "Line" { result.lineEnds = (startLineStyle, endLineStyle) }
         if type == "Ink" || isShape {
             result.stroke = stroke ?? AnnotationStroke(width: 1, dash: [])
@@ -629,6 +641,12 @@ extension PDFPage {
                 }
             }
             mark.supportsRedraw = PDFMarkupStyle(rawValue: kind) != nil || kind == "Square" || kind == "Circle"
+            if kind == "Text" {
+                let icon = PDFTextAnnotationIconType(name: name(item, "Name") ?? "Note")
+                mark.iconType = icon ?? .note
+                mark.originalIcon = mark.iconType
+                mark.supportsRedraw = icon != nil
+            }
             if kind == "Line" {
                 do { try mark.loadLine(item) }
                 catch is PDFUnsupported { mark.supportsRedraw = false }
@@ -663,6 +681,12 @@ extension PDFPage {
             if mark.isShape {
                 do { try mark.loadShapeColors(item) }
                 catch is PDFUnsupported { mark.supportsRedraw = false }
+            } else if kind == "Text" {
+                let opacity = mark.originalOpacity ?? 1
+                do {
+                    mark.color = try PDFAnnotation.shapeColor(item, key: "C", alpha: opacity)
+                        ?? PDFAnnotationColor(red: 1, green: 0.84, blue: 0, alpha: opacity)
+                } catch is PDFUnsupported { mark.supportsRedraw = false }
             } else if let rgb = try? numbers(list(item, "C"), 3) {
                 var alpha: CGFloat = 1
                 if kind == "Link" { CGPDFDictionaryGetNumber(item, "CA", &alpha) }
@@ -781,9 +805,11 @@ extension PDFPage {
                     translation = CGSize(width: transform.a * dx + transform.c * dy,
                                          height: transform.b * dx + transform.d * dy)
                 }
-                if original.contents != mark.contents {
+                let icon = mark.type == "Text" && mark.iconType != mark.originalIcon ? mark.iconType : nil
+                if original.contents != mark.contents || icon != nil {
                     var edit = PDFEdit(page: index + 1, action: .comment(index: original.index, text: mark.contents ?? ""))
                     edit.metadata = metadata
+                    edit.noteIcon = icon
                     edit.commentTranslation = translation
                     edits.append(edit)
                 } else if let translation {

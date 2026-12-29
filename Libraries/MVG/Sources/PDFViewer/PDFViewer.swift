@@ -294,6 +294,7 @@ private struct ViewerScroll: Equatable {
     @State private var exporting = false
     @State private var importingFile = false
     @State private var replyDraft: String?
+    @State private var noteIcon: PDFTextAnnotationIconType?
     @State private var stampTarget: (revision: UUID, page: Int, signature: Bool)?
     private enum ImportKind {
         case image(signature: Bool)
@@ -1094,7 +1095,20 @@ private struct ViewerScroll: Equatable {
         }
     }
 
+    private func iconPicker(_ initial: PDFTextAnnotationIconType) -> some View {
+        Picker("Note icon", selection: Binding(get: { noteIcon ?? initial }, set: { noteIcon = $0 == initial ? nil : $0 })) {
+            Text("Comment").tag(PDFTextAnnotationIconType.comment)
+            Text("Key").tag(PDFTextAnnotationIconType.key)
+            Text("Note").tag(PDFTextAnnotationIconType.note)
+            Text("Help").tag(PDFTextAnnotationIconType.help)
+            Text("New paragraph").tag(PDFTextAnnotationIconType.newParagraph)
+            Text("Paragraph").tag(PDFTextAnnotationIconType.paragraph)
+            Text("Insert").tag(PDFTextAnnotationIconType.insert)
+        }.pickerStyle(.menu)
+    }
+
     private func closeNote() {
+        noteIcon = nil
         replyDraft = nil
         model.active = nil
         model.note = nil
@@ -1156,6 +1170,7 @@ private struct ViewerScroll: Equatable {
                                    || (replyDraft ?? "").utf8.count > 32768)
                     }
                 } else if item.supportsEditing, model.current?.canEditPages == true {
+                    if let icon = item.noteIcon { iconPicker(icon) }
                     TextEditor(text: $model.draft).frame(minHeight: 100)
                     HStack {
                         Button("Delete", role: .destructive) {
@@ -1163,9 +1178,11 @@ private struct ViewerScroll: Equatable {
                             closeNote()
                         }
                         Spacer()
-                        Button("Reply") { replyDraft = "" }.disabled(model.draft != (item.contents ?? ""))
+                        Button("Reply") { replyDraft = "" }.disabled(noteIcon != nil || model.draft != (item.contents ?? ""))
                         Button("Update") {
-                            model.edit([.init(page: page, action: .comment(index: item.id, text: model.draft))])
+                            var edit = PDFEdit(page: page, action: .comment(index: item.id, text: model.draft))
+                            if item.noteIcon != nil { edit.noteIcon = noteIcon }
+                            model.edit([edit])
                             closeNote()
                         }
                     }
@@ -1199,9 +1216,12 @@ private struct ViewerScroll: Equatable {
                 ViewerTextBox(model: model, page: page, box: box, size: revision.sizes[page - 1], close: closeNote)
             } else if let (page, point) = model.note {
                 Text("Note").font(.headline)
+                iconPicker(.note)
                 TextEditor(text: $model.draft).frame(minHeight: 100)
                 Button("Add") {
-                    model.edit([.init(page: page, action: .note(at: point, text: model.draft, color: .yellow))])
+                    var edit = PDFEdit(page: page, action: .note(at: point, text: model.draft, color: .yellow))
+                    edit.noteIcon = noteIcon
+                    model.edit([edit])
                     closeNote()
                 }.disabled(model.draft.isEmpty)
             }
