@@ -1963,6 +1963,40 @@ extension ResvgSuiteTests {
 
     // Additional checks only. The unmodified full PNG comparison still includes
     // the overlay and labels, and uses the same acceptance thresholds.
+    private func checkW3CDashCoverage(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C dash size") }
+        // Scale 1.8 gives an exact grid of tenths. Count covered intervals
+        // without reusing the stroke expander or its phase normalization.
+        var peak = [0, 0, 0, 0]
+        for x in 36..<360 {
+            var odd = 0, even = 0
+            for t in 0..<10 {
+                let pos = 10 * (x - 36) + t
+                let u = pos % 432
+                if u < 90 || (126..<216).contains(u) || (306..<342).contains(u) { odd += 1 }
+                if pos % 72 < 36 { even += 1 }
+            }
+            let a = Double(odd) / 10, b = Double(even) / 10
+            for y in 27..<171 {
+                let blue: Double, alpha: Double
+                switch y {
+                case 27..<45, 63..<81: (blue, alpha) = (0, 1)
+                case 99..<117: (blue, alpha) = (a, a + a * (1 - a))
+                case 90..<126: (blue, alpha) = (0, a)
+                case 135..<153: (blue, alpha) = (0, b)
+                case 153..<171: (blue, alpha) = (1 - b, 1 - b)
+                default: (blue, alpha) = (0, 0)
+                }
+                for (c, expected) in [0, 0, blue, alpha].enumerated() {
+                    let value = pixels[4 * (480 * y + x) + c]
+                    peak[c] = max(peak[c], abs(Int(value) - Int((255 * expected).rounded())))
+                }
+            }
+        }
+        print("W3C dash coverage RGBA peak=\(peak)")
+        XCTAssertLessThanOrEqual(peak.max()!, 1)
+    }
+
     private func checkW3CDistantLights(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C lighting size") }
         // Work in a frame whose positive x axis faces the light. Integrate
@@ -2378,6 +2412,7 @@ extension ResvgSuiteTests {
             if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
+            if name == "painting-stroke-06-t.svg" { checkW3CDashCoverage(bytes) }
             if name == "filters-light-02-f.svg" { checkW3CDistantLights(bytes) }
             if name == "filters-turb-01-f.svg" { checkW3CTurbulenceOctaves(bytes) }
             if name == "filters-turb-02-f.svg" { checkW3CTurbulenceSeeds(bytes) }

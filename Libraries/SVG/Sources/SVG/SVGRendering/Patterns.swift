@@ -123,7 +123,7 @@ extension SceneBuilder {
         }
         let paint = try style.svgPaint(in: space, resolver: gradients,
                                        patterns: patterns, context: output.context, world: world,
-                                       dashFontContext: dashFontContext(id, style: style, user: user))
+                                       dashLength: dashResolver(id, style: style, user: user))
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let markers = try ["marker-start", "marker-mid", "marker-end"].map { try reference(style[$0]?.tokens, "marker") }
         let marked = markers.contains { $0 != nil }

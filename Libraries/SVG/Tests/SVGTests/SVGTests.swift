@@ -143,6 +143,27 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(styles[2].dash, [2, 1])
     }
 
+    func testDashUnitsInNestedViewport() throws {
+        let drawing = try document("""
+        <svg width="200" height="100" stroke="red" font-size="10">
+          <svg width="100" height="100" viewBox="0 0 50 50">
+            <g font-size="12" stroke-dasharray="calc(0.5em + 2vw) 10%" stroke-dashoffset="-1vh">
+              <path d="M0 10H50" font-size="20"/>
+            </g>
+            <path d="M0 30H50" writing-mode="vertical-rl" stroke-dasharray="10vi 2.5vb" stroke-dashoffset="1vb"/>
+          </svg>
+        </svg>
+        """).scene()
+        let strokes = paths(drawing)
+        XCTAssertEqual(strokes.count, 2)
+        let first = try XCTUnwrap(strokes.first?.paint.style)
+        let last = try XCTUnwrap(strokes.last?.paint.style)
+        XCTAssertEqual(first.dash, [10, 5])
+        XCTAssertEqual(first.phase, 14)
+        XCTAssertEqual(last.dash, [10, 5])
+        XCTAssertEqual(last.phase, 2)
+    }
+
     func testCircleAndEllipseStrokeUseSVGStartPointAndDeclaredDashFont() throws {
         let drawing = try document("""
         <svg width="200" height="100" fill="none" stroke="green" font-size="10">

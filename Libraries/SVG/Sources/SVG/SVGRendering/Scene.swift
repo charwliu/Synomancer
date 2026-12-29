@@ -1488,21 +1488,26 @@ final class SceneBuilder {
         return styles
     }
 
-    func dashFontContext(_ id: Int, style: CSSComputedStyle, user: Size2D,
-                         inlineStyles: [Int: CSSComputedStyle] = [:]) -> (String, Set<String>, Double) throws -> CSSLengthContext {
+    func dashResolver(_ id: Int, style: CSSComputedStyle, user: Size2D,
+                      inlineStyles: [Int: CSSComputedStyle] = [:]) -> (String?, String) throws -> Double {
         var ancestry: [CSSComputedStyle]?
         var measurements: [Int: ShapeFontLengths] = [:]
-        return { property, units, basis in
-            let styles = try ancestry ?? self.fontStyles(id, style: style, usingSceneAncestry: true, inlineStyles: inlineStyles)
-            ancestry = styles
-            // Inherited computed lengths retain the declaring element's
-            // font metrics. Percentages still use the receiving viewport.
-            var owner = styles.count - 1
-            while owner > 0, styles[owner].inheritsProperty(property) { owner -= 1 }
-            let lengths = try measurements[owner] ?? ShapeFontLengths(styles: Array(styles[...owner]),
-                viewport: self.viewport.size, shaper: self.text as? any SVGTextShaper)
-            measurements[owner] = lengths
-            return try lengths.context(for: units, basis: basis, viewport: user)
+        // Percentages follow the local normalized diagonal. CSS viewport
+        // units use the initial viewport even inside a nested viewBox.
+        let viewport = self.viewport.size
+        let vertical = style.verticalViewportInlineAxis
+        return { token, property in
+            try svgLength(token, basis: user.diagonal, viewport: viewport, verticalInlineAxis: vertical) { units, basis in
+                let styles = try ancestry ?? self.fontStyles(id, style: style, usingSceneAncestry: true, inlineStyles: inlineStyles)
+                ancestry = styles
+                // Inherited font units retain the declaring element's metrics.
+                var owner = styles.count - 1
+                while owner > 0, styles[owner].inheritsProperty(property) { owner -= 1 }
+                let lengths = try measurements[owner] ?? ShapeFontLengths(styles: Array(styles[...owner]),
+                    viewport: viewport, shaper: self.text as? any SVGTextShaper)
+                measurements[owner] = lengths
+                return try lengths.context(for: units, basis: basis, viewport: viewport, verticalInlineAxis: vertical)
+            }
         }
     }
 }

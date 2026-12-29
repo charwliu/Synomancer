@@ -139,13 +139,13 @@ extension CSSComputedStyle {
      */
     func svgPaint(in space: EffectSpace, resolver: GradientResolver,
                   patterns: [String: PaintBinding], context: MarkerContext?, world: Affine2D,
-                  dashFontContext: @escaping (String, Set<String>, Double) throws -> CSSLengthContext) throws -> Paint? {
+                  dashLength: @escaping (String?, String) throws -> Double) throws -> Paint? {
         let user = space.user
         let fill = try paintBrush("fill", in: space, resolver: resolver,
                                   pattern: patterns["fill"], context: context, world: world)
         var stroke = try paintBrush("stroke", in: space, resolver: resolver,
                                     pattern: patterns["stroke"], context: context, world: world)
-        let style = try stroke == nil ? nil : svgStrokeStyle(user: user, dashFontContext: dashFontContext)
+        let style = try stroke == nil ? nil : svgStrokeStyle(user: user, dashLength: dashLength)
         if style == nil { stroke = nil }
         guard fill != nil || stroke != nil else { return nil }
         let rule: FillRule = paintToken("fill-rule")?.lowercased() == "evenodd" ? .evenOdd : .nonZero
@@ -154,7 +154,7 @@ extension CSSComputedStyle {
 
     // The stroke box includes the full undashed outline. Resolve its pen without
     // binding paints or resolving font-dependent dash lengths a second time.
-    func svgStrokeStyle(user: Size2D, dashFontContext: ((String, Set<String>, Double) throws -> CSSLengthContext)? = nil) throws -> StrokeStyle? {
+    func svgStrokeStyle(user: Size2D, dashLength: ((String?, String) throws -> Double)? = nil) throws -> StrokeStyle? {
         let width = try svgLength(self["stroke-width"]?.tokens, basis: user.diagonal, viewport: user, fallback: 1)
         guard width > 0 else { return nil }
         let caps: [String: LineCap] = ["butt": .butt, "round": .round, "square": .square]
@@ -170,18 +170,13 @@ extension CSSComputedStyle {
         }
         var dash: [Double] = []
         var phase = 0.0
-        if let dashFontContext {
-            func dashLength(_ token: String?, property: String) throws -> Double {
-                try svgLength(token, basis: user.diagonal, viewport: user) { units, basis in
-                    try dashFontContext(property, units, basis)
-                }
-            }
+        if let dashLength {
             if let raw = self["stroke-dasharray"]?.tokens, let tokens = CSSSyntax.svgDashValues(raw) {
                 guard tokens.count <= 4096 else { throw SVGError.limitExceeded }
-                dash = try tokens.map { try dashLength(String($0), property: "stroke-dasharray") }
+                dash = try tokens.map { try dashLength(String($0), "stroke-dasharray") }
                 if dash.contains(where: { $0 < 0 }) || dash.allSatisfy({ $0 == 0 }) { dash = [] }
             }
-            phase = try dashLength(self["stroke-dashoffset"]?.tokens, property: "stroke-dashoffset")
+            phase = try dashLength(self["stroke-dashoffset"]?.tokens, "stroke-dashoffset")
         }
         return try StrokeStyle(width: width, outlineJoin: outlineJoin, join: join, startCap: cap, endCap: cap,
                                miterLimit: max(1, miter), dash: dash, phase: phase)

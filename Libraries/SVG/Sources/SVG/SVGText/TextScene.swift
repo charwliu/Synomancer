@@ -445,8 +445,8 @@ extension SceneBuilder {
         }
         guard let paint = try part.style.svgPaint(in: space, resolver: gradients, patterns: patterns,
                                                   context: output.context, world: world,
-                                                  dashFontContext: dashFontContext(part.node, style: part.style, user: user,
-                                                                                  inlineStyles: content.styles)) else { return }
+                                                  dashLength: dashResolver(part.node, style: part.style, user: user,
+                                                                           inlineStyles: content.styles)) else { return }
         let commandStart = output.commands.count
         let groupIndex = try part.node == root || insideOwnGroup ? nil : reserveGroup(part.style)
         let start = output.regions.count
