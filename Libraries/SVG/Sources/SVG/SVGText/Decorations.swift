@@ -7,6 +7,12 @@ import Foundation
 import CSS
 import GraphicsCore
 
+enum DecorationInk {
+    case brush(Brush?, fromFont: Bool)
+    case band(Paint)
+    case tile(PatternTile, Double)
+}
+
 extension SceneBuilder {
     /**
      * @brief 为已塑形的文本绘制对象绘制 CSS 文本装饰线，并将下划线/上划线写入背景命令流、返回前景删除线命令。
@@ -19,11 +25,12 @@ extension SceneBuilder {
      * @throws SVGError 当颜色/长度求值失败或波浪线、虚线与路径段数超出文档限制时抛出。
      * @note 定位后的字形串可能细至单个字素簇；该方法会先合并共线且首尾衔接的基线区间，避免虚线或波浪线在簇边界重置相位。
      */
-    func drawDecorations(_ layers: [CSSTextDecoration], layout: SVGTextLayout,
+    func drawDecorations(_ layers: ArraySlice<CSSTextDecoration>, layout: SVGTextLayout,
                          style: CSSComputedStyle, user: Size2D, warp: TextWarp?,
-                         bindings: [Int: (paint: PaintBinding, opacity: Double)], world: Affine2D) throws -> [SVGCommand] {
+                         bindings: [Int: DecorationInk], world: Affine2D) throws -> [SVGCommand] {
         var foreground: [SVGCommand] = []
         let alpha = try style.opacity("fill-opacity")
+        let outlineFont = layout.text.fonts as? SVGOutlineFont
         var spans: [(start: Point2D, end: Point2D, size: Double)] = []
         var baselines = layout.uprightBaselines.makeIterator()
         for (index, run) in layout.text.runs.enumerated() {
@@ -61,16 +68,27 @@ extension SceneBuilder {
             let context = try CSSLengthContext(basis: em, em: em, rem: 16, ex: em / 2, ch: em / 2, viewport: user)
             let map = Affine2D(a: d.x / length, b: d.y / length, c: -d.y / length, d: d.x / length,
                                tx: span.start.x, ty: span.start.y)
-            for (index, layer) in layers.enumerated() {
-                try Task.checkCancellation()
+            for index in layers.indices {
+                let layer = layers[index]
                 let binding = bindings[index]
-                let brush: Brush
-                switch binding?.paint {
-                case .tile?: brush = try .color(white())
-                case .brush(let resolved)?:
+                try Task.checkCancellation()
+                // Closed bands need font-space bounds. Plain CSS lines keep
+                // the automatic pen metrics unless the owner requests from-font.
+                let face: SVGOutlineFont?
+                let brush: Brush?
+                switch binding {
+                case .band?:
+                    face = outlineFont
+                    brush = nil
+                case .tile?:
+                    face = nil
+                    brush = try .color(white())
+                case .brush(let resolved, let fromFont)?:
                     guard let resolved else { continue }
+                    face = fromFont ? outlineFont : nil
                     brush = resolved
                 case nil:
+                    face = nil
                     let color: ColorValue
                     switch layer.color {
                     case .currentColor: color = try style.paintColor("currentColor")
@@ -78,11 +96,35 @@ extension SceneBuilder {
                     }
                     brush = try .color(color.scaledAlpha(alpha))
                 }
-                let width = try layer.thickness?.resolve(in: context) ?? em / 16
-                guard width > 0 else { continue }
-                let offset = try layer.offset?.resolve(in: context) ?? em / 8
                 for line in [CSSDecorationLine.underline, .overline, .lineThrough] where layer.lines.contains(line) {
-                    let y = line == .underline ? offset : line == .overline ? -0.8 * em : -0.3 * em
+                    let thickness = line == .underline ? face?.underlineThickness :
+                        (line == .lineThrough ? face?.strikeThickness : nil)
+                    let width = try layer.thickness?.resolve(in: context) ?? em * (thickness ?? 1.0 / 16)
+                    guard width > 0 else { continue }
+                    let y: Double
+                    switch line {
+                    case .underline:
+                        let fallback = face?.underlineOffset.map { $0 * em } ?? (face == nil ? em / 8 : width / 2)
+                        y = try layer.offset?.resolve(in: context) ?? fallback
+                    case .overline: y = -0.8 * em
+                    case .lineThrough: y = (face?.strikeOffset ?? -0.3) * em
+                    }
+                    if case .band(let paint)? = binding {
+                        // A stroked decoration has an interior and an outline.
+                        // Stroke the closed perimeter, not the baseline itself.
+                        guard segments >= 5 else { throw SVGError.limitExceeded }
+                        segments -= 5
+                        let top = y - width / 2, bottom = y + width / 2
+                        let band: [PathElement2D] = [.move(.init(0, top)), .line(.init(length, top)),
+                            .line(.init(length, bottom)), .line(.init(0, bottom)), .close]
+                        let projected = band.map { $0.mapped(map) }
+                        let drawn = try warp?.path(projected, remaining: &segments) ?? projected
+                        let command = SVGCommand.path(drawn, paint: paint, nonScalingStroke: false)
+                        if line == .lineThrough { foreground.append(command) }
+                        else { output.commands.append(command) }
+                        continue
+                    }
+                    guard let brush else { continue }
                     var path: [PathElement2D] = [.move(.init(0, y))]
                     var dash: [Double] = []
                     var cap = LineCap.butt
@@ -115,9 +157,9 @@ extension SceneBuilder {
                     let linePath = path.map { $0.mapped(map) }
                     let drawn = try warp?.path(linePath, remaining: &segments) ?? linePath
                     let commands: [SVGCommand]
-                    if let binding, case .tile(let tile) = binding.paint {
+                    if case .tile(let tile, let opacity)? = binding {
                         let measure = try PathMeasure(drawn, tolerance: 0.05)
-                        commands = try patternCommands(tile, path: drawn, paint: paint, fixed: false, opacity: binding.opacity,
+                        commands = try patternCommands(tile, path: drawn, paint: paint, fixed: false, opacity: opacity,
                                                        space: EffectSpace(bounds: measure.bounds,
                                                                           viewport: .init(origin: .zero, size: user)),
                                                        world: world, paintArea: measure.strokeBounds(stroke))

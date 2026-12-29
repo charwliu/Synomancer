@@ -2507,6 +2507,39 @@ extension ResvgSuiteTests {
         return Data(xml.utf8)
     }
 
+    private func checkDecorationScene(_ scene: SVGScene) {
+        var hits = [Int]()
+        for command in scene.commands {
+            guard case .path(let path, let paint, _) = command, paint.style?.width == 0.5, path.count >= 2,
+                  case .move(let start) = path.first, case .line(let end) = path[1],
+                  case .color(let fill) = paint.fill, case .color(let stroke) = paint.stroke else { continue }
+            XCTAssertEqual(path.count, 5)
+            guard case .close = path.last else { return XCTFail("open decoration") }
+            for x in [93, 151, 207, 333] where abs(start.y - 275) < 0.001
+                && start.x < Double(x) && end.x > Double(x) {
+                hits.append(x)
+                XCTAssertEqual(fill.channels, x == 207 ? .init(1, 1, 0, 1) : .init(0, 0, 1, 1))
+                XCTAssertEqual(stroke.channels, .init(0, x == 207 ? 136.0 / 255 : 128.0 / 255, 0, 1))
+            }
+        }
+        XCTAssertEqual(hits, [93, 151, 207, 333])
+    }
+
+    private func checkDecorationPixels(_ pixels: [UInt8]) {
+        // Sample away from glyphs. A 1.2-unit band with a centred 0.5-unit
+        // pen covers 0.2 and 0.45 of the second pixel row respectively.
+        for (x, y) in [(143, 206), (93, 276), (151, 276), (207, 276), (333, 276)] {
+            let green = x == 207 ? 136.0 : 128.0
+            let f = 255.0 * 0.2 * (1 - 0.45)
+            let expected = [x == 207 ? f : 0, green * 0.45 + (x == 207 ? f : 0),
+                            x == 207 ? 0 : f, 255 * 0.45 + f]
+            for c in 0..<4 {
+                let value = Int(pixels[(480 * y + x) * 4 + c])
+                XCTAssertLessThanOrEqual(abs(value - Int(expected[c].rounded())), 1, "band \(x),\(y) c\(c) = \(value)")
+            }
+        }
+    }
+
     private func checkTextOpacityScene(_ scene: SVGScene) throws {
         var groups = [Double](), rows = Set<Int>()
         for command in scene.commands {
@@ -2634,6 +2667,7 @@ extension ResvgSuiteTests {
                 continue
             }
             XCTAssertFalse(scene.commands.isEmpty, name)
+            if name == "text-deco-01-b.svg" { checkDecorationScene(scene) }
             if name == "text-text-08-b.svg" { try checkTextOpacityScene(scene) }
             if name.hasPrefix("text-") { try checkW3CText(scene, name: name) }
             if name == "shapes-polyline-02-t.svg" || name == "shapes-polygon-02-t.svg" {
@@ -2699,6 +2733,7 @@ extension ResvgSuiteTests {
                 try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
             }
+            if name == "text-deco-01-b.svg" { checkDecorationPixels(bytes) }
             if name == "text-text-08-b.svg" {
                 try await checkTextOpacityPixels(bytes, scene: scene, text: text, renderer: renderer)
             }

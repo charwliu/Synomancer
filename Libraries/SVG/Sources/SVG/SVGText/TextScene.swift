@@ -435,50 +435,59 @@ extension SceneBuilder {
         }
         let space = EffectSpace(bounds: ink.measure.bounds, viewport: viewport)
         let user = space.user
-        let length = strokeLengthResolver(part.node, style: part.style, user: user, inlineStyles: content.styles)
-        let width = try length(part.style["stroke-width"]?.tokens, "stroke-width")
-        var patterns: [String: PaintBinding] = [:]
-        for name in ["fill", "stroke"] {
-            let bounds = objectBounds[content.paintOwner(name, at: part.node)] ?? space.bounds
-            patterns[name] = try paintBinding(part.style[name]?.tokens, style: part.style,
-                                              in: EffectSpace(bounds: bounds, viewport: viewport),
-                                              world: world, strokeWidth: name == "stroke" ? width : nil)
+        func resolve(_ node: Int, _ style: CSSComputedStyle) throws -> (Paint?, [String: PaintBinding]) {
+            let length = strokeLengthResolver(node, style: style, user: user, inlineStyles: content.styles)
+            let width = try length(style["stroke-width"]?.tokens, "stroke-width")
+            var patterns: [String: PaintBinding] = [:]
+            for name in ["fill", "stroke"] {
+                let bounds = objectBounds[content.paintOwner(name, at: node)] ?? space.bounds
+                patterns[name] = try paintBinding(style[name]?.tokens, style: style,
+                    in: EffectSpace(bounds: bounds, viewport: viewport), world: world,
+                    strokeWidth: name == "stroke" ? width : nil)
+            }
+            let paint = try style.svgPaint(in: space, resolver: gradients, patterns: patterns,
+                context: output.context, world: world, strokeWidth: width, dashLength: length)
+            return (paint, patterns)
         }
-        guard let paint = try part.style.svgPaint(in: space, resolver: gradients, patterns: patterns,
-                                                  context: output.context, world: world,
-                                                  strokeWidth: width, dashLength: length) else { return }
+        let (paint, patterns) = try resolve(part.node, part.style)
+        // SVG 1.1 text-decoration: a descendant declaration replaces the inherited
+        // decoration. A change of glyph paint alone does not replace it.
+        let layers = try part.style.decorations()
+        let svg11 = document.nodes[0].attributes["version"] == "1.1"
+        let decorations = svg11 ? layers.suffix(1) : layers[...]
+        guard paint != nil || !decorations.isEmpty else { return }
         let commandStart = output.commands.count
         let groupIndex = try part.node == root || insideOwnGroup ? nil : reserveGroup(part.style)
         let start = output.regions.count
-        let decorations = try part.style.decorations()
-        var decorationPaints: [Int: (paint: PaintBinding, opacity: Double)] = [:]
-        for (index, source) in content.decorationSources(at: part.node).enumerated() {
-            guard let source, let sourceStyle = content.styles[source] else { continue }
-            let pattern: PaintBinding?
-            if source == part.node { pattern = patterns["fill"] }
-            else {
-                let bounds = objectBounds[content.paintOwner("fill", at: source)] ?? space.bounds
-                pattern = try paintBinding(sourceStyle["fill"]?.tokens, style: sourceStyle,
-                                           in: EffectSpace(bounds: bounds, viewport: viewport), world: world)
+        var decorationPaints: [Int: DecorationInk] = [:]
+        let sources = content.decorationSources(at: part.node)
+        for index in decorations.indices where sources.indices.contains(index) {
+            guard let source = sources[index], let style = content.styles[source] else { continue }
+            let (owner, bindings) = try source == part.node ? (paint, patterns) : resolve(source, style)
+            if case .tile(let tile)? = bindings["fill"] {
+                decorationPaints[index] = .tile(tile, try style.opacity("fill-opacity"))
+                continue
             }
-            switch pattern {
-            case .tile(let tile)?:
-                decorationPaints[index] = (.tile(tile), try sourceStyle.opacity("fill-opacity"))
-            case .brush? where UsePaintBinding.channel(sourceStyle["fill"]?.tokens) != nil:
-                let brush = try sourceStyle.paintBrush("fill", in: space, resolver: gradients,
-                                                       pattern: pattern, context: output.context, world: world)
-                decorationPaints[index] = (.brush(brush), 1)
-            default: break
+            let fromFont = style["text-decoration-thickness"]?.tokens.lowercased() == "from-font"
+            if case .tile? = bindings["stroke"] {
+                // The placeholder white mask paint must not escape the pattern.
+                decorationPaints[index] = .brush(owner?.fill, fromFont: fromFont)
+            } else if let owner, owner.stroke != nil, decorations[index].style == .solid {
+                decorationPaints[index] = .band(owner)
+            } else {
+                decorationPaints[index] = .brush(owner?.fill, fromFont: fromFont)
             }
         }
         let foreground = try decorations.isEmpty ? [] :
             drawDecorations(decorations, layout: ink.layout, style: part.style, user: user, warp: ink.warp,
                             bindings: decorationPaints, world: world)
-        try drawTextPaint(ink.layout, path: ink.path, fixedStroke: ink.fixedStroke, measure: ink.measure,
-                          paint: paint, style: part.style,
-                          patterns: patterns, space: space, world: world, warped: ink.warp != nil)
+        if let paint {
+            try drawTextPaint(ink.layout, path: ink.path, fixedStroke: ink.fixedStroke, measure: ink.measure,
+                              paint: paint, style: part.style,
+                              patterns: patterns, space: space, world: world, warped: ink.warp != nil)
+        }
         output.commands += foreground
-        if part.style["pointer-events"]?.tokens != "none" {
+        if let paint, part.style["pointer-events"]?.tokens != "none" {
             output.regions.append(Region(inverse: inverse, measure: ink.measure, rule: paint.rule, hit: hit,
                                          text: ink.layout.geometry))
         }

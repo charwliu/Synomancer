@@ -10372,6 +10372,37 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testDecorationBandPixels() async throws {
+        let drawing = try scene("""
+        <svg version="1.1" width="112" height="64">
+          <defs><font horiz-adv-x="10"><font-face font-family="Boxes" units-per-em="10"
+             underline-position="-5" underline-thickness="3"/>
+             <glyph unicode="A" d="M0 0H6V6H0Z"/></font></defs>
+          <text x="8" y="28" font-family="Boxes" font-size="20" text-decoration="underline"
+            fill="blue" fill-opacity=".5" stroke="lime" stroke-width="2" stroke-opacity=".5"
+            >A<tspan x="40" fill="red" stroke="none" fill-opacity="1">A</tspan><tspan x="72"
+            fill="yellow" text-decoration="underline">A</tspan></text>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "decoration bands")
+        // 20 units advance, centre 28 + 5*2, thickness 6, pen 2.
+        // 8-bit premultiplied source-over at the inner rim gives 128 + 64.
+        for y in 32..<46 {
+            for x in 0..<112 {
+                let u = x % 32
+                let inside = x < 96 && (8..<28).contains(u) && (35..<41).contains(y)
+                let rim = x < 96 && (7..<29).contains(u) && (34..<42).contains(y)
+                    && !((9..<27).contains(u) && (36..<40).contains(y))
+                let f: UInt8 = inside ? (rim ? 64 : 128) : 0
+                let s: UInt8 = rim ? 128 : 0
+                let expected: [UInt8] = x >= 64 ? [f, f + s, 0, f + s] : [0, s, f, f + s]
+                let i = (y * 112 + x) * 4
+                let actual = Array(pixels[i..<(i + 4)])
+                if actual != expected { return XCTFail("decoration at \(x),\(y): \(actual) != \(expected)") }
+            }
+        }
+    }
+
     func testTextOpacityLayers() async throws {
         let drawing = try scene("""
         <svg width="64" height="128">

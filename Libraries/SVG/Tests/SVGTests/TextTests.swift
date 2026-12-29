@@ -629,6 +629,52 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testDecorationUsesDeclaringFillAndStroke() throws {
+        let xml = """
+        <svg version="1.1" width="400" height="240">
+        <text x="10" y="50" fill="blue" fill-opacity=".5" stroke="lime" stroke-opacity=".25"
+              stroke-width="2" text-decoration="underline">A<tspan fill="red" fill-opacity="1"
+              stroke="none">B</tspan><tspan text-decoration="underline" fill="yellow"
+              stroke-width="1">C</tspan><tspan fill="none" stroke="none">D</tspan></text>
+        </svg>
+        """
+        let drawing = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
+            .scene(text: SVGHarfBuzzProvider())
+        var count = 0
+        for command in drawing.commands {
+            guard case .path(let path, let paint, _) = command else { continue }
+            XCTAssertEqual(path.count, 5)
+            guard case .color(let fill) = paint.fill, case .color(let stroke) = paint.stroke else {
+                return XCTFail("decoration must retain both paints")
+            }
+            XCTAssertEqual(fill.channels, count == 2 ? .init(1, 1, 0, 0.5) : .init(0, 0, 1, 0.5))
+            XCTAssertEqual(stroke.channels, .init(0, 1, 0, 0.25))
+            XCTAssertEqual(paint.style?.width, count == 2 ? 1 : 2)
+            count += 1
+        }
+        XCTAssertEqual(count, 4)
+    }
+
+    func testModernDecorationLayersAndSVGFontMetrics() throws {
+        let drawing = try scene("""
+        <defs><font horiz-adv-x="10"><font-face font-family="Boxes" units-per-em="10"
+            underline-position="-2" underline-thickness="2"
+            strikethrough-position="4" strikethrough-thickness="1"/>
+            <glyph unicode="A" d="M0 0H6V6H0Z"/></font></defs>
+        <text x="10" y="40" font-size="20" font-family="Boxes" fill="blue"
+          text-decoration="underline from-font"><tspan fill="red" text-decoration="line-through from-font">A</tspan></text>
+        """)
+        var positions = [Double](), widths = [Double]()
+        for command in drawing.commands {
+            guard case .path(let path, let paint, _) = command,
+                  case .move(let point) = path.first, let pen = paint.style else { continue }
+            positions.append(point.y)
+            widths.append(pen.width)
+        }
+        XCTAssertEqual(positions, [44, 32])
+        XCTAssertEqual(widths, [4, 2])
+    }
+
     func testDecorationOrderOpacityAndExpansionLimit() throws {
         let result = try scene("""
         <text x="20" y="50" text-decoration="underline line-through red" fill-opacity=".25">A</text>

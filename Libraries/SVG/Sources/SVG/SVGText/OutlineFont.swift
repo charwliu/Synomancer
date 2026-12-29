@@ -5,6 +5,10 @@ import GraphicsCore
 // to this scene, including when two documents declare the same family.
 struct SVGOutlineFont: FontResources {
     private let faceInfo: FontFace
+    let underlineOffset: Double?
+    let underlineThickness: Double
+    let strikeOffset: Double?
+    let strikeThickness: Double
     private let glyphs: [UInt32: (advance: Double, path: [PathElement2D])]
     private let ligatures: [SIMD2<UInt32>: UInt32]
     private let alternates: [Int: UInt32]
@@ -19,6 +23,16 @@ struct SVGOutlineFont: FontResources {
         let attrs = source.nodes[info].attributes
         guard let units = Int(attrs["units-per-em"] ?? "1000"), units > 0 else { return nil }
         let em = Double(units)
+        func metric(_ key: String) -> Double? {
+            guard let value = Double(attrs[key] ?? ""), value.isFinite else { return nil }
+            return value / em
+        }
+        // SVG font coordinates are y-up. In the absence of metrics use
+        // a 1/20 em band with its upper edge just below the baseline.
+        underlineOffset = metric("underline-position").map { -$0 }
+        underlineThickness = metric("underline-thickness").flatMap { $0 > 0 ? $0 : nil } ?? 0.05
+        strikeOffset = metric("strikethrough-position").map { -$0 }
+        strikeThickness = metric("strikethrough-thickness").flatMap { $0 > 0 ? $0 : nil } ?? 0.05
         let ascent = Double(attrs["ascent"] ?? "") ?? em
         let descent = abs(Double(attrs["descent"] ?? "") ?? 0)
         guard let metrics = try? FontMetrics(unitsPerEm: units, ascent: ascent / em, descent: descent / em,
