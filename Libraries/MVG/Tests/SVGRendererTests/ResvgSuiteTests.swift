@@ -2470,6 +2470,24 @@ extension ResvgSuiteTests {
             guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
             XCTAssertTrue(same(41, 81, 298, 38, dx: 0, dy: 80))
             XCTAssertFalse(same(41, 81, 298, 38, dx: 0, dy: 160))
+            // Stops at 0, .33, .66 and 1 span 99, 99 and 102 pixels.
+            func encoded(_ value: Double) -> UInt8 {
+                let v = value <= 0.0031308 ? 12.92 * value : 1.055 * pow(value, 1 / 2.4) - 0.055
+                return UInt8((255 * v).rounded())
+            }
+            for x in 1..<299 where x % 100 != 0 && x % 100 != 99 {
+                let u = Double(x) + 0.5
+                let rgb: [Double]
+                if u < 99 { rgb = [1 - u / 99, 1 - u / 99, 1] }
+                else if u < 198 { rgb = [(u - 99) / 99, 0, (198 - u) / 99] }
+                else { rgb = [1, (u - 198) / 102, 0] }
+                let expected = rgb.map(encoded) + [255]
+                for y in 241..<279 {
+                    if (255..<265).contains(y) && (47...52).contains(x % 100) { continue }
+                    let i = (y * 480 + 40 + x) * 4
+                    XCTAssertTrue(rgba[i..<(i + 4)].elementsEqual(expected), "linearRGB x=\(x) y=\(y)")
+                }
+            }
         default: break
         }
     }
@@ -3496,8 +3514,8 @@ extension ResvgSuiteTests {
                 let count = zip(bytes, expected).filter { $0 != $1 }.count
                 XCTAssertEqual(count, 0, name)
             }
-            if name == "coords-viewattr-03-b.svg" || name == "painting-marker-03-f.svg" {
-                let (left, top, width) = name == "coords-viewattr-03-b.svg" ? (350, 185, 90) : (55, 205, 370)
+            if name == "coords-viewattr-03-b.svg" || name == "painting-marker-03-f.svg" || name == "painting-render-01-b.svg" {
+                let (left, top, width) = name == "coords-viewattr-03-b.svg" ? (350, 185, 90) : name == "painting-render-01-b.svg" ? (35, 214, 312) : (55, 205, 370)
                 let pitch = width * 4
                 let compiled = try await renderer.compile(SVGRecorder.record(scene))
                 let request = try RenderRequest(pageToPixels: .identity,

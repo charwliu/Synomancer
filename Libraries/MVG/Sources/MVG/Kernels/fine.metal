@@ -71,7 +71,7 @@ inline float4 knot_color(const device uint* p, bool wide) {
 // across the jump. Before the first stop use its first (left) color.
 inline float4 knot_sample(const device uint* table, float t, bool wide) {
     bool split = (table[0] & 0x80000000u) != 0u;
-    uint count = table[0] & 0x7fffffffu;
+    uint count = table[0] & 0x1fffffffu;
     uint stride = (wide ? 5u : 2u) + uint(split);
     const device uint* entries = table + 1;
     uint lo = 0, hi = count;
@@ -101,7 +101,17 @@ inline float4 knot_sample(const device uint* table, float t, bool wide) {
 // filter an RGBA32Float texture. Keep the packed path's nearest lookup.
 inline float4 ramp_sample(texture2d<float, access::sample> ramps, const device uint* knots,
                           uint row, float t, bool wide) {
-    if ((row & 0x20000000u) != 0u) return knot_sample(knots + (row & 0x1fffffffu), saturate(t), wide);
+    if ((row & 0x20000000u) != 0u) {
+        const device uint* table = knots + (row & 0x1fffffffu);
+        bool encode = (table[0] & 0x40000000u) != 0u;
+        float4 c = knot_sample(table, saturate(t), wide || encode);
+        if (!encode) return c;
+        if (c.a <= 0) return float4(0);
+        float3 light = saturate((table[0] & 0x20000000u) ? c.rgb : c.rgb / c.a);
+        float3 rgb = select(1.055f * pow(light, float3(1.0f / 2.4f)) - 0.055f,
+                            12.92f * light, light <= 0.0031308f);
+        return float4(rgb * c.a, c.a);
+    }
     float x = saturate(t) * float(GRADIENT_WIDTH - 1);
     if (!wide) return ramps.read(uint2(uint(rint(x)), row), 0);
     uint lo = uint(x);

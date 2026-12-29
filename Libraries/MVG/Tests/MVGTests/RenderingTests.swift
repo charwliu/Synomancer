@@ -84,6 +84,32 @@ extension RenderingTests {
         XCTAssertLessThan(pixel(texture, 112, 62) & 255, 30)
     }
 
+    func testLinearLightGradientEncodesAfterAlphaInterpolation() throws {
+        let renderer = try VectorRenderer()
+        var scene = Scene()
+        for row in 0..<2 {
+            var gradient = Gradient([.init(0, RGBA(1, 0, 0, 0.25)), .init(1, RGBA(0, 0, 1, 0.75))])
+            gradient.interpolation = .linearSRGB
+            gradient.alphaInterpolation = row == 0 ? .straight : .premultiplied
+            scene.fill(.rect(0, Float(row * 8), 64, 8),
+                       with: .linear(gradient, from: Point(0, 0), to: Point(64, 0)))
+        }
+        let texture = try renderer.render(scene, width: 64, height: 16)
+        for x in 0..<64 {
+            let t = (Double(x) + 0.5) / 64
+            let alpha = 0.25 + 0.5 * t
+            func channel(_ v: Double) -> UInt32 {
+                let encoded = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+                return UInt32((encoded * alpha * 255).rounded())
+            }
+            for row in 0..<2 {
+                let blue = row == 0 ? t : 0.75 * t / alpha
+                let expected = UInt32((alpha * 255).rounded()) << 24 | channel(blue) << 16 | channel(1 - blue)
+                XCTAssertEqual(pixel(texture, x, row * 8 + 4), expected, "x=\(x) row=\(row)")
+            }
+        }
+    }
+
     func testMixedRampStorageAndTwoDimensionalHardEdges() throws {
         let renderer = try VectorRenderer()
         let ring = Gradient([.init(0.25, .black), .init(0.25, .white),
