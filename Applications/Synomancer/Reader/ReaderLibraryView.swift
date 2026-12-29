@@ -1650,14 +1650,14 @@ struct ReaderLibraryView: View {
                         .help("Edit Book Details")
                 }
             }
-            if !book.author.isEmpty {
-                Text(book.author)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                    .help(Text(verbatim: book.author))
-            }
+            let author = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
+            let displayAuthor = author.isEmpty ? String(appLocalized: "Anonymous") : author
+            Text(verbatim: displayAuthor)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .help(Text(verbatim: displayAuthor))
         }
     }
 
@@ -1707,7 +1707,7 @@ struct ReaderLibraryView: View {
                             downloadIndicator(book)
                         }
                         .foregroundStyle(.secondary)
-                        bookProgress(book)
+                        inspectorProgress(book)
                         if book.removedAt == nil {
                             HStack(spacing: 12) {
                                 Button("Open Book", systemImage: "book") { open(book) }
@@ -2159,6 +2159,32 @@ struct ReaderLibraryView: View {
     @ViewBuilder
     private func cover(for book: ReaderBook) -> some View {
         ReaderShelfCover(book: book, library: snapshotLibrary, compact: true)
+    }
+
+    private func inspectorProgress(_ book: ReaderBook) -> some View {
+        let progress: Double
+        switch book.status {
+        case .unread, .wantToRead:
+            progress = 0
+        case .reading:
+            let value = book.location?.progression ?? 0
+            progress = value.isFinite ? min(1, max(0, value)) : 0
+        case .finished:
+            progress = 1
+        }
+        let percent: FloatingPointFormatStyle<Double>.Percent = .percent.precision(.fractionLength(0))
+        return HStack(spacing: 8) {
+            ProgressView(value: progress)
+                .progressViewStyle(.linear)
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel("Reading progress")
+            Text(1.0, format: percent)
+                .hidden()
+                .overlay(alignment: .trailing) { Text(progress, format: percent) }
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+        }
     }
 
     @ViewBuilder

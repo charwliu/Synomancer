@@ -1660,6 +1660,22 @@
         }
       }
     },
+    "Anonymous" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "匿名"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "匿名"
+          }
+        }
+      }
+    },
     "API Key (optional for compatible servers)" : {
       "localizations" : {
         "zh-Hans" : {
