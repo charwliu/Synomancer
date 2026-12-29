@@ -951,6 +951,23 @@ struct ReaderLibraryTests {
             try await library.setRemoved(false, for: [one.id, two.id])
             let restored = try await library.snapshot()
             precondition(restored.books.count == 2 && restored.books.allSatisfy { $0.removedAt == nil })
+            let confirmed = Set(trash.books.map(\.generation))
+            try await library.moveToTrash([one.generation])
+            do {
+                try await library.closeDeletedBooks(confirmed)
+                preconditionFailure("Empty Trash accepted a restored book")
+            } catch ReaderFailure.missingBook {}
+            let kept = try await library.snapshot()
+            precondition(kept.books.count == 2)
+            try await library.moveToTrash([two.generation])
+            let third = temporary.appending(path: "Third.pdf")
+            try makePDF(third, pages: 4)
+            let later = try await library.importBook(from: third)
+            try await library.moveToTrash([later.generation])
+            try await library.closeDeletedBooks(confirmed)
+            let remaining = try await library.snapshot()
+            precondition(remaining.books.map(\.generation) == [later.generation])
+            print("PASS Empty Trash rollback and protection of newly trashed books")
             print("Single, stale generation, batch and restore checks passed")
             return
         }

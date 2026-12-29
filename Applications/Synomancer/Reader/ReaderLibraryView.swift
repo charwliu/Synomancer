@@ -457,6 +457,7 @@ struct ReaderLibraryView: View {
     @State private var pendingDeletion: BookDeletionRequest?
 
     private struct BookDeletionRequest {
+        var emptyTrash = false
         let books: [ReaderBook]
         let libraryRevision: UUID
         let library: ReaderLibrary
@@ -1189,11 +1190,11 @@ struct ReaderLibraryView: View {
                 Text("\(request.books.count) books will move to Trash. You can restore them later.")
             }
         }
-        .alert("Permanently Delete Books?", isPresented: Binding(
+        .alert(pendingDeletion?.emptyTrash == true ? "清空废纸篓？" : "Permanently Delete Books?", isPresented: Binding(
             get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
         ), presenting: pendingDeletion) { request in
             Button("Cancel", role: .cancel) { pendingDeletion = nil }
-            Button("Delete Permanently", role: .destructive) { permanentlyDelete(request) }
+            Button(request.emptyTrash ? "清空废纸篓" : "Delete Permanently", role: .destructive) { permanentlyDelete(request) }
         } message: { request in
             Text(permanentDeletionMessage(request))
         }
@@ -2177,7 +2178,24 @@ struct ReaderLibraryView: View {
         return ScrollViewReader { proxy in
             bookShelf(list.books)
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if selectingBooks { selectionBar(list.books) }
+                    VStack(spacing: 0) {
+                        if filter == .deleted {
+                            let trash = snapshot.books.filter { $0.removedAt != nil }
+                            HStack {
+                                Text("废纸篓共 \(trash.count) 本").foregroundStyle(.secondary)
+                                Spacer()
+                                Button("清空废纸篓…", role: .destructive) {
+                                    askToDelete(trash, emptyTrash: true)
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(trash.isEmpty || snapshotLibrary == nil || snapshotRevision != cloud.libraryRevision)
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(.bar)
+                        }
+                        if selectingBooks { selectionBar(list.books) }
+                    }
                 }
                 .onChange(of: list.ids) { _, ids in
                     // Wait for the new shelf order. A nil anchor scrolls only as far as needed.
@@ -2892,15 +2910,18 @@ struct ReaderLibraryView: View {
         }
     }
 
-    private func askToDelete(_ books: [ReaderBook]) {
+    private func askToDelete(_ books: [ReaderBook], emptyTrash: Bool = false) {
         let deleted = books.filter { $0.removedAt != nil }
         guard !deleted.isEmpty, let snapshotLibrary, snapshotRevision == cloud.libraryRevision else { return }
-        pendingDeletion = BookDeletionRequest(books: deleted, libraryRevision: cloud.libraryRevision, library: snapshotLibrary)
+        pendingDeletion = BookDeletionRequest(emptyTrash: emptyTrash, books: deleted,
+                                              libraryRevision: cloud.libraryRevision, library: snapshotLibrary)
     }
 
     private func permanentDeletionMessage(_ request: BookDeletionRequest) -> String {
         let message: String
-        if request.books.count == 1, let book = request.books.first {
+        if request.emptyTrash {
+            message = "将永久删除书库废纸篓中的全部 \(request.books.count) 本书，包括未选中和被筛选隐藏的书籍。此操作无法撤销。未同步的笔记可在“恢复的笔记”中找到。"
+        } else if request.books.count == 1, let book = request.books.first {
             message = String(appLocalized: "“\(book.title)” will be removed from your library. You can find unsent notes in Recovered Notes.")
         } else {
             message = String(appLocalized: "\(request.books.count) books will be removed from your library. You can find unsent notes in Recovered Notes.")
