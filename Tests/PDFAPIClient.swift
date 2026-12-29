@@ -13,9 +13,13 @@ import PDFRenderer
 // Keep all calls below identical for the system and independent clients.
 @main struct PDFAPIClient {
     static func fixture(rotation: Int = 90, entries: String = "", xmp: String? = nil, flateLayers: Int? = nil,
-                        stamp: String? = nil) -> Data {
-        let text = "0 0 5 5 re f 30 27 8 8 re f BT /F 13 Tf 30 90 Td (Alpha beta) Tj 0 -26 Td (Gamma) Tj ET"
-        let other = "BT /F 13 Tf 30 90 Td (Delta) Tj ET"
+                        stamp: String? = nil, tagged: Bool = false) -> Data {
+        let text = tagged ? """
+        /Artifact BMC BT /F 10 Tf 20 115 Td (Header) Tj ET EMC
+        /P << /MCID 0 >> BDC BT /F 12 Tf 20 90 Td (Caption) Tj ET EMC
+        /P << /MCID 1 >> BDC BT /F 12 Tf 20 65 Td (Alpha beta) Tj ET EMC
+        """ : "0 0 5 5 re f 30 27 8 8 re f BT /F 13 Tf 30 90 Td (Alpha beta) Tj 0 -26 Td (Gamma) Tj ET"
+        let other = tagged ? "/P << /MCID 0 >> BDC BT /F 12 Tf 20 80 Td (Delta) Tj ET EMC" : "BT /F 13 Tf 30 90 Td (Delta) Tj ET"
         var objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 200 150] /Resources << /Font << /F 5 0 R >> >> >>",
@@ -25,6 +29,14 @@ import PDFRenderer
             "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream",
             "<< /Length \(other.utf8.count) >>\nstream\n\(other)\nendstream"
         ]
+        if tagged {
+            objects[0] = "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 8 0 R /MarkInfo << /Marked true >> >>"
+            objects += [
+                "<< /Type /StructTreeRoot /K [9 0 R 10 0 R] >>",
+                "<< /Type /StructElem /S /P /P 8 0 R /Pg 3 0 R /K [1 << /Type /MCR /Pg 4 0 R /MCID 0 >>] >>",
+                "<< /Type /StructElem /S /P /P 8 0 R /Pg 3 0 R /K 0 >>"
+            ]
+        }
         if let stamp {
             objects.append("<< /Subtype /Form /BBox [0 0 40 40] /Resources <<>> /Length \(stamp.utf8.count) >>\nstream\n\(stamp)\nendstream")
         }
@@ -271,6 +283,32 @@ import PDFRenderer
         let restored = PDFDocument(data: saved.dataRepresentation()!)!
         precondition(restored.pageCount == 1 && restored.page(at: 0)?.annotations.first?.contents == "After insertion")
     }
+
+    #if !REFERENCE_PDFKIT
+    static func checkTaggedSelection() {
+        let doc = PDFDocument(data: fixture(rotation: 0, tagged: true))!
+        let page = doc.page(at: 0)!, next = doc.page(at: 1)!
+        let full = doc.selectionForEntireDocument!
+        let beta = (page.string! as NSString).range(of: "beta")
+        func join(_ text: String, _ result: inout String) { result += " " + text }
+        let paragraph = PDFTaggedSelection.paragraph(for: full, page: 0, offset: beta.location)
+        precondition(paragraph?.map { $0.page } == [0, 1])
+        let content = PDFTaggedSelection.content(for: full, startingAt: (0, beta.location), joining: join)
+        precondition(content?.text == "beta Delta\nCaption")
+        precondition(PDFTaggedSelection.content(for: full, joining: join)?.text == "Alpha beta Delta\nCaption")
+        let partial = next.selection(for: NSRange(location: 0, length: 3))!
+        partial.add(page.selection(for: beta)!)
+        precondition(PDFTaggedSelection.content(for: partial, joining: join)?.text == "beta Del")
+        precondition(PDFTaggedSelection.content(for: partial, startingAt: (0, beta.location - 1), joining: join) == nil)
+        let visible = PDFTaggedSelection.visiblePassages(for: full, firstOffset: {
+            $0.contains(beta.location) ? beta.location : nil
+        }, joining: join)
+        precondition(visible?.first?.text == "beta Delta" && visible?.last?.text == "Caption")
+        precondition(PDFTaggedSelection.visiblePassages(for: full, firstOffset: { _ in nil }, joining: join)?.isEmpty == true)
+        let plain = PDFDocument(data: fixture())!
+        precondition(PDFTaggedSelection.content(for: plain.selectionForEntireDocument!, joining: join) == nil)
+    }
+    #endif
 
     static func checkPageInsertion(_ url: URL, verify: Bool) {
         let doc = verify ? PDFDocument(url: url)! : PDFDocument(data: fixture(rotation: 0))!
@@ -1360,6 +1398,9 @@ import PDFRenderer
         let line = first.selection(for: NSRange(1..<3))!
         line.extendForLineBoundaries()
         precondition(line.string == "Alpha beta")
+        #if !REFERENCE_PDFKIT
+        checkTaggedSelection()
+        #endif
         let entire = doc.selectionForEntireDocument!
         precondition(entire.pages == [first, last] && entire.string == "Alpha beta\nGamma\nDelta")
         let next = doc.findString("Delta", fromSelection: hit, withOptions: [])!

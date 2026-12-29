@@ -5,6 +5,8 @@ import Foundation
 public struct PDFTaggedRun: Sendable {
     public let range: Range<Int>
     public let paragraph: Int
+    // Structure tree order spans pages and can differ from physical page order.
+    let rank: Int
     public let imageBounds: CGRect?
     /// Whole-element speech text. All runs of the element share a group
     /// within this document revision, including runs on subsequent pages.
@@ -84,14 +86,14 @@ struct ReadingStructure {
                     pieces.removeLast()
                 }
                 interrupted = false
-                pieces.append((item.rank, PDFTaggedRun(range: first..<offset, paragraph: item.paragraph, imageBounds: nil,
+                pieces.append((item.rank, PDFTaggedRun(range: first..<offset, paragraph: item.paragraph, rank: item.rank, imageBounds: nil,
                                                        alternative: item.alternative)))
             }
             let crop = CGRect(origin: .zero, size: size)
             for (entry, bounds) in images {
                 let visible = bounds.intersection(crop)
                 guard !visible.isEmpty else { continue }
-                pieces.append((entry.rank, PDFTaggedRun(range: 0..<0, paragraph: entry.paragraph,
+                pieces.append((entry.rank, PDFTaggedRun(range: 0..<0, paragraph: entry.paragraph, rank: entry.rank,
                                                         imageBounds: visible, alternative: entry.alternative)))
             }
             return pieces.sorted { ($0.rank, $0.run.range.lowerBound) < ($1.rank, $1.run.range.lowerBound) }.map(\.run)

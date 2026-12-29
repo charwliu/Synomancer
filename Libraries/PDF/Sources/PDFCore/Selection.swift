@@ -278,3 +278,112 @@ extension PDFPage {
         return selection(for: NSRange(location: prefix.utf16.count, length: fragment.text.utf16.count))
     }
 }
+
+/// Selection ranges use UTF-16 offsets. The reading engine already maps structure
+/// elements to those offsets, including nested Forms and ActualText replacements.
+@_spi(PDFRendering) public enum PDFTaggedSelection {
+    public struct Passage {
+        public fileprivate(set) var text: String
+        public fileprivate(set) var ranges: [(page: Int, range: Range<Int>)]
+    }
+
+    public struct Content {
+        public let passages: [Passage]
+        public let first: (page: Int, offset: Int)
+        public var text: String { passages.map(\.text).joined(separator: "\n") }
+    }
+
+    private struct Piece {
+        let page: Int
+        let run: PDFTaggedRun
+        let range: Range<Int>
+        let source: NSString
+    }
+
+    private static func pieces(_ selection: PDFSelection) -> [Piece]? {
+        guard let document = selection.document, !document.isLocked, document.allowsCopying else { return nil }
+        var result = [Piece]()
+        let groups = Dictionary(grouping: selection.parts, by: { $0.page })
+        for (page, parts) in groups {
+            guard page.document === document, let reading = try? page.readingPage(),
+                  let runs = reading.taggedRuns else { return nil }
+            let source = reading.text as NSString
+            // Parts are normalized in page order. Avoid rescanning the whole
+            // selection for each disjoint range in a long document.
+            let ranges = parts.compactMap { Range($0.range) }
+            for run in runs {
+                var low = 0, high = ranges.count
+                while low < high {
+                    let middle = (low + high) / 2
+                    if ranges[middle].upperBound <= run.range.lowerBound { low = middle + 1 }
+                    else { high = middle }
+                }
+                for range in ranges[low...] {
+                    if range.lowerBound >= run.range.upperBound { break }
+                    let clipped = range.clamped(to: run.range)
+                    if !clipped.isEmpty {
+                        result.append(Piece(page: page.index, run: run, range: clipped, source: source))
+                    }
+                }
+            }
+        }
+        guard !result.isEmpty else { return nil }
+        return result.sorted { ($0.run.rank, $0.page, $0.range.lowerBound) < ($1.run.rank, $1.page, $1.range.lowerBound) }
+    }
+
+    public static func paragraph(for selection: PDFSelection, page: Int, offset: Int) -> [(page: Int, range: Range<Int>)]? {
+        guard let ordered = pieces(selection),
+              let hit = ordered.first(where: { $0.page == page && $0.range.contains(offset) }) else { return nil }
+        return ordered.filter { $0.run.paragraph == hit.run.paragraph }.map { ($0.page, $0.range) }
+    }
+
+    public static func content(for selection: PDFSelection, startingAt start: (page: Int, offset: Int)? = nil,
+                               joining join: (String, inout String) -> Void) -> Content? {
+        guard let ordered = pieces(selection) else { return nil }
+        return assemble(ordered, firstOffset: { page, range in
+            guard let start else { return range.lowerBound }
+            return page == start.page ? start.offset : nil
+        }, joining: join)
+    }
+
+    public static func visiblePassages(for selection: PDFSelection, firstOffset: (Range<Int>) -> Int?,
+                                       joining join: (String, inout String) -> Void) -> [Passage]? {
+        guard let ordered = pieces(selection) else { return nil }
+        return assemble(ordered, firstOffset: { firstOffset($1) }, joining: join)?.passages ?? []
+    }
+
+    private static func assemble(_ ordered: [Piece], firstOffset: (Int, Range<Int>) -> Int?,
+                                 joining join: (String, inout String) -> Void) -> Content? {
+        var passages = [Passage]()
+        var first: (Int, Int)?
+        var previous: Piece?
+        var previousEndsInSpace = false
+        for piece in ordered {
+            var range = piece.range
+            if first == nil {
+                guard let start = firstOffset(piece.page, range), range.contains(start) else { continue }
+                range = start..<range.upperBound
+            }
+            let raw = piece.source.substring(with: NSRange(range))
+            let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            if first == nil { first = (piece.page, range.lowerBound) }
+            if let previous, previous.run.paragraph == piece.run.paragraph {
+                let last = passages.count - 1
+                if previous.page == piece.page, previous.range.upperBound == range.lowerBound,
+                   raw.first?.isWhitespace == false, !previousEndsInSpace {
+                    passages[last].text += text
+                } else {
+                    join(text, &passages[last].text)
+                }
+                passages[last].ranges.append((piece.page, range))
+            } else {
+                passages.append(Passage(text: text, ranges: [(piece.page, range)]))
+            }
+            previous = piece
+            previousEndsInSpace = raw.last?.isWhitespace == true
+        }
+        guard let first else { return nil }
+        return Content(passages: passages, first: first)
+    }
+}
