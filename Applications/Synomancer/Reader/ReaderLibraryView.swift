@@ -445,9 +445,10 @@ struct ReaderLibraryView: View {
     @State private var paraRequest = ReaderPARAView.Request(member: nil)
     @State private var paraOrigin: Shelf?
     @State private var showingRecoveredNotes = false
-    @State private var pendingDeletion: PermanentDeletion?
+    @State private var pendingTrash: BookDeletionRequest?
+    @State private var pendingDeletion: BookDeletionRequest?
 
-    private struct PermanentDeletion {
+    private struct BookDeletionRequest {
         let books: [ReaderBook]
         let libraryRevision: UUID
         let library: ReaderLibrary
@@ -1097,6 +1098,7 @@ struct ReaderLibraryView: View {
         libraryShelf = .all
         bookFolderLocations.removeAll()
         primaryBookFolder = (false, false)
+        pendingTrash = nil
         pendingDeletion = nil
         creatingCollection = false
         editingEditions = nil
@@ -1170,6 +1172,18 @@ struct ReaderLibraryView: View {
             Button("OK", role: .cancel) { error = nil }
         } message: {
             Text(error ?? "")
+        }
+        .alert("Move to Trash?", isPresented: Binding(
+            get: { pendingTrash != nil }, set: { if !$0 { pendingTrash = nil } }
+        ), presenting: pendingTrash) { request in
+            Button("Cancel", role: .cancel) { pendingTrash = nil }
+            Button("Move to Trash", role: .destructive) { confirmTrash(request) }
+        } message: { request in
+            if request.books.count == 1, let book = request.books.first {
+                Text("“\(book.title)” will move to Trash. You can restore it later.")
+            } else {
+                Text("\(request.books.count) books will move to Trash. You can restore them later.")
+            }
         }
         .alert("Permanently Delete Books?", isPresented: Binding(
             get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }
@@ -1641,9 +1655,11 @@ struct ReaderLibraryView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                #if os(iOS)
                 Button("Close Book Inspector", systemImage: "xmark") { showsLibraryInspector = false }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
+                #endif
             }
             .padding(12)
             Divider()
@@ -1678,8 +1694,12 @@ struct ReaderLibraryView: View {
                         .foregroundStyle(.secondary)
                         bookProgress(book)
                         if book.removedAt == nil {
-                            Button("Open Book", systemImage: "book") { open(book) }
-                                .buttonStyle(.borderedProminent)
+                            HStack(spacing: 12) {
+                                Button("Open Book", systemImage: "book") { open(book) }
+                                    .buttonStyle(.borderedProminent)
+                                deleteBookButton(book)
+                                    .buttonStyle(.bordered)
+                            }
                         }
                         Divider()
                         VStack(alignment: .leading, spacing: 12) {
@@ -1939,7 +1959,7 @@ struct ReaderLibraryView: View {
                     }
                 }
                 Button("Delete", role: .destructive) {
-                    perform { try await ReaderLibrary.shared.setRemoved(true, for: ids) }
+                    askToTrash(visibleBooks.filter { ids.contains($0.id) })
                 }
             }
         }.disabled(selectedBooks.isEmpty)
@@ -2044,7 +2064,7 @@ struct ReaderLibraryView: View {
                 }
                 downloadIndicator(book)
                 Spacer(minLength: 0)
-                Menu("Book Actions", systemImage: "ellipsis") { bookMenu(book) }
+                Menu("Book Actions", systemImage: "ellipsis") { bookMenu(book, compact: true) }
                     .labelStyle(.iconOnly)
                     .menuIndicator(.hidden)
                     .buttonStyle(.borderless)
@@ -2151,13 +2171,22 @@ struct ReaderLibraryView: View {
     }
 
     @ViewBuilder
-    private func bookMenu(_ book: ReaderBook) -> some View {
-        Button("Show Book Details", systemImage: "info.circle") { inspect(book, section: .details) }
-        Button("Ask AI", systemImage: "sparkles") { inspect(book, section: .ai) }
+    private func bookMenu(_ book: ReaderBook, compact: Bool = false) -> some View {
         if book.removedAt == nil {
             Button("Open", systemImage: "book") { open(book) }
         }
-        bookActions(book, inline: false)
+        if !compact {
+            Button("Show Book Details", systemImage: "info.circle") { inspect(book, section: .details) }
+        }
+        if !compact || book.removedAt == nil {
+            Button("Ask AI", systemImage: "sparkles") { inspect(book, section: .ai) }
+        }
+        if compact && book.removedAt == nil {
+            Divider()
+            deleteBookButton(book)
+        } else {
+            bookActions(book, inline: false)
+        }
     }
 
     private func mark(_ book: ReaderBook, as status: ReaderStatus) {
@@ -2286,11 +2315,15 @@ struct ReaderLibraryView: View {
                     .id(book.generation)
                     .id(book.pdfRevisionID ?? book.epubRevisionID)
                     .id(cloud.libraryRevision)
-                Divider()
+            } else {
+                deleteBookButton(book)
             }
-            Button("Delete", role: .destructive) {
-                perform { try await ReaderLibrary.shared.setRemoved(true, for: book.id) }
-            }
+        }
+    }
+
+    private func deleteBookButton(_ book: ReaderBook) -> some View {
+        Button("Delete", role: .destructive) {
+            askToTrash([book])
         }
     }
 
@@ -2579,13 +2612,40 @@ struct ReaderLibraryView: View {
         citedNote = passage
     }
 
+    private func askToTrash(_ books: [ReaderBook]) {
+        let active = books.filter { $0.removedAt == nil }
+        guard !active.isEmpty, let snapshotLibrary, let account = snapshotRevision,
+              account == cloud.libraryRevision else { return }
+        pendingTrash = BookDeletionRequest(books: active, libraryRevision: account, library: snapshotLibrary)
+    }
+
+    private func confirmTrash(_ request: BookDeletionRequest) {
+        pendingTrash = nil
+        let shelf = filter
+        let list = visibleList
+        let inspected = inspectedBookID
+        let selected = selectedBooks
+        perform {
+            guard request.libraryRevision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            let removed = try await request.library.moveToTrash(Set(request.books.map(\.generation)))
+            guard !removed.isEmpty, request.libraryRevision == cloud.libraryRevision,
+                  filter == shelf, inspectedBookID == inspected, selectedBooks == selected else { return }
+            let next = list.neighbor(afterRemoving: removed)
+            inspectedBookID = next
+            if selectingBooks && !selected.isDisjoint(with: removed) {
+                selectedBooks.subtract(removed)
+                if selectedBooks.isEmpty, let next { selectedBooks.insert(next) }
+            }
+        }
+    }
+
     private func askToDelete(_ books: [ReaderBook]) {
         let deleted = books.filter { $0.removedAt != nil }
         guard !deleted.isEmpty, let snapshotLibrary, snapshotRevision == cloud.libraryRevision else { return }
-        pendingDeletion = PermanentDeletion(books: deleted, libraryRevision: cloud.libraryRevision, library: snapshotLibrary)
+        pendingDeletion = BookDeletionRequest(books: deleted, libraryRevision: cloud.libraryRevision, library: snapshotLibrary)
     }
 
-    private func permanentDeletionMessage(_ request: PermanentDeletion) -> String {
+    private func permanentDeletionMessage(_ request: BookDeletionRequest) -> String {
         let message: String
         if request.books.count == 1, let book = request.books.first {
             message = String(appLocalized: "“\(book.title)” will be removed from your library. You can find unsent notes in Recovered Notes.")
@@ -2598,7 +2658,7 @@ struct ReaderLibraryView: View {
         return message
     }
 
-    private func permanentlyDelete(_ request: PermanentDeletion) {
+    private func permanentlyDelete(_ request: BookDeletionRequest) {
         pendingDeletion = nil
         perform {
             guard request.libraryRevision == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }

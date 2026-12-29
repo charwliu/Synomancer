@@ -3509,17 +3509,31 @@ actor ReaderLibrary {
         try setRemoved(removed, for: [bookID])
     }
 
+    @discardableResult
+    func moveToTrash(_ books: Set<ReaderBookGeneration>) throws -> Set<String> {
+        try setRemoved(true, for: Set(books.map(\.bookID)), expected: books)
+    }
+
     func setRemoved(_ removed: Bool, for bookIDs: Set<String>) throws {
+        _ = try setRemoved(removed, for: bookIDs, expected: nil)
+    }
+
+    private func setRemoved(_ removed: Bool, for bookIDs: Set<String>,
+                            expected: Set<ReaderBookGeneration>?) throws -> Set<String> {
         let database = try store()
         let date = removed ? Date() : nil
+        var changed = Set<String>()
         try database.transaction {
             for id in bookIDs.sorted() {
                 guard var book = try database.read(.book, id: id, as: ReaderBook.self),
+                      expected?.contains(book.generation) ?? true,
                       (book.removedAt != nil) != removed else { continue }
                 book.removedAt = date
                 try database.save(book, kind: .book, id: id)
+                changed.insert(id)
             }
         }
+        return changed
     }
 
     func closeDeletedBook(_ generation: ReaderBookGeneration) throws {

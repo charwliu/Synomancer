@@ -10061,6 +10061,46 @@
         }
       }
     },
+    "Move to Trash?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移到废纸篓？"
+          }
+        }
+      }
+    },
+    "Move to Trash" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移到废纸篓"
+          }
+        }
+      }
+    },
+    "“%@” will move to Trash. You can restore it later." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "《%@》将移到废纸篓，之后可以恢复。"
+          }
+        }
+      }
+    },
+    "%lld books will move to Trash. You can restore them later." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将把所选的 %lld 本书移到废纸篓，之后可以恢复。"
+          }
+        }
+      }
+    },
     "Move to Notebook" : {
       "localizations" : {
         "zh-Hans" : {

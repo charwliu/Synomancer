@@ -633,6 +633,12 @@ final class ReaderBookList {
         let books: [ReaderBook]
         let ids: [String]
 
+        // Keep the first vacated position in the current filtered and sorted shelf.
+        func neighbor(afterRemoving removed: Set<String>) -> String? {
+            guard let index = ids.firstIndex(where: removed.contains) else { return nil }
+            return ids[index...].first { !removed.contains($0) } ?? ids[..<index].last
+        }
+
         init(_ books: [ReaderBook]) {
             self.books = books
             ids = books.map(\.id)
