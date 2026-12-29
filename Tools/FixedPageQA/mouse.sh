@@ -2,7 +2,10 @@
 # Run from the repository root. Never replace the installed reader with this QA bundle.
 set -euo pipefail
 fixture=${EBOOK_PBRT4_FIXTURE:?Specify a local copy of the fourth edition EPUB}
-base=$(mktemp -d "$PWD/.build/MouseQA.XXXXXXXX")
+if [[ -z ${SYNOMANCER_QA_DIR:-} ]]; then
+    exec python3 Scripts/build.py mouse "$@"
+fi
+base="$SYNOMANCER_QA_DIR"
 work="$base/App"
 mkdir -p "$work"
 git archive HEAD | tar -x -C "$work"
@@ -30,7 +33,7 @@ if [[ ${EBOOK_MARK_LATENCY:-0} == 1 ]]; then
     fi
 fi
 sed -i '' 's/com.synomancer.notebook$/com.synomancer.ebook.mouse.qa/' "$work/Configurations/App.xcconfig"
-derived="$PWD/.build/DerivedData/${base##*/}"
+derived="$SYNOMANCER_QA_DD"
 xcodebuild -project "$work/Synomancer.xcodeproj" -scheme Synomancer-Release \
     -configuration Release -destination platform=macOS -derivedDataPath "$derived" \
     -clonedSourcePackagesDirPath "$PWD/.build/SourcePackages/Mac" -disableAutomaticPackageResolution \

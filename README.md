@@ -74,6 +74,14 @@
 
 Xcode 会解析整个工程的依赖。平台专属依赖只参与对应 Target 的构建。
 
+### 复用构建和保留结果
+
+使用 Python 3 运行 `Scripts/build.py`。macOS 和 iPad 分别复用 `.build/DerivedData` 和 `.build/DerivedData/iPad`，共享依赖保留在 `.build/SourcePackages`。依赖已就绪时可加 `--offline` 跳过自动解析和更新。
+
+安装或分发签名版请使用 `.build/LastSuccess/mac/latest/Synomancer.app` 或 `.build/LastSuccess/ipad/latest/Synomancer.app`。脚本仅构建和验证。每个平台的签名版和未签名版各保留最近一次成功结果。同平台构建串行执行，验证通过后才切换 `latest` 并移除上一份结果。失败时保留上次成功版本，异常中断的临时目录在下次运行时清理。
+
+`Tools/FixedPageQA` 中的 mouse、kindle、screen-marks、motion 脚本以及 `Tests/run-pdf-independent.sh` 沿用原命令，分别在 `.build/LastSuccess/<任务>/latest` 保留一次成功测试结果，PDF 测试的任务名为 `pdf`。做多轮对比时，先把需要保留的报告复制到构建目录之外。直接调用 Xcode 或 `xcodebuild` 不会触发上述保留流程。
+
 ### macOS
 
 将 KernStride 和 Synomancer 放在同一父目录中。需要 Apple Silicon、macOS 27.2 及以上、Xcode 与 Metal 工具链、CMake、Ninja 和 LLVM 23。先按照 KernStride README 配置依赖。在 Synomancer 目录下执行以下命令。
@@ -83,17 +91,13 @@ cmake -S ../kernstride -B ../kernstride/cmake-build-release -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DKS_LLVM_ROOT=/opt/llvm/23.1 \
   -DENGINE_ENABLE_METAL_MATVEC=ON
 cmake --build ../kernstride/cmake-build-release --target ks_chat kernstride
-xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-Release \
-  -configuration Release -destination 'platform=macOS' \
-  -derivedDataPath .build/DerivedData \
-  -clonedSourcePackagesDirPath .build/SourcePackages/Mac \
-  CODE_SIGNING_ALLOWED=NO build
+python3 Scripts/build.py mac --unsigned
 ```
 
-首次构建需要解析和下载 Swift Package 依赖。构建产物位于
-`.build/DerivedData/Build/Products/Release/Synomancer.app`。
+首次构建需要解析和下载 Swift Package 依赖。最近一次成功的未签名构建位于
+`.build/LastSuccess/mac-unsigned/latest/Synomancer.app`。
 Xcode 的 Embed KernStride 阶段复制本地库、着色器所在的二进制、媒体程序和 LLVM 运行库。
-可用 `KS_BUILD` 和 `KS_LLVM_ROOT` 覆盖构建目录及工具链路径。安装到日常使用的账户时，请保留原签名团队并去掉 `CODE_SIGNING_ALLOWED=NO`。
+可用 `KS_BUILD` 和 `KS_LLVM_ROOT` 覆盖构建目录及工具链路径。安装到日常使用的账户时，请保留原签名团队并执行 `python3 Scripts/build.py mac`。
 
 ### iPad
 
@@ -101,14 +105,10 @@ Xcode 的 Embed KernStride 阶段复制本地库、着色器所在的二进制�
 
 ```sh
 ../kernstride/packaging/ios/build.sh
-xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-iPad-Release \
-  -configuration Release -destination 'generic/platform=iOS' \
-  -derivedDataPath .build/DerivedData/iPad \
-  -clonedSourcePackagesDirPath .build/SourcePackages/iPad \
-  CODE_SIGNING_ALLOWED=NO build
+python3 Scripts/build.py ipad --unsigned
 ```
 
-构建产物位于 `.build/DerivedData/iPad/Build/Products/Release-iphoneos/Synomancer.app`。构建可安装的版本时，去掉 `CODE_SIGNING_ALLOWED=NO`，并在本机的 `Configurations/Signing.local.xcconfig` 中设置 `DEVELOPMENT_TEAM`。
+最近一次成功的未签名构建位于 `.build/LastSuccess/ipad-unsigned/latest/Synomancer.app`。构建可安装的版本时，在本机的 `Configurations/Signing.local.xcconfig` 中设置 `DEVELOPMENT_TEAM`，然后执行 `python3 Scripts/build.py ipad`。
 
 在可安装的 iPad 构建中，主 App 和 `com.synomancer.notebook.MyFilesProvider` 扩展的签名配置都需包含 App Group `group.com.synomancer.notebook.myfiles`。首次启动 Synomancer 后，在阅读器侧栏打开 My Files。通过该页面导入的文件也会出现在系统「文件 → 位置 → Synomancer」；如侧栏隐藏该位置，可在「文件 → 浏览 → 编辑」启用。「在我的 iPad 上 → Synomancer」下的沙盒 `Documents` 继续作为本机阅读工作目录。
 

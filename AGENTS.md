@@ -12,7 +12,11 @@
 
 ## Build and validation
 
-Use the Release command in `README.md`. Keep Xcode derived data in `.build/DerivedData`
+Use `python3 Scripts/build.py mac` or `python3 Scripts/build.py ipad` for Release builds.
+Install from the corresponding `.build/LastSuccess/<target>/latest/Synomancer.app`.
+Reuse stable per-task build directories. Use the managed runner for disposable QA
+outputs and keep only the latest successful result per task. Never sweep unrelated
+folders in `.build`. Keep Xcode derived data in `.build/DerivedData`
 and package checkouts in `.build/SourcePackages`. Preserve pinned package versions unless
 upgrading them is part of the task. Signing teams and credentials are local configuration.
 

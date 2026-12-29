@@ -4,7 +4,10 @@ set -euo pipefail
 : "${KINDLE_FILE:?Set KINDLE_FILE to an EPUB, AZW3 or MOBI original}"
 test -f "$KINDLE_FILE"
 mkdir -p .build
-base=$(mktemp -d "$PWD/.build/KindleQA.XXXXXXXX")
+if [[ -z ${SYNOMANCER_QA_DIR:-} ]]; then
+    exec python3 Scripts/build.py kindle "$@"
+fi
+base="$SYNOMANCER_QA_DIR"
 echo "QA workspace: $base"
 work="$base/App"
 mkdir "$work"
@@ -14,7 +17,7 @@ target="$work/Applications/Synomancer"
 cp Tools/FixedPageQA/KindleReader.swift "$target/SynomancerApp.swift"
 cat Tools/FixedPageQA/KindleProbe.swift >> "$target/Reader/EBookSession.swift"
 sed -i '' 's/com.synomancer.notebook$/com.synomancer.ebook.kindle.qa/' "$work/Configurations/App.xcconfig"
-derived="$PWD/.build/DerivedData/${base##*/}"
+derived="$SYNOMANCER_QA_DD"
 xcodebuild -project "$work/Synomancer.xcodeproj" -scheme Synomancer-Release \
     -configuration Release -destination platform=macOS -derivedDataPath "$derived" \
     -clonedSourcePackagesDirPath "$PWD/.build/SourcePackages/Mac" -disableAutomaticPackageResolution \

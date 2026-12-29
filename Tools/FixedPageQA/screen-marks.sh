@@ -3,7 +3,10 @@
 set -euo pipefail
 fixture=${EBOOK_PBRT4_FIXTURE:?Specify a local copy of the fourth edition EPUB}
 mkdir -p .build
-base=$(mktemp -d "$PWD/.build/ScreenMarks.XXXXXXXX")
+if [[ -z ${SYNOMANCER_QA_DIR:-} ]]; then
+    exec python3 Scripts/build.py screen-marks "$@"
+fi
+base="$SYNOMANCER_QA_DIR"
 echo "Recording timings in $base"
 work="$base/App"
 mkdir "$work"
@@ -46,7 +49,7 @@ sed -i '' '/^ *published = output$/a\
             ScreenProbe.published(request.sheets.flatMap { $0.highlights })
 ' "$target/Reader/EBookReadingSurface.swift"
 sed -i '' 's/com.synomancer.notebook$/com.synomancer.ebook.latency.qa/' "$work/Configurations/App.xcconfig"
-derived="$PWD/.build/DerivedData/${base##*/}"
+derived="$SYNOMANCER_QA_DD"
 swiftc -O -parse-as-library "$PWD/Tools/FixedPageQA/ScreenFrames.swift" -o "$base/frames"
 xcodebuild -project "$work/Synomancer.xcodeproj" -scheme Synomancer-Release \
     -configuration Release -destination platform=macOS -derivedDataPath "$derived" \

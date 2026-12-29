@@ -2,7 +2,10 @@
 # Run from the repository root with local signing and the iPad package cache.
 set -euo pipefail
 device=${1:?Specify the iPad UDID}
-base=$(mktemp -d "$PWD/.build/motion.XXXXXXXX")
+if [[ -z ${SYNOMANCER_QA_DIR:-} ]]; then
+    exec python3 Scripts/build.py motion "$@"
+fi
+base="$SYNOMANCER_QA_DIR"
 work="$base/Synomancer"
 mkdir -p "$work/.build/SourcePackages"
 fixtures=""
@@ -155,12 +158,12 @@ sed -i '' '/private func revealLivePage(right: Bool) {/a\
 ' Applications/Synomancer/Reader/EBookPageView.swift
 fi
 xcodebuild -project Synomancer.xcodeproj -scheme Synomancer-iPad-Release \
-    -configuration Release -destination generic/platform=iOS -derivedDataPath .build/DerivedData/iPad \
+    -configuration Release -destination generic/platform=iOS -derivedDataPath "$SYNOMANCER_QA_DD" \
     -clonedSourcePackagesDirPath .build/SourcePackages/iPad -disableAutomaticPackageResolution \
     -xcconfig "$PWD/Configurations/Signing.local.xcconfig" CODE_SIGN_ENTITLEMENTS= \
     CODE_SIGN_IDENTITY="Apple Development" SWIFT_COMPILATION_MODE=incremental \
     SWIFT_OPTIMIZATION_LEVEL=-O KS_IOS_BUILD="$PWD/.build/speech" build
-app=.build/DerivedData/iPad/Build/Products/Release-iphoneos/Synomancer.app
+app="$SYNOMANCER_QA_DD/Build/Products/Release-iphoneos/Synomancer.app"
 if [[ -n ${EBOOK_PBRT4_FIXTURE:-} ]]; then
     id=com.synomancer.ebook.formula.qa
     test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = "$id"

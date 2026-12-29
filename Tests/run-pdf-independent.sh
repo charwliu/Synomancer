@@ -9,8 +9,10 @@ if (( ${#files[@]} == 0 )); then
     exit 1
 fi
 pkg=Libraries/MVG
-mkdir -p .build/PDFReplayQA
-out=$(mktemp -d "$PWD/.build/PDFReplayQA/edits.XXXXXX")
+if [[ -z ${SYNOMANCER_QA_DIR:-} ]]; then
+    exec python3 Scripts/build.py pdf "$@"
+fi
+out="$SYNOMANCER_QA_DIR"
 PDF_PRINT_SAMPLES="$(cd output/pdf && pwd -P)" PDF_PRINT_OUTPUT="$out" \
     swift test --package-path "$pkg" -c release --jobs 5 --filter PDFProgramTests
 swift build --package-path "$pkg" -c release --jobs 5
