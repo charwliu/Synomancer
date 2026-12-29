@@ -181,7 +181,39 @@ public struct PDFCallout: Sendable, Equatable {
     }
 }
 
-public final class PDFAnnotation: NSObject, NSCopying {
+/// Keep PDFCore additions separate from the overridable PDFKit surface.
+/// Older subclasses can have their own stored properties with these names.
+public protocol PDFAnnotationStyling: AnyObject {}
+
+extension PDFAnnotationStyling where Self: PDFAnnotation {
+    public var stamp: PDFStamp? {
+        get { nativeStamp }
+        set { nativeStamp = newValue }
+    }
+    public var callout: PDFCallout? {
+        get { nativeCallout }
+        set { nativeCallout = newValue }
+    }
+    /// Nil preserves imported artwork. Automatic requests regeneration.
+    public var appearance: PDFAnnotationAppearance? {
+        get { nativeAppearance }
+        set { nativeAppearance = newValue }
+    }
+    public var rotation: Int {
+        get { nativeRotation }
+        set { nativeRotation = newValue }
+    }
+}
+
+open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
+    /// The caller supplies a display-box context. Apply the page transform
+    /// once inside an override, just as for standalone annotation drawing.
+    open func draw(with box: PDFDisplayBox, in context: CGContext) {
+        drawNative(with: box, in: context)
+    }
+
+    var visibleForDrawing: Bool { layerVisible && annotationFlags & 35 == 0 && type != "Popup" }
+
     public fileprivate(set) weak var page: PDFPage?
     public private(set) var type: String?
     fileprivate var originalMarkup: PDFMarkupStyle?
@@ -274,7 +306,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         incompatibleStamp = false
     }
 
-    public var stamp: PDFStamp? {
+    fileprivate var nativeStamp: PDFStamp? {
         get {
             guard type == "Stamp", !isHandwrittenSignature, !opaqueStamp else { return nil }
             if let vectorDesign, let components = try? colorComponents(),
@@ -510,8 +542,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
     private var baseTextStyle: PDFTextBoxStyle?
     fileprivate var textDirty = false
     fileprivate var explicitOpacity: CGFloat?
-    /// Nil leaves ordinary imported artwork untouched. Automatic explicitly requests regeneration.
-    public var appearance: PDFAnnotationAppearance?
+    fileprivate var nativeAppearance: PDFAnnotationAppearance?
     /// Whether the source has a normal appearance for the current state.
     public fileprivate(set) var hasAppearanceStream = false
     var sourceSlot: Int? { original?.index }
@@ -526,10 +557,11 @@ public final class PDFAnnotation: NSObject, NSCopying {
         get { explicitOpacity ?? originalOpacity ?? 1 }
         set { explicitOpacity = newValue == (originalOpacity ?? 1) ? nil : newValue }
     }
-    public var rotation = 0 {
+    fileprivate var nativeRotation = 0 {
         didSet {
             guard oldValue != rotation else { return }
-            if type == "Stamp" { stampDirty = true } else { textDirty = true }
+            if type == "Stamp" { stampDirty = true }
+            if type == "FreeText" { textDirty = true }
         }
     }
     public var font: PDFAnnotationFont? {
@@ -575,7 +607,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         }
     }
 
-    public var callout: PDFCallout? {
+    fileprivate var nativeCallout: PDFCallout? {
         get { leader }
         set {
             guard newValue != leader else { return }
@@ -974,7 +1006,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
 
     /// A standalone copy can be inserted as a new annotation. Keep its
     /// destination, but never its page, file index or incremental edit history.
-    public func copy(with zone: NSZone? = nil) -> Any {
+    open func copy(with zone: NSZone? = nil) -> Any {
         let result = PDFAnnotation(copying: self, remapping: nil)
         if let panel {
             result.panel = PDFAnnotation(copying: panel, remapping: nil)
@@ -995,7 +1027,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         frame = item.frame
         leader = item.leader
         baseTextStyle = item.baseTextStyle
-        rotation = item.rotation
+        nativeRotation = item.rotation
         font = item.font
         fontColor = item.fontColor
         alignment = item.alignment
@@ -1029,7 +1061,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         originalAuthor = item.originalAuthor
         originalDate = item.originalDate
         quadrilateralPoints = item.quadrilateralPoints
-        appearance = item.appearance
+        nativeAppearance = item.appearance
         hasAppearanceStream = item.hasAppearanceStream
         importedAppearance = item.importedAppearance
         originalAppearance = item.originalAppearance
@@ -1141,7 +1173,10 @@ public final class PDFAnnotation: NSObject, NSCopying {
         }
     }
 
+    fileprivate var unsupportedRotation: Bool { rotation != 0 && type != "Stamp" && type != "FreeText" }
+
     public func validate() throws {
+        guard !unsupportedRotation else { throw PDFUnsupported("annotation rotation") }
         try validateNote()
         if appearance != nil, !supportsRedraw || type == "Widget" || type == "Link" || type == "Popup" {
             throw PDFUnsupported("annotation appearance subtype")
@@ -1705,12 +1740,13 @@ extension PDFPage {
         return result
     }
 
-    func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation], only: PDFAnnotation? = nil) throws {
+    func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation], only: PDFAnnotation? = nil,
+                 before limit: Int? = nil) throws {
         // A single overlay keeps source slots stable and must not serialize unrelated drafts.
         if only == nil {
             for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
         }
-        let candidates = only.map { [$0] } ?? marks ?? []
+        let candidates = only.map { [$0] } ?? (marks ?? []).prefix(limit ?? Int.max)
         for mark in candidates where mark.appearance != mark.originalAppearance {
             guard mark.supportsRedraw, !mark.isNewWidget, mark.popupOwner == nil,
                   mark.type != "Widget", mark.type != "Link", mark.type != "Popup" else {
@@ -1721,6 +1757,7 @@ extension PDFPage {
             if mark.originalMarkup != nil, mark.type == "Redact" {
                 throw PDFUnsupported("use permanent redaction for content removal")
             }
+            guard !mark.unsupportedRotation else { throw PDFUnsupported("annotation rotation") }
             var metadata = try mark.metadataChanges()
             if mark.type == "Widget" {
                 let action = try mark.action?.linkAction()

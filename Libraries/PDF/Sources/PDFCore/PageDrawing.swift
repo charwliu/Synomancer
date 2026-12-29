@@ -25,8 +25,8 @@ public typealias PDFThumbnailImage = UIImage
 extension PDFAnnotation {
     /// Draw an isolated overlay with the installed page driver. Apply page rotation
     /// and box origin exactly once, even when the caller supplies a scaled context.
-    public func draw(with box: PDFDisplayBox, in context: CGContext) {
-        guard let draw = PDFPageDrawing.current, shouldDisplay, type != "Popup",
+    func drawNative(with box: PDFDisplayBox, in context: CGContext) {
+        guard let draw = PDFPageDrawing.current, visibleForDrawing,
               !bounds.isEmpty, !bounds.isInfinite, !bounds.isNull else { return }
         context.saveGState()
         defer { context.restoreGState() }
@@ -71,6 +71,27 @@ extension PDFPage {
     public func draw(with box: PDFDisplayBox, to context: CGContext) {
         let rect = bounds(for: box)
         guard let pageRef, !rect.isEmpty, !rect.isInfinite else { return }
+        // Keep imported annotations and the native prefix in the normal batch.
+        // Snapshot the suffix before calling user code, without modifying marks.
+        guard displaysAnnotations, PDFPageDrawing.current != nil, let marks,
+              let first = marks.firstIndex(where: { type(of: $0) != PDFAnnotation.self }) else {
+            drawBody(with: box, in: context, pageRef: pageRef, rect: rect, before: nil)
+            return
+        }
+        let overlays = marks.suffix(from: first)
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: rect.applying(transform(for: box)))
+        drawBody(with: box, in: context, pageRef: pageRef, rect: rect, before: first)
+        for mark in overlays where mark.page === self && mark.visibleForDrawing {
+            context.saveGState()
+            mark.draw(with: box, in: context)
+            context.restoreGState()
+        }
+    }
+
+    private func drawBody(with box: PDFDisplayBox, in context: CGContext, pageRef: CGPDFPage,
+                          rect: CGRect, before limit: Int?) {
         context.saveGState()
         defer { context.restoreGState() }
         transform(context, for: box)
@@ -78,12 +99,12 @@ extension PDFPage {
         if let draw = PDFPageDrawing.current {
             // PDFKit's nonthrowing API cannot report an unsupported page. Never
             // retry it on the system renderer or silently drop its annotations.
-            try? drawRevision(with: box, in: context, using: draw)
+            try? drawRevision(with: box, in: context, using: draw, before: limit)
             return
         }
         if displaysAnnotations {
             do {
-                let (bytes, pdf) = try drawingRevision()
+                let (bytes, pdf) = try drawingRevision(before: limit)
                 try drawQuartzPage(index + 1, bytes: bytes, document: pdf, in: context, annotations: .screen)
                 return
             } catch {
@@ -99,8 +120,8 @@ extension PDFPage {
     }
 
     private func drawRevision(with box: PDFDisplayBox, in context: CGContext,
-                              using draw: PDFPageDrawing.Driver) throws {
-        let pdf = try displaysAnnotations ? drawingRevision().1 : reader.document
+                              using draw: PDFPageDrawing.Driver, before limit: Int?) throws {
+        let pdf = try displaysAnnotations ? drawingRevision(before: limit).1 : reader.document
         guard let page = pdf.page(at: index + 1) else { throw PDFUnsupported("page index") }
         try draw(page, box.box, displaysAnnotations ? .screen : .omitted, context)
     }
@@ -112,13 +133,13 @@ extension PDFPage {
     }
 
     // Limit the preview to this page so a pending edit elsewhere cannot affect it.
-    fileprivate func drawingRevision(only: PDFAnnotation? = nil) throws -> (Data, CGPDFDocument) {
+    fileprivate func drawingRevision(only: PDFAnnotation? = nil, before limit: Int? = nil) throws -> (Data, CGPDFDocument) {
         var edits = [PDFEdit]()
         var added = [PDFSnapshotAnnotation]()
-        try collect(edits: &edits, added: &added, only: only)
-        let widgets = only?.isNewWidget ?? (marks?.contains(where: { $0.isNewWidget }) == true)
+        try collect(edits: &edits, added: &added, only: only, before: limit)
+        let widgets = only?.isNewWidget ?? (marks?.prefix(limit ?? Int.max).contains(where: { $0.isNewWidget }) == true)
         if edits.isEmpty && added.isEmpty && !widgets { return (source, reader.document) }
-        let source = try WidgetDraft.adding(to: self.source, pages: [self], only: only)
+        let source = try WidgetDraft.adding(to: self.source, pages: [self], only: only, before: limit)
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
         let data = try added.isEmpty ? base : PDFEditingDocument.snapshotting(base, removing: [:], adding: added)
         return (data, try PDFEditingDocument.open(data))

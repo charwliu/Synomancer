@@ -161,9 +161,9 @@ struct WidgetDraft {
         return body
     }
 
-    static func adding(to data: Data, pages: [PDFPage], only: PDFAnnotation? = nil) throws -> Data {
+    static func adding(to data: Data, pages: [PDFPage], only: PDFAnnotation? = nil, before limit: Int? = nil) throws -> Data {
         let pending = pages.sorted { $0.index < $1.index }.flatMap { page in
-            (page.marks ?? []).filter { $0.isNewWidget && (only == nil || $0 === only) }.map { (page.index, $0) }
+            (page.marks ?? []).prefix(limit ?? Int.max).filter { $0.isNewWidget && (only == nil || $0 === only) }.map { (page.index, $0) }
         }
         guard !pending.isEmpty else { return data }
         guard pending.count <= 4096 else { throw PDFUnsupported("widget count") }

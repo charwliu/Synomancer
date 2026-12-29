@@ -1456,6 +1456,97 @@ import GraphicsCoreCG
         precondition(doc.findString("Alpha", withOptions: []).count == 1)
     }
 
+    // The former Reader subclasses used these names for their own model data.
+    private final class CustomOverlay: PDFAnnotation {
+        var rotation = 17
+        var stamp: String?
+        var appearance: String?
+        var callout: String?
+        var calls = 0
+        var standard = false
+
+        override func draw(with box: PDFDisplayBox, in context: CGContext) {
+            calls += 1
+            if standard {
+                super.draw(with: box, in: context)
+                return
+            }
+            context.saveGState()
+            defer { context.restoreGState() }
+            page?.transform(context, for: box)
+            context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+            context.fill(bounds)
+        }
+    }
+
+    static func checkSubclassDrawing() {
+        for angle in [0, 90, 180, 270] {
+            let document = PDFDocument(data: fixture(rotation: angle))!
+            let page = document.page(at: 0)!
+            let frame = CGRect(x: 52, y: 42, width: 64, height: 42)
+            let custom = CustomOverlay(bounds: frame, forType: .square, withProperties: nil)
+            custom.appearance = "reader"
+            custom.callout = "legacy"
+            custom.stamp = "seal"
+            custom.color = .green
+            custom.interiorColor = .green
+            #if !REFERENCE_PDFKIT
+            let native: PDFAnnotation = custom
+            native.rotation = 90
+            precondition(native.rotation == 90 && custom.rotation == 17)
+            precondition((try? native.validate()) == nil)
+            native.rotation = 0
+            try! native.validate()
+            precondition(native.stamp == nil && native.appearance == nil && native.callout == nil)
+            #endif
+            let under = PDFAnnotation(bounds: frame.insetBy(dx: -8, dy: -8), forType: .square, withProperties: nil)
+            under.color = .blue
+            under.interiorColor = .blue
+            let above = PDFAnnotation(bounds: frame.insetBy(dx: 18, dy: 12), forType: .square, withProperties: nil)
+            above.color = .blue
+            above.interiorColor = .blue
+            page.addAnnotation(under)
+            page.addAnnotation(custom)
+            page.addAnnotation(above)
+            precondition(custom.page === page)
+            for box in [PDFDisplayBox.cropBox, .mediaBox] {
+                let result = pixels(page, box: box)
+                func sample(_ point: CGPoint, in bytes: Data) -> [UInt8] {
+                    let pixel = point.applying(page.transform(for: box))
+                    let i = 4 * ((219 - Int(pixel.y)) * 240 + 20 + Int(pixel.x))
+                    return Array(bytes[i..<i+3])
+                }
+                let overlap = CGPoint(x: frame.midX, y: frame.midY)
+                let outer = CGPoint(x: frame.minX + 6, y: frame.midY)
+                precondition(custom.calls > 0)
+                precondition(sample(outer, in: result) == [255, 0, 0])
+                precondition(sample(overlap, in: result) == [0, 0, 255])
+                precondition(sample(CGPoint(x: frame.minX - 4, y: frame.midY), in: result) == [0, 0, 255])
+                #if METAL_PDF_CLIENT
+                let calls = custom.calls
+                custom.shouldDisplay = false
+                precondition(sample(outer, in: pixels(page, box: box)) == [0, 0, 255])
+                page.displaysAnnotations = false
+                custom.shouldDisplay = true
+                _ = pixels(page, box: box)
+                precondition(custom.calls == calls)
+                page.displaysAnnotations = true
+                custom.standard = true
+                precondition(sample(outer, in: pixels(page, box: box)) == [0, 255, 0])
+                custom.standard = false
+                #endif
+            }
+            #if METAL_PDF_CLIENT
+            let saved = PDFDocument(data: document.dataRepresentation()!)!
+            let reopened = saved.page(at: 0)!
+            precondition(reopened.annotations.count == 3)
+            let match = reopened.annotations.first { $0.bounds == frame }!
+            precondition(type(of: match) == PDFAnnotation.self && match.hasAppearanceStream)
+            precondition(custom.appearance == "reader" && custom.callout == "legacy" && custom.stamp == "seal")
+            #endif
+        }
+    }
+
     static func checkAnnotationDrawing() {
         func check(_ mark: PDFAnnotation, box: PDFDisplayBox, expected: CGRect) {
             let context = CGContext(data: nil, width: 480, height: 480, bitsPerComponent: 8, bytesPerRow: 1920,
@@ -2281,6 +2372,10 @@ import GraphicsCoreCG
             return
         }
         #endif
+        if args.contains("--subclass") {
+            checkSubclassDrawing()
+            return
+        }
         if args.contains("--find") {
             await checkFind()
             return

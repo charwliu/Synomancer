@@ -118,6 +118,7 @@ fi
 grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.xpc/Contents/MacOS/Worker'
 echo "Verified rejection of a nested PDFKit dependency"
 for client in PDFKitReference PDFAPIClient; do
+    "$bin/$client" "$out" --subclass
     "$bin/$client" "$out" --find
     "$bin/$client" "$out" --widget-appearance
 done
@@ -144,6 +145,7 @@ for edited in (False, True):
     assert box["/AS"] == box["/V"] == "/Enabled" and set(box["/AP"]["/N"]) == {"/Enabled", "/Off"}
     assert ("/MK" in fields["u:Label"]) != edited
 PYTHON
+echo "Verified subclass drawing with overlapping native annotations and rotated page boxes"
 echo "Verified mutable widget appearance, rotation, captions and retained export states"
 echo "Verified asynchronous find notifications, cancellation and delegate delivery"
 for client in PDFKitReference PDFAPIClient; do

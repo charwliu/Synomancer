@@ -48,7 +48,7 @@
 
 工作顺序先复用正式路径，再用旧调用做兼容对照。优先核对选区和批注的可观察差异，随后处理平台专有交互。每个文件分别记录导入清理、平台类型检查、行为回归结果。保留源码和正式构建边界，禁止仅靠排除编译或空实现通过验收。
 
-两处结构性差异需要先处理。旧 [导航视图](../../Applications/Synomancer/Reader/ReaderPDFNavigation.swift) 继承系统 `PDFView`，旧 [批注适配器](../../Applications/Synomancer/Reader/ReaderPDFKitAnnotations.swift) 定义了九个 `PDFAnnotation` 子类。现有自研视图是嵌套 SwiftUI 视图，批注类为 `final`。另有 [PDFTaggedSelection](../../Tests/PDFKitAdapters/PDFTaggedSelection.swift)、[PDFViewportRestoring 和 PDFPageBuffer](../../Tests/PDFKitAdapters/PDFPageBuffer.swift) 属于项目内部对照代码。迁移应分别处理这些依赖，避免把测试适配器引回宿主。
+旧 [导航视图](../../Applications/Synomancer/Reader/ReaderPDFNavigation.swift) 继承系统 `PDFView`，旧 [批注适配器](../../Applications/Synomancer/Reader/ReaderPDFKitAnnotations.swift) 定义了九个 `PDFAnnotation` 子类。PDFViewer 和 PDFCore 已分别开放顶层原生 `PDFView` 与 `PDFAnnotation` 的继承及绘制重写。另有 [PDFTaggedSelection](../../Tests/PDFKitAdapters/PDFTaggedSelection.swift)、[PDFViewportRestoring 和 PDFPageBuffer](../../Tests/PDFKitAdapters/PDFPageBuffer.swift) 属于项目内部对照代码。迁移应分别处理这些依赖，避免把测试适配器引回宿主。
 
 首批 [ReaderPDFPageContent](../../Applications/Synomancer/Reader/ReaderPDFPageContent.swift) 和 [ReaderPDFEditing](../../Applications/Synomancer/Reader/ReaderPDFEditing.swift) 已改用 PDFCore，分别通过 macOS 主文件类型检查。打印复用 ReaderPDFPrinting 的协议实现。文档级回归覆盖跨页链接随插入、重排及删除的变化，以及表单会话只读限制。另有 11 份文件仍直接导入 PDFKit。两份已迁移文件仍在排除列表内，尚未完成旧界面集成验证。
 
@@ -60,11 +60,11 @@
 
 #### Swift 公开接口提案
 
-以下为目标 API 摘要，省略已存在的 Widget 字段和常规访问器。调用者只需 `import PDFCore`。通过兼容层保留原有 Swift 调用方式，PDFCore 的扩展单独验证，不能计入系统同名接口的兼容率。类仍为 `final`，依赖子类覆写 `draw(with:in:)` 的旧代码需要改用组合。
+以下为目标 API 摘要，省略已存在的 Widget 字段和常规访问器。调用者只需 `import PDFCore`。通过兼容层保留原有 Swift 调用方式，PDFCore 的扩展单独验证，不能计入系统同名接口的兼容率。子类可重写 `draw(with:in:)` 和 `copy(with:)`。
 
 | 范围 | 当前状态与目标 |
 | --- | --- |
-| 构造与归属 | 保留 `PDFAnnotation(bounds:forType:withProperties:)`、`page` 和 `type`。计划给 `withProperties` 增加默认值 `nil` |
+| 构造与归属 | 保留 `PDFAnnotation(bounds:forType:withProperties:)`、`page` 和 `type`。`withProperties` 的默认值为 `nil` |
 | 通用字段 | 沿用 `bounds`、`contents`、`userName`、`modificationDate`、`shouldDisplay`、`shouldPrint`、`color`、`interiorColor`、`border` |
 | 标记、线条和笔迹 | 沿用 `markupType`、`quadrilateralPoints`、`startPoint`、`endPoint`、`startLineStyle`、`endLineStyle`、`paths`、`add(_:)`、`remove(_:)` |
 | 便笺、图章、链接和表单 | 沿用 `iconType`、`isOpen`、`popup`、`stampName`、`action`、`destination`、`url` 和现有 Widget 字段 |
@@ -74,7 +74,9 @@
 下面列出已提供的公开接口。已经存在的 [PDFTextBoxStyle](Sources/PDFCore/StyledText.swift)、[PDFVectorStamp](Sources/PDFCore/VectorStamp.swift) 和 [PDFStampImage](Sources/PDFCore/StampImage.swift) 直接复用，补足客户端读回需要的访问器。
 
 ```swift
-public final class PDFAnnotation: NSObject, NSCopying {
+open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
+    open func draw(with box: PDFDisplayBox, in context: CGContext)
+    open func copy(with zone: NSZone? = nil) -> Any
     public init(bounds: CGRect, forType annotationType: PDFAnnotationSubtype,
                 withProperties properties: [AnyHashable: Any]? = nil)
 
@@ -230,6 +232,10 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 - FreeText 的 `/DA` 写入仅支持受限的字体与颜色操作符 Tf、g、rg、k，最多 4096 字节。原值回填保留外观。`/DS` 只读。保留旧签名标记和 `/ReaddleStampText`，通过 `isHandwrittenSignature` 判断手写签名。
 
 #### 单条批注绘制
+
+为兼容旧子类的自有字段，`rotation`、`appearance`、`stamp`、`callout` 由 `PDFAnnotationStyling` 的受限协议扩展提供。以 `PDFAnnotation` 类型访问时读写原生模型，以子类类型访问同名自定义字段时读写子类状态。两者独立。
+
+注册 Metal 驱动后，`PDFPage.draw(with:to:)` 将第一条子类批注之前的原生批注和页面正文一起绘制，再依照批注顺序调用子类及后续原生批注。回调接收已裁切的上下文，子类使用 `page?.transform(context, for: box)` 将页面用户坐标映射到所选页面框，也可直接调用 `super.draw(with:in:)`。各批注独立保存、恢复绘图状态。此扩展适用于内存中的页面绘制和缩略图。文件保存及文档复制只保留原生字段和明确指定的外观，不捕获任意 Swift 绘制代码或子类私有字段。需要持久化的自定义内容请使用原生样式或显式外观。
 
 `PDFAnnotation.draw(with:in:)` 使用 `PDFMetalDocument.installPageDrawing()` 注册的驱动，单独回放目标批注的外观。未注册驱动时不绘制。原始槽位来自页面 `/Annots` 数组，新建批注只在临时修订追加自身。未入页的草稿用副本在临时页面上绘制，保持用户坐标。入页后应用一次指定页面框及旋转变换，保留调用者的缩放、裁切与图形状态。绘制不提交其他草稿，也不回放页面正文。
 
