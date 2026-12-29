@@ -9079,6 +9079,47 @@ extension ComparisonTests {
         XCTAssertLessThanOrEqual(peak, 1)
     }
 
+    func testPorterDuffFeedingArithmeticPrecision() async throws {
+        for op in ["over", "in", "out", "atop", "xor"] {
+            for reversed in [false, true] {
+                let inputs = reversed ? #"in="half" in2="SourceGraphic""# : #"in="SourceGraphic" in2="half""#
+                let drawing = try scene("""
+                <svg width="384" height="12">
+                  <linearGradient id="g">
+                    <stop stop-color="red" stop-opacity="0"/>
+                    <stop offset="1" stop-color="red"/>
+                  </linearGradient>
+                  <filter id="f" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+                    <feFlood flood-color="blue" flood-opacity=".5" result="half"/>
+                    <feComposite \(inputs) operator="\(op)" result="mixed"/>
+                    <feComposite operator="arithmetic" in="mixed" in2="SourceAlpha" k2="4" k4="-.25"/>
+                  </filter>
+                  <rect width="384" height="12" fill="url(#g)" filter="url(#f)"/>
+                </svg>
+                """)
+                let label = "porter-duff-\(op)-\(reversed)"
+                let bytes = try await compare(drawing, label: label)
+                var peak = [0, 0, 0, 0]
+                func gain(_ v: Double) -> Int { Int((255 * min(1, max(0, 4*v - 0.25))).rounded()) }
+                for x in 0..<384 {
+                    let t = (Double(x) + 0.5) / 384
+                    let a = reversed ? 0.5 : t, b = reversed ? t : 0.5
+                    let (front, back) = porterDuffWeights(op, a, b)
+                    let red = gain(reversed ? back : front)
+                    let blue = gain(reversed ? front : back)
+                    let expected = [red, 0, blue, gain(front + back)]
+                    for y in 0..<12 {
+                        for c in 0..<4 {
+                            peak[c] = max(peak[c], abs(Int(bytes[4 * (y * 384 + x) + c]) - expected[c]))
+                        }
+                    }
+                }
+                print("\(label) peak=\(peak)")
+                XCTAssertEqual(peak, [0, 0, 0, 0], label)
+            }
+        }
+    }
+
     func testBlendFeedingArithmeticPrecision() async throws {
         for mode in ["multiply", "screen"] {
             for reversed in [false, true] {
@@ -10455,5 +10496,18 @@ extension ComparisonTests {
             }
             XCTAssertLessThanOrEqual(maxError, 1, "focus (\(fx), \(fy))")
         }
+    }
+}
+
+// Independent areas of the source-only, overlap and backdrop-only regions.
+func porterDuffWeights(_ op: String, _ a: Double, _ b: Double) -> (Double, Double) {
+    let both = a*b, frontOnly = a - both, backOnly = b - both
+    switch op {
+    case "over": return (a, backOnly)
+    case "in": return (both, 0)
+    case "out": return (frontOnly, 0)
+    case "atop": return (both, backOnly)
+    case "xor": return (frontOnly, backOnly)
+    default: preconditionFailure("unexpected test operator")
     }
 }

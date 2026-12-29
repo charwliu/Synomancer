@@ -2012,6 +2012,43 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkW3CPorterDuff(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected composite image size") }
+        // The magenta and cyan triangles map to 60px squares. Integrate
+        // the two unit-slope edges independently before compositing.
+        for (column, op) in ["over", "in", "out", "atop", "xor"].enumerated() {
+            for row in 0...1 {
+                let opacity = row == 0 ? 1.0 : 0.5
+                var peak = [0, 0, 0, 0], edgePeak = 0
+                for y in 0..<60 {
+                    for x in 0..<60 {
+                        let a = opacity * min(1, max(0, 59.5 - Double(x+y)))
+                        let b = opacity * min(1, max(0, Double(x-y) + 0.5))
+                        let (front, back) = porterDuffWeights(op, a, b)
+                        let alpha = front + back
+                        func encode(_ v: Double) -> Int {
+                            if v == 0 { return 0 }
+                            let c = v / alpha
+                            let s = c <= 0.0031308 ? 12.92*c : 1.055*pow(c, 1/2.4) - 0.055
+                            return Int((255 * alpha * s).rounded())
+                        }
+                        let coverage = Int((255 * alpha).rounded())
+                        let expected = [encode(front), encode(back), coverage, coverage]
+                        let i = 4 * ((102 + row*80 + y)*480 + 26 + column*72 + x)
+                        for c in 0..<4 {
+                            let error = abs(Int(pixels[i+c]) - expected[c])
+                            if x == y || x+y == 59 { edgePeak = max(edgePeak, error) }
+                            else { peak[c] = max(peak[c], error) }
+                        }
+                    }
+                }
+                XCTAssertLessThanOrEqual(peak.max() ?? 255, 1, "\(op) row=\(row) interior")
+                XCTAssertLessThanOrEqual(edgePeak, 1, "\(op) row=\(row) diagonals")
+                print("W3C composite \(op) row=\(row) peak=\(peak) edge=\(edgePeak)")
+            }
+        }
+    }
+
     private func checkW3CBlend(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected blend image size") }
         // Opaque blue over half-green, then element opacity 0.5. In the
@@ -2219,6 +2256,7 @@ extension ResvgSuiteTests {
                 try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
             }
+            if name == "filters-composite-02-b.svg" { checkW3CPorterDuff(bytes) }
             if name == "filters-blend-01-b.svg" { checkW3CBlend(bytes) }
             if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }

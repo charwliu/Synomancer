@@ -402,6 +402,11 @@ extension RasterPlan {
                 } else if let input = pass.scaledInput, input.weight < 1 {
                     preciseInputs.insert(input.index)
                 }
+            case .composite(let pass, _) where preciseInputs.contains(index):
+                // Porter-Duff factors depend on both coverages, even when
+                // only the source contributes color (in/out).
+                preciseInputs.insert(pass.source)
+                preciseInputs.insert(pass.backdrop)
             case .reference(let source) where preciseInputs.contains(index):
                 preciseInputs.insert(source)
             // Translating a precise intermediate must not quantize either side.
@@ -590,7 +595,7 @@ extension RasterPlan {
                 // Scaling premultiplied RGBA preserves straight RGB. A transfer
                 // round trip can move exact half-byte ties across the boundary.
                 let input = pass.scaledInput
-                let preciseOutput = pass.operation == .arithmetic && preciseInputs.contains(index)
+                let preciseOutput = preciseInputs.contains(index)
                 let scaleOnly = input.map { preciseOutput || $0.weight < 1 } ?? false
                 var values: [Float] = [12, Float(pass.operation.rawValue), scaleOnly ? 0 : transfer(linear),
                     pass.sourceAlpha ? 1 : 0, pass.backdropAlpha ? 1 : 0,
