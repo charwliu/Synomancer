@@ -795,7 +795,7 @@ extension TextContent {
     }
 }
 
-private extension TextPart {
+extension TextPart {
     func canLigate(with other: TextPart) -> Bool {
         let a = font, b = other.font
         let x = a.descriptor, y = b.descriptor

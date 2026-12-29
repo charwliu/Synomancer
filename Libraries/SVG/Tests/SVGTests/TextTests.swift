@@ -1080,6 +1080,50 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testInlineOutlineKerningBoundaries() throws {
+        let drawing = try scene("""
+        <g font-family="SpanPairs" font-size="40">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="SpanPairs" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H200V0Z"/>
+              <glyph unicode="B" d="M0 0V500H200V0Z"/>
+              <hkern u1="A" u2="B" k="100"/>
+            </font>
+          </defs>
+          <text x="10" y="30">A<tspan x="60">B</tspan></text>
+          <text x="10" y="60">A<tspan font-size="20">B</tspan></text>
+          <text x="10" y="90" textLength="72" lengthAdjust="spacingAndGlyphs">A<tspan fill="red">B</tspan></text>
+          <text x="10" y="120"><tspan baseline-shift="baseline">A</tspan>B</text>
+          <text x="10" y="150">A<tspan dy="5">B</tspan></text>
+        </g>
+        """)
+        let runs = layouts(drawing).flatMap(\.text.runs)
+        XCTAssertEqual(runs.map { $0.glyphs[0].advance.x }, [20, 20, 20, 10, 16, 20, 20, 20, 20, 20])
+        XCTAssertEqual(runs.map { $0.runToUser.a }, [1, 1, 1, 1, 2, 2, 1, 1, 1, 1])
+        XCTAssertEqual(runs.map { $0.runToUser.tx + $0.glyphs[0].position.x }, [10, 60, 10, 30, 10, 42, 10, 30, 10, 30])
+    }
+
+    func testInlineOutlineKerning() throws {
+        let drawing = try scene("""
+        <g font-family="SpanPairs" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="SpanPairs" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H200V0Z"/>
+              <glyph unicode="B" d="M0 0V500H200V0Z"/>
+              <hkern u1="A" u2="B" k="100"/>
+              <hkern u1="B" u2="A" k="-100"/>
+            </font>
+          </defs>
+          <text x="48" y="26">A<tspan fill="red">B</tspan></text>
+          <text x="48" y="58"><tspan fill="red">B</tspan>A</text>
+          <text x="48" y="90">A<tspan fill="red" kerning="0">B</tspan></text>
+        </g>
+        """)
+        let runs = layouts(drawing).flatMap(\.text.runs)
+        XCTAssertEqual(runs.map { $0.glyphs[0].advance.x }, [16, 20, 24, 20, 20, 20])
+        XCTAssertEqual(runs.map { $0.runToUser.tx + $0.glyphs[0].position.x }, [30, 46, 26, 50, 28, 48])
+    }
+
     func testOutlineKerningSelectors() throws {
         let drawing = try scene("""
         <g font-family="Pairs" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">

@@ -10568,6 +10568,40 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testInlineOutlineKerningPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-family="SpanPairs" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="SpanPairs" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H200V0Z"/>
+              <glyph unicode="B" d="M0 0V500H200V0Z"/>
+              <hkern u1="A" u2="B" k="100"/>
+              <hkern u1="B" u2="A" k="-100"/>
+            </font>
+          </defs>
+          <text x="48" y="26">A<tspan fill="red">B</tspan></text>
+          <text x="48" y="58"><tspan fill="red">B</tspan>A</text>
+          <text x="48" y="90">A<tspan fill="red" kerning="0">B</tspan></text>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "inline outline kerning")
+        // The A ink is blue, the B ink is red. Kerning moves both around x=48.
+        var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+        for (bottom, blue, red) in [(26, 30, 46), (58, 50, 26), (90, 28, 48)] {
+            for (start, channel) in [(blue, 2), (red, 0)] {
+                for y in (bottom - 20)..<bottom {
+                    for x in start..<(start + 8) {
+                        let i = (y * 96 + x) * 4
+                        expected[i + channel] = 128
+                        expected[i + 3] = 128
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(pixels.count, expected.count)
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testOutlineKerningPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-family="Pairs" font-size="40" text-anchor="middle" fill="blue" fill-opacity=".5">

@@ -177,6 +177,7 @@ extension SceneBuilder {
         }
         let shaper = text as? any SVGTextShaper
         let traversal = try shaper.map { try content.visualParts(root: id, map: map, shaper: $0) } ?? Array(content.parts.indices)
+        try content.kernOutlineSpans(using: text, map: map, traversal: traversal)
         let reordered = !traversal.elementsEqual(content.parts.indices)
         func shape(_ part: TextPart, _ input: GraphicsCore.TextRange, using shaper: any SVGTextShaper) throws -> TextBlob {
             if let joined = part.joined { return joined }

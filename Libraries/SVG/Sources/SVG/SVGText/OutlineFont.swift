@@ -14,6 +14,7 @@ struct SVGOutlineFont: FontResources {
     private let ligatures: [SIMD2<UInt32>: UInt32]
     private let alternates: [Int: UInt32]
     private let pairs: [SIMD2<UInt32>: Double]
+    fileprivate var hasKerning: Bool { !pairs.isEmpty }
     var fonts: Set<FontID> { [faceInfo.id] }
 
     init?(_ source: SVGDocument, index: Int, range: ClosedRange<UInt32>, scope: SIMD2<UInt64>, budget: SceneBuilder) throws {
@@ -142,7 +143,8 @@ struct SVGOutlineFont: FontResources {
         throw FontError.invalidResource
     }
 
-    func shape(_ input: GraphicsCore.TextRange, font: FontRequest, alternate: Int? = nil) throws -> TextBlob? {
+    func shape(_ input: GraphicsCore.TextRange, font: FontRequest, alternate: Int? = nil,
+               following: UInt32? = nil) throws -> TextBlob? {
         guard font.orientation == .horizontal, input.unit == .unicodeScalar else { return nil }
         let codes = input.source.text.unicodeScalars.dropFirst(input.bounds.lowerBound).prefix(input.bounds.count).map(\.value)
         guard !codes.isEmpty else { return nil }
@@ -170,8 +172,8 @@ struct SVGOutlineFont: FontResources {
             guard let glyph = glyphs[code] else { return nil }
             let start = item.range.lowerBound, end = item.range.upperBound
             let span = try input.source.range(item.range, in: .unicodeScalar)
-            let kern = i + 1 < items.count && font.features.values["kern"] != 0
-                ? pairs[SIMD2(code, items[i + 1].id)] ?? 0 : 0
+            let next = i + 1 < items.count ? items[i + 1].id : following
+            let kern = font.features.values["kern"] == 0 ? 0 : next.flatMap { pairs[SIMD2(code, $0)] } ?? 0
             let dx = (glyph.advance - kern) * font.size
             let origin = Point2D(x: pen, y: 0)
             positioned.append(PositionedGlyph(id: GlyphID(code), position: origin, advance: Point2D(x: dx, y: 0)))
@@ -262,6 +264,43 @@ private struct DocumentText: SVGTextProvider, SVGTextShaper {
 
     func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
         try request.positioned(shape(request.input, font: request.font))
+    }
+}
+
+extension TextContent {
+    // Shape from the end so a paint-only boundary can use the actual next
+    // glyph (including a ligature), without merging paint or source ranges.
+    func kernOutlineSpans(using provider: any SVGTextProvider, map: TextIndexMap, traversal: [Int]) throws {
+        guard parts.count > 1, let document = provider as? DocumentText else { return }
+        var following: (index: Int, glyph: UInt32)?
+        for index in traversal.reversed() {
+            let part = parts[index]
+            let next = following
+            following = nil
+            guard part.font.orientation == .horizontal, !part.bidi.rightToLeft,
+                  part.joined == nil, part.kerning == nil, part.font.features.values["kern"] != 0,
+                  // A baseline reset still delimits a positioned span, even
+                  // when its computed shift happens to equal its parent’s.
+                  part.style["baseline-shift"] == nil,
+                  !positions[part.range].contains(where: { $0.dx != nil || $0.dy != nil || $0.radians != nil }),
+                  document.substitutions[part.range] == nil,
+                  let face = document.faces[OutlineRequest(part.font)], face.hasKerning else { continue }
+            try Task.checkCancellation()
+            var glyph: UInt32?
+            if let next, next.index == index + 1 {
+                let other = parts[next.index]
+                let position = positions[other.range.lowerBound]
+                if part.range.upperBound == other.range.lowerBound, part.pathID == other.pathID,
+                   position.x == nil, position.y == nil, part.canLigate(with: other) {
+                    glyph = next.glyph
+                }
+            }
+            let input = try map.range(part.range, in: .unicodeScalar)
+            guard let blob = try face.shape(input, font: part.font, following: glyph),
+                  let first = blob.runs.first?.glyphs.first else { continue }
+            parts[index].joined = blob
+            following = (index, first.id.value)
+        }
     }
 }
 
