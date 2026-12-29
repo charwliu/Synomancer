@@ -150,6 +150,16 @@ private struct ViewerLayout: Equatable {
     }
 }
 
+#if os(macOS)
+// Live page rects are observed by the overview and floating editor, not
+// by the whole document workspace and its menu preferences.
+@MainActor @Observable private final class ViewerViewportState {
+    var frames = [Int: CGRect]()
+    var observedCenter: CGPoint?
+    var focus: (source: Int?, point: CGPoint?)?
+}
+#endif
+
 private struct ViewerRowID: Hashable {
     let index: Int
 }
@@ -213,8 +223,24 @@ private struct ViewerScroll: Equatable {
     let navigation: PDFViewerNavigation?
     @State private var handledRequest: String?
     @State private var settled: ViewerLayout?
+    #if os(macOS)
+    @State private var viewportState = ViewerViewportState()
+    private var frames: [Int: CGRect] {
+        get { viewportState.frames }
+        nonmutating set { viewportState.frames = newValue }
+    }
+    private var observedCenter: CGPoint? {
+        get { viewportState.observedCenter }
+        nonmutating set { viewportState.observedCenter = newValue }
+    }
+    private var focus: (source: Int?, point: CGPoint?)? {
+        get { viewportState.focus }
+        nonmutating set { viewportState.focus = newValue }
+    }
+    #else
     @State private var observedCenter: CGPoint?
     @State private var focus: (source: Int?, point: CGPoint?)?
+    #endif
     let initialPage: Int
     let recognize: PDFViewerRecognition?
     let onPage: (Int, Int) -> Void
@@ -298,7 +324,9 @@ private struct ViewerScroll: Equatable {
     @State private var unlockTask: Task<Void, Never>?
     @State private var zoom = 1.0
     @State private var tool = ViewerTool.scroll
+    #if !os(macOS)
     @State private var frames = [Int: CGRect]()
+    #endif
     @State private var scope = UUID()
     @State private var exporting = false
     @State private var importingFile = false
@@ -1767,6 +1795,19 @@ private struct ViewerScroll: Equatable {
             guard !Task.isCancelled, revision.bodyID == model.current?.bodyID, model.jump == command.page else { return }
             guard let frame = frames[page], abs(frame.width - size.width) < 2,
                   let center = paper.center(in: frame) else { previousFrame = nil; continue }
+            #if os(macOS)
+            // The first scrollTo may use pre-zoom row estimates. Correct once
+            // after the destination row has its new measured dimensions.
+            if attempt < 2, local != nil {
+                let targetY = ViewerPageViewport.margin + (layout.viewport.height - rowHeight - 2 * ViewerPageViewport.margin) * anchor.y
+                let targetX = (layout.viewport.width - rowWidth) * anchor.x + (page == row.lowerBound ? 0 : layout.width + ViewerLayout.gutter)
+                if (rowHeight > layout.viewport.height && abs(frame.minY - targetY) > 1) ||
+                    (rowWidth > layout.viewport.width && abs(frame.minX - targetX) > 1) {
+                    scroll.scrollTo(ViewerRowID(index: rowIndex), anchor: anchor)
+                    continue
+                }
+            }
+            #endif
             if let local {
                 let target = CGPoint(x: frame.minX + local.x, y: frame.minY + local.y)
                 guard viewport.insetBy(dx: -1, dy: -1).contains(target) else { previousFrame = nil; continue }
@@ -1902,9 +1943,11 @@ private struct ViewerScroll: Equatable {
             // The same row index denotes different pages after regrouping.
             // Discard the old lazy stack's measured positions before restoring the bookmark.
             .id(ViewerGrouping(mode: mode, cover: cover))
-            // Old estimated row heights otherwise move the restored page as
-            // LazyVStack measures its neighbours at the new zoom.
+            // Keep the Mac scroll view and its presented drawable alive while
+            // the new width is rendering. UIKit still needs fresh row estimates.
+            #if !os(macOS)
             .id(width)
+            #endif
         }
     }
 

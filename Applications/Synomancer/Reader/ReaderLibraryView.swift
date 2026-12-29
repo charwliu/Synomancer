@@ -3205,6 +3205,19 @@ struct ReaderLibraryView: View {
         let keepMonitor = snapshotRevision == revision && snapshotLibrary === library &&
             locations == bookFolderLocations && primary?.configured == primaryBookFolder.configured &&
             primary?.synced == primaryBookFolder.synced && reuseFileMonitor(for: &latest)
+        // A repeated notification can produce a new snapshot with identical
+        // content but fresh list and availability IDs. Preserve the live index.
+        if keepMonitor && latest.books == snapshot.books && latest.collections == snapshot.collections &&
+            latest.entries == snapshot.entries && latest.bookmarks == snapshot.bookmarks &&
+            latest.localBooks == snapshot.localBooks && latest.localOriginals == snapshot.localOriginals &&
+            latest.linkedOriginals == snapshot.linkedOriginals &&
+            latest.booksWithRemovableFiles == snapshot.booksWithRemovableFiles &&
+            latest.cloudBooks == snapshot.cloudBooks && latest.hasRecoveredNotes == snapshot.hasRecoveredNotes {
+            do { try await library.drainClosedFileCleanup() }
+            catch is CancellationError {}
+            catch { if revision == cloud.libraryRevision { self.error = error.localizedDescription } }
+            return
+        }
         #else
         let keepMonitor = false
         #endif

@@ -10,7 +10,11 @@ import UIKit
 @Observable
 final class ReaderControls {
     private(set) var hidden = false
+    #if os(macOS)
+    @ObservationIgnored private(set) var lastActivity = ContinuousClock.now
+    #else
     private(set) var lastActivity = ContinuousClock.now
+    #endif
     private var idleHolds: Set<UUID> = []
 
     var isIdleTimerPaused: Bool { !idleHolds.isEmpty }
@@ -70,6 +74,22 @@ struct ReaderIdleImmersion: ViewModifier {
                 interacting = false
                 if active { controls?.recordActivity() }
             }
+            #if os(macOS)
+            // Moving the pointer or scrolling only advances the deadline. Do
+            // not invalidate the reader's toolbar for each AppKit event.
+            .task(id: monitoring && !interacting) {
+                guard monitoring, !interacting, let controls else { return }
+                while !Task.isCancelled {
+                    let activity = controls.lastActivity
+                    do { try await ContinuousClock().sleep(until: activity.advanced(by: delay)) }
+                    catch { return }
+                    guard !Task.isCancelled, !controls.isIdleTimerPaused else { return }
+                    if controls.lastActivity != activity { continue }
+                    controls.hide()
+                    return
+                }
+            }
+            #else
             .task(id: monitoring && !interacting ? controls?.lastActivity : nil) {
                 guard monitoring, !interacting, let controls else { return }
                 let activity = controls.lastActivity
@@ -78,6 +98,7 @@ struct ReaderIdleImmersion: ViewModifier {
                 guard !Task.isCancelled, !controls.isIdleTimerPaused, controls.lastActivity == activity else { return }
                 controls.hide()
             }
+            #endif
     }
 }
 

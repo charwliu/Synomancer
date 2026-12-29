@@ -133,8 +133,25 @@ struct ReaderPDFSplitView: View {
     @State private var importTask: Task<Void, Never>?
     @State private var importError: String?
     @State private var search = ""
+    #if os(macOS)
+    // Seeds for a future pane, not layout inputs for the current scroll.
+    private final class PanePositions {
+        var primary: ReaderLocation?
+        var comparison: ReaderLocation?
+    }
+    @State private var positions = PanePositions()
+    private var primaryPosition: ReaderLocation? {
+        get { positions.primary }
+        nonmutating set { positions.primary = newValue }
+    }
+    private var comparisonPosition: ReaderLocation? {
+        get { positions.comparison }
+        nonmutating set { positions.comparison = newValue }
+    }
+    #else
     @State private var primaryPosition: ReaderLocation?
     @State private var comparisonPosition: ReaderLocation?
+    #endif
     @State private var comparisonStart: ReaderLocation?
     @State private var splitDirection: ReaderPDFSplitLayout = .vertical
     #if os(macOS)

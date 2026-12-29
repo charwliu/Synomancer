@@ -38,7 +38,7 @@ struct ReaderPositionUpdate {
         // A later save or cloud merge may have reached this window first.
         // Only accept a snapshot that still covers both known reading positions.
         guard current.generation == book.generation, current.removedAt == nil,
-              current.epubRevisionID == book.epubRevisionID,
+              current.epubRevisionID == book.epubRevisionID, current.pdfRevisionID == book.pdfRevisionID,
               let positions = try? ReaderPositionCandidate.reconcile(book.readingPositions + current.readingPositions),
               positions == book.readingPositions else { return nil }
         var next = current
@@ -89,7 +89,30 @@ struct ReaderBookView: View {
     @Environment(\.appearsActive) private var windowActive
     #endif
     @State private var handoffStart: ReaderLocation?
+    #if os(macOS)
+    // Reading coordinates are needed immediately for bookmarks and a split
+    // pane. Publishing every movement also rebuilds Handoff and the toolbar.
+    @MainActor private final class LivePosition {
+        var location: ReaderLocation?
+        var publication: Task<Void, Never>?
+    }
+    @State private var livePosition = LivePosition()
+    @State private var publishedPosition: ReaderLocation?
+    private var lastPosition: ReaderLocation? {
+        get {
+            let published = publishedPosition
+            return livePosition.location ?? published
+        }
+        nonmutating set {
+            livePosition.publication?.cancel()
+            livePosition.publication = nil
+            livePosition.location = nil
+            if publishedPosition != newValue { publishedPosition = newValue }
+        }
+    }
+    #else
     @State private var lastPosition: ReaderLocation?
+    #endif
     @State private var positionBasis = ReaderPositionBasis()
     @State private var positionBranch = UUID()
     @State private var openingPosition: ReaderPositionCandidate?
@@ -698,7 +721,23 @@ struct ReaderBookView: View {
     }
 
     private func updateLocation(_ location: ReaderLocation, _ end: Bool, _ userNavigation: Bool) {
+        #if os(macOS)
+        if book?.format == .pdf, publishedPosition != nil, userNavigation {
+            livePosition.location = location
+            livePosition.publication?.cancel()
+            livePosition.publication = Task { @MainActor in
+                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                guard !Task.isCancelled else { return }
+                livePosition.location = nil
+                livePosition.publication = nil
+                if publishedPosition != location { publishedPosition = location }
+            }
+        } else {
+            lastPosition = location
+        }
+        #else
         lastPosition = location
+        #endif
         onViewportLocation?(location)
         if isActive && userNavigation && controls?.hidden == false { controls?.recordActivity() }
         guard userNavigation, canWritePosition?() ?? isActive, let expected = loadedRevision, let book,
@@ -725,7 +764,7 @@ struct ReaderBookView: View {
                 #if os(macOS)
                 // Keep both reconciled positions. A successful page turn does not
                 // change the catalog, bookmarks, highlights, or linked file state.
-                if direct == nil, book.format == .epub,
+                if direct == nil, book.format == .epub || book.format == .pdf,
                    let current = try? await library.positionBook(book.generation) {
                     guard expected == cloud.libraryRevision else { return }
                     NotificationCenter.default.post(name: ReaderPositionUpdate.notification,
