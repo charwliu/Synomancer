@@ -349,7 +349,6 @@ struct ReaderLibraryView: View {
     @State private var checkingFiles: ReaderBook?
     @State private var monitorSession = UUID()
     @State private var fileStates: [ReaderBookGeneration: ReaderBookFolder.Availability.State] = [:]
-    @State private var editingEditions: ReaderBook?
     @State private var pdfReplacement: ReaderLibrary.PDFOriginalReplacement?
     @State private var editionSwitch: (bookID: String, request: UUID)?
     @State private var snapshot = ReaderLibrarySnapshot()
@@ -1125,7 +1124,6 @@ struct ReaderLibraryView: View {
         pendingTrash = nil
         pendingDeletion = nil
         creatingCollection = false
-        editingEditions = nil
         pdfReplacement = nil
         editionSwitch = nil
         showingRecoveredNotes = false
@@ -1154,16 +1152,6 @@ struct ReaderLibraryView: View {
             Button("完成", role: .cancel) {}
         } message: { result in
             Text("有 \(result.archivedMarks) 条批注和 \(result.archivedBookmarks) 个书签找不到对应页面，已保留在归档中。")
-        }
-        .sheet(item: $editingEditions) { book in
-            if let snapshotLibrary {
-                let expected = snapshotRevision
-                ReaderEditionsView(book: book, library: snapshotLibrary) {
-                    guard expected == cloud.libraryRevision else { return }
-                    editionSwitch = (book.id, UUID())
-                    perform {}
-                }
-            }
         }
         .sheet(isPresented: $showingBackup) { ReaderBackupView() }
         #if !os(macOS)
@@ -1608,7 +1596,7 @@ struct ReaderLibraryView: View {
 
     private func fileAvailability(_ book: ReaderBook, inline: Bool) -> some View {
         ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision, inline: inline,
-                                   recordTab: inline ? $recordTab : nil, isPDF: book.format == .pdf,
+                                   recordTab: inline ? $recordTab : nil, format: book.format,
                                    pdfReplaced: { result in
             pdfReplacement = result
             if inspectedBookID == book.id { inspectedBookID = result.book.id }
@@ -2524,6 +2512,12 @@ struct ReaderLibraryView: View {
                     recordTab = .groups
                     inspect(book, section: .details)
                 }
+                if book.format == .azw3 {
+                    Button("Reading Editions", systemImage: "books.vertical") {
+                        recordTab = .editions
+                        inspect(book, section: .details)
+                    }
+                }
                 Button("核验与定位文件", systemImage: "folder.badge.questionmark") { inspect(book, section: .details) }
                 if book.format == .pdf {
                     Button("Run PDF Script…", systemImage: "curlybraces") {
@@ -2548,9 +2542,6 @@ struct ReaderLibraryView: View {
                         }
                     }.disabled(isDownloading(book))
                 }
-            }
-            if book.format == .azw3 {
-                Button("Reading Editions", systemImage: "books.vertical") { editingEditions = book }
             }
             if !inline {
                 Button("Edit Book Details", systemImage: "pencil") { editMetadata(book) }
@@ -2587,7 +2578,18 @@ struct ReaderLibraryView: View {
                     .id(book.generation)
                     .id(book.pdfRevisionID ?? book.epubRevisionID)
                     .id(cloud.libraryRevision)
-                let active = recordTab.available(forPDF: book.format == .pdf)
+                let active = recordTab.available(for: book.format)
+                if active == .editions, let library = snapshotLibrary, let account = snapshotRevision,
+                   account == cloud.libraryRevision {
+                    ReaderEditionsView(book: book, library: library) {
+                        guard account == cloud.libraryRevision else { return }
+                        editionSwitch = (book.id, UUID())
+                        perform {}
+                    }
+                    .id(book.generation)
+                    .id(book.epubRevisionID)
+                    .id(account)
+                }
                 ReaderJournalView(book: book, account: cloud.libraryRevision, visible: active == .journal,
                                   openNote: openSavedNote, read: { open(book) },
                                   compare: { recordTab = .groups })

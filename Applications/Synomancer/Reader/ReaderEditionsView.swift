@@ -5,7 +5,6 @@ struct ReaderEditionsView: View {
     let book: ReaderBook
     let library: ReaderLibrary
     let changed: () -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var editions: [ReaderDerivedEPUB] = []
     @State private var busy = false
     @State private var error: String?
@@ -17,58 +16,47 @@ struct ReaderEditionsView: View {
     #endif
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section(book.title) {
-                    HStack {
-                        Text("Original AZW3")
-                        Spacer()
-                        editionActions(nil)
-                    }
-                    ForEach(editions) { edition in
-                        VStack(alignment: .leading, spacing: 5) {
-                            HStack(alignment: .top) {
-                                ReaderRevisionDetailsEditor(id: edition.id, details: edition.details,
-                                                            fallback: Text(verbatim: edition.converter)) { details, expected in
-                                    guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
-                                    try await library.updateRevisionDetails(details, editionID: edition.id, kind: .epubRevision,
-                                                                            scope: book.generation, expected: expected)
-                                    cloud.requestSync()
-                                    editions = try await library.derivedEPUBs(for: book.generation)
-                                }
-                                Spacer()
-                                editionActions(edition)
-                            }
-                            if edition.details?.customTitle != nil {
-                                Text(verbatim: edition.converter).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Text(edition.createdAt, format: .dateTime.year().month().day().hour().minute())
-                                .font(.caption).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Original AZW3")
+                Spacer()
+                editionActions(nil)
+            }
+            ForEach(editions) { edition in
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .top) {
+                        ReaderRevisionDetailsEditor(id: edition.id, details: edition.details,
+                                                    fallback: Text(verbatim: edition.converter)) { details, expected in
+                            guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+                            try await library.updateRevisionDetails(details, editionID: edition.id, kind: .epubRevision,
+                                                                    scope: book.generation, expected: expected)
+                            cloud.requestSync()
+                            editions = try await library.derivedEPUBs(for: book.generation)
                         }
+                        Spacer()
+                        editionActions(edition)
                     }
-                }
-                #if os(macOS)
-                Section("Import Derived EPUB") {
-                    TextField("Converter name and version", text: $converter)
-                    Button("Choose EPUB…") { importing = true }
-                        .disabled(converter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                #endif
-                if busy { ProgressView() }
-                if let error { Text(error).foregroundStyle(.red) }
-            }
-            .disabled(busy)
-            .formStyle(.grouped)
-            .modifier(ReaderRevisionTapScope())
-            .navigationTitle("Reading Editions")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Close") { dismiss() }.disabled(busy)
+                    if edition.details?.customTitle != nil {
+                        Text(verbatim: edition.converter).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(edition.createdAt, format: .dateTime.year().month().day().hour().minute())
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            #if os(macOS)
+            Divider()
+            Text("Import Derived EPUB").font(.headline)
+            TextField("Converter name and version", text: $converter)
+                .textFieldStyle(.roundedBorder)
+            Button("Choose EPUB…") { importing = true }
+                .disabled(converter.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            #endif
+            if busy { ProgressView() }
+            if let error { Text(error).foregroundStyle(.red) }
         }
+        .disabled(busy)
+        .modifier(ReaderRevisionTapScope())
         #if os(macOS)
-        .frame(minWidth: 420, minHeight: 310)
         .fileImporter(isPresented: $importing, allowedContentTypes: [.epub], onCompletion: importEPUB)
         #endif
         .task {
@@ -76,7 +64,6 @@ struct ReaderEditionsView: View {
             do { editions = try await library.derivedEPUBs(for: book.generation) }
             catch { self.error = error.localizedDescription }
         }
-        .onChange(of: cloud.libraryRevision) { dismiss() }
     }
 
     #if os(macOS)
@@ -117,14 +104,16 @@ struct ReaderEditionsView: View {
     }
 
     private func save(_ operation: @escaping @MainActor () async throws -> Void) {
-        guard !busy else { return }
+        guard !busy, account == cloud.libraryRevision else { return }
+        error = nil
         busy = true
         Task {
             defer { busy = false }
             do {
                 try await operation()
+                guard account == cloud.libraryRevision else { return }
                 changed()
-                dismiss()
+                editions = try await library.derivedEPUBs(for: book.generation)
             } catch { self.error = error.localizedDescription }
         }
     }

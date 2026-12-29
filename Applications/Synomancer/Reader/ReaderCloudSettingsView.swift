@@ -739,10 +739,14 @@ private struct ReaderMigrationView: View {
 }
 
 enum ReaderBookRecordTab {
-    case journal, groups, revisions, script
+    case journal, groups, revisions, script, editions
 
-    func available(forPDF pdf: Bool) -> Self {
-        !pdf && (self == .revisions || self == .script) ? .journal : self
+    func available(for format: ReaderFormat) -> Self {
+        switch self {
+        case .journal, .groups: self
+        case .revisions, .script: format == .pdf ? self : .journal
+        case .editions: format == .azw3 ? self : .journal
+        }
     }
 }
 
@@ -752,7 +756,7 @@ struct ReaderFileAvailabilityView: View {
     let account: UUID
     var inline = false
     var recordTab: Binding<ReaderBookRecordTab>? = nil
-    var isPDF = false
+    let format: ReaderFormat
     var pdfReplaced: ((ReaderLibrary.PDFOriginalReplacement) -> Void)? = nil
     var openReplacement: ((ReaderBook) -> Void)? = nil
     let openOriginal: (ReaderDirectBook) -> Void
@@ -781,7 +785,10 @@ struct ReaderFileAvailabilityView: View {
         Picker("书籍记录", selection: selection) {
             Text(compact ? "阅读" : "阅读记录").tag(ReaderBookRecordTab.journal)
             Text(compact ? "分组" : "PARA 分组").tag(ReaderBookRecordTab.groups)
-            if isPDF {
+            if format == .azw3 {
+                Text(compact ? "版本" : "Reading Editions").tag(ReaderBookRecordTab.editions)
+            }
+            if format == .pdf {
                 Text(compact ? "修订" : "修订记录").tag(ReaderBookRecordTab.revisions)
                 Text(compact ? "脚本" : "PDF 脚本").tag(ReaderBookRecordTab.script)
             }
@@ -843,7 +850,7 @@ struct ReaderFileAvailabilityView: View {
             }
             if let recordTab {
                 Divider()
-                let selection = Binding(get: { recordTab.wrappedValue.available(forPDF: isPDF) },
+                let selection = Binding(get: { recordTab.wrappedValue.available(for: format) },
                                         set: { recordTab.wrappedValue = $0 })
                 ViewThatFits(in: .horizontal) {
                     recordPicker(selection, compact: false).fixedSize(horizontal: true, vertical: false)
