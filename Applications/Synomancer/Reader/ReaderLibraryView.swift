@@ -1651,38 +1651,29 @@ struct ReaderLibraryView: View {
             }
             #endif
         } else {
-            HStack(alignment: .top) {
-                Text(book.title)
-                    .font(.title2.weight(.semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                    .help(Text(verbatim: book.title))
-                if book.removedAt == nil {
-                    Spacer(minLength: 4)
-                    Button("Edit Book Details", systemImage: "pencil") { editMetadata(book) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("Edit Book Details")
-                }
-            }
+            metadataLabel(book.title, for: book, field: .title)
+                .font(.title2.weight(.semibold))
             let author = book.author.trimmingCharacters(in: .whitespacesAndNewlines)
-            let displayAuthor = author.isEmpty ? String(appLocalized: "Anonymous") : author
-            HStack {
-                Text(verbatim: displayAuthor)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .textSelection(.enabled)
-                    .help(Text(verbatim: displayAuthor))
-                if book.removedAt == nil {
-                    Spacer(minLength: 4)
-                    Button("Edit Author", systemImage: "pencil") { editMetadata(book, field: .author) }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help("Edit Author")
+            metadataLabel(author.isEmpty ? String(appLocalized: "Anonymous") : author, for: book, field: .author)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private func metadataLabel(_ value: String, for book: ReaderBook, field: MetadataField) -> some View {
+        let label = Text(verbatim: value)
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
+            .help(Text(verbatim: value))
+        if book.removedAt == nil {
+            label
+                .simultaneousGesture(TapGesture(count: 2).onEnded { editMetadata(book, field: field) })
+                .accessibilityAction(named: Text(field == .title ? "Edit Book Details" : "Edit Author")) {
+                    editMetadata(book, field: field)
                 }
-            }
+        } else {
+            label
         }
     }
 
