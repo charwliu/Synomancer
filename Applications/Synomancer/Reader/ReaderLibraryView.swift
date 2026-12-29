@@ -1871,9 +1871,6 @@ struct ReaderLibraryView: View {
                     .frame(width: 320)
             }
             Button("Library Backup", systemImage: "externaldrive") { showingBackup = true }
-            #if os(iOS)
-            libraryInspectorButton
-            #endif
             if importTask != nil {
                 ProgressView().controlSize(.small).accessibilityLabel("Importing books")
                 Button("Cancel Import", systemImage: "xmark.circle") {
@@ -1932,8 +1929,8 @@ struct ReaderLibraryView: View {
         #if os(macOS)
         // NSSearchToolbarItem can relayout the window while updating its initial width constraints.
         if !organizing { ToolbarItem(placement: .primaryAction) { librarySearchField } }
-        ToolbarItem(placement: .primaryAction) { libraryInspectorButton }
         #endif
+        ToolbarItem(placement: .primaryAction) { libraryInspectorButton }
     }
 
     private var libraryCreationItems: some View {
