@@ -4,6 +4,7 @@ from collections import defaultdict
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
@@ -50,6 +51,44 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
 
 @available(macOS 15, iOS 18, *)
 @MainActor func check(_ document: PDFDocument, _ first: PDFPage, _ last: PDFPage, _ view: PDFView) {
+    let _: PDFOutline = PDFOutline()
+    let file = URL(fileURLWithPath: "/tmp/example.pdf")
+    let _: PDFDocument? = PDFDocument(url: file)
+    let _: PDFActionURL = PDFActionURL(url: file)
+    let _: PDFActionRemoteGoTo = PDFActionRemoteGoTo(pageIndex: 0, at: .zero, fileURL: file)
+    let _: PDFDestination = PDFDestination(page: first, at: .zero)
+    view.enableDataDetectors = false
+    func hashKey<T: Hashable>(_ type: T.Type) {
+        let _: (T) -> Int = { $0.hashValue }
+        let _: (T, inout Hasher) -> Void = { $0.hash(into: &$1) }
+    }
+    hashKey(PDFAnnotationHighlightingMode.self)
+    hashKey(PDFAnnotationKey.self)
+    hashKey(PDFAnnotationLineEndingStyle.self)
+    hashKey(PDFAnnotationSubtype.self)
+    hashKey(PDFAnnotationTextIconType.self)
+    hashKey(PDFAnnotationWidgetSubtype.self)
+    hashKey(PDFAppearanceCharacteristicsKey.self)
+    hashKey(PDFBorderKey.self)
+    hashKey(PDFDocumentAttribute.self)
+    hashKey(PDFDocumentWriteOption.self)
+    hashKey(PDFPage.ImageInitializationOption.self)
+    #if os(macOS)
+    let mark = PDFAnnotation(dictionary: [:], for: first)
+    let _: PDFAnnotation = PDFAnnotation(bounds: .zero)
+    mark.mouseUpAction = nil
+    let _: String? = mark.toolTip
+    mark.removeAllAppearanceStreams()
+    mark.draw(with: .cropBox)
+    first.draw(with: .cropBox)
+    first.transformContext(for: .cropBox)
+    view.draw(first)
+    view.drawPagePost(first)
+    view.acceptsDraggedFiles = false
+    view.allowsDragging = false
+    view.takePasswordFrom(NSSecureTextField(frame: .zero))
+    view.takeBackgroundColorFrom(NSColorWell(frame: .zero))
+    #endif
     let thumbnails = PDFThumbnailView(frame: .zero)
     thumbnails.backgroundColor = .clear
     view.backgroundColor = .white
@@ -109,11 +148,29 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
 """
 
 
-def symbols(work, module, flags):
+def replay_client(platform, flags):
+    # Compile the full Reader source, changing only module references in a temporary copy.
+    source = Path(__file__).resolve().parents[1] / "Applications/Synomancer/Reader/ReaderPDFReplay.swift"
+    text = source.read_text()
+    migrated = text.replace("import PDFKit", "import PDFCore\n    import PDFViewer").replace("PDFKit.", "PDFCore.")
+    if "PDFKit" in migrated:
+        raise ValueError("Review remaining PDFKit references in ReaderPDFReplay")
+    probe = platform / source.name
+    probe.write_text(migrated + "\nprivate let replayType = ReaderPDFReplay.self\n")
+    subprocess.run(["xcrun", "swiftc", "-typecheck", "-swift-version", "6", *flags, probe], check=True)
+    return "typechecked after import substitution" if migrated != text else "typechecked unchanged"
+
+
+def symbols(work, module, flags, diagnostics):
     folder = work / module
     folder.mkdir()
-    subprocess.run(["xcrun", "swift-symbolgraph-extract", *flags, "-module-name", module,
-                    "-skip-synthesized-members", "-skip-inherited-docs", "-output-dir", folder], check=True)
+    result = subprocess.run(["xcrun", "swift-symbolgraph-extract", *flags, "-module-name", module,
+                             "-skip-synthesized-members", "-skip-inherited-docs", "-output-dir", folder],
+                            stderr=subprocess.PIPE, text=True)
+    if result.stderr:
+        print(f"{module} symbol graph: {result.stderr}", file=sys.stderr)
+        diagnostics[module] = result.stderr.splitlines()
+    result.check_returncode()
     main = folder / f"{module}.symbols.json"
     if not main.is_file() or not json.loads(main.read_text())["symbols"]:
         raise RuntimeError(f"No symbols for {module}")
@@ -146,14 +203,17 @@ def audit(work, derived, sdk, target, suffix):
     probe.write_text(CLIENT)
     for config in [flags + ["-D", "REFERENCE_PDFKIT"], project]:
         subprocess.run(["xcrun", "swiftc", "-typecheck", "-swift-version", "6", *config, probe], check=True)
+    replay = replay_client(platform, project)
+    diagnostics = {}
     index = defaultdict(list)
     for module in ("PDFCore", "PDFViewer"):
-        for symbol in symbols(platform, module, project):
+        for symbol in symbols(platform, module, project, diagnostics):
             index[symbol["path"]].append(symbol)
     rows = [{"sdk": item, "candidates": index.get(item["path"], [])}
-            for item in symbols(platform, "PDFKit", flags)]
+            for item in symbols(platform, "PDFKit", flags, diagnostics)]
     rows.sort(key=lambda row: (row["sdk"]["path"], row["sdk"]["identifier"]))
-    return {"target": target, "selectionClient": "typechecked", "declarations": rows}
+    return {"target": target, "selectionClient": "typechecked", "readerReplay": replay,
+            "symbolGraphDiagnostics": diagnostics, "declarations": rows}
 
 
 def main():

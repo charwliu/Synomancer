@@ -329,7 +329,11 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 148 条没有同路径候选。iOS 记录 601 条，其中 28 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。以上数字只描述本轮导出结果。
+本轮 macOS 导出 726 条 SDK 声明，其中 133 条没有同路径候选。iOS 导出 601 条，其中 27 条没有同路径候选。脚本将导出工具的标准错误保存在 `symbolGraphDiagnostics`。macOS PDFKit 的导出命令退出码为零，但报告 AppKit 的 `NSAccessibilityElement` 类名和协议名歧义，因此清单可能不完整。
+
+- iOS 的 27 条包括 11 个键或选项类型的 22 个哈希成员、4 个 Swift 3 之前的初始化器拼写和 `PDFOutline.init()`。系统和自研模块都通过了 Swift 6 的哈希调用、现代拼写和无参数目录初始化检查。此项只证明调用能编译。
+- macOS 有上述 27 条，另有旧拼写 `PDFAnnotation.init(dictionary:forPage:)`，现代拼写 `init(dictionary:for:)` 已通过两套模块编译。其余 105 条涉及 13 个旧批注子类的 102 条声明、`PDFDocumentDelegate.class(forAnnotationClass:)`、`PDFView.greekingThreshold` 和 `PDFView.shouldAntiAlias`。在当前阅读器 Swift 文件中未查到这些旧名称的调用。
+- `readerReplay` 记录 [ReaderPDFReplay](../../Applications/Synomancer/Reader/ReaderPDFReplay.swift) 整份源文件的独立编译结果。脚本在临时副本替换模块导入和限定名，额外引用 `ReaderPDFReplay.self` 以防条件编译跳过正文。本轮 macOS 和 iPad 均通过 Swift 6 类型检查。宿主源码仍由阅读器侧负责迁移，实际应用链接和交互另行验收。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
