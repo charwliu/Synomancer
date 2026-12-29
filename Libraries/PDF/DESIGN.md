@@ -565,7 +565,7 @@ PDFMetalDocument 解析文档后异步创建设备和队列，首个页面可以
 
 普通 JPEG 图像对象和内联图像共用 GraphicsCore 的 `RasterDecoder.jpegSamples`。图像对象在解码时校验尺寸、位深和分量数，按 DCT 过滤器的 `ColorTransform` 读取样本。随后沿用原始样本的 PDF 处理流程，应用 `Decode`、色彩配置和蒙版。RGB 和灰度 JPEG 也支持反向映射。
 
-[JPEG 2000 图像](Sources/PDFCore/XObject.swift) 支持直接使用 `/JPXDecode` 的不透明图像对象。省略 `/ColorSpace` 时使用图像内嵌的 RGB、灰度或 CMYK 色彩空间。解码前核对像素尺寸和图像预算。GraphicsCore 的 OpenJPEG 适配层处理 JP2 和 J2K。若 PDF 指定色彩空间，返回归一化的八位分量供 PDF 使用，否则根据内嵌色彩空间生成 sRGB。暂不支持内嵌透明度、颜色键、索引调色板或带 Matte 的 JPEG 2000 图像。
+[JPEG 2000 图像](Sources/PDFCore/XObject.swift) 支持不透明图像对象和独立的 DeviceGray 软蒙版。`/JPXDecode` 可以是单一名称，也可以是滤镜数组的最后一项。CGPDF 解开前置传输编码后，PDFCore 将压缩数据交给 OpenJPEG，无需 ImageIO。位深取自码流，不应用 PDF 的 `/Decode` 数组。省略 `/ColorSpace` 时使用图像内嵌的 RGB、灰度或 CMYK 色彩空间。解码前核对像素尺寸和图像预算。GraphicsCore 的 OpenJPEG 适配层处理 JP2 和 J2K。若 PDF 指定色彩空间，返回归一化的八位分量供 PDF 使用，否则根据内嵌色彩空间生成 sRGB。暂不支持内嵌透明度、颜色键、索引调色板或带 Matte 的 JPEG 2000 图像。
 
 每个文档使用独立队列，以一个 1×1 空字形和清屏预热计算与渲染。进程内分别缓存最近设备的字形和矢量管线，按设备对象身份匹配，文档不会共享页内容、图集或输出纹理。MVG 自有的 PDF sRGB 矢量输出直接写入 BGRA 纹理，外部目标保留原来的转换流程。无蒙版的 PDF 原始图像为不透明 RGBA，JPEG 解码已预乘，上传时都可以跳过逐像素预乘和临时缓冲。
 

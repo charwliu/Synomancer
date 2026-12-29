@@ -452,11 +452,12 @@ struct PDFImageCoverage {
               !has(info, "Interpolate") || CGPDFDictionaryGetBoolean(info, "Interpolate", &interpolate)
         else { throw PDFUnsupported("image mask flags") }
         smooth = interpolate != 0
-        var range = try has(info, "Decode") ? numbers(list(info, "Decode"), 2) : [0, 1]
+        let jpx = soft && PDFJPX.applies(to: info)
+        var range = try !jpx && has(info, "Decode") ? numbers(list(info, "Decode"), 2) : [0, 1]
         let depth: Int
         if soft {
             guard stencil == 0, name(info, "ColorSpace") == "DeviceGray" else { throw PDFUnsupported("soft mask color") }
-            depth = try integer(info, "BitsPerComponent")
+            depth = try jpx ? 8 : integer(info, "BitsPerComponent")
         } else {
             guard stencil != 0, !has(info, "ColorSpace"), range == [0, 1] || range == [1, 0],
                   try !has(info, "BitsPerComponent") || integer(info, "BitsPerComponent") == 1
@@ -486,7 +487,10 @@ struct PDFImageCoverage {
         var format = CGPDFDataFormat.raw
         let data = try require(CGPDFStreamCopyData(stream, &format), "mask stream filter") as Data
         guard data.count <= 32 << 20 else { throw PDFUnsupported("oversized image mask") }
-        if format == .jpegEncoded, soft, depth == 8 {
+        if jpx {
+            bytes = try PDFJPX.samples(data, format: format, dictionary: info,
+                                       width: width, height: height, components: 1)
+        } else if format == .jpegEncoded, soft, depth == 8 {
             let samples = data.withUnsafeBytes { [wMask = width, hMask = height] in
                 RasterDecoder.jpegSamples($0, width: wMask, height: hMask, components: 1, transform: nil)
             }

@@ -62,7 +62,7 @@ extension Interpreter {
                 return nil
             }
             guard type3Stencil != true else { throw PDFUnsupported("color image in Type 3 stencil") }
-            let jpx = name(d, "Filter") == "JPXDecode"
+            let jpx = PDFJPX.applies(to: d)
             let bits = try jpx ? 8 : integer(d, "BitsPerComponent")
             guard w > 0, h > 0, w <= (16 << 20) / h, w <= ((256 << 20) - sourcePixels) / h,
                   [1, 2, 4, 8, 16].contains(bits),
@@ -145,14 +145,11 @@ extension Interpreter {
             var decodedSamples = CGPDFStreamCopyData(s, &format)
             if jpx {
                 // JPX carries its own precision. OpenJPEG normalizes to eight bits.
-                guard try !has(d, "SMaskInData") || integer(d, "SMaskInData") == 0,
-                      format == .JPEG2000, indexed == nil, tint == nil, colorKey == nil,
-                      coverage?.sourceMatte == nil, profile?.limits == nil,
-                      let compressed = decodedSamples,
-                      let bytes = RasterDecoder.jpeg2000Samples(compressed as Data, width: w, height: h,
-                                                               components: embeddedColor ? nil : channels)
-                else { throw PDFUnsupported("JPEG 2000 dimensions, color or alpha") }
-                decodedSamples = bytes as CFData
+                guard indexed == nil, tint == nil, colorKey == nil,
+                      coverage?.sourceMatte == nil, profile?.limits == nil, let compressed = decodedSamples
+                else { throw PDFUnsupported("JPEG 2000 color or mask") }
+                decodedSamples = try PDFJPX.samples(compressed as Data, format: format, dictionary: d,
+                                                   width: w, height: h, components: embeddedColor ? nil : channels) as CFData
                 format = .raw
             }
             // Decode DCT once, then apply the same PDF color and mask rules as raw samples.
