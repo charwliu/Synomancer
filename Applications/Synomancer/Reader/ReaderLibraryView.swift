@@ -1960,39 +1960,50 @@ struct ReaderLibraryView: View {
     private func selectionBar(_ books: [ReaderBook]) -> some View {
         let allSelected = !books.isEmpty && books.allSatisfy { selectedBooks.contains($0.id) }
         let pdfs = books.filter { selectedBooks.contains($0.id) && $0.format == .pdf }
-        return HStack(spacing: 12) {
+        return Group {
+            #if os(macOS)
+            FlowLayout(spacing: 8) {
+                selectionControls(books, allSelected: allSelected, pdfs: pdfs)
+            }
+            #else
+            ViewThatFits(in: .horizontal) {
+                HStack { selectionControls(books, allSelected: allSelected, pdfs: pdfs) }.fixedSize()
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), alignment: .leading)]) {
+                    selectionControls(books, allSelected: allSelected, pdfs: pdfs)
+                }
+            }
+            #endif
+        }
+        .buttonStyle(.bordered)
+        .labelStyle(.titleOnly)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    @ViewBuilder
+    private func selectionControls(_ books: [ReaderBook], allSelected: Bool, pdfs: [ReaderBook]) -> some View {
+        HStack(spacing: 8) {
             Button(allSelected ? "Deselect All" : "Select All") {
                 selectionRange = nil
                 selectedBooks = allSelected ? [] : Set(books.map(\.id))
             }
             .disabled(books.isEmpty)
             Text("\(selectedBooks.count) / \(books.count)").monospacedDigit().foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-            if filter != .deleted {
-                Button {
-                    runPDFScript(on: pdfs)
-                } label: {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 4) {
-                            Text("Run PDF Script…")
-                            Text("(\(pdfs.count))").monospacedDigit()
-                        }.fixedSize()
-                        Label("Run PDF Script…", systemImage: "curlybraces").labelStyle(.iconOnly)
-                    }
-                }
-                .disabled(pdfs.isEmpty || snapshotLibrary == nil || snapshotRevision != cloud.libraryRevision)
-            }
-            selectedBookActions(pdfs)
-                .labelStyle(.iconOnly)
         }
-        .buttonStyle(.bordered)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(.bar)
-    }
-
-    private func selectedBookActions(_ pdfs: [ReaderBook]) -> some View {
-        Menu("Actions for \(selectedBooks.count) Selected Books", systemImage: "ellipsis.circle") {
+        if filter != .deleted {
+            Button {
+                runPDFScript(on: pdfs)
+            } label: {
+                HStack(spacing: 4) {
+                    Text("Run PDF Script…")
+                    Text("(\(pdfs.count))").monospacedDigit()
+                }
+            }
+            .disabled(pdfs.isEmpty || snapshotLibrary == nil || snapshotRevision != cloud.libraryRevision)
+        }
+        Group {
             let ids = selectedBooks
             if filter == .deleted {
                 Button("Restore", systemImage: "arrow.uturn.backward") {
