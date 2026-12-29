@@ -163,6 +163,7 @@ final class PageFont {
         let font: Dict
         var symbolic = false
         var builtIn = false
+        var namedEncoding = false
         if simple {
             font = root
             if subtype == "Type3" {
@@ -174,16 +175,19 @@ final class PageFont {
                 || subtype == "TrueType" && dict(root, "Encoding") != nil {
                 simpleNames = try SimpleGlyphNames(root)
             }
-            switch simpleNames?.base ?? name(root, "Encoding") {
-            case "StandardEncoding": standardEncoding = true
-            case nil where compact: standardEncoding = true
-            case nil where subtype == "TrueType" && (!has(root, "Encoding") || simpleNames != nil):
+            if subtype == "TrueType" {
                 var flags = 0
-                if let descriptor = dict(root, "FontDescriptor") {
+                if let descriptor = descriptorForSimple {
                     CGPDFDictionaryGetInteger(descriptor, "Flags", &flags)
                 }
                 symbolic = flags & 0x24 == 4
                 builtIn = !has(root, "Encoding")
+                namedEncoding = (simpleNames?.base ?? name(root, "Encoding")) != nil
+            }
+            switch simpleNames?.base ?? name(root, "Encoding") {
+            case "StandardEncoding": standardEncoding = true
+            case nil where compact: standardEncoding = true
+            case nil where subtype == "TrueType" && (!has(root, "Encoding") || simpleNames != nil):
                 mappedOnly = true
             case nil where simpleNames != nil: mappedOnly = true
             case "MacExpertEncoding": mappedOnly = true
@@ -363,9 +367,15 @@ final class PageFont {
         darkFace = darkened?.fonts.first
         let face = try require(fonts.fonts.first, "embedded face")
         source = (fonts, face)
-        if symbolic || builtIn {
-            let cmap = try TrueTypeEncoding(bytes)
-            guard cmap != nil || symbolic else { throw PDFUnsupported("TrueType built-in encoding") }
+        let cmap = symbolic || builtIn ? try TrueTypeEncoding(bytes) : nil
+        if builtIn && !symbolic && cmap == nil { throw PDFUnsupported("TrueType built-in encoding") }
+        if cmap != nil || (symbolic && !namedEncoding) {
+            // A symbolic TrueType face with a byte cmap selects glyphs by
+            // code, even if a producer also supplied Encoding/Differences.
+            if symbolic, cmap != nil {
+                simpleNames = nil
+                mappedOnly = true
+            }
             // Use a single symbol block for the whole font. Only fall back
             // to the face's nominal map for existing symbolic subsets without
             // either PDF byte subtable. ToUnicode never selects outlines.

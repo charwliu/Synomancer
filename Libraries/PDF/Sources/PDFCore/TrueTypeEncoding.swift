@@ -44,13 +44,35 @@ struct TrueTypeEncoding {
         let start = selected.start
         guard start >= first else { throw PDFUnsupported("TrueType cmap header") }
         format = try read(start, 2, end: end)
-        let wide = format == 12 || format == 13
+        let wide = format == 10 || format == 12 || format == 13
         let length = try read(start + (wide ? 4 : 2), wide ? 4 : 2, end: end)
         guard length >= 6, start <= end - length else { throw PDFUnsupported("TrueType cmap length") }
         let limit = start + length
         switch format {
         case 0:
             guard length >= 262 else { throw PDFUnsupported("TrueType byte cmap") }
+        case 2:
+            // Keys are byte offsets from the first eight-byte subheader.
+            // Validate all shared glyph arrays before using any byte code.
+            guard length >= 526 else { throw PDFUnsupported("TrueType mixed cmap") }
+            var last = 0
+            for i in stride(from: start + 6, to: start + 518, by: 2) {
+                let key = try read(i, 2, end: limit)
+                guard key.isMultiple(of: 8) else { throw PDFUnsupported("TrueType cmap subheader key") }
+                last = max(last, key)
+            }
+            let glyphs = start + 526 + last
+            guard glyphs <= limit else { throw PDFUnsupported("TrueType cmap subheaders") }
+            for i in stride(from: start + 518, to: glyphs, by: 8) {
+                let first = try read(i, 2, end: limit)
+                let count = try read(i + 2, 2, end: limit)
+                if count == 0 { continue }
+                let offset = i + 6 + (try read(i + 6, 2, end: limit))
+                guard first + count <= 256, (offset - start).isMultiple(of: 2),
+                      offset >= glyphs, offset <= limit - count * 2 else {
+                    throw PDFUnsupported("TrueType cmap subarray")
+                }
+            }
         case 4:
             let twice = try read(start + 6, 2, end: limit)
             guard twice > 0, twice.isMultiple(of: 2), 16 + 4 * twice <= length else {
@@ -59,6 +81,10 @@ struct TrueTypeEncoding {
         case 6:
             guard try 10 + 2 * read(start + 8, 2, end: limit) <= length else {
                 throw PDFUnsupported("TrueType trimmed cmap")
+            }
+        case 10:
+            guard try 20 + 2 * read(start + 16, 4, end: limit) <= length else {
+                throw PDFUnsupported("TrueType wide trimmed cmap")
             }
         case 12, 13:
             guard try 16 + 12 * read(start + 12, 4, end: limit) <= length else {
@@ -72,11 +98,21 @@ struct TrueTypeEncoding {
     func glyph(_ code: Int) throws -> UInt32? {
         func word(_ i: Int) -> Int { Int(table[i]) * 256 + Int(table[i + 1]) }
         func long(_ i: Int) -> Int { word(i) * 65536 + word(i + 2) }
+        guard (0...65535).contains(code) else { return nil }
         let gid: Int
         switch format {
         case 0:
             guard code < 256 else { return nil }
             gid = Int(table[6 + code])
+        case 2:
+            // A zero key denotes a standalone byte, never a lead byte.
+            let key = word(6 + (code < 256 ? code : code >> 8) * 2)
+            guard (code < 256) == (key == 0) else { return nil }
+            let header = 518 + key
+            let index = (code & 255) - word(header)
+            guard index >= 0, index < word(header + 2) else { return nil }
+            let raw = word(header + 6 + word(header + 6) + index * 2)
+            gid = raw == 0 ? 0 : (raw + word(header + 4)) & 65535
         case 6:
             let index = code - word(6)
             guard index >= 0, index < word(8) else { return nil }
@@ -105,6 +141,10 @@ struct TrueTypeEncoding {
                 let raw = word(location)
                 gid = raw == 0 ? 0 : (raw + delta) & 65535
             }
+        case 10:
+            let index = code - long(12)
+            guard index >= 0, index < long(16) else { return nil }
+            gid = word(20 + index * 2)
         case 12, 13:
             let count = long(12)
             var low = 0, high = count

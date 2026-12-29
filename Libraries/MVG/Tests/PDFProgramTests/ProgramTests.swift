@@ -7033,12 +7033,55 @@ final class ProgramTests: XCTestCase {
         let mac4 = words([4, 36, 0, 4, 4, 1, 0, 66, 65535, 0, 65, 65535, 1, 1, 4, 0, 36, 37])
         let mac12 = words([12, 0, 0, 28, 0, 0, 0, 1, 0, 65, 0, 66, 0, 37])
         let mac13 = words([13, 0, 0, 40, 0, 0, 0, 2, 0, 65, 0, 65, 0, 37, 0, 66, 0, 66, 0, 38])
-        for map in [mac0, mac4, mac6, mac12, mac13] {
+        let mac2 = words([2, 530, 0] + [Int](repeating: 0, count: 256) + [65, 2, 65535, 2, 38, 39])
+        let mac10 = words([10, 0, 0, 24, 0, 0, 0, 65, 0, 2, 37, 38])
+        for map in [mac0, mac2, mac4, mac6, mac10, mac12, mac13] {
             let source = sample(0, unicode: false, flags: 32, custom: dual(map))
             XCTAssertEqual(try program(source).glyphs.map { $0.id.value }, [37, 38])
             XCTAssertEqual(try PDFReadingSnapshot(data: source).text(1).text, "BC")
             let actual = try await pixels(source)
             XCTAssertEqual(actual, expected)
+        }
+        // A symbolic face may also advertise WinAnsi or Differences.
+        // The same embedded font without the symbol flag uses those names.
+        let ansi = "/Encoding /WinAnsiEncoding"
+        let differences = "/Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /B /A] >>"
+        for (encoding, ordinary) in [(ansi, [UInt32(36), 37]), (differences, [UInt32(37), 36])] {
+            let symbolic = sample(0, unicode: false, encoding: encoding, custom: dual(mac2))
+            XCTAssertEqual(try program(symbolic).glyphs.map { $0.id.value }, [37, 38])
+            XCTAssertEqual(try PDFReadingSnapshot(data: symbolic).text(1).text, "BC")
+            let regular = sample(0, unicode: false, encoding: encoding, flags: 32, custom: dual(mac2))
+            XCTAssertEqual(try program(regular).glyphs.map { $0.id.value }, ordinary)
+        }
+        var keys = [Int](repeating: 0, count: 256)
+        keys[0xf1] = 8
+        let headers = [0, 0, 0, 0, 65, 2, 1, 2, 36, 37]
+        let symbol2 = words([2, 538, 0] + keys + headers)
+        let symbol10 = words([10, 0, 0, 24, 0, 0, 0, 0xf141, 0, 2, 37, 38])
+        func windows(_ map: [UInt8]) -> [UInt8] {
+            words([0, 2, 3, 0, 0, 20, 3, 1, 0, 20 + map.count]) + map + unicode
+        }
+        for map in [symbol2, symbol10] {
+            let input = sample(0, unicode: true, encoding: ansi, custom: windows(map))
+            let rendered = try await pixels(input)
+            XCTAssertEqual(rendered, expected)
+            let editor = try PDFEditingDocument(data: input)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "YX")
+            let edited = await editor.data
+            XCTAssertEqual(try program(edited).glyphs.map { $0.id.value }, [38, 37])
+            let hits = try await PDFReadingDocument(data: edited).find("YX")
+            XCTAssertEqual(hits.count, 1)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                let file = map == symbol2 ? "symbol-format2.pdf" : "symbol-format10.pdf"
+                try edited.write(to: URL(fileURLWithPath: dir).appendingPathComponent(file))
+            }
+        }
+        var badKey = symbol2, badRange = symbol2
+        badKey[7] = 1
+        badRange[533] = 12
+        for bad in [badKey, badRange, words([10, 0, 0, 20, 0, 0, 0, 65, 65535, 65535])] {
+            XCTAssertThrowsError(try program(sample(0, unicode: false, encoding: ansi, custom: windows(bad))))
         }
         let both = words([0, 2, 1, 0, 0, 20, 3, 0, 0, 34]) + mac6 + unicode
         XCTAssertEqual(try program(sample(0, unicode: false, custom: both)).glyphs.map { $0.id.value }, [36, 37])
