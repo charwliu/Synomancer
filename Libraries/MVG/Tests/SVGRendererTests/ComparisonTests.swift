@@ -10568,6 +10568,38 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testLigatureDeltaPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-family="Boxes" font-size="40" fill="blue" fill-opacity=".5">
+          <defs><font horiz-adv-x="5"><font-face font-family="Boxes" units-per-em="10"/>
+            <glyph unicode="A" d="M0 0H3V5H0Z"/><glyph unicode="AA" d="M0 0H3V5H0Z"/>
+          </font></defs>
+          <g text-anchor="middle">
+            <text x="48" y="26" dx="0 6 2" dy="0 3 -1" textLength="68">AAA</text>
+            <text x="48" y="58" dx="0 6 2" dy="0 3 -1" textLength="68"
+              lengthAdjust="spacingAndGlyphs">AA<tspan fill="red">A</tspan></text>
+            <text x="48" y="90" dx="0 6 2" dy="0 3 -1">AA<tspan fill="red">A</tspan></text>
+          </g>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "ligature delta")
+        // The two 20-unit advances enclose dx=8. For a 68-unit span,
+        // distribute the extra 20 into the gap or scale both glyphs by 1.5.
+        var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+        for (x, baseline, width, channel) in [(14, 26, 12, 2), (62, 28, 12, 2),
+                                              (14, 58, 18, 2), (52, 60, 18, 0),
+                                              (24, 90, 12, 2), (52, 92, 12, 0)] {
+            for y in (baseline - 20)..<baseline {
+                for column in x..<(x + width) {
+                    let offset = (96 * y + column) * 4
+                    expected[offset + channel] = 128
+                    expected[offset + 3] = 128
+                }
+            }
+        }
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testInheritedXMLSpacePixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-family="Boxes" font-size="40" fill="blue" fill-opacity=".5">

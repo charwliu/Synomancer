@@ -499,15 +499,21 @@ final class TextContent {
         guard positions.contains(where: { $0.dx != nil || $0.dy != nil }) else { return }
         let full = try map.range(0..<positions.count, in: .unicodeScalar)
         for grapheme in try map.graphemes(overlapping: full) where grapheme.bounds.count > 1 {
-            let next = grapheme.bounds.upperBound
-            for index in grapheme.bounds.dropFirst() {
-                if next < positions.count {
-                    if let dx = positions[index].dx { positions[next].dx = (positions[next].dx ?? 0) + dx }
-                    if let dy = positions[index].dy { positions[next].dy = (positions[next].dy ?? 0) + dy }
-                }
-                positions[index].dx = nil
-                positions[index].dy = nil
+            carryDeltas(in: grapheme.bounds, until: positions.count)
+        }
+    }
+
+    // A ligature can span multiple graphemes. Move its interior offsets
+    // before measuring textLength so measurement and placement agree.
+    func carryDeltas(in range: Range<Int>, until limit: Int) {
+        let next = range.upperBound
+        for index in range.dropFirst() {
+            if next < limit {
+                if let dx = positions[index].dx { positions[next].dx = (positions[next].dx ?? 0) + dx }
+                if let dy = positions[index].dy { positions[next].dy = (positions[next].dy ?? 0) + dy }
             }
+            positions[index].dx = nil
+            positions[index].dy = nil
         }
     }
 }

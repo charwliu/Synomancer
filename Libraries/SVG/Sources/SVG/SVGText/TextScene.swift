@@ -268,17 +268,36 @@ extension SceneBuilder {
             try emitTextInk(ink, content: content, root: id, viewport: viewport, world: world, instance: instance,
                             objectBounds: objectBounds, insideOwnGroup: inlineGroups.last?.node == ink.part.node)
         }
-        if !content.lengths.isEmpty ||
+        let adjustLengths = !content.lengths.isEmpty ||
             shaper != nil && content.parts.contains(where: {
                 $0.letterSpacing != 0 || $0.wordSpacing != 0 || ($0.kerning ?? 0) != 0
-            }) {
+            })
+        if adjustLengths || (shaper != nil && content.parts.count > 1) {
             guard let shaper else { throw SVGError.unsupported("textLength shaper") }
             for (index, part) in content.parts.enumerated() {
+                let hasDeltas = content.positions[part.range].dropFirst().contains { $0.dx != nil || $0.dy != nil }
+                guard adjustLengths || hasDeltas else { continue }
                 try Task.checkCancellation()
                 let input = try map.range(part.range, in: .unicodeScalar)
-                prepared[index] = try shape(part, input, using: shaper)
+                let blob = try shape(part, input, using: shaper)
+                prepared[index] = blob
+                guard hasDeltas, let mapping = blob.mapping else { continue }
+                guard mapping.coverage == input else { throw SVGError.invalidGeometry }
+                // Carry into a styled continuation, never into a new text chunk.
+                var limit = part.range.upperBound
+                if index + 1 < content.parts.count {
+                    let next = content.parts[index + 1]
+                    let p = content.positions[limit]
+                    if next.pathID == part.pathID, next.font.orientation == part.font.orientation,
+                       p.x == nil, p.y == nil { limit += 1 }
+                }
+                for cluster in mapping.clusters where cluster.source.bounds.count > 1 {
+                    content.carryDeltas(in: cluster.source.bounds, until: limit)
+                }
             }
-            lengthAdjustments = try content.lengthAdjustments(shaped: prepared, traversal: traversal)
+            if adjustLengths {
+                lengthAdjustments = try content.lengthAdjustments(shaped: prepared, traversal: traversal)
+            }
         }
         if let shaper {
             var first = 0

@@ -1273,6 +1273,35 @@ extension TextTests {
         XCTAssertEqual(runs[4].runToUser.ty, 120, accuracy: 0.1)
     }
 
+    func testLigatureDeltaLength() throws {
+        let font = """
+        <defs><font horiz-adv-x="5"><font-face font-family="Boxes" units-per-em="10"/>
+          <glyph unicode="A" d="M0 0H3V5H0Z"/><glyph unicode="AA" horiz-adv-x="5" d="M0 0H3V5H0Z"/>
+        </font></defs>
+        """
+        let reset = try scene(font + """
+        <text x="10" y="30" font-size="40" font-family="Boxes"
+          dx="0 6 2" dy="0 3 -1">AA<tspan x="80">A</tspan></text>
+        """)
+        let last = try XCTUnwrap(layouts(reset).last?.text.runs.last)
+        XCTAssertEqual(last.runToUser.tx, 82)
+        XCTAssertEqual(last.runToUser.ty, 29)
+        for (mode, second) in [("spacing", 62.0), ("spacingAndGlyphs", 52.0)] {
+            for body in ["AAA", "AA<tspan fill='red'>A</tspan>"] {
+                let result = try scene(font + """
+                <text x="48" y="30" text-anchor="middle" font-size="40" font-family="Boxes"
+                  dx="0 6 2" dy="0 3 -1" textLength="68" lengthAdjust="\(mode)">\(body)</text>
+                """)
+                let lines = layouts(result)
+                XCTAssertEqual(lines.flatMap { $0.geometry.mapping.clusters.map(\.source.bounds) }, [0..<2, 2..<3])
+                let runs = lines.flatMap { $0.text.runs }
+                let origins = runs.map { $0.runToUser.tx + $0.runToUser.a * $0.glyphs[0].position.x }
+                XCTAssertEqual(origins, [14, second], "\(mode) \(body)")
+                XCTAssertEqual(runs.map { $0.runToUser.ty }, [30, 32], "\(mode) \(body)")
+            }
+        }
+    }
+
     func testInheritedXMLSpace() throws {
         func collected(_ body: String) throws -> String {
             try XCTUnwrap(layouts(scene(body)).first).geometry.mapping.coverage.source.text
