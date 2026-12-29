@@ -30,6 +30,7 @@ struct Encoding {
     // Wide requests keep the command ABI: the single paint word indexes
     // a premultiplied float4 in the scene tail. Ramps use four words per texel.
     private(set) var wide: Bool
+    private var preciseGradients: Bool
     var colors: [SIMD4<Float>] = []
     var ramps: [UInt32] = []
     // Gradient knots and fixed affine image tables.
@@ -106,9 +107,11 @@ struct Encoding {
         }
     }
 
-    init(_ scene: Scene, images: [SIMD2<UInt32>], wide: Bool = false, byteLimit: Int = .max) throws {
+    init(_ scene: Scene, images: [SIMD2<UInt32>], wide: Bool = false,
+         preciseGradients: Bool = false, byteLimit: Int = .max) throws {
         self.byteLimit = byteLimit
         self.wide = wide
+        self.preciseGradients = preciseGradients
         if wide { _ = try colorWord(scene.background) }
         var depth = 0
         for (index, draw) in scene.draws.enumerated() {
@@ -314,7 +317,9 @@ struct Encoding {
         let conversion = try InputConversion(from: space, to: working)
         let premultiplied = gradient.alphaInterpolation == .premultiplied
         let id: UInt32
-        if stops.count == 2, stops[0].offset == 0, stops[1].offset == 1 {
+        // A nearest lookup in the packed 512-sample ramp can cross a
+        // transfer threshold even when the destination surface is floating.
+        if !preciseGradients, stops.count == 2, stops[0].offset == 0, stops[1].offset == 1 {
             let required = ramps.count + 512 * (rampStride / 4)
             if required > ramps.capacity {
                 let size = try reservation(for: required, capacity: ramps.capacity)
@@ -350,7 +355,11 @@ struct Encoding {
                 if i.isMultiple(of: 128) { try Task.checkCancellation() }
                 let a = stops[i], b = stops[min(i + 1, stops.count - 1)]
                 let span = b.offset - a.offset
-                let affine = direct && (premultiplied || a.color.value.w == b.color.value.w)
+                // With constant straight RGB, premultiplied color and alpha
+                // are both affine. Extra packed stops would round alpha early.
+                let left = a.color.value, right = b.color.value
+                let alphaOnly = preciseGradients && left.x == right.x && left.y == right.y && left.z == right.z
+                let affine = direct && (premultiplied || left.w == right.w || alphaOnly)
                 let steps = !affine && span > 0 && a.color != b.color ? max(32, Int(ceil(span * 511))) : 1
                 guard knots.count + steps * stride <= limit else { throw VectorError.capacityExceeded }
                 try reserveKnots(knots.count + steps * stride)

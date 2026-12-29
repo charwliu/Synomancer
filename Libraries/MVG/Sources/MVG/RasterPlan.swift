@@ -136,8 +136,9 @@ struct RasterPlan: Sendable {
 
     private var remainingStreamBytes: Int
 
-    private mutating func encode(_ scene: Scene, images: [SIMD2<UInt32>]) throws -> Encoding {
-        let encoding = try Encoding(scene, images: images, wide: wide, byteLimit: remainingStreamBytes)
+    private mutating func encode(_ scene: Scene, images: [SIMD2<UInt32>], precise: Bool) throws -> Encoding {
+        let encoding = try Encoding(scene, images: images, wide: wide,
+                                    preciseGradients: precise && !wide, byteLimit: remainingStreamBytes)
         remainingStreamBytes -= encoding.storageBytes
         return encoding
     }
@@ -232,17 +233,17 @@ struct RasterPlan: Sendable {
             }
         }
 
-        try emit(scene, ids: ids, aa: aa, target: target, rect: rect, depth: 0)
+        try emit(scene, ids: ids, aa: aa, target: target, rect: rect, depth: 0, precise: preciseInput)
     }
 
     private mutating func emit(_ scene: Scene, ids: [Int], aa: Antialiasing,
-                               target: Int, rect: PixelRect, depth: Int) throws {
+                               target: Int, rect: PixelRect, depth: Int, precise: Bool) throws {
         guard depth < 255 else { throw MVGError.capacityExceeded }
         let local = PixelRect(x: 0, y: 0, width: rect.width, height: rect.height)
         // No texture indices to remap or batches to split. Encoding already
         // checks balanced clips and nesting, so consume the scene directly.
         if ids.isEmpty, scene.draws.count <= 65536 {
-            let encoding = try encode(scene, images: [])
+            let encoding = try encode(scene, images: [], precise: precise)
             batches.append(.init(encoding: encoding, background: scene.background, aa: aa,
                                  inputs: [], previous: nil, target: target, rect: rect, gridOffset: scene.gridOffset))
             return
@@ -255,7 +256,7 @@ struct RasterPlan: Sendable {
         var pingPong = [Int]()
         func flush(_ destination: Int, into plan: inout RasterPlan) throws {
             let sizes = inputs.map { SIMD2(UInt32(plan.surfaces[$0].width), UInt32(plan.surfaces[$0].height)) }
-            let encoding = try plan.encode(stream, images: sizes)
+            let encoding = try plan.encode(stream, images: sizes, precise: precise)
             plan.batches.append(.init(encoding: encoding, background: scene.background, aa: aa, inputs: inputs,
                                       previous: previous, target: destination, rect: destination == target ? rect : local,
                                       gridOffset: scene.gridOffset))
@@ -300,7 +301,7 @@ struct RasterPlan: Sendable {
                 inner.draws = Array(unit.dropFirst().dropLast())
                 let id = surfaces.count
                 surfaces.append(.init(width: rect.width, height: rect.height, floating: true))
-                try emit(inner, ids: ids, aa: aa, target: id, rect: local, depth: depth + 1)
+                try emit(inner, ids: ids, aa: aa, target: id, rect: local, depth: depth + 1, precise: precise)
                 var replacement = Scene()
                 replacement.draws.append(first)
                 replacement.fill(.rect(0, 0, Float(rect.width), Float(rect.height)), with: .image(sources.count))
@@ -366,7 +367,18 @@ extension RasterPlan {
                 // A reduced source texel can contain fractional coverage.
                 // Preserve it until the displacement's four taps are mixed.
                 preciseInputs.insert(pass.source)
-            case .matrix, .componentTransfer, .gaussian:
+            case .componentTransfer(let channels, _):
+                // Byte rounding before a lookup can change its interval. Gamma
+                // and steep linear ramps also amplify input rounding.
+                let sensitive = channels.contains { function in
+                    switch function {
+                    case .identity: return false
+                    case .linear(let slope, _): return abs(slope) > 1
+                    case .table, .gamma: return true
+                    }
+                }
+                if sensitive || preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
+            case .matrix, .gaussian:
                 if preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
                 preciseInputs.insert(index - 1)

@@ -2012,6 +2012,54 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkW3CTransfer(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected transfer image size") }
+        // The nested 630 x 420 viewport is displayed at (15,5) with scale 5/7.
+        func linear(_ v: Double) -> Double {
+            v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        func encoded(_ v: Double) -> Double {
+            v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055
+        }
+        // Only fully covered unit pixels. Keep the full-image PNG verdict separate.
+        for band in 0..<4 {
+            let top = 5 + Double(10 + 100 * band) * 5 / 7
+            let rows = Int(ceil(top))..<Int(floor(top + 40 * 5.0 / 7))
+            var peak = 0, count = 0
+            for x in 23...435 {
+                let t = ((Double(x) + 0.5 - 15) * 1.4 - 10) / 580
+                let red = max(0, 1 - t / 0.33)
+                let green = max(0, min(t / 0.33, (0.67 - t) / 0.34))
+                let blue = max(0, min((t - 0.33) / 0.34, (1 - t) / 0.33))
+                var expected = [Int]()
+                for (c, value) in [red, green, blue].enumerated() {
+                    let v = linear(value)
+                    let result: Double
+                    switch band {
+                    case 1:
+                        let ramp = min(1, max(0, 3 * v - 1))
+                        result = [ramp, 1 - ramp, min(1, 3 * min(v, 1 - v))][c]
+                    case 2: result = 0.5 * v + [0.25, 0, 0.5][c]
+                    case 3: result = min(1, 2 * pow(v, Double(5 - 2 * c)))
+                    default: result = v
+                    }
+                    expected.append(Int((encoded(result) * 255).rounded()))
+                }
+                expected.append(255)
+                for y in rows {
+                    let i = 4 * (y * 480 + x)
+                    for c in 0..<4 {
+                        let error = abs(Int(pixels[i+c]) - expected[c])
+                        peak = max(peak, error)
+                        if error > 1 { count += 1 }
+                    }
+                }
+            }
+            XCTAssertLessThanOrEqual(peak, 1, "transfer band \(band)")
+            print("W3C transfer band=\(band) peak=\(peak) overOne=\(count)")
+        }
+    }
+
     func testW3CStaticImages() async throws {
         guard let path = ProcessInfo.processInfo.environment["MVG_W3C_MANIFEST"] else {
             throw XCTSkip("External W3C suite requires Tests/run-w3c-svg.py")
@@ -2058,6 +2106,7 @@ extension ResvgSuiteTests {
                 try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
             }
+            if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
             if name == "filters-displace-01-f.svg" {
                 try checkW3CDisplacement(bytes, resources: resources)
             }

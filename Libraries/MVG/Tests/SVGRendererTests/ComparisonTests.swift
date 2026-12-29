@@ -9029,6 +9029,64 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testGradientAlphaTransferThresholds() async throws {
+        let drawing = try scene("""
+        <svg width="384" height="12">
+          <linearGradient id="g">
+            <stop stop-color="red" stop-opacity="0"/>
+            <stop offset="1" stop-color="red"/>
+          </linearGradient>
+          <filter id="f" x="0" y="0" width="1" height="1">
+            <feComponentTransfer>
+              <feFuncA type="discrete" tableValues="0 .4 1"/>
+            </feComponentTransfer>
+          </filter>
+          <rect width="384" height="12" fill="url(#g)" filter="url(#f)"/>
+        </svg>
+        """)
+        let bytes = try await compare(drawing, label: "gradient-alpha-transfer")
+        var mismatches = 0
+        for i in 0..<(384 * 12) {
+            let alpha: UInt8 = [0, 102, 255][(i % 384) / 128]
+            if !bytes[4*i..<4*i+4].elementsEqual([alpha, 0, 0, alpha]) { mismatches += 1 }
+        }
+        XCTAssertEqual(mismatches, 0)
+    }
+
+    func testGradientTransferThresholds() async throws {
+        let drawing = try scene("""
+        <svg width="384" height="12">
+          <linearGradient id="g"><stop stop-color="black"/><stop offset="1" stop-color="white"/></linearGradient>
+          <filter id="f" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB">
+            <feComponentTransfer>
+              <feFuncR type="discrete" tableValues="0 .5 1"/>
+              <feFuncG type="table" tableValues="0 1 0 1"/>
+              <feFuncB type="gamma" exponent="5" amplitude="2"/>
+            </feComponentTransfer>
+          </filter>
+          <rect width="384" height="12" fill="url(#g)" filter="url(#f)"/>
+        </svg>
+        """)
+        let bytes = try await compare(drawing, label: "gradient-transfer")
+        var peak = [0, 0, 0, 0]
+        for x in 0..<384 {
+            let t = (Double(x) + 0.5) / 384
+            let table = t < 1/3.0 ? 3*t : (t < 2/3.0 ? 2 - 3*t : 3*t - 2)
+            let rgba = [Double(x / 128) / 2, table, min(1, 2 * pow(t, 5)), 1]
+            for y in 0..<12 {
+                for c in 0..<4 {
+                    let difference = Int(bytes[4 * (y * 384 + x) + c]) - Int((rgba[c] * 255).rounded())
+                    peak[c] = max(peak[c], abs(difference))
+                }
+            }
+        }
+        print("Gradient transfer peak=\(peak)")
+        XCTAssertEqual(peak[0], 0)
+        XCTAssertLessThanOrEqual(peak[1], 1)
+        XCTAssertLessThanOrEqual(peak[2], 1)
+        XCTAssertEqual(peak[3], 0)
+    }
+
     func testComponentTransferStraightChannels() async throws {
         let s = try scene("""
         <svg width="96" height="64">
