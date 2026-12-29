@@ -6,6 +6,55 @@ import Foundation
 import XCTest
 
 extension ProgramTests {
+    @MainActor func testFlattenedExportPreservesEditableRevision() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let initial = fixture("", rotation: 90)
+        try initial.write(to: file)
+        let access = PDFViewerFileAccess(readEdition: { (initial, initial.count) }, write: { baseline, data, _ in
+            guard try Data(contentsOf: file) == baseline else { throw PDFUnsupported("changed file") }
+            try data.write(to: file, options: .atomic)
+        })
+        let model = ViewerModel()
+        await model.open(file, initial: 1, access: access)
+        let original = try XCTUnwrap(model.current)
+        model.edit([.init(page: 1, action: .note(at: CGPoint(x: 24, y: 24), text: "Review", color: .red))])
+        for _ in 0..<500 where model.operation { try await Task.sleep(for: .milliseconds(10)) }
+        let edited = try XCTUnwrap(model.current)
+        XCTAssertNotEqual(original.id, edited.id)
+        let stale = await model.prepareFlattenedCopy(revision: original.id)
+        XCTAssertNil(stale)
+        model.note = (1, .zero)
+        let draft = await model.prepareFlattenedCopy(revision: edited.id)
+        XCTAssertNil(draft)
+        model.note = nil
+        let result = await model.prepareFlattenedCopy(revision: edited.id)
+        let data = try XCTUnwrap(result).data
+        let output = file.deletingPathExtension().appendingPathExtension("flattened.pdf")
+        try data.write(to: output, options: .withoutOverwriting)
+        defer { try? FileManager.default.removeItem(at: output) }
+        let flattened = try await ViewerRevision.open(output)
+        let marks = try await flattened.reader.annotations(1)
+        XCTAssertTrue(marks.isEmpty)
+        func pixels(_ revision: ViewerRevision) async throws -> Data {
+            let image = try await revision.image(1, width: 240)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let before = try await pixels(original)
+        let after = try await pixels(edited)
+        let exported = try await pixels(flattened)
+        XCTAssertNotEqual(before, after)
+        XCTAssertEqual(after, exported)
+        XCTAssertEqual(try Data(contentsOf: file), initial)
+        XCTAssertEqual(model.current?.id, edited.id)
+        XCTAssertTrue(model.dirty && model.canWrite && edited.canUndo)
+        XCTAssertFalse(model.canClose(revision: edited.id, discarding: false))
+        await model.save()
+        XCTAssertFalse(model.dirty)
+        let saved = try await PDFReadingDocument(data: Data(contentsOf: file)).annotations(1)
+        XCTAssertEqual(saved.first?.contents, "Review")
+    }
+
     @MainActor func testImportedGeometryWithoutAppearances() async throws {
         let entries = [
             "/Square /Rect [14 16 60 50] /C [1 0 0] /IC [0 1 0] /BS << /W 2 /S /D /D [3 2] >>",

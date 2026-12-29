@@ -103,6 +103,19 @@ struct ViewerRevision: Sendable {
     let canUndo, canRedo: Bool
     var canEditPages: Bool { editor != nil && editor?.formInputs == nil }
 
+    // Work from the immutable edition, never the disk URL or a live writer.
+    // The viewer may include projected library marks and unsaved page edits.
+    func flattenedCopy() async throws -> PDFCopy {
+        try Task.checkCancellation()
+        guard canEditPages, let source = PDFDocument(data: copy.data),
+              let bytes = source.dataRepresentation(options: [PDFDocumentWriteOption.burnInAnnotationsOption: true]),
+              let reopened = PDFDocument(data: bytes), reopened.pageCount == reader.count else {
+            throw PDFUnsupported("flattened PDF export")
+        }
+        try Task.checkCancellation()
+        return PDFCopy(bytes)
+    }
+
     static func open(_ file: URL, access: PDFViewerFileAccess? = nil, password: String? = nil) async throws -> Self {
         try await open(file, snapshot: access?.read(), password: password)
     }
@@ -425,6 +438,22 @@ struct ViewerRevision: Sendable {
         guard canClose(revision: revision, discarding: true), dirty, canWrite else { return false }
         await save()
         return canClose(revision: revision, discarding: false) && !canWrite
+    }
+
+    func prepareFlattenedCopy(revision id: UUID) async -> PDFCopy? {
+        guard let revision = current, revision.canEditPages, canClose(revision: id, discarding: true) else { return nil }
+        operation = true
+        defer { operation = false }
+        do {
+            let copy = try await revision.flattenedCopy()
+            guard !Task.isCancelled, current?.id == id else { return nil }
+            return copy
+        } catch {
+            if !Task.isCancelled, current?.id == id {
+                self.error = String(localized: "Could not flatten this PDF. Save an editable copy instead.")
+            }
+            return nil
+        }
     }
 
     func save() async {

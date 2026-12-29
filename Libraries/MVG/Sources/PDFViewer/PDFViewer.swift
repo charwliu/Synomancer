@@ -12,7 +12,7 @@ public typealias PDFViewerRecognition = @Sendable (PDFOCRInput) async throws -> 
 /// before dismissing a tab, including after an asynchronous save.
 public struct PDFViewerCommands: Sendable, Equatable {
     public enum Command: Sendable {
-        case save, saveAs, undo, redo, find, pages, highlight, readPage, readSelection
+        case save, saveAs, exportFlattened, undo, redo, find, pages, highlight, readPage, readSelection
     }
     public typealias Action = @MainActor () -> Void
     public let revision: UUID
@@ -332,6 +332,9 @@ private struct ViewerScroll: Equatable {
     #endif
     @State private var scope = UUID()
     @State private var exporting = false
+    @State private var flattenPrompt: UUID?
+    @State private var flattenRequest: UUID?
+    @State private var flattened: PDFCopy?
     @State private var importingFile = false
     @State private var reviewDraft: PDFReviewState?
     @State private var reviewer = ""
@@ -727,6 +730,7 @@ private struct ViewerScroll: Equatable {
         guard let current = model.current else { return nil }
         let id = current.id
         let blocked = model.operation || exporting || importingFile || stampTarget != nil
+            || flattenPrompt != nil || flattenRequest != nil || flattened != nil
             || resizeRequest != nil || inspector != nil || showPages || showRedaction || confirming || confirmingWrite
             || confirmingLibrary || !model.canClose(revision: id, discarding: true)
         let live: @MainActor (Bool) -> Bool = { [weak model] discard in
@@ -758,11 +762,38 @@ private struct ViewerScroll: Equatable {
         }
         if current.editor != nil {
             add(.saveAs) { exporting = true }
+            if current.canEditPages { add(.exportFlattened) { flattenPrompt = id } }
             if model.canWrite { add(.save) { if model.canWrite { confirmingWrite = true } } }
             if current.canUndo { add(.undo) { model.undo() } }
             if current.canRedo { add(.redo) { model.redo() } }
         }
         return result
+    }
+
+    // A flattened export cannot replace an editable save. Keep its sheet and
+    // completion separate so it never clears dirty state or updates the library.
+    private var flattenedExporter: some View {
+        Color.clear
+            .confirmationDialog("Export Flattened Copy?", isPresented: Binding(
+                get: { flattenPrompt != nil }, set: { if !$0 { flattenPrompt = nil } }
+            ), titleVisibility: .visible, presenting: flattenPrompt) { id in
+                Button("Export Copy…") { flattenRequest = id }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text("Visible annotations and form values become page content. Links and fields lose interactivity. Earlier revisions may still contain hidden text and annotations. Use Redact to remove sensitive content.")
+            }
+            .task(id: flattenRequest) {
+                guard let id = flattenRequest else { return }
+                let copy = await model.prepareFlattenedCopy(revision: id)
+                guard flattenRequest == id else { return }
+                flattenRequest = nil
+                if !Task.isCancelled, model.current?.id == id { flattened = copy }
+            }
+            .fileExporter(isPresented: Binding(get: { flattened != nil }, set: { if !$0 { flattened = nil } }),
+                          document: flattened, contentType: .pdf,
+                          defaultFilename: file.deletingPathExtension().lastPathComponent + "-flattened") { result in
+                if case .failure(let failure) = result { model.error = failure.localizedDescription }
+            }
     }
 
     public var body: some View {
@@ -773,6 +804,7 @@ private struct ViewerScroll: Equatable {
             if let revision = model.current {
                 documentWorkspace(revision)
                     .disabled(model.operation)
+                    .background(flattenedExporter)
                     .fileImporter(isPresented: $importingFile, allowedContentTypes: importTypes) { result in
                         guard let target = importTarget, target.revision == model.current?.id else { return }
                         importTarget = nil
@@ -840,6 +872,9 @@ private struct ViewerScroll: Equatable {
         }
         .onChange(of: model.current?.id) { previous, _ in
             if previous != nil {
+                flattenPrompt = nil
+                flattenRequest = nil
+                flattened = nil
                 speech?.stop()
                 if let id = model.current?.id, model.retainedSelection == id {
                     paintDraft = PaintDraft()
@@ -1643,6 +1678,13 @@ private struct ViewerScroll: Equatable {
                         exporting = true
                     } label: {
                         Label("Save a copy", systemImage: "square.and.arrow.up")
+                    }
+                    if revision.canEditPages {
+                        Button {
+                            flattenPrompt = revision.id
+                        } label: {
+                            Label("Export Flattened Copy", systemImage: "square.stack.3d.down.right")
+                        }.disabled(!model.canClose(revision: revision.id, discarding: true))
                     }
                 }
             }

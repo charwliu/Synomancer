@@ -170,7 +170,7 @@ private struct CommandKey: PreferenceKey {
         guard visible == 1 else { throw PDFUnsupported("speech initial page") }
         for _ in 0..<100 where probe.commands == nil { try await Task.sleep(for: .milliseconds(50)) }
         guard let commands = probe.commands, commands.editable, !commands.modified, !commands.busy,
-              commands.canClose(false), commands[.saveAs] != nil, commands[.save] == nil,
+              commands.canClose(false), commands[.saveAs] != nil, commands[.exportFlattened] != nil, commands[.save] == nil,
               commands[.undo] == nil, commands[.redo] == nil, commands[.find] != nil,
               commands[.pages] != nil, commands[.readPage] != nil else { throw PDFUnsupported("viewer commands") }
         host.rootView = viewer(true)
