@@ -467,6 +467,21 @@ assert shared[1] == turned[1] == tinted[1]
 assert "/Matrix" in turned[0][1]["dict"]
 assert "/SMask" in tinted[0][1]["dict"]["/Resources"]["/ExtGState"]["/SynoTint"]
 assert tinted[0][0]["/SynoSignType"] == 1 and tinted[0][0]["/T"] == "u:Reviewer"
+resized = stamps("stamp-resized.pdf")
+assert resized[0][0]["/AP"] == shared[0][0]["/AP"] and resized[1] == shared[1]
+assert "/SynomancerDesignRotation" not in resized[0][0]
+combined = stamps("stamp-combined.pdf")
+retinted = stamps("stamp-retinted.pdf")
+half = stamps("stamp-half.pdf")
+assert shared[1] == combined[1] == retinted[1] == half[1]
+assert combined[0][0]["/Contents"] == "u:Signed 中文" and combined[0][0]["/T"] == "u:Reviewer"
+assert "/Contents" not in retinted[0][0] and "/T" not in retinted[0][0]
+assert half[0][0]["/Contents"] == "u:Half turn"
+assert combined[0][1]["dict"]["/Matrix"] == retinted[0][1]["dict"]["/Matrix"] == [0, 1, -1, 0, 0, 0]
+assert half[0][1]["dict"]["/Matrix"] == [0, -1, 1, 0, 0, 0]
+def mask_ref(pair):
+    return pair[0][1]["dict"]["/Resources"]["/ExtGState"]["/SynoTint"]["/SMask"]["/G"]
+assert mask_ref(combined) == mask_ref(retinted) == mask_ref(half)
 before = stamps("stamp-content.pdf")
 after = stamps("stamp-content-edited.pdf")
 assert all(before[i][0]["/NM"] == after[i][0]["/NM"] for i in range(5))

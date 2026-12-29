@@ -790,12 +790,12 @@ struct AnnotationWriter {
     }
 
     private func form(box: String, rgb: String, body: String, alpha: Double, fillAlpha: CGFloat? = nil,
-                      resources: String, states: String) throws
+                      resources: String, states: String, placement: String = "") throws
         -> PDFObjectReference {
         let paint = "q /GS gs \(rgb) rg \(rgb) RG\n\(body)\nQ\n"
         let appearance = try store.allocate()
         let stream = """
-            << /Type /XObject /Subtype /Form /BBox \(box)
+            << /Type /XObject /Subtype /Form /BBox \(box)\(placement)
             /Resources << \(resources) /ExtGState << /GS << /ca \(fillAlpha ?? alpha) /CA \(alpha) >> \(states) >> >>
             /Length \(paint.utf8.count) >>
             stream
@@ -819,7 +819,7 @@ struct AnnotationWriter {
 
     // Use the original signature as an alpha mask, including any nested
     // vector artwork or transparent image. Reuse that mask on later edits.
-    func tintedSignature(_ entry: Dict, fields: PDFDictionary, color: PDFInkColor) throws -> Data {
+    func tintedSignature(_ entry: Dict, fields: PDFDictionary, color: PDFInkColor, degrees: Int) throws -> Data {
         guard isSignatureAnnotation(entry), let appearance = dict(entry, "AP"),
               let normal = stream(appearance, "N"), let form = CGPDFStreamGetDictionary(normal),
               name(form, "Subtype") == "Form" else { throw PDFUnsupported("signature appearance") }
@@ -827,14 +827,21 @@ struct AnnotationWriter {
         let ref = try require(ap["N"]?.reference)
         let values = try numbers(list(form, "BBox"), 4)
         let transform = has(form, "Matrix") ? try matrix(numbers(list(form, "Matrix"), 6)) : .identity
+        let resources = try store.object(ref).dictionary?["Resources"]?.dictionary
+        let state = resources?["ExtGState"]?.dictionary?["SynoTint"]?.dictionary
+        let previous = state?["SMask"]?.dictionary?["G"]?.reference
+        // A new mask draws the original Form, including its Matrix. An existing
+        // mask already works in local coordinates, so retain its wrapper Matrix.
+        let outer = previous == nil ? CGAffineTransform.identity : transform
+        let rotated = try store.stampMatrix([outer.a, outer.b, outer.c, outer.d, outer.tx, outer.ty], degrees: degrees)
+        let placement = rotated == [1, 0, 0, 1, 0, 0] ? "" :
+            try " /Matrix " + store.stampArray(rotated)
         let bounds = CGRect(x: values[0], y: values[1], width: values[2] - values[0],
-                            height: values[3] - values[1]).applying(transform)
+                            height: values[3] - values[1]).applying(previous == nil ? transform : .identity)
         guard !bounds.isEmpty else { throw PDFUnsupported("signature bounds") }
         let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x: bounds.maxX, y: bounds.maxY)))]"
         let mask: PDFObjectReference
-        if let resources = try store.object(ref).dictionary?["Resources"]?.dictionary,
-           let state = resources["ExtGState"]?.dictionary?["SynoTint"]?.dictionary,
-           let previous = state["SMask"]?.dictionary?["G"]?.reference {
+        if let previous {
             mask = previous
         } else {
             mask = try store.allocate()
@@ -851,11 +858,8 @@ struct AnnotationWriter {
         let rgb = try color.checkedComponents().map { try numberString($0) }.joined(separator: " ")
         let body = try "/SynoTint gs \(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re f"
         let result = try self.form(box: box, rgb: rgb, body: body, alpha: 1, resources: "",
-            states: "/SynoTint << /SMask << /S /Alpha /G \(mask.token) >> >>")
-        return try PDFObjectStore.encode(fields, replacing: [
-            "AP": PDFObjectStore.encode(ap, replacing: ["N": Data(result.token.utf8)]),
-            "C": color.encoded(), "SynoSignType": Data("1".utf8)
-        ])
+            states: "/SynoTint << /SMask << /S /Alpha /G \(mask.token) >> >>", placement: placement)
+        return try PDFObjectStore.encode(ap, replacing: ["N": Data(result.token.utf8)])
     }
 
     func updatedStamp(_ entry: Dict, text: String) throws -> Data {
@@ -1257,23 +1261,34 @@ public actor PDFEditingDocument {
                                 toolStyle: edit, replacing: (ref, annotation, subtype))
                             continue
                         }
-                        if let tint = edit.signatureTint {
-                            var entry: Dict?
-                            guard visible, subtype == "Stamp", let native,
-                                  CGPDFArrayGetDictionary(native, i, &entry), let entry,
-                                  annotation["A"] == nil, annotation["AA"] == nil
-                            else { throw PDFUnsupported("protected signature") }
-                            let updated = try writer.tintedSignature(entry, fields: annotation, color: tint)
-                            if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
-                            continue
-                        }
-                        if let turn = edit.stampTurn {
-                            guard visible, subtype == "Stamp", !turn.box.isEmpty,
-                                  CGRect(origin: .zero, size: geometry.size).contains(turn.box),
+                        if edit.signatureTint != nil || edit.stampTurn != nil {
+                            guard visible, subtype == "Stamp",
                                   !["A", "AA", "AS", "Path", "Measure"].contains(where: { annotation[$0] != nil })
                             else { throw PDFUnsupported("protected stamp") }
-                            let updated = try store.turnedStamp(annotation, box: turn.box.applying(writer.map),
-                                                                degrees: turn.degrees)
+                            var patch = edit.metadata.fields
+                            if annotation["SynomancerStampAngle"] != nil,
+                               patch["Contents"] != nil || edit.metadata.removing.contains("Contents") {
+                                throw PDFUnsupported("imported stamp text")
+                            }
+                            if let turn = edit.stampTurn {
+                                guard !turn.box.isEmpty, CGRect(origin: .zero, size: geometry.size).contains(turn.box)
+                                else { throw PDFUnsupported("stamp bounds") }
+                                patch.merge(try store.stampPlacement(annotation, box: turn.box.applying(writer.map),
+                                                                     degrees: turn.degrees)) { _, new in new }
+                            }
+                            if let tint = edit.signatureTint {
+                                var entry: Dict?
+                                guard let native, CGPDFArrayGetDictionary(native, i, &entry), let entry else {
+                                    throw PDFUnsupported("protected signature")
+                                }
+                                patch["AP"] = try writer.tintedSignature(entry, fields: annotation, color: tint,
+                                                                         degrees: edit.stampTurn?.degrees ?? 0)
+                                patch["C"] = try tint.encoded()
+                                patch["SynoSignType"] = Data("1".utf8)
+                            } else if let turn = edit.stampTurn, turn.degrees != 0 {
+                                patch["AP"] = try store.turnedStamp(annotation, degrees: turn.degrees)
+                            }
+                            let updated = try PDFObjectStore.encode(annotation, replacing: patch)
                             if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                             continue
                         }

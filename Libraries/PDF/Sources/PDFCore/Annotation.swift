@@ -1989,20 +1989,24 @@ extension PDFPage {
             if let original = mark.original {
                 // The imported artwork can be shared by several stamps. Rotate a
                 // cloned Form or tint through its alpha mask without flattening it.
-                if mark.opaqueStamp, mark.rotation != mark.sourceRotation || mark.color != original.color {
+                if mark.opaqueStamp, mark.rotation != mark.sourceRotation || mark.color != original.color
+                    || mark.bounds.size != original.bounds.size {
                     try mark.validate()
-                    guard metadata.isEmpty, mark.contents == original.contents, mark.explicitOpacity == nil else {
-                        throw PDFUnsupported("combined imported stamp edits")
+                    guard mark.explicitOpacity == nil, mark.stampName == mark.originalStampName,
+                          mark.appearance == mark.originalAppearance, !mark.forceAppearance else {
+                        throw PDFUnsupported("imported stamp appearance")
                     }
                     var edit = PDFEdit(page: index + 1, action: .comment(index: original.index, text: mark.contents ?? ""))
-                    if mark.rotation != mark.sourceRotation {
+                    if mark.contents != original.contents, let comment = mark.contents {
+                        metadata.fields["Contents"] = try Data(stringToken(comment).utf8)
+                    }
+                    edit.metadata = metadata
+                    if mark.rotation != mark.sourceRotation || mark.bounds != original.bounds {
                         let turn = (mark.rotation - mark.sourceRotation + 360) % 360
-                        guard turn == 90 || turn == 270, mark.color == original.color else {
-                            throw PDFUnsupported("imported stamp quarter turn")
-                        }
-                        edit.stampTurn = (mark.bounds.applying(try reader.geometry(index + 1).userToPage), turn == 90 ? 90 : -90)
-                    } else {
-                        guard mark.isHandwrittenSignature, mark.bounds == original.bounds else {
+                        edit.stampTurn = (mark.bounds.applying(try reader.geometry(index + 1).userToPage), turn == 270 ? -90 : turn)
+                    }
+                    if mark.color != original.color {
+                        guard mark.isHandwrittenSignature else {
                             throw PDFUnsupported("imported stamp tint")
                         }
                         let c = try mark.colorComponents()
@@ -2013,7 +2017,7 @@ extension PDFPage {
                 }
                 if mark.appearance != mark.originalAppearance
                     || (mark.appearance != nil && (mark.originalMarkup != mark.markupStyle || mark.originalIcon != mark.iconType))
-                    || mark.textDirty || mark.stampDirty || mark.forceAppearance || mark.explicitOpacity != nil
+                    || mark.textDirty || (mark.stampDirty && !mark.opaqueStamp) || mark.forceAppearance || mark.explicitOpacity != nil
                     || (mark.type == "FreeText" && mark.supportsRedraw && mark.contents != original.contents)
                     || (mark.namedStamp && mark.stampName != mark.originalStampName)
                     || mark.vertices != mark.originalVertices || mark.shapeStyle != mark.originalShape

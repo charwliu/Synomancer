@@ -1414,6 +1414,61 @@ import GraphicsCoreCG
         let tintedFile = PDFDocument(data: tinted)!
         let final = tintedFile.page(at: 0)!.annotations
         precondition(final[0].isHandwrittenSignature && final[0].color != final[1].color)
+        // The same signature can be edited in one transaction. Keep its
+        // original mask and the sibling sharing the source Form unchanged.
+        let batch = PDFDocument(data: shared)!
+        let signature = batch.page(at: 0)!.annotations[0]
+        signature.rotation = 90
+        signature.color = .red
+        signature.userName = "Reviewer"
+        signature.contents = "Signed 中文"
+        let combined = try batch.serialized()
+        try combined.write(to: directory.appendingPathComponent("stamp-combined.pdf"))
+        let reopened = PDFDocument(data: combined)!
+        let combinedPage = reopened.page(at: 0)!
+        let marked = combinedPage.annotations[0]
+        precondition(marked.isHandwrittenSignature && marked.rotation == 90)
+        precondition(marked.userName == "Reviewer" && marked.contents == "Signed 中文")
+        precondition(pixels(combinedPage) == pixels(tintedFile.page(at: 0)!))
+        let uncolored = PDFDocument(data: rotated)!
+        let redPixels = pixels(combinedPage)
+        precondition(redPixels != pixels(uncolored.page(at: 0)!))
+        marked.color = .blue
+        marked.contents = nil
+        marked.userName = nil
+        let retinted = try reopened.serialized()
+        try retinted.write(to: directory.appendingPathComponent("stamp-retinted.pdf"))
+        let blue = PDFDocument(data: retinted)!
+        let blueMark = blue.page(at: 0)!.annotations[0]
+        precondition(blueMark.contents == nil && blueMark.userName == nil && blueMark.rotation == 90)
+        let bluePixels = pixels(blue.page(at: 0)!)
+        precondition(bluePixels != redPixels)
+        blueMark.rotation = 270
+        blueMark.contents = "Half turn"
+        let half = try blue.serialized()
+        try half.write(to: directory.appendingPathComponent("stamp-half.pdf"))
+        let halfFile = PDFDocument(data: half)!
+        let halfMark = halfFile.page(at: 0)!.annotations[0]
+        precondition(halfMark.rotation == 270 && halfMark.contents == "Half turn")
+        precondition(pixels(halfFile.page(at: 0)!) != bluePixels)
+        halfMark.rotation = 0
+        halfMark.rotation = 270
+        let restoredAngle = try halfFile.serialized()
+        precondition(restoredAngle == half)
+        let resized = PDFDocument(data: shared)!
+        let resizeMark = resized.page(at: 0)!.annotations[0]
+        resizeMark.bounds = CGRect(x: 30, y: 40, width: 45, height: 50)
+        let resizedData = try resized.serialized()
+        try resizedData.write(to: directory.appendingPathComponent("stamp-resized.pdf"))
+        let resizeFile = PDFDocument(data: resizedData)!
+        let shifted = resizeFile.page(at: 0)!.annotations[0]
+        precondition(shifted.bounds == resizeMark.bounds && shifted.rotation == 0)
+        shifted.bounds = shifted.bounds.offsetBy(dx: 2, dy: 5)
+        shifted.color = .blue
+        let shiftedFile = PDFDocument(data: try resizeFile.serialized())!
+        precondition(shiftedFile.page(at: 0)!.annotations[0].bounds == shifted.bounds)
+        shifted.bounds = CGRect(x: 190, y: 40, width: 10, height: 10)
+        do { _ = try resizeFile.serialized(); preconditionFailure() } catch is PDFUnsupported {}
         final[0].rotation = 13
         do { _ = try tintedFile.serialized(); preconditionFailure() } catch is PDFUnsupported {}
     }

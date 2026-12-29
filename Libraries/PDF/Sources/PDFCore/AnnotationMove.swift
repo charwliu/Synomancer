@@ -5,7 +5,7 @@ import PDFObjectStore
 extension PDFObjectStore {
     // Clone the form because other stamps can reference the same artwork.
     // The viewer fits its transformed BBox into the new Rect, including translation.
-    func turnedStamp(_ fields: PDFDictionary, box: CGRect, degrees: Int) throws -> Data {
+    func turnedStamp(_ fields: PDFDictionary, degrees: Int) throws -> Data {
         guard degrees == 90 || degrees == -90 || degrees == 180 else { throw PDFUnsupported("stamp rotation") }
         let ap = try dictionary(require(fields["AP"]))
         let ref = try require(ap["N"]?.reference)
@@ -18,29 +18,47 @@ extension PDFObjectStore {
             guard components.count == 6 else { throw PDFUnsupported("stamp matrix") }
             m = try components.map { CGFloat(try require(Double(String(decoding: $0.raw, as: UTF8.self)))) }
         }
-        let sign: CGFloat = degrees == 90 ? 1 : -1
-        let rotated = degrees == 180 ? m.map { -$0 } : [-m[1], m[0], -m[3], m[2], -m[5], m[4]].map { $0 * sign }
-        func arrayToken(_ values: [CGFloat]) throws -> Data {
-            let body = try values.map(numberString).joined(separator: " ")
-            return Data("[\(body)]".utf8)
-        }
-        var copy = try PDFObjectStore.encode(form, replacing: ["Matrix": arrayToken(rotated)])
+        let rotated = try stampMatrix(m, degrees: degrees)
+        var copy = try PDFObjectStore.encode(form, replacing: ["Matrix": Data(stampArray(rotated).utf8)])
         copy.append(Data("\nstream\n".utf8))
         copy.append(bytes)
         copy.append(Data("\nendstream".utf8))
         let next = try allocate()
         try replace(next, with: copy)
+        return try PDFObjectStore.encode(ap, replacing: ["N": Data(next.token.utf8)])
+    }
+
+    func stampMatrix(_ m: [CGFloat], degrees: Int) throws -> [CGFloat] {
+        guard m.count == 6 else { throw PDFUnsupported("stamp matrix") }
+        switch degrees {
+        case 0: return m
+        case 180: return m.map { -$0 }
+        case 90, -90:
+            let sign: CGFloat = degrees == 90 ? 1 : -1
+            return [-m[1], m[0], -m[3], m[2], -m[5], m[4]].map { $0 * sign }
+        default: throw PDFUnsupported("stamp rotation")
+        }
+    }
+
+    func stampArray(_ values: [CGFloat]) throws -> String {
+        let body = try values.map(numberString).joined(separator: " ")
+        return "[\(body)]"
+    }
+
+    func stampPlacement(_ fields: PDFDictionary, box: CGRect, degrees: Int) throws -> [String: Data] {
+        let rect = try stampArray([box.minX, box.minY, box.maxX, box.maxY])
+        var patch = ["Rect": Data(rect.utf8)]
+        // A resize only changes Rect. Preserve the AP reference and omit
+        // rotation keys entirely when the original had none.
+        if degrees == 0 { return patch }
+        guard degrees == 90 || degrees == -90 || degrees == 180 else { throw PDFUnsupported("stamp rotation") }
         let angle = ((fields["SynomancerDesignRotation"]?.integer ?? 0) % 360 + degrees + 360) % 360
-        var patch = try [
-            "Rect": arrayToken([box.minX, box.minY, box.maxX, box.maxY]),
-            "AP": PDFObjectStore.encode(ap, replacing: ["N": Data(next.token.utf8)]),
-            "SynomancerDesignRotation": Data(String(angle).utf8)
-        ]
+        patch["SynomancerDesignRotation"] = Data(String(angle).utf8)
         // Custom text stamps also record the angle in unrotated PDF space.
         if let original = fields["SynomancerStampAngle"]?.integer {
             patch["SynomancerStampAngle"] = Data(String((original % 360 + degrees + 360) % 360).utf8)
         }
-        return try PDFObjectStore.encode(fields, replacing: patch)
+        return patch
     }
 
 
