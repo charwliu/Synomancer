@@ -73,6 +73,14 @@ struct ViewerTextFormat: Equatable {
     var typing = false
     var fit = false
 
+    var canLeaveForAnnotation: Bool {
+        guard !loading else { return false }
+        guard let draft else { return true }
+        guard let original = draft.original else { return draft.paragraph == nil && text.isEmpty }
+        return text == (original.contents ?? "") && format == draft.initial &&
+            box == draft.frame && points == draft.points
+    }
+
     func cancel() {
         if let draft { format = draft.initial }
         clear()

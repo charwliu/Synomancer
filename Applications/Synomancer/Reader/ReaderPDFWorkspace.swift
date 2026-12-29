@@ -349,7 +349,7 @@ struct ReaderPDFWorkspace: View {
         let isShowing = sidebarSection?.isPDFNavigation == true
         return Button("Reader Sidebar", systemImage: "sidebar.leading") {
             splitOptions?.showsSidebar.wrappedValue = false
-            sidebarSection = isShowing ? nil : lastNavigationSection
+            sidebarSection = isShowing ? nil : (content.editingProperties ? .annotations : lastNavigationSection)
         }
         .foregroundStyle(isShowing ? Color.accentColor : .primary)
         .accessibilityIdentifier("ReaderPDFSidebarToggle")
@@ -359,9 +359,16 @@ struct ReaderPDFWorkspace: View {
     }
 
     private var pdfLeadingTools: some View {
+        HStack(spacing: 8) {
+            pdfSidebarButton
+            pdfPageControls.disabled(content.editingProperties)
+        }
+        .buttonStyle(ReaderPDFToolbarButtonStyle())
+    }
+
+    private var pdfPageControls: some View {
         let layoutVisible = splitOptions?.showsSidebar.wrappedValue == true
         return HStack(spacing: 8) {
-            pdfSidebarButton
             Button(action: content.browsePages) {
                 Label("Page Thumbnails", systemImage: "square.grid.2x2").padding(5)
             }
@@ -416,8 +423,6 @@ struct ReaderPDFWorkspace: View {
                     .accessibilityHidden(true)
             }
         }
-        .buttonStyle(ReaderPDFToolbarButtonStyle())
-        .disabled(content.editingProperties)
     }
 
     private var pdfLayoutOptions: some View {
@@ -553,7 +558,11 @@ struct ReaderPDFWorkspace: View {
     #endif
 
     private var documentToolbar: some View {
+        #if os(macOS)
+        let navigation = documentNavigation
+        #else
         let navigation = documentNavigation.disabled(content.editingProperties)
+        #endif
         let editing = AnyView(documentEditingTools(compact: false).disabled(content.editingProperties))
         let compactEditing = AnyView(documentEditingTools(compact: true).disabled(content.editingProperties))
         let reading = HStack(spacing: 12) {
@@ -572,7 +581,7 @@ struct ReaderPDFWorkspace: View {
                 .help("AI")
                 .accessibilityIdentifier("ReaderPDFAI")
             }
-            content.speechTools
+            content.speechTools.disabled(content.editingProperties)
             if let bytes = content.shareData {
                 let name = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–")
                 let item = WorkspacePDFShare(filename: name + ".pdf") { bytes }
@@ -580,10 +589,11 @@ struct ReaderPDFWorkspace: View {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
                 .help("Share")
+                .disabled(content.editingProperties)
             }
-            content.reading
+            content.reading.disabled(content.editingProperties)
             #if os(iOS)
-            ReaderSidebarToggle(section: section)
+            ReaderSidebarToggle(section: section, defaultSection: content.editingProperties ? .annotations : .contents)
             #endif
         }
         #if os(macOS)
@@ -593,7 +603,6 @@ struct ReaderPDFWorkspace: View {
         .buttonBorderShape(.circle)
         .controlSize(.large)
         #endif
-        .disabled(content.editingProperties)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
                 #if os(macOS)

@@ -83,6 +83,8 @@ struct ViewerAnnotations: View {
     let revision: ViewerRevision
     let didNavigate: () -> Void
     let inlineEnabled: Bool
+    let canSwitch: Bool
+    let prepareSelection: () -> Void
 
     private struct Mark: Identifiable {
         let page: Int
@@ -227,7 +229,7 @@ struct ViewerAnnotations: View {
         VStack(spacing: 0) {
             annotationFilters.padding(10)
             Divider()
-            if loaded != request {
+            if loaded == nil {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 if !unavailable.isEmpty {
@@ -254,7 +256,7 @@ struct ViewerAnnotations: View {
                                                 model.edit([PDFEdit(page: mark.page, action: action)], autosave: true)
                                             }
                                             .id(page.generation)
-                                            .disabled(model.operation)
+                                            .disabled(!canManageAnnotations && revision.canEditPages)
                                             .padding(.horizontal, 8)
                                         }
                                     }
@@ -287,6 +289,8 @@ struct ViewerAnnotations: View {
             if !selectedAnnotationIDs.insert(mark.id).inserted { selectedAnnotationIDs.remove(mark.id) }
             return
         }
+        guard canSwitch else { return }
+        prepareSelection()
         model.dragTask?.cancel()
         model.selection = []
         let box = mark.item.bounds
@@ -303,6 +307,13 @@ struct ViewerAnnotations: View {
             model.active = (mark.page, mark.item)
         }
         didNavigate()
+    }
+
+    private func isCurrent(_ mark: Mark) -> Bool {
+        if let draft = model.inlineEdit.draft {
+            return draft.page == mark.page && draft.original?.id == mark.item.id
+        }
+        return model.active?.0 == mark.page && model.active?.1.id == mark.item.id
     }
 
     private func row(_ mark: Mark) -> some View {
@@ -344,11 +355,16 @@ struct ViewerAnnotations: View {
                 }.font(.caption).foregroundStyle(.secondary)
             }
         }
+        .background {
+            if !isSelectingAnnotations && isCurrent(mark) {
+                RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.15))
+            }
+        }
         .onTapGesture { open(mark) }
         .accessibilityAction { open(mark) }
         .contextMenu {
             if !isSelectingAnnotations {
-                Button("Go to Annotation") { open(mark) }
+                Button("Go to Annotation") { open(mark) }.disabled(!canSwitch)
                 if item.supportsEditing && canManageAnnotations {
                     Button("Remove Annotation", role: .destructive) {
                         annotationDeletion = Deletion(request: key, marks: [mark], isEntireDocument: false)
@@ -371,7 +387,7 @@ struct ViewerAnnotations: View {
 
     private var annotationSearchTerm: String { annotationQuery.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var annotationFilterColors: [Int] { Set(marks.compactMap(\.rgb)).sorted() }
-    private var canManageAnnotations: Bool { revision.canEditPages && !model.operation && loaded == key && model.current?.id == revision.id }
+    private var canManageAnnotations: Bool { canSwitch && revision.canEditPages && !model.operation && loaded == key && model.current?.id == revision.id }
 
     private func clearAnnotationFilters() {
         markFilter = nil

@@ -564,9 +564,8 @@ private struct ViewerScroll: Equatable {
         public let properties: AnyView?
         public let editingProperties: Bool
         public let allowsPageInteraction: Bool
-        public var allowsAnnotationList: Bool {
-            !busy && (!editingProperties || (document.viewer.movableSelection && document.viewer.inspector == nil))
-        }
+        /// Browsing remains available even while a draft blocks target changes.
+        public var allowsAnnotationList: Bool { document.viewer.model.current != nil }
         public let document: PDFView
         public var placement: Placement? {
             activeStamp == nil || document.viewer.replacingPlacement ? document.viewer.placement : nil
@@ -1745,6 +1744,23 @@ private struct ViewerScroll: Equatable {
         .frame(maxHeight: .infinity, alignment: .top)
     }
 
+    // Keep browsing independent of the canvas gesture mode. Only switching
+    // targets or changing the document requires a clean outgoing inspector.
+    private var canSwitchAnnotation: Bool {
+        guard !model.operation, inspector == nil, floatingTarget == nil,
+              model.inlineEdit.canLeaveForAnnotation, model.textBox == nil, stampTarget == nil,
+              !replacingPlacement, reviewDraft == nil, replyDraft == nil else { return false }
+        guard let (page, item) = model.active else { return true }
+        return pendingEdit(item, page: page) == nil
+    }
+
+    private func prepareAnnotationSelection() {
+        guard workspace != nil else { return }
+        model.inlineEdit.clear()
+        closeNote()
+        choose(.scroll)
+    }
+
     @ViewBuilder private func panelContent(_ revision: ViewerRevision, section: Panel,
                                            didNavigate: @escaping () -> Void) -> some View {
         switch section {
@@ -1758,7 +1774,9 @@ private struct ViewerScroll: Equatable {
                 model.navigate(to: page, point: point)
             }
         case .annotations:
-            ViewerAnnotations(model: model, revision: revision, didNavigate: didNavigate, inlineEnabled: workspace != nil).id(revision.bodyID)
+            ViewerAnnotations(model: model, revision: revision, didNavigate: didNavigate,
+                              inlineEnabled: workspace != nil, canSwitch: workspace == nil || canSwitchAnnotation,
+                              prepareSelection: prepareAnnotationSelection).id(revision.bodyID)
         case .search:
             VStack {
                 HStack {
