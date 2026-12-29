@@ -97,7 +97,7 @@ final class ProgramTests: XCTestCase {
         }
 
         private func ebdtFont(_ format: Int, depth: UInt8, bits: [UInt8], component: UInt8 = 35,
-                              removeOutline: Bool = true) throws -> Data {
+                              removeOutline: Bool = true, legacy: Bool = false) throws -> Data {
             var font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
             func read(_ i: Int, _ n: Int) -> Int { font[i..<(i + n)].reduce(0) { $0 * 256 + Int($1) } }
             func word(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).bigEndian) { Data($0) } }
@@ -136,7 +136,7 @@ final class ProgramTests: XCTestCase {
             location += entries + offsets
             var records = stride(from: 12, to: end, by: 16).map { Data(font[$0..<($0 + 16)]) }
             records.removeAll { ["DSIG", "LTSH"].contains(String(decoding: $0.prefix(4), as: UTF8.self)) }
-            for (name, table) in [("EBDT", bitmap), ("EBLC", location)] {
+            for (name, table) in [(legacy ? "bdat" : "EBDT", bitmap), (legacy ? "bloc" : "EBLC", location)] {
                 while font.count % 4 != 0 { font.append(0) }
                 records.append(Data(name.utf8) + word(0) + word(font.count) + word(table.count))
                 font += table
@@ -172,6 +172,56 @@ final class ProgramTests: XCTestCase {
             XCTAssertThrowsError(try program(fixture(body, font: ebdtFont(9, depth: 1, bits: [255, 255], component: 36))))
             let hybrid = try ebdtFont(1, depth: 1, bits: [255, 255], removeOutline: false)
             XCTAssertTrue(try program(fixture(body, font: hybrid)).resources.images.isEmpty)
+        }
+
+        @MainActor func testLegacyBitmapTablesRoundTrip() async throws {
+            let body = "0 0 1 rg BT /F 24 Tf 20 30 Td (AB) Tj ET"
+            func sample(_ legacy: Bool) throws -> Data {
+                fixture(body, font: try ebdtFont(9, depth: 1, bits: [0xa0, 0x40], legacy: legacy))
+            }
+            func pixels(_ data: Data) async throws -> Data {
+                let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+                return try XCTUnwrap(image.dataProvider?.data) as Data
+            }
+            func edited(_ data: Data) async throws -> Data {
+                let editor = try PDFEditingDocument(data: data)
+                let runs = try await editor.bodyRuns(page: 1)
+                XCTAssertEqual(runs.map(\.text), ["AB"])
+                try await editor.replaceBodyText([(XCTUnwrap(runs.first), "BA")])
+                return await editor.data
+            }
+            let legacy = try sample(true)
+            let standard = try sample(false)
+            let page = try program(legacy)
+            let fonts = try XCTUnwrap(page.resources.fonts)
+            let face = try XCTUnwrap(fonts.fonts.first)
+            let mask = try fonts.bitmap(page.glyphs[0].id, in: face, pixelsPerEm: 24)
+            XCTAssertEqual(mask.bytes, [0, 255, 0, 0, 0, 255])
+            XCTAssertNotNil(try fonts.outline(page.glyphs[1].id, in: face))
+            let saved = try await edited(legacy)
+            let reference = try await edited(standard)
+            let reopened = try PDFReadingDocument(data: saved)
+            let hits = try await reopened.find("BA")
+            XCTAssertEqual(hits.count, 1)
+            func erase(_ data: Data) throws -> Data {
+                try PDFRedactedCopy(source: data, pageCount: 1,
+                    regions: [1: [CGRect(x: 24, y: 34, width: 1, height: 1)]], style: .erase).data
+            }
+            let erased = try erase(legacy)
+            XCTAssertTrue(try program(erased).resources.images.isEmpty)
+            for (a, b) in [(legacy, standard), (saved, reference), (erased, try erase(standard))] {
+                let actual = try await pixels(a)
+                let expected = try await pixels(b)
+                XCTAssertEqual(actual, expected)
+            }
+            var broken = try ebdtFont(1, depth: 1, bits: [255, 255], legacy: true)
+            let tag = try XCTUnwrap(broken.prefix(1024).range(of: Data("bdat".utf8)))
+            broken.replaceSubrange(tag, with: "EBDT".utf8)
+            XCTAssertThrowsError(try program(fixture(body, font: broken)))
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("bloc-edited.pdf"))
+                try erased.write(to: URL(fileURLWithPath: dir).appendingPathComponent("bloc-erased.pdf"))
+            }
         }
 
         @MainActor func testEBDTInkClipAndRedaction() async throws {

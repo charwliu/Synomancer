@@ -5,6 +5,29 @@ import GraphicsCore
 /// Locate bitmaps by glyph, not just by the nearest size. An EBLC or CBLC
 /// strike can cover only a subset of glyphs, including holes in its range.
 struct EmbeddedStrike {
+    private enum Tables {
+        case color, grayscale, legacy
+
+        var location: UInt32 {
+            switch self {
+            case .color: 0x43424C43 // CBLC
+            case .grayscale: 0x45424C43 // EBLC
+            case .legacy: 0x626C6F63 // bloc
+            }
+        }
+
+        var data: UInt32 {
+            switch self {
+            case .color: 0x43424454 // CBDT
+            case .grayscale: 0x45424454 // EBDT
+            case .legacy: 0x62646174 // bdat
+            }
+        }
+
+        var version: UInt8 { self == .color ? 3 : 2 }
+    }
+
+    private let tables: Tables
     private let record: Range<Int>
     private let xPpem, yPpem, format: Int
     private let depth, strikeIndex: Int
@@ -21,11 +44,17 @@ struct EmbeddedStrike {
         return try body(buffer)
     }
 
-    static func find(_ font: OpaquePointer, glyph: UInt32, ppem: Int, monochrome: Bool = false,
-                     onlyStrike: Int? = nil) throws -> EmbeddedStrike? {
-        guard glyph <= 65535, glyph < hb_face_get_glyph_count(hb_font_get_face(font)) else { return nil }
-        return try table(font, tag: monochrome ? 0x45424C43 : 0x43424C43,
-                         version: monochrome ? 2 : 3) { bytes in // EBLC / CBLC
+    static func find(_ font: OpaquePointer, glyph: UInt32, ppem: Int, monochrome: Bool = false) throws -> EmbeddedStrike? {
+        guard glyph <= 65535 else { return nil }
+        if !monochrome { return try find(font, glyph: glyph, ppem: ppem, tables: .color) }
+        return try find(font, glyph: glyph, ppem: ppem, tables: .grayscale)
+            ?? find(font, glyph: glyph, ppem: ppem, tables: .legacy)
+    }
+
+    private static func find(_ font: OpaquePointer, glyph: UInt32, ppem: Int, tables: Tables,
+                             onlyStrike: Int? = nil) throws -> EmbeddedStrike? {
+        guard glyph < hb_face_get_glyph_count(hb_font_get_face(font)) else { return nil }
+        return try table(font, tag: tables.location, version: tables.version) { bytes in
             let invalid = FontError.invalidResource
             let gid = Int(glyph)
             func u16(_ i: Int) -> Int { Int(bytes[i]) * 256 + Int(bytes[i + 1]) }
@@ -48,18 +77,18 @@ struct EmbeddedStrike {
                 let x = Int(bytes[size + 44]), y = Int(bytes[size + 45])
                 guard x > 0, y > 0 else { throw invalid }
                 if let old = best?.yPpem, old < ppem ? y <= old : y < ppem || y >= old { continue }
-                let base = u32(size), limit = base + u32(size + 4), tables = u32(size + 8)
-                guard base >= header, limit <= bytes.count, base + 8 * tables <= limit else { throw invalid }
-                let index = lowerBound(base, tables, 8, 2)
-                guard index < tables else { continue }
+                let base = u32(size), limit = base + u32(size + 4), subtableCount = u32(size + 8)
+                guard base >= header, limit <= bytes.count, base + 8 * subtableCount <= limit else { throw invalid }
+                let index = lowerBound(base, subtableCount, 8, 2)
+                guard index < subtableCount else { continue }
                 let item = base + 8 * index
                 let first = u16(item), last = u16(item + 2)
                 guard first <= gid, gid <= last else { continue }
                 let sub = base + u32(item + 4), start = sub + 8
-                guard sub >= base + 8 * tables, start <= limit else { throw invalid }
+                guard sub >= base + 8 * subtableCount, start <= limit else { throw invalid }
                 let kind = u16(sub), format = u16(sub + 2), offset = u32(sub + 4)
                 let depth = Int(bytes[size + 46])
-                if monochrome {
+                if tables != .color {
                     guard [1, 2, 5, 6, 7, 8, 9].contains(format) else { continue }
                     guard [1, 2, 4, 8].contains(depth) else { throw invalid }
                 } else if !(17...19).contains(format) { continue }
@@ -98,7 +127,7 @@ struct EmbeddedStrike {
                 }
                 guard low != high else { continue }
                 guard low < high, offset + low >= 4 else { throw invalid }
-                best = EmbeddedStrike(record: (offset + low)..<(offset + high), xPpem: x, yPpem: y,
+                best = EmbeddedStrike(tables: tables, record: (offset + low)..<(offset + high), xPpem: x, yPpem: y,
                                   format: format, depth: depth, strikeIndex: i, shared: shared)
             }
             return best
@@ -130,7 +159,7 @@ struct EmbeddedStrike {
                 let pos = countAt + 2 + 4 * i
                 let id = UInt32(bytes[pos]) * 256 + UInt32(bytes[pos + 1])
                 let dx = Int(Int8(bitPattern: bytes[pos + 2])), dy = Int(Int8(bitPattern: bytes[pos + 3]))
-                guard let child = try Self.find(font, glyph: id, ppem: yPpem, monochrome: true,
+                guard let child = try Self.find(font, glyph: id, ppem: yPpem, tables: tables,
                                                 onlyStrike: strikeIndex) else { throw invalid }
                 let mask = try child.coverage(font, bytes, nesting: nesting + 1, budget: &budget)
                 for y in 0..<mask.height where (0..<h).contains(y + dy) {
@@ -161,14 +190,14 @@ struct EmbeddedStrike {
 
     func image(_ font: OpaquePointer) throws -> GlyphImage {
         let invalid = FontError.invalidResource
-        if format < 17 {
+        if tables != .color {
             var budget = 1024
-            guard let mask = try Self.table(font, tag: 0x45424454, version: 2, { bytes in
+            guard let mask = try Self.table(font, tag: tables.data, version: tables.version, { bytes in
                 try coverage(font, bytes, nesting: 0, budget: &budget)
             }) else { throw invalid }
             return mask
         }
-        let result: GlyphImage? = try Self.table(font, tag: 0x43424454, version: 3) { bytes in // CBDT
+        let result: GlyphImage? = try Self.table(font, tag: tables.data, version: tables.version) { bytes in // CBDT
             let header = format == 17 ? 5 : format == 18 ? 8 : 0
             let start = record.lowerBound + header + 4
             guard record.upperBound <= bytes.count, start <= record.upperBound else { throw invalid }

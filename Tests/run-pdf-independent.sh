@@ -266,6 +266,18 @@ for kind in ("key", "mask", "stencil"):
         assert mask.get("/Interpolate") is True, path
 print("Verified matching interpolation for six redacted images and their alpha masks")
 
+legacy = Path(sys.argv[1]) / "bloc-edited.pdf"
+embedded = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(legacy)])
+count = int.from_bytes(embedded[4:6], "big")
+tags = {embedded[i:i+4] for i in range(12, 12 + count * 16, 16)}
+assert {b"bloc", b"bdat"} <= tags and not tags.intersection({b"EBLC", b"EBDT"}), tags
+erased = Path(sys.argv[1]) / "bloc-erased.pdf"
+raw = subprocess.check_output(["qpdf", "--json", str(erased)])
+assert all(key not in raw for key in (b'"/Image"', b'"/FontFile2"', b'"/Prev"')), erased
+if shutil.which("pdftotext"):
+    assert subprocess.check_output(["pdftotext", str(legacy), "-"]).strip() == b"BA"
+print("Verified legacy bitmap font editing and removal of redacted bitmap resources")
+
 indexed_files = [Path(sys.argv[1]) / f"indexed-cff-{kind}.pdf" for kind in ("simple", "direct", "mapped")]
 original = Path("Applications/Synomancer/Reader/ReaderMathFonts.bundle/cmunrm.otf").read_bytes()
 for path in indexed_files:
