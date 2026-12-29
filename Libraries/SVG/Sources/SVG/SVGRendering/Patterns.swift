@@ -115,7 +115,7 @@ extension SceneBuilder {
         }
         let space = EffectSpace(bounds: measure.bounds, viewport: viewport)
         let user = space.user
-        let length = strokeLengthResolver(id, style: style, user: user)
+        let length = styleLengthResolver(id, style: style, user: user)
         let width = try length(style["stroke-width"]?.tokens, "stroke-width")
         var patterns: [String: PaintBinding] = [:]
         for name in ["fill", "stroke"] {

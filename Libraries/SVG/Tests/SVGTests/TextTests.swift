@@ -1795,6 +1795,29 @@ extension TextTests {
         XCTAssertEqual(origins, [[81, 90], [77, 88], [73, 86], [67, 84], [76, 88]])
     }
 
+    func testSpacingFromContainersAndUseInstances() throws {
+        let drawing = try scene("""
+        <defs><font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+          <glyph unicode="A" d="M0 0V500H300V0Z"/><glyph unicode=" " horiz-adv-x="250"/>
+        </font>
+        <text id="label" x="8" font-family="Boxes" font-size="40" letter-spacing="inherit">A A</text></defs>
+        <g font-size="20" letter-spacing=".2em">
+          <g font-size="10" word-spacing="-.3em">
+            <text x="8" y="26" font-family="Boxes" font-size="40"><tspan>A A</tspan></text>
+          </g>
+        </g>
+        <use href="#label" y="58" font-size="20" letter-spacing=".2em" word-spacing=".3em"/>
+        <use href="#label" y="90" font-size="30" letter-spacing=".2em" word-spacing=".3em"/>
+        """)
+        let positions: [Double] = layouts(drawing).flatMap { layout -> [Double] in
+            layout.text.runs.flatMap { run -> [Double] in
+                run.glyphs.filter { $0.id.value == 65 }.map { run.runToUser.tx + $0.position.x }
+            }
+        }
+        // Base x = 8 + 20 + 10. Each row adds two letter gaps and one word gap.
+        XCTAssertEqual(positions, [8, 43, 8, 52, 8, 59])
+    }
+
     func testInheritedSpacingUsesDeclaringFontSize() throws {
         let drawing = try scene("""
         <defs><font horiz-adv-x="500"><font-face font-family="Inline" units-per-em="1000"/>

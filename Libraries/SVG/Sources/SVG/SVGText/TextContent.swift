@@ -268,6 +268,9 @@ final class TextContent {
                 catch CSSError.invalidEnvironment { }
             }
         }
+        // The outer text can inherit each distance from a different group
+        // or use instance. Resolve font units on that declaration's ancestry.
+        lazy var outerLength = builder.styleLengthResolver(id, style: style, user: user)
         func spacing(_ property: String, inherited: Double?) throws -> Double {
             // Lengths inherit as computed values. Only declarations on this
             // span (including an identical token) use its own font metrics.
@@ -276,7 +279,12 @@ final class TextContent {
             if let spacing = Double(raw), spacing.isFinite { return spacing }
             guard !raw.contains("%"),
                   let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return 0 }
-            do { return try length.resolve(in: fontContext(length.fontUnits, resolved.size)) }
+            do {
+                if inherited == nil, style.inheritsProperty(property), !length.fontUnits.isEmpty {
+                    return try outerLength(raw, property)
+                }
+                return try length.resolve(in: fontContext(length.fontUnits, resolved.size))
+            }
             catch CSSError.invalidEnvironment { return 0 }
         }
         let letterSpacing = try spacing("letter-spacing", inherited: inheritedSpacing?.letter)

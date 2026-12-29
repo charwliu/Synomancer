@@ -2469,6 +2469,15 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-tspan-01-b.svg" {
+            // FreeSerif "But you" advances 3195 units, FreeSerifBold "are"
+            // advances 1388. Both faces have 1000 units per em at size 16.
+            for (y, x, count) in [(153.75, 257.5, 7), (143.0, 340.62, 3), (168.5, 362.828, 9)] {
+                let row = samples.filter { $0.y == y }
+                XCTAssertEqual(row.count, count)
+                XCTAssertEqual(try XCTUnwrap(row.first).x, x, accuracy: 1e-8)
+            }
+        }
         if name == "text-spacing-01-b.svg" {
             for row in spacingRows {
                 let glyphs = samples.filter { $0.y == row.y }
@@ -2517,6 +2526,24 @@ extension ResvgSuiteTests {
             xml.replaceSubrange(range, with: "\(horizontal ? "dy" : "dx")=\"\(value)\"")
         }
         return Data(xml.utf8)
+    }
+
+    private func positioningControl(_ data: Data, name: String) throws -> Data? {
+        switch name {
+        case "text-align-02-b.svg", "text-align-06-b.svg": return try scriptControl(data, name: name)
+        case "text-spacing-01-b.svg": return try spacingControl(data)
+        case "text-tspan-01-b.svg":
+            var xml = String(decoding: data, as: UTF8.self)
+            for (relative, absolute) in [
+                (#"dx="2em" dy="-10.75""#, #"x="340.62" y="143""#),
+                (#"dy="25.5""#, #"x="362.828" y="168.5""#)
+            ] {
+                let range = try XCTUnwrap(xml.range(of: relative))
+                xml.replaceSubrange(range, with: absolute)
+            }
+            return Data(xml.utf8)
+        default: return nil
+        }
     }
 
     private var spacingRows: [(y: Double, label: String, tracking: Double, word: Double)] {
@@ -2769,8 +2796,7 @@ extension ResvgSuiteTests {
             if name == "text-text-08-b.svg" {
                 try await checkTextOpacityPixels(bytes, scene: scene, text: text, renderer: renderer)
             }
-            if name == "text-align-02-b.svg" || name == "text-align-06-b.svg" || name == "text-spacing-01-b.svg" {
-                let xml = try name == "text-spacing-01-b.svg" ? spacingControl(data) : scriptControl(data, name: name)
+            if let xml = try positioningControl(data, name: name) {
                 let control = try SVGDocument(data: xml, source: source, limits: SVGLimits())
                     .scene(viewport: .init(width: Double(w), height: Double(h)), resources: resources,
                            text: text, preferredLanguages: ["en"])

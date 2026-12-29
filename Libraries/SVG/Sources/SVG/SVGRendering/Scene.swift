@@ -1256,7 +1256,7 @@ final class SceneBuilder {
                               bounds: @autoclosure () throws -> Rect2D) throws -> StrokeStyle? {
         guard let token = style["stroke"]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         func pen() throws -> StrokeStyle? {
-            let length = strokeLengthResolver(id, style: style, user: user, inlineStyles: inlineStyles)
+            let length = styleLengthResolver(id, style: style, user: user, inlineStyles: inlineStyles)
             return try style.svgStrokeStyle(width: length(style["stroke-width"]?.tokens, "stroke-width"))
         }
         // Resolve local URLs with the same fallback rules as drawing. A nil brush
@@ -1494,7 +1494,7 @@ final class SceneBuilder {
         return styles
     }
 
-    func strokeLengthResolver(_ id: Int, style: CSSComputedStyle, user: Size2D,
+    func styleLengthResolver(_ id: Int, style: CSSComputedStyle, user: Size2D,
                       inlineStyles: [Int: CSSComputedStyle] = [:]) -> (String?, String) throws -> Double {
         var ancestry: [CSSComputedStyle]?
         var measurements: [Int: ShapeFontLengths] = [:]

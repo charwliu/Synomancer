@@ -10387,11 +10387,36 @@ extension ComparisonTests {
           </text>
         </svg>
         """)
-        let pixels = try await compare(drawing, label: "inherited spacing")
-        // 12 by 20 ink. At 40px the A and space advance 20 and 10.
         // Inherited gaps total 4 + 6 + 4, redeclared gaps total 8 + 12 + 8.
+        try await checkSpacingPixels(drawing, label: "inherited spacing", rows: [(26, 52), (58, 52), (90, 66)])
+    }
+
+    func testContainerSpacingPixels() async throws {
+        let drawing = try scene("""
+        <svg version="1.1" width="96" height="96" fill="blue" fill-opacity=".5">
+          <defs><font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+            <glyph unicode="A" d="M0 0V500H300V0Z"/><glyph unicode=" " horiz-adv-x="250"/>
+          </font>
+          <text id="label" x="8" font-family="Boxes" font-size="40" letter-spacing="inherit">A A</text></defs>
+          <g font-size="20" letter-spacing=".2em">
+            <g font-size="10" word-spacing="-.3em">
+              <text x="8" y="26" font-family="Boxes" font-size="40"><tspan>A A</tspan></text>
+            </g>
+          </g>
+          <use href="#label" y="58" font-size="20" letter-spacing=".2em" word-spacing=".3em"/>
+          <use href="#label" y="90" font-size="30" letter-spacing=".2em" word-spacing=".3em"/>
+        </svg>
+        """)
+        // Independent group declarations add 4 - 3 + 4. The two instances
+        // contribute 0.7 times their respective font sizes, 20 and 30.
+        try await checkSpacingPixels(drawing, label: "container spacing", rows: [(26, 43), (58, 52), (90, 59)])
+    }
+
+    private func checkSpacingPixels(_ drawing: SVGScene, label: String, rows: [(Int, Int)]) async throws {
+        let pixels = try await compare(drawing, label: label)
+        // 12 by 20 ink. At 40px the A and space advance 20 and 10.
         var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
-        for (baseline, last) in [(26, 52), (58, 52), (90, 66)] {
+        for (baseline, last) in rows {
             for x in [8, last] {
                 for y in (baseline - 20)..<baseline {
                     for column in x..<(x + 12) {
