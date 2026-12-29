@@ -1468,7 +1468,7 @@ final class SceneBuilder {
                                     verticalInlineAxis: shape.style.verticalViewportInlineAxis)
     }
 
-    private func fontStyles(_ id: Int, style: CSSComputedStyle, usingSceneAncestry: Bool,
+    func fontStyles(_ id: Int, style: CSSComputedStyle, usingSceneAncestry: Bool,
                             inlineStyles: [Int: CSSComputedStyle] = [:]) throws -> [CSSComputedStyle] {
         var frames = usingSceneAncestry
             ? Array(stack.reversed().prefix { $0.outputID == ObjectIdentifier(output) }.reversed()) : []

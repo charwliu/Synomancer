@@ -325,6 +325,26 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(start.y, 3.1 * 48 * (metrics.xHeight ?? 0.5), accuracy: 0.01)
     }
 
+    func testRelativeTextWeightUsesInstanceAncestry() throws {
+        struct WeightCheck: SVGTextProvider {
+            let expected: Double
+            func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
+                XCTAssertEqual(request.font.descriptor.weight, expected)
+                return try NativeVerticalText().layout(request)
+            }
+        }
+        for (body, expected) in [
+            (#"<g font-weight="bold"><text font-weight="lighter">A</text></g>"#, 400.0),
+            (#"<g font-weight="700"><g font-weight="bolder"><g><text>A</text></g></g></g>"#, 900),
+            (#"<g font-weight="100"><text font-weight="bolder">A</text></g>"#, 400),
+            (##"<defs><text id="t" font-weight="lighter">A</text></defs><use href="#t" font-weight="900"/>"##, 700),
+            (#"<text font-weight="bolder"><tspan font-size="24">A</tspan></text>"#, 700)
+        ] {
+            let drawing = try scene(body, provider: WeightCheck(expected: expected))
+            XCTAssertEqual(layouts(drawing).count, 1)
+        }
+    }
+
     func testSVGFontShorthandUsesUnitlessSizeAndLonghandPrecedence() throws {
         struct FontCheck: SVGTextProvider {
             func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {

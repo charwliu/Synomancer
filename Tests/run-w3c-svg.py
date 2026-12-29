@@ -134,6 +134,9 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
+    "text-fonts-203-t": "ZC regular face advance under a bold parent",
+    "text-fonts-02-t": "relative and absolute weight face and advance pairs",
+    "text-fonts-202-t": "relative and absolute weight face and advance pairs",
     "text-align-06-b": "vertical baseline deltas and restoration across four columns",
     "text-text-03-b": "nine explicit text origins across two font sizes",
     "text-text-01-b": "SVGFreeSans positions for natural, spaced and scaled text",
@@ -153,6 +156,9 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "text-fonts-203-t": "ZC relative weights against explicit 700 and 400",
+    "text-fonts-02-t": "relative weights against explicit 700 and 400",
+    "text-fonts-202-t": "relative weights against explicit 700 and 400",
     "text-text-03-b": "absolute positions against equivalent root-relative expressions",
     "text-text-01-b": "textLength against explicit dx lists and horizontal scaling",
     "text-path-01-b": "percentage offset against font-relative distance",

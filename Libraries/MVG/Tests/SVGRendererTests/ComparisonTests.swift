@@ -10490,6 +10490,28 @@ extension ComparisonTests {
         try await checkSpacingPixels(drawing, label: "font relative textLength", rows: [(26, 8, 48), (58, 8, 32), (90, 8, 38)])
     }
 
+    func testRelativeWeightPixels() async throws {
+        // Equal ink, distinct advances of 15, 20, 25 and 30 at size 40.
+        let faces = [(100, 375), (400, 500), (700, 625), (900, 750)].map { weight, advance in
+            """
+            <font horiz-adv-x="\(advance)"><font-face font-family="Boxes" units-per-em="1000" font-weight="\(weight)"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+            """
+        }.joined()
+        let drawing = try scene("""
+        <svg width="96" height="96" fill="blue" fill-opacity=".5">
+          <defs>\(faces)<text id="pair" x="8" y="90" font-weight="lighter">AA</text></defs>
+          <g font-family="Boxes" font-size="40">
+            <g font-weight="bold"><text x="8" y="26" font-weight="lighter">AA</text></g>
+            <g font-weight="700"><g font-weight="bolder"><text x="8" y="58">AA</text></g></g>
+            <use href="#pair" font-weight="900"/>
+          </g>
+        </svg>
+        """)
+        try await checkSpacingPixels(drawing, label: "relative weight", rows: [(26, 8, 28), (58, 8, 38), (90, 8, 33)])
+    }
+
     func testRootRelativeBaselineAndSpacingPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-size="20" fill="blue" fill-opacity=".5">

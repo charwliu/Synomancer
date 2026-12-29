@@ -233,13 +233,21 @@ final class TextContent {
                      "font-feature-settings", "font-variation-settings", "writing-mode"] {
             if let item = style[name] { values[name] = item }
         }
-        if let raw = values["font-size"]?.0, let n = Double(raw) {
-            values["font-size"] = ("\(n)px", "")
+        // A text root starts with a synthetic parent. Resolve relative weights
+        // at their declaring ancestors, including the active use instance.
+        if lists.isEmpty, let weight = values["font-weight"]?.0.lowercased(),
+           weight == "bolder" || weight == "lighter" {
+            var face = parent
+            for ancestor in try builder.fontStyles(id, style: style, usingSceneAncestry: true) {
+                guard !ancestor.inheritsProperty("font-weight"), let value = ancestor["font-weight"] else { continue }
+                let declaration = CSSComputedStyle(values: ["font-weight": value])
+                face = try declaration.svgFont(parent: face, context: context, inheritedLineHeight: nil).request
+            }
+            values["font-weight"] = (String(face.descriptor.weight), "")
         }
-        // The root may inherit its font from a non-text group. Below it use
-        // CSS inheritance metadata so relative sizes are resolved only once.
-        let local = lists.isEmpty || Double(style["font-size"]?.tokens ?? "") != nil
-            ? CSSComputedStyle(values: values) : style
+        // svgTextFont accepts unitless SVG sizes. Keep inheritance metadata
+        // on spans so a numeric size cannot reapply an inherited bolder/lighter.
+        let local = lists.isEmpty ? CSSComputedStyle(values: values) : style
         let inherited = try node.languageAttribute.map { try parent.localized($0) } ?? parent
         let resolved = try local.svgTextFont(parent: inherited, inheritedSize: parentSize, context: context)
         // SVG writing-mode belongs to the text element, not individual spans.

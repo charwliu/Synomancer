@@ -2555,6 +2555,25 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if ["text-fonts-02-t.svg", "text-fonts-202-t.svg", "text-fonts-203-t.svg"].contains(name) {
+            if name == "text-fonts-203-t.svg" {
+                // ZCR.svg gives B 436 units per 1000 em. ZCL.svg gives it 434.
+                let first = try XCTUnwrap(samples.first { $0.size == 30 && $0.y == 230 })
+                XCTAssertEqual(first.glyph, 66)
+                XCTAssertEqual(first.dx, 30 * 436.0 / 1000, accuracy: 1e-7)
+            }
+            // The fifth through eighth glyphs spell " is " in each label.
+            for (plain, relative) in [(80.0, 180.0), (130.0, 230.0)] {
+                let a = samples.filter { $0.size == 30 && $0.y == plain }
+                let b = samples.filter { $0.size == 30 && $0.y == relative }
+                guard a.count >= 8, b.count >= 8 else { return XCTFail("Missing font weight labels") }
+                for i in 4..<8 {
+                    XCTAssertEqual(a[i].face, b[i].face)
+                    XCTAssertEqual(a[i].glyph, b[i].glyph)
+                    XCTAssertEqual(a[i].dx, b[i].dx, accuracy: 1e-7)
+                }
+            }
+        }
         if name == "text-align-06-b.svg" {
             let body = samples.filter { $0.size == 24 }
             guard body.count == 29 else { return XCTFail("Unexpected vertical text body") }
@@ -2639,6 +2658,13 @@ extension ResvgSuiteTests {
 
     private func positioningControl(_ data: Data, name: String) throws -> Data? {
         switch name {
+        case "text-fonts-02-t.svg", "text-fonts-202-t.svg", "text-fonts-203-t.svg":
+            var xml = String(decoding: data, as: UTF8.self)
+            for (relative, absolute) in [("bolder", "700"), ("lighter", "400")] {
+                let range = try XCTUnwrap(xml.range(of: #"font-weight="\#(relative)""#))
+                xml.replaceSubrange(range, with: #"font-weight="\#(absolute)""#)
+            }
+            return Data(xml.utf8)
         case "text-align-02-b.svg", "text-align-06-b.svg": return try scriptControl(data, name: name)
         case "text-spacing-01-b.svg": return try spacingControl(data)
         case "text-text-03-b.svg":
