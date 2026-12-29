@@ -454,6 +454,29 @@ extension PDFReadingDocument {
     /// Decode only an explicitly selected authoring image, never all stamps during hit testing.
     @_spi(PDFRendering) public func stampImage(page number: Int, index: Int) throws -> CGImage? {
         let page = try source(number)
+        guard let data = try StampSamples.read(page: page, index: index) else { return nil }
+        let (width, height, rgb, mask) = (data.width, data.height, data.rgb, data.mask)
+        let count = width * height
+        var rgba = [UInt8](repeating: 255, count: count * 4)
+        for i in 0..<count {
+            if i.isMultiple(of: 16384) { try Task.checkCancellation() }
+            for c in 0..<3 { rgba[4 * i + c] = rgb[3 * i + c] }
+            rgba[4 * i + 3] = mask?[i] ?? 255
+        }
+        let provider = try require(CGDataProvider(data: Data(rgba) as CFData))
+        return try require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider,
+            decode: nil, shouldInterpolate: true, intent: .defaultIntent))
+    }
+}
+
+struct StampSamples {
+    let width, height: Int
+    let rgb: [UInt8]
+    let mask: [UInt8]?
+
+    static func read(page: CGPDFPage, index: Int) throws -> Self? {
         var entry: Dict?
         guard let dictionary = page.dictionary, let items = list(dictionary, "Annots"),
               (0..<CGPDFArrayGetCount(items)).contains(index), CGPDFArrayGetDictionary(items, index, &entry),
@@ -470,17 +493,7 @@ extension PDFReadingDocument {
         let mask = try stream(spec, "SMask").map { [UInt8](try decoded($0)) }
         let count = width * height
         guard rgb.count == count * 3, mask == nil || mask?.count == count else { throw PDFUnsupported("stamp samples") }
-        var rgba = [UInt8](repeating: 255, count: count * 4)
-        for i in 0..<count {
-            if i.isMultiple(of: 16384) { try Task.checkCancellation() }
-            for c in 0..<3 { rgba[4 * i + c] = rgb[3 * i + c] }
-            rgba[4 * i + 3] = mask?[i] ?? 255
-        }
-        let provider = try require(CGDataProvider(data: Data(rgba) as CFData))
-        return try require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider,
-            decode: nil, shouldInterpolate: true, intent: .defaultIntent))
+        return Self(width: width, height: height, rgb: rgb, mask: mask)
     }
 }
 

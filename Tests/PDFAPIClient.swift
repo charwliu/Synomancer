@@ -10,10 +10,15 @@ import PDFRenderer
 @_spi(PDFRendering) import PDFCore
 #endif
 
+#if !REFERENCE_PDFKIT
+import struct GraphicsCore.Point2D
+import GraphicsCoreCG
+#endif
+
 // Keep all calls below identical for the system and independent clients.
 @main struct PDFAPIClient {
     static func fixture(rotation: Int = 90, entries: String = "", xmp: String? = nil, flateLayers: Int? = nil,
-                        stamp: String? = nil, tagged: Bool = false) -> Data {
+                        stamp: String? = nil, tagged: Bool = false, sharedStamps: Bool = false) -> Data {
         let text = tagged ? """
         /Artifact BMC BT /F 10 Tf 20 115 Td (Header) Tj ET EMC
         /P << /MCID 0 >> BDC BT /F 12 Tf 20 90 Td (Caption) Tj ET EMC
@@ -39,6 +44,11 @@ import PDFRenderer
         }
         if let stamp {
             objects.append("<< /Subtype /Form /BBox [0 0 40 40] /Resources <<>> /Length \(stamp.utf8.count) >>\nstream\n\(stamp)\nendstream")
+        }
+        if sharedStamps {
+            for x in [25, 95] {
+                objects.append("<< /Type /Annot /Subtype /Stamp /ReaddleSignType 1 /Rect [\(x) 30 \(x + 55) 60] /AP << /N 8 0 R >> >>")
+            }
         }
         var metadata: Data?
         if let xmp {
@@ -285,11 +295,101 @@ import PDFRenderer
     }
 
     #if !REFERENCE_PDFKIT
+    static func checkStampContent(in directory: URL) throws {
+        let document = PDFDocument(data: fixture(rotation: 90))!
+        let page = document.page(at: 0)!
+        let frame = CGRect(x: 30, y: 35, width: 120, height: 50)
+        let date = "2026-12-29 11:00"
+        let vector = PDFAnnotation(bounds: frame, forType: .stamp)
+        vector.stamp = .vector(try PDFVectorStamp(name: "Revised", label: "REVISED", detail: date,
+                                                  color: .init(red: 0, green: 0, blue: 1)))
+        vector.contents = "A separate comment"
+        let signed = PDFAnnotation(bounds: frame, forType: .stamp)
+        signed.signature = .typed("Alex", fontName: "Helvetica")
+        let ink = PDFAnnotation(bounds: frame, forType: .ink)
+        let strokes = [[Point2D(x: 43, y: 46), Point2D(x: 72, y: 52)], [Point2D(x: 75, y: 59), Point2D(x: 102, y: 65)]]
+        ink.signature = .handwritten(strokes)
+        let context = CGContext(data: nil, width: 12, height: 8, bitsPerComponent: 8, bytesPerRow: 48,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.clear(CGRect(x: 0, y: 0, width: 12, height: 8))
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 0.5)
+        context.fill(CGRect(x: 1, y: 2, width: 6, height: 4))
+        let image = try PDFStampImage(context.makeImage()!)
+        let photo = PDFAnnotation(bounds: frame, forType: .stamp)
+        photo.stamp = .image(image)
+        let imageSign = PDFAnnotation(bounds: frame, forType: .stamp)
+        imageSign.signature = .image(image)
+        for item in [vector, signed, ink, photo, imageSign] {
+            try item.validate()
+            page.addAnnotation(item)
+        }
+        let data = try document.serialized()
+        try data.write(to: directory.appendingPathComponent("stamp-content.pdf"))
+        let loaded = PDFDocument(data: data)!
+        let marks = loaded.page(at: 0)!.annotations
+        precondition(marks.count == 5)
+        precondition(marks[0].stamp == vector.stamp && marks[0].contents == vector.contents)
+        precondition(marks[1].signature == signed.signature && marks[1].stamp == nil)
+        precondition(marks[2].signature == .handwritten(strokes) && marks[2].paths?.count == 2)
+        precondition(marks[3].stamp == .image(image) && !marks[3].isHandwrittenSignature)
+        precondition(marks[4].signature == .image(image) && marks[4].isHandwrittenSignature)
+        for mark in marks {
+            let (stamp, sign) = (mark.stamp, mark.signature)
+            mark.stamp = stamp
+            mark.signature = sign
+        }
+        let unchanged = try loaded.serialized()
+        precondition(unchanged == data)
+        let copy = marks[4].copy() as! PDFAnnotation
+        loaded.page(at: 1)!.addAnnotation(copy)
+        marks[0].rotation = 90
+        marks[1].signature = .typed("Ada", fontName: "Helvetica")
+        marks[2].bounds = frame.offsetBy(dx: 3, dy: 7)
+        marks[3].rotation = 180
+        marks[4].stamp = .named("/Approved")
+        let edited = try loaded.serialized()
+        try edited.write(to: directory.appendingPathComponent("stamp-content-edited.pdf"))
+        let result = PDFDocument(data: edited)!
+        let saved = result.page(at: 0)!.annotations
+        guard case .vector(let design) = saved[0].stamp else { preconditionFailure() }
+        precondition(design.detail == date && design.rotation == 90 && saved[0].contents == vector.contents)
+        precondition(saved[1].signature == .typed("Ada", fontName: "Helvetica"))
+        guard case .handwritten(let moved) = saved[2].signature else { preconditionFailure() }
+        precondition(moved[0][0] == Point2D(x: 46, y: 53))
+        precondition(saved[3].stamp == .image(image) && saved[3].rotation == 180)
+        precondition(saved[4].stamp == .named("/Approved") && !saved[4].isHandwrittenSignature)
+        precondition(result.page(at: 1)!.annotations[0].signature == .image(image))
+        let shared = fixture(entries: "/Annots [9 0 R 10 0 R]", stamp: "0 0 40 20 re f", sharedStamps: true)
+        let external = PDFDocument(data: shared)!
+        let pair = external.page(at: 0)!.annotations
+        precondition(pair.count == 2 && pair[0].isHandwrittenSignature && pair[0].signature == nil)
+        pair[0].userName = "Reviewer"
+        let metadata = try external.serialized()
+        try metadata.write(to: directory.appendingPathComponent("stamp-shared.pdf"))
+        let read = PDFDocument(data: metadata)!
+        let actors = read.page(at: 0)!.annotations
+        precondition(actors[1].userName == nil)
+        actors[0].rotation = 90
+        let rotated = try read.serialized()
+        try rotated.write(to: directory.appendingPathComponent("stamp-turned.pdf"))
+        let turned = PDFDocument(data: rotated)!
+        let after = turned.page(at: 0)!.annotations
+        precondition(after[0].rotation == 90 && after[1].rotation == 0)
+        after[0].color = .red
+        let tinted = try turned.serialized()
+        try tinted.write(to: directory.appendingPathComponent("stamp-tinted.pdf"))
+        let tintedFile = PDFDocument(data: tinted)!
+        let final = tintedFile.page(at: 0)!.annotations
+        precondition(final[0].isHandwrittenSignature && final[0].color != final[1].color)
+        final[0].rotation = 13
+        do { _ = try tintedFile.serialized(); preconditionFailure() } catch is PDFUnsupported {}
+    }
+
     static func checkShapeProperties(in directory: URL) throws {
         let doc = PDFDocument(data: fixture(rotation: 90))!
         let page = doc.page(at: 0)!
         let frame = CGRect(x: 30, y: 28, width: 125, height: 85)
-        let points = [CGPoint(x: 42, y: 40), CGPoint(x: 110, y: 70), CGPoint(x: 53, y: 99)]
+        let points = [Point2D(x: 42, y: 40), Point2D(x: 110, y: 70), Point2D(x: 53, y: 99)]
         let polygon = PDFAnnotation(bounds: frame, forType: .polygon)
         polygon.vertices = points
         polygon.interiorColor = .green
@@ -328,9 +428,9 @@ import PDFRenderer
         let result = PDFDocument(data: revised)!
         let edited = result.page(at: 0)!.annotations
         precondition(edited[0].shapeStyle == annotations[0].shapeStyle && edited[0].border?.lineWidth == 3)
-        precondition(edited[1].endLineStyle == .diamond && edited[1].vertices?.first == CGPoint(x: 47, y: 43))
+        precondition(edited[1].endLineStyle == .diamond && edited[1].vertices?.first == Point2D(x: 47, y: 43))
         precondition(edited[2].shapeStyle?.borderEffect == .cloudy(intensity: 1))
-        edited[0].vertices = [.zero]
+        edited[0].vertices = [.init(x: 0, y: 0)]
         do { _ = try result.serialized(); preconditionFailure() } catch is PDFUnsupported {}
     }
 
@@ -358,14 +458,14 @@ import PDFRenderer
         note.font = NSFont(name: "Helvetica", size: 11)
         note.alignment = .center
         note.opacity = 0.75
-        note.callout = .init(textBounds: box, tip: CGPoint(x: 36, y: 42), knee: CGPoint(x: 70, y: 75),
-                             anchor: CGPoint(x: 90, y: 75), ending: .closedArrow)
+        note.callout = .init(textBounds: try GraphicsCG.rect(box), tip: Point2D(x: 36, y: 42), knee: Point2D(x: 70, y: 75),
+                             anchor: Point2D(x: 90, y: 75), ending: .closedArrow)
         let style = note.textBoxStyle!
         note.textBoxStyle = try PDFTextBoxStyle(font: "MissingFont-Preserve", size: style.size, ink: style.ink,
             paper: style.paper, points: style.points, ending: style.ending, border: .init(.init(red: 0, green: 0.5, blue: 0)),
             width: 2, dash: [4, 3], alignment: style.alignment)
         try note.regenerateAppearance()
-        precondition(note.bounds.contains(box) && note.bounds.contains(note.callout!.tip))
+        precondition(note.bounds.contains(box) && note.bounds.contains(try! GraphicsCG.point(note.callout!.tip)))
         doc.page(at: 0)!.addAnnotation(note)
         let sticky = PDFAnnotation(bounds: CGRect(x: 30, y: 55, width: 15, height: 16), forType: .text)
         sticky.noteStyle = .init(size: 17, weight: .italic)
@@ -405,7 +505,7 @@ import PDFRenderer
         let copy = loaded.copy() as! PDFAnnotation
         copy.bounds = copy.bounds.offsetBy(dx: 2, dy: 4)
         precondition(copy.callout!.tip.x == 38 && loaded.callout!.tip.x == 36)
-        loaded.callout?.tip = CGPoint(x: 25, y: 99)
+        loaded.callout?.tip = Point2D(x: 25, y: 99)
         loaded.contents = "Updated"
         loaded.userName = "Reviewer"
         loaded.rotation = 90
@@ -1536,6 +1636,7 @@ import PDFRenderer
         precondition(line.string == "Alpha beta")
         #if !REFERENCE_PDFKIT
         checkTaggedSelection()
+        try! checkStampContent(in: output.deletingLastPathComponent())
         try! checkShapeProperties(in: output.deletingLastPathComponent())
         try! checkCallout(in: output.deletingLastPathComponent())
         #endif

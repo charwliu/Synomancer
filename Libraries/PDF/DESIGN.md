@@ -68,10 +68,10 @@
 | 通用字段 | 沿用 `bounds`、`contents`、`userName`、`modificationDate`、`shouldDisplay`、`shouldPrint`、`color`、`interiorColor`、`border` |
 | 标记、线条和笔迹 | 沿用 `markupType`、`quadrilateralPoints`、`startPoint`、`endPoint`、`startLineStyle`、`endLineStyle`、`paths`、`add(_:)`、`remove(_:)` |
 | 便笺、图章、链接和表单 | 沿用 `iconType`、`isOpen`、`popup`、`stampName`、`action`、`destination`、`url` 和现有 Widget 字段 |
-| 待补兼容属性 | `font: PDFAnnotationFont?`、`fontColor: PDFAnnotationColor?`、`alignment: NSTextAlignment`。字体按平台映射到 NSFont 或 UIFont |
-| 待补标准子类型 | 为 `PDFAnnotationSubtype` 增加 `.polygon`、`.polyLine` 和 `.redact`，分别映射到 `/Polygon`、`/PolyLine` 和 `/Redact`。创建涂黑标记与执行不可逆的内容移除是两个操作 |
+| 文本兼容属性 | `font: PDFAnnotationFont?`、`fontColor: PDFAnnotationColor?`、`alignment: NSTextAlignment`。字体按平台映射到 NSFont 或 UIFont |
+| 待补标准子类型 | `PDFAnnotationSubtype` 已提供 `.polygon` 和 `.polyLine`，仍需补充 `.redact` 对应的 `/Redact`。创建涂黑标记与执行不可逆的内容移除是两个操作 |
 
-下面列出拟增加到类定义中的成员。已经存在的 [PDFTextBoxStyle](Sources/PDFCore/StyledText.swift)、[PDFVectorStamp](Sources/PDFCore/VectorStamp.swift) 和 [PDFStampImage](Sources/PDFCore/StampImage.swift) 直接复用，补足客户端读回需要的访问器。
+下面列出目标接口。其中 `penStyle`、`underlineStyle` 和通用 `appearance` 尚待实现。已经存在的 [PDFTextBoxStyle](Sources/PDFCore/StyledText.swift)、[PDFVectorStamp](Sources/PDFCore/VectorStamp.swift) 和 [PDFStampImage](Sources/PDFCore/StampImage.swift) 直接复用，补足客户端读回需要的访问器。
 
 ```swift
 public final class PDFAnnotation: NSObject, NSCopying {
@@ -86,7 +86,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
     public var stamp: PDFStamp?
     public var signature: PDFSignatureAppearance?
     public var isHandwrittenSignature: Bool { get }
-    public var vertices: [CGPoint]?
+    public var vertices: [Point2D]?
     public var shapeStyle: PDFShapeStyle?
     public var noteStyle: PDFNoteStyle?
     public var penStyle: PDFPenStyle?
@@ -100,14 +100,16 @@ public final class PDFAnnotation: NSObject, NSCopying {
 
 #### 外观与几何类型
 
+原生扩展的几何模型使用 GraphicsCore 的 `Point2D`、`Size2D` 和 `Rect2D`，坐标为双精度。`PDFCallout.textBounds` 使用 `Rect2D`，引线点、`vertices`、`PDFTextBoxStyle.points` 和签名分笔使用 `Point2D`。缩放、移动及箭头包围框计算保留这些类型。兼容层的 `PDFAnnotation.bounds`、`startPoint`、`endPoint` 与平台路径保持原签名。在平台和现有编辑动作边界通过 `GraphicsCG.point` 和 `GraphicsCG.rect` 转换。旧编辑器可继续用显式 `[CGPoint]` 初始化 `PDFTextBoxStyle`。
+
 下列结构体提供与所列字段同名的公开初始化参数。新增的页面几何采用未旋转的 PDF 用户坐标，长度单位为点。已有相对坐标接口保持原义，见下方坐标表。引线的点序从箭头尖端指向文字框。签名只表达可见外观，不提供证书签署或验证。
 
 ```swift
 public struct PDFCallout: Sendable {
-    public var textBounds: CGRect
-    public var tip: CGPoint
-    public var knee: CGPoint?
-    public var anchor: CGPoint
+    public var textBounds: Rect2D
+    public var tip: Point2D
+    public var knee: Point2D?
+    public var anchor: Point2D
     public var ending: PDFLineStyle
 }
 
@@ -118,7 +120,7 @@ public enum PDFStamp: Sendable {
 }
 
 public enum PDFSignatureAppearance: Sendable {
-    case handwritten([[CGPoint]])
+    case handwritten([[Point2D]])
     case typed(String, fontName: String)
     case image(PDFStampImage)
 }
@@ -200,10 +202,12 @@ public enum PDFAnnotationAppearance {
 
 #### 调用示例与状态规则
 
-以下示例用于后续编译验收，依赖尚未实现的扩展接口。
+以下引线示例可直接使用公开接口编译。
 
 ```swift
 import CoreGraphics
+import GraphicsCore
+import GraphicsCoreCG
 import PDFCore
 
 func addCallout(to page: PDFPage) throws {
@@ -212,14 +216,16 @@ func addCallout(to page: PDFPage) throws {
     note.contents = "这里需要修改"
     note.color = .yellow
     note.fontColor = .red
-    note.callout = PDFCallout(textBounds: box, tip: CGPoint(x: 30, y: 60),
-                              knee: CGPoint(x: 80, y: 140),
-                              anchor: CGPoint(x: 100, y: 140), ending: .openArrow)
+    note.callout = PDFCallout(textBounds: try GraphicsCG.rect(box), tip: Point2D(x: 30, y: 60),
+                              knee: Point2D(x: 80, y: 140),
+                              anchor: Point2D(x: 100, y: 140), ending: .openArrow)
     try note.validate()
     page.addAnnotation(note)
 }
 ```
 
+- 手写分笔使用未旋转 PDF 用户坐标，写入 `.ink`。文字签名和图片签名写入 `.stamp`。这些接口只处理可见签名，不提供证书签署。
+- 仅有外观流的导入签名可通过 `isHandwrittenSignature` 识别，此时 `signature` 可能为 `nil`。导入图章单次可顺时针或逆时针旋转 90 度，导入签名可单独换色。无法重建的外观不支持脱离原文档复制或组合编辑。
 - 标准属性和组合样式共享状态。写入样式时同步对应字段，以后修改单个字段时读出的样式反映最新值。图章与签名互斥，不能让两份内容同时决定外观。
 - `opacity` 范围为 0 至 1。首批文本框和矢量图章沿用现有 0、90、180、270 度限制。任意角度需要另行验证，不能静默取整。
 - `appearance == nil` 表示没有显式覆盖，优先保留未修改的原外观。`.automatic` 明确要求按属性生成。显式图片或矢量外观优先于自动外观，修改作者、日期等元数据不触发重绘。

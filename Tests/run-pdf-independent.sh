@@ -214,6 +214,35 @@ assert original["/Rect"] == stream["dict"]["/BBox"] and stream != updated
 assert original["/CL"] == [36, 42, 70, 75, 90, 75] and original["/LE"] == "/ClosedArrow"
 assert all(original[key] == color[key] for key in ("/NM", "/CL", "/LE", "/RD", "/Rect", "/SynomancerFont", "/BS"))
 print("Verified callout coordinates, metadata-only AP reuse and text recoloring")
+
+def stamps(file):
+    path = pathlib.Path(sys.argv[1]) / file
+    subprocess.run(["qpdf", "--check", path], check=True, stdout=subprocess.DEVNULL)
+    pdf = json.loads(subprocess.check_output(["qpdf", "--json", "--json-stream-data=inline", path]))
+    objects = pdf["qpdf"][1]
+
+    def resolve(value):
+        return objects["obj:" + value]["value"] if isinstance(value, str) else value
+
+    page = resolve(pdf["pages"][0]["object"])
+    return [(mark, objects["obj:" + mark["/AP"]["/N"]]["stream"])
+            for mark in map(resolve, resolve(page["/Annots"]))]
+
+shared = stamps("stamp-shared.pdf")
+turned = stamps("stamp-turned.pdf")
+tinted = stamps("stamp-tinted.pdf")
+assert shared[0][0]["/AP"] == shared[1][0]["/AP"]
+assert turned[0][0]["/AP"] != turned[1][0]["/AP"]
+assert shared[1] == turned[1] == tinted[1]
+assert "/Matrix" in turned[0][1]["dict"]
+assert "/SMask" in tinted[0][1]["dict"]["/Resources"]["/ExtGState"]["/SynoTint"]
+assert tinted[0][0]["/SynoSignType"] == 1 and tinted[0][0]["/T"] == "u:Reviewer"
+before = stamps("stamp-content.pdf")
+after = stamps("stamp-content-edited.pdf")
+assert all(before[i][0]["/NM"] == after[i][0]["/NM"] for i in range(5))
+assert all(before[i][0]["/SynoSignType"] == 1 for i in [1, 2, 4])
+assert "/SynoSignType" not in after[4][0]
+print("Verified independent stamp transforms, signature mask, identity and shared resources")
 PYTHON
 diff -u "$out/reference/system.txt" "$out/reference/client.txt"
 "$bin/PDFKitReference" "$out/client.pdf" --verify

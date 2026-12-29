@@ -21,6 +21,8 @@ public struct PDFSnapshotAnnotation: Sendable {
     var popup: PopupWindow?
     var openNote = false
     var stampToken: String?
+    var authoredStamp = false
+    var signatureFont: String?
     /// Handwritten appearance only. Unrelated to a cryptographic signature field.
     public var isHandwrittenSignature = false
     var annotationFlags = 4

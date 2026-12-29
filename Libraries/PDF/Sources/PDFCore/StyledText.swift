@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import GraphicsCore
 import GraphicsCoreHB
+import GraphicsCoreCG
 import PDFObjectStore
 
 /// Coordinates are in visible page space for edits and PDF user space for library snapshots.
@@ -21,16 +22,27 @@ public struct PDFTextBoxStyle: Sendable, Equatable {
     public let size: CGFloat
     public let rotation: Int
     public let ink, paper, border: Ink
-    public let points: [CGPoint]
+    public let points: [Point2D]
     public let ending: Ending
     public let width: CGFloat
     public let dash: [CGFloat]
     public let autoFit: Bool
     public let alignment: Int
 
+    /// Adapter for existing platform editors. The stored points are always double precision.
+    @_disfavoredOverload
     public init(font: String = "", size: CGFloat = 13, rotation: Int = 0,
                 ink: Ink = Ink(.init(red: 0, green: 0, blue: 0)), paper: Ink? = nil,
-                points: [CGPoint] = [], ending: Ending = .open, border: Ink? = nil, width: CGFloat = 1.5,
+                points: [CGPoint], ending: Ending = .open, border: Ink? = nil, width: CGFloat = 1.5,
+                dash: [CGFloat] = [], autoFit: Bool = false, alignment: Int = 0) throws {
+        try self.init(font: font, size: size, rotation: rotation, ink: ink, paper: paper,
+                      points: points.map(GraphicsCG.point), ending: ending, border: border, width: width,
+                      dash: dash, autoFit: autoFit, alignment: alignment)
+    }
+
+    public init(font: String = "", size: CGFloat = 13, rotation: Int = 0,
+                ink: Ink = Ink(.init(red: 0, green: 0, blue: 0)), paper: Ink? = nil,
+                points: [Point2D] = [], ending: Ending = .open, border: Ink? = nil, width: CGFloat = 1.5,
                 dash: [CGFloat] = [], autoFit: Bool = false, alignment: Int = 0) throws {
         guard (0...2).contains(alignment), (4...144).contains(size), font.utf8.count <= 128, [0, 90, 180, 270].contains(rotation),
               [ink, paper, border].compactMap({ $0 }).flatMap(\.components).allSatisfy({ (0...1).contains($0) }),
@@ -81,26 +93,35 @@ struct StyledText {
     let attributes, body, states: String
     let background: String
 
-    static func calloutGeometry(_ box: CGRect, points: [CGPoint], width: CGFloat,
-                                ending: PDFTextBoxStyle.Ending) -> (CGRect, [CGPoint]) {
+    static func calloutGeometry(_ box: Rect2D, points: [Point2D], width: Double,
+                                ending: PDFTextBoxStyle.Ending) -> (Rect2D, [Point2D]) {
         guard points.count >= 2 else { return (box, []) }
         let tip = points[0], dx = points[1].x - tip.x, dy = points[1].y - tip.y
         let length = hypot(dx, dy)
-        var head = [CGPoint]()
+        var head = [Point2D]()
         if ending != .none, length > 0.01 {
             let scale = min(length, max(5, width * 3.5)) / length
             head = [-0.45, 0.45].map { side in
-                CGPoint(x: tip.x + scale * (dx - dy * side), y: tip.y + scale * (dy + dx * side))
+                Point2D(x: tip.x + scale * (dx - dy * side), y: tip.y + scale * (dy + dx * side))
             }
         }
-        let outer = (points + head).reduce(box) { $0.union(CGRect(origin: $1, size: .zero)) }
-        return (outer.insetBy(dx: -width / 2 - 1, dy: -width / 2 - 1), head)
+        var x = box.origin.x, y = box.origin.y
+        var right = x + box.size.width, top = y + box.size.height
+        for p in points + head {
+            x = min(x, p.x)
+            y = min(y, p.y)
+            right = max(right, p.x)
+            top = max(top, p.y)
+        }
+        let pad = width / 2 + 1
+        return (Rect2D(origin: .init(x: x - pad, y: y - pad),
+                       size: .init(width: right - x + 2 * pad, height: top - y + 2 * pad)), head)
     }
 
     init(_ text: String, frame: CGRect, style: PDFTextBoxStyle, map: CGAffineTransform,
          existing: CGRect? = nil, opacity: CGFloat = 1) throws {
         let box = frame.applying(map)
-        let points = style.points.map { $0.applying(map) }
+        let points = try style.points.map { try GraphicsCG.point($0).applying(map) }
         let angle = (style.rotation + Int((atan2(map.b, map.a) * 2 / .pi).rounded()) * 90 + 360) % 360
         let ink = style.ink, paper = style.paper, border = style.border
         let width = style.width
@@ -130,8 +151,10 @@ struct StyledText {
             fields += " /BS << /W 0 >>"
         } else {
             let tip = points[0]
-            let (outer, head) = Self.calloutGeometry(box, points: points, width: width, ending: style.ending)
-            bounds = existing ?? outer
+            let (outer, wings) = try Self.calloutGeometry(GraphicsCG.rect(box), points: points.map(GraphicsCG.point),
+                                                          width: width, ending: style.ending)
+            let head = try wings.map(GraphicsCG.point)
+            bounds = try existing ?? GraphicsCG.rect(outer)
             let rd = [box.minX - bounds.minX, box.minY - bounds.minY, bounds.maxX - box.maxX, bounds.maxY - box.maxY]
             let dash = try array(style.dash)
             let dashed = style.dash.isEmpty ? "" : " /S /D /D \(dash)"

@@ -123,13 +123,13 @@ public struct PDFNoteStyle: Sendable, Equatable {
 
 /// Callout geometry in unrotated PDF user space, ordered from the arrow to the text.
 public struct PDFCallout: Sendable, Equatable {
-    public var textBounds: CGRect
-    public var tip: CGPoint
-    public var knee: CGPoint?
-    public var anchor: CGPoint
+    public var textBounds: Rect2D
+    public var tip: Point2D
+    public var knee: Point2D?
+    public var anchor: Point2D
     public var ending: PDFLineStyle
 
-    public init(textBounds: CGRect, tip: CGPoint, knee: CGPoint? = nil, anchor: CGPoint,
+    public init(textBounds: Rect2D, tip: Point2D, knee: Point2D? = nil, anchor: Point2D,
                 ending: PDFLineStyle = .openArrow) {
         self.textBounds = textBounds
         self.tip = tip
@@ -138,7 +138,7 @@ public struct PDFCallout: Sendable, Equatable {
         self.ending = ending
     }
 
-    fileprivate var points: [CGPoint] { [tip, knee, anchor].compactMap { $0 } }
+    fileprivate var points: [Point2D] { [tip, knee, anchor].compactMap { $0 } }
     fileprivate var styleEnding: PDFTextBoxStyle.Ending {
         ending == .openArrow ? .open : ending == .closedArrow ? .closed : .none
     }
@@ -206,6 +206,132 @@ public final class PDFAnnotation: NSObject, NSCopying {
         if original != nil, panel === originalPanel, panel.bounds == panel.original?.bounds,
            panel.isOpen == panel.originalOpen { return nil }
         return .write(try PopupWindow(bounds: panel.bounds, open: panel.isOpen))
+    }
+
+    private var vectorDesign: PDFVectorStamp?
+    private var typedFont: String?
+    private var storedImage: PDFStampImage?
+    fileprivate var imageSource: StampImageSource?
+    fileprivate var stampDirty = false
+    private var incompatibleStamp = false
+    fileprivate var opaqueStamp = false
+    fileprivate var sourceRotation = 0
+
+    private func imageDesign() throws -> PDFStampImage? {
+        if let storedImage { return storedImage }
+        return try imageSource?.image()
+    }
+
+    private func resetStamp() {
+        vectorDesign = nil
+        storedImage = nil
+        imageSource = nil
+        typedFont = nil
+        stampDirty = true
+        opaqueStamp = false
+        isHandwrittenSignature = false
+        namedStamp = false
+        stampName = nil
+        incompatibleStamp = false
+    }
+
+    public var stamp: PDFStamp? {
+        get {
+            guard type == "Stamp", !isHandwrittenSignature, !opaqueStamp else { return nil }
+            if let vectorDesign, let components = try? colorComponents(),
+               let value = try? PDFVectorStamp(name: vectorDesign.name, label: vectorDesign.label, detail: vectorDesign.detail,
+                   rotation: rotation, color: .init(red: components[0], green: components[1], blue: components[2])) {
+                return .vector(value)
+            }
+            if storedImage != nil || imageSource != nil { return (try? imageDesign()).map(PDFStamp.image) }
+            return stampName.map(PDFStamp.named)
+        }
+        set {
+            guard newValue != stamp else { return }
+            resetStamp()
+            incompatibleStamp = type != "Stamp"
+            switch newValue {
+            case .named(let name):
+                stampName = name
+                namedStamp = true
+            case .vector(let value):
+                vectorDesign = value
+                stampName = "/" + value.name
+                rotation = value.rotation
+                color = Self.platformColor(.init(value.color))
+                isHandwrittenSignature = value.name == "Signature"
+            case .image(let image):
+                storedImage = image
+                stampName = "/Custom"
+            case nil: break
+            }
+        }
+    }
+
+    public var signature: PDFSignatureAppearance? {
+        get {
+            guard isHandwrittenSignature else { return nil }
+            if type == "Ink" { return (try? inkStrokes().map { try $0.map(GraphicsCG.point) }).map(PDFSignatureAppearance.handwritten) }
+            if let vectorDesign { return .typed(vectorDesign.label, fontName: typedFont ?? "") }
+            return (try? imageDesign()).map(PDFSignatureAppearance.image)
+        }
+        set {
+            guard newValue != signature else { return }
+            resetStamp()
+            guard let newValue else { return }
+            isHandwrittenSignature = true
+            switch newValue {
+            case .handwritten(let strokes):
+                guard type == "Ink", (1...2048).contains(strokes.count) else { incompatibleStamp = true; return }
+                var left = 65536
+                var result = [PDFAnnotationPath]()
+                for points in strokes {
+                    guard points.count >= 2, points.count <= left, points.allSatisfy({ $0.x.isFinite && $0.y.isFinite })
+                    else { incompatibleStamp = true; return }
+                    left -= points.count
+                    let path = CGMutablePath()
+                    for (index, point) in points.enumerated() {
+                        let p = CGPoint(x: point.x - bounds.minX, y: point.y - bounds.minY)
+                        if index == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                    }
+                    result.append(PDFAnnotationPath(cgPath: path))
+                }
+                paths = result
+            case .typed(let label, let font):
+                stampName = "/Signature"
+                typedFont = font
+                vectorDesign = try? PDFVectorStamp(name: "Signature", label: label, color: .init(red: 0, green: 0, blue: 0))
+                incompatibleStamp = type != "Stamp" || vectorDesign == nil || font.utf8.count > 128
+            case .image(let image):
+                stampName = "/Signature"
+                storedImage = image
+                incompatibleStamp = type != "Stamp"
+            }
+        }
+    }
+
+    fileprivate func loadStamp(_ item: Dict, on page: PDFPage, at index: Int) {
+        let angle = (try? integer(item, "SynomancerDesignRotation")) ?? 0
+        guard [0, 90, 180, 270].contains(angle) else { opaqueStamp = true; return }
+        rotation = angle
+        sourceRotation = angle
+        stampDirty = false
+        if namedStamp { return }
+        opaqueStamp = true
+        switch PDFCore.name(item, "SynomancerStampSource") {
+        case "Vector":
+            guard let design = PDFCore.name(item, "Name"), let label = PDFCore.string(item, "SynomancerStampLabel"),
+                  let ink = try? PDFInkColor.read(item, key: "C"),
+                  let value = try? PDFVectorStamp(name: design, label: label, detail: PDFCore.string(item, "SynomancerStampDetail"),
+                                                  rotation: angle, color: ink) else { return }
+            vectorDesign = value
+            typedFont = PDFCore.string(item, "SynomancerSignatureFont")
+        case "Image":
+            imageSource = StampImageSource(reader: page.reader, page: page.index + 1, index: index)
+        default: return
+        }
+        supportsRedraw = true
+        opaqueStamp = false
     }
 
     public var stampName: String?
@@ -328,7 +454,12 @@ public final class PDFAnnotation: NSObject, NSCopying {
         get { explicitOpacity ?? originalOpacity ?? 1 }
         set { explicitOpacity = newValue == (originalOpacity ?? 1) ? nil : newValue }
     }
-    public var rotation = 0 { didSet { if oldValue != rotation { textDirty = true } } }
+    public var rotation = 0 {
+        didSet {
+            guard oldValue != rotation else { return }
+            if type == "Stamp" { stampDirty = true } else { textDirty = true }
+        }
+    }
     public var font: PDFAnnotationFont? {
         didSet {
             if oldValue != font {
@@ -344,23 +475,28 @@ public final class PDFAnnotation: NSObject, NSCopying {
         get {
             if leader != nil, !textDirty, !changedBorder, let original { return original.bounds }
             guard let leader else { return frame }
-            return StyledText.calloutGeometry(leader.textBounds, points: leader.points,
-                width: border?.lineWidth ?? 1.5, ending: leader.styleEnding).0
+            let outer = StyledText.calloutGeometry(leader.textBounds, points: leader.points,
+                width: Double(border?.lineWidth ?? 1.5), ending: leader.styleEnding).0
+            return (try? GraphicsCG.rect(outer)) ?? .null
         }
         set {
             let before = bounds
             guard newValue != before else { return }
             frame = newValue
             guard leader != nil || vertices != nil, !before.isEmpty, !newValue.isEmpty else { return }
-            let transform = CGAffineTransform(translationX: newValue.minX, y: newValue.minY)
-                .scaledBy(x: newValue.width / before.width, y: newValue.height / before.height)
-                .translatedBy(x: -before.minX, y: -before.minY)
-            if let vertices { self.vertices = vertices.map { $0.applying(transform) } }
+            guard let old = try? GraphicsCG.rect(before), let new = try? GraphicsCG.rect(newValue) else { return }
+            let sx = new.size.width / old.size.width, sy = new.size.height / old.size.height
+            func moved(_ point: Point2D) -> Point2D {
+                Point2D(x: new.origin.x + (point.x - old.origin.x) * sx, y: new.origin.y + (point.y - old.origin.y) * sy)
+            }
+            if let vertices { self.vertices = vertices.map(moved) }
             guard var value = leader else { return }
-            value.textBounds = value.textBounds.applying(transform)
-            value.tip = value.tip.applying(transform)
-            value.knee = value.knee?.applying(transform)
-            value.anchor = value.anchor.applying(transform)
+            let box = value.textBounds
+            value.textBounds = Rect2D(origin: moved(box.origin),
+                size: Size2D(width: box.size.width * sx, height: box.size.height * sy))
+            value.tip = moved(value.tip)
+            value.knee = value.knee.map(moved)
+            value.anchor = moved(value.anchor)
             leader = value
             textDirty = true
         }
@@ -370,7 +506,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         get { leader }
         set {
             guard newValue != leader else { return }
-            if let previous = leader { frame = previous.textBounds }
+            if let previous = leader { frame = (try? GraphicsCG.rect(previous.textBounds)) ?? .null }
             leader = newValue
             textDirty = true
         }
@@ -384,7 +520,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         set {
             guard newValue != textBoxStyle else { return }
             textDirty = true
-            let box = leader?.textBounds ?? frame
+            let box = leader.flatMap { try? GraphicsCG.rect($0.textBounds) } ?? frame
             baseTextStyle = newValue
             leader = nil
             frame = box
@@ -396,7 +532,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
             border = nil
             guard let style = newValue else { return }
             color = Self.platformColor(style.paper)
-            if let tip = style.points.first, let anchor = style.points.last {
+            if let tip = style.points.first, let anchor = style.points.last, let box = try? GraphicsCG.rect(box) {
                 leader = PDFCallout(textBounds: box, tip: tip, knee: style.points.count == 3 ? style.points[1] : nil,
                     anchor: anchor, ending: style.ending == .open ? .openArrow : style.ending == .closed ? .closedArrow : .none)
                 let edge = PDFBorder()
@@ -418,8 +554,8 @@ public final class PDFAnnotation: NSObject, NSCopying {
         }
         let base = baseTextStyle
         if let leader {
-            guard [.openArrow, .closedArrow, .none].contains(leader.ending), !leader.textBounds.isEmpty,
-                  !leader.textBounds.isInfinite, leader.tip != (leader.knee ?? leader.anchor)
+            guard [.openArrow, .closedArrow, .none].contains(leader.ending), leader.textBounds.size.width > 0,
+                  leader.textBounds.size.height > 0, leader.textBounds.origin.x.isFinite, leader.textBounds.origin.y.isFinite, leader.tip != (leader.knee ?? leader.anchor)
             else { throw PDFUnsupported("callout geometry") }
         }
         let edge = try border?.validated(allowZero: true)
@@ -551,9 +687,9 @@ public final class PDFAnnotation: NSObject, NSCopying {
     fileprivate var originalOpacity: CGFloat?
     public var interiorColor: PDFAnnotationColor?
     fileprivate var originalInterior: PDFAnnotationColor?
-    public var vertices: [CGPoint]?
+    public var vertices: [Point2D]?
     public var shapeStyle: PDFShapeStyle?
-    fileprivate var originalVertices: [CGPoint]?
+    fileprivate var originalVertices: [Point2D]?
     fileprivate var originalShape: PDFShapeStyle?
     fileprivate var isVertexShape: Bool { type == "Polygon" || type == "PolyLine" }
     fileprivate var isShape: Bool { type == "Square" || type == "Circle" || type == "Line" || isVertexShape }
@@ -565,7 +701,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
             let count = CGPDFArrayGetCount(list)
             guard (4...16384).contains(count), count.isMultiple(of: 2) else { throw PDFUnsupported("annotation vertices") }
             let coordinates = try numbers(list, count)
-            vertices = stride(from: 0, to: count, by: 2).map { CGPoint(x: coordinates[$0], y: coordinates[$0 + 1]) }
+            vertices = stride(from: 0, to: count, by: 2).map { Point2D(x: coordinates[$0], y: coordinates[$0 + 1]) }
             originalVertices = vertices
             startLineStyle = pen.start
             endLineStyle = pen.end
@@ -592,6 +728,11 @@ public final class PDFAnnotation: NSObject, NSCopying {
         }
         guard isVertexShape == (vertices != nil) else { throw PDFUnsupported("annotation vertices") }
         guard isVertexShape || shapeStyle != nil || originalShape != nil else { return nil }
+        // Keep ordinary Square/Circle dictionaries on the lossless patch path.
+        // A legacy zero-width border can remain even when its fill is cleared.
+        if !isVertexShape, let style = shapeStyle, style == originalShape,
+           style.borderEffect == .solid, style.cornerRadius == 0, style.hatch.pattern == .none,
+           !style.strokeHidden || originalBorder?.lineWidth == 0 { return nil }
         let stroke = try border?.validated(allowZero: PDFAnnotationStroke.isClosed(type))
         var pen = PDFAnnotationStroke(width: stroke?.width ?? 1, dash: stroke?.dash ?? [],
                                       start: startLineStyle, end: endLineStyle)
@@ -610,8 +751,8 @@ public final class PDFAnnotation: NSObject, NSCopying {
         if let vertices {
             let minCount = type == "Polygon" ? 3 : 2
             guard (minCount...8192).contains(vertices.count),
-                  vertices.allSatisfy({ $0.x.isFinite && $0.y.isFinite && bounds.insetBy(dx: -0.0001, dy: -0.0001).contains($0) }),
-                  Set(try vertices.map(pointString)).count >= minCount else { throw PDFUnsupported("invalid vertices") }
+                  vertices.allSatisfy({ $0.x.isFinite && $0.y.isFinite && bounds.minX - 0.0001 <= $0.x && $0.x <= bounds.maxX + 0.0001 && bounds.minY - 0.0001 <= $0.y && $0.y <= bounds.maxY + 0.0001 }),
+                  Set(try vertices.map { try pointString(GraphicsCG.point($0)) }).count >= minCount else { throw PDFUnsupported("invalid vertices") }
         }
         _ = try pen.validated(for: type)
         return pen
@@ -686,6 +827,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         if type == "Stamp" {
             stampName = (properties?[PDFAnnotationKey.iconName] ?? properties?["/Name"]) as? String
             color = .black
+            assignedColor = false
         }
         if type == "Text" {
             let value = properties?[PDFAnnotationKey.iconName] ?? properties?["/Name"]
@@ -743,6 +885,14 @@ public final class PDFAnnotation: NSObject, NSCopying {
         isOpen = item.isOpen
         stampName = item.stampName
         originalStampName = item.originalStampName
+        vectorDesign = item.vectorDesign
+        storedImage = item.storedImage
+        imageSource = item.imageSource
+        typedFont = item.typedFont
+        stampDirty = item.stampDirty
+        incompatibleStamp = item.incompatibleStamp
+        opaqueStamp = item.opaqueStamp
+        sourceRotation = item.sourceRotation
         namedStamp = item.namedStamp
         iconType = item.iconType
         originalIcon = item.originalIcon
@@ -777,6 +927,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         super.init()
         navigation.duplicate(item.navigation, remapping: documents)
         if documents == nil {
+            if item.original?.color == item.color { assignedColor = false }
             original = nil
             originalAuthor = nil
             originalDate = nil
@@ -851,6 +1002,16 @@ public final class PDFAnnotation: NSObject, NSCopying {
 
     public func validate() throws {
         try validateNote()
+        guard !incompatibleStamp, [0, 90, 180, 270].contains(rotation) else { throw PDFUnsupported("stamp content or rotation") }
+        if type == "Stamp" {
+            if opaqueStamp {
+                guard original != nil else { throw PDFUnsupported("preserve imported stamp") }
+                return
+            }
+            if imageSource != nil { _ = try imageDesign() }
+            if vectorDesign == nil && storedImage == nil && imageSource == nil { _ = try stampDesign() }
+        }
+        if type == "Ink", isHandwrittenSignature { _ = try inkStrokes() }
         guard !bounds.isEmpty, !bounds.isInfinite, (0...1).contains(opacity) else {
             throw PDFUnsupported("annotation bounds or opacity")
         }
@@ -885,13 +1046,23 @@ public final class PDFAnnotation: NSObject, NSCopying {
         } else {
             switch type {
             case "Stamp":
-                let design = try stampDesign()
-                let stamp = try PDFVectorStamp(name: "Named", label: design.label, color: ink)
-                action = .vectorStamp(in: bounds, stamp: stamp)
+                if let image = try imageDesign() {
+                    let tint = isHandwrittenSignature && (original.map { color != $0.color } ?? assignedColor)
+                    action = try .imageStamp(in: bounds, image: tint ? image.tinted(ink) : image,
+                                             signature: isHandwrittenSignature, rotation: rotation)
+                } else if let design = vectorDesign {
+                    let vector = try PDFVectorStamp(name: design.name, label: design.label, detail: design.detail,
+                                                    rotation: rotation, color: ink)
+                    action = .vectorStamp(in: bounds, stamp: vector)
+                } else {
+                    let design = try stampDesign()
+                    let stamp = try PDFVectorStamp(name: "Named", label: design.label, rotation: rotation, color: ink)
+                    action = .vectorStamp(in: bounds, stamp: stamp)
+                }
             case "Text": action = .note(at: CGPoint(x: bounds.midX, y: bounds.midY), text: contents ?? "", color: ink)
             case "FreeText":
                 if baseTextStyle != nil || textDirty {
-                    action = .styledText(in: leader?.textBounds ?? bounds, text: contents ?? "", style: try resolvedTextStyle())
+                    action = try .styledText(in: leader.map { try GraphicsCG.rect($0.textBounds) } ?? bounds, text: contents ?? "", style: try resolvedTextStyle())
                     alpha = 1
                 } else {
                     action = .freeText(in: bounds, text: contents ?? "", size: 12, color: ink)
@@ -901,7 +1072,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
                 action = try .line(from: absolute(startPoint), to: absolute(endPoint), arrow: false,
                                    width: borderWidth, color: ink)
             case "PolyLine", "Polygon":
-                action = .polyline(points: try require(vertices), closed: type == "Polygon", width: borderWidth, color: ink)
+                action = .polyline(points: try require(vertices).map(GraphicsCG.point), closed: type == "Polygon", width: borderWidth, color: ink)
             case "Square": action = .square(bounds, width: borderWidth, color: ink)
             case "Circle": action = .ellipse(bounds, width: borderWidth, color: ink)
             default: throw PDFUnsupported("annotation subtype")
@@ -917,7 +1088,11 @@ public final class PDFAnnotation: NSObject, NSCopying {
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
         result.noteStyle = noteStyle
         result.isHandwrittenSignature = isHandwrittenSignature
-        if type == "Stamp" { result.stampToken = try stampDesign().token }
+        if type == "Stamp" {
+            result.authoredStamp = true
+            result.signatureFont = typedFont
+            if vectorDesign == nil && storedImage == nil && imageSource == nil { result.stampToken = try stampDesign().token }
+        }
         if original == nil, case .write(let window) = try popupChange() { result.popup = window }
         if type == "Text" { result.openNote = panel?.isOpen ?? isOpen }
         result.annotationFlags = annotationFlags
@@ -939,7 +1114,8 @@ public final class PDFAnnotation: NSObject, NSCopying {
             if let interiorColor {
                 let rgba = try colorComponents(interiorColor)
                 let rgb = try rgba.prefix(3).map(numberString).joined(separator: " ")
-                result.interior = (rgb, shapeStyle?.fillOpacity ?? rgba[3])
+                let useColorAlpha = interiorColor != originalInterior && shapeStyle?.fillOpacity == originalShape?.fillOpacity
+                result.interior = (rgb, useColorAlpha ? rgba[3] : (shapeStyle?.fillOpacity ?? rgba[3]))
             }
         }
         return result
@@ -1173,6 +1349,7 @@ extension PDFPage {
                 var generated: CGPDFBoolean = 0
                 mark.namedStamp = CGPDFDictionaryGetBoolean(item, "SynomancerNamedStamp", &generated) && generated != 0
                 mark.supportsRedraw = mark.namedStamp
+                mark.loadStamp(item, on: self, at: i)
             }
             if kind == "Text" {
                 let icon = PDFTextAnnotationIconType(name: name(item, "Name") ?? "Note")
@@ -1390,7 +1567,31 @@ extension PDFPage {
             }
             guard mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
             if let original = mark.original {
-                if mark.textDirty || mark.forceAppearance || mark.explicitOpacity != nil
+                // The imported artwork can be shared by several stamps. Rotate a
+                // cloned Form or tint through its alpha mask without flattening it.
+                if mark.opaqueStamp, mark.rotation != mark.sourceRotation || mark.color != original.color {
+                    try mark.validate()
+                    guard metadata.isEmpty, mark.contents == original.contents, mark.explicitOpacity == nil else {
+                        throw PDFUnsupported("combined imported stamp edits")
+                    }
+                    var edit = PDFEdit(page: index + 1, action: .comment(index: original.index, text: mark.contents ?? ""))
+                    if mark.rotation != mark.sourceRotation {
+                        let turn = (mark.rotation - mark.sourceRotation + 360) % 360
+                        guard turn == 90 || turn == 270, mark.color == original.color else {
+                            throw PDFUnsupported("imported stamp quarter turn")
+                        }
+                        edit.stampTurn = (mark.bounds.applying(try reader.geometry(index + 1).userToPage), turn == 90 ? 90 : -90)
+                    } else {
+                        guard mark.isHandwrittenSignature, mark.bounds == original.bounds else {
+                            throw PDFUnsupported("imported stamp tint")
+                        }
+                        let c = try mark.colorComponents()
+                        edit.signatureTint = .init(red: c[0], green: c[1], blue: c[2])
+                    }
+                    edits.append(edit)
+                    continue
+                }
+                if mark.textDirty || mark.stampDirty || mark.forceAppearance || mark.explicitOpacity != nil
                     || (mark.type == "FreeText" && mark.supportsRedraw && mark.contents != original.contents)
                     || (mark.namedStamp && mark.stampName != mark.originalStampName)
                     || mark.vertices != mark.originalVertices || mark.shapeStyle != mark.originalShape

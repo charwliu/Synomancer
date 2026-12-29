@@ -107,7 +107,7 @@ struct ViewerTextFormat: Equatable {
                 paperAlpha: style.paper.alpha > 0 ? style.paper.alpha : 1, inkAlpha: style.ink.alpha,
                 alignment: style.alignment == 1 ? "center" : style.alignment == 2 ? "right" : "left")
             box = frame
-            points = style.points
+            points = style.points.map { CGPoint(x: $0.x, y: $0.y) }
         } else if let paragraph, let frame = paragraph.frame {
             format = ViewerTextFormat(font: paragraph.font ?? "", size: paragraph.size,
                                       ink: paragraph.color ?? .init(red: 0, green: 0, blue: 0))

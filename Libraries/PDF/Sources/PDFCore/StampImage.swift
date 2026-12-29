@@ -6,9 +6,9 @@ import zlib
 
 /// Unassociated sRGB samples, with an optional PDF soft mask. Keep the original
 /// resolution when the mark is moved, resized or rotated.
-public struct PDFStampImage: Sendable {
-    let width: Int
-    let height: Int
+public struct PDFStampImage: Sendable, Equatable {
+    public let width: Int
+    public let height: Int
     let rgb: Data
     let mask: Data?
 
@@ -62,6 +62,32 @@ public struct PDFStampImage: Sendable {
         height = h
         rgb = try Self.compress(samples)
         mask = alpha.allSatisfy { $0 == 255 } ? nil : try Self.compress(alpha)
+    }
+
+    /// Preserve unassociated samples on a PDF round trip, including the soft mask.
+    init(width: Int, height: Int, samples: [UInt8], alpha: [UInt8]?) throws {
+        guard (1...4096).contains(width), (1...4096).contains(height), width * height <= 4_194_304,
+              samples.count == width * height * 3, alpha == nil || alpha?.count == width * height
+        else { throw PDFUnsupported("stamp samples") }
+        self.width = width
+        self.height = height
+        rgb = try Self.compress(samples)
+        mask = try alpha.map(Self.compress)
+    }
+
+    func tinted(_ ink: PDFInkColor) throws -> Self {
+        let pixel = try ink.checkedComponents().map { UInt8(clamping: Int(($0 * 255).rounded())) }
+        var samples = [UInt8]()
+        samples.reserveCapacity(width * height * 3)
+        for _ in 0..<(width * height) { samples.append(contentsOf: pixel) }
+        return try Self(width: width, height: height, solid: samples, mask: mask)
+    }
+
+    private init(width: Int, height: Int, solid: [UInt8], mask: Data?) throws {
+        self.width = width
+        self.height = height
+        self.rgb = try Self.compress(solid)
+        self.mask = mask
     }
 
     private static func compress(_ bytes: [UInt8]) throws -> Data {

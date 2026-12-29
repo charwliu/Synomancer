@@ -501,13 +501,21 @@ struct AnnotationWriter {
             margin = 0
             bounds = box.applying(map)
             let angle = (stamp.rotation + Int((atan2(map.b, map.a) * 2 / .pi).rounded()) * 90 + 360) % 360
-            body = try stamp.paint(in: bounds, angle: angle)
+            body = try stamp.paint(in: bounds, angle: angle, signatureFont: snapshot?.signatureFont)
             if let token = snapshot?.stampToken {
                 extra = "/Name \(token) /SynomancerNamedStamp true"
             } else {
                 extra = "/Name /\(stamp.name)"
             }
             if stamp.name == "Signature" || snapshot?.isHandwrittenSignature == true { extra += " /SynoSignType 1" }
+            if snapshot?.authoredStamp == true {
+                extra += " /SynomancerDesignRotation \(stamp.rotation)"
+                if snapshot?.stampToken == nil {
+                    extra += try " /SynomancerStampSource /Vector /SynomancerStampLabel \(stringToken(stamp.label))"
+                    if let detail = stamp.detail { extra += try " /SynomancerStampDetail \(stringToken(detail))" }
+                    if let font = snapshot?.signatureFont { extra += try " /SynomancerSignatureFont \(stringToken(font))" }
+                }
+            }
             if snapshot == nil {
                 extra += " /SynomancerDesignRotation \(stamp.rotation)"
                 let text = stamp.detail.map { stamp.label + "\n" + $0 } ?? stamp.label
@@ -527,6 +535,7 @@ struct AnnotationWriter {
             resources = try "/XObject << /StampImage \(image.write(to: store)) >>"
             extra = signature ? "/Name /Signature /SynoSignType 1" : "/Name /Custom"
             extra += " /SynomancerDesignRotation \(rotation)"
+            if snapshot?.authoredStamp == true { extra += " /SynomancerStampSource /Image" }
         case .styledText(let box, let text, let style):
             let frame = try style.autoFit ? style.fitting(text, anchor: box, page: require(crop), topDown: snapshot == nil) : box
             let appearance = try StyledText(text, frame: frame, style: style, map: map, opacity: snapshot?.opacity ?? 1)
@@ -614,7 +623,7 @@ struct AnnotationWriter {
         if preserveMetadata {
             guard let replacing, let snapshot,
                   replacing.subtype == kind || (quadPoints != nil && PDFMarkupStyle(rawValue: replacing.subtype) != nil),
-                  quadPoints != nil || inkList != nil || lineFields != nil || snapshot.stampToken != nil
+                  quadPoints != nil || inkList != nil || lineFields != nil || snapshot.authoredStamp
                     || kind == "Square" || kind == "Circle" || kind == "Text" || styled != nil || snapshot.pen != nil else {
                 throw PDFUnsupported("annotation redraw type")
             }
@@ -631,12 +640,31 @@ struct AnnotationWriter {
                 patch["QuadPoints"] = quadPoints
                 patch["Subtype"] = Data("/\(kind)".utf8)
             }
-            if let inkList { patch["InkList"] = inkList }
+            if let inkList {
+                patch["InkList"] = inkList
+                if signatureInk { patch["SynoSignType"] = Data("1".utf8) }
+            }
             if let lineFields {
                 patch["L"] = Data(lineFields.points.utf8)
                 patch["LE"] = Data(lineFields.ends.utf8)
             }
             var kept = replacing.fields
+            if snapshot.authoredStamp {
+                for key in ["Name", "SynomancerNamedStamp", "SynomancerDesignRotation", "SynomancerStampSource",
+                            "SynomancerStampLabel", "SynomancerStampDetail", "SynomancerSignatureFont",
+                            "SynoSignType", "SignType", "ReaddleSignType", "SynomancerStampAngle"] {
+                    kept.removeValue(forKey: key)
+                    patch.removeValue(forKey: key)
+                }
+                var updated = try PDFObjectStore.encode(kept, replacing: patch)
+                updated.removeLast(2)
+                updated.append(Data(" \(shapeAttributes) >>".utf8))
+                try store.replace(annotation, with: updated)
+                return Data(annotation.token.utf8)
+            }
+            if inkList != nil && !signatureInk {
+                for key in ["SynomancerSignature", "SynoSignType", "SignType"] { kept.removeValue(forKey: key) }
+            }
             if snapshot.keepStrokeColor { patch.removeValue(forKey: "C") }
             if snapshot.replaceInterior {
                 if let interior {

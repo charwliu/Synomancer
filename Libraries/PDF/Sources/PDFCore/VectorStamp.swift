@@ -4,12 +4,12 @@ import PDFObjectStore
 
 /// The name identifies the stamp design. The visible label is independent of
 /// the comment for library marks and standard stamps.
-public struct PDFVectorStamp: Sendable {
-    let name: String
-    let label: String
-    let detail: String?
-    let rotation: Int
-    let color: PDFInkColor
+public struct PDFVectorStamp: Sendable, Equatable {
+    public let name: String
+    public let label: String
+    public let detail: String?
+    public let rotation: Int
+    public let color: PDFInkColor
 
     public init(name: String, label: String, detail: String? = nil, rotation: Int = 0, color: PDFInkColor) throws {
         guard (1...64).contains(name.utf8.count), name.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0) }),
@@ -27,7 +27,7 @@ public struct PDFVectorStamp: Sendable {
         self.color = color
     }
 
-    func paint(in box: CGRect, angle: Int) throws -> String {
+    func paint(in box: CGRect, angle: Int, signatureFont: String? = nil) throws -> String {
         let sideways = !angle.isMultiple(of: 180)
         let w = sideways ? box.height : box.width
         let h = sideways ? box.width : box.height
@@ -40,7 +40,8 @@ public struct PDFVectorStamp: Sendable {
         var output = try [t.a, t.b, t.c, t.d, t.tx, t.ty].map(numberString).joined(separator: " ") + " cm 1 j\n"
         func text(_ string: String, in frame: CGRect, size: CGFloat, trailing: Bool = false) throws {
             let signature = name == "Signature"
-            let fonts = signature ? ["Snell Roundhand", "SnellRoundhand", "Helvetica"] : ["Helvetica-Bold", "Helvetica"]
+            let fonts = signature ? [signatureFont, "Snell Roundhand", "SnellRoundhand", "Helvetica"].compactMap { $0 }
+                                  : ["Helvetica-Bold", "Helvetica"]
             let line = try TextAppearance(text: string, box: CGRect(x: 0, y: 0, width: 500_000, height: 2000),
                 pageToUser: CGAffineTransform(scaleX: 1, y: -1), requested: size, shrink: false,
                 measure: true, families: fonts + ["PingFang SC", "SF Arabic"])
