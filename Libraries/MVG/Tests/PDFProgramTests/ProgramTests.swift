@@ -5787,6 +5787,28 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(redone, revision.copy.data)
     }
 
+    func testPageCopyCompletesOnlyUnambiguousEmptyFlateForms() throws {
+        let empty = Data([0x48, 0x89, 3, 0])
+        let complete = empty + Data([0, 0, 0, 1])
+        for body in [empty, complete, Data([0x48, 0x88, 3, 0]), Data([0x48, 0x89, 3, 1])] {
+            let marker = String(repeating: "X", count: body.count)
+            var source = fixture("/Fm Do", form: marker)
+            let matrix = try XCTUnwrap(source.range(of: Data("/Matrix [1 0 0 1 8 10]".utf8)))
+            let filter = "/Filter /FlateDecode".padding(toLength: matrix.count, withPad: " ", startingAt: 0)
+            source.replaceSubrange(matrix, with: filter.utf8)
+            let payload = try XCTUnwrap(source.range(of: Data(marker.utf8)))
+            source.replaceSubrange(payload, with: body)
+            let expected = body == empty ? complete : body
+            let stream = Data("\nstream\n".utf8) + expected + Data("\nendstream".utf8)
+            let extracted = try XCTUnwrap(PDFDocument(data: source)?.page(at: 0)?.dataRepresentation)
+            let inserted = try PDFEditingDocument.inserting(source, into: fixture(""), after: 1)
+            for copy in [extracted, inserted] {
+                XCTAssertNotNil(copy.range(of: stream))
+                XCTAssertNotNil(PDFDocument(data: copy))
+            }
+        }
+    }
+
     @MainActor func testInsertPageGraphWithCollidingNamesAndBinaryContent() async throws {
         let host = fixture("", second: "", catalog: "/Names << /Dests << /Names [(here) [3 0 R /Fit]] >> >>")
         let source = fixture("BT /F 10 Tf 12 22 Td (A) Tj ET", rotation: 90,

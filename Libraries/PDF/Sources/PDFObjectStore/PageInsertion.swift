@@ -362,7 +362,17 @@ private final class PageImporter {
                 patch["T"] = renamed[ref]
                 patch["Lang"] = inheritedLanguages[ref]
                 patch["ID"] = rewrittenIDs[ref]
-                let stream = try source.encodedStream(ref, value: value, trueType: trueTypeFonts.contains(ref))
+                var stream = try source.encodedStream(ref, value: value, trueType: trueTypeFonts.contains(ref))
+                // Some producers omit the zlib trailer on empty Form XObjects.
+                // A valid header without a preset dictionary and a final empty
+                // fixed-Huffman block prove the output is empty (Adler-32 = 1).
+                if let bytes = stream, bytes.count == 4, fields["Subtype"]?.name == "Form",
+                   fields["Filter"]?.name == "FlateDecode", fields["DecodeParms"] == nil,
+                   bytes[0] & 0x8f == 8, bytes[1] & 0x20 == 0,
+                   (Int(bytes[0]) * 256 + Int(bytes[1])).isMultiple(of: 31),
+                   bytes[2] == 3, bytes[3] == 0 {
+                    stream?.append(contentsOf: [0, 0, 0, 1])
+                }
                 if let stream { patch["Length"] = Data(String(stream.count).utf8) }
                 data = try encode(fields, patch: patch)
                 if let stream {
