@@ -466,7 +466,11 @@ extension SceneBuilder {
             let visible = (part.style["visibility"]?.tokens ?? "visible") == "visible"
             if visible, warp == nil, output.useGeometry == nil { try fonts.retain(layout.text) }
             let fixed = part.style["vector-effect"]?.tokens == "non-scaling-stroke"
-            let ink = try outlines(layout.text, vectorOnly: warp != nil, fixed: fixed)
+            let patterned = ["fill", "stroke"].contains { channel in
+                let token = part.style[channel]?.tokens
+                return token == "context-fill" || token == "context-stroke" || patternReference(token) != nil
+            }
+            let ink = try outlines(layout.text, vectorOnly: warp != nil, fixed: fixed, patterned: patterned)
             var ends = ink.glyphEnds
             let path = try warp?.path(ink.path, glyphEnds: &ends, remaining: &segments) ?? ink.path
             guard !path.isEmpty else { continue }
@@ -595,7 +599,20 @@ extension SceneBuilder {
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let tiled = patterns.values.contains { if case .tile = $0 { return true }; return false }
         let strokeFirst = order.first(where: { $0 != "markers" }) == "stroke"
-        if warped, glyphEnds.count > 1 {
+        // Fixed strokes index only vector outlines. If a run includes bitmap
+        // glyphs, keep the glyph mask below instead of painting their boxes.
+        var splitPattern = false
+        if tiled, glyphEnds.count > 1, glyphEnds.last == path.count {
+            // Preserve glyph rasterization for a single full-opacity paint.
+            // Two passes must interleave, and fractional paint opacity must
+            // apply separately to each glyph before source-over.
+            if paint.fill != nil && paint.stroke != nil {
+                splitPattern = true
+            } else {
+                splitPattern = try style.opacity(paint.fill != nil ? "fill-opacity" : "stroke-opacity") < 1
+            }
+        }
+        if glyphEnds.count > 1, warped || splitPattern {
             // Resolve each tile once against the run. Only coverage and paint
             // order belong to individual glyphs, including their counters.
             typealias TilePass = (tile: PatternTile, content: SVGInstance, opacity: Double)

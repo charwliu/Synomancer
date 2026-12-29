@@ -11207,6 +11207,14 @@ extension ComparisonTests {
     }
 
     func testStretchedPatternGlyphPixels() async throws {
+        try await checkPatternGlyphPixels(stretch: true)
+    }
+
+    func testPatternGlyphPixels() async throws {
+        try await checkPatternGlyphPixels(stretch: false)
+    }
+
+    private func checkPatternGlyphPixels(stretch: Bool) async throws {
         for mode in ["fill-only", "normal", "stroke", "fixed"] {
             let fixed = mode == "fixed"
             let attributes = mode == "fill-only" ? "fill-opacity='.5'" :
@@ -11225,11 +11233,12 @@ extension ComparisonTests {
                 </pattern>
               </defs>
               <text font-family="Boxes" font-size="\(fixed ? 15 : 30)" fill="url(#ink)"
-                transform="scale(\(fixed ? 2 : 1))" \(attributes)><textPath
-                path="\(guide)" method="stretch" \(effect)>AA</textPath></text>
+                transform="scale(\(fixed ? 2 : 1))" \(attributes)>\(stretch
+                    ? "<textPath path='\(guide)' method='stretch' \(effect)>AA</textPath>"
+                    : "<tspan x='\(fixed ? 13 : 26)' y='\(fixed ? 25.5 : 51)' \(effect)>AA</tspan>")</text>
             </svg>
             """)
-            let pixels = try await compare(drawing, label: "stretch pattern \(mode)")
+            let pixels = try await compare(drawing, label: "\(stretch ? "stretch" : "inline") pattern \(mode)")
             if mode == "fill-only" {
                 let control = try scene("""
                 <svg width="96" height="96">

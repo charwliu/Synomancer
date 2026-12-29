@@ -2344,6 +2344,29 @@ extension TextTests {
     }
 
     func testStretchPatternUsesSharedPlacementAndSeparateGlyphs() throws {
+        try checkPatternGlyphs("<textPath path='M26 51H90' method='stretch'>A A</textPath>")
+    }
+
+    func testInlinePatternUsesSharedPlacementAndSeparateGlyphs() throws {
+        try checkPatternGlyphs("<tspan x='26' y='51' fill-opacity='.5'>A A</tspan>")
+    }
+
+    func testSingleFullOpacityPatternKeepsGlyphMask() throws {
+        let result = try scene("""
+        <defs><pattern id="ink" width="10" height="10" patternUnits="userSpaceOnUse">
+          <rect width="10" height="10" fill="orange"/>
+        </pattern></defs>
+        <text x="10" y="30" fill="url(#ink)">AB</text>
+        <text x="10" y="60" fill="none" stroke="url(#ink)" stroke-width="2">AB</text>
+        """)
+        let masks = result.definitions.values.flatMap { $0 }.filter {
+            if case .glyphs = $0 { return true }
+            return false
+        }
+        XCTAssertEqual(masks.count, 2)
+    }
+
+    private func checkPatternGlyphs(_ content: String) throws {
         let result = try scene("""
         <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>
           <glyph unicode="A" d="M0 0H6V6H0Z M1 1V5H5V1Z"/>
@@ -2352,8 +2375,7 @@ extension TextTests {
             <rect width=".25" height=".5" fill="red"/>
           </pattern>
         </defs>
-        <text font-family="Boxes" font-size="30" fill="url(#ink)"><textPath
-          path="M26 51H90" method="stretch">A A</textPath></text>
+        <text font-family="Boxes" font-size="30" fill="url(#ink)">\(content)</text>
         """)
         var ids = Set<SVGInstance>(), placements = [Affine2D](), starts = [Double]()
         for command in result.commands {
