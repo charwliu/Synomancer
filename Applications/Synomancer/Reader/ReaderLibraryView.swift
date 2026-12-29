@@ -340,7 +340,7 @@ struct ReaderLibraryView: View {
     @State private var monitorSession = UUID()
     @State private var fileStates: [ReaderBookGeneration: ReaderBookFolder.Availability.State] = [:]
     @State private var editingEditions: ReaderBook?
-    @State private var managingPDFVersions: ReaderBook?
+    @State private var pdfReplacement: ReaderLibrary.PDFOriginalReplacement?
     @State private var editionSwitch: (bookID: String, request: UUID)?
     @State private var snapshot = ReaderLibrarySnapshot()
     @State private var bookList = ReaderBookList()
@@ -1109,7 +1109,7 @@ struct ReaderLibraryView: View {
         pendingDeletion = nil
         creatingCollection = false
         editingEditions = nil
-        managingPDFVersions = nil
+        pdfReplacement = nil
         editionSwitch = nil
         showingRecoveredNotes = false
         perform(sync: false) {}
@@ -1127,17 +1127,12 @@ struct ReaderLibraryView: View {
         .sheet(item: $checkingFiles) { book in
             fileAvailability(book, inline: false)
         }
-        .sheet(item: $managingPDFVersions) { book in
-            if let snapshotLibrary, let account = snapshotRevision {
-                ReaderPDFVersionsView(book: book, library: snapshotLibrary, account: account) { edition in
-                    guard account == cloud.libraryRevision else { return }
-                    if usesReadingWindows {
-                        route(.original(edition, account: account), for: book)
-                    } else {
-                        readingTabs.open(edition)
-                    }
-                }
-            }
+        .alert("已替换原件", isPresented: Binding(
+            get: { pdfReplacement != nil }, set: { if !$0 { pdfReplacement = nil } }
+        ), presenting: pdfReplacement) { _ in
+            Button("完成", role: .cancel) {}
+        } message: { result in
+            Text("有 \(result.archivedMarks) 条批注和 \(result.archivedBookmarks) 个书签找不到对应页面，已保留在归档中。")
         }
         .sheet(item: $editingEditions) { book in
             if let snapshotLibrary {
@@ -1590,7 +1585,10 @@ struct ReaderLibraryView: View {
 
     private func fileAvailability(_ book: ReaderBook, inline: Bool) -> some View {
         ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision, inline: inline,
-                                   openReplacement: { updated in
+                                   pdfReplaced: { result in
+            pdfReplacement = result
+            if inspectedBookID == book.id { inspectedBookID = result.book.id }
+        }, openReplacement: { updated in
             perform {}
             showVerifiedBook(updated)
         }) { original in
@@ -2342,9 +2340,6 @@ struct ReaderLibraryView: View {
             }
 #endif
             if book.format == .pdf {
-                if inline {
-                    Button("管理版本…", systemImage: "clock.arrow.circlepath") { managingPDFVersions = book }
-                }
                 Button("Run PDF Script…", systemImage: "curlybraces") { runPDFScript(on: [book]) }
             }
             if cloud.enabled {

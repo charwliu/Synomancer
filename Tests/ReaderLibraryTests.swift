@@ -42635,6 +42635,15 @@ struct ReaderLibraryTests {
                      preserved.book.location == unavailable.book.location)
         try await recovered.choosePDFRevision(result.revision.id, for: book.id, expected: latest.id)
         let selectedHistory = try await recovered.pdfVersionHistory(for: book.generation)
+        let beforeHistory = ReaderLibrary.verificationHashCount.withLock { $0 }
+        let inlineHistory = try await recovered.pdfVersionHistory(using: selectedHistory.report)
+        precondition(inlineHistory.revisions.map(\.id) == selectedHistory.revisions.map(\.id))
+        precondition(inlineHistory.offlineCopies.keys == selectedHistory.offlineCopies.keys)
+        precondition(ReaderLibrary.verificationHashCount.withLock { $0 } == beforeHistory)
+        do {
+            _ = try await recovered.pdfVersionHistory(using: versionHistory.report)
+            preconditionFailure("Accepted stale inspector selection")
+        } catch ReaderFailure.pdfRevisionChanged {}
         let selectedCopy = selectedHistory.offlineCopies[result.revision.id]!
         let selectedPreview = try await recovered.openOfflineEdition(selectedCopy, report: selectedHistory.report,
                                                                       includingSelected: true)

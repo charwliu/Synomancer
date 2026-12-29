@@ -7135,10 +7135,26 @@ actor ReaderLibrary {
     }
 
     func pdfVersionHistory(for scope: ReaderBookGeneration) async throws -> PDFVersionHistory {
-        let report = try await fileAvailability(scope)
+        let report = try await fileAvailability(scope, reuseVerified: true)
+        return try pdfVersionHistory(using: report)
+    }
+
+    func pdfVersionHistory(using report: ReaderBookFolder.Availability) throws -> PDFVersionHistory {
         guard report.book.format == .pdf else { throw ReaderFailure.missingBook }
+        try checkTarget(report.book, partition: report.partition)
+        let scope = report.book.generation
         let revisions = try pdfRevisions(for: scope.bookID)
-        var copies = Dictionary(uniqueKeysWithValues: try offlineEditions(report).map { ($0.id, $0) })
+        var copies: [String: OfflineEdition] = [:]
+        for revision in revisions where revision.id != report.book.pdfRevisionID {
+            try Task.checkCancellation()
+            let candidate = ExpectedFile(revision: revision.id, identity: revision.file, format: .pdf,
+                                         managed: try revisionFile(for: revision.file),
+                                         reference: try revisionReference(revision.id, scope: scope), cloud: false)
+            guard let (url, _) = try? sourceURL(candidate), !ReaderBookFolder.placeholder(url),
+                  (try? verifyForReading(url, revision.file)) != nil else { continue }
+            copies[revision.id] = .init(id: revision.id, date: revision.createdAt, format: .pdf,
+                                         url: url, identity: revision.file)
+        }
         if let id = report.book.pdfRevisionID, let revision = revisions.first(where: { $0.id == id }),
            let current = report.revision, current.state == .verified, let url = current.url {
             copies[id] = .init(id: id, date: revision.createdAt, format: .pdf, url: url, identity: revision.file)

@@ -121,16 +121,17 @@ struct ReaderEditionsView: View {
 }
 
 struct ReaderPDFVersionsView: View {
-    let book: ReaderBook
-    let library: ReaderLibrary
+    let report: ReaderBookFolder.Availability
     let account: UUID
+    let refreshID: UUID
     let opened: (ReaderDirectBook) -> Void
+    let replaced: ((ReaderLibrary.PDFOriginalReplacement) -> Void)?
+    private let library = ReaderLibrary.shared
+    private var book: ReaderBook { report.book }
 
-    @Environment(\.dismiss) private var dismiss
     @State private var history: ReaderLibrary.PDFVersionHistory?
     @State private var archived: ReaderLibrary.PDFVersionHistory?
     @State private var confirmation: Change?
-    @State private var replacement: ReaderLibrary.PDFOriginalReplacement?
     @State private var editingRevision: ReaderPDFRevision?
 
     private enum Change {
@@ -152,65 +153,48 @@ struct ReaderPDFVersionsView: View {
         }
     }
     @State private var work: Task<Void, Never>?
-    @State private var checkingFiles = false
     @State private var error: String?
     private let cloud = ReaderCloudController.shared
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if let history {
-                    Section {
-                        versionRow("原件", file: history.report.original,
-                                   current: history.report.book.pdfRevisionID == nil) {
-                            runPreview { try await library.openVerifiedOriginal(history.report) }
-                        }
-                    } header: {
-                        Text(verbatim: history.report.book.title)
-                    }
-                    Section("修订记录") {
-                        if let id = history.report.book.pdfRevisionID,
-                           !history.revisions.contains(where: { $0.id == id }) {
-                            versionRow("记录尚未同步", file: history.report.revision, current: true)
-                        }
-                        ForEach(history.revisions) { revision in
-                            revisionRow(revision, in: history)
-                        }
-                        if history.revisions.isEmpty && history.report.book.pdfRevisionID == nil {
-                            Text("这本书还没有修订记录").foregroundStyle(.secondary)
-                        }
-                    }
-                    if let archived {
-                        Section("旧原件与修订") {
-                            versionRow("已归档的原件", file: archived.report.original, current: false) {
-                                runPreview { try await library.openVerifiedOriginal(archived.report) }
-                            }
-                            ForEach(archived.revisions) { revision in
-                                revisionRow(revision, in: archived)
-                            }
-                        }
-                    }
-                    Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = true }
-                } else if error == nil {
-                    ProgressView()
+        VStack(alignment: .leading, spacing: 12) {
+            Text("修订记录").font(.headline)
+            if let history {
+                if let id = history.report.book.pdfRevisionID,
+                   !history.revisions.contains(where: { $0.id == id }) {
+                    versionRow("记录尚未同步", file: history.report.revision, current: true)
                 }
-                if let error {
-                    Text(verbatim: error).foregroundStyle(.red)
-                    Button("重试") { reload() }
+                ForEach(history.revisions) { revision in
+                    revisionRow(revision, in: history)
                 }
+                if history.revisions.isEmpty && history.report.book.pdfRevisionID == nil {
+                    Text("这本书还没有修订记录").foregroundStyle(.secondary)
+                }
+                if let archived {
+                    Divider()
+                    Text("旧原件与修订").font(.headline)
+                    versionRow("已归档的原件", file: archived.report.original, current: false) {
+                        runPreview { try await library.openVerifiedOriginal(archived.report) }
+                    }
+                    ForEach(archived.revisions) { revision in
+                        revisionRow(revision, in: archived)
+                    }
+                }
+            } else if error == nil {
+                ProgressView().controlSize(.small)
             }
-            .disabled(work != nil)
-            .formStyle(.grouped)
-            .navigationTitle("管理版本")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
+            if let error {
+                Text(verbatim: error).foregroundStyle(.red)
+                Button("重试") { reload() }
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 480, minHeight: 380)
-        #endif
-        .onAppear { reload() }
-        .onChange(of: cloud.libraryRevision) { dismiss() }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(work != nil)
+        .task(id: refreshID) {
+            do { try await loadHistory() }
+            catch is CancellationError {}
+            catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+        }
         .onDisappear { work?.cancel() }
         .confirmationDialog(confirmation?.title ?? "管理版本", isPresented: Binding(
             get: { confirmation != nil }, set: { if !$0 { confirmation = nil } }
@@ -231,16 +215,6 @@ struct ReaderPDFVersionsView: View {
             Button("取消", role: .cancel) {}
         } message: { change in
             Text(change.explanation)
-        }
-        .alert("已替换原件", isPresented: Binding(
-            get: { replacement != nil }, set: { if !$0 { replacement = nil } }
-        ), presenting: replacement) { _ in
-            Button("完成") { dismiss() }
-        } message: { result in
-            Text("有 \(result.archivedMarks) 条批注和 \(result.archivedBookmarks) 个书签找不到对应页面，已保留在归档中。")
-        }
-        .sheet(isPresented: $checkingFiles, onDismiss: reload) {
-            ReaderFileAvailabilityView(scope: book.generation, account: account, openOriginal: show)
         }
         .sheet(item: $editingRevision) { revision in
             ReaderRevisionDetailsEditor(id: revision.id, details: revision.details) { details in
@@ -311,7 +285,8 @@ struct ReaderPDFVersionsView: View {
                 .font(.caption)
                 .foregroundStyle(file?.state == .verified ? Color.secondary : Color.orange)
             if let path = file?.url?.userVisiblePath {
-                Text(verbatim: path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(verbatim: path).font(.caption).foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle).textSelection(.enabled).help(Text(verbatim: path))
             }
         }
     }
@@ -321,7 +296,7 @@ struct ReaderPDFVersionsView: View {
     }
 
     private func loadHistory() async throws {
-        let loaded = try await library.pdfVersionHistory(for: book.generation)
+        let loaded = try await library.pdfVersionHistory(using: report)
         let previous: ReaderLibrary.PDFVersionHistory?
         if let scope = loaded.report.book.previousPDFOriginal {
             previous = try? await library.pdfVersionHistory(for: scope)
@@ -339,7 +314,7 @@ struct ReaderPDFVersionsView: View {
             _ = try await cloud.file(for: revision, library: library, account: account)
             let result = try await library.replacePDFOriginal(with: revision.id, in: book.generation)
             guard account == cloud.libraryRevision else { return }
-            replacement = result
+            replaced?(result)
             NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
             cloud.requestSync()
         }
@@ -355,7 +330,6 @@ struct ReaderPDFVersionsView: View {
 
     private func show(_ edition: ReaderDirectBook) {
         guard account == cloud.libraryRevision else { return }
-        dismiss()
         opened(edition)
     }
 

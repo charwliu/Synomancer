@@ -743,12 +743,14 @@ struct ReaderFileAvailabilityView: View {
     let scope: ReaderBookGeneration
     let account: UUID
     var inline = false
+    var pdfReplaced: ((ReaderLibrary.PDFOriginalReplacement) -> Void)? = nil
     var openReplacement: ((ReaderBook) -> Void)? = nil
     let openOriginal: (ReaderDirectBook) -> Void
     private let cloud = ReaderCloudController.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @State private var report: Report?
+    @State private var versionRefresh = UUID()
     @State private var alternatives = [ReaderLibrary.OfflineEdition]()
     @State private var changedBook: ReaderLibrary.ChangedBookPreview?
     @State private var registeredTitle: String?
@@ -792,6 +794,11 @@ struct ReaderFileAvailabilityView: View {
                     Text(verbatim: report.book.title).font(.headline)
                     ScrollView { fileDetails(report) }
                 }
+            }
+            if inline, let report, report.book.format == .pdf {
+                Divider()
+                ReaderPDFVersionsView(report: report, account: account, refreshID: versionRefresh,
+                                      opened: openOriginal, replaced: pdfReplaced)
             }
             if let registeredTitle {
                 Label("已登记新书《\(registeredTitle)》", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
@@ -965,6 +972,21 @@ struct ReaderFileAvailabilityView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(revision ? "所选修订" : "原件").font(.headline)
+                if inline, !revision, let report, report.book.format == .pdf {
+                    if report.book.pdfRevisionID == nil {
+                        Text("当前版本").font(.caption).foregroundStyle(.secondary)
+                    }
+                    if file.state == .verified && (report.ready || report.revision == nil) {
+                        Button("单独打开") {
+                            run {
+                                let original = try await ReaderLibrary.shared.openVerifiedOriginal(report)
+                                guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+                                openOriginal(original)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                }
                 Spacer()
                 Text(verbatim: !revision && file.state == .missing ? String(appLocalized: "找不到原件") : file.state.displayName)
                     .foregroundStyle(file.state == .verified ? Color.green : Color.orange)
@@ -1124,11 +1146,12 @@ struct ReaderFileAvailabilityView: View {
         let latest = try await ReaderLibrary.shared.fileAvailability(
             scope, search: search, reuseVerified: reuseVerified, searchMissingOriginal: inline
         )
-        let editions = latest.ready ? [] : try await ReaderLibrary.shared.offlineEditions(latest)
+        let editions = latest.ready || (inline && latest.book.format == .pdf) ? [] : try await ReaderLibrary.shared.offlineEditions(latest)
         try Task.checkCancellation()
         guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
         alternatives = editions
         report = latest
+        if inline && latest.book.format == .pdf { versionRefresh = UUID() }
         if previewUpdate, latest.original.state == .changed, latest.original.bindingKey != nil {
             let preview = try await ReaderLibrary.shared.previewChangedBook(latest, revision: false)
             try Task.checkCancellation()
