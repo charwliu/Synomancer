@@ -6885,12 +6885,73 @@ actor ReaderLibrary {
         return choices.sorted { $0.date > $1.date }
     }
 
-    func retirePDFRevision(_ id: String, in scope: ReaderBookGeneration) throws {
+    // Keep the record and binding intact so restoring the file from Trash repairs the revision.
+    @discardableResult
+    func trashPDFRevisionFile(_ copy: OfflineEdition, report: ReaderBookFolder.Availability) throws -> URL? {
+        try checkTarget(report.book, partition: report.partition)
+        let scope = report.book.generation
+        let database = try store()
+        guard let revision = try pdfRevision(copy.id, for: scope.bookID), revision.retired != true,
+              revision.file == copy.identity, report.book.pdfRevisionID != copy.id,
+              report.book.promotedPDFRevisionID != copy.id else { throw ReaderFailure.pdfRevisionChanged }
+        let ref = try revisionReference(copy.id, scope: scope)
+        let target = ExpectedFile(revision: copy.id, identity: copy.identity, format: .pdf,
+                                  managed: try revisionFile(for: copy.identity), reference: ref, cloud: false)
+        let (url, access) = try sourceURL(target)
+        defer { withExtendedLifetime(access) {} }
+        guard copy.url == url, !ReaderBookFolder.placeholder(url),
+              revision.folderBacked != true || ref != nil else { throw ReaderBookFolder.Failure.fileUnavailable }
+        if let ref {
+            let locations = try bookFolderLocations()
+            guard ref.path.hasPrefix(ReaderBookFolder.revisionFolder + "/"),
+                  ref.location == ReaderBookFolder.home || locations.contains(where: {
+                      $0.id == ref.location && $0.writable
+                  }) else { throw ReaderBookFolder.Failure.unavailable }
+        }
+        guard try !database.readingFileRevisions().contains(where: {
+            $0.kind == .pdfRevision && $0.id != copy.id && $0.fingerprint == copy.identity.fingerprint
+        }), try database.read(.book, id: copy.identity.fingerprint, as: ReaderBook.self) == nil else {
+            throw ReaderFailure.storage(String(appLocalized: "此文件由多个版本或原件共用，不能移到废纸篓。"))
+        }
+        guard try database.pendingPDFEdits(for: scope.bookID).isEmpty else { throw ReaderFailure.pdfEditPending }
+        try Task.checkCancellation()
+        var coordinationError: NSError?
+        var result: Result<URL?, Error>?
+        NSFileCoordinator().coordinate(writingItemAt: url, options: .forDeleting, error: &coordinationError) { file in
+            result = Result {
+                guard file.standardizedFileURL.resolvingSymlinksInPath() == url.standardizedFileURL.resolvingSymlinksInPath()
+                else { throw ReaderBookFolder.Failure.fileChanged }
+                let stamp = try FileStamp(file)
+                try Self.verifyBookFile(file, copy.identity)
+                guard try FileStamp(file) == stamp else { throw ReaderBookFolder.Failure.fileChanged }
+                try Task.checkCancellation()
+                var trashed: NSURL?
+                try FileManager.default.trashItem(at: file, resultingItemURL: &trashed)
+                return trashed as URL?
+            }
+        }
+        if let coordinationError { throw coordinationError }
+        guard let result else { throw ReaderBookFolder.Failure.fileUnavailable }
+        let destination = try result.get()
+        verifiedFiles[url] = nil
+        try? database.saveVerificationStamp(nil, for: url.path)
+        return destination
+    }
+
+    func retirePDFRevision(_ id: String, in scope: ReaderBookGeneration,
+                           revertingMissingCurrent report: ReaderBookFolder.Availability? = nil) throws {
         let database = try store()
         try database.transaction {
-            let book = try offlineBook(scope, partition: partitionRevision)
+            var book = try offlineBook(scope, partition: partitionRevision)
             guard let revision = try pdfRevision(id, for: book.id) else { throw ReaderFailure.missingBook }
-            guard book.pdfRevisionID != id else {
+            if let report {
+                try checkTarget(report.book, partition: report.partition)
+                guard report.book.generation == scope, book.pdfRevisionID == id,
+                      book.supersededByPDFOriginal == nil, report.original.state == .verified,
+                      report.revision?.state == .missing, revision.retired != true else {
+                    throw ReaderFailure.pdfRevisionChanged
+                }
+            } else if book.pdfRevisionID == id {
                 throw ReaderFailure.storage(String(appLocalized: "不能删除当前版本。"))
             }
             guard revision.retired != true else { return }
@@ -6898,6 +6959,22 @@ actor ReaderLibrary {
             guard !revisions.contains(where: { $0.parentID == id }),
                   try !database.pendingPDFEdits(for: book.id).contains(where: { $0.scope == scope && $0.parentID == id })
             else { throw ReaderFailure.storage(String(appLocalized: "此版本还有子修订。")) }
+            if let report {
+                // Recheck both files after confirmation. A download or a changed binding invalidates the action.
+                _ = try file(for: book)
+                var info = stat()
+                guard let target = try expectedFile(book, revision: true), !target.cloud,
+                      target.reference?.key == report.revision?.bindingKey,
+                      target.identity == revision.file, target.revision == id else { throw ReaderFailure.pdfRevisionChanged }
+                let (url, access) = try sourceURL(target)
+                defer { withExtendedLifetime(access) {} }
+                guard (report.revision?.url ?? target.managed) == url,
+                      lstat(url.path, &info) != 0, errno == ENOENT else { throw ReaderFailure.pdfRevisionChanged }
+                book.pdfRevisionID = nil
+                try database.save(book, kind: .book, id: book.id)
+            }
+            // Clear the selection inside this transaction before checking other references.
+            // A real citation or page dependency rolls the selection back with the deletion.
             let citationIDs = [id] + (revision.restoredCitationSources ?? []).compactMap(\.revision)
             let otherPages = Set(revisions.lazy.filter { $0.id != id }.flatMap(\.pages))
             let uniquePages = Set(revision.pages.filter { ReaderPDFAnchor.originalIndex(of: $0) == nil }).subtracting(otherPages)
@@ -7132,6 +7209,7 @@ actor ReaderLibrary {
         let report: ReaderBookFolder.Availability
         let revisions: [ReaderPDFRevision]
         let offlineCopies: [String: OfflineEdition]
+        let missingFiles: Set<String>
     }
 
     func pdfVersionHistory(for scope: ReaderBookGeneration) async throws -> PDFVersionHistory {
@@ -7145,13 +7223,19 @@ actor ReaderLibrary {
         let scope = report.book.generation
         let revisions = try pdfRevisions(for: scope.bookID)
         var copies: [String: OfflineEdition] = [:]
+        var missingFiles = Set<String>()
         for revision in revisions where revision.id != report.book.pdfRevisionID {
             try Task.checkCancellation()
             let candidate = ExpectedFile(revision: revision.id, identity: revision.file, format: .pdf,
                                          managed: try revisionFile(for: revision.file),
                                          reference: try revisionReference(revision.id, scope: scope), cloud: false)
-            guard let (url, _) = try? sourceURL(candidate), !ReaderBookFolder.placeholder(url),
-                  (try? verifyForReading(url, revision.file)) != nil else { continue }
+            guard let (url, _) = try? sourceURL(candidate) else { continue }
+            var info = stat()
+            if lstat(url.path, &info) != 0 && errno == ENOENT {
+                missingFiles.insert(revision.id)
+                continue
+            }
+            guard !ReaderBookFolder.placeholder(url), (try? verifyForReading(url, revision.file)) != nil else { continue }
             copies[revision.id] = .init(id: revision.id, date: revision.createdAt, format: .pdf,
                                          url: url, identity: revision.file)
         }
@@ -7159,7 +7243,7 @@ actor ReaderLibrary {
            let current = report.revision, current.state == .verified, let url = current.url {
             copies[id] = .init(id: id, date: revision.createdAt, format: .pdf, url: url, identity: revision.file)
         }
-        return .init(report: report, revisions: revisions, offlineCopies: copies)
+        return .init(report: report, revisions: revisions, offlineCopies: copies, missingFiles: missingFiles)
     }
 
     func openOfflineEdition(_ item: OfflineEdition, report: ReaderBookFolder.Availability,

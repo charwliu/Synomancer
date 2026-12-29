@@ -43794,6 +43794,52 @@ struct ReaderLibraryTests {
         }
         let replicaBytes = try Data(contentsOf: replicaCitation.file)
         precondition(replicaBytes == archivedBytes && !replicaCitation.edition.isCurrent)
+        let missingLibrary = ReaderLibrary(root: root.appending(path: "MissingRevision"))
+        let source = try await missingLibrary.importBook(from: originalURL)
+        let missing = try await missingLibrary.savePDFRevision(from: leafURL, bookID: source.id, expectedParent: nil,
+                                                               pages: ReaderPDFAnchor.originalPages(count: 4))
+        let file = try await missingLibrary.file(for: missing)
+        let currentHistory = try await missingLibrary.pdfVersionHistory(for: source.generation)
+        let copy = try expect(currentHistory.offlineCopies[missing.id])
+        do {
+            try await missingLibrary.trashPDFRevisionFile(copy, report: currentHistory.report)
+            preconditionFailure("Trashed the current revision")
+        } catch ReaderFailure.pdfRevisionChanged {}
+        try await missingLibrary.choosePDFRevision(nil, for: source.id, expected: missing.id)
+        let past = try await missingLibrary.pdfVersionHistory(for: source.generation)
+        let trashed = try expect(try await missingLibrary.trashPDFRevisionFile(copy, report: past.report))
+        let afterTrash = try await missingLibrary.pdfVersionHistory(for: source.generation)
+        precondition(afterTrash.missingFiles.contains(missing.id) && afterTrash.revisions.first?.id == missing.id)
+        try files.moveItem(at: trashed, to: file)
+        try await missingLibrary.choosePDFRevision(missing.id, for: source.id, expected: nil)
+        print("PASS Trash and restore a historical PDF without deleting its record")
+        try files.removeItem(at: file)
+        let report = try await missingLibrary.fileAvailability(source.generation)
+        precondition(report.revision?.state == .missing && report.original.state == .verified)
+        try files.copyItem(at: leafURL, to: file)
+        do {
+            try await missingLibrary.retirePDFRevision(missing.id, in: source.generation, revertingMissingCurrent: report)
+            preconditionFailure("Deleted a revision restored during confirmation")
+        } catch ReaderFailure.pdfRevisionChanged {}
+        let preserved = try await missingLibrary.readingState(for: source.id)
+        precondition(preserved?.book.pdfRevisionID == missing.id)
+        try files.removeItem(at: file)
+        try await missingLibrary.retirePDFRevision(missing.id, in: source.generation, revertingMissingCurrent: report)
+        let reverted = try await missingLibrary.pdfVersionHistory(for: source.generation)
+        precondition(reverted.report.ready && reverted.report.book.pdfRevisionID == nil && reverted.revisions.isEmpty)
+        let shared = try await missingLibrary.savePDFRevision(from: revised, bookID: source.id, expectedParent: nil,
+                                                              pages: [pages[2], pages[0]])
+        _ = try await missingLibrary.savePDFRevision(from: revised, bookID: source.id, expectedParent: shared.id,
+                                                     pages: [pages[2], pages[0]])
+        let sharedHistory = try await missingLibrary.pdfVersionHistory(for: source.generation)
+        let sharedCopy = try expect(sharedHistory.offlineCopies[shared.id])
+        do {
+            try await missingLibrary.trashPDFRevisionFile(sharedCopy, report: sharedHistory.report)
+            preconditionFailure("Trashed a file shared by two revisions")
+        } catch ReaderFailure.storage {}
+        precondition(files.fileExists(atPath: sharedCopy.url.path))
+        print("PASS shared revision file protection")
+        print("PASS guarded missing revision retirement and original selection")
         print("PASS temporary PDF shelves: promotion, stable page migration, exact archived citations, guarded deletion and stale sync replay")
     }
 

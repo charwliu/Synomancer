@@ -798,7 +798,9 @@ struct ReaderFileAvailabilityView: View {
             if inline, let report, report.book.format == .pdf {
                 Divider()
                 ReaderPDFVersionsView(report: report, account: account, refreshID: versionRefresh,
-                                      opened: openOriginal, replaced: pdfReplaced)
+                                      opened: openOriginal, selectRevision: { selectPDFRevision($0, report: report) },
+                                      replaced: pdfReplaced)
+                    .disabled(work != nil)
             }
             if let registeredTitle {
                 Label("已登记新书《\(registeredTitle)》", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
@@ -968,6 +970,21 @@ struct ReaderFileAvailabilityView: View {
         }
     }
 
+    private func selectPDFRevision(_ id: String?, report: Report) {
+        run {
+            let library = ReaderLibrary.shared
+            if id == nil { _ = try await library.file(for: report.book) }
+            try Task.checkCancellation()
+            guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            try await library.choosePDFRevision(id, for: scope.bookID, expected: report.book.pdfRevisionID,
+                                                expectedGeneration: scope.number)
+            NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+            NotificationCenter.default.post(name: .readerPDFEditsChanged, object: scope.bookID)
+            cloud.requestSync()
+            try await refresh(reuseVerified: true)
+        }
+    }
+
     private func fileSummary(_ file: Report.File, revision: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -975,6 +992,9 @@ struct ReaderFileAvailabilityView: View {
                 if inline, !revision, let report, report.book.format == .pdf {
                     if report.book.pdfRevisionID == nil {
                         Text("当前版本").font(.caption).foregroundStyle(.secondary)
+                    } else if file.state == .verified {
+                        Button("设为当前版本") { selectPDFRevision(nil, report: report) }
+                            .buttonStyle(.borderless)
                     }
                     if file.state == .verified && (report.ready || report.revision == nil) {
                         Button("单独打开") {
@@ -996,25 +1016,9 @@ struct ReaderFileAvailabilityView: View {
             }
             if let url = file.url {
                 HStack(alignment: .lastTextBaseline, spacing: 4) {
-                    let path = url.userVisiblePath
-                    Text(verbatim: path)
-                        .font(.caption)
-                        .lineLimit(revision ? nil : 1)
-                        .truncationMode(.middle)
-                        .textSelection(.enabled)
-                        .help(Text(verbatim: path))
+                    ReaderBookFilePath(url: url, state: file.state)
                     #if os(macOS)
-                    if showsLocateIcon(file, revision: revision) {
-                        locateOriginalIcon
-                    } else if !revision, url.isFileURL, file.state == .verified || file.state == .changed || file.state == .download {
-                        Button("Show in Finder", systemImage: "arrow.right.circle.fill") {
-                            NSWorkspace.shared.activateFileViewerSelecting([url])
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
-                        .help("Show in Finder")
-                    }
+                    if showsLocateIcon(file, revision: revision) { locateOriginalIcon }
                     #endif
                 }
             }

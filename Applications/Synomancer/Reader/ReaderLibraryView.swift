@@ -1747,6 +1747,7 @@ struct ReaderLibraryView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityIdentifier("LibraryBookInspector")
+        .modifier(ReaderRevisionTapScope())
         .simultaneousGesture(SpatialTapGesture(coordinateSpace: .global).onEnded { tap in
             if let book, editingDetails == book.generation, !metadataFrame.contains(tap.location) {
                 saveMetadata(book)

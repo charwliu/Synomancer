@@ -34833,6 +34833,246 @@
         }
       }
     },
+    "保留修订文件。删除记录会同步到其他设备。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The revision file will be kept. Deleting the record will sync to other devices."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保留修订文件。删除记录会同步到其他设备。"
+          }
+        }
+      }
+    },
+    "保留修订记录。此文件可能是唯一副本，移动同步目录中的文件可能影响其他设备。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The revision record will be kept. This may be the only copy. Moving a file in a synced folder may affect other devices."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保留修订记录。此文件可能是唯一副本，移动同步目录中的文件可能影响其他设备。"
+          }
+        }
+      }
+    },
+    "将修订文件移到废纸篓？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move revision file to Trash?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将修订文件移到废纸篓？"
+          }
+        }
+      }
+    },
+    "切回原件并删除修订记录？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch to the original and delete the revision record?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切回原件并删除修订记录？"
+          }
+        }
+      }
+    },
+    "切回原件并删除修订记录" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch to Original and Delete Record"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切回原件并删除修订记录"
+          }
+        }
+      }
+    },
+    "切回原件并删除修订记录…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Switch to Original and Delete Record…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "切回原件并删除修订记录…"
+          }
+        }
+      }
+    },
+    "删除修订记录？" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete revision record?"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除修订记录？"
+          }
+        }
+      }
+    },
+    "删除修订记录" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete Revision Record"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除修订记录"
+          }
+        }
+      }
+    },
+    "删除修订记录…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Delete Revision Record…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除修订记录…"
+          }
+        }
+      }
+    },
+    "仅将修订文件移到废纸篓…" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move Only the Revision File to Trash…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅将修订文件移到废纸篓…"
+          }
+        }
+      }
+    },
+    "此文件由多个版本或原件共用，不能移到废纸篓。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This file is shared with another revision or original and can’t be moved to Trash."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此文件由多个版本或原件共用，不能移到废纸篓。"
+          }
+        }
+      }
+    },
+    "修订文件已丢失。将切回已核验的原件，删除修订记录并同步到其他设备。" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The revision file is missing. The verified original will be selected and the revision record deleted across devices."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "修订文件已丢失。将切回已核验的原件，删除修订记录并同步到其他设备。"
+          }
+        }
+      }
+    },
+    "移到废纸篓" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Move to Trash"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移到废纸篓"
+          }
+        }
+      }
+    },
+    "文件不在本机" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "File not on this device"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "文件不在本机"
+          }
+        }
+      }
+    },
+    "设为当前版本" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set as Current Version"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设为当前版本"
+          }
+        }
+      }
+    },
     "删除记录" : {
       "localizations" : {
         "en" : {
