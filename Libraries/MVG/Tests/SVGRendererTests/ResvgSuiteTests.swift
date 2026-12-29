@@ -1950,6 +1950,7 @@ extension ResvgSuiteTests {
         let root: URL
         let cases, resources: [String]
         let fonts: [URL]
+        let localFaces: [String]?
     }
 
     private func w3cResult(_ result: Result, diagnostics: [String: Double] = [:]) throws {
@@ -2521,7 +2522,7 @@ extension ResvgSuiteTests {
         }
     }
 
-    private func checkW3CText(_ scene: SVGScene, name: String) throws {
+    private func checkW3CText(_ scene: SVGScene, name: String, suite: W3CSelection) throws {
         var samples: [TextSample] = []
         var faces: [FontID: String] = [:]
         for command in scene.commands {
@@ -2660,14 +2661,36 @@ extension ResvgSuiteTests {
             }
         }
         if name == "text-fonts-01-t.svg" {
-            // The paired family lists and generic names share size and advances,
-            // including the final two CJK fallback glyphs.
+            // In the pinned profile the two lists resolve identically. With
+            // named faces, check Latin positions against direct HB shaping.
+            let named = [80.0: ("Georgia.ttf", "Georgia", "A serifed face "),
+                         160.0: ("Arial.ttf", "Arial", "A sans-serif face "),
+                         240.0: ("Courier New.ttf", "Courier New", "A mono (iW) face ")]
             for y in [80.0, 160, 240] {
                 let listed = samples.filter { $0.y == y }
                 let generic = samples.filter { $0.y == y - 30 }
                 XCTAssertEqual(listed.first?.x, 20)
                 XCTAssertEqual(generic.first?.x, 40)
                 XCTAssertEqual(listed.count, generic.count)
+                let (file, family, latin) = try XCTUnwrap(named[y])
+                if suite.localFaces?.contains(file) == true {
+                    let fonts = try HBFonts(files: suite.fonts)
+                    let range = try TextIndexMap(latin).range(0..<latin.count, in: .unicodeScalar)
+                    let request = try FontRequest(descriptor: FontDescriptor(families: [family]),
+                        size: 24, style: .normal, language: nil, script: nil,
+                        features: FontFeatures([:]), orientation: .horizontal)
+                    let glyphs = try fonts.shape(range, request: request).runs.flatMap(\.glyphs)
+                    XCTAssertEqual(glyphs.count, listed.count - 2)
+                    for (sample, glyph) in zip(listed, glyphs) {
+                        XCTAssertTrue(sample.face.split(separator: "|").contains(Substring(family.lowercased())))
+                        XCTAssertEqual(sample.size, 24)
+                        XCTAssertEqual(sample.glyph, glyph.id.value)
+                        XCTAssertEqual(sample.dx, glyph.advance.x, accuracy: 1e-7)
+                        XCTAssertEqual(sample.x, 20 + glyph.position.x, accuracy: 1e-7)
+                    }
+                    XCTAssertEqual(listed.suffix(2).map(\.glyph), generic.suffix(2).map(\.glyph))
+                    continue
+                }
                 for (a, b) in zip(listed, generic) {
                     XCTAssertEqual(a.size, 24)
                     XCTAssertEqual(b.size, 24)
@@ -2779,7 +2802,7 @@ extension ResvgSuiteTests {
         return Data(xml.utf8)
     }
 
-    private func positioningControl(_ data: Data, name: String) throws -> Data? {
+    private func positioningControl(_ data: Data, name: String, suite: W3CSelection) throws -> Data? {
         switch name {
         case "text-intro-02-b.svg", "text-intro-05-t.svg", "text-intro-09-b.svg":
             // Anchor at the midpoint using the fixed test fonts' advance sums.
@@ -2787,7 +2810,20 @@ extension ResvgSuiteTests {
             var xml = String(decoding: data, as: UTF8.self)
             let arabic = name == "text-intro-05-t.svg"
             // Forced RTL changes the Latin pair advances on the second row.
-            let widths = name == "text-intro-02-b.svg" ? (424.765125, 423.517078125) : (447.462, 446.562)
+            var widths = name == "text-intro-02-b.svg" ? (424.765125, 423.517078125) : (447.462, 446.562)
+            if name == "text-intro-02-b.svg", suite.localFaces?.contains("Arial Unicode.ttf") == true {
+                let phrase = "Text \"אני יכול לאכול זכוכית וזה לא מזיק לי\" is in Hebrew"
+                let input = try TextIndexMap(phrase).range(0..<phrase.unicodeScalars.count, in: .unicodeScalar)
+                let fonts = try HBFonts(files: suite.fonts)
+                let request = try FontRequest(descriptor: FontDescriptor(families: ["Arial Unicode MS"]),
+                    size: 18, style: .normal, language: nil, script: nil,
+                    features: FontFeatures([:]), orientation: .horizontal)
+                func width(_ override: Bool) throws -> Double {
+                    try fonts.shape(input, request: request, direction: .rightToLeft, overrideDirection: override)
+                        .runs.flatMap(\.glyphs).reduce(0.0) { $0 + $1.advance.x }
+                }
+                widths = (try width(true), try width(false))
+            }
             let rows = arabic ? [80, 160, 240] : [180, 280]
             for y in rows {
                 let advance = y == 160 ? 417.287109375 : 347.7392578125
@@ -3066,7 +3102,7 @@ extension ResvgSuiteTests {
             if markCases.contains(name) { _ = try markReference(scene, name: name) }
             if name == "text-deco-01-b.svg" { checkDecorationScene(scene) }
             if name == "text-text-08-b.svg" { try checkTextOpacityScene(scene) }
-            if name.hasPrefix("text-") { try checkW3CText(scene, name: name) }
+            if name.hasPrefix("text-") { try checkW3CText(scene, name: name, suite: suite) }
             if name == "shapes-polyline-02-t.svg" || name == "shapes-polygon-02-t.svg" {
                 // Each fixture supplies its own six equivalent M/L paths.
                 func outlines(width: Double) -> [[PathElement2D]] {
@@ -3138,7 +3174,7 @@ extension ResvgSuiteTests {
             if name == "text-text-08-b.svg" {
                 try await checkTextOpacityPixels(bytes, scene: scene, text: text, renderer: renderer)
             }
-            if let xml = try positioningControl(data, name: name) {
+            if let xml = try positioningControl(data, name: name, suite: suite) {
                 let control = try SVGDocument(data: xml, source: source, limits: SVGLimits())
                     .scene(viewport: .init(width: Double(w), height: Double(h)), resources: resources,
                            text: text, preferredLanguages: ["en"])
@@ -3187,6 +3223,13 @@ extension ResvgSuiteTests {
             }
             let result = try compare(bytes, reference: reference, name: name, backend: "metal", filterAlphaProbes: [])
             let pixels = reference.data!.assumingMemoryBound(to: UInt8.self)
+            if let directory = ProcessInfo.processInfo.environment["MVG_W3C_PIXELS"] {
+                let root = URL(fileURLWithPath: directory, isDirectory: true)
+                let stem = URL(fileURLWithPath: name).lastPathComponent
+                try Data(bytes).write(to: root.appendingPathComponent(stem + ".metal.rgba"))
+                try Data(bytes: pixels, count: bytes.count).write(to: root.appendingPathComponent(stem + ".reference.rgba"))
+                try Data(nearText.map { $0 ? 1 : 0 }).write(to: root.appendingPathComponent(stem + ".near"))
+            }
             var alpha = 0, body = 0, near = 0, total = 0
             for p in nearText.indices {
                 let i = p * 4

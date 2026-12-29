@@ -8,6 +8,27 @@ RUNNER = runpy.run_path(str(Path(__file__).with_name("run-w3c-svg.py")))
 
 
 class W3CStaticTests(unittest.TestCase):
+    def test_requested_fonts_are_available_named_files_only(self):
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            supplemental = root / "Supplemental"
+            supplemental.mkdir()
+            select = RUNNER["requested_fonts"]
+            self.assertEqual(select(root), [])
+            for name in ["Impact.ttf", "Arial Bold.ttf", "Other.ttf", "Arial Narrow.ttf"]:
+                (supplemental / name).touch()
+            (root / "ArialHB.ttc").touch()
+            self.assertEqual([p.name for p in select(root)], ["Arial Bold.ttf", "Impact.ttf", "ArialHB.ttc"])
+    def test_font_review_covers_known_differences(self):
+        folder = Path(__file__).parent
+        notes = json.loads((folder / "w3c-svg11-font-review.json").read_text())
+        baseline = json.loads((folder / "w3c-svg11-baseline.json").read_text())
+        self.assertEqual(len(notes), 68)
+        self.assertTrue(all(note.strip() for note in notes.values()))
+        self.assertTrue(set(baseline["difference"]).issubset(notes))
+        self.assertLessEqual(set(notes), set(baseline["match"]) | set(baseline["difference"]))
+
     def test_selection(self):
         exclude = RUNNER["exclude"]
         self.assertIsNone(exclude("shapes-rect-01-t.svg", b"<defs><font-face/></defs><!-- <set/> -->"))

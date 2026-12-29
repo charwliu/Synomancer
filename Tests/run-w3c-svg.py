@@ -269,11 +269,24 @@ def report(folder, cases, rows):
         raise SystemExit(f"W3C status regressions: {failures}")
 
 
+def requested_fonts(directory=Path("/System/Library/Fonts")):
+    """Add locally available named families after the pinned fallback set."""
+    names = ["Arial", "Courier New", "Georgia", "Times New Roman", "Verdana"]
+    files = [name + suffix + ".ttf" for name in names for suffix in ("", " Bold", " Italic", " Bold Italic")]
+    files += ["Arial Unicode.ttf", "Impact.ttf", "Tahoma.ttf", "Tahoma Bold.ttf"]
+    candidates = [directory / "Supplemental" / name for name in sorted(files)]
+    candidates.append(directory / "ArialHB.ttc")
+    return [p for p in candidates if p.is_file()]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--fetch", action="store_true")
     parser.add_argument("--ipad", metavar="SIMULATOR_UDID")
     parser.add_argument("--inventory", action="store_true")
+    parser.add_argument("--fonts", choices=("requested", "pinned"), default="requested",
+                        help="Add local W3C named faces or reproduce the original pinned font set")
+    parser.add_argument("--pixels", action="store_true", help="Save premultiplied RGBA and text proximity masks")
     parser.add_argument("--skip-build", action="store_true")
     parser.add_argument("--scene-only", action="store_true",
                         help="Check scene construction and geometry without running the Metal comparison")
@@ -283,9 +296,21 @@ def main():
     BUILD.mkdir(exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix=f"w3c11-{platform}-", dir=BUILD))
     manifest, cases = prepare(folder, args.fetch)
+    extra = requested_fonts() if args.fonts == "requested" else []
+    selection = json.loads(manifest.read_text())
+    selection["fonts"].extend(f.as_uri() for f in extra)
+    selection["localFaces"] = [f.name for f in extra]
+    manifest.write_text(json.dumps(selection))
+    (folder / "font-hashes.json").write_text(json.dumps(
+        {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in extra}, indent=2))
+    print("font profile", args.fonts, selection["localFaces"], flush=True)
     if args.inventory:
         return
     env = os.environ.copy()
+    if args.pixels:
+        pixels = folder / "pixels"
+        pixels.mkdir()
+        env[("TEST_RUNNER_" if args.ipad else "") + "MVG_W3C_PIXELS"] = str(pixels)
     env[("TEST_RUNNER_" if args.ipad else "") + "MVG_W3C_MANIFEST"] = str(manifest)
     if args.ipad:
         cmd = ["xcodebuild", "-scheme", "MVG-Package", "-configuration", "Release", "ENABLE_TESTABILITY=YES",
