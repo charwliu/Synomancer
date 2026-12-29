@@ -837,6 +837,58 @@ final class ComparisonTests: XCTestCase {
         }
     }
 
+    // Build the control without SVG parsing, CSS, font measurement or SVGRecorder.
+    func testExplicitStrokeMetalCoverage() async throws {
+        let bounds = Rect2D(x: 0, y: 0, width: 80, height: 64)
+        let resources = try ResourceTable(scope: .zero, images: [], fonts: nil, maxImageBytes: 0)
+        let recorder = try MVGRecorder(bounds: bounds, resources: resources)
+        let paint = try GraphicsCore.Paint(fill: nil, stroke: .solid(SRGBA(1, 0, 0)), style: .init(width: 8))
+        for y in [8.0, 24, 40, 56] {
+            try recorder.draw(path: [.move(.init(x: 0, y: y)), .line(.init(x: 80, y: y))], paint: paint)
+        }
+        let renderer = try MVGRenderer()
+        let compiled = try await renderer.compile(recorder.finish())
+        for region in try [PixelRegion(x: 0, y: 0, width: 80, height: 64),
+                           PixelRegion(x: 13, y: 7, width: 43, height: 49)] {
+            let tile = try await renderer.render(compiled, request: RenderRequest(pageToPixels: .identity, region: region))
+            var bgra = [UInt8](repeating: 0, count: region.width * region.height * 4)
+            bgra.withUnsafeMutableBytes {
+                tile.texture.getBytes($0.baseAddress!, bytesPerRow: region.width * 4,
+                    from: MTLRegionMake2D(0, 0, region.width, region.height), mipmapLevel: 0)
+            }
+            for y in 0..<region.height {
+                let v: UInt8 = (4..<12).contains((region.y + y) % 16) ? 255 : 0
+                let start = y * region.width * 4
+                let expected = Array(repeating: [0, 0, v, v], count: region.width).joined()
+                XCTAssertTrue(bgra[start..<(start + region.width * 4)].elementsEqual(expected), "row \(region.y + y)")
+            }
+        }
+    }
+
+    func testMetricStrokeEndToEnd() async throws {
+        // With no font provider, horizontal ex and ch fall back to half an em.
+        let doc = try SVGDocument(data: Data("""
+        <svg width="80" height="64" font-size="16" stroke="red">
+          <g stroke-width="1ex"><path d="M0 8H80" font-size="24"/></g>
+          <path d="M0 24H80" style="stroke-width:1ch"/>
+          <path d="M0 40H80" stroke-width="calc(0.5ex + 0.25em)"/>
+          <path d="M0 56H80" stroke-width="8" style="stroke-width:-1ex"/>
+        </svg>
+        """.utf8), source: "metrics.svg", limits: SVGLimits())
+        let drawing = try doc.scene()
+        let widths = drawing.commands.compactMap { command -> Double? in
+            guard case let .path(_, paint, _) = command else { return nil }
+            return paint.style?.width
+        }
+        XCTAssertEqual(widths, [8, 8, 8, 8])
+        let pixels = try await compare(drawing, label: "metric strokes")
+        for y in 0..<64 {
+            let v: UInt8 = (4..<12).contains(y % 16) ? 255 : 0
+            let expected = Array(repeating: [v, 0, 0, v], count: 80).joined()
+            XCTAssertTrue(pixels[(y * 320)..<((y + 1) * 320)].elementsEqual(expected), "row \(y)")
+        }
+    }
+
     func testNestedStrokeViewportUnits() async throws {
         // The CSS viewport is 200 x 100. The nested normalized diagonal is 50,
         // and each local unit spans two device pixels.

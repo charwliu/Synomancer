@@ -1961,6 +1961,58 @@ extension ResvgSuiteTests {
         FileHandle.standardOutput.write(line)
     }
 
+    // These assertions read authored scene data before recording or rasterization.
+    private func checkW3CLineScene(_ scene: SVGScene) {
+        let strokes = scene.commands.compactMap { command -> [PathElement2D]? in
+            guard case let .path(path, paint, _) = command, paint.style?.width == 3 else { return nil }
+            return path
+        }
+        for (x, y, vertical) in [(20, 20, false), (20, 40, false), (120, 20, true),
+                                  (140, 20, true), (220, 20, false), (220, 40, false)] {
+            func point(_ t: Int) -> Point2D {
+                Point2D(x: Double(x + (vertical ? 0 : t)), y: Double(y + (vertical ? t : 0)))
+            }
+            let path: [PathElement2D] = [.move(point(0)), .line(point(20)), .line(point(40))]
+            XCTAssertEqual(strokes.filter { $0 == path }.count, 2, "SVG line scene \(x),\(y)")
+        }
+    }
+
+    // The selector test specifies the same six colors in each of three rows.
+    private var selectorColors: [[UInt8]] {
+        [[0, 0, 255, 255], [0, 128, 0, 255], [255, 165, 0, 255],
+         [255, 215, 0, 255], [128, 0, 128, 255], [192, 192, 192, 255]]
+    }
+
+    private func checkW3CSelectorScene(_ scene: SVGScene) {
+        var stack: [String] = []
+        var fills: [String: SIMD4<Double>] = [:]
+        for command in scene.commands {
+            switch command {
+            case .push(let instance, _): stack.append(instance.node)
+            case .pop: stack.removeLast()
+            case .path(_, let paint, _):
+                if let id = stack.last, case .color(let color) = paint.fill { fills[id] = color.channels }
+            default: break
+            }
+        }
+        for row in 1...3 {
+            for (col, letter) in "ABCDEF".enumerated() {
+                let id = "\(letter)\(row)"
+                XCTAssertEqual(fills[id], SIMD4<Double>(selectorColors[col].map { Double($0) / 255 }), "SVG selector \(id)")
+            }
+        }
+    }
+
+    private func checkW3CSelectorPixels(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected selector size") }
+        for row in 0..<3 {
+            for (col, color) in selectorColors.enumerated() {
+                let i = 4 * ((103 + 70 * row) * 480 + 63 + 70 * col)
+                XCTAssertEqual(Array(pixels[i..<(i + 4)]), color, "Metal selector \(col),\(row)")
+            }
+        }
+    }
+
     // Additional checks only. The unmodified full PNG comparison still includes
     // the overlay and labels, and uses the same acceptance thresholds.
     private func checkW3CStrokeWidths(_ pixels: [UInt8]) {
@@ -2387,7 +2439,7 @@ extension ResvgSuiteTests {
         }
     }
 
-    func testW3CStaticImages() async throws {
+    private func w3cInputs() throws -> (W3CSelection, [String: SVGResource], SVGHarfBuzzProvider) {
         guard let path = ProcessInfo.processInfo.environment["MVG_W3C_MANIFEST"] else {
             throw XCTSkip("External W3C suite requires Tests/run-w3c-svg.py")
         }
@@ -2398,6 +2450,53 @@ extension ResvgSuiteTests {
         let text = try SVGHarfBuzzProvider(fontFiles: suite.fonts, genericFamilies: [
             "serif": "Noto Serif", "sans-serif": "Noto Sans", "monospace": "Noto Mono", "system-ui": "Noto Sans"
         ])
+        return (suite, resources, text)
+    }
+
+    // Independent CPU gate. No PNG read, SVGRecorder or Metal device.
+    func testW3CScenes() throws {
+        let (suite, resources, text) = try w3cInputs()
+        for name in suite.cases {
+            let source = "svg/" + name
+            let scene: SVGScene
+            do {
+                let data = try Data(contentsOf: suite.root.appendingPathComponent(source))
+                let document = try SVGDocument(data: data, source: source, limits: SVGLimits())
+                scene = try document.scene(viewport: .init(width: 480, height: 360),
+                    resources: resources, text: text, preferredLanguages: ["en"])
+            } catch {
+                XCTFail("SVG scene \(name) failed: \(error)")
+                continue
+            }
+            XCTAssertFalse(scene.commands.isEmpty, name)
+            if name == "shapes-polyline-02-t.svg" || name == "shapes-polygon-02-t.svg" {
+                // Each fixture supplies its own six equivalent M/L paths.
+                func outlines(width: Double) -> [[PathElement2D]] {
+                    scene.commands.compactMap { command in
+                        guard case let .path(path, paint, _) = command, paint.style?.width == width else { return nil }
+                        return path
+                    }
+                }
+                let shapes = outlines(width: 8)
+                XCTAssertEqual(shapes.count, 6, name)
+                XCTAssertEqual(shapes, outlines(width: 3), name)
+            }
+            if name == "struct-cond-03-t.svg" {
+                // This static renderer supports BasicText but does not implement the SVG DOM.
+                let fills = scene.commands.compactMap { command -> SIMD4<Double>? in
+                    guard case let .path(_, paint, _) = command, case .color(let c) = paint.fill else { return nil }
+                    return c.channels
+                }
+                XCTAssertEqual(Array(fills.prefix(2)), [SIMD4(0, 1, 0, 1), SIMD4(0, 1, 0, 1)], "SVG switch branches")
+            }
+            if name == "paths-data-19-f.svg" { checkW3CLineScene(scene) }
+            if name == "styling-css-04-f.svg" { checkW3CSelectorScene(scene) }
+            print("W3C_SCENE " + name)
+        }
+    }
+
+    func testW3CStaticImages() async throws {
+        let (suite, resources, text) = try w3cInputs()
         let renderer = try MVGRenderer()
         for name in suite.cases {
             try Task.checkCancellation()
@@ -2439,6 +2538,14 @@ extension ResvgSuiteTests {
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
             if name == "paths-data-19-f.svg" { checkW3CStrokeWidths(bytes) }
+            if name == "styling-css-04-f.svg" { checkW3CSelectorPixels(bytes) }
+            if name == "struct-cond-03-t.svg" {
+                guard bytes.count == 480 * 360 * 4 else { return XCTFail("unexpected switch size") }
+                for y in [50, 190] {
+                    let i = (y * 480 + 60) * 4
+                    XCTAssertEqual(Array(bytes[i..<(i + 4)]), [0, 255, 0, 255], "Metal switch branch")
+                }
+            }
             if name == "painting-stroke-06-t.svg" { checkW3CDashCoverage(bytes) }
             if name == "filters-light-02-f.svg" { checkW3CDistantLights(bytes) }
             if name == "filters-turb-01-f.svg" { checkW3CTurbulenceOctaves(bytes) }

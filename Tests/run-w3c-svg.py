@@ -21,7 +21,7 @@ URL = "https://www.w3.org/Graphics/SVG/Test/20110816/archives/" + ARCHIVE.name
 SHA = "b5f46cca1ad79b670f9179770b2366c57efd5c671d084144090feab4b7ff1030"
 FONTS = BUILD / "resvg-test-suite"
 REV = "d8e064337faf01bc5a9579187a56dbdbe3eacc72"
-TEST = "ResvgSuiteTests/testW3CStaticImages"
+TESTS = ["ResvgSuiteTests/testW3CScenes", "ResvgSuiteTests/testW3CStaticImages"]
 
 
 def exclude(name, data):
@@ -132,6 +132,59 @@ def classify(row):
     }.get(name.split("-")[0], "structure-resource")
 
 
+# Each entry describes a probe's scope, never a whole-image exemption.
+SCENE_PROBES = {
+    "shapes-polyline-02-t": "six equivalent open paths",
+    "shapes-polygon-02-t": "six equivalent closed paths",
+    "paths-data-19-f": "six paired centerlines and widths",
+    "struct-cond-03-t": "SVGDOM and BasicText branches",
+    "styling-css-04-f": "18 cascaded cell colors",
+}
+PIXEL_PROBES = {
+    "paths-data-19-f": "paired stroke coverage",
+    "struct-cond-03-t": "two branch interiors",
+    "styling-css-04-f": "18 cell centers",
+    "painting-stroke-06-t": "dash intervals",
+    "filters-blend-01-b": "blend bands",
+    "filters-color-01-b": "matrix bands",
+    "filters-composite-02-b": "Porter-Duff",
+    "filters-composite-03-f": "arithmetic",
+    "filters-comptran-01-b": "transfer",
+    "filters-displace-01-f": "checker displacement",
+    "filters-light-02-f": "distant lighting",
+    "filters-morph-01-f": "morphology",
+    "filters-turb-01-f": "octaves",
+    "filters-turb-02-f": "seeds",
+}
+
+
+def difference_evidence(rows):
+    """Report diagnostic signals separately from scene and pixel probe coverage."""
+    evidence = []
+    for row in rows:
+        if row["status"] != "difference":
+            continue
+        key = Path(row["name"]).stem
+        lead = classify(row)
+        if key == "struct-cond-03-t":
+            lead = "profile-branch"
+        elif key.startswith("text-") and lead != "matte":
+            if key.startswith(("text-fonts-", "text-intro-", "text-altglyph-")):
+                lead = "font-selection-shaping"
+            elif key.startswith(("text-deco-", "text-text-03-", "text-text-08-")):
+                lead = "text-decoration-opacity"
+            else:
+                lead = "text-position-spacing"
+        evidence.append({
+            "name": row["name"], "lead": lead,
+            "sceneProbe": SCENE_PROBES.get(key), "pixelProbe": PIXEL_PROBES.get(key),
+            "alphaMean": row["alphaMean"], "mean": row["mean"],
+            "meanOnWhite": row["meanOnWhite"], "outliers": row["outliers"],
+            "outlierShareNearText": row.get("outlierShareNearText"),
+        })
+    return sorted(evidence, key=lambda item: item["name"])
+
+
 def check_baseline(cases, rows, baseline):
     expected = {name: status for status, names in baseline.items() for name in names}
     if Counter(name for names in baseline.values() for name in names) != Counter(cases):
@@ -151,6 +204,9 @@ def report(folder, cases, rows):
     print("metal", Counter(r["status"] for r in rows), Counter(r["triage"] for r in rows))
     baseline = json.loads(Path(__file__).with_name("w3c-svg11-baseline.json").read_text())
     failures = check_baseline(cases, rows, baseline)
+    evidence = difference_evidence(rows)
+    (folder / "differences.json").write_text(json.dumps(evidence, indent=2))
+    print("difference leads", Counter(item["lead"] for item in evidence))
     if failures:
         raise SystemExit(f"W3C status regressions: {failures}")
 
@@ -161,7 +217,10 @@ def main():
     parser.add_argument("--ipad", metavar="SIMULATOR_UDID")
     parser.add_argument("--inventory", action="store_true")
     parser.add_argument("--skip-build", action="store_true")
+    parser.add_argument("--scene-only", action="store_true",
+                        help="Check scene construction and geometry without running the Metal comparison")
     args = parser.parse_args()
+    tests = TESTS[:1] if args.scene_only else TESTS
     platform = "ipad" if args.ipad else "mac"
     BUILD.mkdir(exist_ok=True)
     folder = Path(tempfile.mkdtemp(prefix=f"w3c11-{platform}-", dir=BUILD))
@@ -174,18 +233,28 @@ def main():
         cmd = ["xcodebuild", "-scheme", "MVG-Package", "-configuration", "Release", "ENABLE_TESTABILITY=YES",
                "-destination", f"platform=iOS Simulator,id={args.ipad}", "-derivedDataPath",
                str(BUILD / "DerivedData/MVGResvg"), "-jobs", "6", "test-without-building" if args.skip_build else "test",
-               "-only-testing:SVGRendererTests/" + TEST]
+               *("-only-testing:SVGRendererTests/" + test for test in tests)]
     else:
         cmd = ["swift", "test", "--scratch-path", str(BUILD / "MVGResvg"), "-c", "release",
-               "--filter", TEST] + (["--skip-build"] if args.skip_build else [])
+               "--filter", "|".join(tests)] + (["--skip-build"] if args.skip_build else [])
     log = folder / "run.log"
     with log.open("w") as output:
         run = subprocess.run(cmd, cwd=ROOT / "Libraries/MVG", env=env, stdout=output, stderr=subprocess.STDOUT)
-    rows = [json.loads(line.split("W3C_RESULT ", 1)[1]) for line in log.read_text(errors="replace").splitlines()
+    lines = log.read_text(errors="replace").splitlines()
+    scenes = [line.split("W3C_SCENE ", 1)[1].strip() for line in lines if "W3C_SCENE " in line]
+    if Counter(scenes) != Counter(cases):
+        raise SystemExit(f"Incomplete scene checks, see {log}")
+    if args.scene_only:
+        if run.returncode:
+            raise SystemExit(f"SVG scene assertions failed, see {log}")
+        print("scene construction", len(scenes), "semantic probes", len(SCENE_PROBES))
+        return
+    rows = [json.loads(line.split("W3C_RESULT ", 1)[1]) for line in lines
             if "W3C_RESULT " in line]
     if run.returncode or Counter((r["name"], r["backend"]) for r in rows) != Counter(
             (name, "metal") for name in cases):
         raise SystemExit(f"Incomplete results, see {log}")
+    print("scene construction", len(scenes), "semantic probes", len(SCENE_PROBES), "pixel probes", len(PIXEL_PROBES))
     report(folder, cases, rows)
 
 

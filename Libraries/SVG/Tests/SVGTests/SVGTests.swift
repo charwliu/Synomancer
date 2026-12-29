@@ -143,6 +143,20 @@ final class SVGTests: XCTestCase {
         XCTAssertEqual(styles[2].dash, [2, 1])
     }
 
+    func testMetricStrokeScene() throws {
+        let drawing = try document("""
+        <svg width="80" height="64" font-size="16" stroke="red">
+          <g stroke-width="1ex">
+            <path d="M0 8H80" font-size="24"/>
+          </g>
+          <path d="M0 24H80" style="stroke-width:1ch"/>
+          <path d="M0 40H80" stroke-width="calc(0.5ex + 0.25em)"/>
+          <path d="M0 56H80" stroke-width="8" style="stroke-width:-1ex"/>
+        </svg>
+        """).scene()
+        XCTAssertEqual(paths(drawing).map { $0.paint.style?.width }, [8, 8, 8, 8])
+    }
+
     func testStrokeWidthInNestedViewport() throws {
         let drawing = try document("""
         <svg width="200" height="100" stroke="red" font-size="10">

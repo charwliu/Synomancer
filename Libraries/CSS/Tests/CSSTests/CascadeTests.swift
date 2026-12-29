@@ -247,6 +247,13 @@ final class CascadeTests: XCTestCase {
 }
 
 extension CascadeTests {
+    func testSVGStrokeWidthFontMetrics() throws {
+        for token in ["1ex", "1ch", "2cap", "calc(1ex + 1em)"] {
+            let sheet = try cascade("p { stroke-width: 3; stroke-width: \(token); stroke-width: -2ex }", profile: .svg)
+            XCTAssertEqual(try sheet.style(for: 3, in: Tree())["stroke-width"]?.tokens, token)
+        }
+    }
+
     func testSVGSystemPaintCascade() throws {
         let sheet = try cascade("""
             p { --surface: WiNdOw; fill: var(--surface); color: MenuText;
