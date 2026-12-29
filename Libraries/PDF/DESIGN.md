@@ -276,6 +276,8 @@ func addCallout(to page: PDFPage) throws {
 - `validate()` 检查子类型与属性组合、数值、几何及资源。保存和生成外观时也必须校验。`regenerateAppearance()` 可主动刷新，常规编辑按需刷新。失败时保留上一次有效外观并向调用方报告错误。
 - 通过现有批注快照与编辑动作生成外观，MVG 显示、打印与 PDF 保存读取相同结果。避免引入第二套绘制器、撤销记录或保存逻辑。
 
+表单控件通过 `PDFAnnotation.value(forAnnotationKey: .widgetAppearanceDictionary)` 和 `setValue(_:forAnnotationKey:)` 读写 `PDFAppearanceCharacteristics`。原地修改颜色、直角旋转或标题会写入 `/MK`，并更新 `/AP`。按钮的普通、悬停和按下标题分别对应 `/N`、`/R` 和 `/D`，实际交互状态由宿主选择。复选框和单选框保留原导出值。无变化时保留原外观，复制批注时独立复制样式。控件类型由字段标志决定。仅支持不透明颜色，含图标或复杂导出状态的外观修改会明确报错。旋转只作用于控件内部，不更改页面坐标和批注范围。
+
 `PDFReadingAnnotation.markupQuadrilaterals` 返回可见页坐标下的 `[PDFMarkupQuad]`。每组 `vertices` 包含四个按相同绕向排列的 `Point2D`，`bounds` 为 `Rect2D`，可通过 `contains(_:)` 判断点是否在四边形内。兼容接口 `PDFAnnotation.quadrilateralPoints` 仍相对于批注左下角。
 
 以 PDF 用户坐标保存几何，在编辑与绘制边界转换一次。沿用 [编辑动作](Sources/PDFCore/Editing.swift) 和 [批注快照](Sources/PDFCore/AnnotationSnapshot.swift) 的外观生成能力。原样保存未经修改的外部 `/AP`。改变外观后生成标准 `/AP /N`，让其他阅读器也能显示。只有标准字段无法表达的可编辑信息才使用项目扩展键。无法无损重建的外观应保留原件并明确报告编辑限制。
@@ -301,7 +303,7 @@ func addCallout(to page: PDFPage) throws {
 | --- | --- | --- |
 | 1 | 建立接口清单和对照用例 | 以各平台 SDK 导入 Swift 后可见的公开声明为基准，逐项记录可用版本、签名、项目模块、编译结果和行为用例。先覆盖宿主和现有客户端调用，再补齐其余公开声明。未测试项保持未核验。 |
 | 2 | 文档、页面、选择与搜索 | `PDFDocument.copy()`、`findString(_:withOptions:)`、`PDFPage.selection(for:)` 和 `PDFSelection.numberOfTextRanges(on:)` 抽查可编译。已核验异步单词和多词查找、反向逐页通知、代理交付和取消。其余代理回调仍需单独核验。 |
-| 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。已接入阅读器常用批注键的读写。已验证 `PDFActionNamed` 链接和目录。继续补 `PDFAppearanceCharacteristics`、`PDFActionRemoteGoTo`、`PDFActionResetForm`。用保存重开核对可观察属性和链接目标。 |
+| 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。已接入阅读器常用批注键的读写。已验证 `PDFActionNamed` 链接和目录。已支持 `PDFAppearanceCharacteristics`。继续补 `PDFActionRemoteGoTo`、`PDFActionResetForm`。用保存重开核对可观察属性和链接目标。 |
 | 4 | 视图与代理 | 已提供顶层原生 `PDFView(frame:)`、`PDFThumbnailView`、链接代理和页面覆盖视图。继续补代理其余回调及阅读器专用交互。 |
 | 5 | 收齐其余公开接口 | 按清单补齐写入选项、权限、通知、常量、类型别名和其余平台特有声明。核查系统可用、已弃用及明确不可用的区别。签名和表单仅按 SDK 对外公开的调用约定验收。 |
 

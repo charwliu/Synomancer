@@ -56,6 +56,7 @@ struct WidgetDraft {
         if type == .choice && !list { n |= 131072 }
         if type == .choice && !list && originalChoice?.isEditable == true { n |= 262144 }
         if type == .choice && list && originalChoice?.allowsMultiple == true { n |= 2097152 }
+        if type == .button && control == .pushButtonControl { n |= 65536 }
         if radio {
             n |= 32768
             if !toggle { n |= 16384 }
@@ -122,6 +123,10 @@ struct WidgetDraft {
                 if key == "V" { body += " /I [\(index)]" + (list ? " /TI \(index)" : "") }
             }
         case .button:
+            if control == .pushButtonControl {
+                body += "/FT /Btn /DA (/\(font) 0 Tf 0 g)"
+                break
+            }
             guard radio || control == .checkBoxControl,
                   group.allSatisfy({ $0.control == control && $0.flags == flags && $0.state != .mixedState &&
                       (1...127).contains($0.on.utf8.count) && $0.on != "Off" && !$0.on.contains("\u{0}") })
@@ -224,7 +229,12 @@ struct WidgetDraft {
                     var body = "<< /Type /Annot /Subtype /Widget /F \(mark.annotationFlags) /Rect [\(rect)] /P \(store.pages[page].token) \(binding)"
                     if let id = mark.annotationName { body += try " /NM " + stringToken(id) }
                     if let date = try mark.checkedDate() { body += " /M (\(snapshotDate(date)))" }
-                    if draft.type == .button {
+                    let appearance = try WidgetAppearance(mark.widgetLook, on: mark)
+                    if !appearance.removed {
+                        body += " /MK " + String(decoding: try appearance.encoded(), as: UTF8.self)
+                    }
+                    let toggle = draft.type == .button && draft.control != .pushButtonControl
+                    if toggle {
                         let active = draft.state == .onState || (draft.unison && selected == draft.on)
                         body += " /AS " + store.buttonName(active ? draft.on : "Off")
                     }
@@ -233,14 +243,8 @@ struct WidgetDraft {
                         guard let fields = preview.page(at: page + 1)?.dictionary, let list = PDFCore.list(fields, "Annots"),
                               let position = positions[index], CGPDFArrayGetDictionary(list, position, &item), let item
                         else { throw PDFUnsupported("new widget appearance") }
-                        if draft.type == .button {
-                            let off = try GeneratedAppearance(item, checked: false).write(to: store)
-                            let on = try GeneratedAppearance(item, checked: true).write(to: store)
-                            body += " /AP << /N << /Off \(off.token) \(store.buttonName(draft.on)) \(on.token) >> >>"
-                        } else {
-                            let normal = try GeneratedAppearance(item).write(to: store)
-                            body += " /AP << /N \(normal.token) >>"
-                        }
+                        let ap = try appearance.appearances(item, defaults: nil, store: store, button: toggle ? draft.on : nil)
+                        body += " /AP " + String(decoding: ap, as: UTF8.self)
                     }
                     try store.replace(refs[index], with: Data((body + " >>").utf8))
                 }

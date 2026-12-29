@@ -165,7 +165,8 @@ struct GeneratedAppearance {
          choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil,
          markup: PDFMarkupStyle? = nil, ink: PDFInkColor? = nil,
          opacity override: Double? = nil, interior: PDFInteriorEdit? = nil,
-         pen: PDFAnnotationStroke? = nil, shapePoints: [CGPoint]? = nil, tapered: Bool? = nil) throws {
+         pen: PDFAnnotationStroke? = nil, shapePoints: [CGPoint]? = nil, tapered: Bool? = nil,
+         widgetAppearance: WidgetAppearance? = nil) throws {
         let original = try require(name(item, "Subtype"))
         let kind = try pen?.targetKind(original) ?? markup?.rawValue ?? original
         let originalCloud = try PDFAnnotationStroke.cloud(item, kind: kind)
@@ -173,7 +174,7 @@ struct GeneratedAppearance {
         if shapePoints != nil {
             guard pen != nil, PDFInteriorEdit.supported(kind) else { throw PDFUnsupported("shape points") }
         }
-        let repaint = tapered != nil || pen != nil || ink != nil || markup != nil || override != nil || interior != nil
+        let repaint = widgetAppearance != nil || tapered != nil || pen != nil || ink != nil || markup != nil || override != nil || interior != nil
         guard interior == nil || PDFInteriorEdit.supported(kind),
               (!has(item, "AP") || repaint || (kind == "Text" && noteIcon != nil) || choice != nil
                || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
@@ -323,14 +324,28 @@ struct GeneratedAppearance {
             let info = try WidgetInfo(item)
             let field = info.field
             let mk = try has(item, "MK") ? require(dict(item, "MK")) : nil
-            if let mk {
-                guard try scalar(mk, "R", 0) == 0, !has(mk, "I") else { throw PDFUnsupported("widget style") }
-                let background = try color("BG", default: [], from: mk)
-                if !background.isEmpty {
-                    body += try paint(background) + "\(pointString(box.origin)) \(numberString(box.width)) \(numberString(box.height)) re f\n"
-                }
+            let rotation = try widgetAppearance?.rotation ?? mk.map { try has($0, "R") ? integer($0, "R") : 0 } ?? 0
+            guard rotation.isMultiple(of: 90), mk.map({ !has($0, "I") }) ?? true else { throw PDFUnsupported("widget style") }
+            let angle = (rotation % 360 + 360) % 360
+            let frame = box
+            let box = CGRect(origin: .zero, size: angle.isMultiple(of: 180) ? frame.size
+                             : CGSize(width: frame.height, height: frame.width))
+            let matrix: String
+            switch angle {
+            case 90: matrix = try "0 1 -1 0 \(numberString(frame.maxX)) \(numberString(frame.minY))"
+            case 180: matrix = try "-1 0 0 -1 \(numberString(frame.maxX)) \(numberString(frame.maxY))"
+            case 270: matrix = try "0 -1 1 0 \(numberString(frame.minX)) \(numberString(frame.maxY))"
+            default: matrix = try "1 0 0 1 \(pointString(frame.origin))"
             }
-            let border = try mk.map { try color("BC", default: [], from: $0) } ?? (field.isCheckbox || field.isRadioButton ? [0] : [])
+            body += matrix + " cm\n"
+            let background = try widgetAppearance?.background ?? mk.map { try color("BG", default: [], from: $0) } ?? []
+            if !background.isEmpty {
+                body += try paint(background) + "0 0 \(numberString(box.width)) \(numberString(box.height)) re f\n"
+            }
+            let border: [Double]
+            if let widgetAppearance, !widgetAppearance.removed { border = widgetAppearance.border }
+            else if let mk, widgetAppearance == nil { border = try color("BC", default: [], from: mk) }
+            else { border = field.isCheckbox || field.isRadioButton ? [0] : [] }
             if width > 0, !border.isEmpty {
                 guard min(box.width, box.height) > width else { throw PDFUnsupported("widget border") }
                 let b = box.insetBy(dx: width / 2, dy: width / 2)
@@ -353,6 +368,15 @@ struct GeneratedAppearance {
                                   CGPoint(x: box.midX - side * 0.08, y: box.midY - side * 0.25),
                                   CGPoint(x: box.midX + side * 0.3, y: box.midY + side * 0.28)]
                     body += try "[] 0 d 0 G \(numberString(side * 0.1)) w " + path(points, closed: false) + "S"
+                }
+            } else if field.type == "Btn", info.flags & 65536 != 0 {
+                let title = replacement ?? (widgetAppearance == nil ? mk.flatMap { string($0, "CA") } : widgetAppearance?.caption)
+                if let title, !title.isEmpty {
+                    let style = try Self.textStyle(info.source("DA", defaults: defaults) ?? item)
+                    let appearance = try TextAppearance(text: title, box: box,
+                        pageToUser: CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: 0, ty: box.height),
+                        requested: style.size == 0 ? min(14, max(4, box.height - 4)) : style.size, shrink: true, alignment: 1)
+                    body += try paint(style.color) + appearance.paths
                 }
             } else if let options = choice ?? field.choice {
                 let style = try Self.textStyle(info.source("DA", defaults: defaults) ?? item)

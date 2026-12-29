@@ -129,7 +129,8 @@ struct AnnotationMetadata: Sendable {
     var fields = [String: Data]()
     var removing = Set<String>()
     var popup: PopupChange?
-    var isEmpty: Bool { fields.isEmpty && removing.isEmpty && popup == nil }
+    var widgetAppearance: WidgetAppearance?
+    var isEmpty: Bool { fields.isEmpty && removing.isEmpty && popup == nil && widgetAppearance == nil }
 }
 
 public enum PDFInteriorEdit: Sendable {
@@ -1150,7 +1151,10 @@ public actor PDFEditingDocument {
                         let info = try WidgetInfo(item)
                         guard !info.metadataReadOnly, !info.field.password,
                               flags & 32 == 0 || edit.metadata.fields["F"] != nil else { throw PDFUnsupported("protected widget") }
-                        try store.replace(widget, with: PDFObjectStore.encode(annotation, replacing: edit.metadata.fields))
+                        var patch = edit.metadata.fields
+                        try edit.metadata.widgetAppearance?.apply(to: &annotation, patch: &patch, item: item,
+                            defaults: doc.catalog.flatMap { dict($0, "AcroForm") }, store: store)
+                        try store.replace(widget, with: PDFObjectStore.encode(annotation, replacing: patch))
                         continue
                     }
                     if case .remove = edit.action, annotation["Subtype"]?.name == "Widget" {

@@ -119,7 +119,32 @@ grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.
 echo "Verified rejection of a nested PDFKit dependency"
 for client in PDFKitReference PDFAPIClient; do
     "$bin/$client" "$out" --find
+    "$bin/$client" "$out" --widget-appearance
 done
+python3 - "$out" <<'PYTHON'
+import json, pathlib, subprocess, sys
+for edited in (False, True):
+    path = pathlib.Path(sys.argv[1]) / ("widget-look-edit.pdf" if edited else "widget-look.pdf")
+    subprocess.run(["qpdf", "--check", path], check=True, stdout=subprocess.DEVNULL)
+    objects = json.loads(subprocess.check_output(["qpdf", "--json", path]))["qpdf"][1]
+    fields = {v["/T"]: v for obj in objects.values() if isinstance(v := obj.get("value"), dict)
+              and v.get("/Subtype") == "/Widget"}
+    push = fields["u:Push"]
+    mk = push["/MK"]
+    assert mk["/R"] == (270 if edited else 90)
+    assert mk["/CA"] == ("u:Next" if edited else "u:Go")
+    assert mk["/RC"] == "u:Hover" and mk["/AC"] == "u:Hold"
+    assert mk["/BG"] == ([0, 1, 0] if edited else [1, 0, 0]) and mk["/BC"] == [0, 0, 1]
+    assert set(push["/AP"]) == {"/N", "/R", "/D"}
+    streams = [subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0],
+               "--filtered-stream-data", path]) for ref in push["/AP"].values()]
+    assert len(set(streams)) == 3
+    assert all((b"0 -1 1 0 " if edited else b"0 1 -1 0 ") in stream for stream in streams)
+    box = fields["u:Box"]
+    assert box["/AS"] == box["/V"] == "/Enabled" and set(box["/AP"]["/N"]) == {"/Enabled", "/Off"}
+    assert ("/MK" in fields["u:Label"]) != edited
+PYTHON
+echo "Verified mutable widget appearance, rotation, captions and retained export states"
 echo "Verified asynchronous find notifications, cancellation and delegate delivery"
 for writer in PDFKitReference PDFAPIClient; do
     "$bin/$writer" "$out/named-$writer.pdf" --named

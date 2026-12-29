@@ -449,6 +449,81 @@ import GraphicsCoreCG
         #endif
     }
 
+    static func checkWidgetAppearance(_ directory: URL) throws {
+        let look = PDFAppearanceCharacteristics()
+        precondition(look.controlType == .unknownControl && look.rotation == 0)
+        look.controlType = .pushButtonControl
+        look.rotation = 90
+        look.backgroundColor = .red
+        look.borderColor = .blue
+        look.caption = "Go"
+        look.rolloverCaption = "Hover"
+        look.downCaption = "Hold"
+        let values: [AnyHashable: Any] = look.appearanceCharacteristicsKeyValues
+        precondition(values["R"] as? Int == 90 && values["CA"] as? String == "Go")
+        let push = PDFAnnotation(bounds: CGRect(x: 20, y: 30, width: 60, height: 80),
+                                 forType: .widget, withProperties: nil)
+        push.widgetFieldType = .button
+        push.widgetControlType = .pushButtonControl
+        push.fieldName = "Push"
+        func style(_ item: PDFAnnotation) -> PDFAppearanceCharacteristics? {
+            item.value(forAnnotationKey: .widgetAppearanceDictionary) as? PDFAppearanceCharacteristics
+        }
+        precondition(push.setValue(look, forAnnotationKey: .widgetAppearanceDictionary))
+        precondition(style(push) === look)
+        #if !REFERENCE_PDFKIT
+        let doc = PDFDocument(data: fixture(rotation: 90))!
+        let page = doc.page(at: 0)!
+        page.addAnnotation(push)
+        for button in [false, true] {
+            let rect = CGRect(x: 90, y: button ? 85 : 30, width: button ? 25 : 80, height: 25)
+            let item = PDFAnnotation(bounds: rect, forType: .widget, withProperties: nil)
+            item.fieldName = button ? "Box" : "Label"
+            item.widgetFieldType = button ? .button : .text
+            if button {
+                item.widgetControlType = .checkBoxControl
+                item.buttonWidgetStateString = "Enabled"
+                item.buttonWidgetState = .onState
+            } else {
+                item.widgetStringValue = "ABC"
+            }
+            let other = PDFAppearanceCharacteristics()
+            other.backgroundColor = .yellow
+            precondition(item.setValue(other, forAnnotationKey: .widgetAppearanceDictionary))
+            page.addAnnotation(item)
+        }
+        let bytes = try doc.serialized()
+        try bytes.write(to: directory.appendingPathComponent("widget-look.pdf"))
+        let saved = PDFDocument(data: bytes)!
+        let items = saved.page(at: 0)!.annotations
+        let button = items.first { $0.fieldName == "Push" }!
+        let edited = style(button)!
+        precondition(edited.controlType == .pushButtonControl && edited.rotation == 90)
+        precondition(edited.caption == "Go" && edited.rolloverCaption == "Hover" && edited.downCaption == "Hold")
+        let unchanged = try saved.serialized()
+        precondition(unchanged == bytes)
+        let copy = button.copy() as! PDFAnnotation
+        precondition(style(copy) !== edited && style(copy)?.caption == "Go")
+        edited.rotation = 45
+        precondition((try? saved.serialized()) == nil)
+        edited.rotation = 270
+        edited.caption = "Next"
+        edited.backgroundColor = .green
+        style(items.first { $0.fieldName == "Box" }!)!.backgroundColor = .blue
+        items.first { $0.fieldName == "Label" }!.removeValue(forAnnotationKey: .widgetAppearanceDictionary)
+        let result = try saved.serialized()
+        try result.write(to: directory.appendingPathComponent("widget-look-edit.pdf"))
+        let reopened = PDFDocument(data: result)!
+        let fields = reopened.page(at: 0)!.annotations
+        let final = style(fields.first { $0.fieldName == "Push" }!)!
+        precondition(final.rotation == 270 && final.caption == "Next" && final.downCaption == "Hold")
+        let label = fields.first { $0.fieldName == "Label" }!
+        precondition(style(label) == nil && label.widgetStringValue == "ABC")
+        let box = fields.first { $0.fieldName == "Box" }!
+        precondition(box.buttonWidgetState == .onState && box.buttonWidgetStateString == "Enabled")
+        #endif
+    }
+
     static func checkKeyAccess() {
         let box = CGRect(x: 30, y: 35, width: 100, height: 40)
         let note = PDFAnnotation(bounds: box, forType: .text, withProperties: nil)
@@ -2011,6 +2086,10 @@ import GraphicsCoreCG
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--widget-appearance") {
+            try! checkWidgetAppearance(output)
+            return
+        }
         if args.contains("--find") {
             await checkFind()
             return

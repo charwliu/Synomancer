@@ -451,6 +451,11 @@ public final class PDFAnnotation: NSObject, NSCopying {
 
     fileprivate func metadataChanges() throws -> AnnotationMetadata {
         var change = AnnotationMetadata()
+        if type == "Widget", original != nil, widgetLook != nil || originalLook != nil {
+            guard !invalidLook else { throw PDFUnsupported("malformed widget appearance") }
+            let look = try WidgetAppearance(widgetLook, on: self)
+            if look != originalLook { change.widgetAppearance = look }
+        }
         if original != nil {
             change.popup = try popupChange()
             if type == "Text", isOpen != originalOpen || change.popup != nil {
@@ -923,6 +928,9 @@ public final class PDFAnnotation: NSObject, NSCopying {
     private var legacyKeys = [String: String]()
     private var originalKeys = [String: String]()
     var draft = WidgetDraft()
+    var widgetLook: PDFAppearanceCharacteristics?
+    fileprivate var originalLook: WidgetAppearance?
+    fileprivate var invalidLook = false
     // Reader restrictions can tighten, but never relax, the source field flags.
     private var sessionReadOnly = false
     var isNewWidget: Bool { type == "Widget" && original == nil }
@@ -957,7 +965,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         modificationDate = (properties?[PDFAnnotationKey.date] ?? properties?["/M"]) as? Date
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
         for key in [PDFAnnotationKey.name, .color, .interiorColor, .border, .borderStyle, .open, .quadPoints,
-                    .linePoints, .lineEndingStyles, .quadding, .defaultAppearance,
+                    .linePoints, .lineEndingStyles, .quadding, .defaultAppearance, .widgetAppearanceDictionary,
                     .init(rawValue: "/SignType"), .init(rawValue: "/SynomancerSignature"),
                     .init(rawValue: "/SynoSignType"), .init(rawValue: "/ReaddleSignType"), .init(rawValue: "/ReaddleStampText")] {
             if let value = properties?[key] ?? properties?[key.rawValue] { _ = setValue(value, forAnnotationKey: key) }
@@ -1050,6 +1058,9 @@ public final class PDFAnnotation: NSObject, NSCopying {
         legacyKeys = item.legacyKeys
         originalKeys = item.originalKeys
         draft = item.draft
+        widgetLook = item.widgetLook?.copy() as? PDFAppearanceCharacteristics
+        originalLook = item.originalLook
+        invalidLook = item.invalidLook
         original = item.original
         paths = item.paths?.map { $0.copy() as! PDFAnnotationPath }
         border = item.border?.copy() as? PDFBorder
@@ -1096,7 +1107,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         }
     }
 
-    fileprivate static func shapeColor(_ item: Dict, key: String, alpha: CGFloat) throws -> PDFAnnotationColor? {
+    static func shapeColor(_ item: Dict, key: String, alpha: CGFloat) throws -> PDFAnnotationColor? {
         guard let ink = try PDFInkColor.read(item, key: key) else { return nil }
         return PDFAnnotationColor(red: ink.r, green: ink.g, blue: ink.b, alpha: alpha)
     }
@@ -1115,7 +1126,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
             ?? PDFAnnotationColor(red: 0, green: 0, blue: 0, alpha: has(item, "C") ? 0 : opacity)
     }
 
-    fileprivate func colorComponents(_ input: PDFAnnotationColor? = nil) throws -> [CGFloat] {
+    func colorComponents(_ input: PDFAnnotationColor? = nil) throws -> [CGFloat] {
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
               let components = (input ?? color).cgColor.converted(to: space, intent: .defaultIntent, options: nil)?.components,
               components.count == 4 else { throw PDFUnsupported("annotation bounds or color") }
@@ -1585,6 +1596,15 @@ extension PDFPage {
             mark.defaultAppearance = PDFCore.string(item, "DA", limit: 4096)
             mark.defaultStyle = PDFCore.string(item, "DS", limit: 8192)
             mark.original = (i, box, mark.contents, mark.color)
+            if kind == "Widget", has(item, "MK") {
+                do {
+                    mark.widgetLook = try PDFAppearanceCharacteristics.read(require(dict(item, "MK")), control: mark.widgetControlType)
+                    mark.originalLook = try WidgetAppearance(mark.widgetLook, on: mark)
+                } catch {
+                    mark.widgetLook = nil
+                    mark.invalidLook = true
+                }
+            }
             result.append(mark)
         }
         if owners.contains(where: { panels[$0.2] == nil }),
@@ -1844,7 +1864,7 @@ extension PDFAnnotation {
         let keys: [PDFAnnotationKey] = [.name, .subtype, .rect, .flags, .contents, .textLabel, .date, .color,
             .border, .interiorColor, .open, .popup, .iconName, .quadPoints, .linePoints, .lineEndingStyles,
             .defaultAppearance, .quadding, .action, .destination, .widgetFieldType, .widgetValue,
-            .widgetDefaultValue, .widgetOptions, .widgetMaxLen, .init(rawValue: "/DS")]
+            .widgetDefaultValue, .widgetOptions, .widgetMaxLen, .widgetAppearanceDictionary, .init(rawValue: "/DS")]
         var result = [AnyHashable: Any]()
         for key in keys { result[key.rawValue] = value(forAnnotationKey: key) }
         for key in legacyKeys.keys {
@@ -1890,6 +1910,7 @@ extension PDFAnnotation {
         case .quadding:
             guard type == "FreeText" else { return nil }
             return NSNumber(value: alignment == .right ? 2 : alignment == .center ? 1 : 0)
+        case .widgetAppearanceDictionary: return widgetLook
         case .widgetFieldType: return type == "Widget" ? widgetFieldType.rawValue : nil
         case .widgetValue: return type == "Widget" ? widgetStringValue : nil
         case .widgetDefaultValue: return type == "Widget" ? widgetDefaultStringValue : nil
@@ -1993,6 +2014,9 @@ extension PDFAnnotation {
             guard type == "FreeText", let n = value as? NSNumber, let q = Int(exactly: n), (0...2).contains(q)
             else { return false }
             alignment = [.left, .center, .right][q]
+        case .widgetAppearanceDictionary:
+            guard type == "Widget", !invalidLook, let look = value as? PDFAppearanceCharacteristics else { return false }
+            widgetLook = look
         case .defaultAppearance:
             guard type == "FreeText", let spec = value as? String else { return false }
             if spec == defaultAppearance { return true }
@@ -2032,6 +2056,7 @@ extension PDFAnnotation {
 
     public func removeValue(forAnnotationKey key: PDFAnnotationKey) {
         switch key {
+        case .widgetAppearanceDictionary: widgetLook = nil
         case .name: annotationName = nil
         case .contents: contents = nil
         case .date: modificationDate = nil
