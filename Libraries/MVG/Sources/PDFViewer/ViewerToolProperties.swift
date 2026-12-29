@@ -10,6 +10,8 @@ struct ViewerToolStyle {
     var rotation = 0
     var highlight = false
     var intensity: CGFloat = 2
+    var cloud = false
+    var noStroke = false
     var opacity: Double = 1
     var hatch = PDFAnnotationHatch()
     var filled = false
@@ -19,6 +21,8 @@ struct ViewerToolStyle {
 }
 
 extension ViewerTool {
+    var isStraightLine: Bool { self == .line || self == .arrow || self == .doubleArrow }
+
     var isClosedShape: Bool {
         [.square, .ellipse, .polygon, .cloud, .freeformCloud].contains(self)
     }
@@ -61,6 +65,7 @@ struct ReaderPDFColorChoices: View {
     let defaultColor: Color
     let presets: [Color]
     var allowsClear = false
+    var clearLabel: LocalizedStringKey = "No Background"
     var customColor: Binding<PDFInkColor?>?
     var swatchColor: ((PDFInkColor?) -> Color)?
     @Environment(\.self) private var environment
@@ -80,10 +85,15 @@ struct ReaderPDFColorChoices: View {
             Text(title).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 if allowsClear {
-                    Button { selection = nil } label: { Image(systemName: "nosign") }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("No Background")
-                        .accessibilityAddTraits(selection == nil ? .isSelected : [])
+                    Button { selection = nil } label: {
+                        Image(systemName: "nosign")
+                            .frame(width: 21, height: 21)
+                            .foregroundStyle(selection == nil ? Color.accentColor : .secondary)
+                            .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain).help(clearLabel)
+                    .accessibilityLabel(clearLabel)
+                    .accessibilityAddTraits(selection == nil ? .isSelected : [])
                 }
                 ForEach(presets.indices, id: \.self) { index in
                     let color = presets[index]
@@ -217,6 +227,20 @@ struct ViewerToolProperties: View {
                                   presets: [Color.yellow.opacity(0.55), Color.red.opacity(0.35),
                                             Color.orange.opacity(0.35), Color.green.opacity(0.35),
                                             Color.blue.opacity(0.35), Color.purple.opacity(0.45)])
+        } else if tool.isClosedShape {
+            ReaderPDFColorChoices(title: "Stroke Color", selection: Binding(get: {
+                style.noStroke ? nil : color ?? initial
+            }, set: { ink in
+                var next = style
+                next.noStroke = ink == nil
+                if next.noStroke && (next.hatch.pattern == .none || next.opacity == 0) && (!next.filled || next.fillOpacity == 0) {
+                    next.filled = true
+                    next.fill = color ?? initial
+                    next.fillOpacity = 0.35
+                }
+                style = next
+                if let ink { color = ink }
+            }), defaultColor: initial.panelColor, presets: [.red, .black, .green], allowsClear: true, clearLabel: "No Stroke")
         } else {
             ReaderPDFColorChoices(title: tool == .polyline ? "Color" : "Stroke Color", selection: $color,
                                   defaultColor: initial.panelColor, presets: tool == .polyline ? [.red, .black, .blue, .green] : [.red, .black, .green])
@@ -283,12 +307,17 @@ struct ViewerToolProperties: View {
                 let rect = CGRect(x: 18, y: 14, width: 84, height: 64)
                 let points = Self.shapeSamplePoints(tool, in: rect)
                 let outline = Path { path in
-                    switch tool {
-                    case .cloud, .freeformCloud:
-                        let vertices = tool == .cloud ? PDFCloudBorder.corners(rect) : points
-                        if let border = try? PDFCloudBorder(vertices, width: style.width, intensity: style.intensity) {
-                            path.addPath(border.preview())
+                    if style.cloud || tool == .cloud || tool == .freeformCloud {
+                        let border: PDFCloudBorder?
+                        if tool == .polygon || tool == .freeformCloud {
+                            border = try? PDFCloudBorder(points, width: style.width, intensity: style.intensity)
+                        } else {
+                            border = try? PDFCloudBorder(box: rect, ellipse: tool == .ellipse, width: style.width, intensity: style.intensity)
                         }
+                        if let border { path.addPath(border.preview()) }
+                        return
+                    }
+                    switch tool {
                     case .ellipse: path.addEllipse(in: rect)
                     case .polygon:
                         path.addLines(points)
@@ -331,31 +360,54 @@ struct ViewerToolProperties: View {
                                 .strokeBorder(item == tool ? Color.accentColor : .secondary.opacity(0.3))
                         }
                 }.buttonStyle(.plain).help(item.title).accessibilityLabel(item.title)
+                    .accessibilityAddTraits(item == tool ? .isSelected : [])
+                    .disabled(editing && tool.isStraightLine != item.isStraightLine)
             }
         }
     }
 
     @ViewBuilder private var shapeSettings: some View {
         let cloud = tool == .cloud || tool == .freeformCloud
-        if !editing {
-            if cloud {
-                shapeChoices([.cloud, .freeformCloud])
-            } else {
-                shapeChoices([.square, .ellipse, .line, .arrow, .doubleArrow])
-                shapeChoices([.polyline, .polygon])
-            }
+        if cloud {
+            shapeChoices([.cloud, .freeformCloud])
+        } else if !editing || tool.isStraightLine || tool == .square || tool == .ellipse {
+            shapeChoices([.square, .ellipse, .line, .arrow, .doubleArrow])
+            if !editing { shapeChoices([.polyline, .polygon]) }
         }
         lineWidth
-        if cloud {
+        if !cloud {
+            ReaderPDFBorderStyles(selection: Binding(get: { style.dash }, set: { dash in
+                var next = style
+                next.cloud = false
+                next.dash = dash
+                style = next
+            }), cloud: tool.isClosedShape ? Binding(get: { style.cloud }, set: { enabled in
+                var next = style
+                next.cloud = enabled
+                next.dash = []
+                style = next
+            }) : nil)
+        }
+        if cloud || style.cloud {
             Text("Cloud intensity")
             Slider(value: $style.intensity, in: 0...2, step: 0.1)
-        } else {
-            ReaderPDFBorderStyles(selection: $style.dash)
         }
-        if tool.isClosedShape { ReaderPDFHatchChoices(hatch: $style.hatch) }
+        if tool.isClosedShape {
+            ReaderPDFHatchChoices(hatch: Binding(get: { style.hatch }, set: { hatch in
+                var next = style
+                next.hatch = hatch
+                if hatch.pattern == .none && (!next.filled || next.fillOpacity == 0) {
+                    next.noStroke = false
+                    if next.opacity == 0 { next.opacity = 1 }
+                }
+                style = next
+            }))
+        }
         Text("Opacity").foregroundStyle(.secondary)
         HStack {
-            Slider(value: $style.opacity, in: 0...1).accessibilityLabel("Opacity")
+            let hatchOnly = style.noStroke && (!style.filled || style.fillOpacity == 0)
+            Slider(value: $style.opacity, in: (hatchOnly ? 0.01 : 0.0)...1).accessibilityLabel("Opacity")
+                .disabled(style.noStroke && style.hatch.pattern == .none)
             Text(style.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
         }
         palette
@@ -364,11 +416,18 @@ struct ViewerToolProperties: View {
                 get: { style.filled ? style.fill : nil }, set: { value in
                     var next = style
                     next.filled = value != nil
+                    if !next.filled && (next.hatch.pattern == .none || next.opacity == 0) {
+                        next.noStroke = false
+                        if next.opacity == 0 { next.opacity = 1 }
+                    }
                     if let value { next.fill = value }
                     style = next
                 }), defaultColor: .clear,
                 presets: [.white, .gray, Color(red: 0.74, green: 1, blue: 0.74)], allowsClear: true)
-            if style.filled { Slider(value: $style.fillOpacity, in: 0...1) { Text("Fill opacity") } }
+            if style.filled {
+                let minimum = style.noStroke && (style.hatch.pattern == .none || style.opacity == 0) ? 0.01 : 0.0
+                Slider(value: $style.fillOpacity, in: minimum...1) { Text("Fill opacity") }
+            }
         }
     }
 
@@ -503,9 +562,13 @@ struct ReaderPDFBorderStyles: View {
     @Binding var selection: [CGFloat]
     var dashed: [CGFloat] = [6, 3]
     var dotted: [CGFloat] = [0.1, 3]
+    var cloud: Binding<Bool>?
 
     private func option(_ line: [CGFloat], _ name: LocalizedStringKey) -> some View {
-        Button { selection = line } label: {
+        let selected = cloud?.wrappedValue != true && selection == line
+        return Button {
+            selection = line
+        } label: {
             Canvas { context, size in
                 var path = Path()
                 path.move(to: CGPoint(x: 5, y: size.height - 5))
@@ -514,12 +577,12 @@ struct ReaderPDFBorderStyles: View {
                                style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: line))
             }
             .frame(height: 30)
-            .background(selection == line ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 4))
+            .background(selected ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 4))
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)
-        .accessibilityAddTraits(selection == line ? .isSelected : [])
+        .accessibilityAddTraits(selected ? .isSelected : [])
         .help(name)
     }
 
@@ -530,6 +593,26 @@ struct ReaderPDFBorderStyles: View {
                 option([], "Solid")
                 option(dashed, "Dashed")
                 option(dotted, "Dotted")
+                if let cloud {
+                    Button {
+                        cloud.wrappedValue = true
+                    } label: {
+                        Canvas { context, size in
+                            var path = Path()
+                            let dx = (size.width - 10) / 3, dy = (10 - size.height) / 3
+                            path.move(to: CGPoint(x: 5, y: size.height - 5))
+                            for index in 0..<3 {
+                                let x = 5 + CGFloat(index) * dx, y = size.height - 5 + CGFloat(index) * dy
+                                path.addCurve(to: CGPoint(x: x + dx, y: y + dy),
+                                    control1: CGPoint(x: x + dy * 0.67, y: y - dx * 0.67),
+                                    control2: CGPoint(x: x + dx + dy * 0.67, y: y + dy - dx * 0.67))
+                            }
+                            context.stroke(path, with: .foreground, lineWidth: 1.5)
+                        }.frame(height: 30).contentShape(.rect)
+                            .background(cloud.wrappedValue ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 4))
+                    }.buttonStyle(.plain).accessibilityLabel("Cloud").help("Cloud")
+                        .accessibilityAddTraits(cloud.wrappedValue ? .isSelected : [])
+                }
                 if !selection.isEmpty && selection != dashed && selection != dotted {
                     option(selection, "Original pattern")
                 }
@@ -555,6 +638,7 @@ extension ViewerToolStyle {
                 clipped.scaleBy(x: scale, y: -scale)
                 hatch.draw(in: rect, context: &clipped, color: tint.opacity(PDFAnnotationHatch.opacity * opacity))
             }
+            guard !noStroke else { return }
             let stroke = StrokeStyle(lineWidth: width * scale, lineCap: .round, lineJoin: .round,
                                      dash: dash.map { $0 * scale })
             context.stroke(outline, with: .color(tint.opacity(opacity)), style: stroke)

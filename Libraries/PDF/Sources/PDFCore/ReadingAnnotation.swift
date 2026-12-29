@@ -358,7 +358,11 @@ extension PDFReadingDocument {
             if validBorder, PDFInkColor.supportsColor(kind), !["AS", "Rotate", "RC", "A", "AA", "Path", "Measure", "BM", "LL", "Cap"]
                 .contains(where: { has(annotation, $0) }) {
                 if has(annotation, "C") {
-                    ink = try? PDFInkColor.read(annotation, key: "C")
+                    if PDFAnnotationStroke.isClosed(kind), let values = list(annotation, "C"), CGPDFArrayGetCount(values) == 0 {
+                        ink = .defaultInk(kind)
+                    } else {
+                        ink = try? PDFInkColor.read(annotation, key: "C")
+                    }
                 } else {
                     ink = .defaultInk(kind)
                 }

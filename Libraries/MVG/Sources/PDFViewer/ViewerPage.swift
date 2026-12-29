@@ -96,10 +96,13 @@ struct ViewerPage: View {
     private func addShape(_ action: PDFPageEdit) {
         var edit = PDFEdit(page: page, action: action)
         var stroke = PDFAnnotationStroke(width: penWidth, dash: shapeStyle.dash)
-        if tool == .cloud || tool == .freeformCloud {
+        if shapeStyle.cloud || tool == .cloud || tool == .freeformCloud {
             stroke.cloudIntensity = shapeStyle.intensity
         }
-        if tool.isClosedShape { stroke.hatch = shapeStyle.hatch }
+        if tool.isClosedShape {
+            stroke.hatch = shapeStyle.hatch
+            stroke.hidden = shapeStyle.noStroke
+        }
         if tool == .doubleArrow { stroke.start = .closedArrow }
         if tool == .doubleArrow || tool == .arrow { stroke.end = .closedArrow }
         if tool == .arrow || tool == .doubleArrow {
@@ -109,7 +112,7 @@ struct ViewerPage: View {
         }
         edit.annotationStroke = stroke
         edit.annotationOpacity = shapeStyle.opacity
-        model.edit([edit], autosave: stroke.hatch.pattern != .none)
+        model.edit([edit], autosave: tool.isClosedShape || tool.isStraightLine)
     }
 
     private func finishShape() {
@@ -380,7 +383,7 @@ struct ViewerPage: View {
             } else if vertexTool {
                 let points = vertices.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
                 let outline = Path { p in
-                    if tool == .freeformCloud && vertices.count >= 3 {
+                    if (tool == .freeformCloud || shapeStyle.cloud) && vertices.count >= 3 {
                         p.addPath(cloudPreview(vertices))
                     } else { p.addLines(points) }
                     if let last = path.last, !points.isEmpty { p.addLine(to: last) }
@@ -403,12 +406,17 @@ struct ViewerPage: View {
                 let outline = Path { p in
                     let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
                     switch tool {
-                    case .square, .freeText, .callout, .link: p.addRect(box)
-                    case .cloud:
-                        let scaled = box.applying(CGAffineTransform(scaleX: 1 / factor, y: 1 / factor))
-                        let pad = min(penWidth * 3 + 2, min(scaled.width, scaled.height) / 3)
-                        p.addPath(cloudPreview(PDFCloudBorder.corners(scaled.insetBy(dx: pad, dy: pad))))
-                    case .ellipse: p.addEllipse(in: box)
+                    case .freeText, .callout, .link: p.addRect(box)
+                    case .square, .ellipse, .cloud:
+                        if tool == .cloud || shapeStyle.cloud {
+                            let scaled = box.applying(CGAffineTransform(scaleX: 1 / factor, y: 1 / factor))
+                            let pad = min(penWidth * 3 + 2, min(scaled.width, scaled.height) / 3)
+                            if let cloud = try? PDFCloudBorder(box: scaled.insetBy(dx: pad, dy: pad),
+                                ellipse: tool == .ellipse, width: penWidth, intensity: shapeStyle.intensity) {
+                                p.addPath(cloud.preview(scale: factor))
+                            }
+                        } else if tool == .ellipse { p.addEllipse(in: box) }
+                        else { p.addRect(box) }
                     case .line, .arrow, .doubleArrow:
                         p.addLines([a, b])
                         if tool == .doubleArrow {

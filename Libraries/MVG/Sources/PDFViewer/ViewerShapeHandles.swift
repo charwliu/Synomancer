@@ -55,10 +55,11 @@ struct ViewerShapeHandles: View {
     private func outline(_ points: [CGPoint]) -> Path {
         let map = CGAffineTransform(scaleX: scale, y: scale)
         let rect = CGRect(origin: points[0], size: .zero).union(CGRect(origin: points[1], size: .zero))
-        if let intensity = pen.cloudIntensity,
-           let cloud = try? PDFCloudBorder(rectangular ? PDFCloudBorder.corners(rect) : points,
-                                           width: pen.width, intensity: intensity) {
-            return cloud.preview(scale: scale)
+        if let intensity = pen.cloudIntensity {
+            let cloud = rectangular
+                ? try? PDFCloudBorder(box: rect, ellipse: item.kind == "Circle", width: pen.width, intensity: intensity)
+                : try? PDFCloudBorder(points, width: pen.width, intensity: intensity)
+            if let cloud { return cloud.preview(scale: scale) }
         }
         if rectangular { return item.kind == "Circle" ? Path(ellipseIn: rect.applying(map)) : Path(rect.applying(map)) }
         var path = Path()

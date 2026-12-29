@@ -475,7 +475,12 @@ private struct ViewerScroll: Equatable {
         } else {
             color = style.color
         }
-        return AnyView(ViewerToolProperties(tool: tool, choose: choose, style: style, markup: $markupTool,
+        return AnyView(ViewerToolProperties(tool: tool, choose: { next in
+            if (tool.isClosedShape && next.isClosedShape) || (tool.isStraightLine && next.isStraightLine) {
+                styles[next] = style.wrappedValue
+            }
+            choose(next)
+        }, style: style, markup: $markupTool,
             color: color, tolerance: $eraseTolerance, close: { choose(.scroll) })
             .accessibilityIdentifier("ReaderPDFAnnotationProperties"))
     }
@@ -2049,7 +2054,6 @@ private struct ViewerScroll: Equatable {
     private struct StrokeControls: View {
         let initial: PDFAnnotationStroke
         let endpoints: Bool
-        let allowsCloud: Bool
         @Binding var draft: PDFAnnotationStroke?
 
         private func binding<Value>(_ key: WritableKeyPath<PDFAnnotationStroke, Value>) -> Binding<Value> {
@@ -2078,16 +2082,6 @@ private struct ViewerScroll: Equatable {
             Stepper(value: binding(\.width), in: min(0.25, initial.width)...100, step: 0.25) {
                 Text("Line width: \(pen.width, format: .number.precision(.fractionLength(0...2))) pt")
             }
-            if allowsCloud {
-                Toggle("Cloud", isOn: Binding(get: { pen.cloudIntensity != nil }, set: {
-                    binding(\.cloudIntensity).wrappedValue = $0 ? 2 : nil
-                }))
-                if let intensity = pen.cloudIntensity {
-                    Text("Cloud intensity")
-                    Slider(value: Binding(get: { intensity }, set: { binding(\.cloudIntensity).wrappedValue = $0 }),
-                           in: 0...2, step: 0.1)
-                }
-            }
             Picker("Line style", selection: binding(\.dash)) {
                 Text("Solid").tag([CGFloat]())
                 Text("Dashed").tag(dashed)
@@ -2095,7 +2089,7 @@ private struct ViewerScroll: Equatable {
                 if !initial.dash.isEmpty && initial.dash != dashed && initial.dash != dotted {
                     Text("Original pattern").tag(initial.dash)
                 }
-            }.pickerStyle(.menu)
+            }.pickerStyle(.menu).disabled(pen.cloudIntensity != nil)
             if endpoints {
                 endpoint("Start", \.start)
                 endpoint("End", \.end)
@@ -2251,10 +2245,9 @@ private struct ViewerScroll: Equatable {
         case "Line":
             if pen.start != .none && pen.end != .none { return .doubleArrow }
             return pen.start == .none && pen.end == .none ? .line : .arrow
-        case "Square": return pen.cloudIntensity == nil ? .square : .cloud
-        case "Circle": return .ellipse
+        case "Square", "Circle": return pen.boxShape == .ellipse ? .ellipse : .square
         case "PolyLine": return .polyline
-        case "Polygon": return pen.cloudIntensity == nil ? .polygon : .freeformCloud
+        case "Polygon": return .polygon
         case "Ink": return .ink
         default: return nil
         }
@@ -2272,7 +2265,9 @@ private struct ViewerScroll: Equatable {
         let style = Binding<ViewerToolStyle>(get: {
             let pen = paintDraft.stroke ?? item.annotationStroke
             var value = ViewerToolStyle()
-            value.width = pen?.width ?? 2
+            value.width = pen?.width == 0 ? 2 : pen?.width ?? 2
+            value.noStroke = pen?.hidden ?? false
+            value.cloud = pen?.cloudIntensity != nil
             value.dash = pen?.dash ?? []
             value.hatch = pen?.hatch ?? PDFAnnotationHatch()
             value.intensity = pen?.cloudIntensity ?? 2
@@ -2290,7 +2285,8 @@ private struct ViewerScroll: Equatable {
                 pen.width = value.width
                 pen.dash = value.dash
                 pen.hatch = value.hatch
-                if pen.cloudIntensity != nil { pen.cloudIntensity = value.intensity }
+                pen.hidden = value.noStroke
+                pen.cloudIntensity = value.cloud ? value.intensity : nil
                 paintDraft.stroke = pen == original ? nil : pen
             }
             if tool == .ink { paintDraft.tapered = value.tapered == item.taperedInk ? nil : value.tapered }
@@ -2306,7 +2302,24 @@ private struct ViewerScroll: Equatable {
         let selectedMarkup = Binding<PDFMarkupStyle?>(get: { markup }, set: { next in
             markupDraft = next == PDFMarkupStyle(rawValue: item.kind) ? nil : next
         })
-        return ViewerToolProperties(tool: tool, choose: choose, style: style, markup: selectedMarkup,
+        // Keep the original PDF object, discussion and geometry. Only switch
+        // between shapes that share the same geometry representation.
+        return ViewerToolProperties(tool: tool, choose: { next in
+            guard next != tool, let original = item.annotationStroke else { return }
+            var pen = paintDraft.stroke ?? original
+            if original.boxShape != nil && (next == .square || next == .ellipse) {
+                pen.boxShape = next == .ellipse ? .ellipse : .rectangle
+            } else if item.kind == "Line" && next.isStraightLine {
+                pen.start = next == .doubleArrow ? .closedArrow : .none
+                pen.end = next == .line ? .none : .closedArrow
+                if item.interiorColor == nil {
+                    paintDraft.fillEnabled = next == .line ? nil : true
+                    paintDraft.fillColor = next == .line ? nil : (paintDraft.color ?? ink)
+                    paintDraft.fillOpacity = next == .line ? nil : (paintDraft.opacity ?? item.annotationOpacity ?? 1)
+                }
+            } else { return }
+            paintDraft.stroke = pen == original ? nil : pen
+        }, style: style, markup: selectedMarkup,
             color: color, tolerance: $eraseTolerance, close: closeNote, editing: true)
     }
 
@@ -2403,7 +2416,7 @@ private struct ViewerScroll: Equatable {
                         if let pen = item.annotationStroke {
                             DisclosureGroup("Advanced Line Settings") {
                                 StrokeControls(initial: pen, endpoints: endpoints,
-                                               allowsCloud: item.kind == "Square" || item.kind == "Polygon", draft: $paintDraft.stroke)
+                                               draft: $paintDraft.stroke)
                             }
                         }
                         let pen = paintDraft.stroke ?? item.annotationStroke

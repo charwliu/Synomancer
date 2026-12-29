@@ -283,6 +283,9 @@ struct AnnotationWriter {
             }
             guard requested == pen.width else { throw PDFUnsupported("stroke width mismatch") }
             stroke = try pen.validated(for: subtype)
+            if pen.hidden && toolStyle?.interior == nil && hatch.pattern == .none {
+                throw PDFUnsupported("shape without stroke or fill")
+            }
             if case .fill(let ink?, let opacity) = toolStyle?.interior {
                 guard (0...1).contains(opacity) else { throw PDFUnsupported("fill opacity") }
                 let rgb = try ink.checkedComponents().map { try numberString($0) }.joined(separator: " ")
@@ -382,7 +385,9 @@ struct AnnotationWriter {
             if let intensity = pen?.cloudIntensity {
                 let pad = min(width * 3 + 2, min(bounds.width, bounds.height) / 3)
                 bounds = bounds.insetBy(dx: pad, dy: pad)
-                let cloud = try PDFCloudBorder(PDFCloudBorder.corners(bounds), width: width, intensity: intensity)
+                let ellipse: Bool
+                if case .ellipse = action { ellipse = true } else { ellipse = false }
+                let cloud = try PDFCloudBorder(box: bounds, ellipse: ellipse, width: width, intensity: intensity)
                 margin = max(pad, bounds.minX - cloud.bounds.minX, bounds.minY - cloud.bounds.minY,
                              cloud.bounds.maxX - bounds.maxX, cloud.bounds.maxY - bounds.maxY)
                 body = try cloud.path()
@@ -401,20 +406,18 @@ struct AnnotationWriter {
                 extra += try " /IC [\(interior.rgb)] /ca \(numberString(interior.alpha))"
                 body += "\(interior.rgb) rg "
             }
+            if case .ellipse = action { kind = "Circle" } else { kind = "Square" }
             let shape: String
-            if case .ellipse = action {
-                kind = "Circle"
+            if let pen, pen.cloudIntensity != nil {
+                extra += try " /BE " + pen.effect
+                shape = outline
+            } else if kind == "Circle" {
                 shape = try ellipsePath(bounds)
             } else {
-                kind = "Square"
-                if let pen, pen.cloudIntensity != nil {
-                    extra += try " /BE " + pen.effect
-                    shape = outline
-                } else {
-                    shape = try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re"
-                }
+                shape = try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re"
             }
-            body += try hatch.appearance(shape, in: bounds, fill: interior != nil, stroke: width > 0, tint: hatchTint(tint))
+            body += try hatch.appearance(shape, in: bounds, fill: interior != nil,
+                                         stroke: width > 0 && pen?.hidden != true, tint: hatchTint(tint))
         case .line(let start, let end, let arrow, let width, let tint):
             guard start != end, (0.01...100).contains(width) else { throw PDFUnsupported("line") }
             kind = "Line"
@@ -477,7 +480,7 @@ struct AnnotationWriter {
                 for point in points.dropFirst() { shape += point + " l " }
                 if closed { shape += "h " }
             }
-            body += try hatch.appearance(shape, in: bounds, fill: closed && interior != nil, stroke: true, tint: hatchTint(tint))
+            body += try hatch.appearance(shape, in: bounds, fill: closed && interior != nil, stroke: pen?.hidden != true, tint: hatchTint(tint))
         case .vectorStamp(let box, let stamp):
             kind = "Stamp"
             color = stamp.color
@@ -578,6 +581,7 @@ struct AnnotationWriter {
             alpha = opacity
             extra += try " /CA " + numberString(opacity)
         }
+        if let pen, pen.hidden { extra += try " /SynomancerStrokeWidth " + numberString(pen.width) }
         extra += hatch.attributes
         let states = try styled?.states ?? snapshot?.drawing?.resources ?? hatch.state(alpha: alpha)
         let appearance = try form(box: box, rgb: rgb, body: body, alpha: alpha, fillAlpha: interior?.alpha,
@@ -1133,6 +1137,14 @@ public actor PDFEditingDocument {
                                 guard edit.commentTranslation == nil else { throw PDFUnsupported("stroke and move") }
                                 let border = try pen.validated(for: subtype)
                                 changes["BS"] = try Data(border.dictionary.utf8)
+                                let target = try pen.targetKind(subtype)
+                                if target != subtype { changes["Subtype"] = Data(("/" + target).utf8) }
+                                if pen.hidden {
+                                    changes["SynomancerStrokeWidth"] = try Data(numberString(pen.width).utf8)
+                                } else if PDFAnnotationStroke.isClosed(subtype), let color = list(item, "C"),
+                                          CGPDFArrayGetCount(color) == 0 {
+                                    changes["C"] = Data("[0]".utf8)
+                                }
                                 if pen.hatch != PDFAnnotationHatch.read(item) {
                                     for (key, value) in pen.hatch.fields { changes[key] = Data(value.utf8) }
                                 }
@@ -1148,7 +1160,7 @@ public actor PDFEditingDocument {
                                 }
                                 if annotation["Border"] != nil {
                                     let dash = try pen.dash.isEmpty ? "" : " " + border.pattern
-                                    changes["Border"] = try Data("[0 0 \(numberString(pen.width))\(dash)]".utf8)
+                                    changes["Border"] = try Data("[0 0 \(numberString(border.width))\(dash)]".utf8)
                                 }
                                 if subtype == "Line" || subtype == "PolyLine" {
                                     changes["LE"] = Data("[\(pen.start.token) \(pen.end.token)]".utf8)

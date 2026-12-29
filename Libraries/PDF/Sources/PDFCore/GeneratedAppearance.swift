@@ -95,7 +95,7 @@ struct GeneratedAppearance {
          opacity override: Double? = nil, interior: PDFInteriorEdit? = nil,
          pen: PDFAnnotationStroke? = nil, shapePoints: [CGPoint]? = nil, tapered: Bool? = nil) throws {
         let original = try require(name(item, "Subtype"))
-        let kind = markup?.rawValue ?? original
+        let kind = try pen?.targetKind(original) ?? markup?.rawValue ?? original
         let originalCloud = try PDFAnnotationStroke.cloud(item, kind: kind)
         let cloud = pen == nil ? originalCloud : pen?.cloudIntensity
         if shapePoints != nil {
@@ -151,7 +151,8 @@ struct GeneratedAppearance {
             let op = components.count == 1 ? "g" : (components.count == 3 ? "rg" : "k")
             return try components.map { try numberString($0) }.joined(separator: " ") + " " + (stroke ? op.uppercased() : op) + "\n"
         }
-        let tint = try ink?.checkedComponents() ?? color("C", default: ["Highlight", "Text"].contains(kind) ? [1, 0.84, 0] : [0])
+        var tint = try ink?.checkedComponents() ?? color("C", default: ["Highlight", "Text"].contains(kind) ? [1, 0.84, 0] : [0])
+        if tint.isEmpty && pen?.hidden == false && PDFAnnotationStroke.isClosed(kind) { tint = [0] }
         let fill: [Double]
         switch interior {
         case .clear: fill = []
@@ -182,7 +183,8 @@ struct GeneratedAppearance {
             }
         }
         guard (0...1000).contains(width) else { throw PDFUnsupported("border width") }
-        let stroke = !tint.isEmpty && width > 0
+        let stroke = !tint.isEmpty && width > 0 && pen?.hidden != true
+        let cloudWidth = pen?.width ?? PDFAnnotationStroke.toolWidth(item, width: width)
         var body = try paint(tint, stroke: true) + paint(fill) + "\(numberString(width)) w 1 J 1 j\n"
         if let pen, !pen.dash.isEmpty {
             body += try AnnotationStroke(width: width, dash: pen.dash).pattern + " 0 d\n"
@@ -239,7 +241,10 @@ struct GeneratedAppearance {
         let hatch = pen?.hatch ?? PDFAnnotationHatch.read(item)
         hatchState = try hatch.state(alpha: alpha)
         func closedShape(_ outline: String, _ bounds: CGRect) throws -> String {
-            try hatch.appearance(outline, in: bounds, fill: !fill.isEmpty, stroke: stroke, tint: paint(tint))
+            if pen?.hidden == true && fill.isEmpty && hatch.pattern == .none {
+                throw PDFUnsupported("shape without stroke or fill")
+            }
+            return try hatch.appearance(outline, in: bounds, fill: !fill.isEmpty, stroke: stroke, tint: paint(tint))
         }
         switch kind {
         case "Widget":
@@ -369,7 +374,7 @@ struct GeneratedAppearance {
             body += try "q \(pointString(inner.origin)) \(numberString(inner.width)) \(numberString(inner.height)) re W n\n"
             body += try paint(style.color) + appearance.paths + "\nQ\n"
         case "Square", "Circle", "Link":
-            let previous = try pen == nil ? width : PDFAnnotationStroke.read(item, kind: kind).width
+            let previous = try pen == nil ? width : (PDFBorder.read(item)?.lineWidth ?? 1)
             let d = try has(item, "RD") ? numbers(list(item, "RD"), 4) : Array(repeating: previous / 2, count: 4)
             guard d.allSatisfy({ $0 >= 0 }), box.width > d[0] + d[2], box.height > d[1] + d[3] else {
                 throw PDFUnsupported("shape inset")
@@ -381,7 +386,7 @@ struct GeneratedAppearance {
                 inset = CGRect(origin: shapePoints[0], size: .zero).union(CGRect(origin: shapePoints[1], size: .zero))
                 guard !inset.isEmpty else { throw PDFUnsupported("shape size") }
             }
-            let border = try cloud.map { try PDFCloudBorder(PDFCloudBorder.corners(inset), width: width, intensity: $0) }
+            let border = try cloud.map { try PDFCloudBorder(box: inset, ellipse: kind == "Circle", width: cloudWidth, intensity: $0) }
             if pen != nil {
                 let extent = border?.bounds ?? inset.insetBy(dx: -width / 2, dy: -width / 2)
                 paintBox = shapePoints == nil && originalCloud == nil && cloud == nil ? box.union(extent) : extent
@@ -404,7 +409,7 @@ struct GeneratedAppearance {
             }
             guard kind != "Line" || vertices.count == 2 else { throw PDFUnsupported("line endpoints") }
             if let cloud {
-                let border = try PDFCloudBorder(vertices, width: width, intensity: cloud)
+                let border = try PDFCloudBorder(vertices, width: cloudWidth, intensity: cloud)
                 if pen != nil { paintBox = border.bounds }
                 body += try closedShape(border.path(), border.bounds)
             } else if closed {

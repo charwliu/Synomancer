@@ -46,6 +46,25 @@ import Foundation
         bounds = box.insetBy(dx: -width / 2 - 1, dy: -width / 2 - 1)
     }
 
+    public init(box: CGRect, ellipse: Bool, width: CGFloat, intensity: CGFloat) throws {
+        guard ellipse else {
+            try self.init(Self.corners(box), width: width, intensity: intensity)
+            return
+        }
+        guard !box.isEmpty, box.width < 1e9, box.height < 1e9, width.isFinite, intensity.isFinite else {
+            throw PDFUnsupported("cloud ellipse")
+        }
+        let spacing = max(5, width * (2 + intensity))
+        let perimeter = CGFloat.pi * hypot(box.width, box.height) / sqrt(2)
+        let count = max(8, min(512, Int(ceil(perimeter / spacing))))
+        let points = (0..<count).map { index -> CGPoint in
+            let angle = 2 * CGFloat.pi * CGFloat(index) / CGFloat(count)
+            return CGPoint(x: box.midX + cos(angle) * box.width / 2,
+                           y: box.midY + sin(angle) * box.height / 2)
+        }
+        try self.init(points, width: width, intensity: intensity)
+    }
+
     public static func corners(_ rect: CGRect) -> [CGPoint] {
         [rect.origin, CGPoint(x: rect.maxX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.maxY),
          CGPoint(x: rect.minX, y: rect.maxY)]
@@ -67,7 +86,7 @@ extension PDFAnnotationStroke {
         let effect = try require(dict(item, "BE"))
         let style = name(effect, "S") ?? "S"
         if style == "S" { return nil }
-        guard style == "C", kind == "Square" || kind == "Polygon" else {
+        guard style == "C", isClosed(kind) else {
             throw PDFUnsupported("border effect")
         }
         var amount: CGFloat = 0

@@ -86,7 +86,7 @@ public final class PDFBorder: NSObject, NSCopying {
             guard (1...32).contains(count) else { throw PDFUnsupported("border dash count") }
             border.dashPattern = try numbers(dash, count)
         }
-        _ = try border.validated(allowZero: ["Link", "Square", "Circle"].contains(name(item, "Subtype") ?? ""))
+        _ = try border.validated(allowZero: ["Link", "Square", "Circle", "Polygon"].contains(name(item, "Subtype") ?? ""))
         return border
     }
 }
@@ -114,6 +114,20 @@ public struct PDFAnnotationStroke: Equatable, Sendable {
     public var start: PDFLineStyle
     public var end: PDFLineStyle
     public var hatch = PDFAnnotationHatch()
+    @_spi(PDFRendering) public enum BoxShape: String, Sendable { case rectangle = "Square", ellipse = "Circle" }
+    @_spi(PDFRendering) public var boxShape: BoxShape?
+    @_spi(PDFRendering) public var hidden = false
+
+    static func isClosed(_ kind: String) -> Bool {
+        BoxShape(rawValue: kind) != nil || kind == "Polygon"
+    }
+
+    func targetKind(_ original: String) throws -> String {
+        guard let boxShape else { return original }
+        guard BoxShape(rawValue: original) != nil else { throw PDFUnsupported("incompatible shape") }
+        return boxShape.rawValue
+    }
+
     @_spi(PDFRendering) public var cloudIntensity: CGFloat?
 
     public init(width: CGFloat, dash: [CGFloat] = [], start: PDFLineStyle = .none, end: PDFLineStyle = .none) {
@@ -127,31 +141,46 @@ public struct PDFAnnotationStroke: Equatable, Sendable {
         ["Ink", "Square", "Circle", "Line", "PolyLine", "Polygon"].contains(kind)
     }
 
+    // /BS /W must be zero for a fill-only shape. Retain the tool width
+    // separately so recoloring or unhiding it does not change the scallops.
+    static func toolWidth(_ item: Dict, width: CGFloat) -> CGFloat {
+        var saved: CGFloat = 0
+        if width == 0, CGPDFDictionaryGetNumber(item, "SynomancerStrokeWidth", &saved),
+           (0.01...100).contains(saved) { return saved }
+        return width
+    }
+
     static func read(_ item: Dict, kind: String) throws -> Self {
         guard supports(kind) else { throw PDFUnsupported("annotation stroke type") }
         let border = try PDFBorder.read(item) ?? PDFBorder()
-        let style = try border.validated(allowZero: kind == "Square" || kind == "Circle")
+        let style = try border.validated(allowZero: Self.isClosed(kind))
         let ends = try PDFLineStyle.read(item)
         var pen = Self(width: style.width, dash: style.dash, start: ends.0, end: ends.1)
-        if ["Square", "Circle", "Polygon"].contains(kind) { pen.hatch = .read(item) }
+        if isClosed(kind) {
+            pen.hatch = .read(item)
+            pen.boxShape = BoxShape(rawValue: kind)
+            pen.hidden = style.width == 0 || list(item, "C").map { CGPDFArrayGetCount($0) == 0 } == true
+            pen.width = toolWidth(item, width: style.width)
+        }
         pen.cloudIntensity = try cloud(item, kind: kind)
         return pen
     }
 
     func validated(for kind: String) throws -> AnnotationStroke {
         if let cloudIntensity {
-            guard (0...2).contains(cloudIntensity), kind == "Square" || kind == "Polygon" else {
+            guard (0...2).contains(cloudIntensity), Self.isClosed(kind) else {
                 throw PDFUnsupported("invalid cloud border")
             }
         }
-        guard hatch.pattern == .none || ["Square", "Circle", "Polygon"].contains(kind),
+        guard (!hidden && hatch.pattern == .none) || Self.isClosed(kind),
               Self.supports(kind), dash.count <= 32,
               (start == .none && end == .none) || kind == "Line" || kind == "PolyLine" else {
             throw PDFUnsupported("annotation stroke type or endpoints")
         }
         let border = PDFBorder()
-        border.lineWidth = width
+        guard !hidden || (0...100).contains(width) else { throw PDFUnsupported("hidden border width") }
+        border.lineWidth = hidden ? 0 : width
         border.dashPattern = dash.map { NSNumber(value: Double($0)) }
-        return try border.validated(allowZero: kind == "Square" || kind == "Circle")
+        return try border.validated(allowZero: Self.isClosed(kind))
     }
 }
