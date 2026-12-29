@@ -63,7 +63,8 @@ extension Interpreter {
                 return nil
             }
             guard type3Stencil != true else { throw PDFUnsupported("color image in Type 3 stencil") }
-            let bits = try integer(d, "BitsPerComponent")
+            let jpx = name(d, "Filter") == "JPXDecode"
+            let bits = try jpx && !has(d, "BitsPerComponent") ? 8 : integer(d, "BitsPerComponent")
             guard w > 0, h > 0, w <= (16 << 20) / h, w <= ((256 << 20) - sourcePixels) / h,
                   [1, 2, 4, 8, 16].contains(bits),
                   !has(d, "Mask") || has(d, "SMask") || list(d, "Mask") != nil || stream(d, "Mask") != nil
@@ -75,7 +76,29 @@ extension Interpreter {
             let channels: Int
             var indexed: Operand?
             var tint: PDFTint?
+            // JPEG 2000 can carry its own color space and component depth.
+            // Check dimensions before asking ImageIO to materialize pixels.
+            var embedded: CGImage?
+            if jpx {
+                var format = CGPDFDataFormat.raw
+                guard try !has(d, "SMaskInData") || integer(d, "SMaskInData") == 0,
+                      let data = CGPDFStreamCopyData(s, &format), format == .JPEG2000,
+                      CFDataGetLength(data) <= 32 << 20,
+                      let source = CGImageSourceCreateWithData(data, [kCGImageSourceShouldCache: false] as CFDictionary),
+                      let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                      info[kCGImagePropertyPixelWidth] as? Int == w, info[kCGImagePropertyPixelHeight] as? Int == h,
+                      let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: false] as CFDictionary),
+                      image.width == w, image.height == h,
+                      [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+                else { throw PDFUnsupported("JPEG 2000 dimensions or alpha") }
+                embedded = image
+            }
             switch name(d, "ColorSpace") {
+            case nil where !has(d, "ColorSpace") && embedded != nil:
+                let space = try require(embedded?.colorSpace, "JPEG 2000 color space")
+                guard [.rgb, .monochrome, .cmyk].contains(space.model) else { throw PDFUnsupported("JPEG 2000 color model") }
+                profile = PDFColorProfile(space)
+                channels = space.numberOfComponents
             case "DeviceRGB": channels = 3
             case "DeviceGray": channels = 1
             case "DeviceCMYK": channels = 4
@@ -140,11 +163,20 @@ extension Interpreter {
             guard width * height * 4 <= (64 << 20) - imageBytes else { throw PDFUnsupported("image budget") }
             sourcePixels += w * h
             var format = CGPDFDataFormat.raw
-            let samples = try require(CGPDFStreamCopyData(s, &format))
+            let decodedSamples = embedded == nil ? CGPDFStreamCopyData(s, &format) : nil
             imageBytes += width * height * 4
-            let expand = profile == nil && (bits != 8 || channels == 4 || indexed != nil || tint != nil || colorKey != nil)
+            let expand = embedded == nil && profile == nil && (bits != 8 || channels == 4 || indexed != nil || tint != nil || colorKey != nil)
             var rgba = expand ? [] : [UInt8](repeating: 255, count: w * h * 4)
-            if expand {
+            if let embedded {
+                guard embedded.colorSpace?.numberOfComponents == channels, indexed == nil, tint == nil,
+                      colorKey == nil, coverage?.sourceMatte == nil, profile?.limits == nil else {
+                    throw PDFUnsupported("JPEG 2000 component mapping")
+                }
+                let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
+                let input = try profile.map { try require(embedded.copy(colorSpace: $0.space), "JPEG 2000 profile") } ?? embedded
+                try PDFDeviceRaster.convertToSRGB(input, intent: intent, into: &rgba)
+            } else if expand {
+                let samples = try require(decodedSamples)
                 let space: Operand = try tint != nil ? .name("DeviceGray") : indexed ?? .name(require(name(d, "ColorSpace")))
                 let raster = try PDFDeviceRaster(width: w, bits: bits, space: space, decode: decode, resources: nil)
                 var ink = samples as Data
@@ -162,6 +194,7 @@ extension Interpreter {
                 let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
                 rgba = try raster.expand(ink, width: w, height: h, intent: intent, colorKey: colorKey, tint: tint)
             } else if format == .jpegEncoded || profile != nil {
+                let samples = try require(decodedSamples)
                 let intent = name(d, "Intent").map(renderingIntent) ?? state.intent
                 guard profile != nil || !has(d, "Decode") else { throw PDFUnsupported("image decode") }
                 var jpegSource: CGImageSource?
@@ -210,6 +243,7 @@ extension Interpreter {
                     try raster.applyKey(key, data: raw, width: w, height: h, to: &rgba)
                 }
             } else {
+                let samples = try require(decodedSamples)
                 guard format == .raw else { throw PDFUnsupported("image encoding") }
                 guard CFDataGetLength(samples) == w * h * channels else { throw PDFUnsupported("image sample length") }
                 // The default Decode maps each 8-bit component to itself.

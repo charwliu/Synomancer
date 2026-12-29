@@ -4599,6 +4599,31 @@ final class ProgramTests: XCTestCase {
     private static let redJPEG = Data(base64Encoded:
         "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAABAAIDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAn/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAACQr/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCL4Ap1/D//2Q==")
 
+    func testJPEG2000EmbeddedColorSpace() throws {
+        // Lossless 2 x 1 red/green RGB image encoded with OpenJPEG.
+        let image = try XCTUnwrap(Data(base64Encoded: "AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAAAQAAAAIAAwcHAAAAAAAPY29scgEAAAAAABAAAACWanAyY/9P/1EALwAAAAAAAgAAAAEAAAAAAAAAAAAAAAIAAAABAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQAEBAAB/1wABEBA/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AACgAAAAAAHgAB/5PPtAwHg3/fgBAMBd+AEABX/9k="))
+        func sample(_ fields: String, width: Int = 2) throws -> [UInt8] {
+            let token = String(repeating: "x", count: image.count)
+            let object = """
+            << /Type /XObject /Subtype /Image /Width \(width) /Height 1 /Filter /JPXDecode
+               \(fields) /Length \(image.count) >>
+            stream
+            \(token)
+            endstream
+            """
+            var data = fixture("20 0 0 12 16 22 cm /Fm Do", extraObjects: [object])
+            data.replaceSubrange(try XCTUnwrap(data.range(of: Data("/Fm 5 0 R /Im".utf8))), with: Data("/Fm 10 0 R/Im".utf8))
+            data.replaceSubrange(try XCTUnwrap(data.range(of: Data(token.utf8))), with: image)
+            let page = try program(data)
+            return try XCTUnwrap(page.resources.images.values.first).bytes
+        }
+        let expected: [UInt8] = [255, 0, 0, 255, 0, 255, 0, 255]
+        XCTAssertEqual(try sample(""), expected)
+        XCTAssertEqual(try sample("/BitsPerComponent 8 /ColorSpace /DeviceRGB"), expected)
+        XCTAssertThrowsError(try sample("", width: 3))
+        XCTAssertThrowsError(try sample("/SMaskInData 1"))
+    }
+
     @MainActor func testInlineJPEGAndCMYK() async throws {
         // Constant red JFIF and Adobe CMYK cyan. Place an apparent end marker
         // and EI inside a length-delimited comment before the actual scan.
