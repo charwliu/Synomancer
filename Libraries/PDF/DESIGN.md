@@ -325,7 +325,7 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 192 条没有同路径候选。iOS 记录 601 条，其中 76 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查导入批注的子类代理、外观覆盖顺序和命中通知。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 191 条没有同路径候选。iOS 记录 601 条，其中 75 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查批注命中通知和复制、打印权限通知。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -370,6 +370,14 @@ macOS 默认单列，`maximumNumberOfColumns = 0` 自动适配可用宽度。可
 `PDFDocument.pageClass` 返回默认的 `PDFPage.self`。在主线程首次读取未缓存页面时，文档调用弱代理的 `classForPage()`。子类可重写 `draw(with:to:)` 并通过 `super` 绘制正文及批注。代理返回无关类型时使用默认页。已缓存页面保持原对象。创建中递归请求同一页或代理更换了文档修订时，本次请求返回空值。子类初始化时使用独立空白页，返回后才绑定源页，初始化器中写入的临时批注不会导入文档。
 
 `unlock(withPassword:)` 仅在从锁定转为可读后发出一次 `Notification.Name.PDFDocumentDidUnlock`，对象为当前文档。主线程同步调用代理的 `documentDidUnlock(_:)`。错误密码和重复解锁不触发通知。后台独立读取使用默认页并在调用线程发出解锁通知，不跨线程调用主执行器代理。需要自定义页面时，应在主执行器设置代理并首次读取。
+
+### 导入批注的子类代理
+
+在主执行器上，首次读取 `page.annotations` 或首次显示批注时，`PDFDocumentDelegate.class(forAnnotationType:)` 按 PDF 的 `/Annots` 顺序逐条接收没有斜杠的类型名，例如 `Circle`。返回 `PDFAnnotation` 子类，或返回 `PDFAnnotation.self` 使用原生模型。返回无关类型使用默认批注类。载入期间递归访问同页批注得到空数组，载入结束后读取缓存。设置代理不会替换已创建的对象。直接添加的批注保持实例和类型。
+
+`PDFAnnotation.init(bounds:forType:withProperties:)` 标为 `required`。只重写绘制的子类自动继承该初始化器。自行声明指定初始化器的子类要实现此初始化器。导入时先以未旋转用户空间的矩形和类型创建实例，再装载源字典及外观，初始化时 `page` 尚未绑定。
+
+Metal 预览先批量绘制第一个自定义批注之前的内容，之后按数组顺序单独绘制可见批注。重写 `draw(with:in:)` 时可调用 `super` 显示原外观。留空不会透出该批注的原始外观。删除前序批注后按预览快照重算位置。屏幕重写不写入文件，需持久化时使用原生批注样式或外观接口。四个旋转角度下对照三条共享外观的重叠批注，并验证删除、保存及重开。后台读取及未设置代理的文档沿用默认批注类。
 
 ### 异步搜索交接
 

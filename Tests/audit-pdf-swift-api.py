@@ -21,7 +21,11 @@ final class CustomPage: PDFPage {
         super.draw(with: box, to: context)
     }
 }
+final class CustomAnnotation: PDFAnnotation {}
 final class PageDelegate: NSObject, PDFDocumentDelegate {
+    func `class`(forAnnotationType kind: String) -> AnyClass {
+        kind == "Circle" ? CustomAnnotation.self : PDFAnnotation.self
+    }
     func classForPage() -> AnyClass { CustomPage.self }
     func documentDidUnlock(_ notification: Notification) {
         _ = notification.name == .PDFDocumentDidUnlock

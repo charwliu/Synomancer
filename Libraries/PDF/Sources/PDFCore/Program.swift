@@ -36,6 +36,8 @@ public struct PageGeometry: Sendable {
     case single(Int)
     /// Temporary screen feedback. Never used by print, export or persistence.
     case pressed(Set<Int>, only: Int?)
+    /// Imported subclasses and all later marks are drawn separately in array order.
+    case prefix(Int, pressed: Set<Int>)
 }
 
 /// The centerline is already in page space. Dash lengths and nonzero
@@ -153,8 +155,10 @@ public struct PageProgram: Sendable {
         let d = try require(page.dictionary)
         let hasAnnotations = annotations != .omitted && has(d, "Annots")
         let single: Int?
+        var prefix: Int?
         let pressed: Set<Int>
         switch annotations {
+        case .prefix(let count, let slots): prefix = count; single = nil; pressed = slots
         case .single(let slot): single = slot; pressed = []
         case .pressed(let slots, let only): single = only; pressed = slots
         default: single = nil; pressed = []
@@ -177,8 +181,8 @@ public struct PageProgram: Sendable {
         if hasAnnotations {
             appearanceBounds = try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
                                    defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
-                                   displayZoom: !pressed.isEmpty ? (zoom ?? 1) : (annotations == .screen || single != nil ? zoom : nil),
-                                   collectBounds: appearancesOnly, pressed: pressed,
+                                   displayZoom: prefix != nil || !pressed.isEmpty ? (zoom ?? 1) : (annotations == .screen || single != nil ? zoom : nil),
+                                   collectBounds: appearancesOnly, pressed: pressed, prefix: prefix,
                                    excluding: excludingAnnotation, only: single ?? onlyAnnotation)
         }
         for (face, batch) in engine.batches {

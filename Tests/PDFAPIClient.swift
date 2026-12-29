@@ -1678,9 +1678,11 @@ import GraphicsCoreCG
         var callout: String?
         var calls = 0
         var standard = false
+        var suppress = false
 
         override func draw(with box: PDFDisplayBox, in context: CGContext) {
             calls += 1
+            if suppress { return }
             if standard {
                 super.draw(with: box, in: context)
                 return
@@ -1725,6 +1727,12 @@ import GraphicsCoreCG
     private final class InvalidFactory: NSObject, PDFDocumentDelegate {
         weak var document: PDFDocument?
         var requests = 0
+        var annotationRequests = 0
+        func `class`(forAnnotationType kind: String) -> AnyClass {
+            annotationRequests += 1
+            precondition(document?.page(at: 0)?.annotations.isEmpty == true)
+            return NSObject.self
+        }
         func classForPage() -> AnyClass {
             requests += 1
             precondition(document?.page(at: 0) == nil)
@@ -1732,6 +1740,74 @@ import GraphicsCoreCG
         }
     }
     #endif
+
+    private final class ImportedFactory: NSObject, PDFDocumentDelegate {
+        var requested = [String]()
+        func `class`(forAnnotationType kind: String) -> AnyClass {
+            requested.append(kind)
+            return kind == "Circle" ? CustomOverlay.self : PDFAnnotation.self
+        }
+    }
+
+    @MainActor static func checkImportedDrawing(_ angle: Int) {
+        let entries = """
+        /Annots [
+        << /Type /Annot /Subtype /Square /Rect [30 35 65 70] /AP << /N 8 0 R >> >>
+        << /Type /Annot /Subtype /Circle /Rect [50 35 110 70] /AP << /N 8 0 R >> >>
+        << /Type /Annot /Subtype /Square /Rect [95 35 130 70] /AP << /N 8 0 R >> >> ]
+        """
+        let data = fixture(rotation: angle, entries: entries, stamp: "0 1 0 rg 0 0 40 40 re f")
+        let doc = PDFDocument(data: data)!
+        let factory = ImportedFactory()
+        doc.delegate = factory
+        let page = doc.page(at: 0)!
+        precondition(factory.requested.isEmpty)
+        let first = pixels(page)
+        let marks = page.annotations
+        precondition(factory.requested == ["Square", "Circle", "Square"])
+        let custom = marks[1] as! CustomOverlay
+        precondition(custom.page === page && custom.hasAppearanceStream && custom.calls == 1)
+        precondition(page.annotations[1] === custom && factory.requested.count == 3)
+        func sample(_ x: Int, _ bytes: Data) -> [UInt8] {
+            let pixel = CGPoint(x: x, y: 50).applying(page.transform(for: .cropBox))
+            let i = 4 * ((219 - Int(pixel.y)) * 240 + 20 + Int(pixel.x))
+            return Array(bytes[i..<i+3])
+        }
+        precondition(sample(40, first) == [0, 255, 0])
+        precondition(sample(55, first) == [255, 0, 0])
+        precondition(sample(100, first) == [0, 255, 0])
+        custom.suppress = true
+        let empty = pixels(page)
+        precondition(sample(80, empty) == sample(145, empty))
+        precondition(sample(55, empty) == [0, 255, 0])
+        custom.suppress = false
+        custom.standard = true
+        precondition(sample(80, pixels(page)) == [0, 255, 0])
+        #if METAL_PDF_CLIENT
+        precondition(doc.dataRepresentation() == data)
+        custom.standard = false
+        page.removeAnnotation(marks[0])
+        let removed = pixels(page)
+        precondition(sample(40, removed) == sample(145, removed))
+        precondition(sample(55, removed) == [255, 0, 0] && sample(100, removed) == [0, 255, 0])
+        let saved = PDFDocument(data: doc.dataRepresentation()!)!
+        let reopened = saved.page(at: 0)!
+        precondition(reopened.annotations.count == 2 && reopened.annotations.allSatisfy(\.hasAppearanceStream))
+        precondition(sample(80, pixels(reopened)) == [0, 255, 0])
+        let fallback = PDFDocument(data: data)!
+        let invalid = InvalidFactory()
+        invalid.document = fallback
+        fallback.delegate = invalid
+        let defaultPage = fallback.page(at: 0)!
+        defaultPage.displaysAnnotations = false
+        _ = pixels(defaultPage)
+        precondition(invalid.annotationRequests == 0)
+        defaultPage.displaysAnnotations = true
+        precondition(sample(80, pixels(defaultPage)) == [0, 255, 0])
+        precondition(invalid.annotationRequests == 3)
+        precondition(defaultPage.annotations.allSatisfy { type(of: $0) == PDFAnnotation.self })
+        #endif
+    }
 
     @MainActor static func checkSubclassDrawing() {
         #if !REFERENCE_PDFKIT
@@ -1747,6 +1823,7 @@ import GraphicsCoreCG
         #endif
         for angle in [0, 90, 180, 270] {
             let document = PDFDocument(data: fixture(rotation: angle))!
+            checkImportedDrawing(angle)
             let factory = PageDelegate()
             document.delegate = factory
             precondition(document.pageClass == PDFPage.self)

@@ -970,7 +970,7 @@ open class PDFAnnotation: NSObject, NSCopying, PDFAnnotationStyling {
     var isNewWidget: Bool { type == "Widget" && original == nil }
     fileprivate var original: (index: Int, bounds: CGRect, contents: String?, color: PDFAnnotationColor)?
 
-    public init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]? = nil) {
+    public required init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]? = nil) {
         name = UUID().uuidString
         self.frame = bounds
         type = String(subtype.rawValue.drop(while: { $0 == "/" }))
@@ -1566,6 +1566,7 @@ extension PDFPage {
 
     private func loadAnnotations() throws -> [PDFAnnotation] {
         guard let pageRef, let dictionary = pageRef.dictionary, let entries = list(dictionary, "Annots") else { return [] }
+        let snapshot = reader
         let layers = PageLayers(pageRef)
         let count = CGPDFArrayGetCount(entries)
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
@@ -1579,7 +1580,11 @@ extension PDFPage {
             }
             let r = try numbers(list(item, "Rect"), 4)
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
-            let mark = PDFAnnotation(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
+            let annotationClass = document?.annotationClass(for: kind) ?? PDFAnnotation.self
+            let mark = annotationClass.init(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
+            guard snapshot === reader, self.pageRef === pageRef, mark.page == nil else {
+                throw PDFUnsupported("page changed during annotation initialization")
+            }
             mark.page = self
             mark.hasAppearanceStream = normalAnnotationStream(item)?.stream != nil
             if !reader.isEncrypted, reader.allowsCopying, let ap = dict(item, "AP"),
@@ -1734,7 +1739,12 @@ extension PDFPage {
     }
 
     public var annotations: [PDFAnnotation] {
-        if marks == nil { marks = try? loadAnnotations() }
+        if marks == nil {
+            guard !loadingAnnotations else { return [] }
+            loadingAnnotations = true
+            defer { loadingAnnotations = false }
+            marks = try? loadAnnotations()
+        }
         return marks ?? []
     }
 

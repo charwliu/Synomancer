@@ -14,6 +14,7 @@ extension Notification.Name {
 
 @MainActor @objc public protocol PDFDocumentDelegate: NSObjectProtocol {
     @objc optional func documentDidUnlock(_ notification: Notification)
+    @objc optional func `class`(forAnnotationType annotationType: String) -> AnyClass
     @objc optional func classForPage() -> AnyClass
     @objc optional func documentDidBeginDocumentFind(_ notification: Notification)
     @objc optional func documentDidEndDocumentFind(_ notification: Notification)

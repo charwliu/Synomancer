@@ -62,13 +62,28 @@ public final class PDFDocument: NSObject, NSCopying {
     // The synchronous reader can also be owned by a worker. Only enter the
     // UI delegate on its executor, without passing the live reader to a task.
     private var pageFactory: (@MainActor @Sendable () -> PDFPage.Type?)?
+    private var annotationFactory: (@MainActor @Sendable (String) -> PDFAnnotation.Type?)?
+    var usesAnnotationFactory: Bool { annotationFactory != nil && Thread.isMainThread }
+
+    func annotationClass(for kind: String) -> PDFAnnotation.Type {
+        guard let annotationFactory, Thread.isMainThread else { return PDFAnnotation.self }
+        return MainActor.assumeIsolated { annotationFactory(kind) } ?? PDFAnnotation.self
+    }
+
     private var unlocked: (@MainActor @Sendable () -> Void)?
     @MainActor public weak var delegate: PDFDocumentDelegate? {
         didSet {
             guard delegate != nil else {
+                annotationFactory = nil
                 pageFactory = nil
                 unlocked = nil
                 return
+            }
+            annotationFactory = nil
+            if delegate?.responds(to: #selector(PDFDocumentDelegate.class(forAnnotationType:))) == true {
+                annotationFactory = { [weak self] kind in
+                    self?.delegate?.class?(forAnnotationType: kind) as? PDFAnnotation.Type
+                }
             }
             pageFactory = { [weak self] in self?.delegate?.classForPage?() as? PDFPage.Type }
             unlocked = { [weak self] in
@@ -830,6 +845,7 @@ open class PDFPage: NSObject, NSCopying {
     fileprivate(set) var source: Data
     public var displaysAnnotations = true
     fileprivate(set) var index: Int
+    var loadingAnnotations = false
     var marks: [PDFAnnotation]?
     var removed = [Int]()
 

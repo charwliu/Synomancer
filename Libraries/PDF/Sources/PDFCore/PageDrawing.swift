@@ -72,7 +72,10 @@ extension PDFPage {
     func drawContents(with box: PDFDisplayBox, to context: CGContext) {
         let rect = bounds(for: box)
         guard let pageRef, !rect.isEmpty, !rect.isInfinite else { return }
-        // Keep imported annotations and the native prefix in the normal batch.
+        if displaysAnnotations, marks == nil, document?.usesAnnotationFactory == true {
+            _ = annotations
+        }
+        // Batch only the native prefix. A custom imported mark replaces its source appearance.
         // Snapshot the suffix before calling user code, without modifying marks.
         guard displaysAnnotations, PDFPageDrawing.current != nil, let marks,
               let first = marks.firstIndex(where: {
@@ -133,7 +136,12 @@ extension PDFPage {
                 guard mark.isHighlighted, mark.visibleForDrawing, let slot = mark.sourceSlot else { return nil }
                 return slot - removed.filter { $0 < slot }.count
             }
-            if !slots.isEmpty { mode = .pressed(Set(slots), only: nil) }
+            if let limit, let first = marks[limit].sourceSlot {
+                let count = first - removed.filter { $0 < first }.count
+                mode = .prefix(count, pressed: Set(slots))
+            } else if !slots.isEmpty {
+                mode = .pressed(Set(slots), only: nil)
+            }
         }
         try draw(page, box.box, mode, context)
     }
