@@ -138,7 +138,7 @@ extension SceneBuilder {
         // A display image and an feImage may use the same URL in either order.
         // Share ordinary images, but keep linear filter samples in a distinct resource.
         let linear = filter && (type == nil || type == "auto" || type == "public.png") &&
-            RasterDecoder.isLinearPNG(bytes)
+            ImageDecoder.isLinearPNG(bytes)
         if linear { cacheKey = "linear:" + cacheKey }
         if let cached = images[cacheKey] { return .raster(cached) }
         guard bytes.count <= encodedRemaining, revision.utf8.count <= 4096 else { throw SVGError.limitExceeded }
@@ -168,9 +168,9 @@ extension SceneBuilder {
         let id = try ImageID(scope: decoder.imageScope, key: type == nil ? key : "data:\(version)", revision: version)
         let result: ImageResource
         if linear {
-            guard let info = RasterDecoder.decode(bytes), max(info.size.width, info.size.height) <= 16384,
+            guard let info = ImageDecoder.decode(bytes), max(info.size.width, info.size.height) <= 16384,
                   info.size.width * info.size.height <= Double(remainingPixels) else { throw SVGError.limitExceeded }
-            guard let image = try RasterDecoder.linearPNG(bytes, id: id, maxPixels: remainingPixels)
+            guard let image = try ImageDecoder.linearPNG(bytes, id: id, maxPixels: remainingPixels)
             else { throw SVGError.invalidDocument }
             result = image
         } else {

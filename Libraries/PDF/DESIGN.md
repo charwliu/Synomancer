@@ -476,7 +476,7 @@ import PDF
 
 [矢量印章](Sources/PDFCore/VectorStamp.swift) 通过 HarfBuzz 排版文字并按字形轮廓边界缩放，保存标准名称和矢量外观。支持普通印章、勾叉符号、标签、修订日期、键入签名和四分之一圈旋转。独立窗口新建的自定义文字章和键入签名将标签放在 Contents，使用 SynomancerStampAngle 记录相对 PDF 用户空间的角度，重开改字时同时更新外观。标准章、书库快照和其他阅读器生成的印章将备注与外观分开，编辑备注不覆盖原有图案。字形轮廓不计入页面正文，字库缺失可能影响重新编辑时的字形。
 
-[图片印章和图像签名](Sources/PDFCore/StampImage.swift) 使用 Stamp 批注、Form 外观和 Flate 压缩的 RGB 图像。透明度单独写入同尺寸的 8 位灰度 SMask。MVG 解析 Decode 后将颜色预乘，拒绝嵌套蒙版、Matte 和不同尺寸的蒙版。签名图像按比例居中，保留透明背景、着色及四分之一圈旋转。此功能只添加可见签名图案，不创建证书签名。独立阅读器的工具菜单可在当前页插入图片或签名，随后进入移动模式。PDFViewer 通过 GraphicsCore 的 RasterDecoder 调用 CImageCodec，支持 PNG、JPEG、TIFF、GIF、BMP、WebP、JP2 和 J2K，暂不支持 HEIC。文件上限为 32 MiB，首帧按方向校正并缩至最长边不超过 2048 像素，直接从预乘 sRGB RGBA8 拆出 RGB 和软蒙版。
+[图片印章和图像签名](Sources/PDFCore/StampImage.swift) 使用 Stamp 批注、Form 外观和 Flate 压缩的 RGB 图像。透明度单独写入同尺寸的 8 位灰度 SMask。MVG 解析 Decode 后将颜色预乘，拒绝嵌套蒙版、Matte 和不同尺寸的蒙版。签名图像按比例居中，保留透明背景、着色及四分之一圈旋转。此功能只添加可见签名图案，不创建证书签名。独立阅读器的工具菜单可在当前页插入图片或签名，随后进入移动模式。PDFViewer 通过 GraphicsCore 的 ImageDecoder 调用 CImageCodec，支持 PNG、JPEG、TIFF、GIF、BMP、WebP、JP2 和 J2K，暂不支持 HEIC。文件上限为 32 MiB，首帧按方向校正并缩至最长边不超过 2048 像素，直接从预乘 sRGB RGBA8 拆出 RGB 和软蒙版。
 
 书库的[链接编辑](Sources/PDFCore/LinkEditing.swift)在恢复队列时按稳定页标识、PDF 用户空间矩形和同位置序号找到原链接。新建页内链接按目标页旋转方向和裁切框左上角写入 XYZ，网址只接受不带凭据的 HTTP 或 HTTPS。改写目标时保留批注位置和层叠次序，移动或缩放同步调整 Rect 与 QuadPoints，保持原始动作和命名目标。锁定、隐藏、带附加动作或结构树关联的链接拒绝修改。无需分离批注或保存表单时，窗口直接提交已核对身份的源文件。运行 `bash Tests/run-reader-library-tests.sh --pdf-editing-gaps` 核对重叠链接，`bash Tests/run-pdf-independent.sh` 逐页核对样书链接和重开结果。
 
@@ -581,7 +581,7 @@ PDFMetalDocument 解析文档后异步创建设备和队列，首个页面可以
 
 [经典 Type 1 字体](Sources/PDFCore/ClassicType1.swift) 支持有字宽、ToUnicode 和内置编码的二进制 FontFile 子集。仅解析千单位矩阵的填充字形，将直线、三次曲线和边距转换为 CFF，由 HarfBuzz 读取轮廓。保留 PDF 字宽和 Unicode 映射。不执行 PostScript。遇到子程序调用、复合字形或不支持的矩阵时仍可读取文本度量，可见绘制会报告缺少轮廓。
 
-普通 JPEG 图像对象和内联图像共用 GraphicsCore 的 `RasterDecoder.jpegSamples`。图像对象在解码时校验尺寸、位深和分量数，按 DCT 过滤器的 `ColorTransform` 读取样本。随后沿用原始样本的 PDF 处理流程，应用 `Decode`、色彩配置和蒙版。RGB 和灰度 JPEG 也支持反向映射。
+普通 JPEG 图像对象和内联图像共用 GraphicsCore 的 `ImageDecoder.jpegSamples`。图像对象在解码时校验尺寸、位深和分量数，按 DCT 过滤器的 `ColorTransform` 读取样本。随后沿用原始样本的 PDF 处理流程，应用 `Decode`、色彩配置和蒙版。RGB 和灰度 JPEG 也支持反向映射。
 
 [JPEG 2000 图像](Sources/PDFCore/XObject.swift) 支持不透明图像对象和独立的 DeviceGray 软蒙版。`/JPXDecode` 可以是单一名称，也可以是滤镜数组的最后一项。CGPDF 解开前置传输编码后，PDFCore 将压缩数据交给 OpenJPEG，无需 ImageIO。位深取自码流，不应用 PDF 的 `/Decode` 数组。省略 `/ColorSpace` 时使用图像内嵌的 RGB、灰度或 CMYK 色彩空间。解码前核对像素尺寸和图像预算。GraphicsCore 的 OpenJPEG 适配层处理 JP2 和 J2K。若 PDF 指定色彩空间，返回归一化的八位分量供 PDF 使用，否则根据内嵌色彩空间生成 sRGB。暂不支持内嵌透明度、颜色键、索引调色板或带 Matte 的 JPEG 2000 图像。
 

@@ -1,7 +1,7 @@
 internal import CImageCodec
 import Foundation
 
-public struct RasterInput: Sendable {
+public struct ImageInput: Sendable {
     public let size: Size2D
     public let pixels: RasterPixels?
     public let frameCount: Int
@@ -19,7 +19,7 @@ public struct RasterInput: Sendable {
     }
 }
 
-public enum RasterDecoder {
+public enum ImageDecoder {
     /// Only unambiguous static linear RGB(A)8 PNGs can bypass display conversion.
     @_spi(Rendering) public static func isLinearPNG(_ bytes: Data) -> Bool {
         bytes.withUnsafeBytes { gc_is_linear_png($0.bindMemory(to: UInt8.self).baseAddress, $0.count) != 0 }
@@ -44,7 +44,7 @@ public enum RasterDecoder {
     /// Returns oriented dimensions only when maxSize is nil. Otherwise decodes
     /// the selected zero-based frame as premultiplied sRGB RGBA8, without upscaling.
     public static func decode(_ bytes: Data, mimeType: String? = nil, maxSize: Int? = nil,
-                              frameIndex: Int = 0) -> RasterInput? {
+                              frameIndex: Int = 0) -> ImageInput? {
         guard let index = Int32(exactly: frameIndex), index >= 0, !Task.isCancelled, (maxSize ?? 1) > 0 else { return nil }
         let raw = bytes.withUnsafeBytes { buffer in
             gc_decode_raster(buffer.bindMemory(to: UInt8.self).baseAddress, buffer.count, Int32(clamping: maxSize ?? 0), index)
@@ -53,15 +53,15 @@ public enum RasterDecoder {
     }
 
     fileprivate static func unpack(_ raw: GCRaster, mimeType: String?, metadataOnly: Bool,
-                                   consumed: Bool = false) -> RasterInput? {
+                                   consumed: Bool = false) -> ImageInput? {
         let storage = raw.pixels.map { pointer in
             Data(bytesNoCopy: pointer, count: Int(raw.pixelWidth) * Int(raw.pixelHeight) * 4,
                  deallocator: .custom { address, _ in gc_release_raster(address.assumingMemoryBound(to: UInt8.self)) })
         }
         guard let type = raw.mime, mimeType == nil || mimeType == String(cString: type) else { return nil }
         let size = Size2D(width: Double(raw.width), height: Double(raw.height))
-        func frame(_ pixels: RasterPixels?) -> RasterInput {
-            RasterInput(size: size, pixels: pixels, frameCount: Int(raw.frameCount),
+        func frame(_ pixels: RasterPixels?) -> ImageInput {
+            ImageInput(size: size, pixels: pixels, frameCount: Int(raw.frameCount),
                         durationMilliseconds: Int(raw.durationMS),
                         animationPlays: raw.frameCount > 1 && String(cString: type) != "image/tiff" ? Int(raw.plays) : nil)
         }
@@ -75,7 +75,7 @@ public enum RasterDecoder {
 
 /// A single forward pass over a timed GIF, WebP or APNG. Each result owns
 /// independent pixels. Create a new cursor for another pass.
-public final class RasterAnimationDecoder: @unchecked Sendable {
+public final class ImageAnimationDecoder: @unchecked Sendable {
     // The lock serializes every mutation of the opaque codec state.
     private let lock = NSLock()
     private let cursor: OpaquePointer
@@ -92,15 +92,15 @@ public final class RasterAnimationDecoder: @unchecked Sendable {
     /// Returns nil at end of stream, cancellation before entry or decode failure.
     /// Once the codec consumes a frame, always deliver it. Dropping its pixels
     /// on cancellation would silently skip a frame for the next cursor owner.
-    public func next() -> RasterInput? {
+    public func next() -> ImageInput? {
         lock.lock()
         defer { lock.unlock() }
         guard !Task.isCancelled else { return nil }
-        return RasterDecoder.unpack(gc_animation_next(cursor), mimeType: nil, metadataOnly: false, consumed: true)
+        return ImageDecoder.unpack(gc_animation_next(cursor), mimeType: nil, metadataOnly: false, consumed: true)
     }
 }
 
-extension RasterDecoder {
+extension ImageDecoder {
     /// Preserve explicit PDF color components, or use embedded color to produce RGB.
     @_spi(PDFRendering) public static func jpeg2000Samples(_ data: Data, width: Int, height: Int,
                                                           components: Int?) -> Data? {

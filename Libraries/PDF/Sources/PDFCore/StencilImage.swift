@@ -492,7 +492,7 @@ struct PDFImageCoverage {
                                        width: width, height: height, components: 1)
         } else if format == .jpegEncoded, soft, depth == 8 {
             let samples = data.withUnsafeBytes { [wMask = width, hMask = height] in
-                RasterDecoder.jpegSamples($0, width: wMask, height: hMask, components: 1, transform: nil)
+                ImageDecoder.jpegSamples($0, width: wMask, height: hMask, components: 1, transform: nil)
             }
             bytes = try require(samples, "grayscale JPEG soft mask").samples
         } else {

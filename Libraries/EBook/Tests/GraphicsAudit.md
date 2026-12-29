@@ -29,7 +29,7 @@ nonblank output and an actual MVG result on the Metal path.
 - Layout geometry uses Point2D, Size2D, Rect2D and Affine2D. Curves are
   flattened at 0.01 layout units for boolean operations. The sweep splits
   at edge crossings and rejects excessive work or output complexity.
-- Layout and SVG share GraphicsCore.RasterDecoder. CImageCodec uses
+- Layout and SVG share GraphicsCore.ImageDecoder. CImageCodec uses
   stb_image, libwebp, libjpeg-turbo and LibTIFF. Little CMS converts RGB, gray and CMYK
   profiles before premultiplication and downsampling. The device profile
   command also runs synthetic tests independently of the book timings.
@@ -1302,7 +1302,7 @@ had just been cancelled. Both pages could report consecutive logical
 indices while the actual image stream skipped a frame. The original
 158.33 ms log did not include enough evidence to apportion its delay.
 
-A local Release-mode A/B probe compiled the old and new RasterDecoder
+A local Release-mode A/B probe compiled the old and new ImageDecoder
 sources against the same bundled C codecs. It used the suite's 1024 × 768
 red/blue inputs, signalled just before the first next() call, requested
 cancellation 200 microseconds later and verified that the first two
@@ -1558,7 +1558,7 @@ pixel output and excludes cursor creation. Draw medians exclude decoding.
 
 The following macOS Release measurements use three runs. Each decode value
 is the median of three per-run medians of 30 calls after one warm-up. The
-input is already in memory. Each call runs GraphicsCore.RasterDecoder,
+input is already in memory. Each call runs GraphicsCore.ImageDecoder,
 including reconstruction of preceding frames, and produces RGBA pixels at
 source size. File I/O, layout, paper color changes and drawing are excluded.
 These synthetic samples measure small images with simple content.

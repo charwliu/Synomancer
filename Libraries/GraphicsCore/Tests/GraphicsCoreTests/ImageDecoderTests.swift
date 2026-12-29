@@ -1,40 +1,40 @@
 import XCTest
-import class GraphicsCore.RasterAnimationDecoder
-@_spi(Rendering) @_spi(PDFRendering) import enum GraphicsCore.RasterDecoder
+import class GraphicsCore.ImageAnimationDecoder
+@_spi(Rendering) @_spi(PDFRendering) import enum GraphicsCore.ImageDecoder
 import struct GraphicsCore.ImageID
 import struct GraphicsCore.RGBColor
 import class GraphicsCore.RasterPixels
 
-final class RasterDecoderTests: XCTestCase {
+final class ImageDecoderTests: XCTestCase {
     // Lossless 2x1 OpenJPEG fixtures, one resolution, no chroma subsampling.
     func testJPEG2000ContainerAndCodestream() throws {
         let jp2 = try XCTUnwrap(Data(base64Encoded: rgbJP2, options: .ignoreUnknownCharacters))
         let start = try XCTUnwrap(jp2.range(of: Data("jp2c".utf8))).upperBound
         let j2k = Data(jp2[start...])
         for (data, mime) in [(jp2, "image/jp2"), (j2k, "image/j2k")] {
-            let info = try XCTUnwrap(RasterDecoder.decode(data, mimeType: mime))
+            let info = try XCTUnwrap(ImageDecoder.decode(data, mimeType: mime))
             XCTAssertEqual(info.size.width, 2)
             XCTAssertEqual(info.size.height, 1)
             XCTAssertEqual(info.frameCount, 1)
             XCTAssertNil(info.pixels)
-            let pixels = try XCTUnwrap(RasterDecoder.decode(data, mimeType: mime, maxSize: 8)?.pixels)
+            let pixels = try XCTUnwrap(ImageDecoder.decode(data, mimeType: mime, maxSize: 8)?.pixels)
             XCTAssertEqual(Array(pixels.bytes), [255, 0, 0, 255, 0, 255, 0, 255])
-            let small = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 1)?.pixels)
+            let small = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 1)?.pixels)
             XCTAssertEqual(Array(small.bytes), [128, 128, 0, 255])
-            XCTAssertNil(RasterDecoder.decode(data, frameIndex: 1))
-            XCTAssertNil(RasterDecoder.decode(data, mimeType: "image/jpeg"))
-            XCTAssertNil(RasterDecoder.decode(data.dropLast(8), maxSize: 2))
+            XCTAssertNil(ImageDecoder.decode(data, frameIndex: 1))
+            XCTAssertNil(ImageDecoder.decode(data, mimeType: "image/jpeg"))
+            XCTAssertNil(ImageDecoder.decode(data.dropLast(8), maxSize: 2))
         }
         var oversized = j2k
         oversized.replaceSubrange(8..<12, with: [0, 0, 128, 1])
-        XCTAssertNil(RasterDecoder.decode(oversized))
+        XCTAssertNil(ImageDecoder.decode(oversized))
         var tiled = j2k
         tiled.replaceSubrange(8..<12, with: [0, 0, 16, 1])
         tiled.replaceSubrange(24..<28, with: [0, 0, 0, 1])
-        XCTAssertNil(RasterDecoder.decode(tiled))
+        XCTAssertNil(ImageDecoder.decode(tiled))
         var invalid = jp2
         invalid.replaceSubrange((start-8)..<(start-4), with: [0, 0, 0, 4])
-        XCTAssertNil(RasterDecoder.decode(invalid))
+        XCTAssertNil(ImageDecoder.decode(invalid))
     }
 
     func testJPEG2000PaletteExpansionLimit() throws {
@@ -51,18 +51,18 @@ final class RasterDecoderTests: XCTestCase {
                 + Array(repeating: UInt8(0), count: Int(columns)), at: end)
             return data
         }
-        XCTAssertNotNil(RasterDecoder.decode(palette(4)))
-        XCTAssertNil(RasterDecoder.decode(palette(5)))
+        XCTAssertNotNil(ImageDecoder.decode(palette(4)))
+        XCTAssertNil(ImageDecoder.decode(palette(5)))
     }
 
     func testJPEG2000PrecisionAndAlpha() throws {
         let gray = try XCTUnwrap(Data(base64Encoded: grayJP2, options: .ignoreUnknownCharacters))
         let alpha = try XCTUnwrap(Data(base64Encoded: alphaJP2, options: .ignoreUnknownCharacters))
-        let mono = try XCTUnwrap(RasterDecoder.decode(gray, maxSize: 2)?.pixels)
+        let mono = try XCTUnwrap(ImageDecoder.decode(gray, maxSize: 2)?.pixels)
         XCTAssertEqual(Array(mono.bytes), [128, 128, 128, 255, 255, 255, 255, 255])
-        let rgba = try XCTUnwrap(RasterDecoder.decode(alpha, maxSize: 2)?.pixels)
+        let rgba = try XCTUnwrap(ImageDecoder.decode(alpha, maxSize: 2)?.pixels)
         XCTAssertEqual(Array(rgba.bytes), [128, 0, 0, 128, 0, 255, 0, 255])
-        let small = try XCTUnwrap(RasterDecoder.decode(alpha, maxSize: 1)?.pixels)
+        let small = try XCTUnwrap(ImageDecoder.decode(alpha, maxSize: 1)?.pixels)
         XCTAssertEqual(Array(small.bytes), [64, 128, 0, 192])
     }
 
@@ -71,7 +71,7 @@ final class RasterDecoderTests: XCTestCase {
         let alpha = try XCTUnwrap(Data(base64Encoded: alphaJP2, options: .ignoreUnknownCharacters))
         let ink = try XCTUnwrap(Data(base64Encoded: cmykJP2, options: .ignoreUnknownCharacters))
         func samples(_ bytes: Data, _ count: Int?) -> Data? {
-            RasterDecoder.jpeg2000Samples(bytes, width: 2, height: 1, components: count)
+            ImageDecoder.jpeg2000Samples(bytes, width: 2, height: 1, components: count)
         }
         XCTAssertEqual(samples(gray, 1), Data([128, 255]))
         XCTAssertEqual(samples(gray, nil), Data([128, 128, 128, 255, 255, 255]))
@@ -87,9 +87,9 @@ final class RasterDecoderTests: XCTestCase {
         // Independent components with JP2 enumerated color spaces 18 (sYCC) and 12 (CMYK).
         let ycc = try XCTUnwrap(Data(base64Encoded: yccJP2, options: .ignoreUnknownCharacters))
         let cmyk = try XCTUnwrap(Data(base64Encoded: cmykJP2, options: .ignoreUnknownCharacters))
-        let rgb = try XCTUnwrap(RasterDecoder.decode(ycc, maxSize: 2)?.pixels)
+        let rgb = try XCTUnwrap(ImageDecoder.decode(ycc, maxSize: 2)?.pixels)
         XCTAssertEqual(Array(rgb.bytes), [254, 0, 0, 255, 128, 128, 128, 255])
-        let ink = try XCTUnwrap(RasterDecoder.decode(cmyk, maxSize: 2)?.pixels)
+        let ink = try XCTUnwrap(ImageDecoder.decode(cmyk, maxSize: 2)?.pixels)
         XCTAssertEqual(Array(ink.bytes), [0, 255, 255, 255, 0, 0, 0, 255])
     }
 
@@ -141,10 +141,10 @@ final class RasterDecoderTests: XCTestCase {
         XCTAssertEqual(mask.bytesPerRow, 4)
         XCTAssertEqual(mask.space, .sRGB)
         let data = try XCTUnwrap(Data(base64Encoded: png, options: .ignoreUnknownCharacters))
-        let metadata = try XCTUnwrap(RasterDecoder.decode(data))
+        let metadata = try XCTUnwrap(ImageDecoder.decode(data))
         XCTAssertNil(metadata.pixels)
         XCTAssertEqual(metadata.frameCount, 1)
-        XCTAssertNil(RasterDecoder.decode(data, frameIndex: -1))
+        XCTAssertNil(ImageDecoder.decode(data, frameIndex: -1))
     }
 
     // Synthetic linear-light sRGB primaries (gamma 1) and D65 gray profiles.
@@ -152,48 +152,48 @@ final class RasterDecoderTests: XCTestCase {
     func testEmbeddedProfilesAndPremultiplication() throws {
         for (mime, sample) in [("image/webp", webp), ("image/png", png)] {
             let data = try XCTUnwrap(Data(base64Encoded: sample, options: .ignoreUnknownCharacters))
-            let pixels = try XCTUnwrap(RasterDecoder.decode(data, mimeType: mime, maxSize: 2)?.pixels)
+            let pixels = try XCTUnwrap(ImageDecoder.decode(data, mimeType: mime, maxSize: 2)?.pixels)
             XCTAssertEqual(Array(pixels.bytes), [94, 94, 94, 128, 0, 0, 0, 255], mime)
-            let small = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 1)?.pixels)
+            let small = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 1)?.pixels)
             XCTAssertEqual(Array(small.bytes), [47, 47, 47, 192], mime)
-            XCTAssertNil(RasterDecoder.decode(data.prefix(data.count / 2), maxSize: 2))
+            XCTAssertNil(ImageDecoder.decode(data.prefix(data.count / 2), maxSize: 2))
         }
         let gray = try XCTUnwrap(Data(base64Encoded: grayPNG, options: .ignoreUnknownCharacters))
-        let pixels = try XCTUnwrap(RasterDecoder.decode(gray, maxSize: 2)?.pixels)
+        let pixels = try XCTUnwrap(ImageDecoder.decode(gray, maxSize: 2)?.pixels)
         XCTAssertEqual(Array(pixels.bytes), [188, 188, 188, 255, 0, 0, 0, 255])
     }
 
     func testTIFFLZWOrientationAndBounds() throws {
         let data = try XCTUnwrap(Data(base64Encoded: tiff, options: .ignoreUnknownCharacters))
-        let info = try XCTUnwrap(RasterDecoder.decode(data, mimeType: "image/tiff"))
+        let info = try XCTUnwrap(ImageDecoder.decode(data, mimeType: "image/tiff"))
         XCTAssertNil(info.pixels)
         XCTAssertEqual(info.size, .init(width: 1, height: 2))
-        let pixels = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 8)?.pixels)
+        let pixels = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 8)?.pixels)
         XCTAssertEqual(pixels.width, 1)
         XCTAssertEqual(pixels.height, 2)
         XCTAssertEqual(Array(pixels.bytes), [188, 188, 188, 255, 0, 0, 0, 255])
-        XCTAssertNil(RasterDecoder.decode(data.prefix(16), maxSize: 1))
-        XCTAssertNil(RasterDecoder.decode(data, mimeType: "image/webp"))
+        XCTAssertNil(ImageDecoder.decode(data.prefix(16), maxSize: 1))
+        XCTAssertNil(ImageDecoder.decode(data, mimeType: "image/webp"))
         var broken = data
         broken.replaceSubrange(4..<8, with: [255, 255, 255, 255])
-        XCTAssertNil(RasterDecoder.decode(broken, maxSize: 1))
+        XCTAssertNil(ImageDecoder.decode(broken, maxSize: 1))
     }
 
     func testTIFFStraightAlphaBeforeConversion() throws {
         let data = try XCTUnwrap(Data(base64Encoded: rgbaTIFF, options: .ignoreUnknownCharacters))
-        let pixels = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 2)?.pixels)
+        let pixels = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 2)?.pixels)
         XCTAssertEqual(Array(pixels.bytes), [94, 94, 94, 128, 2, 2, 2, 3])
         var huge = data
         huge.replaceSubrange(18..<22, with: [255, 255, 0, 0])
-        XCTAssertNil(RasterDecoder.decode(huge))
+        XCTAssertNil(ImageDecoder.decode(huge))
     }
 
     func testReverseOrderJPEGFragments() throws {
         var data = try XCTUnwrap(Data(base64Encoded: jpeg, options: .ignoreUnknownCharacters))
-        let pixels = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 1)?.pixels)
+        let pixels = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 1)?.pixels)
         XCTAssertEqual(Array(pixels.bytes), [188, 188, 188, 255])
         data[18] = 1 // duplicate sequence number invalidates only the profile
-        let original = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 1)?.pixels)
+        let original = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 1)?.pixels)
         XCTAssertEqual(Array(original.bytes), [128, 128, 128, 255])
     }
 
@@ -270,18 +270,18 @@ final class RasterDecoderTests: XCTestCase {
     func testTimedFrames() throws {
         for sample in [animatedGIF, animatedWebP] {
             let data = try XCTUnwrap(Data(base64Encoded: sample, options: .ignoreUnknownCharacters))
-            let first = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 2))
+            let first = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 2))
             XCTAssertEqual(first.frameCount, 2)
             XCTAssertEqual(first.durationMilliseconds, 70)
             XCTAssertEqual(Array(try XCTUnwrap(first.pixels).bytes.prefix(4)), [255, 0, 0, 255])
-            let metadata = try XCTUnwrap(RasterDecoder.decode(data, frameIndex: 1))
+            let metadata = try XCTUnwrap(ImageDecoder.decode(data, frameIndex: 1))
             XCTAssertNil(metadata.pixels)
             XCTAssertEqual(metadata.durationMilliseconds, 130)
-            let second = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 1, frameIndex: 1))
+            let second = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 1, frameIndex: 1))
             XCTAssertEqual(Array(try XCTUnwrap(second.pixels).bytes), [0, 0, 255, 255])
-            XCTAssertNil(RasterDecoder.decode(data, frameIndex: 2))
-            XCTAssertNil(RasterDecoder.decode(data, frameIndex: -1))
-            let cursor = try XCTUnwrap(RasterAnimationDecoder(data, maxSize: 1))
+            XCTAssertNil(ImageDecoder.decode(data, frameIndex: 2))
+            XCTAssertNil(ImageDecoder.decode(data, frameIndex: -1))
+            let cursor = try XCTUnwrap(ImageAnimationDecoder(data, maxSize: 1))
             let poster = try XCTUnwrap(cursor.next())
             let next = try XCTUnwrap(cursor.next())
             XCTAssertEqual(poster.durationMilliseconds, 70)
@@ -290,26 +290,26 @@ final class RasterDecoderTests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(poster.pixels).bytes, Data([255, 0, 0, 255]))
             XCTAssertNil(cursor.next())
             XCTAssertNil(cursor.next())
-            XCTAssertNil(RasterAnimationDecoder(data, maxSize: 0))
+            XCTAssertNil(ImageAnimationDecoder(data, maxSize: 0))
         }
     }
 
     func testJPEGCompressedTIFFAndCMYKProfiles() throws {
         // Page 0 has shared JPEG tables and subsampled YCbCr. Page 1 is CMYK.
         let pages = try XCTUnwrap(Data(base64Encoded: multiTIFF, options: .ignoreUnknownCharacters))
-        let first = try XCTUnwrap(RasterDecoder.decode(pages, mimeType: "image/tiff", maxSize: 3))
+        let first = try XCTUnwrap(ImageDecoder.decode(pages, mimeType: "image/tiff", maxSize: 3))
         XCTAssertEqual(first.frameCount, 2)
         XCTAssertEqual(first.size, .init(width: 3, height: 2))
         let rgb = try XCTUnwrap(first.pixels).bytes
         XCTAssertGreaterThan(rgb[0], 245)
         XCTAssertLessThan(rgb[1], 10)
         XCTAssertLessThan(rgb[2], 10)
-        XCTAssertNil(RasterDecoder.decode(pages, frameIndex: 2))
+        XCTAssertNil(ImageDecoder.decode(pages, frameIndex: 2))
 
         // Synthetic CMYK-to-Lab LUT maps pure cyan to neutral L*=50, K=0.
         let jpeg = try XCTUnwrap(Data(base64Encoded: inkJPEG, options: .ignoreUnknownCharacters))
         for (data, index) in [(jpeg, 0), (pages, 1)] {
-            let image = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 2, frameIndex: index))
+            let image = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 2, frameIndex: index))
             XCTAssertEqual(image.size, .init(width: 2, height: 1))
             let pixel = try XCTUnwrap(image.pixels).bytes
             for c in 0..<3 { XCTAssertEqual(Int(pixel[c]), 119, accuracy: 2) }
@@ -373,7 +373,7 @@ final class RasterDecoderTests: XCTestCase {
             BnicY2Bg+P8fAAMCAf/s1yrMAAAAAElFTkSuQmCC
             """
         var data = try XCTUnwrap(Data(base64Encoded: encoded, options: .ignoreUnknownCharacters))
-        let info = try XCTUnwrap(RasterDecoder.decode(data))
+        let info = try XCTUnwrap(ImageDecoder.decode(data))
         XCTAssertEqual(info.frameCount, 4)
         XCTAssertEqual(info.durationMilliseconds, 100)
         let expected: [[UInt8]] = [
@@ -382,29 +382,29 @@ final class RasterDecoderTests: XCTestCase {
             [255, 0, 0, 255, 0, 255, 0, 255],
             [0, 0, 255, 255, 0, 0, 0, 0]
         ]
-        let cursor = try XCTUnwrap(RasterAnimationDecoder(data, maxSize: 2))
+        let cursor = try XCTUnwrap(ImageAnimationDecoder(data, maxSize: 2))
         for pixels in expected {
             XCTAssertEqual(Array(try XCTUnwrap(cursor.next()?.pixels).bytes), pixels)
         }
         XCTAssertNil(cursor.next())
         for i in expected.indices.reversed() {
-            let pixels = try XCTUnwrap(RasterDecoder.decode(data, maxSize: 2, frameIndex: i)?.pixels)
+            let pixels = try XCTUnwrap(ImageDecoder.decode(data, maxSize: 2, frameIndex: i)?.pixels)
             XCTAssertEqual(Array(pixels.bytes), expected[i])
         }
         data[data.count - 18] ^= 1
-        XCTAssertNil(RasterAnimationDecoder(data, maxSize: 2))
-        XCTAssertNil(RasterDecoder.decode(data, maxSize: 2, frameIndex: 3))
+        XCTAssertNil(ImageAnimationDecoder(data, maxSize: 2))
+        XCTAssertNil(ImageDecoder.decode(data, maxSize: 2, frameIndex: 3))
     }
 }
 
-extension RasterDecoderTests {
+extension ImageDecoderTests {
     func testPNGGrayGammaBeforePremultiplication() throws {
         // Four gray/alpha pairs: (128,255), (64,128), (1,255), (255,0).
         let linear = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAYagMeiWXwAAABFJREFUeJxjaPjv0MD4/z8DABQBBD/QOpPTAAAAAElFTkSuQmCC"
         let srgb = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAYagMeiWXwAAAAFzUkdCAK7OHOkAAAARSURBVHicY2j479DA+P8/AwAUAQQ/0DqT0wAAAABJRU5ErkJggg=="
         let zero = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAABCAQAAABTNcdGAAAABGdBTUEAAAAAiyVgTQAAABFJREFUeJxjaPjv0MD4/z8DABQBBD/QOpPTAAAAAElFTkSuQmCC"
         func pixels(_ data: Data) throws -> [UInt8] {
-            Array(try XCTUnwrap(RasterDecoder.decode(data, maxSize: 4)?.pixels).bytes)
+            Array(try XCTUnwrap(ImageDecoder.decode(data, maxSize: 4)?.pixels).bytes)
         }
         let data = try XCTUnwrap(Data(base64Encoded: linear))
         XCTAssertEqual(try pixels(data), [188,188,188,255, 69,69,69,128, 13,13,13,255, 0,0,0,0])
@@ -423,14 +423,14 @@ extension RasterDecoderTests {
     }
 }
 
-extension RasterDecoderTests {
+extension ImageDecoderTests {
     func testPNGColorGammaAndProfiles() throws {
         // The same three RGB triples in RGB8, RGBA8 and indexed PNG with tRNS.
         let rgb = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAIAAACUgoPjAAAABGdBTUEAAYagMeiWXwAAABJJREFUeJxjaHBgVDjwn6FBAAAQHQMxQMxmcQAAAABJRU5ErkJggg=="
         let rgba = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAABGdBTUEAAYagMeiWXwAAABVJREFUeJxjaHBg/K9w4H8DQ4MAAwAiKASwS+RsfgAAAABJRU5ErkJggg=="
         let indexed = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAMAAAAsPuSGAAAABGdBTUEAAYagMeiWXwAAAAlQTFRFgEABIMD/AIAQfFRD5QAAAAN0Uk5T/4AAf21oeAAAAAxJREFUeJxjYGBkAgAACAAENuCwpgAAAABJRU5ErkJggg=="
         func decode(_ data: Data) throws -> [UInt8] {
-            Array(try XCTUnwrap(RasterDecoder.decode(data, maxSize: 3)?.pixels).bytes)
+            Array(try XCTUnwrap(ImageDecoder.decode(data, maxSize: 3)?.pixels).bytes)
         }
         let opaque: [UInt8] = [188, 137, 13, 255, 99, 225, 255, 255, 0, 188, 71, 255]
         let alpha: [UInt8] = [188, 137, 13, 255, 50, 113, 128, 128, 0, 0, 0, 0]
@@ -441,9 +441,9 @@ extension RasterDecoderTests {
         XCTAssertEqual(try decode(data), alpha)
 
         let id = try ImageID(scope: .zero, key: "map", revision: 1)
-        XCTAssertTrue(RasterDecoder.isLinearPNG(data))
-        XCTAssertNil(try RasterDecoder.linearPNG(data, id: id, maxPixels: 2))
-        let map = try XCTUnwrap(RasterDecoder.linearPNG(data, id: id, maxPixels: 3))
+        XCTAssertTrue(ImageDecoder.isLinearPNG(data))
+        XCTAssertNil(try ImageDecoder.linearPNG(data, id: id, maxPixels: 2))
+        let map = try XCTUnwrap(ImageDecoder.linearPNG(data, id: id, maxPixels: 3))
         XCTAssertEqual(map.bytes, [128, 64, 1, 255, 32, 192, 255, 128, 0, 128, 16, 0])
 
         let srgb: [UInt8] = [0, 0, 0, 1, 115, 82, 71, 66, 0, 174, 206, 28, 233]
@@ -452,7 +452,7 @@ extension RasterDecoderTests {
             for offset in [33, 49] {
                 var tagged = data
                 tagged.insert(contentsOf: tag, at: offset)
-                XCTAssertFalse(RasterDecoder.isLinearPNG(tagged))
+                XCTAssertFalse(ImageDecoder.isLinearPNG(tagged))
                 XCTAssertEqual(try decode(tagged), raw)
                 tagged[offset + tag.count - 1] ^= 1
                 XCTAssertEqual(try decode(tagged), alpha)
@@ -475,14 +475,14 @@ extension RasterDecoderTests {
         let invalid: [UInt8] = [0, 0, 0, 21, 105, 67, 67, 80, 68, 101, 109, 111, 0, 0, 120, 156, 203, 203, 47, 81, 240, 116, 118, 6, 0, 10, 11, 2, 65, 131, 222, 62, 101]
         var fallback = data
         fallback.insert(contentsOf: invalid, at: 33)
-        XCTAssertFalse(RasterDecoder.isLinearPNG(fallback))
+        XCTAssertFalse(ImageDecoder.isLinearPNG(fallback))
         XCTAssertEqual(try decode(fallback), alpha)
 
         // sRGB primaries with red and blue exchanged, D65 white.
         let swapped: [UInt8] = [0, 0, 0, 32, 99, 72, 82, 77, 0, 0, 122, 38, 0, 0, 128, 132, 0, 0, 58, 152, 0, 0, 23, 112, 0, 0, 117, 48, 0, 0, 234, 96, 0, 0, 250, 0, 0, 0, 128, 232, 95, 221, 109, 53]
         var alternate = data
         alternate.insert(contentsOf: swapped, at: 33)
-        XCTAssertFalse(RasterDecoder.isLinearPNG(alternate))
+        XCTAssertFalse(ImageDecoder.isLinearPNG(alternate))
         XCTAssertEqual(try decode(alternate), [13, 137, 188, 255, 128, 113, 50, 128, 0, 0, 0, 0])
         alternate.replaceSubrange(85..<93, with: [0, 0, 177, 143, 11, 252, 97, 5]) // gAMA 45455
         XCTAssertEqual(try decode(alternate), [1, 64, 128, 255, 128, 96, 16, 128, 0, 0, 0, 0])

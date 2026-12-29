@@ -26,13 +26,13 @@ extension Lexer {
                 let transform = try jpegTransform(parameters?[index])
                 if index == 0 {
                     let input = UnsafeRawBufferPointer(rebasing: data[i...])
-                    let decoded = try require(RasterDecoder.jpegSamples(input, width: width, height: height,
+                    let decoded = try require(ImageDecoder.jpegSamples(input, width: width, height: height,
                         components: components, transform: transform), "inline JPEG")
                     i += decoded.consumed
                     result = decoded.samples
                 } else {
                     let decoded = result.withUnsafeBytes {
-                        RasterDecoder.jpegSamples($0, width: width, height: height, components: components, transform: transform)
+                        ImageDecoder.jpegSamples($0, width: width, height: height, components: components, transform: transform)
                     }
                     guard let decoded, decoded.consumed == result.count else { throw PDFUnsupported("filtered JPEG") }
                     result = decoded.samples

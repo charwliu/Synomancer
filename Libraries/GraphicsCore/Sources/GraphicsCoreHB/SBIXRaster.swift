@@ -40,9 +40,9 @@ struct SBIXRaster {
                 let (width, height, pixels) = try GlyphPNG.decode(bytes)
                 return try image(width, height, pixels)
             }
-            guard let info = RasterDecoder.decode(bytes, mimeType: strike.mime), info.frameCount == 1,
+            guard let info = ImageDecoder.decode(bytes, mimeType: strike.mime), info.frameCount == 1,
                   info.size.width * info.size.height <= Double(16 << 20),
-                  let pixels = RasterDecoder.decode(bytes, mimeType: strike.mime,
+                  let pixels = ImageDecoder.decode(bytes, mimeType: strike.mime,
                       maxSize: Int(max(info.size.width, info.size.height)))?.pixels,
                   pixels.bytesPerRow == pixels.width * 4 else { throw FontError.invalidResource }
             return try image(pixels.width, pixels.height, Array(pixels.bytes))

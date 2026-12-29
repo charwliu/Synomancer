@@ -2205,7 +2205,7 @@ extension ResvgSuiteTests {
         for (name, top) in [("rotate20", 15), ("sphere", 200)] {
             let data = try XCTUnwrap(resources["images/\(name).png"]?.bytes)
             let id = try ImageID(scope: .zero, key: name, revision: 1)
-            let map = try XCTUnwrap(RasterDecoder.linearPNG(data, id: id, maxPixels: 128 * 128))
+            let map = try XCTUnwrap(ImageDecoder.linearPNG(data, id: id, maxPixels: 128 * 128))
             guard map.width == 128, map.height == 128 else { return XCTFail("unexpected map size") }
             var peak = 0, checked = 0
             for y in 0..<128 {

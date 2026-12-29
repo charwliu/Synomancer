@@ -212,7 +212,7 @@ extension Interpreter {
                 }
                 let transform = try params.flatMap { try has($0, "ColorTransform") ? integer($0, "ColorTransform") : nil }
                 let decoded = data.withUnsafeBytes {
-                    RasterDecoder.jpegSamples($0, width: w, height: h, components: channels, transform: transform)
+                    ImageDecoder.jpegSamples($0, width: w, height: h, components: channels, transform: transform)
                 }
                 decodedSamples = try require(decoded, "image JPEG").samples as CFData
                 format = .raw

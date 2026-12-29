@@ -159,7 +159,7 @@ SwiftPM 以包为单位检查环。SVG 到 MVG 的转换随 MVG 分发，禁止 
 
 [RGBColor](Sources/GraphicsCore/Color/RGBColor.swift) 保存非预乘的浮点颜色和色彩空间。可选构造器要求分量有限且 Alpha 在 0…1，允许 RGB 超出显示范围。转换保留 Alpha，显式调用 boundedSRGBA() 时才将转到 sRGB 的颜色截断到单位区间。RGBColor.Space 区分线性 P3 和扩展 sRGB，画刷与渲染目标沿用 ColorSpace。
 
-[RasterPixels](Sources/GraphicsCore/Image/RasterPixels.swift) 按从上到下的行序保存预乘 RGBA8 或单通道覆盖率。行步长可含填充，必须容纳整行，Data 必须容纳全部行。[RasterDecoder](Sources/GraphicsCore/Image/RasterDecoder.swift) 省略 maxSize 时仅读元数据，传入正值时解码指定帧。RasterInput.size 表示原图尺寸，缩小后的尺寸取自 pixels。RasterAnimationDecoder 在锁内推进单个游标，每帧独立持有像素。入口已取消、解码失败或到达尾部时 next() 返回 nil，重新播放需新建游标。
+[RasterPixels](Sources/GraphicsCore/Image/RasterPixels.swift) 按从上到下的行序保存预乘 RGBA8 或单通道覆盖率。行步长可含填充，必须容纳整行，Data 必须容纳全部行。[ImageDecoder](Sources/GraphicsCore/Image/ImageDecoder.swift) 省略 maxSize 时仅读元数据，传入正值时解码指定帧。ImageInput.size 表示原图尺寸，缩小后的尺寸取自 pixels。ImageAnimationDecoder 在锁内推进单个游标，每帧独立持有像素。入口已取消、解码失败或到达尾部时 next() 返回 nil，重新播放需新建游标。
 
 JPEG 2000 静态图通过内置 OpenJPEG 读取 JP2 容器（`image/jp2`）和 J2K 裸码流（`image/j2k`）。解码前检查 SIZ 中的尺寸、分量数（1–4）和瓦片数（最多 4096），调色板扩展也限制为最多 4 个分量。仅查询尺寸时不解码像素。JP2 支持灰度、RGB、sYCC、CMYK 和末通道透明度，复用 ICC 转换及预乘缩略图流程。无色彩信息的裸码流按灰度、灰度加 Alpha、RGB 或 RGBA 解释。此接口输出显示像素，不提供 PDF 原始分量。
 
@@ -211,7 +211,7 @@ public final class RasterPixels: Sendable {
     public init?(width: Int, height: Int, bytesPerRow: Int, space: RGBColor.Space = .sRGB,
                  bytes: Data, isMask: Bool = false) { fatalError() }
 }
-public struct RasterInput: Sendable {
+public struct ImageInput: Sendable {
     public let size: Size2D
     public let pixels: RasterPixels?
     public let frameCount: Int
@@ -220,13 +220,13 @@ public struct RasterInput: Sendable {
     public init(size: Size2D, pixels: RasterPixels?, frameCount: Int = 1,
                 durationMilliseconds: Int = 0, animationPlays: Int? = nil) { fatalError() }
 }
-public enum RasterDecoder {
+public enum ImageDecoder {
     public static func decode(_ bytes: Data, mimeType: String? = nil, maxSize: Int? = nil,
-                              frameIndex: Int = 0) -> RasterInput? { fatalError() }
+                              frameIndex: Int = 0) -> ImageInput? { fatalError() }
 }
-public final class RasterAnimationDecoder: @unchecked Sendable {
+public final class ImageAnimationDecoder: @unchecked Sendable {
     public init?(_ data: Data, maxSize: Int) { fatalError() }
-    public func next() -> RasterInput? { fatalError() }
+    public func next() -> ImageInput? { fatalError() }
 }
 
 public struct Point2D: Sendable, Hashable {
@@ -706,4 +706,4 @@ GraphicsCoreHB 的 FontTables SPI 提供 `shapeWithVerticalEmFallback`。SVGHBTe
 
 ### 线性 PNG 的滤镜输入
 
-普通 RasterDecoder.decode 继续返回预乘 sRGB8。渲染 SPI 的 isLinearPNG 与 linearPNG 复用同一套 PNG 元数据扫描和 CRC 检查，仅在静态 8 位 RGB 或 RGBA、gAMA 为 100000 且没有有效 sRGB、cICP、iCCP、cHRM 声明时保留原始直通通道。其余图片走已有色彩管理。此处沿用缺少原色声明时的 sRGB 原色假设。读取像素前检查编码长度、图像尺寸和调用方像素上限。输出 ImageResource 使用 rgba8、linearSRGB、正向布局，保留原始 Alpha，不缩放、不预乘。
+普通 ImageDecoder.decode 继续返回预乘 sRGB8。渲染 SPI 的 isLinearPNG 与 linearPNG 复用同一套 PNG 元数据扫描和 CRC 检查，仅在静态 8 位 RGB 或 RGBA、gAMA 为 100000 且没有有效 sRGB、cICP、iCCP、cHRM 声明时保留原始直通通道。其余图片走已有色彩管理。此处沿用缺少原色声明时的 sRGB 原色假设。读取像素前检查编码长度、图像尺寸和调用方像素上限。输出 ImageResource 使用 rgba8、linearSRGB、正向布局，保留原始 Alpha，不缩放、不预乘。

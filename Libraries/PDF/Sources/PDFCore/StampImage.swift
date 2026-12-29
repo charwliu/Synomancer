@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import enum GraphicsCore.RasterDecoder
+import enum GraphicsCore.ImageDecoder
 import PDFObjectStore
 import zlib
 
@@ -15,7 +15,7 @@ public struct PDFStampImage: Sendable {
     /// Import the oriented first frame directly from CImageCodec's packed sRGB pixels.
     @_spi(PDFRendering) public static func decode(_ data: Data) throws -> (image: Self, size: CGSize) {
         try Task.checkCancellation()
-        guard let pixels = RasterDecoder.decode(data, maxSize: 2048)?.pixels else {
+        guard let pixels = ImageDecoder.decode(data, maxSize: 2048)?.pixels else {
             try Task.checkCancellation()
             throw PDFUnsupported("Cannot load image")
         }

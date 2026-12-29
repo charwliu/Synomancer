@@ -71,7 +71,7 @@ enum PDFJPX {
                         width: Int, height: Int, components: Int?) throws -> Data {
         guard format == .JPEG2000,
               try !has(dictionary, "SMaskInData") || integer(dictionary, "SMaskInData") == 0,
-              let bytes = RasterDecoder.jpeg2000Samples(data, width: width, height: height, components: components)
+              let bytes = ImageDecoder.jpeg2000Samples(data, width: width, height: height, components: components)
         else { throw PDFUnsupported("JPEG 2000 dimensions, color or alpha") }
         return bytes
     }

@@ -1429,7 +1429,7 @@ extension LayoutTests {
         for (format, data) in try largeAnimations() {
             // Cancel near the start of a full-canvas decode. Whether the
             // task consumed frame zero or not, no pixels may go missing.
-            let cursor = try XCTUnwrap(RasterAnimationDecoder(data, maxSize: 1024))
+            let cursor = try XCTUnwrap(ImageAnimationDecoder(data, maxSize: 1024))
             let started = AsyncStream<Void>.makeStream()
             let decoding = Task.detached {
                 started.continuation.yield(())
@@ -1572,7 +1572,7 @@ extension LayoutTests {
     func testAnimatedLargeSequence() throws {
         for (format, data) in try largeAnimations() {
             let start = CACurrentMediaTime()
-            let decoder = try XCTUnwrap(RasterAnimationDecoder(data, maxSize: 1024))
+            let decoder = try XCTUnwrap(ImageAnimationDecoder(data, maxSize: 1024))
             let setup = (CACurrentMediaTime() - start) * 1000
             for index in 0..<120 {
                 let before = CACurrentMediaTime()
@@ -1590,7 +1590,7 @@ extension LayoutTests {
             XCTAssertNil(decoder.next())
             for index in [0, 60, 119] {
                 let start = CACurrentMediaTime()
-                let decoded = RasterDecoder.decode(data, maxSize: 1024, frameIndex: index)
+                let decoded = ImageDecoder.decode(data, maxSize: 1024, frameIndex: index)
                 let elapsed = (CACurrentMediaTime() - start) * 1000
                 let frame = try XCTUnwrap(decoded, "\(format) \(index)")
                 XCTAssertEqual(frame.frameCount, 120)
@@ -1612,7 +1612,7 @@ extension LayoutTests {
                 var samples = [Double]()
                 for step in 0...30 {
                     let start = CACurrentMediaTime()
-                    let result = RasterDecoder.decode(data, maxSize: 160, frameIndex: index)
+                    let result = ImageDecoder.decode(data, maxSize: 160, frameIndex: index)
                     let elapsed = (CACurrentMediaTime() - start) * 1000
                     let frame = try XCTUnwrap(result)
                     XCTAssertEqual(frame.frameCount, 2)
@@ -1639,7 +1639,7 @@ extension LayoutTests {
         var gif = try XCTUnwrap(Data(base64Encoded: timedImages[0].1, options: .ignoreUnknownCharacters))
         let marker = try XCTUnwrap(gif.range(of: Data("NETSCAPE2.0".utf8)))
         gif[marker.upperBound + 2] = 1 // one repeat after the first presentation
-        XCTAssertEqual(RasterDecoder.decode(gif)?.animationPlays, 2)
+        XCTAssertEqual(ImageDecoder.decode(gif)?.animationPlays, 2)
         let layout = try inlineArtworkLayout(animated: "data:image/gif;base64," + gif.base64EncodedString())
         let page = EBookNativePage(layout: layout, index: 0)
         let system = SystemPageRenderer()
@@ -6113,8 +6113,8 @@ extension LayoutTests {
 import struct GraphicsCore.Point2D
 import struct GraphicsCore.Rect2D
 import struct GraphicsCore.Size2D
-import enum GraphicsCore.RasterDecoder
-import class GraphicsCore.RasterAnimationDecoder
+import enum GraphicsCore.ImageDecoder
+import class GraphicsCore.ImageAnimationDecoder
 
 extension CGSize {
     var bookSize: Size2D { .init(width: width, height: height) }
@@ -6139,17 +6139,17 @@ extension LayoutTests {
     func testPortableRasterDecodingAndWhiteReplacement() throws {
         // Two pixels, opaque white and half-transparent red.
         let data = try XCTUnwrap(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAADklEQVR4nGP4DwIMDA0AHmsFfJfpfoQAAAAASUVORK5CYII="))
-        let info = try XCTUnwrap(RasterDecoder.decode(data, mimeType: "image/png", maxSize: nil))
+        let info = try XCTUnwrap(ImageDecoder.decode(data, mimeType: "image/png", maxSize: nil))
         XCTAssertEqual(info.size, .init(width: 2, height: 1))
         XCTAssertNil(info.pixels)
-        XCTAssertNil(RasterDecoder.decode(data, mimeType: "image/jpeg", maxSize: 2))
-        XCTAssertNil(RasterDecoder.decode(data, mimeType: "image/png", maxSize: 0))
-        XCTAssertNil(RasterDecoder.decode(data.prefix(8), mimeType: "image/png", maxSize: 1))
-        let source = try XCTUnwrap(RasterDecoder.decode(data, mimeType: "image/png", maxSize: 2)?.pixels)
+        XCTAssertNil(ImageDecoder.decode(data, mimeType: "image/jpeg", maxSize: 2))
+        XCTAssertNil(ImageDecoder.decode(data, mimeType: "image/png", maxSize: 0))
+        XCTAssertNil(ImageDecoder.decode(data.prefix(8), mimeType: "image/png", maxSize: 1))
+        let source = try XCTUnwrap(ImageDecoder.decode(data, mimeType: "image/png", maxSize: 2)?.pixels)
         let themed = EBookLayout.withTransparentWhiteBackground(source)
         XCTAssertEqual(Array(themed.bytes), [0, 0, 0, 0, 128, 0, 0, 128])
         XCTAssertEqual(Array(source.bytes), [255, 255, 255, 255, 128, 0, 0, 128])
-        let small = try XCTUnwrap(RasterDecoder.decode(data, mimeType: "image/png", maxSize: 1)?.pixels)
+        let small = try XCTUnwrap(ImageDecoder.decode(data, mimeType: "image/png", maxSize: 1)?.pixels)
         XCTAssertEqual(Array(small.bytes), [192, 128, 128, 192])
     }
 }

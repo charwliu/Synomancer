@@ -13,7 +13,7 @@ final class BookRasterAsset: Sendable {
     let delay: Duration
 
     init?(bytes: Data, request: EBookDecodedImages.Request) {
-        guard let input = RasterDecoder.decode(bytes, mimeType: request.reference.inlineImage?.format.rawValue,
+        guard let input = ImageDecoder.decode(bytes, mimeType: request.reference.inlineImage?.format.rawValue,
                                                maxSize: request.maxSize), let pixels = input.pixels else { return nil }
         poster = request.removesWhite ? EBookLayout.withTransparentWhiteBackground(pixels) : pixels
         source = input.animationPlays == nil ? nil : bytes
@@ -41,7 +41,7 @@ public final class EBookImagePlayback: Sendable {
         let asset: BookRasterAsset
         var pixels: RasterPixels
         var deadline: ContinuousClock.Instant?
-        var decoder: RasterAnimationDecoder?
+        var decoder: ImageAnimationDecoder?
         var index = 0
         var completed = 0
         // Copies of this displayed frame share exactly one cursor step. A
@@ -50,8 +50,8 @@ public final class EBookImagePlayback: Sendable {
     }
 
     private struct Step: Sendable {
-        let decoder: RasterAnimationDecoder
-        let input: RasterInput
+        let decoder: ImageAnimationDecoder
+        let input: ImageInput
     }
 
     private struct State: Sendable {
@@ -189,12 +189,12 @@ public final class EBookImagePlayback: Sendable {
                     let decoder = track.decoder
                     let decoded = track.step.withLock { cached -> Step? in
                         if let cached { return cached }
-                        let cursor: RasterAnimationDecoder
+                        let cursor: ImageAnimationDecoder
                         if let decoder {
                             cursor = decoder
                         } else {
                             guard let bytes = asset.source,
-                                  let fresh = RasterAnimationDecoder(bytes, maxSize: key.maxSize),
+                                  let fresh = ImageAnimationDecoder(bytes, maxSize: key.maxSize),
                                   fresh.next() != nil else { return nil }
                             cursor = fresh
                         }

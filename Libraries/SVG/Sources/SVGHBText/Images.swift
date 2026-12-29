@@ -27,12 +27,12 @@ package func decodeSVGImage(_ bytes: Data, type: String?, id: ImageID, maxPixels
     else if bytes.starts(with: "RIFF".utf8), bytes.dropFirst(8).starts(with: "WEBP".utf8) { uti = "org.webmproject.webp" }
     else if bytes.starts(with: "II".utf8) || bytes.starts(with: "MM".utf8) { uti = "public.tiff" }
     else { throw SVGError.unsupported("image format") }
-    guard type == nil || type == uti, let info = RasterDecoder.decode(bytes) else { throw SVGError.invalidDocument }
+    guard type == nil || type == uti, let info = ImageDecoder.decode(bytes) else { throw SVGError.invalidDocument }
     let w = Int(info.size.width), h = Int(info.size.height)
     guard max(w, h) <= 16384, w <= maxPixels / h else { throw SVGError.limitExceeded }
     if uti == "com.compuserve.gif", info.frameCount != 1 { throw SVGError.invalidDocument }
     if uti == "public.png", hasAnimationControl(bytes) { throw SVGError.invalidDocument }
-    let image = RasterDecoder.decode(bytes, maxSize: max(w, h))?.pixels
+    let image = ImageDecoder.decode(bytes, maxSize: max(w, h))?.pixels
     try Task.checkCancellation()
     guard let image, image.width == w, image.height == h else { throw SVGError.invalidDocument }
     return try ImageResource(id: id, width: w, height: h, rowBytes: image.bytesPerRow,

@@ -67,7 +67,7 @@
       ],
       "internal": [],
       "package": "GraphicsCore",
-      "sha256": "e5edad5de37fb7cb295448cb646c27c1f9c10831cc351be9991871a282fa1935"
+      "sha256": "980a31395b05cf24b4779a7c37b50e639bc3de23473900d2673e1d66aa9b60ef"
     },
     "GraphicsCoreCG": {
       "imports": [

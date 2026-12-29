@@ -29,7 +29,7 @@ if [[ "$mode" != --pbrt4 ]]; then
     copy_fixture English.epub
     copy_fixture Chinese.epub
 fi
-cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" Libraries/GraphicsCore/Tests/GraphicsCoreTests/RasterDecoderTests.swift "$src/Review.swift" "$src/Capture.swift" \
+cat "$tests/ProseFixture.swift" "$tests/LayoutTests.swift" Libraries/GraphicsCore/Tests/GraphicsCoreTests/ImageDecoderTests.swift "$src/Review.swift" "$src/Capture.swift" \
     Applications/Synomancer/Reader/EBookAnimationSurface.swift "$src/AnimationScreen.swift" > "$qa/LayoutTests.swift"
 case "$mode" in
     --pbrt4)
@@ -60,7 +60,7 @@ xcodebuild -project "$project" -scheme FixedPageQA -configuration Release \
 run=("$qa"/device-hb-bridge/Build/Products/FixedPageQA_*.xctestrun)
 [[ ${#run[@]} == 1 && -f "${run[0]}" ]] || { echo 'Expected one FixedPageQA test plan' >&2; exit 1; }
 filters=()
-if [[ "$mode" == --profile ]]; then filters+=("-only-testing:FixedPageQATests/RasterDecoderTests"); fi
+if [[ "$mode" == --profile ]]; then filters+=("-only-testing:FixedPageQATests/ImageDecoderTests"); fi
 for testName in "${testsToRun[@]}"; do
     filters+=("-only-testing:FixedPageQATests/LayoutTests/$testName")
 done
