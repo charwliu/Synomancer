@@ -459,6 +459,20 @@ original = Path("Applications/Synomancer/Reader/ReaderMathFonts.bundle/cmunrm.ot
 for path in indexed_files:
     embedded = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(path)])
     assert embedded == original, path
+    objects = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))["qpdf"][1]
+    binding = objects["obj:3 0 R"]["value"]["/Resources"]["/Font"]["/T"]
+    font = objects["obj:" + binding]["value"]
+    if path == indexed_files[0]:
+        assert font["/Subtype"] == "/Type1" and font["/FontDescriptor"]["/FontFile3"] == "7 0 R", font
+        if shutil.which("pdftoppm"):
+            rendered = subprocess.run(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(path)],
+                                      check=True, capture_output=True)
+            assert not rendered.stderr, rendered.stderr
+            pixels = rendered.stdout.split(b"\n", 3)[3]
+            for left in (16, 76):
+                assert sum(pixels[(320*y+left)*3:(320*y+left+60)*3].count(0) for y in range(45, 112)) > 150
+    else:
+        assert font["/DescendantFonts"][0]["/Subtype"] == "/CIDFontType2", font
 print("Verified unchanged indexed OpenType CFF programs after body edits")
 
 cff2_files = [Path(sys.argv[1]) / f"cff2-{kind}.pdf" for kind in ("Type1", "CIDFontType0", "CIDFontType2")]
@@ -541,8 +555,10 @@ if shutil.which("pdftotext"):
     for path in indexed_files:
         result = subprocess.run(["pdftotext", str(path), "-"], check=True, capture_output=True)
         assert result.stdout.strip() == b"AB", (path, result.stdout, result.stderr)
-        # The input deliberately declares TrueType with OpenType CFF outlines.
-        if result.stderr:
+        # Only the CID descendants still require indexed addressing.
+        if path == indexed_files[0]:
+            assert not result.stderr, result.stderr
+        elif result.stderr:
             assert result.stderr.splitlines() == [b"Syntax Warning: Mismatch between font type and embedded font file"], (path, result.stderr)
             print(path.name, "Poppler diagnostics:", result.stderr.splitlines()[0])
     print("Verified indexed OpenType CFF extraction with Poppler")

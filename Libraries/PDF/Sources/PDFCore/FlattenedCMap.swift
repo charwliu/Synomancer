@@ -5,10 +5,10 @@ import PDFObjectStore
 extension PDFObjectStore {
     /// Give edited fonts local maps, names and procedures without changing
     /// the font programs or resource dictionaries shared by other pages.
-    func editedFontResources(_ page: Int, runs: [CorrectionIndex.Run]) throws -> [String: Data] {
+    func editedFontResources(_ page: Int, repairCFF: Bool, runs: [CorrectionIndex.Run]) throws -> [String: Data] {
         let selected = runs.filter {
             $0.font.inheritedUnicode || $0.font.cidEncoding?.inherited == true || $0.font.simpleCFF2 != nil
-                || $0.font.type3?.translated == true
+                || $0.font.type3?.translated == true || (repairCFF && $0.font.indexedSimpleCFF)
         }
         guard !selected.isEmpty else { return [:] }
         var ancestor = try require(object(pages[page - 1]).dictionary)
@@ -46,6 +46,9 @@ extension PDFObjectStore {
                 var patch = [String: Data]()
                 if let font = run.font.type3, font.translated {
                     patch = try translatedProcedures(font, fields: fields, remaining: &procedureBytes)
+                }
+                if repairCFF, run.font.canBindAsType1() {
+                    patch["Subtype"] = Data("/Type1".utf8)
                 }
                 if run.font.cidEncoding?.inherited == true {
                     patch["Encoding"] = try standaloneMap(run.font, unicode: false)

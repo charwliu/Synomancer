@@ -30,6 +30,10 @@ final class CorrectionIndex {
         let characters: [Character]
         let size, spacing, word, horizontal: CGFloat
     }
+    // A large face may be evicted and reloaded under another alias.
+    // Skip optional CFF declaration repairs for the whole page if any
+    // affected font uses bytes outside its declared width range.
+    var allowsCFFRepair = true
     var runs = [Run]()
     var source = Data()
 
@@ -167,7 +171,7 @@ extension PDFEditingDocument {
         let run = index.runs[target.id]
         var content = index.source
         content.replaceSubrange(run.bytes, with: try index.fixedCommand(run, with: text, alphabet: index.alphabet(run)))
-        let patch = try store.editedFontResources(target.page, runs: [run])
+        let patch = try store.editedFontResources(target.page, repairCFF: index.allowsCFFRepair, runs: [run])
         let candidate = try store.replacingPageStream(target.page, content: content, patch: patch)
         let reopened = try Self.open(candidate)
         if run.font.type3 != nil { try verifyProcedures(reopened, target.page) }
@@ -321,7 +325,8 @@ extension PDFEditingDocument {
         }
         content.append(index.source[cursor...])
         preserve(to: before.count)
-        let patch = try store.editedFontResources(page, runs: edits.map { index.runs[$0.run.id] })
+        let patch = try store.editedFontResources(page, repairCFF: index.allowsCFFRepair,
+                                                  runs: edits.map { index.runs[$0.run.id] })
         let candidate = try store.replacingPageStream(page, content: content, patch: patch)
         let reopened = try Self.open(candidate)
         if edits.contains(where: { index.runs[$0.run.id].font.type3 != nil }) {

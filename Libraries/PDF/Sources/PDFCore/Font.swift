@@ -14,6 +14,7 @@ final class PageFont {
     private(set) var outlineTransform = CGAffineTransform.identity
     private(set) var subfonts: CIDFont.Subfonts?
     private var cff2 = false
+    private(set) var indexedSimpleCFF = false
     private(set) var simpleCFF2: Data?
     private var cffIDs: [UInt16: UInt16]?
     private var cidMap: Data?
@@ -340,7 +341,14 @@ final class PageFont {
                name(fields, "Subtype") == "OpenType" {
                 bytes = try decoded(openType)
                 if bytes.starts(with: "OTTO".utf8) {
-                    cff2 = try CIDFont.openTypeTable(bytes, indexed: true).first == 2
+                    let table = try CIDFont.openTypeTable(bytes, indexed: true)
+                    cff2 = table.first == 2
+                    if simple, !cff2, !symbolic, namedEncoding {
+                        // CID-keyed CFF can be read by index but cannot be
+                        // rebound as a simple name-keyed Type1 font.
+                        var cff = CIDFont(data: table)
+                        indexedSimpleCFF = (try? cff.unpack(simple: true, container: bytes)) != nil
+                    }
                 } else if !bytes.starts(with: [0, 1, 0, 0]) && !bytes.starts(with: "true".utf8) {
                     throw PDFUnsupported("OpenType without TrueType outlines")
                 }
@@ -412,6 +420,21 @@ final class PageFont {
             // A bare CID CFF stream has no hhea. PDF descriptor metrics are in thousandths.
             metrics = try descriptorMetrics()
         }
+    }
+
+    // Check every declared slot, including unused Differences. A glyph
+    // name can point at a different outline than the nominal Unicode cmap.
+    // Batch lookup resolves IDs without materializing any extra paths.
+    func canBindAsType1() -> Bool {
+        guard indexedSimpleCFF, let (fonts, face) = source else { return false }
+        let batch = OutlineBatch(self, darken: false)
+        let codes = Set(widths.keys).union(simpleNames?.differences.keys.map { $0 } ?? [])
+        for code in codes {
+            guard let label = simpleNames?[code] ?? decodedCharacter(code).flatMap(SimpleGlyphNames.glyph),
+                  let named = try? fonts.embeddedGlyph(face, name: label), named.value != 0,
+                  let indexed = try? glyph(code, darken: false, batch: batch).0, indexed == named else { return false }
+        }
+        return true
     }
 
     func glyph(_ code: Int, darken: Bool, batch: OutlineBatch?) throws -> (GlyphID, [PathElement2D]?) {

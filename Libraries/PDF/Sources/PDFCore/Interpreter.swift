@@ -319,6 +319,9 @@ final class Interpreter {
                     var i = 0
                     while i < bytes.count {
                         let code = try font.nextCode(bytes, at: &i)
+                        if let corrections, font.indexedSimpleCFF, font.widths[code] == nil {
+                            corrections.allowsCFFRepair = false
+                        }
                         if expandedGlyphs % 256 == 0 { try Task.checkCancellation() }
                         guard expandedGlyphs < 50_000 else { throw PDFUnsupported("glyph budget") }
                         expandedGlyphs += 1

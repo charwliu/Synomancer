@@ -2460,12 +2460,12 @@ final class ProgramTests: XCTestCase {
             /FontBBox [-1000 -500 2000 1200] /ItalicAngle 0 /Ascent 900 /Descent -200
             /CapHeight 690 /StemV 80 /FontFile3 7 0 R >>
             """
-        func sample(_ kind: String, _ otf: Data) -> Data {
+        func sample(_ kind: String, _ otf: Data, extra: String = "", tail: String = "", reversed: Bool = false) -> Data {
             let simple = kind == "simple" || kind == "reference"
             let direct = kind == "direct"
             let font = simple ? """
                 << /Type /Font /Subtype /\(kind == "reference" ? "Type1" : "TrueType")
-                /BaseFont /CMUSerif-Roman /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /B /A] >>
+                /BaseFont /CMUSerif-Roman /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [65 /B /A \(extra)] >>
                 /FirstChar 65 /LastChar 66 /Widths [750 750] \(descriptor) >>
                 """ : """
                 << /Type /Font /Subtype /Type0 /BaseFont /CMUSerif-Roman /Encoding /Identity-H /ToUnicode 11 0 R
@@ -2475,8 +2475,8 @@ final class ProgramTests: XCTestCase {
                 """
             let map = direct ? "1 beginbfrange <0022> <0023> <0041> endbfrange"
                              : "2 beginbfchar <0001> <0042> <0002> <0041> endbfchar"
-            let codes = simple ? "(AB)" : direct ? "<00230022>" : "<00010002>"
-            return fixture("BT /T 20 Tf 12 42 Td \(codes) Tj ET",
+            let codes = simple ? (reversed ? "(BA)" : "(AB)") : direct ? "<00230022>" : "<00010002>"
+            return fixture("BT /T 20 Tf 12 42 Td \(codes) Tj \(tail) ET",
                 annotation: "/Resources << /Font << /T 10 0 R >> >>", font: otf, openType: true, extraObjects: [
                     font, "<< /Length \(map.utf8.count) >>\nstream\n\(map)\nendstream",
                     "<< /Filter /ASCIIHexDecode /Length 13 >>\nstream\n000000230022>\nendstream"
@@ -2485,6 +2485,12 @@ final class ProgramTests: XCTestCase {
         func pixels(_ data: Data) async throws -> Data {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
             return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        func binding(_ data: Data, _ number: Int = 1) throws -> String {
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            let resources = try XCTUnwrap(dict(XCTUnwrap(doc.page(at: number)?.dictionary), "Resources"))
+            let font = try XCTUnwrap(dict(XCTUnwrap(dict(resources, "Font")), "T"))
+            return try XCTUnwrap(PDFCore.name(font, "Subtype"))
         }
         let reference = try await pixels(sample("reference", bytes))
         XCTAssertGreaterThan(reference.filter { $0 < 128 }.count, 200)
@@ -2502,10 +2508,38 @@ final class ProgramTests: XCTestCase {
             let saved = await editor.data
             XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "AB")
             XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, [34, 35])
+            if kind == "simple" {
+                XCTAssertEqual(try binding(saved), "Type1")
+                let corrected = try await pixels(saved)
+                let comparison = try await pixels(sample("reference", bytes, reversed: true))
+                XCTAssertEqual(corrected, comparison)
+                let reopened = try PDFEditingDocument(data: saved)
+                let revised = try await reopened.bodyRuns(page: 1)
+                try await reopened.replaceBodyText([(XCTUnwrap(revised.first), "BA")])
+                let restored = try await pixels(reopened.data)
+                XCTAssertEqual(restored, reference)
+            }
             if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
                 try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("indexed-cff-\(kind).pdf"))
             }
         }
+        // Do not reinterpret an unresolved Difference or a hidden byte
+        // outside the declared width range. Page aliases remain local.
+        for source in [sample("simple", bytes, extra: "67 /MissingGlyphName"),
+                       sample("simple", bytes, tail: "3 Tr (C) Tj")] {
+            let editor = try PDFEditingDocument(data: source)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.correct(XCTUnwrap(runs.first), text: "AB")
+            let saved = await editor.data
+            XCTAssertEqual(try binding(saved), "TrueType")
+        }
+        let pair = try PDFEditingDocument(data: sample("simple", bytes))
+        try await pair.organize(.duplicate, page: 1, expected: pair.revision)
+        let targets = try await pair.bodyRuns(page: 1)
+        try await pair.correct(XCTUnwrap(targets.first), text: "AB")
+        let shared = await pair.data
+        XCTAssertEqual(try binding(shared), "Type1")
+        XCTAssertEqual(try binding(shared, 2), "TrueType")
         var broken = bytes
         let maxp = try XCTUnwrap(bytes.prefix(1024).range(of: Data("maxp".utf8)))
         let offset = bytes[(maxp.lowerBound + 8)..<(maxp.lowerBound + 12)].reduce(0) { $0 * 256 + Int($1) }
