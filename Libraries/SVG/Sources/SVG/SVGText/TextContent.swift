@@ -32,6 +32,7 @@ struct TextPart {
     /// @brief 若位于 `<a>` 超链接内部则为目标链接字符串，否则为 `nil`。
     let link: String?
     var sideways = false
+    var joined: TextBlob?
 
     func shapingFont() throws -> FontRequest {
         let request = try layoutFont()
@@ -584,6 +585,7 @@ extension TextContent {
     func visualParts(root: Int, map: TextIndexMap, shaper: any SVGTextShaper) throws -> [Int] {
         guard parts.count > 1 else { return Array(parts.indices) }
         let scalars = Array(value.unicodeScalars)
+        let limits = Set(lengths.flatMap { [$0.range.lowerBound, $0.range.upperBound] })
         var result: [TextPart] = []
         var traversal: [Int] = []
         var first = 0
@@ -642,18 +644,17 @@ extension TextContent {
                 result.append(contentsOf: chunk)
                 continue
             }
-            var runs: [(slot: Int, index: Int)] = []
+            var fragments: [(part: TextPart, offset: Int)] = []
             for (part, offset) in zip(chunk, offsets) {
                 let range = try map.range(part.range, in: .unicodeScalar)
                 var lower = part.range.lowerBound
                 func append(to upper: Int) throws {
-                    guard result.count < 4096 else { throw SVGError.limitExceeded }
+                    guard result.count + fragments.count < 4096 else { throw SVGError.limitExceeded }
                     let entry = order[offset + lower - part.range.lowerBound]
                     var run = part
                     run.range = lower..<upper
                     run.bidi = SVGTextBidi(rightToLeft: entry.level % 2 != 0, overrideDirection: true)
-                    runs.append((entry.slot, result.count))
-                    result.append(run)
+                    fragments.append((run, offset + lower - part.range.lowerBound))
                     lower = upper
                 }
                 for cluster in try map.graphemes(overlapping: range).dropFirst() {
@@ -664,10 +665,134 @@ extension TextContent {
                 }
                 try append(to: part.range.upperBound)
             }
+            // An embedding control or level change breaks the joining context.
+            var begin = 0
+            var runs: [(slot: Int, index: Int)] = []
+            while begin < fragments.count {
+                let head = fragments[begin]
+                var limit = begin + 1
+                while limit < fragments.count {
+                    let before = fragments[limit - 1], after = fragments[limit]
+                    // An explicit alternate glyph is resolved by its exact source range.
+                    guard tree.nodes[before.part.node].name != "altGlyph",
+                          tree.nodes[after.part.node].name != "altGlyph",
+                          before.offset + before.part.range.count == after.offset,
+                          order[head.offset].level == order[after.offset].level else { break }
+                    limit += 1
+                }
+                let context = head.part.range.lowerBound..<fragments[limit - 1].part.range.upperBound
+                var span = fragments[begin..<limit].map(\.part)
+                if span.count > 1, scalars[context].contains(where: {
+                    (0x0600...0x06FF).contains($0.value) || (0x0750...0x077F).contains($0.value)
+                        || (0x0870...0x08FF).contains($0.value)
+                }) {
+                    try joinArabic(&span, context: context, limits: limits, map: map, shaper: shaper)
+                }
+                for part in span {
+                    let offset = head.offset + part.range.lowerBound - context.lowerBound
+                    runs.append((order[offset].slot, result.count))
+                    result.append(part)
+                }
+                begin = limit
+            }
             traversal.append(contentsOf: runs.sorted { $0.slot < $1.slot }.map(\.index))
         }
         guard result.count <= 4096 else { throw SVGError.limitExceeded }
         parts = result
         return traversal
+    }
+}
+
+extension TextContent {
+    // Context can cross a font change, but a glyph cannot belong to two
+    // different fonts. Only compatible fragments may share a ligature.
+    private func joinArabic(_ span: inout [TextPart], context: Range<Int>, limits: Set<Int>,
+                            map: TextIndexMap, shaper: any SVGTextShaper) throws {
+        var first = 0
+        while first < span.count {
+            try Task.checkCancellation()
+            var end = first + 1
+            while end < span.count {
+                let next = span[end], boundary = next.range.lowerBound
+                let p = positions[boundary]
+                guard !limits.contains(boundary), p.dx == nil, p.dy == nil,
+                      p.radians == positions[boundary - 1].radians,
+                      span[first].canLigate(with: next) else { break }
+                end += 1
+            }
+            let range = span[first].range.lowerBound..<span[end - 1].range.upperBound
+            // Include adjacent graphemes in GSUB even across a size change.
+            // If a substitution consumes an incompatible neighbour, retry
+            // without it rather than painting that glyph in the wrong style.
+            let before = max(context.lowerBound, range.lowerBound - 1)
+            let after = min(context.upperBound, range.upperBound + 1)
+            let window = try map.range(before..<after, in: .unicodeScalar)
+            let graphemes = try map.graphemes(overlapping: window)
+            var lower = graphemes.first?.bounds.lowerBound ?? range.lowerBound
+            var upper = graphemes.last?.bounds.upperBound ?? range.upperBound
+            for _ in 0..<3 {
+                try builder.gradients.charge(upper - lower)
+                let input = try map.range(lower..<upper, in: .unicodeScalar)
+                let blob = try shaper.shape(input, font: span[first].shapingFont(), bidi: span[first].bidi)
+                guard let mapping = blob.mapping, mapping.coverage == input else { throw SVGError.invalidGeometry }
+                // Use the face's actual clusters, never a hard-coded lam-alef
+                // substitution. The first logical scalar owns an atomic glyph.
+                var boundaries: [Int: Int] = [:]
+                for cluster in mapping.clusters {
+                    let source = cluster.source.bounds
+                    for boundary in source.dropFirst() { boundaries[boundary] = source.upperBound }
+                }
+                if boundaries[range.lowerBound] != nil { lower = range.lowerBound; continue }
+                if boundaries[range.upperBound] != nil { upper = range.upperBound; continue }
+                var owners: [Int: Int] = [:]
+                for i in first..<end {
+                    let old = span[i].range
+                    let start = boundaries[old.lowerBound] ?? old.lowerBound
+                    let stop = boundaries[old.upperBound] ?? old.upperBound
+                    span[i].range = start..<stop
+                    for scalar in start..<stop { owners[scalar] = i }
+                }
+                let groups = Dictionary(grouping: mapping.clusters) { owners[$0.source.bounds.lowerBound] }
+                let stops = Dictionary(grouping: mapping.carets) {
+                    owners[$0.point.bounds.lowerBound - ($0.affinity == .upstream ? 1 : 0)]
+                }
+                for i in first..<end where !span[i].range.isEmpty {
+                    let coverage = try map.range(span[i].range, in: .unicodeScalar)
+                    var runs: [GlyphRun] = []
+                    var clusters: [GlyphCluster] = []
+                    for cluster in groups[i] ?? [] {
+                        let run = blob.runs[cluster.runIndex]
+                        let glyphs = Array(run.glyphs[cluster.glyphRange])
+                        clusters.append(GlyphCluster(source: cluster.source, runIndex: runs.count,
+                                                     glyphRange: glyphs.indices))
+                        runs.append(try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: glyphs,
+                                                 orientation: run.orientation, runToUser: run.runToUser))
+                    }
+                    let slice = try TextMapping(runs: runs, coverage: coverage, clusters: clusters, carets: stops[i] ?? [])
+                    span[i].joined = try TextBlob(mapping: slice, fonts: blob.fonts)
+                }
+                break
+            }
+            first = end
+        }
+        span.removeAll { $0.range.isEmpty }
+    }
+}
+
+private extension TextPart {
+    func canLigate(with other: TextPart) -> Bool {
+        let a = font, b = other.font
+        let x = a.descriptor, y = b.descriptor
+        switch (a.style, b.style) {
+        case (.normal, .normal), (.italic, .italic): break
+        case let (.oblique(left), .oblique(right)) where left == right: break
+        default: return false
+        }
+        return x.families == y.families && x.face == y.face && x.weight == y.weight &&
+            x.width == y.width && x.variations == y.variations && a.size == b.size &&
+            a.language == b.language && a.script == b.script && a.features.values == b.features.values &&
+            baselineShift == other.baselineShift && fontSizeAdjust == other.fontSizeAdjust &&
+            kerning == other.kerning && letterSpacing == other.letterSpacing && link == other.link &&
+            style["visibility"]?.tokens == other.style["visibility"]?.tokens
     }
 }

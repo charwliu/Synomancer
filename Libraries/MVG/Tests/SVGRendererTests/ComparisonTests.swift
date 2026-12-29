@@ -10490,6 +10490,36 @@ extension ComparisonTests {
         try await checkSpacingPixels(drawing, label: "font relative textLength", rows: [(26, 8, 48), (58, 8, 32), (90, 8, 38)])
     }
 
+    func testArabicJoinedSpanPixels() async throws {
+        func rows(_ body: String) throws -> SVGScene {
+            try scene("""
+            <svg width="200" height="120" font-size="36" font-family="Geeza Pro" direction="rtl"
+                 text-anchor="middle" fill="blue" fill-opacity=".5">\(body)</svg>
+            """)
+        }
+        let actual = try rows("""
+          <text x="100" y="34">ب<tspan fill="blue">ب</tspan>ب</text>
+          <text x="100" y="72">س<tspan>ل<tspan>ا</tspan></tspan>م</text>
+          <text x="100" y="110">س<tspan fill="red">ل<tspan fill="green">ا</tspan></tspan>م</text>
+        """)
+        // The first two controls have no span boundaries. The third assigns
+        // the entire lam-alef cluster the paint of its first logical scalar.
+        let control = try rows("""
+          <text x="100" y="34">ببب</text>
+          <text x="100" y="72">سلام</text>
+          <text x="100" y="110">س<tspan fill="red">لا</tspan>م</text>
+        """)
+        let pixels = try await compare(actual, label: "Arabic joined spans")
+        let expected = try await compare(control, label: "Arabic continuous controls")
+        XCTAssertEqual(pixels.count, expected.count)
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+        for row in [0..<38, 38..<76, 76..<120] {
+            let alpha = stride(from: row.lowerBound * 800 + 3, to: row.upperBound * 800, by: 4)
+            XCTAssertTrue(alpha.contains { pixels[$0] == 128 })
+            XCTAssertTrue(alpha.allSatisfy { pixels[$0] == expected[$0] })
+        }
+    }
+
     func testBidiStyledSpanPixels() async throws {
         func rows(_ body: String) throws -> SVGScene {
             try scene("""

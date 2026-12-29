@@ -1273,6 +1273,59 @@ extension TextTests {
         XCTAssertEqual(runs[4].runToUser.ty, 120, accuracy: 0.1)
     }
 
+    func testArabicJoiningKeepsExplicitAlternateGlyph() throws {
+        let parts = try layouts(scene("""
+        <defs><font horiz-adv-x="5"><font-face font-family="Boxes" units-per-em="10"/>
+          <glyph id="box" horiz-adv-x="6" d="M0 0H4V8H0Z"/>
+        </font></defs>
+        <text direction="rtl" x="150" y="50" font-size="20">ب<altGlyph href="#box">ب</altGlyph>ب</text>
+        """))
+        let alternate = try XCTUnwrap(parts.first { $0.geometry.mapping.coverage.bounds == 1..<2 })
+        let glyph = try XCTUnwrap(alternate.text.runs.first?.glyphs.first)
+        XCTAssertEqual(glyph.advance.x, 12, accuracy: 1e-8)
+    }
+
+    func testArabicJoiningAcrossPaintAndNestedSpans() throws {
+        func line(_ body: String) throws -> [SVGTextLayout] {
+            try layouts(scene("""
+            <text direction="rtl" font-family="Geeza Pro" x="250" y="60" font-size="36">\(body)</text>
+            """))
+        }
+        func glyphs(_ layouts: [SVGTextLayout]) -> [PositionedGlyph] {
+            layouts.flatMap { $0.text.runs }.flatMap { run in
+                run.glyphs.map { PositionedGlyph(id: $0.id, position: Point2D(x: run.runToUser.tx + $0.position.x, y: run.runToUser.ty + $0.position.y),
+                                                 advance: $0.advance) }
+            }.sorted { $0.position.x < $1.position.x }
+        }
+        for (word, markup) in [
+            ("ببب", "ب<tspan fill='red'>ب</tspan>ب"),
+            ("ببَب", "ب<tspan fill='blue'>ب<tspan fill='red'>َ</tspan></tspan>ب"),
+            ("ب\u{200D}ب", "ب\u{200D}<tspan fill='blue'>ب</tspan>"),
+            ("سلام", "س<tspan fill='green'>ل<tspan fill='red'>ا</tspan></tspan>م"),
+            ("ب\u{200C}ب", "ب\u{200C}<tspan fill='blue'>ب</tspan>")
+        ] {
+            let reference = glyphs(try line(word))
+            let styled = try line(markup)
+            let actual = glyphs(styled)
+            XCTAssertEqual(actual.map(\.id), reference.map(\.id), word)
+            XCTAssertEqual(actual.map(\.advance), reference.map(\.advance), word)
+            for (a, b) in zip(actual, reference) { XCTAssertEqual(a.position.x, b.position.x, accuracy: 1e-8) }
+            if word == "سلام" {
+                XCTAssertEqual(reference.count, 3)
+                XCTAssertEqual(styled.map { $0.geometry.mapping.coverage.bounds }, [0..<1, 1..<3, 3..<4])
+            }
+        }
+        let sized = try line("ب<tspan font-size='24'>ب</tspan>ب")
+        XCTAssertEqual(glyphs(sized).map(\.id), glyphs(try line("ببب")).map(\.id))
+        XCTAssertEqual(sized.map { $0.text.runs[0].fontSize }, [36, 24, 36])
+        let split = try line("ل<tspan font-size='24'>ا</tspan>")
+        XCTAssertEqual(split.map { $0.geometry.mapping.coverage.bounds }, [0..<1, 1..<2])
+        XCTAssertEqual(split.map { $0.text.runs[0].fontSize }, [36, 24])
+        let isolated = try line("ب<tspan x='120'>ب</tspan>")
+        let single = try XCTUnwrap(glyphs(line("ب")).first)
+        XCTAssertEqual(glyphs(isolated).map(\.id), [single.id, single.id])
+    }
+
     func testBidiTrackingFollowsVisualGaps() throws {
         func origins(_ text: String) throws -> [Double] {
             try layouts(scene(text)).flatMap { layout in

@@ -160,6 +160,7 @@ extension SceneBuilder {
         let traversal = try shaper.map { try content.visualParts(root: id, map: map, shaper: $0) } ?? Array(content.parts.indices)
         let reordered = !traversal.elementsEqual(content.parts.indices)
         func shape(_ part: TextPart, _ input: GraphicsCore.TextRange, using shaper: any SVGTextShaper) throws -> TextBlob {
+            if let joined = part.joined { return joined }
             let font = try part.shapingFont()
             if part.font.orientation == .horizontal {
                 return try shaper.shape(input, font: font, bidi: part.bidi)
