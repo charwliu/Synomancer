@@ -3,7 +3,7 @@ import AppKit
 import PDFKit
 #else
 import PDFCore
-import PDFViewer
+@_spi(PDFRendering) import PDFViewer
 #endif
 
 @MainActor private final class Overlays: NSObject {
@@ -318,6 +318,39 @@ extension Overlays: PDFPageOverlayViewProvider {}
     }
 
     #if !REFERENCE_PDFKIT
+    @MainActor static func checkViewSearch(_ document: PDFDocument) {
+        let source = "📖 Cat cats bobcat CAT"
+        func hits(_ mode: PDFViewSearch.Mode) -> [Int] {
+            PDFViewSearch.ranges(in: source, query: "cat", options: [.caseInsensitive], mode: mode).map(\.location)
+        }
+        precondition(hits(.contains) == [3, 7, 15, 19])
+        precondition(hits(.prefix) == [3, 7, 19])
+        precondition(hits(.wholeWord) == [3, 19])
+        precondition(PDFViewSearch.ranges(in: source, query: "", options: [], mode: .contains).isEmpty)
+        precondition(PDFViewSearch.ranges(in: source, query: "Cat cats", options: [], mode: .wholeWord).count == 1)
+        let search = PDFViewSearch()
+        precondition(search.index == NSNotFound && search.advance(backwards: false) == nil)
+        let page = document.page(at: 0)!
+        let query = String(page.string!.prefix(1))
+        for i in 0..<min(3, document.pageCount) {
+            let part = document.page(at: i)!
+            search.append(part, query: query, options: [], mode: .contains)
+            search.append(part, query: query, options: [], mode: .contains)
+        }
+        let matches = (0..<min(3, document.pageCount)).flatMap { search.highlights(on: document.page(at: $0)!) }
+        precondition(!matches.isEmpty && matches.count == search.count)
+        precondition(search.advance(backwards: true)?.pages.first === matches.last?.pages.first)
+        precondition(search.index == matches.count - 1)
+        let first = search.advance(backwards: false)!
+        precondition(search.index == 0 && first.pages.first === page && first.string == query)
+        precondition(search.highlights(on: page).first!.color != matches[0].color)
+        for i in matches.indices.dropFirst() {
+            let next = search.advance(backwards: false)!
+            let expected = matches[i].pages.first!
+            precondition(next.pages.first === expected && next.range(at: 0, on: expected) == matches[i].range(at: 0, on: expected))
+        }
+    }
+
     @MainActor static func checkSelectionAlpha(_ view: PDFView, _ page: PDFPage) {
         let original = page.selection(for: NSRange(location: 0, length: 1))!
         let box = view.convert(original.bounds(for: page), from: page)
@@ -406,6 +439,7 @@ extension Overlays: PDFPageOverlayViewProvider {}
             view.document = sample
             checkSelectionOwnership(view, sample.page(at: 0)!)
             #if !REFERENCE_PDFKIT
+            checkViewSearch(sample)
             checkSelectionAlpha(view, sample.page(at: 0)!)
             #endif
             for mode: PDFDisplayMode in [.singlePage, .singlePageContinuous, .twoUp, .twoUpContinuous] {
@@ -551,7 +585,7 @@ extension Overlays: PDFPageOverlayViewProvider {}
         precondition(view.convert(page.bounds(for: .cropBox), from: page) == original)
     }
 
-    @MainActor static func checkAreas() {
+    @MainActor static func checkAreas() -> PDFDocument {
         let masks: [PDFAreaOfInterest] = [.pageArea, .textArea, .annotationArea, .linkArea, .controlArea,
                                          .textFieldArea, .iconArea, .popupArea, .imageArea, .anyArea]
         precondition(masks.map(\.rawValue) == [1, 2, 4, 8, 16, 32, 64, 128, 256, Int.max])
@@ -606,6 +640,7 @@ extension Overlays: PDFPageOverlayViewProvider {}
         precondition(NSCursor.current == .pointingHand)
         view.setCursorFor([.pageArea, .annotationArea, .textFieldArea])
         precondition(NSCursor.current == .iBeam)
+        return doc
     }
 
     @MainActor static func main() {
@@ -621,6 +656,9 @@ extension Overlays: PDFPageOverlayViewProvider {}
         if CommandLine.arguments.contains("--denied") {
             let doc = PDFDocument(url: URL(fileURLWithPath: CommandLine.arguments.last!))!
             precondition(doc.unlock(withPassword: "reader") && !doc.allowsCopying && !doc.allowsPrinting)
+            let search = PDFViewSearch()
+            search.append(doc.page(at: 0)!, query: "a", options: [], mode: .contains)
+            precondition(search.count == 0)
             let view = PDFView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
             view.document = doc
             let observer = ViewObserver(view)
@@ -639,7 +677,9 @@ extension Overlays: PDFPageOverlayViewProvider {}
         #endif
         if CommandLine.arguments.contains("--rows") { checkRows(); return }
         checkViewAppearance()
-        checkAreas()
+        // PDFKit can finish a queued area redraw after the test window closes.
+        let areaDocument = checkAreas()
+        defer { withExtendedLifetime(areaDocument) {} }
         checkReset()
         #if !REFERENCE_PDFKIT
         checkPartialDestinations()

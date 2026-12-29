@@ -158,6 +158,8 @@ private final class PDFScroller: UIScrollView {
             guard oldValue !== document else { return }
             #if os(macOS)
             cancelPress()
+            #else
+            searchSession?.invalidateFoundResults()
             #endif
             removeOverlays(using: pageOverlayViewProvider)
             selectionAnchor = nil
@@ -285,6 +287,30 @@ private final class PDFScroller: UIScrollView {
         super.layoutSubviews()
         resizeViewport()
     }
+    weak var searchSession: PDFViewFindSession?
+    private lazy var navigator = UIFindInteraction(sessionDelegate: self)
+    public var findInteraction: UIFindInteraction { navigator }
+    public var isFindInteractionEnabled = false {
+        didSet {
+            guard oldValue != isFindInteractionEnabled else { return }
+            if isFindInteractionEnabled {
+                addInteraction(findInteraction)
+            } else {
+                searchSession?.invalidateFoundResults()
+                searchSession = nil
+                findInteraction.dismissFindNavigator()
+                removeInteraction(findInteraction)
+            }
+        }
+    }
+
+    func refreshSearch(on page: PDFPage? = nil) {
+        if let page {
+            if visiblePages.contains(where: { $0 === page }) { surface.invalidate(viewport) }
+        } else { surface.invalidate(viewport) }
+        findInteraction.updateResultCount()
+    }
+
     private var paging: PDFPaging?
     public var isUsingPageViewController: Bool { paging != nil }
 
@@ -973,7 +999,12 @@ private final class PDFScroller: UIScrollView {
 
     /// Post-page content uses view coordinates, including the current scroll offset.
     @objc(drawPagePost:toContext:) open func drawPagePost(_ page: PDFPage, to context: CGContext) {
-        let selections = (highlightedSelections ?? []) + (currentSelection.map { [$0] } ?? [])
+        #if os(iOS)
+        let found = searchSession?.results.highlights(on: page) ?? []
+        #else
+        let found = [PDFSelection]()
+        #endif
+        let selections = found + (highlightedSelections ?? []) + (currentSelection.map { [$0] } ?? [])
         for selection in selections {
             let fill = selection.color ?? PDFAnnotationColor.systemBlue.withAlphaComponent(0.3)
             guard fill.cgColor.alpha > 0 else { continue }

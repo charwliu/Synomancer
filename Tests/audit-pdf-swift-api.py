@@ -57,6 +57,12 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
     let _: NSColor = view.backgroundColor
     #else
     let _: UIColor = view.backgroundColor
+    view.isFindInteractionEnabled = true
+    let interaction: UIFindInteraction = view.findInteraction
+    interaction.presentFindNavigator(showingReplace: false)
+    interaction.findNext()
+    interaction.findPrevious()
+    view.isFindInteractionEnabled = false
     if view.isUsingPageViewController { view.usePageViewController(false) }
     view.displayDirection = .horizontal
     view.usePageViewController(true, withViewOptions: [UIPageViewController.OptionsKey.interPageSpacing: 12])
