@@ -8,6 +8,15 @@ struct ViewerFloatingTarget {
     let item: PDFReadingAnnotation?
     let isNote: Bool
     let color: PDFInkColor
+    var noteSize = 12
+    var noteStyle = 0
+    var font: Font {
+        guard isNote else { return .system(size: 14) }
+        let style = item?.noteStyle ?? noteStyle
+        let size = min(48, max(6, item?.noteSize ?? noteSize))
+        let font = Font.system(size: CGFloat(size), weight: style == 1 ? .medium : style == 2 ? .bold : .regular)
+        return style == 3 ? font.italic() : font
+    }
 }
 
 struct ViewerFloatingEditor: View {
@@ -49,7 +58,9 @@ struct ViewerFloatingEditor: View {
         } else {
             guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { close(); return }
             let point = CGPoint(x: target.bounds.midX, y: target.bounds.midY)
-            model.edit([.init(page: target.page, action: .note(at: point, text: text, color: chosen ?? target.color))])
+            var edit = PDFEdit(page: target.page, action: .note(at: point, text: text, color: chosen ?? target.color))
+            edit.noteFont = (target.noteSize, target.noteStyle)
+            model.edit([edit])
         }
         // Dismiss on a successful revision change. Keep the draft if PDFCore rejects it.
     }
@@ -108,7 +119,7 @@ struct ViewerFloatingEditor: View {
             Color.clear.contentShape(Rectangle()).onTapGesture { finish() }.accessibilityHidden(true)
             VStack(spacing: 0) {
                 TextEditor(text: $model.draft)
-                    .font(.system(size: target.isNote ? 13 : 14))
+                    .font(target.font)
                     .scrollContentBackground(.hidden).focused($focused)
                     .foregroundStyle(.black).disabled(!editable)
                     .padding(target.isNote ? 10 : 2)

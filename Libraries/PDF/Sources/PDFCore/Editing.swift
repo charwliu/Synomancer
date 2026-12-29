@@ -153,6 +153,10 @@ public struct PDFEdit: Sendable {
     @_spi(PDFRendering) public var noteIcon: PDFTextAnnotationIconType?
     var commentTranslation: CGSize?
     var redraw: PDFSnapshotAnnotation?
+    @_spi(PDFRendering) public var stampReplacement: PDFPageEdit?
+    @_spi(PDFRendering) public var signatureInk = false
+    @_spi(PDFRendering) public var taperedInk = false
+    @_spi(PDFRendering) public var noteFont: (size: Int, style: Int)?
     var linkPatch = PDFLinkPatch()
     var metadata = AnnotationMetadata()
     var landing: CGPoint?
@@ -185,6 +189,27 @@ func stringToken(_ text: String) throws -> String {
     return [-0.45, 0.45].map { side in
         CGPoint(x: end.x - scale * (dx + side * dy), y: end.y - scale * (dy - side * dx))
     }
+}
+
+/// Keep the native InkList intact and vary only the visible stroke width.
+func taperedInkPath(_ points: [CGPoint], width: CGFloat) throws -> String {
+    guard points.count >= 2 else { throw PDFUnsupported("ink path") }
+    guard points.count > 2 else {
+        return try "\(numberString(width)) w \(pointString(points[0])) m \(pointString(points[1])) l S\n"
+    }
+    var body = ""
+    let last = points.count - 1
+    for i in 0..<last {
+        if i.isMultiple(of: 256) { try Task.checkCancellation() }
+        let a = points[i], b = points[i + 1]
+        let prev = points[max(0, i - 1)], next = points[min(last, i + 2)]
+        let p = CGPoint(x: a.x + (b.x - prev.x) / 6, y: a.y + (b.y - prev.y) / 6)
+        let q = CGPoint(x: b.x + (a.x - next.x) / 6, y: b.y + (a.y - next.y) / 6)
+        let t = (CGFloat(i) + 0.5) / CGFloat(last)
+        let weight = width * (0.5 + 0.5 * sin(t * .pi))
+        body += try "\(numberString(weight)) w \(pointString(a)) m \(pointString(p)) \(pointString(q)) \(pointString(b)) c S\n"
+    }
+    return body
 }
 
 func ellipsePath(_ bounds: CGRect) throws -> String {
@@ -232,7 +257,7 @@ struct AnnotationWriter {
     let map: CGAffineTransform
 
     func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil,
-              shape: PDFEdit? = nil,
+              toolStyle: PDFEdit? = nil,
               reply: (parent: PDFObjectReference, author: String, popup: PDFObjectReference)? = nil,
               replacing: (ref: PDFObjectReference, fields: PDFDictionary, subtype: String)? = nil,
               popup: PDFObjectReference? = nil, noteIcon: PDFTextAnnotationIconType? = nil, preserveMetadata: Bool = false, metadata: [String: Data] = [:]) throws -> Data {
@@ -241,7 +266,8 @@ struct AnnotationWriter {
         var lineFields: (points: String, ends: String)?
         var stroke = snapshot?.stroke
         var interior = snapshot?.interior
-        let pen = shape?.annotationStroke
+        let signatureInk = toolStyle?.signatureInk == true
+        let pen = toolStyle?.annotationStroke
         if let pen {
             let subtype: String
             let requested: CGFloat
@@ -254,7 +280,7 @@ struct AnnotationWriter {
             }
             guard requested == pen.width else { throw PDFUnsupported("stroke width mismatch") }
             stroke = try pen.validated(for: subtype)
-            if case .fill(let ink?, let opacity) = shape?.interior {
+            if case .fill(let ink?, let opacity) = toolStyle?.interior {
                 guard (0...1).contains(opacity) else { throw PDFUnsupported("fill opacity") }
                 let rgb = try ink.checkedComponents().map { try numberString($0) }.joined(separator: " ")
                 interior = (rgb, CGFloat(opacity))
@@ -311,6 +337,7 @@ struct AnnotationWriter {
             color = tint
             kind = "Ink"
             margin = width
+            let tapered = toolStyle?.taperedInk == true
             var budget = 65536
             body = try "\(numberString(width)) w 1 J 1 j\n"
             var lines = "["
@@ -320,15 +347,24 @@ struct AnnotationWriter {
                 lines += "["
                 for (index, p) in path.enumerated() {
                     let pair = try pointString(convert(p))
-                    body += pair + (index == 0 ? " m " : " l ")
+                    if !tapered { body += pair + (index == 0 ? " m " : " l ") }
                     lines += pair + " "
                 }
                 lines += "]"
-                body += "S\n"
+                if tapered {
+                    body += try taperedInkPath(path.map { $0.applying(map) }, width: width)
+                } else { body += "S\n" }
             }
             lines += "]"
             let style = try border ?? "<< /W \(numberString(width)) >>"
             extra = "/BS " + style + " /InkList " + lines
+            if tapered { extra += " /SynomancerTapered 1" }
+            if let opacity = toolStyle?.annotationOpacity {
+                guard (0...1).contains(opacity) else { throw PDFUnsupported("ink opacity") }
+                alpha = opacity
+                extra += try " /CA " + numberString(opacity)
+            }
+            if signatureInk { extra += " /SynomancerSignature 1" }
             if preserveMetadata { inkList = Data(lines.utf8) }
         case .square(let rect, let width, let tint), .ellipse(let rect, let width, let tint):
             guard !rect.isEmpty, !rect.isInfinite, (0.01...100).contains(width) || (width == 0 && stroke != nil)
@@ -446,6 +482,7 @@ struct AnnotationWriter {
                 extra = "/Name /\(stamp.name)"
             }
             if snapshot == nil {
+                extra += " /SynomancerDesignRotation \(stamp.rotation)"
                 let text = stamp.detail.map { stamp.label + "\n" + $0 } ?? stamp.label
                 extra += try " /Contents \(stringToken(text))"
                 if stamp.name == "Custom" || stamp.name == "Signature" {
@@ -462,6 +499,7 @@ struct AnnotationWriter {
             body = try image.paint(in: box, signature: signature, rotation: rotation, transform: transform)
             resources = try "/XObject << /StampImage \(image.write(to: store)) >>"
             extra = signature ? "/Name /Signature" : "/Name /Custom"
+            extra += " /SynomancerDesignRotation \(rotation)"
         case .styledText(let box, let text, let style):
             let frame = try style.autoFit ? style.fitting(text, anchor: box, page: require(crop), topDown: snapshot == nil) : box
             let appearance = try StyledText(text, frame: frame, style: style, map: map)
@@ -492,6 +530,9 @@ struct AnnotationWriter {
             bounds = snapshot?.bounds ?? CGRect(x: center.x - 8, y: center.y - 8, width: 16, height: 16)
             let icon = snapshot?.noteIcon ?? noteIcon ?? .note
             extra = try "/Name \(icon.token) /Contents \(stringToken(text))"
+            if let font = toolStyle?.noteFont, (6...48).contains(font.size), (0...3).contains(font.style) {
+                extra += " /SynomancerNoteSize \(font.size) /SynomancerNoteStyle \(font.style)"
+            }
             body = try icon.appearance(in: bounds)
         default: throw PDFUnsupported("not an annotation")
         }
@@ -523,7 +564,7 @@ struct AnnotationWriter {
             if styled == nil { bounds = snapshot.bounds }
         }
         let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x:bounds.maxX,y:bounds.maxY)))]"
-        if let opacity = shape?.annotationOpacity {
+        if pen != nil, let opacity = toolStyle?.annotationOpacity {
             guard (0...1).contains(opacity) else { throw PDFUnsupported("shape opacity") }
             alpha = opacity
             extra += try " /CA " + numberString(opacity)
@@ -583,15 +624,20 @@ struct AnnotationWriter {
             return Data(annotation.token.utf8)
         }
         let description = """
-            << /Type /Annot /Subtype /\(kind) /P \(page.token) /NM \(identifier)
+            << /Type /Annot /Subtype /\(kind) /P \(page.token)
             /Rect \(box) /C [\(styled?.background ?? (snapshot?.drawing?.stroked == false ? "" : rgb))] \(extra) /AP << /N \(appearance.token) >>
             """
         var encoded = Data(description.utf8)
+        encoded.append(Data(" /NM ".utf8))
+        if snapshot == nil, let original = replacing?.fields["NM"] { encoded.append(original.raw) }
+        else { encoded.append(Data(identifier.utf8)) }
         if let replacing {
-            guard replacing.subtype == kind, snapshot != nil, reply == nil else {
+            let placement = snapshot == nil && (kind == "Stamp" || (kind == "Ink" && signatureInk))
+            guard (placement || (replacing.subtype == kind && snapshot != nil)), reply == nil else {
                 throw PDFUnsupported("annotation redraw type")
             }
-            for key in ["F", "Popup", "IRT", "RT", "CreationDate", "OC", "Subj"] {
+            let keys = ["F", "Popup", "IRT", "RT", "CreationDate", "OC", "Subj"] + (placement ? ["T", "M"] : [])
+            for key in keys {
                 guard let value = replacing.fields[key] else { continue }
                 encoded.append(Data(" /\(key) ".utf8))
                 encoded.append(value.raw)
@@ -977,6 +1023,20 @@ public actor PDFEditingDocument {
                                                                 metadata: edit.metadata.fields)
                         if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
+                        if let replacement = edit.stampReplacement {
+                            guard visible, let ref = relations.refs[i],
+                                  subtype == "Stamp" || (subtype == "Ink" && annotation["SynomancerSignature"]?.integer == 1),
+                                  !["A", "AA", "AS", "RC", "Rotate", "Path", "Measure"].contains(where: { annotation[$0] != nil })
+                            else { throw PDFUnsupported("protected stamp") }
+                            switch replacement {
+                            case .vectorStamp, .imageStamp: break
+                            case .ink where edit.signatureInk: break
+                            default: throw PDFUnsupported("stamp replacement")
+                            }
+                            entries[i] = try writer.make(replacement, crop: CGRect(origin: .zero, size: geometry.size),
+                                toolStyle: edit, replacing: (ref, annotation, subtype))
+                            continue
+                        }
                         if let mark = edit.redraw {
                             guard visible, let ref = relations.refs[i],
                                   !["A", "AA", "AS", "RC", "Rotate", "Path", "Measure"].contains(where: { annotation[$0] != nil })
@@ -1103,7 +1163,7 @@ public actor PDFEditingDocument {
                     }
                 default:
                     entries.append(try writer.make(edit.action, crop: CGRect(origin: .zero, size: geometry.size),
-                                                   shape: edit.annotationStroke == nil ? nil : edit, noteIcon: edit.noteIcon))
+                                                   toolStyle: edit, noteIcon: edit.noteIcon))
                 }
             }
             let kept = entries.compactMap { $0 }

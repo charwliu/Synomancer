@@ -422,7 +422,11 @@ struct GeneratedAppearance {
                 guard CGPDFArrayGetArray(ink, i, &line) else { throw PDFUnsupported("ink stroke") }
                 var vertices = try points(line, minimum: 1)
                 if vertices.count == 1 { vertices.append(vertices[0]) }
-                body += try path(vertices, closed: false) + (stroke ? "S\n" : "n\n")
+                if stroke, (try? integer(item, "SynomancerTapered")) == 1 {
+                    body += try taperedInkPath(vertices, width: width)
+                } else {
+                    body += try path(vertices, closed: false) + (stroke ? "S\n" : "n\n")
+                }
             }
         case "Text":
             let icon = noteIcon ?? PDFTextAnnotationIconType(name: name(item, "Name") ?? "Note") ?? .note

@@ -1,6 +1,6 @@
 import CoreTransferable
 import UniformTypeIdentifiers
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import PDFViewer
 import SwiftUI
 
@@ -24,6 +24,34 @@ struct ReaderPDFWorkspace: View {
     }
     @Environment(\.readerTabIsActive) private var isActive
     @State private var showsAI = false
+    @State private var selectedStamp = ReaderPDFStamp.standardStamps[0]
+    @State private var selectedSignature: ReaderPDFSignaturePreset?
+    @State private var placementError: String?
+    @State private var newSignature = false
+
+    private var toolProperties: AnyView? {
+        if content.placement == .oneTimeSignature { return nil }
+        if content.placement != nil || content.activeStamp != nil {
+            return AnyView(ReaderPDFPlacementPanel(content: content, selectedStamp: $selectedStamp,
+                signature: $selectedSignature, operationError: $placementError))
+        }
+        return content.properties
+    }
+
+    private func place(page: Int, point: CGPoint, size: CGSize) {
+        guard let panel = content.placement else { return }
+        let desired = panel == .stamp ? selectedStamp.nominalSize : CGSize(width: 145, height: 58)
+        let width = min(size.width, desired.width), height = min(size.height, desired.height)
+        let rect = CGRect(x: min(max(0, point.x - width / 2), size.width - width),
+                          y: min(max(0, point.y - height / 2), size.height - height), width: width, height: height)
+        do {
+            if panel == .stamp {
+                try content.applyStamp(selectedStamp.applied(), page: page, rect: rect)
+            } else if let selectedSignature {
+                try content.applySignature(selectedSignature, page: page, rect: rect)
+            }
+        } catch { placementError = error.localizedDescription }
+    }
     @State private var pageText: (PageKey, ReaderAICurrentText)?
     private struct PageKey: Equatable {
         let document: ObjectIdentifier
@@ -128,13 +156,13 @@ struct ReaderPDFWorkspace: View {
         if showsAI {
             return AnyView(VStack(spacing: 0) {
                 chat
-                if let properties = content.properties {
+                if let properties = toolProperties {
                     Divider()
                     properties
                 }
             })
         }
-        return content.properties
+        return toolProperties
         #else
         return nil
         #endif
@@ -183,6 +211,19 @@ struct ReaderPDFWorkspace: View {
             if active && pane != nil { section.wrappedValue = splitOptions?.navigationSection.wrappedValue }
         }
         #endif
+        .alert("PDF", isPresented: Binding(get: { placementError != nil }, set: { if !$0 { placementError = nil } })) {
+            Button("OK") { placementError = nil }
+        } message: { Text(placementError ?? "") }
+        .sheet(isPresented: $newSignature, onDismiss: {
+            if selectedSignature == nil && content.placement == .oneTimeSignature { content.closePlacement() }
+        }) {
+            ReaderPDFSignatureView { selectedSignature = $0 }
+        }
+        .onChange(of: content.placement) { _, panel in
+            if panel != nil { controls?.show() }
+            if panel != .signature { selectedSignature = nil }
+            if panel == .oneTimeSignature { newSignature = true }
+        }
         .onChange(of: canImmerse) { _, allowed in
             if isActive && !allowed { controls?.show() }
         }
@@ -206,9 +247,10 @@ struct ReaderPDFWorkspace: View {
             let layout = bottom ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
             layout {
                 pages
-                if let properties = content.properties {
+                if let properties = toolProperties {
                     Divider()
-                    properties.frame(width: bottom ? nil : min(350, proxy.size.width * 0.45),
+                    let placing = content.placement != nil || content.activeStamp != nil
+                    properties.frame(width: bottom ? nil : min(placing ? 255 : 350, proxy.size.width * 0.45),
                                      height: bottom ? proxy.size.height * 0.45 : nil)
                 }
             }
@@ -225,7 +267,7 @@ struct ReaderPDFWorkspace: View {
     #endif
 
     private var pages: some View {
-        content.document
+        content.placedDocument(place)
             #if os(iOS)
             .simultaneousGesture(TapGesture().onEnded {
                 guard isActive else { return }
@@ -590,7 +632,11 @@ struct ReaderPDFWorkspace: View {
         let ink = Color(red: button.ink.r, green: button.ink.g, blue: button.ink.b)
         return AnyView(ReaderPDFAnnotationToolButton(title: button.title, selected: button.selected,
                                                       action: button.action) { styled in
-            if button.icon == "note.text" {
+            if button.icon == "seal" {
+                ReaderPDFStampToolIcon(color: styled ? Color(cgColor: selectedStamp.color.cgColor) : nil)
+            } else if button.icon == "signature", styled, let selectedSignature {
+                ReaderPDFSignaturePreview(preset: selectedSignature).frame(width: 26, height: 20)
+            } else if button.icon == "note.text" {
                 WorkspaceNoteIcon(color: ink).frame(width: 20, height: 20)
             } else {
                 #if os(macOS)

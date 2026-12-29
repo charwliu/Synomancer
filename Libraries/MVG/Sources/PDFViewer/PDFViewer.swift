@@ -352,11 +352,15 @@ private struct ViewerScroll: Equatable {
     }
     @State private var panel = Panel.contents
     @State private var sidebar = false
+    public enum Placement: Equatable { case stamp, signature, oneTimeSignature }
+    @State private var replacingPlacement = false
+    @State private var placement: Placement?
+    private var placementAction: ((Int, CGPoint, CGSize) -> Void)?
     @State private var tools: Tools?
     @State private var markupTool: PDFMarkupStyle?
     @State private var styles = [ViewerTool: ViewerToolStyle]()
     @State private var markupColors = [PDFMarkupStyle: PDFInkColor]()
-    @State private var eraseTolerance: CGFloat = 0
+    @State private var eraseTolerance: CGFloat = 10
 
     private func styleBinding(_ item: ViewerTool) -> Binding<ViewerToolStyle> {
         Binding(get: { styles[item] ?? ViewerToolStyle() }, set: { styles[item] = $0 })
@@ -368,7 +372,8 @@ private struct ViewerScroll: Equatable {
     private var floatingTarget: ViewerFloatingTarget? {
         if let (page, point) = model.note {
             return .init(page: page, bounds: CGRect(origin: point, size: .zero), item: nil,
-                         isNote: true, color: styles[.note]?.color ?? .yellow)
+                         isNote: true, color: styles[.note]?.color ?? .yellow,
+                         noteSize: styles[.note]?.fontSize ?? 12, noteStyle: styles[.note]?.noteStyle ?? 0)
         }
         guard !detailedNote, let (page, item) = model.active,
               item.kind == "Text" || (item.kind == "FreeText" && model.inlineText) else { return nil }
@@ -513,6 +518,58 @@ private struct ViewerScroll: Equatable {
         public let editingProperties: Bool
         public let allowsPageInteraction: Bool
         public let document: PDFView
+        public var placement: Placement? {
+            activeStamp == nil || document.viewer.replacingPlacement ? document.viewer.placement : nil
+        }
+        public func pageSize(_ page: Int) -> CGSize {
+            document.revision.sizes.indices.contains(page - 1) ? document.revision.sizes[page - 1] : .zero
+        }
+        public var busy: Bool { document.viewer.model.operation }
+        public var activeStamp: (page: Int, item: PDFReadingAnnotation)? {
+            guard document.revision.canEditPages, let (page, item) = document.viewer.model.active,
+                  item.supportsEditing, item.kind == "Stamp" || item.stampName == "Signature" else { return nil }
+            return (page, item)
+        }
+        public func closePlacement() {
+            document.viewer.placement = nil
+            if activeStamp != nil { document.viewer.closeNote() }
+        }
+        public func replacePlacement(_ panel: Placement) {
+            guard activeStamp != nil, !busy else { return }
+            document.viewer.replacingPlacement = true
+            document.viewer.placement = panel
+        }
+        public func place(_ action: PDFPageEdit, page: Int, replacing: Int? = nil, signatureInk: Bool = false) {
+            let viewer = document.viewer
+            guard document.revision.canEditPages, viewer.model.current?.id == document.revision.id,
+                  !busy, document.revision.sizes.indices.contains(page - 1) else { return }
+            var edit = PDFEdit(page: page, action: action)
+            if let replacing {
+                guard let activeStamp, activeStamp.page == page, activeStamp.item.id == replacing else { return }
+                edit = PDFEdit(page: page, action: .comment(index: replacing, text: activeStamp.item.contents ?? ""))
+                edit.stampReplacement = action
+                viewer.placement = nil
+            }
+            edit.signatureInk = signatureInk
+            viewer.model.edit([edit])
+        }
+        public func placedDocument(_ action: @escaping (Int, CGPoint, CGSize) -> Void) -> PDFView {
+            var viewer = document.viewer
+            if placement != nil && activeStamp == nil { viewer.placementAction = action }
+            return PDFView(viewer: viewer, revision: document.revision)
+        }
+        public func deleteStamp() {
+            guard let activeStamp, !busy, document.viewer.model.current?.id == document.revision.id else { return }
+            document.viewer.model.edit([PDFEdit(page: activeStamp.page, action: .remove(index: activeStamp.item.id))])
+        }
+        public func recolorSignature(_ ink: PDFInkColor) {
+            guard let activeStamp, activeStamp.item.kind == "Ink", !busy,
+                  document.viewer.model.current?.id == document.revision.id else { return }
+            var edit = PDFEdit(page: activeStamp.page,
+                               action: .comment(index: activeStamp.item.id, text: activeStamp.item.contents ?? ""))
+            edit.annotationColor = ink
+            document.viewer.model.edit([edit])
+        }
         public var readingDocument: PDFReadingDocument { document.revision.reader }
         public var readingPage: Int { document.viewer.model.displayPage }
         public var selectedText: String? {
@@ -716,7 +773,12 @@ private struct ViewerScroll: Equatable {
             await model.open(file, initial: initialPage, access: access)
         }
         .onChange(of: model.current?.id) { previous, _ in
-            if previous != nil { speech?.stop(); closeNote() }
+            if previous != nil {
+                speech?.stop()
+                closeNote()
+                if placement == .oneTimeSignature { placement = nil }
+                replacingPlacement = false
+            }
             if inspector?.id != model.current?.id { inspector = nil }
             if let tools, model.current.map({ availableModes($0).contains(tools) }) != true {
                 self.tools = nil
@@ -870,7 +932,7 @@ private struct ViewerScroll: Equatable {
                 displayMode: modeBinding ?? $standaloneMode, firstPageAlone: coverBinding ?? $standaloneCover,
                 zoom: $zoom, browsePages: { showPages = true },
                 modes: availableModes(revision), selected: tools, toggle: toggleMode,
-                pan: tool == .scroll && panOnly, selectPan: { let next = !panOnly; choose(.scroll); panOnly = next },
+                pan: placement == nil && tool == .scroll && panOnly, selectPan: { let next = !panOnly; choose(.scroll); panOnly = next },
                 actions: { vertical, renderer in
                     var viewer = self
                     viewer.renderButton = renderer
@@ -1039,6 +1101,8 @@ private struct ViewerScroll: Equatable {
     }
 
     private func choose(_ next: ViewerTool) {
+        placement = nil
+        replacingPlacement = false
         model.dragTask?.cancel()
         panOnly = false
         markupTool = nil
@@ -1223,6 +1287,21 @@ private struct ViewerScroll: Equatable {
         }.help("Pen Settings")
     }
 
+    @ViewBuilder private func placementButton(_ revision: ViewerRevision, signature: Bool) -> some View {
+        if workspace != nil {
+            let panel: Placement = signature ? .signature : .stamp
+            let selected = placement == panel
+            annotationButton(.init(title: signature ? "Signature" : "Stamp", icon: signature ? "signature" : "seal",
+                                   selected: selected, markup: nil, ink: .red) {
+                choose(.scroll)
+                model.selection = []
+                placement = selected ? nil : panel
+            })
+        } else {
+            stampMenu(revision, signature: signature)
+        }
+    }
+
     private func stampMenu(_ revision: ViewerRevision, signature: Bool) -> some View {
         let title: LocalizedStringKey = signature ? "New Signature" : "Stamp"
         return Menu {
@@ -1284,8 +1363,8 @@ private struct ViewerScroll: Equatable {
             }
             group {
                 toolButton(.note)
-                stampMenu(revision, signature: false)
-                stampMenu(revision, signature: true)
+                placementButton(revision, signature: false)
+                placementButton(revision, signature: true)
             }
             if workspace == nil {
                 toolButton(.move)
@@ -1376,8 +1455,18 @@ private struct ViewerScroll: Equatable {
             case .sign:
                 if revision.canEditPages {
                     toolButton(.freeText)
-                    stampMenu(revision, signature: true)
-                    stampMenu(revision, signature: false)
+                    if workspace != nil {
+                        annotationButton(.init(title: "New Signature", icon: "signature",
+                                               selected: placement == .oneTimeSignature, markup: nil, ink: .red) {
+                            let wasPlacing = placement == .oneTimeSignature
+                            choose(.scroll)
+                            model.selection = []
+                            if !wasPlacing { placement = .oneTimeSignature }
+                        })
+                    } else {
+                        stampMenu(revision, signature: true)
+                        stampMenu(revision, signature: false)
+                    }
                     if access != nil {
                         Button("Save Form Changes", systemImage: "checkmark.square") { confirmingWrite = true }
                             .disabled(!model.canWrite)
@@ -1739,7 +1828,7 @@ private struct ViewerScroll: Equatable {
                                         let page = offset + 1
                                         ViewerPage(
                                             model: model, revision: revision, page: page, width: width, tool: tool, scope: scope,
-                                            shapeStyle: styles[tool] ?? ViewerToolStyle(),
+                                            placement: placementAction, shapeStyle: styles[tool] ?? ViewerToolStyle(),
                                             penWidth: styles[tool]?.width ?? 2, penColor: styles[tool]?.color ?? tool.defaultColor,
                                             eraseTolerance: eraseTolerance,
                                             previewInk: markupTool.map { markupColors[$0] ?? $0.defaultColor },
@@ -1806,7 +1895,7 @@ private struct ViewerScroll: Equatable {
                     selectText(revision, from: value.location, to: value.location, commit: true)
                 })
                 #if os(macOS)
-                .gesture(selectionGesture(revision), including: tool == .scroll && !panOnly &&
+                .gesture(selectionGesture(revision), including: placementAction == nil && tool == .scroll && !panOnly &&
                     revision.reader.allowsCopying && model.active == nil ? .all : .subviews)
                 #endif
             }

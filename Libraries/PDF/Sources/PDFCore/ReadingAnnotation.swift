@@ -138,10 +138,16 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let annotationColor: PDFInkColor?
     public let annotationOpacity: Double?
     public let annotationStroke: PDFAnnotationStroke?
+    @_spi(PDFRendering) public let signaturePaths: [[CGPoint]]
+    @_spi(PDFRendering) public let stampName: String?
+    @_spi(PDFRendering) public let stampRotation: Int?
+    @_spi(PDFRendering) public let stampColor: PDFInkColor?
     /// Line endpoints, original polygon vertices or opposing shape corners in page space.
     @_spi(PDFRendering) public let shapePoints: [CGPoint]
     public let interiorColor: PDFInkColor?
     public let interiorOpacity: Double?
+    @_spi(PDFRendering) public let noteSize: Int?
+    @_spi(PDFRendering) public let noteStyle: Int?
     public let noteIcon: PDFTextAnnotationIconType?
     public let bounds: CGRect
     public let contents: String?
@@ -377,14 +383,40 @@ extension PDFReadingDocument {
                     CGPoint(x: coordinates[$0], y: coordinates[$0 + 1]).applying(geometry.userToPage)
                 }
             }
+            let signatureInk = kind == "Ink" && (try? integer(annotation, "SynomancerSignature")) == 1
+            func signaturePaths() throws -> [[CGPoint]] {
+                guard signatureInk, let strokes = list(annotation, "InkList") else { return [] }
+                var budget = 131072
+                let count = CGPDFArrayGetCount(strokes)
+                guard count <= 4096 else { throw PDFUnsupported("signature strokes") }
+                return try (0..<count).map { index in
+                    var path: List?
+                    guard CGPDFArrayGetArray(strokes, index, &path), let path else { throw PDFUnsupported("signature") }
+                    let n = CGPDFArrayGetCount(path)
+                    guard n.isMultiple(of: 2), n <= budget else { throw PDFUnsupported("signature points") }
+                    budget -= n
+                    let coordinates = try numbers(path, n)
+                    return stride(from: 0, to: n, by: 2).map {
+                        CGPoint(x: coordinates[$0], y: coordinates[$0 + 1]).applying(geometry.userToPage)
+                    }
+                }
+            }
             let alpha = ink == nil ? nil : opacity("CA", default: kind == "Highlight" ? 0.32 : 1)
             let fill = PDFInteriorEdit.supported(kind) ? try? PDFInkColor.read(annotation, key: "IC") : nil
             let fillAlpha = fill == nil ? nil : opacity("ca", default: alpha ?? 1)
             result.append(
                 .init(
                     id: index, kind: kind,
-                    annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke, shapePoints: (try? editablePoints()) ?? [],
+                    annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke,
+                    signaturePaths: (try? signaturePaths()) ?? [],
+                    stampName: kind == "Stamp" ? name(annotation, "Name") :
+                        (signatureInk ? "Signature" : nil),
+                    stampRotation: try? integer(annotation, "SynomancerDesignRotation"),
+                    stampColor: kind == "Stamp" ? try? PDFInkColor.read(annotation, key: "C") : nil,
+                    shapePoints: (try? editablePoints()) ?? [],
                     interiorColor: fill, interiorOpacity: fillAlpha,
+                    noteSize: try? integer(annotation, "SynomancerNoteSize"),
+                    noteStyle: try? integer(annotation, "SynomancerNoteStyle"),
                     noteIcon: kind == "Text" ? PDFTextAnnotationIconType(name: name(annotation, "Name") ?? "Note") : nil,
                     bounds: bounds,
                     contents: field?.password == true ? nil : string(annotation, "Contents"),
@@ -397,5 +429,39 @@ extension PDFReadingDocument {
                     link: destination?.link, destinationPoint: destination?.point))
         }
         return result
+    }
+}
+
+extension PDFReadingDocument {
+    /// Decode only an explicitly selected authoring image, never all stamps during hit testing.
+    @_spi(PDFRendering) public func stampImage(page number: Int, index: Int) throws -> CGImage? {
+        let page = try source(number)
+        var entry: Dict?
+        guard let dictionary = page.dictionary, let items = list(dictionary, "Annots"),
+              (0..<CGPDFArrayGetCount(items)).contains(index), CGPDFArrayGetDictionary(items, index, &entry),
+              let entry, name(entry, "Subtype") == "Stamp", let ap = dict(entry, "AP"),
+              let form = stream(ap, "N"), let fields = CGPDFStreamGetDictionary(form),
+              let resources = dict(fields, "Resources"), let objects = dict(resources, "XObject"),
+              let image = stream(objects, "StampImage"), let spec = CGPDFStreamGetDictionary(image) else { return nil }
+        let width = try integer(spec, "Width"), height = try integer(spec, "Height")
+        guard (1...4096).contains(width), (1...4096).contains(height), width * height <= 4_194_304,
+              name(spec, "ColorSpace") == "DeviceRGB", try integer(spec, "BitsPerComponent") == 8 else {
+            throw PDFUnsupported("stamp image")
+        }
+        let rgb = [UInt8](try decoded(image))
+        let mask = try stream(spec, "SMask").map { [UInt8](try decoded($0)) }
+        let count = width * height
+        guard rgb.count == count * 3, mask == nil || mask?.count == count else { throw PDFUnsupported("stamp samples") }
+        var rgba = [UInt8](repeating: 255, count: count * 4)
+        for i in 0..<count {
+            if i.isMultiple(of: 16384) { try Task.checkCancellation() }
+            for c in 0..<3 { rgba[4 * i + c] = rgb[3 * i + c] }
+            rgba[4 * i + 3] = mask?[i] ?? 255
+        }
+        let provider = try require(CGDataProvider(data: Data(rgba) as CFData))
+        return try require(CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider,
+            decode: nil, shouldInterpolate: true, intent: .defaultIntent))
     }
 }

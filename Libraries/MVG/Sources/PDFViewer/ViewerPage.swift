@@ -59,6 +59,7 @@ struct ViewerPage: View {
     let width: CGFloat
     let tool: ViewerTool
     let scope: UUID
+    let placement: ((Int, CGPoint, CGSize) -> Void)?
     let shapeStyle: ViewerToolStyle
     let penWidth: CGFloat
     let penColor: PDFInkColor
@@ -290,7 +291,19 @@ struct ViewerPage: View {
                         .position(x: r.midX * factor, y: r.midY * factor)
                 }.allowsHitTesting(false)
             }
-            if tool == .scroll || tool == .move {
+            if let placement {
+                Color.clear.contentShape(Rectangle()).onTapGesture(coordinateSpace: .local) { location in
+                    guard model.current?.id == revision.id, !model.operation, hitKey == layerKey else { return }
+                    let point = CGPoint(x: location.x / factor, y: location.y / factor)
+                    if let item = annotations.last(where: {
+                        ($0.kind == "Stamp" || $0.stampName == "Signature") && $0.bounds.contains(point)
+                    }) {
+                        activate(item)
+                    } else {
+                        placement(page, point, revision.sizes[page - 1])
+                    }
+                }
+            } else if tool == .scroll || tool == .move {
                 annotationTargets
             } else if vertexTool {
                 let points = vertices.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
@@ -308,7 +321,7 @@ struct ViewerPage: View {
                 }.fill(tint).allowsHitTesting(false)
             } else if tool == .ink, path.count > 1 {
                 ViewerInkOverlay(points: path, width: factor * penWidth,
-                                 color: tint)
+                                 color: tint).opacity(shapeStyle.opacity)
             } else if tool != .eraser, let a = path.first, let b = path.last {
                 Path { p in
                     let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
@@ -360,7 +373,10 @@ struct ViewerPage: View {
                     }
                 case .ink:
                     if path.count > 1 {
-                        model.edit([PDFEdit(page: page, action: .ink(paths: [path.map(local)], width: penWidth, color: penColor))])
+                        var edit = PDFEdit(page: page, action: .ink(paths: [path.map(local)], width: penWidth, color: penColor))
+                        edit.taperedInk = shapeStyle.tapered
+                        edit.annotationOpacity = shapeStyle.opacity
+                        model.edit([edit])
                     }
                 case .polyline, .polygon, .freeformCloud:
                     let point = local(v.location)

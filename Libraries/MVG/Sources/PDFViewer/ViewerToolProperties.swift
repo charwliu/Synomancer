@@ -5,6 +5,8 @@ struct ViewerToolStyle {
     var color: PDFInkColor?
     var width: CGFloat = 2
     var fontSize = 12
+    var noteStyle = 0
+    var tapered = false
     var rotation = 0
     var highlight = false
     var intensity: CGFloat = 2
@@ -66,7 +68,7 @@ struct ViewerToolProperties: View {
                 .init(red: 0, green: 0.35, blue: 0.9), .init(red: 0.6, green: 0.2, blue: 0.8),
                 .init(red: 0, green: 0, blue: 0)]
             let names: [LocalizedStringKey] = ["Yellow", "Red", "Green", "Blue", "Purple", "Black"]
-            HStack {
+            HStack(spacing: 5) {
                 ForEach(presets.indices, id: \.self) { index in
                     let item = presets[index]
                     Button {
@@ -105,7 +107,11 @@ struct ViewerToolProperties: View {
                 Text("Sample").font(.system(size: CGFloat(style.fontSize))).minimumScaleFactor(0.2)
                     .foregroundStyle(tint).background(style.highlight ? Color.yellow.opacity(0.35) : .clear)
                     .rotationEffect(.degrees(Double(style.rotation))).frame(maxWidth: 180, maxHeight: 72).clipped()
-            case .note: Image(systemName: "note.text").font(.largeTitle).foregroundStyle(tint)
+            case .note:
+                RoundedRectangle(cornerRadius: 3).fill(tint)
+                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(.black))
+                    .overlay(Image(systemName: "bubble.left.fill").font(.title).foregroundStyle(.white))
+                    .frame(width: 44, height: 44).accessibilityLabel("Note Preview")
             case .cloud, .freeformCloud:
                 let corners = PDFCloudBorder.corners(CGRect(x: 12, y: 12, width: 84, height: 48))
                 let vertices = tool == .cloud ? corners : [corners[0], corners[1], corners[2], CGPoint(x: 33, y: 52)]
@@ -174,17 +180,89 @@ struct ViewerToolProperties: View {
         }
     }
 
+    private var title: LocalizedStringKey {
+        if let markup { return markup.toolTitle }
+        switch tool {
+        case .ink: return "Pen Tool"
+        case .eraser: return "Eraser Tool"
+        case .note: return "Note Tool"
+        case .freeText: return "Text Tool"
+        case .callout: return "Callout Tool"
+        case .cloud, .freeformCloud: return "Cloud Tool"
+        default: return tool.title
+        }
+    }
+
+    private var lineWidth: some View {
+        VStack(alignment: .leading) {
+            Text("Line Width").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: $style.width, in: 0.5...24, step: 0.5).accessibilityLabel("Line Width")
+                Text("\(style.width, format: .number) pt").monospacedDigit()
+            }
+        }
+    }
+
+    private var penProperties: some View {
+        Group {
+            Canvas { context, size in
+                var path = Path()
+                for index in 0...90 {
+                    let t = CGFloat(index) / 90
+                    let pt = CGPoint(x: 22 + (size.width - 44) * t, y: size.height / 2 + 18 * sin(t * 2 * .pi))
+                    if index == 0 { path.move(to: pt); continue }
+                    path.addLine(to: pt)
+                    let width = style.tapered ? style.width * (0.5 + 0.5 * sin(t * .pi)) : style.width
+                    context.stroke(path, with: .color(tint), style: StrokeStyle(lineWidth: width, lineCap: .round))
+                    path = Path()
+                    path.move(to: pt)
+                }
+            }
+            .opacity(style.opacity)
+            .frame(height: 86).background(.quaternary, in: .rect(cornerRadius: 8))
+            .accessibilityLabel("Pen Preview")
+            lineWidth
+            Picker("Pen Sensitivity", selection: $style.tapered) {
+                Text("Uniform").tag(false)
+                Text("Tapered").tag(true)
+            }.pickerStyle(.segmented)
+            Text("Opacity").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: $style.opacity, in: 0...1).accessibilityLabel("Opacity")
+                Text(style.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
+            }
+            palette
+        }
+    }
+
+    private var eraserProperties: some View {
+        Group {
+            Rectangle().strokeBorder(.secondary, lineWidth: 1.5)
+                .frame(width: tolerance * 2, height: tolerance * 2)
+                .frame(maxWidth: .infinity, minHeight: 86)
+                .background(.quaternary, in: .rect(cornerRadius: 8))
+                .accessibilityLabel("Eraser Preview")
+            Text("Size").foregroundStyle(.secondary)
+            HStack {
+                Slider(value: $tolerance, in: 1...40, step: 1).accessibilityLabel("Eraser Size")
+                Text("\(Int(tolerance)) px").monospacedDigit()
+            }
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
-                    Text(markup?.toolTitle ?? tool.title).font(.headline)
+                    Text(title).font(.headline)
                     Spacer()
                     Button("Close Properties", systemImage: "xmark", action: close)
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
                 }
                 if tool == .eraser {
-                    Stepper("Tolerance: \(Int(tolerance)) pt", value: $tolerance, in: 0...20)
+                    eraserProperties
+                } else if tool == .ink {
+                    penProperties
                 } else {
                     preview.frame(maxWidth: .infinity, minHeight: 85)
                         .background(.white, in: .rect(cornerRadius: 8))
@@ -200,12 +278,17 @@ struct ViewerToolProperties: View {
                             ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
                         }.pickerStyle(.segmented)
                         Toggle("Yellow background", isOn: $style.highlight)
-                    } else if markup == nil && tool != .note {
-                        if tool != .ink {
-                            shapeSettings
+                    } else if tool == .note {
+                        Picker("Font Style", selection: $style.noteStyle) {
+                            Text("Regular").tag(0)
+                            Text("Medium").tag(1)
+                            Text("Bold").tag(2)
+                            Text("Italic").tag(3)
                         }
-                        Stepper("Line width: \(style.width, format: .number) pt", value: $style.width, in: 0.5...24, step: 0.5)
-                        Slider(value: $style.width, in: 0.5...24, step: 0.5) { Text("Width") }
+                        Stepper("Size  \(style.fontSize) pt", value: $style.fontSize, in: 6...48)
+                    } else if markup == nil {
+                        shapeSettings
+                        lineWidth
                     }
                 }
             }.padding(14)
