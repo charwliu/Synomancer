@@ -10568,6 +10568,42 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testRootLigaturePixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-family="Boxes" font-size="40" text-anchor="middle"
+             fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+              <glyph unicode="AA" horiz-adv-x="800" d="M0 0V500H800V0Z"/>
+            </font>
+            <text id="pair" x="48" y="58">AA</text>
+          </defs>
+          <style>.split { font-variant-ligatures: no-common-ligatures }</style>
+          <text class="split" x="48" y="26">AA</text>
+          <use href="#pair" style="font-variant-ligatures:none"/>
+          <text class="split" x="48" y="90"><tspan style="font-variant-ligatures:normal">AA</tspan></text>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "root ligature choices")
+        // Each separate A advances 20 with 12 units of ink. The AA ligature
+        // advances 32 and fills its entire width. All rows center on x=48.
+        var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+        for (baseline, ranges) in [(26, [28..<40, 48..<60]), (58, [28..<40, 48..<60]), (90, [32..<64])] {
+            for y in (baseline - 20)..<baseline {
+                for range in ranges {
+                    for x in range {
+                        let offset = (y * 96 + x) * 4
+                        expected[offset + 2] = 128
+                        expected[offset + 3] = 128
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(pixels.count, expected.count)
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testInlineLineHeightPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-family="Boxes" font-size="40" fill="blue" fill-opacity=".5">

@@ -260,7 +260,7 @@ final class TextContent {
         let context = try sizeContext(parentSize, style)
         var values: [String: (String, String)] = [:]
         for name in ["font-family", "font-size", "font-weight", "font-style", "font-stretch", "font-variant",
-                     "font-feature-settings", "font-variation-settings", "writing-mode"] {
+                     "font-variant-ligatures", "font-feature-settings", "font-variation-settings", "writing-mode"] {
             if let item = style[name] { values[name] = item }
         }
         if lists.isEmpty, style.inheritsProperty("font-size") { values["font-size"] = nil }

@@ -247,6 +247,20 @@ final class CascadeTests: XCTestCase {
 }
 
 extension CascadeTests {
+    func testSVGInvalidFeaturesKeepEarlierDeclarations() throws {
+        let sheet = try cascade("""
+            p {
+                font-variant-ligatures: no-common-ligatures;
+                font-variant-ligatures: common-ligatures no-common-ligatures;
+                font-feature-settings: 'liga' 1;
+                font-feature-settings: 'bad' 1;
+            }
+            """, profile: .svg)
+        let style = try sheet.style(for: 3, in: Tree())
+        XCTAssertEqual(style["font-variant-ligatures"]?.tokens, "no-common-ligatures")
+        XCTAssertEqual(style["font-feature-settings"]?.tokens, "'liga' 1")
+    }
+
     func testSVGStrokeWidthFontMetrics() throws {
         for token in ["1ex", "1ch", "2cap", "calc(1ex + 1em)"] {
             let sheet = try cascade("p { stroke-width: 3; stroke-width: \(token); stroke-width: -2ex }", profile: .svg)

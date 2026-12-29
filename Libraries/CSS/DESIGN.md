@@ -183,6 +183,7 @@ CSSSheet.imports 的 byteOffset 仅指原样式表 UTF-8 字节位置。它和�
 ### 字体与画刷的交接
 
 - activeFontFaces 按有效媒体条件及源序返回 @font-face 声明，保留 src 候选顺序、基址、格式和字重范围等描述符。宿主决定 local 访问策略，完成书内 URL 校验、解混淆、解码、字符范围筛选和作用域注册。CSS 不读取字节或持有字体实例。
+- SVG 样式层叠复用字体特征解析器校验 font-variant-ligatures 和 font-feature-settings。冲突的连字关键字和非法 OpenType 标签不覆盖较早的有效声明。CSS 全局关键字与变量继续走通用层叠和代换逻辑。
 - font 使用父级字号和父字体 ex、ch 解算字号，继承斜体、轴和 OpenType 特征，生成 FontRequest。其余值使用当前字体实测 x 高与零字推进量。百分比缺少 basis 时抛 invalidEnvironment 并等待包含块确定。normal 行高用 nil。媒体条件、字体实例和视口变化都必须验证失效。未知插值或复杂样式不能安全求值时抛 unsupported，禁止静默近似。
 - CSS 背景和边框在宿主确定物理盒、色标和单位后转换为共享 Brush、StrokeStyle 与 Paint。多层背景、边框冲突和文字装饰的绘制顺序留在上层。纯颜色变化应复用文字定位。模块不导入 GraphicsCoreCT、CoreText 或 Metal。
 

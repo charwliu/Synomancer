@@ -1057,6 +1057,31 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(ends, [68, 48, 64, 48])
     }
 
+    func testRootLigatureFeatures() throws {
+        let drawing = try scene("""
+        <g font-family="Boxes" font-size="40" text-anchor="middle">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+              <glyph unicode="AA" horiz-adv-x="800" d="M0 0V500H800V0Z"/>
+            </font>
+            <text id="pair" x="48" y="58">AA</text>
+          </defs>
+          <style>.split { font-variant-ligatures: no-common-ligatures }</style>
+          <text class="split" x="48" y="26">AA</text>
+          <use href="#pair" style="font-variant-ligatures:none"/>
+          <text class="split" x="48" y="90"><tspan style="font-variant-ligatures:normal">AA</tspan></text>
+          <text class="split" x="48" y="122" style="font-feature-settings:'liga' 1">AA</text>
+          <text class="split" x="48" y="154" style="font-variant-ligatures:bogus">AA</text>
+        </g>
+        """)
+        let lines = layouts(drawing)
+        XCTAssertEqual(lines.map { $0.geometry.mapping.clusters.count }, [2, 2, 1, 1, 2])
+        let runs = lines.flatMap(\.text.runs)
+        XCTAssertEqual(runs.map { $0.runToUser.tx + $0.glyphs[0].position.x }, [28, 48, 28, 48, 32, 32, 28, 48])
+        XCTAssertEqual(runs.map { $0.glyphs[0].advance.x }, [20, 20, 20, 20, 32, 32, 20, 20])
+    }
+
     func testInlineLineHeightLengths() throws {
         let drawing = try scene("""
         <g font-family="Boxes" font-size="40">

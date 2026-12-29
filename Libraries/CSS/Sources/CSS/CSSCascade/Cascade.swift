@@ -412,6 +412,9 @@ private enum Properties {
             let keyword = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return !CSSSyntax.wide(keyword) &&
                 !["auto", "optimizespeed", "optimizequality", "smooth", "high-quality", "crisp-edges", "pixelated"].contains(keyword)
+        case "font-variant-ligatures", "font-feature-settings":
+            let tokens = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            return !CSSSyntax.wide(tokens) && CSSSyntax.fontFeatures(tokens, property: name) == nil
         case "font-stretch", "font-variation-settings":
             let tokens = value.trimmingCharacters(in: .whitespacesAndNewlines)
             if CSSSyntax.wide(tokens) { return false }
