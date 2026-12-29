@@ -392,17 +392,18 @@ for filename in ("cal-gray.pdf", "cal-rgb.pdf"):
             assert all(abs(v - expected) <= 2 for v in pixel), (filename, x, y, pixel)
 print("Verified calibrated color space resources after redaction")
 
-legacy = Path(sys.argv[1]) / "bloc-edited.pdf"
-embedded = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(legacy)])
-count = int.from_bytes(embedded[4:6], "big")
-tags = {embedded[i:i+4] for i in range(12, 12 + count * 16, 16)}
-assert {b"bloc", b"bdat"} <= tags and not tags.intersection({b"EBLC", b"EBDT"}), tags
-erased = Path(sys.argv[1]) / "bloc-erased.pdf"
-raw = subprocess.check_output(["qpdf", "--json", str(erased)])
-assert all(key not in raw for key in (b'"/Image"', b'"/FontFile2"', b'"/Prev"')), erased
-if shutil.which("pdftotext"):
-    assert subprocess.check_output(["pdftotext", str(legacy), "-"]).strip() == b"BA"
-print("Verified legacy bitmap font editing and removal of redacted bitmap resources")
+for stem, expected in (("bloc", {b"bloc", b"bdat"}), ("raw-cbdt", {b"CBDT", b"CBLC"})):
+    edited = Path(sys.argv[1]) / f"{stem}-edited.pdf"
+    embedded = subprocess.check_output(["qpdf", "--show-object=7", "--filtered-stream-data", str(edited)])
+    count = int.from_bytes(embedded[4:6], "big")
+    tags = {embedded[i:i+4] for i in range(12, 12 + count * 16, 16)}
+    assert expected <= tags and not tags.intersection({b"EBLC", b"EBDT"}), tags
+    erased = Path(sys.argv[1]) / f"{stem}-erased.pdf"
+    raw = subprocess.check_output(["qpdf", "--json", str(erased)])
+    assert all(key not in raw for key in (b'"/Image"', b'"/FontFile2"', b'"/Prev"')), erased
+    if shutil.which("pdftotext"):
+        assert subprocess.check_output(["pdftotext", str(edited), "-"]).strip() == b"BA"
+print("Verified legacy and raw CBDT bitmap font editing and removal of redacted bitmap resources")
 
 indexed_files = [Path(sys.argv[1]) / f"indexed-cff-{kind}.pdf" for kind in ("simple", "direct", "mapped")]
 original = Path("Applications/Synomancer/Reader/ReaderMathFonts.bundle/cmunrm.otf").read_bytes()

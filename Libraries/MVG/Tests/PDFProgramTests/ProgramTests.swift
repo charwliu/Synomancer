@@ -97,7 +97,7 @@ final class ProgramTests: XCTestCase {
         }
 
         private func ebdtFont(_ format: Int, depth: UInt8, bits: [UInt8], component: UInt8 = 35,
-                              removeOutline: Bool = true, legacy: Bool = false) throws -> Data {
+                              removeOutline: Bool = true, legacy: Bool = false, cbdt: Bool = false) throws -> Data {
             var font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
             func read(_ i: Int, _ n: Int) -> Int { font[i..<(i + n)].reduce(0) { $0 * 256 + Int($1) } }
             func word(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).bigEndian) { Data($0) } }
@@ -113,7 +113,8 @@ final class ProgramTests: XCTestCase {
                 font.replaceSubrange(at..<(at + step), with: font[(at + step)..<(at + 2 * step)])
             }
             let metrics = Data([2, 3, 0, 2, 4, 0, 0, 4])
-            var bitmap = word(0x20000)
+            let version = cbdt ? 0x30000 : 0x20000
+            var bitmap = word(version)
             var entries = Data(), offsets = Data()
             let ids = format >= 8 ? [35, 36] : [36]
             for gid in ids {
@@ -130,13 +131,14 @@ final class ProgramTests: XCTestCase {
                 else { offsets += word(0) + word(record.count) }
                 bitmap += record
             }
-            var location = word(0x20000) + word(1) + word(56) + word(entries.count + offsets.count)
+            var location = word(version) + word(1) + word(56) + word(entries.count + offsets.count)
             location += word(ids.count) + Data(repeating: 0, count: 28)
             location += half(ids[0]) + half(36) + Data([8, 8, depth, 1])
             location += entries + offsets
             var records = stride(from: 12, to: end, by: 16).map { Data(font[$0..<($0 + 16)]) }
             records.removeAll { ["DSIG", "LTSH"].contains(String(decoding: $0.prefix(4), as: UTF8.self)) }
-            for (name, table) in [(legacy ? "bdat" : "EBDT", bitmap), (legacy ? "bloc" : "EBLC", location)] {
+            let tags = cbdt ? ("CBDT", "CBLC") : legacy ? ("bdat", "bloc") : ("EBDT", "EBLC")
+            for (name, table) in [(tags.0, bitmap), (tags.1, location)] {
                 while font.count % 4 != 0 { font.append(0) }
                 records.append(Data(name.utf8) + word(0) + word(font.count) + word(table.count))
                 font += table
@@ -172,6 +174,58 @@ final class ProgramTests: XCTestCase {
             XCTAssertThrowsError(try program(fixture(body, font: ebdtFont(9, depth: 1, bits: [255, 255], component: 36))))
             let hybrid = try ebdtFont(1, depth: 1, bits: [255, 255], removeOutline: false)
             XCTAssertTrue(try program(fixture(body, font: hybrid)).resources.images.isEmpty)
+        }
+
+        @MainActor func testRawCBDT() async throws {
+            let body = "0 0 1 rg BT /F 24 Tf 20 30 Td (AB) Tj ET"
+            let bgra: [UInt8] = [20, 40, 100, 128]
+            let bits = Array(repeating: bgra, count: 6).flatMap { $0 }
+            let rgba: [UInt8] = [100, 40, 20, 128]
+            func sample(_ format: Int, _ data: [UInt8], depth: UInt8 = 32) throws -> Data {
+                fixture(body, font: try ebdtFont(format, depth: depth, bits: data, removeOutline: false, cbdt: true))
+            }
+            for format in [1, 2, 5, 6, 7, 8, 9] {
+                let page = try program(sample(format, bits))
+                let fonts = try XCTUnwrap(page.resources.fonts)
+                let face = try XCTUnwrap(fonts.fonts.first)
+                let image = try fonts.bitmap(page.glyphs[0].id, in: face, pixelsPerEm: 24)
+                XCTAssertEqual(image.format, .premultipliedSRGBA8)
+                let first = format >= 8 ? [UInt8](repeating: 0, count: 4) : rgba
+                let row = first + rgba + rgba
+                XCTAssertEqual(image.bytes, row + row)
+                XCTAssertNil(try fonts.outline(page.glyphs[0].id, in: face))
+                XCTAssertNotNil(try fonts.outline(page.glyphs[1].id, in: face))
+            }
+            XCTAssertThrowsError(try program(sample(1, Array(bits.dropLast()))))
+            XCTAssertThrowsError(try program(sample(6, [UInt8](repeating: 255, count: 23) + [0])))
+            let red = Array(repeating: [UInt8](arrayLiteral: 0, 0, 255, 255), count: 6).flatMap { $0 }
+            let source = try sample(5, red)
+            let coverage = try sample(1, [0xe0, 0xe0], depth: 1)
+            func pixel(_ data: Data) async throws -> [UInt8] {
+                let page = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 160)
+                let bytes = try XCTUnwrap(page.dataProvider?.data) as Data
+                let start = (70 - 33) * 2 * page.bytesPerRow + (24 - 8) * 8
+                return Array(bytes[start..<(start + 4)])
+            }
+            let colored = try await pixel(source)
+            let tinted = try await pixel(coverage)
+            XCTAssertEqual(colored, [0, 0, 255, 255])
+            XCTAssertEqual(tinted, [255, 0, 0, 255])
+            let editor = try PDFEditingDocument(data: source)
+            let runs = try await editor.bodyRuns(page: 1)
+            try await editor.replaceBodyText([(XCTUnwrap(runs.first), "BA")])
+            let saved = await editor.data
+            let hits = try await PDFReadingDocument(data: saved).find("BA")
+            XCTAssertEqual(hits.count, 1)
+            let erased = try PDFRedactedCopy(source: source, pageCount: 1,
+                regions: [1: [CGRect(x: 24, y: 33, width: 1, height: 1)]], style: .erase).data
+            let blank = try await pixel(erased)
+            XCTAssertEqual(blank, [255, 255, 255, 255])
+            XCTAssertTrue(try program(erased).resources.images.isEmpty)
+            if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("raw-cbdt-edited.pdf"))
+                try erased.write(to: URL(fileURLWithPath: dir).appendingPathComponent("raw-cbdt-erased.pdf"))
+            }
         }
 
         @MainActor func testLegacyBitmapTablesRoundTrip() async throws {
