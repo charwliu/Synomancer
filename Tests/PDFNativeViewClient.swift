@@ -294,10 +294,46 @@ extension Overlays: PDFPageOverlayViewProvider {}
         }
     }
 
+    #if !REFERENCE_PDFKIT
+    @MainActor static func checkPartialDestinations() {
+        let doc = PDFDocument()
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 220, height: 180))
+        view.displayMode = .singlePage
+        view.displayBox = .cropBox
+        view.autoScales = false
+        let u = kPDFDestinationUnspecifiedValue
+        for angle in [0, 90, 180, 270] {
+            let page = PDFPage()
+            page.setBounds(CGRect(x: 12, y: 25, width: 550, height: 700), for: .cropBox)
+            page.rotation = angle
+            doc.insert(page, at: doc.pageCount)
+        }
+        view.document = doc
+        view.scaleFactor = 2
+        view.layoutSubtreeIfNeeded()
+        for index in 0..<doc.pageCount {
+            let page = doc.page(at: index)!
+            view.go(to: PDFDestination(page: page, at: CGPoint(x: 250, y: 330)))
+            for point in [CGPoint(x: u, y: 420), CGPoint(x: 310, y: u), CGPoint(x: u, y: u)] {
+                let old = view.currentDestination!.point
+                view.go(to: PDFDestination(page: page, at: point))
+                let actual = view.currentDestination!.point
+                precondition(view.scaleFactor == 2 && view.currentPage === page)
+                precondition(abs(actual.x - (point.x == u ? old.x : point.x)) < 0.51)
+                precondition(abs(actual.y - (point.y == u ? old.y : point.y)) < 0.51)
+            }
+        }
+        view.document = nil
+    }
+    #endif
+
     @MainActor static func main() {
         _ = NSApplication.shared
         if CommandLine.arguments.contains("--rows") { checkRows(); return }
         checkReset()
+        #if !REFERENCE_PDFKIT
+        checkPartialDestinations()
+        #endif
         let doc = PDFDocument()
         for angle in [0, 90, 180, 270] {
             let page = PDFPage()

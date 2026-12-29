@@ -563,7 +563,7 @@ private final class PDFScroller: UIScrollView {
             following.removeAll()
         }
         currentPage = page
-        if zoom.isFinite && zoom > 0 && zoom != scale { scaleFactor = zoom }
+        if zoom.isFinite && zoom > 0 && zoom != kPDFDestinationUnspecifiedValue && zoom != scale { scaleFactor = zoom }
         if !displayMode.isContinuous || frames[index] == nil { layoutDocumentView() }
         guard let frame = frames[index] else { return }
         positioning = true
@@ -577,7 +577,17 @@ private final class PDFScroller: UIScrollView {
 
     open func go(to page: PDFPage) { navigate(page, point: nil) }
     open func go(to destination: PDFDestination) {
-        if let page = destination.page { navigate(page, point: destination.point, zoom: destination.zoom) }
+        guard let page = destination.page else { return }
+        let point = destination.point
+        let omitted = kPDFDestinationUnspecifiedValue
+        guard point.x.isFinite, point.y.isFinite else { return }
+        // Resolve XYZ in page space before applying rotation or changing zoom.
+        // A missing x can be the vertical scroll axis on a quarter-turned page.
+        let prior = currentDestination?.point ?? CGPoint(x: page.bounds(for: displayBox).minX,
+                                                       y: page.bounds(for: displayBox).maxY)
+        let landing = CGPoint(x: point.x == omitted ? prior.x : point.x,
+                              y: point.y == omitted ? prior.y : point.y)
+        navigate(page, point: landing, zoom: destination.zoom)
     }
     open func go(to rect: CGRect, on page: PDFPage) {
         guard !rect.isNull, !rect.isInfinite else { return }

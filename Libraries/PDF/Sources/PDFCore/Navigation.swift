@@ -4,14 +4,48 @@ import PDFCatalogCore
 import GraphicsCoreCG
 import struct GraphicsCore.Point2D
 
-public final class PDFDestination: NSObject {
+/// Swift PDFKit boundary for an omitted XYZ operand. Never write this as a PDF number.
+public let kPDFDestinationUnspecifiedValue = CGFloat(Float.greatestFiniteMagnitude)
+
+func destinationCoordinate(_ array: List, _ index: Int) throws -> Double {
+    if CGPDFArrayGetNull(array, index) { return Double(kPDFDestinationUnspecifiedValue) }
+    return try number(array, index)
+}
+
+func destinationOperand(_ value: CGFloat) throws -> String {
+    try value == kPDFDestinationUnspecifiedValue ? "null" : numberString(value)
+}
+
+public final class PDFDestination: NSObject, NSCopying {
     public private(set) weak var page: PDFPage?
     public let point: CGPoint
-    public var zoom: CGFloat = 0
+    public var zoom: CGFloat = kPDFDestinationUnspecifiedValue
 
     public init(page: PDFPage, at point: CGPoint) {
         self.page = page
         self.point = point
+    }
+
+    public func copy(with zone: NSZone? = nil) -> Any {
+        PDFDestination(copying: self, remapping: nil)
+    }
+
+    public func compare(_ destination: PDFDestination) -> ComparisonResult {
+        guard let page, let other = destination.page, let document = page.document,
+              other.document === document else {
+            NSException(name: .invalidArgumentException, reason: "Destinations must belong to the same document",
+                        userInfo: nil).raise()
+            return .orderedSame
+        }
+        if page !== other {
+            return document.index(for: page) < document.index(for: other) ? .orderedAscending : .orderedDescending
+        }
+        func height(_ y: CGFloat) -> CGFloat {
+            y == kPDFDestinationUnspecifiedValue ? page.bounds(for: .mediaBox).maxY : y
+        }
+        let a = height(point.y), b = height(destination.point.y)
+        if a == b { return .orderedSame }
+        return a > b ? .orderedAscending : .orderedDescending
     }
 
     fileprivate init(copying other: PDFDestination, remapping documents: (PDFDocument, PDFDocument)?) {
@@ -98,7 +132,7 @@ public enum PDFLinkAction: Equatable, Sendable {
                 guard let base, base.isFileURL else { return nil }
                 url = base.deletingLastPathComponent().appendingPathComponent(path, isDirectory: false)
             }
-            return try .remote(pageIndex: index, point: Point2D(x: number(d, 2), y: number(d, 3)), fileURL: url)
+            return try .remote(pageIndex: index, point: Point2D(x: destinationCoordinate(d, 2), y: destinationCoordinate(d, 3)), fileURL: url)
         default: return nil
         }
     }
@@ -121,7 +155,7 @@ public enum PDFLinkAction: Equatable, Sendable {
                   path.utf8.count <= 8192 else { throw PDFUnsupported("remote destination") }
             let unicode = try stringToken(path)
             let file = "<" + path.utf8.map { String(format: "%02X", $0) }.joined() + ">"
-            let xy = try pointString(GraphicsCG.point(point))
+            let xy = try destinationOperand(point.x) + " " + destinationOperand(point.y)
             return "<< /S /GoToR /F << /Type /Filespec /F \(file) /UF \(unicode) >> /D [\(page) /XYZ \(xy) 0] >>"
         }
     }
@@ -240,7 +274,8 @@ final class NavigationAction {
         case .web(let url): action = PDFActionURL(url: url)
         case .page(let number):
             let page = try require(document.page(at: number - 1))
-            let point = try target.point ?? CGPoint.zero.applying(page.reader.geometry(number).userToPage.inverted())
+            let point = try target.xyz.map(GraphicsCG.point) ?? target.point
+                ?? CGPoint.zero.applying(page.reader.geometry(number).userToPage.inverted())
             let dest = PDFDestination(page: page, at: point)
             dest.zoom = target.zoom
             destination = dest

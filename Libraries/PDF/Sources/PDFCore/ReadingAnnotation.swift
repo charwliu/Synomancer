@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import PDFCatalogCore
+import struct GraphicsCore.Point2D
 
 public typealias PDFAnnotationReview = PDFCatalogAnnotation.Review
 public typealias PDFReviewState = PDFAnnotationReview.State
@@ -258,7 +259,9 @@ struct WidgetInfo {
     }
 }
 
-typealias ResolvedTarget = (link: PDFReadingLink, point: CGPoint?, zoom: CGFloat)
+// Reading snapshots need a concrete, clipped landing. The Swift destination
+// also needs the original XYZ operands, including individually omitted axes.
+typealias ResolvedTarget = (link: PDFReadingLink, point: CGPoint?, zoom: CGFloat, xyz: Point2D?)
 
 extension PDFReadingSnapshot {
     func target(_ d: Dict) -> ResolvedTarget? {
@@ -269,7 +272,7 @@ extension PDFReadingSnapshot {
                 guard let text = string(action, "URI"), let url = URL(string: text),
                     PDFReadingLink.allowed(url)
                 else { return nil }
-                return (.web(url), nil, 0)
+                return (.web(url), nil, 0, nil)
             case "GoTo": target = destination(action, "D")
             default: return nil
             }
@@ -289,12 +292,14 @@ extension PDFReadingSnapshot {
         }
         guard let page = pageNumbers?[destination] else { return nil }
         var kind: UnsafePointer<CChar>?
-        var zoom: CGFloat = 0
+        var zoom = kPDFDestinationUnspecifiedValue
+        var xyz: Point2D?
         if CGPDFArrayGetCount(target) >= 5, CGPDFArrayGetName(target, 1, &kind), let kind,
-           String(cString: kind) == "XYZ", let value = try? number(target, 4), value > 0 {
-            zoom = value
+           String(cString: kind) == "XYZ" {
+            xyz = try? Point2D(x: destinationCoordinate(target, 2), y: destinationCoordinate(target, 3))
+            if let value = try? number(target, 4), value >= 0 { zoom = value }
         }
-        return (.page(page), landing(target, page: page), zoom)
+        return (.page(page), landing(target, page: page), zoom, xyz)
     }
 
     private func landing(_ target: List, page: Int) -> CGPoint? {

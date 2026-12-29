@@ -294,6 +294,61 @@ import GraphicsCoreCG
         precondition(restored.pageCount == 1 && restored.page(at: 0)?.annotations.first?.contents == "After insertion")
     }
 
+    static func checkDestinations(_ directory: URL, verify: Bool) {
+        let u = kPDFDestinationUnspecifiedValue
+        precondition(u == CGFloat(Float.greatestFiniteMagnitude))
+        let file = directory.appendingPathComponent("xyz.pdf")
+        let points = [CGPoint(x: u, y: 150), CGPoint(x: 35, y: u), CGPoint(x: u, y: u)]
+        if !verify {
+            let source = PDFDocument()
+            for i in 0..<2 { source.insert(PDFPage(), at: i) }
+            #if REFERENCE_PDFKIT
+            // The SDK incremental writer omits the new outline and drops null operands.
+            let doc = source
+            #else
+            let doc = PDFDocument(data: source.dataRepresentation()!)!
+            #endif
+            let page = doc.page(at: 0)!, target = doc.page(at: 1)!
+            let root = PDFOutline()
+            for (i, point) in points.enumerated() {
+                let destination = PDFDestination(page: target, at: point)
+                precondition(destination.zoom == u)
+                if i == 1 { destination.zoom = 1.75 }
+                let copy = destination.copy() as! PDFDestination
+                precondition(copy !== destination && copy.page === target && copy.point == point)
+                precondition(copy.zoom == destination.zoom)
+                copy.zoom = 2.5
+                precondition(destination.zoom != copy.zoom)
+                precondition(destination.compare(PDFDestination(page: page, at: .zero)) == .orderedDescending)
+                let y = point.y == u ? target.bounds(for: .mediaBox).maxY : point.y
+                precondition(destination.compare(PDFDestination(page: target, at: CGPoint(x: 51, y: y))) == .orderedSame)
+                precondition(destination.compare(PDFDestination(page: target, at: CGPoint(x: 28, y: y - 1))) == .orderedAscending)
+                let item = PDFOutline()
+                item.label = "XYZ \(i)"
+                item.destination = destination
+                root.insertChild(item, at: i)
+                let link = PDFAnnotation(bounds: CGRect(x: 20, y: 30 + 40 * i, width: 60, height: 25),
+                                         forType: .link, withProperties: nil)
+                link.action = PDFActionGoTo(destination: destination)
+                page.addAnnotation(link)
+            }
+            doc.outlineRoot = root
+            precondition(doc.write(to: file))
+        }
+        let saved = PDFDocument(url: file)!
+        let target = saved.page(at: 1)!
+        let links = saved.page(at: 0)!.annotations.sorted { $0.bounds.minY < $1.bounds.minY }
+        precondition(links.count == points.count)
+        for (i, point) in points.enumerated() {
+            let outline = saved.outlineRoot!.child(at: i)!.destination!
+            let link = (links[i].action as? PDFActionGoTo)?.destination ?? links[i].destination!
+            for dest in [outline, link] {
+                precondition(dest.page === target && dest.point == point, "XYZ \(i) \(dest.point)")
+                precondition(dest.zoom == (i == 1 ? 1.75 : u), "XYZ zoom \(i) \(dest.zoom)")
+            }
+        }
+    }
+
     final class WriteEvents: NSObject {
         var events = [String]()
         weak var expected: PDFDocument?
@@ -2438,6 +2493,10 @@ import GraphicsCoreCG
             return
         }
         #endif
+        if args.contains("--destinations") {
+            checkDestinations(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--write-progress") {
             checkWriteNotifications(output)
             return

@@ -24,8 +24,9 @@ extension PDFReadingLink {
         case .page(let number):
             guard (1...store.pages.count).contains(number) else { throw PDFUnsupported("link target page") }
             if let landing {
-                let scale = try zoom == 0 ? "null" : numberString(zoom)
-                return ("A", "<< /S /GoTo /D [\(store.pages[number - 1].token) /XYZ \(try pointString(landing)) \(scale)] >>")
+                let scale = try zoom == 0 ? "null" : destinationOperand(zoom)
+                let xy = try destinationOperand(landing.x) + " " + destinationOperand(landing.y)
+                return ("A", "<< /S /GoTo /D [\(store.pages[number - 1].token) /XYZ \(xy) \(scale)] >>")
             }
             return ("Dest", "[\(store.pages[number - 1].token) /Fit]")
         case .web(let url):

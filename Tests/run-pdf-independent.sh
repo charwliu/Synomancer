@@ -123,6 +123,29 @@ if bash Tests/check-pdf-host.sh "$audit" >"$out/nested-audit.log" 2>&1; then
 fi
 grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.xpc/Contents/MacOS/Worker'
 echo "Verified rejection of a nested PDFKit dependency"
+"$bin/PDFKitReference" "$out" --destinations
+"$bin/PDFAPIClient" "$out" --destinations --verify
+"$bin/PDFAPIClient" "$out" --destinations
+"$bin/PDFKitReference" "$out" --destinations --verify
+python3 - "$out/xyz.pdf" <<'PYTHON'
+import json, subprocess, sys
+tree = json.loads(subprocess.check_output(["qpdf", "--json", sys.argv[1]]))
+def targets(node):
+    if isinstance(node, dict):
+        for value in node.values():
+            yield from targets(value)
+    elif isinstance(node, list):
+        if len(node) >= 2 and node[1] == "/XYZ":
+            yield node[2:]
+        else:
+            for value in node:
+                yield from targets(value)
+actual = list(targets(tree["qpdf"]))
+assert len(actual) == 6, actual
+for operands in [[None, 150, None], [35, None, 1.75], [None, None, None]]:
+    assert actual.count(operands) == 2, actual
+PYTHON
+echo "Verified partial XYZ link and outline destinations across both writers"
 for client in PDFKitReference PDFAPIClient; do
     "$bin/$client" "$out" --write-progress
     "$bin/$client" "$out" --subclass
