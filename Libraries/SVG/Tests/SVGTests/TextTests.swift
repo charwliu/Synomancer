@@ -1795,6 +1795,28 @@ extension TextTests {
         XCTAssertEqual(origins, [[81, 90], [77, 88], [73, 86], [67, 84], [76, 88]])
     }
 
+    func testStartAnchorContinuesAcrossRelativeSpans() throws {
+        let drawing = try scene("""
+        <defs>
+          <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+            <glyph unicode="A" d="M0 0V500H300V0Z"/>
+          </font>
+          <text id="letter">A</text>
+        </defs>
+        <g font-family="Boxes" font-size="40">
+          <text x="8" y="26">A<tspan dx="4" text-anchor="end">A</tspan></text>
+          <text x="8" y="58">A<tref href="#letter" dx="8" text-anchor="middle"/></text>
+          <text x="8" y="90">A<tspan x="80" text-anchor="end">A</tspan></text>
+        </g>
+        """)
+        let origins: [Double] = layouts(drawing).flatMap(\.text.runs).flatMap { run in
+            run.glyphs.map { run.runToUser.tx + $0.position.x }
+        }
+        // Relative offsets continue after the first 20-unit advance.
+        // Only the last span starts a new chunk, ending at 80.
+        XCTAssertEqual(origins, [8, 32, 8, 36, 8, 60])
+    }
+
     func testAnchoredKerningFromContainersAndUse() throws {
         let drawing = try scene("""
         <defs>

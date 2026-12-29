@@ -2469,6 +2469,20 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-align-04-b.svg" {
+            // SVGFreeSans regular and bold advances after hkern. Each styled
+            // span preserves its leading space after the preceding space.
+            let lines: [(Double, Int, Double, Int)] = [
+                (140, 22, 220, 4096 + 4836), (180, 23, 136.752, 5072 + 5334),
+                (220, 13, 136.336, 5229), (260, 29, 13.984, 12876)
+            ]
+            for (y, count, start, units) in lines {
+                let row = samples.filter { abs($0.y - y) < 1e-8 }
+                XCTAssertEqual(row.count, count)
+                XCTAssertEqual(try XCTUnwrap(row.first).x, start, accuracy: 1e-8)
+                XCTAssertEqual(row.reduce(0.0) { $0 + $1.dx }, Double(units) * 0.016, accuracy: 1e-8)
+            }
+        }
         if name == "text-align-03-b.svg" {
             // SVGFreeSans advances less hkern, including both preserved spaces
             // on the middle line. Convert the 1000-unit face at size 30.
@@ -2544,6 +2558,20 @@ extension ResvgSuiteTests {
         switch name {
         case "text-align-02-b.svg", "text-align-06-b.svg": return try scriptControl(data, name: name)
         case "text-spacing-01-b.svg": return try spacingControl(data)
+        case "text-align-04-b.svg":
+            var xml = String(decoding: data, as: UTF8.self)
+            // The horizontal path starts at -5, so the start offset is
+            // 225 - 206.016 rather than the absolute first glyph position.
+            for (original, control) in [
+                (#"x="220" y="180" text-anchor="middle""#, #"x="136.752" y="180" text-anchor="start""#),
+                (#"x="220" y="220" text-anchor="end""#, #"x="136.336" y="220" text-anchor="start""#),
+                (##"<tref xlink:href="#tref-internal-reference"/>"##, "end text tref"),
+                (#"text-anchor="end" startOffset="100%""#, #"text-anchor="start" startOffset="18.984""#)
+            ] {
+                let range = try XCTUnwrap(xml.range(of: original))
+                xml.replaceSubrange(range, with: control)
+            }
+            return Data(xml.utf8)
         case "text-align-03-b.svg":
             var xml = String(decoding: data, as: UTF8.self)
             for (anchored, absolute) in [
