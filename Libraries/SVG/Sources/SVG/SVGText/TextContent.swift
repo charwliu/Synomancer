@@ -150,10 +150,12 @@ final class TextContent {
     private var paintOwners: [Int: (fill: Int, stroke: Int)] = [:]
     private(set) var styles: [Int: CSSComputedStyle] = [:]
     private var scriptBaselines: [Int: TextBaseline.Script] = [:]
-    // A layer with explicit CSS color has no SVG paint owner, but still
-    // resolves relative lengths against its own declaring font.
+    // Explicit CSS colors bypass the SVG brush but still need the declaring
+    // node for opacity and font metrics.
     private struct DecorationSource {
-        let paint: Int?
+        let node: Int
+        let usesPaint: Bool
+        var paint: Int? { usesPaint ? node : nil }
         let em: Double
     }
     private var decorationOwners: [Int: [DecorationSource?]] = [:]
@@ -182,9 +184,10 @@ final class TextContent {
 
     func decorationSources(at node: Int) -> [Int?] { decorationOwners[node]?.map { $0?.paint } ?? [] }
 
-    func decorationFontSize(at node: Int, layer: Int) -> Double? {
-        guard let sources = decorationOwners[node], sources.indices.contains(layer) else { return nil }
-        return sources[layer]?.em
+    func decorationDeclaration(at node: Int, layer: Int) -> (em: Double, style: CSSComputedStyle)? {
+        guard let sources = decorationOwners[node], sources.indices.contains(layer),
+              let source = sources[layer], let style = styles[source.node] else { return nil }
+        return (source.em, style)
     }
 
     func resolvedBaseline(_ table: TextBaselineTable?) -> TextBaselineTable? {
@@ -289,7 +292,9 @@ final class TextContent {
         // Layers from outside the text subtree still use the CSS color snapshot.
         var decorations = Array<DecorationSource?>(repeating: nil, count: max(0, source.inheritedCount - parentDecorations.count))
         decorations += parentDecorations.prefix(source.inheritedCount)
-        if let own = source.ownUsesCurrentColor { decorations.append(DecorationSource(paint: own ? id : nil, em: resolved.size)) }
+        if let own = source.ownUsesCurrentColor {
+            decorations.append(DecorationSource(node: id, usesPaint: own, em: resolved.size))
+        }
         decorationOwners[id] = decorations
         // SVG writing-mode belongs to the text element, not individual spans.
         let font = try lists.isEmpty ? resolved.request : resolved.request.oriented(parent.orientation)

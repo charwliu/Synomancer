@@ -764,6 +764,54 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(widths, [4, 4, 4])
     }
 
+    func testExplicitDecorationMetricsAndOpacity() throws {
+        let xml = """
+        <svg width="96" height="96" font-size="20" font-family="Boxes" fill="blue">
+          <defs>
+            <font horiz-adv-x="1000"><font-face font-family="Boxes" units-per-em="1000"
+              underline-position="-300" underline-thickness="200"/>
+              <glyph unicode="A" d="M0 0V500H500V0Z"/></font>
+            <text id="pair" x="38" y="80" text-decoration="underline red from-font"><tspan
+              fill-opacity="1">A</tspan></text>
+          </defs>
+          <text x="38" y="16" fill-opacity=".5" text-decoration="underline red from-font"><tspan
+            fill-opacity="1">A</tspan></text>
+          <text x="38" y="48" text-decoration="underline red from-font"><tspan
+            fill-opacity=".5">A</tspan></text>
+          <use href="#pair" fill-opacity=".5"/>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "bands.svg", limits: SVGLimits())
+        let drawing = try doc.scene(text: SVGHarfBuzzProvider())
+        var centers = [Double](), widths = [Double](), alpha = [Double]()
+        for command in drawing.commands {
+            guard case .path(let path, let paint, _) = command,
+                  case .move(let point) = path.first, let pen = paint.style,
+                  case .color(let color) = paint.stroke else { continue }
+            centers.append(point.y)
+            widths.append(pen.width)
+            alpha.append(Double(color.channels.w))
+        }
+        XCTAssertEqual(centers, [22, 54, 86])
+        XCTAssertEqual(widths, [4, 4, 4])
+        XCTAssertEqual(alpha, [0.5, 1, 0.5])
+    }
+
+    func testNestedExplicitDecorationAlpha() throws {
+        let drawing = try scene("""
+        <text x="8" y="64" font-size="20" fill-opacity=".5" text-decoration="underline red"
+          text-underline-offset="8px"><tspan fill-opacity=".25" text-decoration="underline blue"
+          text-underline-offset="4px"><tspan fill-opacity="1">A</tspan></tspan></text>
+        """)
+        var opacity = [Double]()
+        for command in drawing.commands {
+            guard case .path(_, let paint, _) = command,
+                  case .color(let color) = paint.stroke else { continue }
+            opacity.append(Double(color.channels.w))
+        }
+        XCTAssertEqual(opacity, [0.5, 0.25])
+    }
+
     func testNestedDecorationLengthOwners() throws {
         let drawing = try scene("""
         <text x="8" y="64" font-size="32" text-decoration="underline red"

@@ -30,8 +30,6 @@ extension SceneBuilder {
                          content: TextContent, part: TextPart, user: Size2D, warp: TextWarp?,
                          bindings: [Int: DecorationInk], world: Affine2D) throws -> [SVGCommand] {
         var foreground: [SVGCommand] = []
-        let style = part.style
-        let alpha = try style.opacity("fill-opacity")
         let outlineFont = layout.text.fonts as? SVGOutlineFont
         var spans: [(start: Point2D, end: Point2D, size: Double)] = []
         var baselines = layout.uprightBaselines.makeIterator()
@@ -71,7 +69,8 @@ extension SceneBuilder {
                                tx: span.start.x, ty: span.start.y)
             for index in layers.indices {
                 let layer = layers[index]
-                let size = content.decorationFontSize(at: part.node, layer: index) ?? em
+                let declaration = content.decorationDeclaration(at: part.node, layer: index)
+                let size = declaration?.em ?? em
                 let context = try CSSLengthContext(basis: em, em: size, rem: content.rootFontSize,
                                                    ex: size / 2, ch: size / 2, viewport: user)
                 let binding = bindings[index]
@@ -92,7 +91,10 @@ extension SceneBuilder {
                     face = fromFont ? outlineFont : nil
                     brush = resolved
                 case nil:
-                    face = nil
+                    let style = declaration?.style ?? part.style
+                    let alpha = try style.opacity("fill-opacity")
+                    let fromFont = declaration?.style["text-decoration-thickness"]?.tokens.lowercased() == "from-font"
+                    face = fromFont ? outlineFont : nil
                     let color: ColorValue
                     switch layer.color {
                     case .currentColor: color = try style.paintColor("currentColor")

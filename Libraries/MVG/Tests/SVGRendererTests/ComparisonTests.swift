@@ -11006,6 +11006,49 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testExplicitDecorationMetricsAndOpacityPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-size="20" font-family="Boxes" fill="blue">
+          <defs>
+            <font horiz-adv-x="1000"><font-face font-family="Boxes" units-per-em="1000"
+              underline-position="-300" underline-thickness="200"/>
+              <glyph unicode="A" d="M0 0V500H500V0Z"/></font>
+            <text id="pair" x="38" y="80" text-decoration="underline red from-font"><tspan
+              fill-opacity="1">A</tspan></text>
+          </defs>
+          <text x="38" y="16" fill-opacity=".5" text-decoration="underline red from-font"><tspan
+            fill-opacity="1">A</tspan></text>
+          <text x="38" y="48" text-decoration="underline red from-font"><tspan
+            fill-opacity=".5">A</tspan></text>
+          <use href="#pair" fill-opacity=".5"/>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "explicit decoration metrics and opacity")
+        // 20px/em: glyph 10x10, advance 20, underline centered at +6 with
+        // thickness 4. The glyph and decoration have opposite opacity.
+        var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+        for baseline in [16, 48, 80] {
+            let glyph: UInt8 = baseline == 48 ? 128 : 255
+            let line: UInt8 = baseline == 48 ? 255 : 128
+            for y in (baseline - 10)..<baseline {
+                for x in 38..<48 {
+                    let i = (y * 96 + x) * 4
+                    expected[i + 2] = glyph
+                    expected[i + 3] = glyph
+                }
+            }
+            for y in (baseline + 4)..<(baseline + 8) {
+                for x in 38..<58 {
+                    let i = (y * 96 + x) * 4
+                    expected[i] = line
+                    expected[i + 3] = line
+                }
+            }
+        }
+        XCTAssertEqual(pixels.count, expected.count)
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testDecorationBandPixels() async throws {
         let drawing = try scene("""
         <svg version="1.1" width="112" height="64">
