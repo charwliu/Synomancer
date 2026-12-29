@@ -3576,6 +3576,11 @@ actor ReaderLibrary {
         try setRemoved(true, for: Set(books.map(\.bookID)), expected: books)
     }
 
+    @discardableResult
+    func restoreFromTrash(_ books: Set<ReaderBookGeneration>) throws -> Set<String> {
+        try setRemoved(false, for: Set(books.map(\.bookID)), expected: books)
+    }
+
     func setRemoved(_ removed: Bool, for bookIDs: Set<String>) throws {
         _ = try setRemoved(removed, for: bookIDs, expected: nil)
     }

@@ -2099,7 +2099,7 @@ struct ReaderLibraryView: View {
             let ids = selectedBooks
             if filter == .deleted {
                 Button("Restore", systemImage: "arrow.uturn.backward") {
-                    perform { try await ReaderLibrary.shared.setRemoved(false, for: ids) }
+                    restoreBooks(books.filter { ids.contains($0.id) })
                 }
                 Button("Delete Permanently", systemImage: "trash", role: .destructive) {
                     askToDelete(visibleBooks.filter { ids.contains($0.id) })
@@ -2184,12 +2184,14 @@ struct ReaderLibraryView: View {
                             HStack {
                                 Text("废纸篓共 \(trash.count) 本").foregroundStyle(.secondary)
                                 Spacer()
+                                Button("全部恢复") { restoreBooks(trash) }
+                                    .help("恢复废纸篓中的所有书籍，包括被筛选隐藏的书籍")
                                 Button("清空废纸篓…", role: .destructive) {
                                     askToDelete(trash, emptyTrash: true)
                                 }
-                                .buttonStyle(.bordered)
-                                .disabled(trash.isEmpty || snapshotLibrary == nil || snapshotRevision != cloud.libraryRevision)
                             }
+                            .buttonStyle(.bordered)
+                            .disabled(trash.isEmpty || snapshotLibrary == nil || snapshotRevision != cloud.libraryRevision)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
                             .background(.bar)
@@ -2907,6 +2909,16 @@ struct ReaderLibraryView: View {
                 selectedBooks.subtract(removed)
                 if selectedBooks.isEmpty, let next { selectedBooks.insert(next) }
             }
+        }
+    }
+
+    private func restoreBooks(_ books: [ReaderBook]) {
+        guard let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else { return }
+        let generations = Set(books.filter { $0.removedAt != nil }.map(\.generation))
+        guard !generations.isEmpty else { return }
+        perform {
+            guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            try await library.restoreFromTrash(generations)
         }
     }
 
