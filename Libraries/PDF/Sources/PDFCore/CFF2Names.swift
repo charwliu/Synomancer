@@ -6,7 +6,7 @@ extension PageFont {
     /// Some PDF readers resolve Type1 Differences only by glyph name, even
     /// when the embedded OpenType face uses CFF2 and has a Unicode cmap.
     /// Give the edited page its own named instance without changing outlines.
-    func namedCFF2() throws -> Data? {
+    func namedCFF2() throws -> (bytes: Data, aliases: [Int: String])? {
         guard let bytes = simpleCFF2, let source else { return nil }
         var file = CIDFont(data: bytes)
         file.offset = 4
@@ -33,8 +33,9 @@ extension PageFont {
         file.offset = maxp.lowerBound + 4
         let total = try file.read(2)
         guard (2...32511).contains(total) else { return nil }
-        var names = [Int: String]()
-        for code in widths.keys.sorted() {
+        var slots = [Int: [(code: Int, label: String, scalar: Unicode.Scalar)]]()
+        let differences = simpleNames?.differences ?? [:]
+        for code in Set(widths.keys).union(differences.keys).sorted() {
             guard let text = decodedCharacter(code), text.unicodeScalars.count == 1,
                   let scalar = text.unicodeScalars.first,
                   let label = simpleNames?[code] ?? SimpleGlyphNames.glyph(text),
@@ -43,7 +44,27 @@ extension PageFont {
             else { continue }
             let id = Int(glyph.value)
             guard id > 0, id < total else { continue }
-            if let old = names[id], old != label { return nil }
+            slots[id, default: []].append((code, label, scalar))
+        }
+        var names = [Int: String]()
+        var aliases = [Int: String]()
+        for (id, entries) in slots {
+            guard let first = entries.first else { continue }
+            if entries.allSatisfy({ $0.label == first.label }) {
+                names[id] = first.label
+                continue
+            }
+            // A post slot has exactly one name. Only merge codes whose
+            // encoding (independent of ToUnicode) resolves to the same scalar.
+            guard entries.allSatisfy({ $0.scalar == first.scalar }) else { return nil }
+            let scalar = first.scalar
+            let label = SimpleGlyphNames.glyph(String(scalar))
+                ?? String(format: scalar.value <= 0xffff ? "uni%04X" : "u%05X", scalar.value)
+            guard SimpleGlyphNames.text(label)?.unicodeScalars.elementsEqual([scalar]) == true else { return nil }
+            for entry in entries where entry.label != label {
+                guard differences[entry.code] != nil else { return nil }
+                aliases[entry.code] = label
+            }
             names[id] = label
         }
         guard !names.isEmpty, Set(names.values).count == names.count else { return nil }
@@ -88,6 +109,6 @@ extension PageFont {
         result += table
         put(adjustment.lowerBound, 0)
         put(adjustment.lowerBound, 0xb1b0afba &- checksum(result))
-        return result
+        return (result, aliases)
     }
 }

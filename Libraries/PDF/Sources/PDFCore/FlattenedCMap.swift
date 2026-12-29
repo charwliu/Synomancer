@@ -56,7 +56,10 @@ extension PDFObjectStore {
                 if run.font.inheritedUnicode {
                     patch["ToUnicode"] = try standaloneMap(run.font, unicode: true)
                 }
-                if let bytes = try run.font.namedCFF2() {
+                if let (bytes, aliases) = try run.font.namedCFF2() {
+                    if !aliases.isEmpty {
+                        patch["Encoding"] = try aliasedEncoding(fields, aliases)
+                    }
                     let descriptor = try dictionary(require(fields["FontDescriptor"]))
                     let file = try allocate()
                     var body = Data("<< /Subtype /OpenType /Length \(bytes.count) >>\nstream\n".utf8)
@@ -146,6 +149,37 @@ extension PDFObjectStore {
             result["SynomancerType3Cell"] = Data("[\(token(Array(matrix.suffix(2)))) \(token(box))]".utf8)
         }
         return result
+    }
+
+    // Replace only the aliased names. Keep the base encoding, code
+    // resets, unrelated escaped names and any private dictionary entries.
+    private func aliasedEncoding(_ fields: PDFDictionary, _ aliases: [Int: String]) throws -> Data {
+        let encoding = try dictionary(require(fields["Encoding"]))
+        let entries = try require(resolve(require(encoding["Differences"])).array)
+        var updated = Data("[".utf8)
+        var code = -1
+        var pending = aliases
+        for entry in entries {
+            let value = try resolve(entry)
+            if let start = value.integer {
+                guard (0...255).contains(start) else { throw PDFUnsupported("encoding code") }
+                code = start
+                updated.append(entry.raw)
+            } else {
+                guard value.name != nil, (0...255).contains(code) else { throw PDFUnsupported("encoding name") }
+                if let label = pending.removeValue(forKey: code) {
+                    // Generated AGL or uni names contain no PDF delimiters.
+                    updated.append(contentsOf: "/\(label)".utf8)
+                } else {
+                    updated.append(entry.raw)
+                }
+                code += 1
+            }
+            updated.append(32)
+        }
+        guard pending.isEmpty else { throw PDFUnsupported("unresolved CFF2 alias") }
+        updated.append(93)
+        return try Self.encode(encoding, replacing: ["Differences": updated])
     }
 
     private func standaloneMap(_ font: PageFont, unicode: Bool) throws -> Data {

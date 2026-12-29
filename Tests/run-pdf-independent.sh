@@ -517,6 +517,26 @@ if shutil.which("pdftoppm"):
     assert samples[3 * (66 * 320 + 25)] == 255 and samples[3 * (66 * 320 + 73)] == 0
     print("Verified named CFF2 triangle and rectangle with Poppler")
 
+alias = Path(sys.argv[1]) / "cff2-alias.pdf"
+objects = json.loads(subprocess.check_output(["qpdf", "--json", str(alias)]))["qpdf"][1]
+binding = objects["obj:3 0 R"]["value"]["/Resources"]["/Font"]["/T"]
+face = objects["obj:" + binding]["value"]
+assert face["/Encoding"]["/Differences"] == [65, "/B", "/A", 67, "/A", 90, "/Un#used"], face
+assert face["/Encoding"]["/Custom"] == "/Keep" and face["/ToUnicode"] == "11 0 R", face
+assert objects["obj:12 0 R"]["value"][2] == "/uni0041"
+ref = face["/FontDescriptor"]["/FontFile3"]
+assert subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(alias)]) == named
+if shutil.which("pdftotext"):
+    assert subprocess.check_output(["pdftotext", str(alias), "-"]).strip() == b"ABX"
+if shutil.which("pdftoppm"):
+    alias_ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(alias)])
+    alias_pixels = alias_ppm.split(b"\n", 3)[3]
+    for y in range(240):
+        row = 3 * 320 * y
+        assert alias_pixels[row:row+336] == samples[row:row+336], y
+        assert alias_pixels[row+336:row+480] == samples[row+48:row+192], y
+print("Verified CFF2 aliases, independent ToUnicode text and retained original Differences")
+
 if shutil.which("pdftotext"):
     sample = Path(sys.argv[1]) / "inherited-map.pdf"
     result = subprocess.run(["pdftotext", str(sample), "-"], check=True, capture_output=True)

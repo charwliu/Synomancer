@@ -2284,6 +2284,62 @@ final class ProgramTests: XCTestCase {
                     "<< /Filter /ASCIIHexDecode /Length 13 >>\nstream\n000000020001>\nendstream"
                 ])
         }
+        func aliases(_ font: Data) -> Data {
+            let unicode = "3 beginbfchar <41> <0042> <42> <0041> <43> <0058> endbfchar"
+            return fixture("BT /T 20 Tf 12 42 Td (AB) Tj (C) Tj ET",
+                annotation: "/Resources << /Font << /T 10 0 R >> >>", font: font, openType: true, extraObjects: [
+                    """
+                    << /Type /Font /Subtype /Type1 /BaseFont /PDFTest-Regular /ToUnicode 11 0 R
+                    /Encoding << /BaseEncoding /WinAnsiEncoding /Differences 12 0 R /Custom /Keep >>
+                    /FirstChar 65 /LastChar 67 /Widths [600 600 600] \(descriptor) >>
+                    """,
+                    "<< /Length \(unicode.utf8.count) >>\nstream\n\(unicode)\nendstream",
+                    "[65 /B /uni0041 67 /A 90 /Un#23used]"
+                ])
+        }
+        let aliased = aliases(bytes)
+        let aliasEditor = try PDFEditingDocument(data: aliased)
+        let aliasRuns = try await aliasEditor.bodyRuns(page: 1)
+        XCTAssertEqual(aliasRuns.map(\.text), ["BA", "X"])
+        try await aliasEditor.correct(XCTUnwrap(aliasRuns.first), text: "AB")
+        let aliasSave = await aliasEditor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: aliasSave).text(1).text, "ABX")
+        XCTAssertEqual(try program(aliasSave).glyphs.map { $0.id.value }, [1, 2, 1])
+        let reopened = try PDFEditingDocument(data: aliasSave)
+        let targets = try await reopened.bodyRuns(page: 1)
+        try await reopened.replaceBodyText([(XCTUnwrap(targets.first), "BA")])
+        let restored = await reopened.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: restored).text(1).text, "BAX")
+        let originalImage = try await PDFMetalDocument(data: aliased).pageImage(page: 1, width: 320)
+        let restoredImage = try await PDFMetalDocument(data: restored).pageImage(page: 1, width: 320)
+        XCTAssertEqual(try XCTUnwrap(originalImage.dataProvider?.data) as Data,
+                       try XCTUnwrap(restoredImage.dataProvider?.data) as Data)
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try aliasSave.write(to: URL(fileURLWithPath: dir).appendingPathComponent("cff2-alias.pdf"))
+        }
+
+        // Replace the fixture's cmap with format 4 mapping both A and B to GID 1.
+        // Equal outlines do not make distinct scalars interchangeable.
+        var shared = bytes
+        let directory = try XCTUnwrap(bytes.range(of: Data("cmap".utf8))).lowerBound
+        let cmap: [UInt16] = [0, 1, 3, 1, 0, 12, 4, 36, 0, 4, 4, 1, 0,
+                              66, 65535, 0, 65, 65535, 0, 1, 4, 0, 1, 1]
+        for (index, value) in [(8, shared.count), (12, cmap.count * 2)] {
+            withUnsafeBytes(of: UInt32(value).bigEndian) {
+                shared.replaceSubrange((directory + index)..<(directory + index + 4), with: $0)
+            }
+        }
+        for word in cmap { withUnsafeBytes(of: word.bigEndian) { shared.append(contentsOf: $0) } }
+        let sharedData = aliases(shared)
+        XCTAssertEqual(try program(sharedData).glyphs.map { $0.id.value }, [1, 1, 1])
+        let sharedEditor = try PDFEditingDocument(data: sharedData)
+        let sharedRuns = try await sharedEditor.bodyRuns(page: 1)
+        try await sharedEditor.correct(XCTUnwrap(sharedRuns.first), text: "AB")
+        let sharedSave = await sharedEditor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: sharedSave).text(1).text, "ABX")
+        XCTAssertEqual(sharedSave.ranges(of: Data("/FontFile3".utf8)).count,
+                       sharedData.ranges(of: Data("/FontFile3".utf8)).count)
+
         for kind in ["Type1", "CIDFontType0", "CIDFontType2"] {
             let data = sample(kind)
             let reversed = kind == "CIDFontType2"
