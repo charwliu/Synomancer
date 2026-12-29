@@ -40,8 +40,6 @@ cd "$work"
 # Keep the real reader and its dependencies, with a QA-only entry point,
 # library, bundle identifier and no cloud or File Provider capabilities.
 sed -i '' '/A70000000000000000000007 .*,$/d; /A7000000000000000000000A .*,$/d' Synomancer.xcodeproj/project.pbxproj
-# The unrelated PDF replay code sets a macOS-only MTKView property.
-sed -i '' '/view.colorspace = CGColorSpace/d' Applications/Synomancer/Reader/ReaderPDFReplay.swift
 python3 - <<'PY'
 from pathlib import Path
 import re

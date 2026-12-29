@@ -68,6 +68,39 @@ class RetentionTests(unittest.TestCase):
         self.assertTrue((self.folder / "latest").is_dir())
         self.assertFalse((self.folder.parent / "ipad/latest").exists())
 
+    def test_signed_ipad_reuses_cache_and_replaces_only_its_result(self):
+        self.publish("mac")
+        folder = self.folder.parent / "ipad"
+        derived = build.BUILD / "DerivedData/iPad"
+        product = derived / "Build/Products/Release-iphoneos/Synomancer.app"
+        builds = []
+
+        def execute(command, **kwargs):
+            if command[0] == "xcodebuild":
+                self.assertIn("Synomancer-iPad-Release", command)
+                self.assertEqual(command[command.index("-derivedDataPath") + 1], derived)
+                self.assertIn(build.BUILD / "SourcePackages/iPad", command)
+                self.assertNotIn("CODE_SIGNING_ALLOWED=NO", command)
+                derived.mkdir(parents=True, exist_ok=True)
+                builds.append(derived.stat().st_ino)
+            elif command[0] == "cp":
+                self.assertEqual(command[-2], product)
+                app = command[-1]
+                app.mkdir()
+                (app / "Synomancer").touch(mode=0o755)
+            else:
+                self.assertEqual(command[0], "codesign")
+                self.assertTrue((command[-1] / "Synomancer").is_file())
+
+        with patch.object(subprocess, "run", side_effect=execute):
+            for _ in range(2):
+                build.run("ipad", lambda stage, fd: build.release("ipad", False, True, stage, fd))
+        self.assertEqual(len(builds), 2)
+        self.assertEqual(builds[0], builds[1])
+        self.assertEqual(len(list(folder.glob("run-*"))), 1)
+        self.assertTrue((folder / "latest/Synomancer.app/Synomancer").is_file())
+        self.assertEqual((self.folder / "latest/value").read_text(), "mac")
+
     def test_signature_failure_keeps_previous_release(self):
         self.publish("signed")
         latest = self.folder / "latest"

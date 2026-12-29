@@ -194,7 +194,11 @@
                 view.autoResizeDrawable = false
                 view.framebufferOnly = false
                 view.colorPixelFormat = .bgra8Unorm
+                #if os(iOS)
+                (view.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+                #else
                 view.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+                #endif
                 view.clearColor = MTLClearColorMake(0.42, 0.42, 0.42, 1)
                 return view
             }

@@ -153,6 +153,16 @@ private struct ReaderLibraryDrops: ViewModifier {
     }
 }
 
+#if os(iOS)
+// Give SwiftUI a separate body evaluation for heavy subtrees. AnyView alone
+// still builds its argument on the parent's limited main-thread stack.
+private struct ReaderDeferredContent<Content: View>: View {
+    let content: () -> Content
+
+    var body: some View { content() }
+}
+#endif
+
 private extension View {
     func readerPresentationBoundary() -> some View {
         #if os(iOS)
@@ -1122,8 +1132,16 @@ struct ReaderLibraryView: View {
         perform(sync: false) {}
     }
 
+    private var librarySheetContent: some View {
+        #if os(iOS)
+        ReaderDeferredContent { readerContent }
+        #else
+        readerContent
+        #endif
+    }
+
     private var librarySheets: some View {
-        readerContent.readerPresentationBoundary()
+        librarySheetContent
 #if os(iOS)
         .sheet(item: $translatingBook) { PadTranslationView(book: $0) }
 #endif
@@ -1529,8 +1547,10 @@ struct ReaderLibraryView: View {
             .navigationBarTitleDisplayMode(UIDevice.current.userInterfaceIdiom == .pad ? .inline : .automatic)
             .toolbar { libraryToolbar }
             .inspector(isPresented: $showsLibraryInspector) {
-                bookInspector(visibleBooks.first { $0.id == inspectedBookID })
-                    .inspectorColumnWidth(min: 245, ideal: 310, max: 450)
+                ReaderDeferredContent {
+                    bookInspector(visibleBooks.first { $0.id == inspectedBookID })
+                }
+                .inspectorColumnWidth(min: 245, ideal: 310, max: 450)
             }
         }
         #endif
