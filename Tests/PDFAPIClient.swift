@@ -11,6 +11,7 @@ import PDFRenderer
 #endif
 
 #if !REFERENCE_PDFKIT
+import PDFCatalogCore
 import struct GraphicsCore.Point2D
 import GraphicsCoreCG
 #endif
@@ -1426,6 +1427,64 @@ import GraphicsCoreCG
         try metadata.write(to: directory.appendingPathComponent("pens-opaque.pdf"))
         foreign.color = .blue
         precondition((try? opaque.serialized()) == nil)
+    }
+
+    static func checkRedactionSnapshots(in directory: URL) throws {
+        let name = "review-待处理"
+        let bounds = CGRect(x: 27, y: 60, width: 75, height: 45)
+        let points = [CGPoint(x: 27, y: 105), CGPoint(x: 102, y: 105),
+                      CGPoint(x: 27, y: 86), CGPoint(x: 102, y: 86),
+                      CGPoint(x: 27, y: 79), CGPoint(x: 87, y: 79),
+                      CGPoint(x: 27, y: 60), CGPoint(x: 87, y: 60)]
+        let action = try PDFSnapshotAnnotation.markup(.redact, points: points, color: .red)
+        let mark = PDFSnapshotAnnotation(page: 1, name: name, bounds: bounds, contents: "Check",
+                                         author: "Author", modified: nil, opacity: 1, action: action)
+        let review = PDFCatalogAnnotation.Review(state: .accepted, author: "Reviewer", date: nil)
+        let original = fixture(rotation: 270, entries: """
+            /Annots [<< /Subtype /Text /NM (unrelated) /Rect [115 40 135 60] /Contents (Keep) >>]
+            """)
+        let manifest = [name: 1, "unrelated": 1]
+        let added = try PDFEditingDocument.snapshotting(original, removing: [:], adding: [mark], reviews: [name: review])
+        func read(_ data: Data) throws -> PDFCatalogAnnotation {
+            let source = PDFCatalogSource(url: directory.appendingPathComponent("snapshot.pdf"), data: data)!
+            let valid = try source.verifiesSnapshot(manifest)
+            let wrongPage = try source.verifiesSnapshot([name: 2])
+            precondition(valid && !wrongPage)
+            var records = [PDFCatalogAnnotation]()
+            try source.forEachAnnotation(on: 1) { record, _ in records.append(record) }
+            precondition(records.filter { $0.name == "unrelated" && $0.contents == "Keep" }.count == 1)
+            let record = records.first { $0.name == name }!
+            precondition(record.subtype == "Redact" && record.reviewHistory.map(\.state) == [.accepted])
+            return record
+        }
+        let record = try read(added)
+        precondition(record.bounds == bounds)
+        let edit = PDFNativeSnapshot(page: 1, original: record, identifier: name,
+                                     delta: CGSize(width: 5, height: -3), comment: "Moved")
+        let moved = try PDFEditingDocument.snapshotting(added, removing: [:], adding: [], native: [edit],
+                                                        reviewHistories: [name: record.reviewHistory])
+        let next = try read(moved)
+        precondition(next.bounds == bounds.offsetBy(dx: 5, dy: -3) && next.contents == "Moved")
+        precondition((try? PDFEditingDocument.snapshotting(moved, removing: [:], adding: [], native: [edit])) == nil)
+        precondition((try? PDFEditingDocument.snapshotting(moved, removing: [name: 2], adding: [])) == nil)
+        precondition((try? PDFEditingDocument.snapshotting(moved, removing: [:], adding: [mark])) == nil)
+        let shifted = points.map { CGPoint(x: $0.x + 5, y: $0.y - 3) }
+        let blue = try PDFSnapshotAnnotation.markup(.redact, points: shifted, color: .init(red: 0, green: 0, blue: 1))
+        let revised = PDFSnapshotAnnotation(page: 1, name: name, bounds: next.bounds, contents: next.contents,
+                                            author: "Author", modified: nil, opacity: 1, action: blue)
+        let redraw = PDFNativeSnapshot(original: next, redrawing: revised)
+        let redrawn = try PDFEditingDocument.snapshotting(moved, removing: [:], adding: [], native: [redraw],
+                                                          reviewHistories: [name: next.reviewHistory])
+        let final = try read(redrawn)
+        precondition(final.bounds == next.bounds && final.contents == next.contents)
+        let removed = try PDFEditingDocument.snapshotting(redrawn, removing: [name: 1], adding: [])
+        let restored = PDFDocument(data: removed)!
+        precondition(restored.page(at: 0)!.annotations.map(\.contents) == ["Keep"])
+        precondition(restored.findString("Alpha", withOptions: []).count == 1)
+        try added.write(to: directory.appendingPathComponent("pending-added.pdf"))
+        try moved.write(to: directory.appendingPathComponent("pending-moved.pdf"))
+        try redrawn.write(to: directory.appendingPathComponent("pending-redrawn.pdf"))
+        try removed.write(to: directory.appendingPathComponent("pending-removed.pdf"))
     }
 
     static func checkPendingRedactions(in directory: URL) throws {
@@ -3468,6 +3527,7 @@ import GraphicsCoreCG
         try! checkMarkupHits()
         try! checkAppearances(in: output.deletingLastPathComponent())
         try! checkPens(in: output.deletingLastPathComponent())
+        try! checkRedactionSnapshots(in: output.deletingLastPathComponent())
         try! checkPendingRedactions(in: output.deletingLastPathComponent())
         try! checkWaves(in: output.deletingLastPathComponent())
         try! checkStampContent(in: output.deletingLastPathComponent())

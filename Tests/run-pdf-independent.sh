@@ -380,6 +380,32 @@ assert original["/CL"] == [36, 42, 70, 75, 90, 75] and original["/LE"] == "/Clos
 assert all(original[key] == color[key] for key in ("/NM", "/CL", "/LE", "/RD", "/Rect", "/SynomancerFont", "/BS"))
 print("Verified callout coordinates, metadata-only AP reuse and text recoloring")
 
+def pending_snapshot(stage):
+    path = pathlib.Path(sys.argv[1]) / f"pending-{stage}.pdf"
+    subprocess.run(["qpdf", "--check", path], check=True, stdout=subprocess.DEVNULL)
+    pdf = json.loads(subprocess.check_output(["qpdf", "--json", "--json-stream-data=inline", path]))
+    objects = pdf["qpdf"][1]
+    def resolve(value):
+        return objects["obj:" + value]["value"] if isinstance(value, str) else value
+    refs = resolve(resolve(pdf["pages"][0]["object"])["/Annots"])
+    assert resolve(refs[0])["/Contents"] == "u:Keep"
+    if stage == "removed":
+        assert len(refs) == 1
+        return
+    assert len(refs) == 3
+    mark, reply = map(resolve, refs[1:])
+    assert mark["/Subtype"] == "/Redact" and mark["/NM"] == "u:review-待处理"
+    assert reply["/IRT"] == refs[1] and reply["/State"] == "u:Accepted" and reply["/T"] == "u:Reviewer"
+    return mark, objects["obj:" + mark["/AP"]["/N"]]["stream"]
+added, initial_art = pending_snapshot("added")
+moved, same_art = pending_snapshot("moved")
+redrawn, new_art = pending_snapshot("redrawn")
+pending_snapshot("removed")
+assert initial_art == same_art != new_art and redrawn["/C"] == [0, 0, 1]
+for key in ("/Rect", "/QuadPoints"):
+    assert moved[key] == redrawn[key] == [n + (5 if i % 2 == 0 else -3) for i, n in enumerate(added[key])]
+print("Verified pending redaction snapshot geometry, artwork and review links")
+
 pending, _, outline = callout("pending-review.pdf")
 revised, _, revised_outline = callout("pending-revised.pdf")
 rectangle, _, box_outline = callout("pending-rectangle.pdf")

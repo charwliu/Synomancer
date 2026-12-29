@@ -46,7 +46,7 @@ public struct PDFCatalogSource {
     /// Library snapshots identify a mark by its /NM text string and one-based
     /// physical page. Unrelated annotations (including popups) may coexist.
     public static let snapshotSubtypes: Set<String> = [
-        "Highlight", "Underline", "Squiggly", "StrikeOut", "Text", "Ink", "Square",
+        "Highlight", "Underline", "Squiggly", "StrikeOut", "Redact", "Text", "Ink", "Square",
         "Circle", "Line", "FreeText", "Stamp", "PolyLine", "Polygon"
     ]
 
