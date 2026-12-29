@@ -3486,8 +3486,8 @@ actor ReaderLibrary {
         return book.generation == generation && book.removedAt == nil
     }
 
-    func updateMetadata(_ bookID: String, title: String, author: String) throws {
-        try changeBook(bookID) {
+    func updateMetadata(_ bookID: String, title: String, author: String, expectedGeneration: Int? = nil) throws {
+        try changeBook(bookID, expectedGeneration: expectedGeneration) {
             if !title.isEmpty { $0.title = title }
             $0.author = author
             $0.metadataEdited = true

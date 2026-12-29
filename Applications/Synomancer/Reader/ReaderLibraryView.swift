@@ -434,8 +434,7 @@ struct ReaderLibraryView: View {
     @State private var collectionsExpanded = false
     @State private var collectionToRename: ReaderCollection?
     @State private var collectionName = ""
-    @State private var editingDetails = false
-    @State private var bookToEdit: String?
+    @State private var editingDetails: ReaderBookGeneration?
     @State private var bookTitle = ""
     @State private var bookAuthor = ""
     @State private var showingSync = false
@@ -1087,6 +1086,7 @@ struct ReaderLibraryView: View {
         tabs.reconcileNotes(with: [:])
         tabState = tabs
         inspectedBookID = nil
+        editingDetails = nil
         inspectorSection = .details
         showsLibraryInspector = false
         snapshot = ReaderLibrarySnapshot()
@@ -1116,17 +1116,7 @@ struct ReaderLibraryView: View {
                               read: { open(book) }, compare: { showPARA(.book(book.generation)) })
         }
         .sheet(item: $checkingFiles) { book in
-            ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision,
-                                       openReplacement: { updated in
-                perform {}
-                showVerifiedBook(updated)
-            }) { original in
-                if usesReadingWindows {
-                    route(.original(original, account: cloud.libraryRevision), for: book)
-                } else {
-                    readingTabs.open(original)
-                }
-            }
+            fileAvailability(book, inline: false)
         }
         .sheet(item: $managingPDFVersions) { book in
             if let snapshotLibrary, let account = snapshotRevision {
@@ -1198,18 +1188,6 @@ struct ReaderLibraryView: View {
                 perform {
                     try await ReaderLibrary.shared.renameCollection(item, name: name)
                 }
-            }
-        }
-        .alert("Book Details", isPresented: $editingDetails) {
-            TextField("Title", text: $bookTitle)
-            TextField("Author", text: $bookAuthor)
-            Button("Cancel", role: .cancel) {}
-            Button("Save") {
-                guard let bookToEdit else { return }
-                let title = bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-                let author = bookAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !title.isEmpty else { return }
-                perform { try await ReaderLibrary.shared.updateMetadata(bookToEdit, title: title, author: author) }
             }
         }
     }
@@ -1589,6 +1567,71 @@ struct ReaderLibraryView: View {
         }
     }
 
+    private func fileAvailability(_ book: ReaderBook, inline: Bool) -> some View {
+        ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision, inline: inline,
+                                   openReplacement: { updated in
+            perform {}
+            showVerifiedBook(updated)
+        }) { original in
+            if usesReadingWindows {
+                route(.original(original, account: cloud.libraryRevision), for: book)
+            } else {
+                readingTabs.open(original)
+            }
+        }
+    }
+
+    private func editMetadata(_ book: ReaderBook) {
+        inspect(book, section: .details)
+        bookTitle = book.title
+        bookAuthor = book.author
+        editingDetails = book.generation
+    }
+
+    private func saveMetadata(_ book: ReaderBook) {
+        let title = bookTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let author = bookAuthor.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty, editingDetails == book.generation, book.removedAt == nil,
+              let library = snapshotLibrary, let account = snapshotRevision, account == cloud.libraryRevision else { return }
+        editingDetails = nil
+        guard title != book.title || author != book.author else { return }
+        perform {
+            guard account == cloud.libraryRevision else { throw ReaderFailure.cloudAccountChanged }
+            try await library.updateMetadata(book.id, title: title, author: author, expectedGeneration: book.generation.number)
+        }
+    }
+
+    @ViewBuilder
+    private func inspectorMetadata(_ book: ReaderBook) -> some View {
+        if editingDetails == book.generation, book.removedAt == nil {
+            VStack(alignment: .leading, spacing: 8) {
+                TextField("Title", text: $bookTitle, axis: .vertical)
+                    .lineLimit(1...5)
+                TextField("Author", text: $bookAuthor)
+                    .onSubmit { saveMetadata(book) }
+                HStack {
+                    Button("Cancel", role: .cancel) { editingDetails = nil }
+                    Button("Save") { saveMetadata(book) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(bookTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .textFieldStyle(.roundedBorder)
+        } else {
+            HStack(alignment: .top) {
+                Text(book.title).font(.title2.weight(.semibold)).textSelection(.enabled)
+                if book.removedAt == nil {
+                    Spacer(minLength: 4)
+                    Button("Edit Book Details", systemImage: "pencil") { editMetadata(book) }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Edit Book Details")
+                }
+            }
+            if !book.author.isEmpty { Text(book.author).foregroundStyle(.secondary).textSelection(.enabled) }
+        }
+    }
+
     private func bookInspector(_ book: ReaderBook?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -1626,8 +1669,7 @@ struct ReaderLibraryView: View {
                             .background(.quaternary, in: .rect(cornerRadius: 8))
                             .clipShape(.rect(cornerRadius: 8))
                             .accessibilityHidden(true)
-                        Text(book.title).font(.title2.weight(.semibold)).textSelection(.enabled)
-                        if !book.author.isEmpty { Text(book.author).foregroundStyle(.secondary) }
+                        inspectorMetadata(book)
                         HStack(spacing: 10) {
                             Text(book.format.rawValue.uppercased()).font(.caption.monospaced())
                             Text(ByteCountFormatter.string(fromByteCount: book.bytes, countStyle: .file))
@@ -1636,22 +1678,16 @@ struct ReaderLibraryView: View {
                         .foregroundStyle(.secondary)
                         bookProgress(book)
                         if book.removedAt == nil {
-                            Button("加入分组…", systemImage: "square.grid.2x2") { showPARA(.book(book.generation)) }
-                            Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
-                            if book.format == .pdf {
-                                Button("管理版本…", systemImage: "clock.arrow.circlepath") { managingPDFVersions = book }
-                            } else if book.format == .azw3 {
-                                Button("管理版本…", systemImage: "clock.arrow.circlepath") { editingEditions = book }
-                            }
+                            Button("Open Book", systemImage: "book") { open(book) }
+                                .buttonStyle(.borderedProminent)
                         }
-                        HStack {
-                            if book.removedAt == nil {
-                                Button("Open Book", systemImage: "book", action: { open(book) })
-                                    .buttonStyle(.borderedProminent)
-                            }
-                            Menu("Book Actions", systemImage: "ellipsis.circle") { bookMenu(book) }
-                                .labelStyle(.iconOnly)
+                        Divider()
+                        VStack(alignment: .leading, spacing: 12) {
+                            bookActions(book, inline: true)
                         }
+                        .labelStyle(.titleAndIcon)
+                        .buttonStyle(.borderless)
+                        .multilineTextAlignment(.leading)
                     }
                     .frame(maxWidth: 460, alignment: .leading)
                     .padding(20)
@@ -1663,6 +1699,10 @@ struct ReaderLibraryView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityIdentifier("LibraryBookInspector")
+        .onChange(of: book?.generation) { _, generation in
+            if editingDetails != generation { editingDetails = nil }
+        }
+        .onDisappear { editingDetails = nil }
     }
 
     private func openSavedNote(_ id: UUID) {
@@ -1710,6 +1750,13 @@ struct ReaderLibraryView: View {
             .accessibilityIdentifier("OpenReaderNotes")
     }
 
+    private var libraryInspectorButton: some View {
+        Button("Book Details and AI", systemImage: "sidebar.trailing") {
+            showsLibraryInspector.toggle()
+        }
+        .accessibilityValue(showsLibraryInspector ? "Shown" : "Hidden")
+    }
+
     @ToolbarContentBuilder
     private var libraryToolbar: some ToolbarContent {
         #if os(iOS)
@@ -1737,10 +1784,9 @@ struct ReaderLibraryView: View {
                     .frame(width: 320)
             }
             Button("Library Backup", systemImage: "externaldrive") { showingBackup = true }
-            Button("Book Details and AI", systemImage: "sidebar.trailing") {
-                showsLibraryInspector.toggle()
-            }
-            .accessibilityValue(showsLibraryInspector ? "Shown" : "Hidden")
+            #if os(iOS)
+            libraryInspectorButton
+            #endif
             if importTask != nil {
                 ProgressView().controlSize(.small).accessibilityLabel("Importing books")
                 Button("Cancel Import", systemImage: "xmark.circle") {
@@ -1799,6 +1845,7 @@ struct ReaderLibraryView: View {
         #if os(macOS)
         // NSSearchToolbarItem can relayout the window while updating its initial width constraints.
         if !organizing { ToolbarItem(placement: .primaryAction) { librarySearchField } }
+        ToolbarItem(placement: .primaryAction) { libraryInspectorButton }
         #endif
     }
 
@@ -2107,16 +2154,67 @@ struct ReaderLibraryView: View {
     private func bookMenu(_ book: ReaderBook) -> some View {
         Button("Show Book Details", systemImage: "info.circle") { inspect(book, section: .details) }
         Button("Ask AI", systemImage: "sparkles") { inspect(book, section: .ai) }
+        if book.removedAt == nil {
+            Button("Open", systemImage: "book") { open(book) }
+        }
+        bookActions(book, inline: false)
+    }
+
+    private func mark(_ book: ReaderBook, as status: ReaderStatus) {
+        guard book.status != status else { return }
+        perform {
+            try await ReaderLibrary.shared.setStatus(status, for: book.id, expectedGeneration: book.generation.number)
+        }
+    }
+
+    private func readingStatusRow(_ book: ReaderBook) -> some View {
+        ViewThatFits(in: .horizontal) {
+            #if os(macOS)
+            Picker("Mark As", selection: Binding(get: { book.status }, set: { mark(book, as: $0) })) {
+                ForEach(ReaderStatus.allCases) { status in
+                    Text(status.name).tag(status)
+                }
+            }
+            .labelsHidden()
+            .pickerStyle(.radioGroup)
+            .horizontalRadioGroupLayout()
+            .controlSize(.small)
+            .fixedSize()
+            #endif
+            HStack(spacing: 4) {
+                ForEach(ReaderStatus.allCases) { status in
+                    let selected = book.status == status
+                    Button {
+                        mark(book, as: status)
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: selected ? "circle.inset.filled" : "circle")
+                            Text(status.name).font(.caption).multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(status.name)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func bookActions(_ book: ReaderBook, inline: Bool) -> some View {
         if book.removedAt != nil {
             Button("Restore", systemImage: "arrow.uturn.backward") {
                 perform { try await ReaderLibrary.shared.setRemoved(false, for: book.id) }
             }
             Button("Delete Permanently", systemImage: "trash", role: .destructive) { askToDelete([book]) }
         } else {
-            Button("Open", systemImage: "book") { open(book) }
             Button("阅读记录…", systemImage: "book.pages") { journalBook = book }
             Button("加入分组…", systemImage: "square.grid.2x2") { showPARA(.book(book.generation)) }
-            Button("核验与定位文件…", systemImage: "folder.badge.questionmark") { checkingFiles = book }
+            if !inline {
+                Button("核验与定位文件", systemImage: "folder.badge.questionmark") { inspect(book, section: .details) }
+            }
 #if os(macOS)
             Button("译成中文书", systemImage: "character.book.closed") {
                 inspect(book, section: .ai)
@@ -2128,6 +2226,9 @@ struct ReaderLibraryView: View {
             }
 #endif
             if book.format == .pdf {
+                if inline {
+                    Button("管理版本…", systemImage: "clock.arrow.circlepath") { managingPDFVersions = book }
+                }
                 Button("Run PDF Script…", systemImage: "curlybraces") { runPDFScript(on: [book]) }
             }
             if cloud.enabled {
@@ -2150,19 +2251,16 @@ struct ReaderLibraryView: View {
             if book.format == .azw3 {
                 Button("Reading Editions", systemImage: "books.vertical") { editingEditions = book }
             }
-            Button("Edit Book Details", systemImage: "pencil") {
-                bookToEdit = book.id
-                bookTitle = book.title
-                bookAuthor = book.author
-                editingDetails = true
+            if !inline {
+                Button("Edit Book Details", systemImage: "pencil") { editMetadata(book) }
             }
-            Menu("Mark As") {
-                ForEach(ReaderStatus.allCases) { status in
-                    Button(status.name) {
-                        perform {
-                            try await ReaderLibrary.shared.setStatus(status, for: book.id,
-                                                                    expectedGeneration: book.generation.number)
-                        }
+            if inline {
+                Divider()
+                readingStatusRow(book)
+            } else {
+                Menu("Mark As") {
+                    ForEach(ReaderStatus.allCases) { status in
+                        Button(status.name) { mark(book, as: status) }
                     }
                 }
             }
@@ -2181,6 +2279,14 @@ struct ReaderLibraryView: View {
                     sort = .manual
                     perform { try await ReaderLibrary.shared.moveBook(book.id, to: .end, in: activeCollection) }
                 }
+            }
+            if inline {
+                Divider()
+                fileAvailability(book, inline: true)
+                    .id(book.generation)
+                    .id(book.pdfRevisionID ?? book.epubRevisionID)
+                    .id(cloud.libraryRevision)
+                Divider()
             }
             Button("Delete", role: .destructive) {
                 perform { try await ReaderLibrary.shared.setRemoved(true, for: book.id) }

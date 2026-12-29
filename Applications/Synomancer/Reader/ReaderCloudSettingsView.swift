@@ -742,6 +742,7 @@ struct ReaderFileAvailabilityView: View {
     typealias Report = ReaderBookFolder.Availability
     let scope: ReaderBookGeneration
     let account: UUID
+    var inline = false
     var openReplacement: ((ReaderBook) -> Void)? = nil
     let openOriginal: (ReaderDirectBook) -> Void
     private let cloud = ReaderCloudController.shared
@@ -759,71 +760,20 @@ struct ReaderFileAvailabilityView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            if report?.original.state == .changed {
-                Text("原书文件已更新").font(.title2.bold())
-            } else {
-                Text("核验与定位文件").font(.title2.bold())
+            Group {
+                if report?.original.state == .changed {
+                    Text("原书文件已更新")
+                } else {
+                    Text("核验与定位文件")
+                }
             }
+            .font(inline ? .headline : .title2.bold())
             if let report {
-                Text(verbatim: report.book.title).font(.headline)
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        fileRow(report.original, revision: false, report: report)
-                        if let version = report.revision {
-                            Divider()
-                            fileRow(version, revision: true, report: report)
-                        }
-                        if report.ready {
-                            Label("原件与所选版本已核验，可离线阅读", systemImage: "checkmark.circle.fill")
-                                .foregroundStyle(.green)
-                        } else if report.original.state == .verified && report.revision != nil {
-                            Text("目标修订不可用。单独打开原版不会改变书库的版本选择和续读位置。")
-                                .font(.callout).foregroundStyle(.secondary)
-                            Button("单独打开原版") {
-                                run {
-                                    let original = try await ReaderLibrary.shared.openVerifiedOriginal(report)
-                                    guard account == cloud.libraryRevision, !Task.isCancelled else { return }
-                                    dismiss()
-                                    openOriginal(original)
-                                }
-                            }
-                        }
-                        Divider()
-                        ForEach(alternatives) { item in
-                            Button("单独打开 \(item.format.rawValue.uppercased()) 修订 · \(item.date.formatted()) · \(item.id.prefix(8))") {
-                                run {
-                                    let direct = try await ReaderLibrary.shared.openOfflineEdition(item, report: report)
-                                    guard account == cloud.libraryRevision, !Task.isCancelled else { return }
-                                    dismiss()
-                                    openOriginal(direct)
-                                }
-                            }
-                            .help("不会更改所选修订或原续读位置")
-                        }
-                        if report.locations.isEmpty {
-                            Text("请先在设置 → 书库 → 存储位置授权目录。")
-                        } else {
-                            let destinations = report.locations.filter(\.writable)
-                            if !destinations.isEmpty {
-                                Picker("目录外文件复制到", selection: $category) {
-                                    if !destinations.contains(where: { $0.id.isEmpty }) { Text("请选择分类").tag("") }
-                                    ForEach(destinations) { location in
-                                        Text(verbatim: location.displayName).tag(location.id)
-                                    }
-                                }
-                                if let target = destinations.first(where: { $0.id == category }), let root = target.url {
-                                    Text("原件 · \(target.destination?.userVisiblePath ?? "")")
-                                    if report.revision != nil {
-                                        Text("修订 · \(root.appending(path: ReaderBookFolder.revisionFolder).userVisiblePath)")
-                                    }
-                                }
-                            }
-                            Text("已授权目录中的文件原地关联。目录外的文件会保留来源，核验通过后复制到可写目录。")
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
-                    .disabled(work != nil)
+                if inline {
+                    fileDetails(report)
+                } else {
+                    Text(verbatim: report.book.title).font(.headline)
+                    ScrollView { fileDetails(report) }
                 }
             }
             if let registeredTitle {
@@ -836,17 +786,20 @@ struct ReaderFileAvailabilityView: View {
                     Button("刷新") { run { try await refresh() } }
                     Button("查找授权目录") { run { try await refresh(search: true) } }
                 }
-                Spacer()
-                Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                if !inline {
+                    Spacer()
+                    Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
             }
         }
-        .padding()
+        .padding(inline ? Edge.Set() : .all)
         #if os(macOS)
-        .frame(minWidth: 500, idealWidth: 580, minHeight: 390, idealHeight: 500)
+        .frame(minWidth: inline ? nil : 500, idealWidth: inline ? nil : 580,
+               minHeight: inline ? nil : 390, idealHeight: inline ? nil : 500)
         #endif
         .onAppear { run { try await refresh(previewUpdate: true) } }
         .onChange(of: phase) { if phase == .active && !selecting { run { try await refresh() } } }
-        .onChange(of: cloud.libraryRevision) { dismiss() }
+        .onChange(of: cloud.libraryRevision) { if !inline { dismiss() } }
         .onDisappear { work?.cancel() }
         .fileImporter(isPresented: $selecting, allowedContentTypes: ReaderFormat.allCases.map(\.contentType)) { result in
             guard let report else { return }
@@ -861,6 +814,70 @@ struct ReaderFileAvailabilityView: View {
         }
     }
 
+    private func fileDetails(_ report: Report) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            fileRow(report.original, revision: false, report: report)
+            if let version = report.revision {
+                Divider()
+                fileRow(version, revision: true, report: report)
+            }
+            if report.ready {
+                Label("原件与所选版本已核验，可离线阅读", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green)
+            } else if report.original.state == .verified && report.revision != nil {
+                Text("目标修订不可用。单独打开原版不会改变书库的版本选择和续读位置。")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("单独打开原版") {
+                    run {
+                        let original = try await ReaderLibrary.shared.openVerifiedOriginal(report)
+                        guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+                        if !inline { dismiss() }
+                        openOriginal(original)
+                    }
+                }
+            }
+            Divider()
+            ForEach(alternatives) { item in
+                Button("单独打开 \(item.format.rawValue.uppercased()) 修订 · \(item.date.formatted()) · \(item.id.prefix(8))") {
+                    run {
+                        let direct = try await ReaderLibrary.shared.openOfflineEdition(item, report: report)
+                        guard account == cloud.libraryRevision, !Task.isCancelled else { return }
+                        if !inline { dismiss() }
+                        openOriginal(direct)
+                    }
+                }
+                .help("不会更改所选修订或原续读位置")
+            }
+            if report.locations.isEmpty {
+                Text("请先在设置 → 书库 → 存储位置授权目录。")
+            } else {
+                let destinations = report.locations.filter(\.writable)
+                if !destinations.isEmpty {
+                    Picker("目录外文件复制到", selection: $category) {
+                        if !destinations.contains(where: { $0.id.isEmpty }) { Text("请选择分类").tag("") }
+                        ForEach(destinations) { location in
+                            Text(verbatim: location.displayName).tag(location.id)
+                        }
+                    }
+                    if let target = destinations.first(where: { $0.id == category }), let root = target.url {
+                        Text("原件 · \(target.destination?.userVisiblePath ?? "")")
+                        if report.revision != nil {
+                            Text("修订 · \(root.appending(path: ReaderBookFolder.revisionFolder).userVisiblePath)")
+                        }
+                    }
+                }
+                Text("已授权目录中的文件原地关联。目录外的文件会保留来源，核验通过后复制到可写目录。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .font(.callout).frame(maxWidth: .infinity, alignment: .leading)
+        .disabled(work != nil)
+    }
+
+    private var actionLayout: AnyLayout {
+        inline ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())
+    }
+
     private func fileRow(_ file: Report.File, revision: Bool, report: Report) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -870,7 +887,7 @@ struct ReaderFileAvailabilityView: View {
                     .foregroundStyle(file.state == .verified ? Color.green : Color.orange)
             }
             if let path = file.url?.userVisiblePath { Text(verbatim: path).font(.caption).textSelection(.enabled) }
-            HStack {
+            actionLayout {
                 if file.state != .pending {
                     Button(revision ? "定位修订…" : "定位原件…") {
                         self.revision = revision
@@ -961,7 +978,7 @@ struct ReaderFileAvailabilityView: View {
             }
             Text(preview.revision ? "新书会复制到该分类目录或 Inbox，保留修订文件。" :
                 "登记为新书将使用当前路径，不迁移阅读记录。原书需重新定位原件。").foregroundStyle(.secondary)
-            HStack {
+            actionLayout {
                 Button("取消") { changedBook = nil }
                 Button("登记为新书") { register(preview, replacing: false) }
                 if preview.transfer != nil {
@@ -981,7 +998,7 @@ struct ReaderFileAvailabilityView: View {
             cloud.requestSync()
             changedBook = nil
             if replacing {
-                dismiss()
+                if !inline { dismiss() }
                 if !Task.isCancelled { openReplacement?(saved) }
             } else {
                 registeredTitle = saved.title
