@@ -1891,7 +1891,10 @@ extension LayoutTests {
             let objectInk: [(EBookLayout.AccessibilityBlock, (UInt8, UInt8, UInt8) -> Bool)] = [
                 (flag, { r, g, b in Int(r) > Int(g) + 65 && Int(r) > Int(b) + 65 }),
                 (dial, { r, g, b in Int(g) > Int(r) + 60 && Int(g) > Int(b) + 15 }),
-                (formula, { r, g, b in r < 125 && g < 125 && b < 125 }),
+                // inline-artwork.epub specifies #60337d. Allow rounding after compositing over the highlight.
+                (formula, { r, g, b in
+                    abs(Int(r) - 96) <= 2 && abs(Int(g) - 51) <= 2 && abs(Int(b) - 125) <= 2
+                }),
                 (fallbackImage, { r, g, b in Int(g) > Int(r) + 75 && Int(b) > Int(r) + 75 })
             ]
             for bytes in [native, base, metalBytes] {
