@@ -294,6 +294,7 @@ private struct ViewerScroll: Equatable {
     @State private var exporting = false
     @State private var importingFile = false
     @State private var replyDraft: String?
+    @State private var markupDraft: PDFMarkupStyle?
     @State private var noteIcon: PDFTextAnnotationIconType?
     @State private var stampTarget: (revision: UUID, page: Int, signature: Bool)?
     private enum ImportKind {
@@ -1108,6 +1109,7 @@ private struct ViewerScroll: Equatable {
     }
 
     private func closeNote() {
+        markupDraft = nil
         noteIcon = nil
         replyDraft = nil
         model.active = nil
@@ -1171,6 +1173,16 @@ private struct ViewerScroll: Equatable {
                     }
                 } else if item.supportsEditing, model.current?.canEditPages == true {
                     if let icon = item.noteIcon { iconPicker(icon) }
+                    if let style = PDFMarkupStyle(rawValue: item.kind) {
+                        Picker("Markup style", selection: Binding(get: { markupDraft ?? style }, set: {
+                            markupDraft = $0 == style ? nil : $0
+                        })) {
+                            Text("Highlight").tag(PDFMarkupStyle.highlight)
+                            Text("Underline").tag(PDFMarkupStyle.underline)
+                            Text("Strikethrough").tag(PDFMarkupStyle.strikeOut)
+                            Text("Squiggly underline").tag(PDFMarkupStyle.squiggly)
+                        }.pickerStyle(.menu)
+                    }
                     TextEditor(text: $model.draft).frame(minHeight: 100)
                     HStack {
                         Button("Delete", role: .destructive) {
@@ -1178,10 +1190,11 @@ private struct ViewerScroll: Equatable {
                             closeNote()
                         }
                         Spacer()
-                        Button("Reply") { replyDraft = "" }.disabled(noteIcon != nil || model.draft != (item.contents ?? ""))
+                        Button("Reply") { replyDraft = "" }.disabled(markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? ""))
                         Button("Update") {
                             var edit = PDFEdit(page: page, action: .comment(index: item.id, text: model.draft))
                             if item.noteIcon != nil { edit.noteIcon = noteIcon }
+                            if PDFMarkupStyle(rawValue: item.kind) != nil { edit.markupStyle = markupDraft }
                             model.edit([edit])
                             closeNote()
                         }

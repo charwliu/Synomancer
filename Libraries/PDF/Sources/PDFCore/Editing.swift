@@ -21,6 +21,12 @@ public enum PDFMarkupStyle: String, Sendable {
     case underline = "Underline"
     case strikeOut = "StrikeOut"
     case squiggly = "Squiggly"
+
+    func opacity(from source: PDFMarkupStyle, alpha: Double) -> Double {
+        guard source != self else { return alpha }
+        if self == .highlight { return min(alpha, 0.32) }
+        return source == .highlight && abs(alpha - 0.32) < 0.000001 ? 1 : alpha
+    }
 }
 
 /// Geometry is in the same page coordinates as PDFReadingPage, before
@@ -66,6 +72,7 @@ public struct PDFEdit: Sendable {
     let page: Int
     let action: PDFPageEdit
     // A comment and translation must replace the same Annots slot atomically.
+    @_spi(PDFRendering) public var markupStyle: PDFMarkupStyle?
     @_spi(PDFRendering) public var noteIcon: PDFTextAnnotationIconType?
     var commentTranslation: CGSize?
     var redraw: PDFSnapshotAnnotation?
@@ -389,7 +396,8 @@ struct AnnotationWriter {
         if snapshot == nil { extra += " /SynomancerFileMark true" }
         let annotation = try replacing?.ref ?? store.allocate()
         if preserveMetadata {
-            guard let replacing, replacing.subtype == kind, let snapshot,
+            guard let replacing, let snapshot,
+                  replacing.subtype == kind || (quadPoints != nil && PDFMarkupStyle(rawValue: replacing.subtype) != nil),
                   quadPoints != nil || inkList != nil || lineFields != nil || kind == "Square" || kind == "Circle" || kind == "Text" else {
                 throw PDFUnsupported("annotation redraw type")
             }
@@ -402,7 +410,10 @@ struct AnnotationWriter {
             ]
             for (key, value) in metadata { patch[key] = value }
             if kind == "Text" { patch["Name"] = Data(snapshot.noteIcon.token.utf8) }
-            if let quadPoints { patch["QuadPoints"] = quadPoints }
+            if let quadPoints {
+                patch["QuadPoints"] = quadPoints
+                patch["Subtype"] = Data("/\(kind)".utf8)
+            }
             if let inkList { patch["InkList"] = inkList }
             if let lineFields {
                 patch["L"] = Data(lineFields.points.utf8)
@@ -815,7 +826,19 @@ public actor PDFEditingDocument {
                             }
                             changes["AP"] = try writer.updatedStamp(nativeStamp, text: text)
                         }
-                        if let icon = edit.noteIcon {
+                        if let style = edit.markupStyle {
+                            var item: Dict?
+                            guard visible, edit.noteIcon == nil, PDFMarkupStyle(rawValue: subtype) != nil,
+                                  !["AS", "Rotate", "RC", "A", "AA"].contains(where: { annotation[$0] != nil }),
+                                  let native, CGPDFArrayGetDictionary(native, i, &item), let item else {
+                                throw PDFUnsupported("markup style update")
+                            }
+                            let generated = try GeneratedAppearance(item, markup: style)
+                            let appearance = try generated.write(to: store)
+                            changes["Subtype"] = Data("/\(style.rawValue)".utf8)
+                            changes["CA"] = try Data(numberString(generated.alpha).utf8)
+                            changes["AP"] = Data("<< /N \(appearance.token) >>".utf8)
+                        } else if let icon = edit.noteIcon {
                             var item: Dict?
                             guard subtype == "Text", visible, annotation["AS"] == nil, annotation["Rotate"] == nil,
                                   let native, CGPDFArrayGetDictionary(native, i, &item), let item else {

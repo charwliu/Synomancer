@@ -82,9 +82,40 @@ public struct PDFAnnotationKey: RawRepresentable, Hashable, Sendable {
     public static let date = Self(rawValue: "/M")
 }
 
+public enum PDFMarkupType: Int, Sendable {
+    case highlight, strikeOut, underline, redact
+}
+
 public final class PDFAnnotation {
     public fileprivate(set) weak var page: PDFPage?
-    public let type: String?
+    public private(set) var type: String?
+    fileprivate var originalMarkup: PDFMarkupStyle?
+    public var markupStyle: PDFMarkupStyle? {
+        get { type.flatMap(PDFMarkupStyle.init(rawValue:)) }
+        set {
+            guard markupStyle != nil || originalMarkup != nil, let newValue else { return }
+            type = newValue.rawValue
+        }
+    }
+    public var markupType: PDFMarkupType {
+        get {
+            switch type {
+            case "StrikeOut": .strikeOut
+            case "Underline": .underline
+            case "Redact": .redact
+            default: .highlight
+            }
+        }
+        set {
+            guard markupStyle != nil || originalMarkup != nil else { return }
+            switch newValue {
+            case .highlight: markupStyle = .highlight
+            case .strikeOut: markupStyle = .strikeOut
+            case .underline: markupStyle = .underline
+            case .redact: type = "Redact"
+            }
+        }
+    }
     public var contents: String?
     public var iconType: PDFTextAnnotationIconType = .note
     fileprivate var originalIcon: PDFTextAnnotationIconType = .note
@@ -333,6 +364,7 @@ public final class PDFAnnotation {
     public init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]?) {
         self.bounds = bounds
         type = String(subtype.rawValue.drop(while: { $0 == "/" }))
+        originalMarkup = markupStyle
         if type == "Text" {
             let value = properties?[PDFAnnotationKey.iconName] ?? properties?["/Name"]
             let token = (value as? PDFAnnotationTextIconType)?.rawValue ?? (value as? String)
@@ -414,7 +446,11 @@ public final class PDFAnnotation {
             default: throw PDFUnsupported("annotation subtype")
             }
         }
-        if type != "Text", let originalOpacity, components[3] == 1 { alpha = originalOpacity }
+        if type != "Text", let originalOpacity, components[3] == 1 {
+            if let originalMarkup, let markupStyle {
+                alpha = markupStyle.opacity(from: originalMarkup, alpha: originalOpacity)
+            } else { alpha = originalOpacity }
+        }
         var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
         result.annotationFlags = annotationFlags
@@ -631,7 +667,7 @@ extension PDFPage {
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
             let mark = PDFAnnotation(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
             mark.page = self
-            if PDFMarkupStyle(rawValue: kind) != nil, let array = list(item, "QuadPoints") {
+            if mark.originalMarkup != nil, let array = list(item, "QuadPoints") {
                 let count = CGPDFArrayGetCount(array)
                 if (8...65536).contains(count), count.isMultiple(of: 8), let values = try? numbers(array, count) {
                     mark.quadrilateralPoints = stride(from: 0, to: count, by: 2).map { offset in
@@ -731,6 +767,9 @@ extension PDFPage {
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation]) throws {
         for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
         for mark in marks ?? [] where !mark.isNewWidget {
+            if mark.originalMarkup != nil, mark.type == "Redact" {
+                throw PDFUnsupported("use permanent redaction for content removal")
+            }
             let metadata = try mark.metadataChanges()
             let changedPoints = mark.quadrilateralPoints != mark.originalPoints
             if changedPoints, mark.quadrilateralPoints == nil || PDFMarkupStyle(rawValue: mark.type ?? "") == nil {
@@ -806,9 +845,11 @@ extension PDFPage {
                                          height: transform.b * dx + transform.d * dy)
                 }
                 let icon = mark.type == "Text" && mark.iconType != mark.originalIcon ? mark.iconType : nil
-                if original.contents != mark.contents || icon != nil {
+                let style = mark.originalMarkup == mark.markupStyle ? nil : mark.markupStyle
+                if original.contents != mark.contents || icon != nil || style != nil {
                     var edit = PDFEdit(page: index + 1, action: .comment(index: original.index, text: mark.contents ?? ""))
                     edit.metadata = metadata
+                    edit.markupStyle = style
                     edit.noteIcon = icon
                     edit.commentTranslation = translation
                     edits.append(edit)

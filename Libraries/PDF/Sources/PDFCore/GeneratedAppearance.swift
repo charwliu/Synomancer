@@ -88,9 +88,11 @@ struct GeneratedAppearance {
     }
 
     init(_ item: Dict, replacement: String? = nil, checked: Bool? = nil, defaults: Dict? = nil,
-         choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil) throws {
-        let kind = try require(name(item, "Subtype"))
-        guard (!has(item, "AP") || (kind == "Text" && noteIcon != nil) || choice != nil || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
+         choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil,
+         markup: PDFMarkupStyle? = nil) throws {
+        let original = try require(name(item, "Subtype"))
+        let kind = markup?.rawValue ?? original
+        guard (!has(item, "AP") || markup != nil || (kind == "Text" && noteIcon != nil) || choice != nil || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
               !has(item, "Path"), !has(item, "BE"), !has(item, "Measure"),
               !has(item, "LL"), !has(item, "Cap"), !has(item, "BM") else {
             throw PDFUnsupported("custom annotation appearance")
@@ -105,7 +107,12 @@ struct GeneratedAppearance {
             guard CGPDFDictionaryGetNumber(d, key, &n), n.isFinite else { throw PDFUnsupported(key) }
             return n
         }
-        let opacity = try scalar(item, "CA", kind == "Highlight" ? 0.32 : 1)
+        var opacity = try scalar(item, "CA", original == "Highlight" ? 0.32 : 1)
+        if let markup {
+            let source = try require(PDFMarkupStyle(rawValue: original), "markup source")
+            guard (0...1).contains(opacity) else { throw PDFUnsupported("markup opacity") }
+            opacity = markup.opacity(from: source, alpha: opacity)
+        }
         alpha = (opacity * 1e6).rounded() / 1e6
         fillAlpha = try ["Square", "Circle", "Line", "PolyLine"].contains(kind) ? scalar(item, "ca", alpha) : alpha
         guard (0...1).contains(opacity), (0...1).contains(fillAlpha) else { throw PDFUnsupported("annotation opacity") }
