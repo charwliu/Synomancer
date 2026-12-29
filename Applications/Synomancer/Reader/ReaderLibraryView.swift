@@ -3935,8 +3935,8 @@ struct ReaderShelfCover: View {
         coverPreview = book?.coverPreview
         compact = false
         if !entry.needsInspection, !entry.requiresDownload, book?.pdfEncrypted != true, book?.requiresPassword != true {
-            request = Request(key: Key(library: ObjectIdentifier(library), generation: book?.generation, entry: entry, tier: .shelf)) { _ in
-                try await library.shelfImage(for: entry, in: listing)
+            request = Request(key: Key(library: ObjectIdentifier(library), generation: book?.generation, entry: entry, tier: .shelf)) { cached in
+                try await library.shelfImage(for: entry, in: listing, cachedOnly: cached)
             }
         } else { request = nil }
     }
@@ -3975,9 +3975,13 @@ struct ReaderShelfCover: View {
                 guard let request else { loaded = nil; return }
                 if loaded?.0 == request.key { return }
                 loaded = nil
-                if request.key.tier == .opening {
-                    if let shelf = try? await request.load(true), !Task.isCancelled { loaded = (request.key, shelf) }
-                } else {
+                // A remounted card should not spend the cold-load delay showing
+                // a placeholder when its shelf image is already cached.
+                if let shelf = try? await request.load(true), !Task.isCancelled {
+                    loaded = (request.key, shelf)
+                    if request.key.tier == .shelf { return }
+                }
+                if request.key.tier != .opening {
                     // Do not start file coordination for cards scrolled past in a fling.
                     try? await Task.sleep(for: .milliseconds(90))
                 }

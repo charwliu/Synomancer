@@ -7851,10 +7851,11 @@ actor ReaderLibrary {
         return listing
     }
 
-    func shelfImage(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing) async throws -> CGImage? {
+    func shelfImage(for entry: ReaderBookFolder.Entry, in listing: ReaderBookFolder.Listing,
+                    cachedOnly: Bool = false) async throws -> CGImage? {
         let revision = partitionRevision
         guard let (source, grant) = try await coverSource(for: entry, in: listing) else { return nil }
-        let image = try await ReaderCoverCache.shared.image(source, format: entry.format, tier: .shelf)
+        let image = try await ReaderCoverCache.shared.image(source, format: entry.format, tier: .shelf, cachedOnly: cachedOnly)
         guard revision == partitionRevision, grant == nil || bookFolders[entry.location]?.grant == grant else { return nil }
         return image
     }
