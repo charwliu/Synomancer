@@ -334,7 +334,7 @@ struct ReaderLibraryView: View {
 #if os(macOS) || os(iOS)
     @State private var translatingBook: ReaderBook?
 #endif
-    @State private var journalBook: ReaderBook?
+    @State private var showsRevisions = false
     @State private var openingLinked: Task<Void, Never>?
     @State private var checkingFiles: ReaderBook?
     @State private var monitorSession = UUID()
@@ -1120,10 +1120,6 @@ struct ReaderLibraryView: View {
 #if os(iOS)
         .sheet(item: $translatingBook) { PadTranslationView(book: $0) }
 #endif
-        .sheet(item: $journalBook) { book in
-            ReaderJournalView(book: book, account: cloud.libraryRevision, openNote: openSavedNote,
-                              read: { open(book) }, compare: { showPARA(.book(book.generation)) })
-        }
         .sheet(item: $checkingFiles) { book in
             fileAvailability(book, inline: false)
         }
@@ -1585,6 +1581,7 @@ struct ReaderLibraryView: View {
 
     private func fileAvailability(_ book: ReaderBook, inline: Bool) -> some View {
         ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision, inline: inline,
+                                   revisionSelection: inline && book.format == .pdf ? $showsRevisions : nil,
                                    pdfReplaced: { result in
             pdfReplacement = result
             if inspectedBookID == book.id { inspectedBookID = result.book.id }
@@ -2325,7 +2322,12 @@ struct ReaderLibraryView: View {
             }
             Button("Delete Permanently", systemImage: "trash", role: .destructive) { askToDelete([book]) }
         } else {
-            Button("阅读记录…", systemImage: "book.pages") { journalBook = book }
+            if !inline {
+                Button("阅读记录", systemImage: "book.pages") {
+                    showsRevisions = false
+                    inspect(book, section: .details)
+                }
+            }
             Button("加入分组…", systemImage: "square.grid.2x2") { showPARA(.book(book.generation)) }
             if !inline {
                 Button("核验与定位文件", systemImage: "folder.badge.questionmark") { inspect(book, section: .details) }
@@ -2397,6 +2399,16 @@ struct ReaderLibraryView: View {
                 fileAvailability(book, inline: true)
                     .id(book.generation)
                     .id(book.pdfRevisionID ?? book.epubRevisionID)
+                    .id(cloud.libraryRevision)
+                if book.format != .pdf {
+                    Divider()
+                    Text("阅读记录").font(.headline)
+                }
+                ReaderJournalView(book: book, account: cloud.libraryRevision,
+                                  visible: book.format != .pdf || !showsRevisions,
+                                  openNote: openSavedNote, read: { open(book) },
+                                  compare: { showPARA(.book(book.generation)) })
+                    .id(book.generation)
                     .id(cloud.libraryRevision)
             } else {
                 deleteBookButton(book)
@@ -3266,10 +3278,11 @@ extension Notification.Name {
 private struct ReaderJournalView: View {
     let book: ReaderBook
     let account: UUID
+    let visible: Bool
     let openNote: (UUID) -> Void
     let read: () -> Void
     let compare: () -> Void
-    @Environment(\.dismiss) private var dismiss
+    @State private var refreshID = UUID()
     @State private var query = ""
     @State private var entries = [ReaderPersonalNote]()
     @State private var unbound = [ReaderPersonalNote]()
@@ -3283,15 +3296,15 @@ private struct ReaderJournalView: View {
     @State private var issue: String?
     @State private var saving = false
     private let cloud = ReaderCloudController.shared
-    private var marker: String { "阅读书目 · " + book.generation.key }
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section("新建记录") {
+        if visible {
+            VStack(alignment: .leading, spacing: 10) {
+                Group {
+                    Text("新建记录").font(.headline)
                     Picker("读法", selection: $mode) {
                         ForEach(["基础", "检视", "分析", "主题"], id: \.self) { Text(verbatim: $0) }
-                    }.pickerStyle(.segmented)
+                    }.pickerStyle(.segmented).labelsHidden()
                     TextField("阅读目的", text: $goal)
                     TextField("关键章节 / 页码", text: $chapters)
                     TextField(mode == "分析" ? "问题、主张、论据与判断" : "问题或感想", text: $question, axis: .vertical)
@@ -3300,9 +3313,10 @@ private struct ReaderJournalView: View {
                             $0.members.contains(.book(book.generation)) } ?? []) { project in
                             Button("主题对照 · " + project.details.name) { comparing = project }
                         }
-                        Button("将书加入其他项目…") { dismiss(); compare() }
+                        Button("将书加入其他项目…") { compare() }
+                            .task(id: refreshID) { await loadProjects() }
                     } else if mode == "检视" {
-                        Button("返回书中查看目录与书签") { dismiss(); read() }
+                        Button("返回书中查看目录与书签") { read() }
                     }
                     Button("保存到笔记") {
                         saving = true
@@ -3312,79 +3326,114 @@ private struct ReaderJournalView: View {
                                 let note = try await ReaderLibrary.shared.createReadingRecord(book, mode: mode,
                                     goal: goal, chapters: chapters, question: question)
                                 guard account == cloud.libraryRevision else { return }
+                                goal = ""
+                                chapters = ""
+                                question = ""
                                 cloud.requestSync()
                                 NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                                dismiss()
                                 openNote(note.noteID)
                             } catch { issue = error.localizedDescription }
                         }
                     }.disabled(saving || [goal, chapters, question].joined().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if let issue { Text(verbatim: issue).foregroundStyle(.orange) }
-                }
+                }.disabled(saving)
                 if !unbound.isEmpty {
-                    Section("关联已有笔记") {
-                        Picker("未绑定记录", selection: $binding) {
-                            Text("请选择").tag(UUID?.none)
-                            ForEach(unbound) { note in Text(verbatim: note.displayTitle).tag(Optional(note.id)) }
-                        }
-                        Button("在所选笔记末尾追加本书标识") {
-                            guard let current = unbound.first(where: { $0.id == binding })?.current else { return }
-                            saving = true
-                            Task {
-                                defer { saving = false }
-                                do {
-                                    guard account == cloud.libraryRevision else { return }
-                                    let result = try await ReaderLibrary.shared.bindReadingRecord(current, to: book)
-                                    guard account == cloud.libraryRevision else { return }
-                                    cloud.requestSync()
-                                    NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
-                                    dismiss()
-                                    openNote(result.noteID)
-                                } catch { issue = error.localizedDescription }
-                            }
-                        }.disabled(binding == nil || saving)
+                    Divider()
+                    Text("关联已有笔记").font(.headline)
+                    Picker("未绑定记录", selection: $binding) {
+                        Text("请选择").tag(UUID?.none)
+                        ForEach(unbound) { note in Text(verbatim: note.displayTitle).tag(Optional(note.id)) }
                     }
+                    Button("在所选笔记末尾追加本书标识") {
+                        guard let current = unbound.first(where: { $0.id == binding })?.current else { return }
+                        saving = true
+                        Task {
+                            defer { saving = false }
+                            do {
+                                guard account == cloud.libraryRevision else { return }
+                                let result = try await ReaderLibrary.shared.bindReadingRecord(current, to: book)
+                                guard account == cloud.libraryRevision else { return }
+                                cloud.requestSync()
+                                NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
+                                openNote(result.noteID)
+                            } catch { issue = error.localizedDescription }
+                        }
+                    }.disabled(binding == nil || saving)
                 }
-                Section("本书记录与摘录") {
+                Divider()
+                Group {
+                    Text("本书记录与摘录").font(.headline)
                     TextField("搜索记录", text: $query)
                     ForEach(entries.filter { query.isEmpty || $0.displayTitle.localizedStandardContains(query) ||
                         $0.current.markdown.localizedStandardContains(query) }) { note in
-                        Button(note.displayTitle) { dismiss(); openNote(note.id) }
+                        Button(note.displayTitle) { openNote(note.id) }
                     }
                 }
             }
-            .navigationTitle(book.title)
-            .toolbar { Button("关闭") { dismiss() } }
-        }
-        .task {
-            do {
-                let scope = try await ReaderLibrary.shared.researchLocation().scope
-                projects = try await ReaderLibrary.shared.paraCatalog(scope: scope)
-                let notes = try await ReaderLibrary.shared.personalNotes()
-                guard account == cloud.libraryRevision else { return }
-                unbound = notes.filter { note in
-                    !note.current.isPrivate && note.versions.count == 1 &&
-                    !note.current.markdown.split(separator: "\n").contains(where: { $0.hasPrefix("阅读书目 · ") })
-                }
-                entries = notes.filter {
-                    $0.current.markdown.split(separator: "\n").contains(Substring(marker)) ||
-                    $0.current.excerpts?.contains(where: { $0.draft.source.bookScope == book.generation }) == true
-                }
-            } catch { issue = error.localizedDescription }
-        }
-        .sheet(item: $comparing) { project in
-            if let scope = projects?.scope {
-                ReaderComparisonView(scope: scope, project: project, account: account) { id in
-                    comparing = nil
-                    dismiss()
-                    openNote(id)
+            .textFieldStyle(.roundedBorder)
+            .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
+                refreshID = UUID()
+            }
+            .task(id: refreshID) { await loadRecords() }
+            .sheet(item: $comparing) { project in
+                if let scope = projects?.scope {
+                    ReaderComparisonView(scope: scope, project: project, account: account) { id in
+                        comparing = nil
+                        openNote(id)
+                    }
                 }
             }
         }
-        .onChange(of: cloud.libraryRevision) { dismiss() }
-        #if os(macOS)
-        .frame(minWidth: 440, minHeight: 480)
-        #endif
+    }
+
+    private func loadRecords() async {
+        do {
+            // Skip transient selections while moving through the shelf with the arrow keys.
+            try await Task.sleep(for: .milliseconds(150))
+            guard account == cloud.libraryRevision else { return }
+            let records = try await ReaderLibrary.shared.journalRecords(for: book.generation)
+            guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+            entries = records.entries
+            unbound = records.unbound
+            if let binding, !unbound.contains(where: { $0.id == binding }) { self.binding = nil }
+        } catch {
+            if !Task.isCancelled { issue = error.localizedDescription }
+        }
+    }
+
+    private func loadProjects() async {
+        do {
+            let library = ReaderLibrary.shared
+            let scope = try await library.researchLocation().scope
+            let catalog = try await library.paraCatalog(scope: scope)
+            guard !Task.isCancelled, account == cloud.libraryRevision else { return }
+            projects = catalog
+        } catch {
+            if !Task.isCancelled { issue = error.localizedDescription }
+        }
+    }
+}
+
+private extension ReaderLibrary {
+    func journalRecords(for generation: ReaderBookGeneration) throws
+        -> (entries: [ReaderPersonalNote], unbound: [ReaderPersonalNote]) {
+        try Task.checkCancellation()
+        let marker = "阅读书目 · " + generation.key
+        var entries = [ReaderPersonalNote]()
+        var unbound = [ReaderPersonalNote]()
+        for note in try personalNotes() {
+            try Task.checkCancellation()
+            let lines = note.current.markdown.split(separator: "\n")
+            if !note.current.isPrivate && note.versions.count == 1 &&
+                !lines.contains(where: { $0.hasPrefix("阅读书目 · ") }) {
+                unbound.append(note)
+            }
+            if lines.contains(Substring(marker)) ||
+                note.current.excerpts?.contains(where: { $0.draft.source.bookScope == generation }) == true {
+                entries.append(note)
+            }
+        }
+        return (entries, unbound)
     }
 }
 

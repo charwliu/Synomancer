@@ -743,6 +743,7 @@ struct ReaderFileAvailabilityView: View {
     let scope: ReaderBookGeneration
     let account: UUID
     var inline = false
+    var revisionSelection: Binding<Bool>? = nil
     var pdfReplaced: ((ReaderLibrary.PDFOriginalReplacement) -> Void)? = nil
     var openReplacement: ((ReaderBook) -> Void)? = nil
     let openOriginal: (ReaderDirectBook) -> Void
@@ -795,13 +796,6 @@ struct ReaderFileAvailabilityView: View {
                     ScrollView { fileDetails(report) }
                 }
             }
-            if inline, let report, report.book.format == .pdf {
-                Divider()
-                ReaderPDFVersionsView(report: report, account: account, refreshID: versionRefresh,
-                                      opened: openOriginal, selectRevision: { selectPDFRevision($0, report: report) },
-                                      replaced: pdfReplaced)
-                    .disabled(work != nil)
-            }
             if let registeredTitle {
                 Label("已登记新书《\(registeredTitle)》", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
@@ -821,6 +815,21 @@ struct ReaderFileAvailabilityView: View {
                         Spacer()
                         Button("关闭") { dismiss() }.keyboardShortcut(.cancelAction)
                     }
+                }
+            }
+            if let revisionSelection {
+                Divider()
+                Picker("书籍记录", selection: revisionSelection) {
+                    Text("阅读记录").tag(false)
+                    Text("修订记录").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                if revisionSelection.wrappedValue, let report, report.book.format == .pdf {
+                    ReaderPDFVersionsView(report: report, account: account, refreshID: versionRefresh,
+                                          opened: openOriginal, selectRevision: { selectPDFRevision($0, report: report) },
+                                          replaced: pdfReplaced)
+                        .disabled(work != nil)
                 }
             }
         }

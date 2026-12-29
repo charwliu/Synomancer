@@ -172,7 +172,6 @@ struct ReaderPDFVersionsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("修订记录").font(.headline)
             if let history {
                 if let id = history.report.book.pdfRevisionID,
                    !history.revisions.contains(where: { $0.id == id }) {
