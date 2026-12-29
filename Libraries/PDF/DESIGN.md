@@ -12,6 +12,30 @@
 
 本目标不要求替换或卸载系统框架、同名模块、二进制或 Objective-C 运行时兼容，也不要求重写 CGPDF、移除全部旧宿主代码或复刻阅读器交互。下文 P0 至 P4 和冻结接口记录原引擎演进方案，保留其历史含义。当前工作按本节排序。绘制质量、内存和宿主迁移分开跟踪。
 
+### 旧阅读器的 13 个迁移文件
+
+本轮以保留这 13 份源码、清理系统框架引用并逐文件验证自研 Swift 接口为目标。基线来自 [App.xcconfig](../../Configurations/App.xcconfig) 的排除列表和应用目录的导入扫描。迁移前 13 个文件共 26,461 行，正式构建未编译它们。排除列表还包含 `ReaderPDFPagesView.swift`，该文件没有直接导入 PDFKit，验证页面管理时需要一起检查。
+
+| 文件 | 原有职责 | 迁移后应验证的行为 |
+| --- | --- | --- |
+| ReaderPDFPageContent | 解析、创建、替换和删除网页及页内链接，生成涂黑副本并对受影响页重新识别 | 旋转裁切下的链接落点、涂黑后旧文字不可提取 |
+| ReaderPDFEditing | 打印、权限及表单计算检查、页序修改、复制页面、维护目录和链接 | 删除或重排后目标正确，拒绝不允许的编辑 |
+| ReaderPDFWordSelection | 中文分词、按点选词、标记段落与重叠文字去重 | 双层文本复制不重复，中文词边界正确 |
+| ReaderPDFKitSelection | 页面和选区适配、阅读顺序、分栏、翻译、引用定位、OCR 片段 | 选区文本、页码、坐标和引用重定位一致 |
+| ReaderPDFSpeech | 将选区、可见页面或 OCR 文字切成朗读片段，跳过页边内容并映射高亮 | 起读位置、续读、跨页和高亮同步 |
+| ReaderPDFKitAnnotations | 批注模型与页面对象互转，绘制自定义批注，维护快照、回复、状态和层级 | 墨迹、签名、图章、波浪线和便笺保存重开后保持外观与身份 |
+| ReaderPDFTextLayer | 页面合并、导出、文字与图片编辑，增量修复批注外观、表单、标签及目的地 | 编辑导出后重开核对对象关系和正文，区分仍需保留的修复与旧写入器特有的兼容逻辑 |
+| ReaderPDFReplay | 使用旧视图的页面布局和命中，异步准备可见页并以 Metal 呈现，叠加批注 | 切页时丢弃过期帧，批注坐标与页面同步 |
+| ReaderPDFNavigation | 旧页面视图子类，管理单双页布局、缩放、翻页、历史、位置恢复、选择手势、OCR 与批注预览 | 页面与视图坐标往返、锚点恢复、跨页拖选、表单及链接交互 |
+| ReaderPDFPanZoom | macOS 缩放导航浮窗、页面缩略图和可拖动的视口框 | 浮窗与主视图双向同步 |
+| ReaderPDFTrackpadSlide | macOS 滑动翻页、编辑和拖动图片时生成视口快照与背景 | 无重影、裁切正确、过渡结束后恢复当前帧 |
+| ReaderPDFIPadContentEditor | iPad 正文、图片、链接和涂黑工具，输入法组合文字、悬停与拖动 | 在 iOS 目标验证输入法、指针和触控编辑 |
+| ReaderPDFView | SwiftUI 主界面、平台桥接，协调打开解锁、搜索、批注、书库版本、保存冲突、导出打印和 PencilKit | 通过真实窗口验证完整操作，分别核对 macOS 与 iPadOS |
+
+迁移顺序为页面与文档操作、选区与朗读、批注与导出、视图交互、主界面集成。优先补齐这些调用点使用的接口。每个文件分别记录导入清理、平台类型检查、行为回归结果。保留源码和正式构建边界，禁止仅靠排除编译或空实现通过验收。
+
+两处结构性差异需要先处理。旧 [导航视图](../../Applications/Synomancer/Reader/ReaderPDFNavigation.swift) 继承系统 `PDFView`，旧 [批注适配器](../../Applications/Synomancer/Reader/ReaderPDFKitAnnotations.swift) 定义了九个 `PDFAnnotation` 子类。现有自研视图是嵌套 SwiftUI 视图，批注类为 `final`。另有 [PDFTaggedSelection](../../Tests/PDFKitAdapters/PDFTaggedSelection.swift)、[PDFViewportRestoring 和 PDFPageBuffer](../../Tests/PDFKitAdapters/PDFPageBuffer.swift) 属于项目内部对照代码。迁移应分别处理这些依赖，避免把测试适配器引回宿主。
+
 ### 接口核查与工作顺序
 
 以本机 macOS 27.3 SDK、Swift 6.4.4、Swift 6 语言模式和 arm64 macOS 14 部署目标做首轮抽查。相同调用分别导入 `PDFKit` 和 `PDFCore`、`PDFViewer`。系统侧通过类型检查，项目侧缺口如下。尚未完成全量符号比对或 iOS SDK 核查。

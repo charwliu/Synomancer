@@ -1,7 +1,6 @@
 import CoreGraphics
 import Foundation
-import PDFKit
-import struct PDFCore.PDFRedactedCopy
+import PDFCore
 import class PDFRenderer.PDFMetalDocument
 
 extension ReaderPDFPageContent.Region {
