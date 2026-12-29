@@ -6,7 +6,7 @@ extension PageFont {
     /// Some PDF readers resolve Type1 Differences only by glyph name, even
     /// when the embedded OpenType face uses CFF2 and has a Unicode cmap.
     /// Give the edited page its own named instance without changing outlines.
-    func namedCFF2() throws -> (bytes: Data, aliases: [Int: String])? {
+    func namedCFF2() throws -> (bytes: Data, aliases: [Int: String], labels: [String])? {
         guard let bytes = simpleCFF2, let source else { return nil }
         var file = CIDFont(data: bytes)
         file.offset = 4
@@ -77,11 +77,13 @@ extension PageFont {
         table += [0, 0]
         let reserved = Set(names.values).union(simpleNames?.differences.values.map { $0 } ?? [])
         var strings = Data()
+        var labels = [String]()
         for id in 1..<total {
             if id.isMultiple(of: 1024) { try Task.checkCancellation() }
             let name = names[id] ?? "gid\(id)"
             guard names[id] != nil || !reserved.contains(name) else { return nil }
             table += word(257 + id)
+            labels.append(name)
             strings.append(UInt8(name.utf8.count))
             strings.append(contentsOf: name.utf8)
         }
@@ -109,6 +111,6 @@ extension PageFont {
         result += table
         put(adjustment.lowerBound, 0)
         put(adjustment.lowerBound, 0xb1b0afba &- checksum(result))
-        return (result, aliases)
+        return (result, aliases, labels)
     }
 }

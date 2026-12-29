@@ -60,17 +60,13 @@ extension PDFObjectStore {
                 if run.font.inheritedUnicode {
                     patch["ToUnicode"] = try standaloneMap(run.font, unicode: true)
                 }
-                if let (bytes, aliases) = try run.font.namedCFF2() {
+                if let (named, aliases, labels) = try run.font.namedCFF2() {
                     if !aliases.isEmpty {
                         patch["Encoding"] = try aliasedEncoding(fields, aliases)
                     }
-                    let descriptor = try dictionary(require(fields["FontDescriptor"]))
-                    let file = try allocate()
-                    var body = Data("<< /Subtype /OpenType /Length \(bytes.count) >>\nstream\n".utf8)
-                    body.append(bytes)
-                    body.append(Data("\nendstream".utf8))
-                    try replace(file, with: body)
-                    patch["FontDescriptor"] = try Self.encode(descriptor, replacing: ["FontFile3": Data(file.token.utf8)])
+                    let bytes = try staticInstance(run.font, fields: fields, bytes: named,
+                                                   count: labels.count + 1, labels: labels) ?? named
+                    patch["FontDescriptor"] = try embeddedDescriptor(fields, bytes: bytes)
                 }
                 guard !patch.isEmpty else { continue }
                 let ref = try allocate()
@@ -100,6 +96,28 @@ extension PDFObjectStore {
         return ["Resources": try Self.encode(resources, replacing: updates)]
     }
 
+    private func staticInstance(_ font: PageFont, fields: PDFDictionary, bytes: Data,
+                                count: Int, labels: [String]? = nil) throws -> Data? {
+        guard let source = font.source, let name = fields["BaseFont"]?.name else { return nil }
+        do {
+            return try StaticCFF.instance(bytes, name: name, count: count,
+                                          fonts: source.fonts, face: source.face, labels: labels)
+        } catch {
+            try Task.checkCancellation()
+            return nil
+        }
+    }
+
+    private func embeddedDescriptor(_ fields: PDFDictionary, bytes: Data) throws -> Data {
+        let descriptor = try dictionary(require(fields["FontDescriptor"]))
+        let file = try allocate()
+        var body = Data("<< /Subtype /OpenType /Length \(bytes.count) >>\nstream\n".utf8)
+        body.append(bytes)
+        body.append(Data("\nendstream".utf8))
+        try replace(file, with: body)
+        return try Self.encode(descriptor, replacing: ["FontFile3": Data(file.token.utf8)])
+    }
+
     // Quartz ignores CIDToGIDMap on CIDFontType0. For an Identity-H source,
     // move the mapping into the encoding and key widths by the resulting GID.
     // Source codes and ToUnicode remain unchanged, including unused entries.
@@ -108,6 +126,7 @@ extension PDFObjectStore {
               let descendants = try resolve(value).array, descendants.count == 1 else { return }
         var child = try dictionary(descendants[0])
         var changes = ["Subtype": Data("/CIDFontType0".utf8)]
+        var mapping: [(key: Int, value: Int)]?
         if let map = font.cidMap {
             guard let unicode = font.unicode, unicode.keys.allSatisfy({ $0 < map.count / 2 }),
                   child["W2"] == nil, child["DW2"] == nil, map.count >= 2,
@@ -130,7 +149,14 @@ extension PDFObjectStore {
                 }
                 changes["W"] = Data((widthsArray + "]").utf8)
             }
-            patch["Encoding"] = try standaloneMap(font, unicode: false, glyphs: entries)
+            mapping = entries
+        }
+        if let variable = font.compositeCFF2 {
+            guard let instance = try staticInstance(font, fields: child, bytes: variable, count: count) else { return }
+            changes["FontDescriptor"] = try embeddedDescriptor(child, bytes: instance)
+        }
+        if let mapping {
+            patch["Encoding"] = try standaloneMap(font, unicode: false, glyphs: mapping)
         }
         child.removeValue(forKey: "CIDToGIDMap")
         patch["DescendantFonts"] = Data("[".utf8) + (try Self.encode(child, replacing: changes)) + Data("]".utf8)

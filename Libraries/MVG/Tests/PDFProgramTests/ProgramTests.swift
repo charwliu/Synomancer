@@ -2300,6 +2300,17 @@ final class ProgramTests: XCTestCase {
         print("Verified OpenType sparse CID mapping on \(tested) sample subsets")
     }
 
+    private func quartz(_ data: Data) throws -> Data {
+        let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+        let context = try XCTUnwrap(CGContext(data: nil, width: 320, height: 240, bitsPerComponent: 8,
+            bytesPerRow: 1280, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.scaleBy(x: 4, y: 4)
+        context.translateBy(x: -8, y: -10)
+        context.drawPDFPage(try XCTUnwrap(doc.page(at: 1)))
+        return Data(bytes: context.data!, count: 1280 * 240)
+    }
+
     @MainActor func testCFF2VariableOutlinesAndEditing() async throws {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<5 { root.deleteLastPathComponent() }
@@ -2408,22 +2419,29 @@ final class ProgramTests: XCTestCase {
             XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "AB")
             XCTAssertEqual(try program(saved).glyphs.map { $0.id.value }, reversed ? [2, 1] : [1, 2])
             if kind == "Type1" {
-                let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: saved as CFData)!))
-                try withExtendedLifetime(doc) {
-                    let resources = try XCTUnwrap(dict(XCTUnwrap(doc.page(at: 1)?.dictionary), "Resources"))
-                    let fonts = try XCTUnwrap(dict(resources, "Font"))
-                    let descriptor = try XCTUnwrap(dict(XCTUnwrap(dict(fonts, "T")), "FontDescriptor"))
-                    let named = try decoded(XCTUnwrap(stream(descriptor, "FontFile3")))
-                    XCTAssertEqual(try CIDFont.openTypeTable(named), table)
-                    XCTAssertNotEqual(named, bytes)
+                let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+                let page = try XCTUnwrap(doc.page(at: 1))
+                let resources = try XCTUnwrap(dict(XCTUnwrap(page.dictionary), "Resources"))
+                let fonts = try XCTUnwrap(dict(resources, "Font"))
+                let original = try PageFont(XCTUnwrap(dict(fonts, "T")), page: page)
+                let named = try XCTUnwrap(original.namedCFF2()).bytes
+                XCTAssertEqual(try CIDFont.openTypeTable(named), table)
+                XCTAssertNotEqual(named, bytes)
+                if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+                    try named.write(to: URL(fileURLWithPath: dir).appendingPathComponent("cff2-named.otf"))
                 }
-                let repeatEdit = try PDFEditingDocument(data: saved)
-                let lines = try await repeatEdit.bodyRuns(page: 1)
-                try await repeatEdit.replaceBodyText([(XCTUnwrap(lines.first), "BA")])
-                let next = await repeatEdit.data
-                XCTAssertEqual(try PDFReadingSnapshot(data: next).text(1).text, "BA")
-                XCTAssertEqual(try program(next).glyphs.map { $0.id.value }, [2, 1])
             }
+            let raster = try quartz(saved)
+            XCTAssertGreaterThan(raster.filter { $0 != 0 }.count, 1000, kind)
+            XCTAssertEqual(raster[(66 * 320 + 25) * 4 + 3], reversed ? 255 : 0, kind)
+            XCTAssertEqual(raster[(66 * 320 + 73) * 4 + 3], reversed ? 0 : 255, kind)
+            let repeatEdit = try PDFEditingDocument(data: saved)
+            let lines = try await repeatEdit.bodyRuns(page: 1)
+            try await repeatEdit.replaceBodyText([(XCTUnwrap(lines.first), "BA")])
+            let next = await repeatEdit.data
+            XCTAssertEqual(try PDFReadingSnapshot(data: next).text(1).text, "BA")
+            XCTAssertEqual(try program(next).glyphs.map { $0.id.value }, reversed ? [1, 2] : [2, 1])
+            XCTAssertEqual(try quartz(next)[(66 * 320 + 25) * 4 + 3], reversed ? 0 : 255, kind)
             let tile = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 320, height: 240))
             func intensity(_ x: Int, _ y: Int) -> UInt8 {
                 var pixel = [UInt8](repeating: 0, count: 4)
@@ -2610,16 +2628,6 @@ final class ProgramTests: XCTestCase {
                 return try XCTUnwrap(PDFCore.name(XCTUnwrap(child), "Subtype"))
             }
             return try XCTUnwrap(PDFCore.name(font, "Subtype"))
-        }
-        func quartz(_ data: Data) throws -> Data {
-            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
-            let context = try XCTUnwrap(CGContext(data: nil, width: 320, height: 240, bitsPerComponent: 8,
-                bytesPerRow: 1280, space: CGColorSpaceCreateDeviceRGB(),
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-            context.scaleBy(x: 4, y: 4)
-            context.translateBy(x: -8, y: -10)
-            context.drawPDFPage(try XCTUnwrap(doc.page(at: 1)))
-            return Data(bytes: context.data!, count: 1280 * 240)
         }
         let reference = try await pixels(sample("reference", bytes))
         let quartzReference = try quartz(sample("reference", bytes, reversed: true))

@@ -16,6 +16,7 @@ final class PageFont {
     private var cff2 = false
     private(set) var indexedSimpleCFF = false
     private(set) var simpleCFF2: Data?
+    private(set) var compositeCFF2: Data?
     private var cffIDs: [UInt16: UInt16]?
     private(set) var indexedCount: Int?
     private(set) var cidMap: Data?
@@ -326,6 +327,7 @@ final class PageFont {
             if let container, cff.data.first == 2 {
                 cff2 = true
                 if simple { simpleCFF2 = container }
+                else { indexedCount = cff.indexedCount }
                 bytes = container
             } else {
                 (bytes, cffIDs) = try cff.unpack(simple: simple, container: container)
@@ -369,9 +371,10 @@ final class PageFont {
                 throw PDFUnsupported("CIDToGIDMap")
             }
         }
+        if cff2 && !simple { compositeCFF2 = bytes }
         if indexedCount != nil {
             if cidMap == nil {
-                repairIndexedDescendant = name(font, "Subtype") == "CIDFontType2"
+                repairIndexedDescendant = cff2 || name(font, "Subtype") == "CIDFontType2"
             } else if name(root, "Encoding") == "Identity-H", let info = dict(font, "CIDSystemInfo") {
                 repairIndexedDescendant = string(info, "Registry", limit: 256) == "Adobe"
                     && string(info, "Ordering", limit: 256) == "Identity" && (try? integer(info, "Supplement")) == 0

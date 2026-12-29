@@ -75,6 +75,7 @@ struct CIDFont {
         cff.maxpCount = glyphs
         if version == 2 {
             try cff.validateCFF2(glyphs: require(glyphs, "CFF2 maxp"))
+            cff.indexedCount = glyphs
         } else if indexed {
             // A TrueType PDF binding selects by cmap or GID, even when
             // the embedded OpenType outlines use a CID-keyed CFF charset.

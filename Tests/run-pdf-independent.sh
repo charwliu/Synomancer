@@ -505,7 +505,8 @@ simple = cff2_files[0]
 objects = json.loads(subprocess.check_output(["qpdf", "--json", str(simple)]))["qpdf"][1]
 binding = objects["obj:3 0 R"]["value"]["/Resources"]["/Font"]["/T"]
 ref = objects["obj:" + binding]["value"]["/FontDescriptor"]["/FontFile3"]
-named = subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(simple)])
+static_simple = subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(simple)])
+named = (Path(sys.argv[1]) / "cff2-named.otf").read_bytes()
 def sfnt_tables(blob):
     def integer(i, n=4):
         return int.from_bytes(blob[i:i+n], "big")
@@ -517,11 +518,35 @@ assert old[b"head"][:8] == new[b"head"][:8] and old[b"head"][12:] == new[b"head"
 for tag in old.keys() - {b"head", b"post"}:
     assert old[tag] == new[tag], tag
 assert sum(int.from_bytes(named[i:i+4], "big") for i in range(0, len(named), 4)) % (1 << 32) == 0xb1b0afba
+def verify_instance(blob):
+    tables = sfnt_tables(blob)
+    assert b"CFF " in tables and b"CFF2" not in tables and b"fvar" not in tables
+    assert tables[b"CFF "][0] == 1
+    for tag in (b"OS/2", b"hhea", b"hmtx", b"maxp", b"cmap", b"name"):
+        assert tables[tag] == old[tag], tag
+    assert sum(int.from_bytes(blob[i:i+4], "big") for i in range(0, len(blob), 4)) % (1 << 32) == 0xb1b0afba
+verify_instance(static_simple)
+for path in cff2_files[1:]:
+    tree = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))["qpdf"][1]
+    binding = tree["obj:3 0 R"]["value"]["/Resources"]["/Font"]["/T"]
+    child = tree["obj:" + binding]["value"]["/DescendantFonts"][0]
+    assert child["/Subtype"] == "/CIDFontType0" and "/CIDToGIDMap" not in child
+    number = child["/FontDescriptor"]["/FontFile3"].split()[0]
+    verify_instance(subprocess.check_output(["qpdf", "--show-object=" + number, "--filtered-stream-data", str(path)]))
+def cff2_output(tool, path):
+    output = ["-"] if tool[0] == "pdftotext" else []
+    result = subprocess.run([*tool, str(path), *output], check=True, capture_output=True)
+    assert not result.stderr, (path, result.stderr)
+    return result.stdout
 if shutil.which("pdftoppm"):
-    ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(simple)])
+    raster = ["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320"]
+    ppm = cff2_output(raster, simple)
     magic, size, depth, samples = ppm.split(b"\n", 3)
     assert (magic, size, depth) == (b"P6", b"320 240", b"255")
     assert samples[3 * (66 * 320 + 25)] == 255 and samples[3 * (66 * 320 + 73)] == 0
+    assert cff2_output(raster, cff2_files[1]) == ppm
+    swapped = cff2_output(raster, cff2_files[2]).split(b"\n", 3)[3]
+    assert swapped[3 * (66 * 320 + 25)] == 0 and swapped[3 * (66 * 320 + 73)] == 255
     print("Verified named CFF2 triangle and rectangle with Poppler")
 
 alias = Path(sys.argv[1]) / "cff2-alias.pdf"
@@ -532,11 +557,11 @@ assert face["/Encoding"]["/Differences"] == [65, "/B", "/A", 67, "/A", 90, "/Un#
 assert face["/Encoding"]["/Custom"] == "/Keep" and face["/ToUnicode"] == "11 0 R", face
 assert objects["obj:12 0 R"]["value"][2] == "/uni0041"
 ref = face["/FontDescriptor"]["/FontFile3"]
-assert subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(alias)]) == named
+assert subprocess.check_output(["qpdf", "--show-object=" + ref.split()[0], "--filtered-stream-data", str(alias)]) == static_simple
 if shutil.which("pdftotext"):
-    assert subprocess.check_output(["pdftotext", str(alias), "-"]).strip() == b"ABX"
+    assert cff2_output(["pdftotext"], alias).strip() == b"ABX"
 if shutil.which("pdftoppm"):
-    alias_ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(alias)])
+    alias_ppm = cff2_output(raster, alias)
     alias_pixels = alias_ppm.split(b"\n", 3)[3]
     for y in range(240):
         row = 3 * 320 * y
@@ -603,7 +628,7 @@ if shutil.which("pdftotext"):
         assert not result.stderr, (path, result.stderr)
     print("Verified indexed OpenType CFF extraction with Poppler")
     for path in cff2_files:
-        text = subprocess.check_output(["pdftotext", str(path), "-"]).strip()
+        text = cff2_output(["pdftotext"], path).strip()
         if text != b"AB":
             raise SystemExit(f"CFF2 extraction failed for {path.name}: {text!r}")
     print("Verified edited CFF2 text with Poppler")
