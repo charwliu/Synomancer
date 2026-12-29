@@ -912,7 +912,22 @@ struct ReaderFileAvailabilityView: View {
                 Text(verbatim: !revision && file.state == .missing ? String(appLocalized: "找不到原件") : file.state.displayName)
                     .foregroundStyle(file.state == .verified ? Color.green : Color.orange)
             }
-            if let path = file.url?.userVisiblePath { Text(verbatim: path).font(.caption).textSelection(.enabled) }
+            if let url = file.url {
+                HStack(alignment: .lastTextBaseline, spacing: 4) {
+                    Text(verbatim: url.userVisiblePath).font(.caption).textSelection(.enabled)
+                    #if os(macOS)
+                    if !revision, url.isFileURL, file.state == .verified || file.state == .changed || file.state == .download {
+                        Button("Show in Finder", systemImage: "arrow.right.circle.fill") {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Show in Finder")
+                    }
+                    #endif
+                }
+            }
         }
     }
 
