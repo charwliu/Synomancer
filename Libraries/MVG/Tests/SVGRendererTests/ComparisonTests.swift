@@ -11206,6 +11206,58 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testFixedStrokeGlyphPairPixels() async throws {
+        for mode in ["stroke-only", "normal", "stroke"] {
+            let attributes = mode == "stroke-only" ? "fill='none' stroke-opacity='.5'" :
+                "fill='blue' opacity='.5' paint-order='\(mode)'"
+            let drawing = try scene("""
+            <svg width="96" height="96">
+            <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>
+              <glyph unicode="A" d="M0 0H6V6H0Z"/></font></defs>
+            <text x="13" y="25.5" font-family="Boxes" font-size="15" transform="scale(2)"
+                  vector-effect="non-scaling-stroke" stroke="lime" stroke-width="4" \(attributes)>AA</text>
+            </svg>
+            """)
+            let pixels = try await compare(drawing, label: "fixed glyph pair \(mode)")
+            // Each 18px square has a 4px device-space pen despite scale(2).
+            var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+            for left in [26, 35] {
+                for y in 31..<53 {
+                    for x in (left - 2)..<(left + 20) {
+                        let i = (y * 96 + x) * 4
+                        let rim = !(35..<49).contains(y) || !((left + 2)..<(left + 16)).contains(x)
+                        if mode == "stroke-only" {
+                            guard rim else { continue }
+                            // Solid paint stores .5 as 128/255 before source-over.
+                            let dst = Int(expected[i + 3])
+                            let alpha = UInt8(128 + (dst * 127 + 127) / 255)
+                            expected[i + 1] = alpha
+                            expected[i + 3] = alpha
+                        } else {
+                            let inside = (33..<51).contains(y) && (left..<(left + 18)).contains(x)
+                            let blue = mode == "stroke" ? inside : !rim
+                            expected[i + 1] = blue ? 0 : 128
+                            expected[i + 2] = blue ? 128 : 0
+                            expected[i + 3] = 128
+                        }
+                    }
+                }
+            }
+            XCTAssertEqual(pixels.count, expected.count)
+            XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 }, mode)
+            if mode == "stroke-only" {
+                let rectangles = try scene("""
+                <svg width="96" height="96" fill="none" stroke="lime" stroke-width="4" stroke-opacity=".5">
+                  <rect x="26" y="33" width="18" height="18"/>
+                  <rect x="35" y="33" width="18" height="18"/>
+                </svg>
+                """)
+                let control = try await compare(rectangles, label: "independent stroke pair")
+                XCTAssertTrue(control == pixels)
+            }
+        }
+    }
+
     func testStrokeFirstGlyphPairPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96">

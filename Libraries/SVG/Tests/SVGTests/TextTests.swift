@@ -838,6 +838,29 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testFixedStrokeGlyphBoundaries() throws {
+        let body = """
+        <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>
+          <glyph unicode="A" d="M0 0H6V6H0Z"/><glyph unicode=" " horiz-adv-x="1"/></font></defs>
+        <text x="13" y="25.5" font-family="Boxes" font-size="15" transform="scale(2)"
+              vector-effect="non-scaling-stroke" stroke="lime" stroke-width="4" fill="blue">A A</text>
+        """
+        for order in ["normal", "stroke"] {
+            let source = body.replacingOccurrences(of: "<text ", with: "<text paint-order='\(order)' ")
+            let parts = layouts(try scene(source))
+            XCTAssertEqual(parts.count, 1)
+            let layout = try XCTUnwrap(parts.first)
+            XCTAssertEqual(layout.strokeBeforeFill, order == "stroke")
+            let strokes = try XCTUnwrap(layout.fixedGlyphStrokes)
+            XCTAssertEqual(strokes.ends, [5, 5, 10])
+            let starts = strokes.path.compactMap { element -> Point2D? in
+                if case .move(let point) = element { return point }
+                return nil
+            }
+            XCTAssertEqual(starts, [.init(x: 13, y: 25.5), .init(x: 19, y: 25.5)])
+        }
+    }
+
     func testStrokeFirstGlyphPair() throws {
         let body = """
         <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>

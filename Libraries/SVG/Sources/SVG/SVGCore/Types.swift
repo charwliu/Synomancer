@@ -116,6 +116,8 @@ public struct SVGTextLayout: Sendable {
     var decorationSpacing: [Double] = []
     /// Keep both paints on the same shaped glyph when stroke precedes fill.
     @_spi(MVG) public internal(set) var strokeBeforeFill = false
+    /// User-space pen paths in run order. Bitmap and empty glyphs repeat the preceding end.
+    @_spi(MVG) public internal(set) var fixedGlyphStrokes: (path: [PathElement2D], ends: [Int])?
     /// Object bounds of the positioned glyph cells in local user space.
     var cellBounds: Rect2D?
     /// @brief 包含字符覆盖范围、簇与光标映射的文本绘制对象。

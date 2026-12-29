@@ -139,21 +139,48 @@ private final class Builder {
                 // SVG 1.1 §10.8: finish each glyph before painting its neighbour.
                 // Keep shaped positions and the original group around both paints.
                 let blob = layout.text
-                if paint.fill != nil, paint.stroke != nil {
-                    let passes: [GraphicsCore.Paint]
-                    if layout.strokeBeforeFill {
+                let fixed = layout.fixedGlyphStrokes
+                if paint.stroke != nil, paint.fill != nil || fixed != nil {
+                    let world = try fixed == nil ? Affine2D.identity : parent.compose(r.transform)
+                    var offset = 0, ordinal = 0
+                    var passes: [GraphicsCore.Paint]
+                    if let fixed, paint.fill == nil {
+                        guard !fixed.path.isEmpty else { continue }
+                        passes = [paint]
+                    } else if layout.strokeBeforeFill || fixed != nil {
                         passes = [try GraphicsCore.Paint(fill: nil, stroke: paint.stroke, style: paint.style),
                                   try GraphicsCore.Paint(fill: paint.fill, rule: paint.rule)]
+                        if !layout.strokeBeforeFill { passes.reverse() }
                     } else {
                         passes = [paint]
                     }
                     for run in blob.runs {
                         for glyph in run.glyphs {
-                            let single = try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: [glyph],
-                                                      orientation: run.orientation, runToUser: run.runToUser)
-                            let text = try TextBlob(drawingOnly: [single], fonts: blob.fonts)
-                            for pass in passes { try r.draw(text: text, paint: pass) }
+                            try Task.checkCancellation()
+                            var text: TextBlob?
+                            if paint.fill != nil {
+                                let single = try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: [glyph],
+                                                          orientation: run.orientation, runToUser: run.runToUser)
+                                text = try TextBlob(drawingOnly: [single], fonts: blob.fonts)
+                            }
+                            for pass in passes {
+                                if let fixed, pass.stroke != nil {
+                                    guard fixed.ends.indices.contains(ordinal) else { throw MVGError.invalidState }
+                                    let end = fixed.ends[ordinal]
+                                    guard offset <= end, end <= fixed.path.count else { throw MVGError.invalidState }
+                                    if offset < end {
+                                        try r.draw(path: Array(fixed.path[offset..<end]), paint: pass, userToPen: world)
+                                    }
+                                    offset = end
+                                    ordinal += 1
+                                } else if let text {
+                                    try r.draw(text: text, paint: pass)
+                                }
+                            }
                         }
+                    }
+                    if let fixed, ordinal != fixed.ends.count || offset != fixed.path.count {
+                        throw MVGError.invalidState
                     }
                 } else {
                     try r.draw(text: blob, paint: paint)

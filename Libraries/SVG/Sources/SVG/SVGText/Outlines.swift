@@ -99,11 +99,12 @@ extension SceneBuilder {
      * @brief 提取文本绘制对象中所有字形在用户空间中的组合轮廓路径（用于命中测试、包围盒或裁剪路径）。
      *
      * @param blob 已定位的文本绘制对象。
-     * @return 用户空间测量路径及可选的非缩放描边路径，后者排除位图字形的占位矩形。
+     * @return 用户空间测量路径及可选的非缩放描边路径，后者排除位图字形的占位矩形。每个字形记录其描边路径的结束下标。
      * @throws SVGError 当访问配额、像素预算或路径段数超出限制时抛出。
      */
     func outlines(_ blob: TextBlob, vectorOnly: Bool, fixed: Bool) throws
-        -> (path: [PathElement2D], vectors: [PathElement2D]?) {
+        -> (path: [PathElement2D], vectors: [PathElement2D]?, strokeEnds: [Int]) {
+        var strokeEnds: [Int] = []
         var vectors: [PathElement2D]?
         var path: [PathElement2D] = []
         for run in blob.runs {
@@ -135,9 +136,10 @@ extension SceneBuilder {
                 let start = path.count
                 path.append(contentsOf: outline.map { $0.mapped(t) })
                 if vectors != nil, outlineIsVector { vectors?.append(contentsOf: path[start...]) }
+                if fixed && !vectorOnly { strokeEnds.append(vectors?.count ?? path.count) }
             }
         }
-        return (path, vectors)
+        return (path, vectors, strokeEnds)
     }
 }
 

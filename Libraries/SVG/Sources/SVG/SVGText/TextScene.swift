@@ -21,6 +21,7 @@ private struct TextInk {
     let layout: SVGTextLayout
     let path: [PathElement2D]
     let fixedStroke: [PathElement2D]?
+    let strokeEnds: [Int]
     let measure: PathMeasure
     let objectBounds: Rect2D
     let warp: TextWarp?
@@ -475,7 +476,7 @@ extension SceneBuilder {
             if !visible || output.useGeometry != nil { continue }
             visibleInkBounds = try visibleInkBounds.map { try $0.union(measure.bounds) } ?? measure.bounds
             let drawing = TextInk(part: part, layout: layout, path: path, fixedStroke: fixed ? (ink.vectors ?? path) : nil,
-                                  measure: measure,
+                                  strokeEnds: ink.strokeEnds, measure: measure,
                                   objectBounds: cells ?? measure.bounds, warp: warp)
             if patternOwners.isEmpty && !reordered {
                 try emit(drawing)
@@ -564,7 +565,8 @@ extension SceneBuilder {
                             previous: groupIndex == nil ? previous : [:], bands: &bands)
         if groupIndex != nil { bands = [:] }
         if let paint {
-            try drawTextPaint(ink.layout, path: ink.path, fixedStroke: ink.fixedStroke, measure: ink.measure,
+            try drawTextPaint(ink.layout, path: ink.path, fixedStroke: ink.fixedStroke,
+                              strokeEnds: ink.strokeEnds, measure: ink.measure,
                               paint: paint, style: part.style,
                               patterns: patterns, space: space, world: world, warped: ink.warp != nil)
         }
@@ -583,7 +585,7 @@ extension SceneBuilder {
     }
 
     private func drawTextPaint(_ layout: SVGTextLayout, path: [PathElement2D], fixedStroke: [PathElement2D]?,
-                               measure: PathMeasure, paint: Paint,
+                               strokeEnds: [Int], measure: PathMeasure, paint: Paint,
                                style: CSSComputedStyle, patterns: [String: PaintBinding], space: EffectSpace,
                                world: Affine2D, warped: Bool) throws {
         func command(_ paint: Paint) -> SVGCommand {
@@ -591,8 +593,17 @@ extension SceneBuilder {
         }
         let order = style["paint-order"].flatMap { CSSSyntax.svgPaintOrder($0.tokens) } ?? ["fill", "stroke", "markers"]
         let tiled = patterns.values.contains { if case .tile = $0 { return true }; return false }
+        let strokeFirst = order.first(where: { $0 != "markers" }) == "stroke"
+        if !tiled, let fixedStroke, paint.stroke != nil, strokeEnds.count > 1 {
+            // Preserve the complete layout for selection, but composite each outline separately.
+            var ordered = layout
+            ordered.fixedGlyphStrokes = (fixedStroke, strokeEnds)
+            ordered.strokeBeforeFill = strokeFirst
+            output.commands.append(.glyphs(ordered, paint: paint))
+            return
+        }
         if !tiled && (fixedStroke == nil || paint.stroke == nil) {
-            if order.first(where: { $0 != "markers" }) != "stroke" {
+            if !strokeFirst {
                 output.commands.append(command(paint))
                 return
             }
