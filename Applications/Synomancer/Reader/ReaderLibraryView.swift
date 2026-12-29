@@ -367,6 +367,7 @@ struct ReaderLibraryView: View {
     @State private var showsLibraryInspector = false
     @State private var previousShelf: Shelf = .all
     @State private var inspectedBookID: String?
+    @State private var revealAfterTrash: String?
     @State private var inspectorSection: BookInspectorSection = .details
     @State private var workspaceWidth: CGFloat = 0
     @State private var showsReadingNavigation = false
@@ -861,6 +862,7 @@ struct ReaderLibraryView: View {
         libraryAlerts
         .onChange(of: filter) { previous, current in
             selectedBooks.removeAll()
+            revealAfterTrash = nil
             if current != .para {
                 paraRequest = .init(member: nil)
                 paraOrigin = nil
@@ -1087,6 +1089,7 @@ struct ReaderLibraryView: View {
         tabs.reconcileNotes(with: [:])
         tabState = tabs
         inspectedBookID = nil
+        revealAfterTrash = nil
         editingDetails = nil
         inspectorSection = .details
         showsLibraryInspector = false
@@ -1996,9 +1999,23 @@ struct ReaderLibraryView: View {
         }
     }
 
-    @ViewBuilder
     private var booksView: some View {
-        let books = visibleBooks
+        let list = visibleList
+        return ScrollViewReader { proxy in
+            bookShelf(list.books)
+                .onChange(of: list.ids) { _, ids in
+                    // Wait for the new shelf order. A nil anchor scrolls only as far as needed.
+                    guard let target = revealAfterTrash else { return }
+                    revealAfterTrash = nil
+                    guard ids.contains(target), inspectedBookID == target,
+                          selectingBooks ? selectedBooks.contains(target) : showsLibraryInspector else { return }
+                    proxy.scrollTo(target)
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func bookShelf(_ books: [ReaderBook]) -> some View {
         if books.isEmpty {
             ContentUnavailableView {
                 Label(query.isEmpty && formatFilter.isEmpty && !downloadedOnly ? "No Books" : "No Matching Books",
@@ -2013,7 +2030,7 @@ struct ReaderLibraryView: View {
         } else if thumbnails {
             ReaderShelfGrid {
                 ForEach(books) { book in
-                    reorderable(book) { shelfCard(book) }
+                    reorderable(book) { shelfCard(book) }.id(book.id)
                 }
             }
         } else if let collectionID = activeCollection {
@@ -2034,6 +2051,7 @@ struct ReaderLibraryView: View {
                         .frame(minHeight: 44)
                         .contentShape(.rect)
                         .collectionDropTarget(for: book.id) { handleLibraryDrop($0, onto: book.id) }
+                        .id(book.id)
                         Divider()
                     }
                 }
@@ -2632,6 +2650,7 @@ struct ReaderLibraryView: View {
                   filter == shelf, inspectedBookID == inspected, selectedBooks == selected else { return }
             let next = list.neighbor(afterRemoving: removed)
             inspectedBookID = next
+            revealAfterTrash = next
             if selectingBooks && !selected.isDisjoint(with: removed) {
                 selectedBooks.subtract(removed)
                 if selectedBooks.isEmpty, let next { selectedBooks.insert(next) }

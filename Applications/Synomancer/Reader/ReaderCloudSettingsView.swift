@@ -758,17 +758,25 @@ struct ReaderFileAvailabilityView: View {
     @State private var work: Task<Void, Never>?
     @State private var issue: String?
 
+    private var showsSummary: Bool {
+        inline && report?.ready == true && issue == nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Group {
-                if report?.original.state == .changed {
-                    Text("原书文件已更新")
-                } else {
-                    Text("核验与定位文件")
+            if showsSummary, let report {
+                fileSummary(report.original, revision: false)
+            } else {
+                Group {
+                    if report?.original.state == .changed {
+                        Text("原书文件已更新")
+                    } else {
+                        Text("核验与定位文件")
+                    }
                 }
+                .font(inline ? .headline : .title2.bold())
             }
-            .font(inline ? .headline : .title2.bold())
-            if let report {
+            if let report, !showsSummary {
                 if inline {
                     fileDetails(report)
                 } else {
@@ -784,7 +792,9 @@ struct ReaderFileAvailabilityView: View {
                 if work != nil { ProgressView().controlSize(.small); Text("待核验…") }
                 else {
                     Button("刷新") { run { try await refresh() } }
-                    Button("查找授权目录") { run { try await refresh(search: true) } }
+                    if !showsSummary {
+                        Button("查找授权目录") { run { try await refresh(search: true) } }
+                    }
                 }
                 if !inline {
                     Spacer()
@@ -878,7 +888,7 @@ struct ReaderFileAvailabilityView: View {
         inline ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout())
     }
 
-    private func fileRow(_ file: Report.File, revision: Bool, report: Report) -> some View {
+    private func fileSummary(_ file: Report.File, revision: Bool) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(revision ? "所选修订" : "原件").font(.headline)
@@ -887,6 +897,12 @@ struct ReaderFileAvailabilityView: View {
                     .foregroundStyle(file.state == .verified ? Color.green : Color.orange)
             }
             if let path = file.url?.userVisiblePath { Text(verbatim: path).font(.caption).textSelection(.enabled) }
+        }
+    }
+
+    private func fileRow(_ file: Report.File, revision: Bool, report: Report) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            fileSummary(file, revision: revision)
             actionLayout {
                 if file.state != .pending {
                     Button(revision ? "定位修订…" : "定位原件…") {
