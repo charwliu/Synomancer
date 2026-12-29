@@ -541,8 +541,8 @@ struct GeneratedAppearance {
             for i in stride(from: 0, to: quads.count, by: 4) {
                 let a = quads[i], b = quads[i + 1], c = quads[i + 2], d = quads[i + 3]
                 // Readers use both perimeter order and paired, parallel edges.
-                let dx = b.x - a.x, dy = b.y - a.y
-                let paired = dx * (d.x - c.x) + dy * (d.y - c.y) > 0
+                let paired = try PDFMarkupQuad.paired(GraphicsCG.point(a), GraphicsCG.point(b),
+                                                       GraphicsCG.point(c), GraphicsCG.point(d))
                 let lower = paired ? (c, d) : (a, b)
                 let upper = paired ? (a, b) : (d, c)
                 if kind == "Highlight" {

@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import GraphicsCore
+import GraphicsCoreCG
 
 extension PDFReadingDocument {
     /// Look up the text under each markup's QuadPoints, not the whole Rect
@@ -19,13 +21,13 @@ extension PDFReadingDocument {
         let geometry = try PageGeometry(source)
         let page = try text(number, displayWidth: displayWidth)
         struct Sample {
-            let point: CGPoint
+            let point: Point2D
             let index: Int
         }
         var samples = [Sample]()
         for (index, cluster) in page.clusters.enumerated() {
             for q in cluster.quads where q.visible {
-                let center = CGPoint(x: (q.topLeft.x + q.bottomRight.x) / 2, y: (q.topLeft.y + q.bottomRight.y) / 2)
+                let center = Point2D(x: (q.topLeft.x + q.bottomRight.x) / 2, y: (q.topLeft.y + q.bottomRight.y) / 2)
                 samples.append(Sample(point: center, index: index))
             }
         }
@@ -38,21 +40,22 @@ extension PDFReadingDocument {
             try Task.checkCancellation()
             var item: Dict?
             guard CGPDFArrayGetDictionary(array, slot, &item), let item else { continue }
-            let boxes = markupBoxes(item, geometry: geometry)
-            budget -= boxes.count
+            let quads = markupQuads(item, geometry: geometry)
+            budget -= quads.count
             guard budget > 0 else { break }
             var hits = Set<Int>()
-            for box in boxes {
+            for quad in quads {
+                let box = quad.bounds
                 var low = 0, high = samples.count
                 while low < high {
                     let mid = (low + high) / 2
-                    if samples[mid].point.y < box.minY { low = mid + 1 } else { high = mid }
+                    if samples[mid].point.y < box.origin.y { low = mid + 1 } else { high = mid }
                 }
                 for sample in samples[low...] {
-                    if sample.point.y > box.maxY { break }
+                    if sample.point.y > box.origin.y + box.size.height { break }
                     budget -= 1
                     if budget < 0 { return (result, ranges) }
-                    if box.contains(sample.point) { hits.insert(sample.index) }
+                    if quad.contains(sample.point) { hits.insert(sample.index) }
                 }
             }
             var excerpt = ""
@@ -84,18 +87,52 @@ extension PDFReadingDocument {
     }
 }
 
-// The enclosing Rect of wrapped text can include large unmarked areas.
-func markupBoxes(_ item: Dict, geometry: PageGeometry) -> [CGRect] {
+/// A convex text markup region. Vertices follow the perimeter with a consistent
+/// winding so overlapping regions stay selectable under the nonzero fill rule.
+public struct PDFMarkupQuad: Sendable, Equatable {
+    public let vertices: [Point2D]
+    public let bounds: Rect2D
+
+    private static func cross(_ a: Point2D, _ b: Point2D, _ p: Point2D) -> Double {
+        (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+    }
+
+    // In paired-edge order B and D are on the same side of AC.
+    static func paired(_ a: Point2D, _ b: Point2D, _ c: Point2D, _ d: Point2D) -> Bool {
+        cross(a, c, b).sign == cross(a, c, d).sign
+    }
+
+    init?(_ a: Point2D, _ b: Point2D, _ c: Point2D, _ d: Point2D) {
+        let paired = Self.paired(a, b, c, d)
+        var v = paired ? [a, b, d, c] : [a, b, c, d]
+        if Self.cross(a, b, v[2]) < 0 { v.swapAt(1, 3) }
+        for i in 0..<4 {
+            let area = Self.cross(v[i], v[(i + 1) % 4], v[(i + 2) % 4])
+            guard area.isFinite, area > 0 else { return nil }
+        }
+        let x = min(a.x, b.x, c.x, d.x), y = min(a.y, b.y, c.y, d.y)
+        bounds = Rect2D(origin: .init(x: x, y: y),
+                        size: .init(width: max(a.x, b.x, c.x, d.x) - x, height: max(a.y, b.y, c.y, d.y) - y))
+        vertices = v
+    }
+
+    public func contains(_ point: Point2D) -> Bool {
+        guard point.x >= bounds.origin.x, point.x <= bounds.origin.x + bounds.size.width,
+              point.y >= bounds.origin.y, point.y <= bounds.origin.y + bounds.size.height else { return false }
+        for i in 0..<4 where Self.cross(vertices[i], vertices[(i + 1) % 4], point) < 0 { return false }
+        return true
+    }
+}
+
+func markupQuads(_ item: Dict, geometry: PageGeometry) -> [PDFMarkupQuad] {
     guard let points = list(item, "QuadPoints") else { return [] }
     let count = CGPDFArrayGetCount(points)
     guard count > 0, count <= 65536, count.isMultiple(of: 8),
           let values = try? numbers(points, count) else { return [] }
-    return stride(from: 0, to: count, by: 8).compactMap { start in
-        var box = CGRect.null
-        for i in stride(from: start, to: start + 8, by: 2) {
-            let point = CGPoint(x: values[i], y: values[i + 1]).applying(geometry.userToPage)
-            box = box.union(CGRect(origin: point, size: .zero))
-        }
-        return box.isEmpty ? nil : box
+    func point(_ i: Int) throws -> Point2D {
+        try GraphicsCG.point(CGPoint(x: values[i], y: values[i + 1]).applying(geometry.userToPage))
+    }
+    return stride(from: 0, to: count, by: 8).compactMap { i in
+        try? PDFMarkupQuad(point(i), point(i + 2), point(i + 4), point(i + 6))
     }
 }

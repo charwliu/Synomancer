@@ -295,6 +295,26 @@ import GraphicsCoreCG
     }
 
     #if !REFERENCE_PDFKIT
+    static func checkMarkupHits() throws {
+        let doc = PDFDocument(data: fixture(rotation: 270))!
+        let page = doc.page(at: 0)!
+        let mark = PDFAnnotation(bounds: CGRect(x: 30, y: 35, width: 100, height: 60), forType: .highlight)
+        let points = [CGPoint(x: 0, y: 20), CGPoint(x: 90, y: 50),
+                      CGPoint(x: 0, y: 10), CGPoint(x: 90, y: 40)]
+        mark.quadrilateralPoints = points.map { NSValue(point: $0) }
+        page.addAnnotation(mark)
+        precondition(page.annotation(at: CGPoint(x: 39, y: 52)) === mark)
+        precondition(page.annotation(at: CGPoint(x: 39, y: 78)) == nil)
+        mark.bounds.origin.y += 15
+        precondition(page.annotation(at: CGPoint(x: 39, y: 52)) == nil)
+        precondition(page.annotation(at: CGPoint(x: 39, y: 67)) === mark)
+        mark.quadrilateralPoints = points.map { NSValue(point: CGPoint(x: $0.x, y: $0.y - 10)) }
+        precondition(page.annotation(at: CGPoint(x: 39, y: 67)) == nil)
+        let saved = PDFDocument(data: try doc.serialized())!
+        precondition(saved.page(at: 0)!.annotation(at: CGPoint(x: 39, y: 57))?.type == "Highlight")
+        precondition(saved.page(at: 0)!.annotation(at: CGPoint(x: 39, y: 67)) == nil)
+    }
+
     static func checkAppearances(in directory: URL) throws {
         let red = PDFInkColor(red: 1, green: 0, blue: 0)
         let blue = PDFInkColor(red: 0, green: 0, blue: 1)
@@ -1813,6 +1833,7 @@ import GraphicsCoreCG
         precondition(line.string == "Alpha beta")
         #if !REFERENCE_PDFKIT
         checkTaggedSelection()
+        try! checkMarkupHits()
         try! checkAppearances(in: output.deletingLastPathComponent())
         try! checkPens(in: output.deletingLastPathComponent())
         try! checkWaves(in: output.deletingLastPathComponent())

@@ -307,9 +307,14 @@ struct AnnotationWriter {
             var points = ""
             var remaining = 65536
             for quad in quads {
-                let p = try quad.points.map(convert)
-                let v = try p.map(pointString)
-                points += "\(v[0]) \(v[1]) \(v[3]) \(v[2]) "
+                let raw = try quad.points.map(convert)
+                let tokens = try raw.map(pointString)
+                points += "\(tokens[0]) \(tokens[1]) \(tokens[3]) \(tokens[2]) "
+                // Retain the original QuadPoints order on disk, but paint along the perimeter.
+                let paired = try PDFMarkupQuad.paired(GraphicsCG.point(raw[0]), GraphicsCG.point(raw[1]),
+                                                       GraphicsCG.point(raw[3]), GraphicsCG.point(raw[2]))
+                let p = paired ? raw : [raw[2], raw[3], raw[1], raw[0]]
+                let v = paired ? tokens : [tokens[2], tokens[3], tokens[1], tokens[0]]
                 switch style {
                 case .highlight:
                     alpha = 0.32

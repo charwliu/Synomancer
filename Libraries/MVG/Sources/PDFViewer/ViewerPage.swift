@@ -2,6 +2,31 @@ import PDFRenderer
 @_spi(PDFRendering) import PDFCore
 import SwiftUI
 
+/// The same local path drives both the pointer target and the selection border.
+struct ViewerAnnotationTarget {
+    let box: CGRect
+    let outline: Path
+
+    init(_ item: PDFReadingAnnotation, factor: CGFloat) {
+        let quads = item.markupQuadrilaterals
+        let frame = quads.isEmpty ? item.bounds : item.markupRegions.reduce(CGRect.null) { $0.union($1) }
+        box = frame
+        outline = Path { path in
+            if quads.isEmpty {
+                path.addRect(CGRect(x: 0, y: 0, width: frame.width * factor, height: frame.height * factor))
+                return
+            }
+            for quad in quads {
+                for (i, vertex) in quad.vertices.enumerated() {
+                    let point = CGPoint(x: (vertex.x - frame.minX) * factor, y: (vertex.y - frame.minY) * factor)
+                    if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                }
+                path.closeSubpath()
+            }
+        }
+    }
+}
+
 enum ViewerTool: String, CaseIterable {
     case scroll = "hand.draw"
     case select = "selection.pin.in.out"
@@ -208,14 +233,8 @@ struct ViewerPage: View {
     }
 
     @ViewBuilder private func hitTarget(_ item: PDFReadingAnnotation) -> some View {
-        let regions = item.markupRegions
-        let box = regions.isEmpty ? item.bounds : regions.reduce(CGRect.null) { $0.union($1) }
-        let outline = Path { path in
-            for region in regions.isEmpty ? [box] : regions {
-                path.addRect(CGRect(x: (region.minX - box.minX) * factor, y: (region.minY - box.minY) * factor,
-                                    width: region.width * factor, height: region.height * factor))
-            }
-        }
+        let geometry = ViewerAnnotationTarget(item, factor: factor)
+        let box = geometry.box, outline = geometry.outline
         let selected = model.active?.0 == page && model.active?.1.id == item.id
         let editable = item.supportsEditing && revision.canEditPages
         #if os(iOS)

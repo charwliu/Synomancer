@@ -6973,6 +6973,61 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(saved.page(at: 0)?.annotations.first?.border?.dashPattern as? [NSNumber], [7, 4])
     }
 
+    @MainActor func testMarkupQuadsDrivePageViewerAndExcerptHits() async throws {
+        for angle in [0, 90, 180, 270] {
+            let source = fixture("BT /F 7 Tf 23 33 Td (A) Tj 0 16 Td (B) Tj ET", rotation: angle,
+                annotation: "/Annots [10 0 R 11 0 R]", baseFont: "Helvetica", extraObjects: [
+                    "<< /Subtype /Square /Rect [20 43 36 55] >>",
+                    "<< /Subtype /Highlight /Rect [17 14 79 59] /QuadPoints [18 40 78 58 18 28 78 46 18 15 48 15 48 23 18 23] >>"
+                ])
+            let doc = try XCTUnwrap(PDFDocument(data: source))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            let reader = try PDFReadingDocument(data: source)
+            let entries = try await reader.annotations(1)
+            let entry = try XCTUnwrap(entries.last)
+            XCTAssertEqual(entry.markupQuadrilaterals.count, 2)
+            let geometry = try PageGeometry(XCTUnwrap(page.pageRef))
+            for (point, expected) in [(CGPoint(x: 25, y: 36), "Highlight"),
+                                      (CGPoint(x: 25, y: 49), "Square"),
+                                      (CGPoint(x: 42, y: 18), "Highlight"),
+                                      (CGPoint(x: 70, y: 32), nil),
+                                      (CGPoint(x: 24, y: 25), nil)] {
+                XCTAssertEqual(page.annotation(at: point)?.type, expected)
+                let p = point.applying(geometry.userToPage)
+                for factor: CGFloat in [0.625, 1, 2.5] {
+                    let target = ViewerAnnotationTarget(entry, factor: factor)
+                    let local = CGPoint(x: (p.x - target.box.minX) * factor, y: (p.y - target.box.minY) * factor)
+                    XCTAssertEqual(target.outline.contains(local), expected == "Highlight")
+                }
+            }
+            let coverage = try await reader.markupCoverage(1, displayWidth: nil, slots: [1])
+            XCTAssertEqual(coverage.excerpts[1], "A")
+            XCTAssertEqual(coverage.ranges[1]?.count, 1)
+        }
+    }
+
+    @MainActor func testMarkupRepaintRetainsPerimeterOrder() async throws {
+        for kind in ["Highlight", "Underline", "StrikeOut", "Squiggly"] {
+            var reference: Data?
+            for points in ["18 40 78 58 18 28 78 46", "18 28 78 46 78 58 18 40"] {
+                let source = fixture("", rotation: 90, annotation: "/Annots [10 0 R]", extraObjects: [
+                    "<< /Subtype /\(kind) /Rect [16 24 80 60] /QuadPoints [\(points)] /C [1 0 0] >>"
+                ])
+                let doc = try XCTUnwrap(PDFDocument(data: source))
+                let mark = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+                mark.color = .blue
+                let saved = try doc.serialized()
+                let reopened = try XCTUnwrap(PDFDocument(data: saved))
+                XCTAssertEqual(reopened.page(at: 0)?.annotations.first?.quadrilateralPoints, mark.quadrilateralPoints)
+                let image = try await PDFMetalDocument(data: saved).pageImage(page: 1, width: 180,
+                    size: CGSize(width: 180, height: 240), annotations: .screen)
+                let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+                if let reference { XCTAssertEqual(pixels, reference, kind) }
+                else { reference = pixels }
+            }
+        }
+    }
+
     @MainActor func testExplicitAnnotationArtworkScreenPrintAndTransfer() async throws {
         func pixels(_ data: Data, printing: Bool = false) async throws -> Data {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 180,

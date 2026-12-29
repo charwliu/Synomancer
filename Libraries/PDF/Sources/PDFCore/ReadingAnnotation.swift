@@ -146,7 +146,14 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     @_spi(PDFRendering) public let signaturePaths: [[CGPoint]]
     @_spi(PDFRendering) public let isHandwrittenSignature: Bool
     @_spi(PDFRendering) public let stampName: String?
-    @_spi(PDFRendering) public let markupRegions: [CGRect]
+    /// Visible page coordinates after applying the crop and rotation.
+    public let markupQuadrilaterals: [PDFMarkupQuad]
+    @_spi(PDFRendering) public var markupRegions: [CGRect] {
+        markupQuadrilaterals.map { region in
+            let b = region.bounds
+            return CGRect(x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.size.height)
+        }
+    }
     @_spi(PDFRendering) public let hasStampAppearance: Bool
     @_spi(PDFRendering) public let stampRotation: Int?
     @_spi(PDFRendering) public let stampColor: PDFInkColor?
@@ -433,7 +440,7 @@ extension PDFReadingDocument {
                     isHandwrittenSignature: signature,
                     stampName: kind == "Stamp" ? name(annotation, "Name") :
                         (signatureInk ? "Signature" : nil),
-                    markupRegions: PDFMarkupStyle(rawValue: kind) == nil ? [] : markupBoxes(annotation, geometry: geometry),
+                    markupQuadrilaterals: PDFMarkupStyle(rawValue: kind) == nil ? [] : markupQuads(annotation, geometry: geometry),
                     hasStampAppearance: kind == "Stamp" && dict(annotation, "AP").flatMap { stream($0, "N") } != nil,
                     stampRotation: try? integer(annotation, "SynomancerDesignRotation"),
                     stampColor: !custom && kind == "Stamp" ? try? PDFInkColor.read(annotation, key: "C") : nil,

@@ -217,7 +217,7 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 | --- | --- |
 | FreeText 与引出线 | `color` 对应底色，`fontColor` 对应文字，引线颜色取样式的 `border`。保留字号、字体名、对齐、旋转、透明度、虚线与二点或三点引线。只改字体或颜色不能清空 `/CL`。整体替换样式时明确是否含引线，移除引线保留正文框。缺字体时保留原字体名和字号。正文编辑、便笺与 FreeText 独立分派 |
 | 形状与线 | 复用 [PDFAnnotationStroke](Sources/PDFCore/Border.swift) 和 [PDFAnnotationHatch](Sources/PDFCore/AnnotationHatch.swift)。闭合形状支持图案及其 0、45、90、135 度方向，独立于批注旋转。区分保持原填充、清除、设色。隐藏描边写零宽并保留恢复宽度。云线保留强度 0 至 2 和内缩量。矩形与椭圆互换采用一次原位编辑，保留标识、评论与图案。线段和折线的首尾端点分别设置，允许双向箭头 |
-| 便笺与文字标记 | 便笺字号 6 至 48 点，字重与图标、弹窗、打开状态分别保存。历史高亮的同行等高与消缝仅用于显示。命中和选择边框按各组四点处理，不能误选跨行包围框内的其他批注。左侧段落聚合不合并文件中的批注对象 |
+| 便笺与文字标记 | 便笺字号 6 至 48 点，字重与图标、弹窗、打开状态分别保存。历史高亮的同行等高与消缝仅用于显示。`PDFPage.annotation(at:)`、查看器的命中与选择边框、摘录和文字范围均使用每组四点围成的区域。支持平行边配对和沿周边排列两种顺序。重绘保留原始顶点顺序，跨行空白和倾斜边界外的点击继续查找下层批注。左侧段落聚合不合并文件中的批注对象 |
 | 图章与签名 | 标准章、图片章及带时间的矢量章保留放置时的内容，重开或旋转不能重新取当前时间。签名仅在 Stamp 或 Ink 上识别，沿用 `isSignatureAnnotation`。新建写 `/SynoSignType 1`，兼容两类的 `/SignType 1`、Stamp 的 `/ReaddleSignType 1` 与 `/Name /Signature`、Ink 的 `/SynomancerSignature 1`。不凭图片或文字外观推断。只有导入外观时仍须能识别签名，只读分类 `isHandwrittenSignature` 与可重建的 `signature` 数据分开。普通图章旋转与签名换色分别走已有动作，保留透明蒙版与共享资源 |
 | 笔迹 | 沿用分笔、线宽、透明度和虚线，保留原有变宽笔迹。压力数据缺失时不得伪造采样或把轮廓重绘成等宽折线。只支持外观保留时，面板只开放能保真的操作 |
 
@@ -255,6 +255,8 @@ func addCallout(to page: PDFPage) throws {
 - `appearance == nil` 表示没有显式覆盖，优先保留未修改的原外观。`.automatic` 明确要求按属性生成。显式图片或矢量外观优先于自动外观，修改作者、日期等元数据不触发重绘。
 - `validate()` 检查子类型与属性组合、数值、几何及资源。保存和生成外观时也必须校验。`regenerateAppearance()` 可主动刷新，常规编辑按需刷新。失败时保留上一次有效外观并向调用方报告错误。
 - 通过现有批注快照与编辑动作生成外观，MVG 显示、打印与 PDF 保存读取相同结果。避免引入第二套绘制器、撤销记录或保存逻辑。
+
+`PDFReadingAnnotation.markupQuadrilaterals` 返回可见页坐标下的 `[PDFMarkupQuad]`。每组 `vertices` 包含四个按相同绕向排列的 `Point2D`，`bounds` 为 `Rect2D`，可通过 `contains(_:)` 判断点是否在四边形内。兼容接口 `PDFAnnotation.quadrilateralPoints` 仍相对于批注左下角。
 
 以 PDF 用户坐标保存几何，在编辑与绘制边界转换一次。沿用 [编辑动作](Sources/PDFCore/Editing.swift) 和 [批注快照](Sources/PDFCore/AnnotationSnapshot.swift) 的外观生成能力。原样保存未经修改的外部 `/AP`。改变外观后生成标准 `/AP /N`，让其他阅读器也能显示。只有标准字段无法表达的可编辑信息才使用项目扩展键。无法无损重建的外观应保留原件并明确报告编辑限制。
 

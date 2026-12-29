@@ -575,7 +575,23 @@ public final class PDFAnnotation: NSObject, NSCopying {
     /// Top left, top right, bottom left, bottom right in annotation-local coordinates.
     public var underlineStyle: PDFUnderlineStyle?
     fileprivate var originalUnderline: PDFUnderlineStyle?
-    public var quadrilateralPoints: [NSValue]?
+    public var quadrilateralPoints: [NSValue]? {
+        didSet { localQuads = nil }
+    }
+    private var localQuads: [PDFMarkupQuad]?
+
+    fileprivate func hit(_ point: CGPoint) -> Bool {
+        guard type != "Popup", layerVisible, shouldDisplay, bounds.contains(point) else { return false }
+        guard markupStyle != nil, quadrilateralPoints != nil else { return true }
+        if localQuads == nil {
+            guard let points = try? markupPoints(relative: true).map(GraphicsCG.point) else { return false }
+            localQuads = stride(from: 0, to: points.count, by: 4).compactMap { i in
+                PDFMarkupQuad(points[i], points[i + 1], points[i + 2], points[i + 3])
+            }
+        }
+        let local = Point2D(x: point.x - bounds.minX, y: point.y - bounds.minY)
+        return localQuads?.contains { $0.contains(local) } == true
+    }
     /// Stroke coordinates are local to the annotation's lower-left corner.
     public private(set) var paths: [PDFAnnotationPath]?
     private var originalPaths: [CGPath]?
@@ -798,7 +814,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         #endif
     }
 
-    private func markupPoints() throws -> [CGPoint] {
+    private func markupPoints(relative: Bool = false) throws -> [CGPoint] {
         guard let quadrilateralPoints else {
             return [CGPoint(x: bounds.minX, y: bounds.maxY), CGPoint(x: bounds.maxX, y: bounds.maxY),
                     CGPoint(x: bounds.minX, y: bounds.minY), CGPoint(x: bounds.maxX, y: bounds.minY)]
@@ -814,7 +830,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
             let point = value.cgPointValue
             #endif
             guard point.x.isFinite, point.y.isFinite else { throw PDFUnsupported("annotation point") }
-            return CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y)
+            return relative ? point : CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y)
         }
     }
 
@@ -1508,7 +1524,7 @@ extension PDFPage {
     }
 
     public func annotation(at point: CGPoint) -> PDFAnnotation? {
-        annotations.last { $0.type != "Popup" && $0.layerVisible && $0.shouldDisplay && $0.bounds.contains(point) }
+        annotations.last { $0.hit(point) }
     }
 
     public func addAnnotation(_ annotation: PDFAnnotation) {

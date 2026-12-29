@@ -37,7 +37,7 @@ public struct PDFUnderlineStyle: Equatable, Sendable {
     // Both PDF perimeter order and the common paired-edge order occur in imported QuadPoints.
     func path(_ first: Point2D, _ second: Point2D, _ third: Point2D, _ fourth: Point2D,
               remaining: inout Int) throws -> String {
-        let paired = (second.x - first.x) * (fourth.x - third.x) + (second.y - first.y) * (fourth.y - third.y) > 0
+        let paired = PDFMarkupQuad.paired(first, second, third, fourth)
         return try path(from: paired ? third : first, to: paired ? fourth : second,
                         upper: paired ? first : fourth, remaining: &remaining)
     }
