@@ -460,7 +460,17 @@ package final class PDFObjectStore {
         changeBytes += bytes.count
     }
 
-    package func export() throws -> Data {
+    // Never overwrite an existing object in place. It may also be referenced
+    // by an unrelated dictionary in the document graph.
+    package func replacingInfo(_ updates: [String: Data], removing keys: Set<String>) throws -> Data {
+        var fields = try trailer["Info"].map { try dictionary($0) } ?? [:]
+        for key in keys { fields.removeValue(forKey: key) }
+        let ref = try allocate()
+        try replace(ref, with: Self.encode(fields, replacing: updates))
+        return try export(info: ref)
+    }
+
+    package func export(info: PDFObjectReference? = nil) throws -> Data {
         if changes.isEmpty { return source }
         guard source.count + changeBytes <= (1 << 30) - (2 << 20) else { throw PDFObjectError.limit }
         var result = source
@@ -501,7 +511,9 @@ package final class PDFObjectStore {
             result.append(Data("\(xref)trailer\n<< /Size \(next) /Prev \(previous)".utf8))
         }
         for key in ["Root", "Info", "ID"] {
-            if let value = trailer[key] {
+            if key == "Info", let info {
+                result.append(Data(" /Info \(info.token)".utf8))
+            } else if let value = trailer[key] {
                 result.append(Data(" /\(key) ".utf8))
                 result.append(value.raw)
             }

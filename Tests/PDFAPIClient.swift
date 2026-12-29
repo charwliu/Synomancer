@@ -43,6 +43,80 @@ import PDFCore
         return Data(bytes: context.data!, count: 960 * 240)
     }
 
+    static func checkAttributes(_ url: URL, verify: Bool) {
+        let created = Date(timeIntervalSince1970: 1234567890)
+        let modified = Date(timeIntervalSince1970: 1734567890)
+        let words = ["one, two", "中文", "space here"]
+        let attributes: [AnyHashable: Any] = [
+            PDFDocumentAttribute.titleAttribute: "阅读 (1) 📚",
+            PDFDocumentAttribute.authorAttribute: "Ada 陈",
+            PDFDocumentAttribute.subjectAttribute: "Subject",
+            PDFDocumentAttribute.creatorAttribute: "Creator",
+            PDFDocumentAttribute.producerAttribute: "Producer",
+            PDFDocumentAttribute.creationDateAttribute: created,
+            PDFDocumentAttribute.modificationDateAttribute: modified,
+            PDFDocumentAttribute.keywordsAttribute: words
+        ]
+        if !verify {
+            let doc = PDFDocument(data: fixture(rotation: 0))!
+            doc.documentAttributes = attributes
+            let page = doc.page(at: 0)!
+            let note = PDFAnnotation(bounds: CGRect(x: 30, y: 40, width: 22, height: 18),
+                                     forType: .square, withProperties: nil)
+            note.contents = "Check"
+            page.addAnnotation(note)
+            precondition(doc.write(to: url))
+            #if REFERENCE_PDFKIT
+            // On a fixture without /Info the SDK generates a Producer-only
+            // dictionary on first save. Exercise its existing-file writer.
+            let again = PDFDocument(url: url)!
+            again.documentAttributes = attributes
+            precondition(again.write(to: url))
+            #endif
+        }
+        let doc = PDFDocument(url: url)!
+        let info = doc.documentAttributes!
+        precondition(info[PDFDocumentAttribute.titleAttribute] as? String == "阅读 (1) 📚")
+        precondition(info["Author"] as? String == "Ada 陈")
+        precondition(info[PDFDocumentAttribute.subjectAttribute] as? String == "Subject")
+        precondition(info[PDFDocumentAttribute.creatorAttribute] as? String == "Creator")
+        precondition(info[PDFDocumentAttribute.producerAttribute] as? String == "Producer")
+        precondition(info[PDFDocumentAttribute.creationDateAttribute] as? Date == created)
+        precondition(info[PDFDocumentAttribute.modificationDateAttribute] as? Date == modified)
+        precondition(info[PDFDocumentAttribute.keywordsAttribute] as? [String] == words)
+        precondition(doc.page(at: 0)?.annotations.first?.contents == "Check")
+        #if !REFERENCE_PDFKIT
+        doc.documentAttributes?[PDFDocumentAttribute.titleAttribute] = "Updated"
+        doc.documentAttributes?.removeValue(forKey: "Author")
+        doc.exchangePage(at: 0, withPageAt: 1)
+        doc.page(at: 1)?.rotation = 90
+        let saved = PDFDocument(data: doc.dataRepresentation()!)!
+        precondition(saved.documentAttributes?["Author"] == nil && saved.documentAttributes?["Title"] as? String == "Updated")
+        precondition(saved.page(at: 1)?.rotation == 90 && saved.page(at: 1)?.annotations.first?.contents == "Check")
+        saved.documentAttributes = nil
+        let cleared = PDFDocument(data: saved.dataRepresentation()!)!
+        precondition(cleared.documentAttributes?.isEmpty == true)
+        let blank = PDFDocument()
+        blank.documentAttributes = attributes
+        blank.insert(PDFPage(), at: 0)
+        precondition(PDFDocument(data: blank.dataRepresentation()!)?.documentAttributes?["Keywords"] as? [String] == words)
+        var custom = fixture()
+        let marker = custom.range(of: Data("/Root 1 0 R".utf8), options: .backwards)!
+        custom.insert(contentsOf: Data(" /Info << /Vendor (Keep) /Keywords (red, blue) >>".utf8), at: marker.upperBound)
+        let vendor = PDFDocument(data: custom)!
+        precondition(vendor.documentAttributes?["Keywords"] as? [String] == ["red", "blue"])
+        vendor.documentAttributes?["Title"] = "New title"
+        let updated = PDFDocument(data: vendor.dataRepresentation()!)!
+        var item: CGPDFStringRef?
+        precondition(CGPDFDictionaryGetString(updated.documentRef!.info!, "Vendor", &item))
+        precondition(CGPDFStringCopyTextString(item!) as String? == "Keep")
+        let before = try! Data(contentsOf: url)
+        doc.documentAttributes = ["CreationDate": "invalid"]
+        precondition(!doc.write(to: url))
+        precondition((try! Data(contentsOf: url)) == before)
+        #endif
+    }
+
     static func checkNewDocument(_ url: URL, verify: Bool) {
         let box = CGRect(x: 0, y: 0, width: 321, height: 500)
         #if !REFERENCE_PDFKIT
@@ -675,6 +749,10 @@ import PDFCore
         }
         if args.contains("--stamp") {
             checkStamp(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
+            return
+        }
+        if args.contains("--attributes") {
+            checkAttributes(output, verify: args.contains("--verify"))
             return
         }
         if args.contains("--new") {

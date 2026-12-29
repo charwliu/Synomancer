@@ -13,6 +13,18 @@ public final class PDFDocument {
     private var root: PDFOutline?
     private var loadedOutline = false
     private var replacedOutline = false
+    private var pendingAttributes: [AnyHashable: Any]?
+
+    public var documentAttributes: [AnyHashable: Any]? {
+        get {
+            guard !isLocked else { return nil }
+            return pendingAttributes ?? PDFInfo.read(documentRef)
+        }
+        set {
+            guard allowsDocumentChanges else { return }
+            pendingAttributes = newValue ?? [:]
+        }
+    }
 
     public var outlineRoot: PDFOutline? {
         get {
@@ -230,6 +242,7 @@ public final class PDFDocument {
         guard (0..<pageCount).contains(index) else { return }
         if pageCount == 1 {
             guard standalone == nil, allowsDocumentChanges, !Task.isCancelled else { return }
+            if pendingAttributes == nil { pendingAttributes = PDFInfo.read(documentRef) }
             pages[0]?.document = nil
             pages.removeAll()
             root?.owner = nil
@@ -423,11 +436,13 @@ public final class PDFDocument {
         }
         let outlineChanged = try replacedOutline || root?.changed(in: self) == true
         let source = try WidgetDraft.adding(to: self.source, pages: livePages)
-        if edits.isEmpty && added.isEmpty && !outlineChanged { return source }
+        if edits.isEmpty && added.isEmpty && !outlineChanged && pendingAttributes == nil { return source }
         guard allowsDocumentChanges, edits.count <= 4096 else { throw PDFReadOnly() }
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
         let marked = try added.isEmpty ? base : PDFEditingDocument.snapshotting(base, removing: [:], adding: added)
-        return try outlineChanged ? PDFEditingDocument.savingOutline(root, in: self, data: marked) : marked
+        let outlined = try outlineChanged ? PDFEditingDocument.savingOutline(root, in: self, data: marked) : marked
+        guard let pendingAttributes else { return outlined }
+        return try PDFInfo.write(pendingAttributes, to: outlined)
     }
 
     @discardableResult public func write(to url: URL) -> Bool {
