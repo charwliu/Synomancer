@@ -14,6 +14,7 @@ import subprocess
 import tarfile
 import tempfile
 import urllib.request
+import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / ".build"
@@ -135,8 +136,9 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
+    "text-altglyph-01-b": "smile and frown alternates and SS ligature advance",
     "text-intro-01-t": "seven multilingual lines in logical and visual order",
-    "text-intro-04-t": "raw Yiddish glyph positions",
+    "text-intro-04-t": "seven multilingual lines in logical and visual order",
     "text-intro-02-b": "RTL anchor and logical clusters in normal and override order",
     "text-intro-05-t": "RTL edge and raw Amiri glyph positions",
     "text-intro-09-b": "RTL anchor and logical clusters in normal and override order",
@@ -162,8 +164,9 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "text-text-11-t": "four cardinal rotations against explicit matrices",
     "text-intro-01-t": "seven lines replayed with the active fonts",
-    "text-intro-04-t": "direct HarfBuzz Yiddish mark replay",
+    "text-intro-04-t": "seven lines and Yiddish marks replayed with the active fonts",
     "text-intro-02-b": "RTL edge against explicit midpoint",
     "text-intro-05-t": "RTL midpoint and direct HarfBuzz Arabic mark replay",
     "text-intro-09-b": "RTL edge against explicit midpoint",
@@ -324,13 +327,44 @@ def uses_amiri_fallback(clusters):
                               "amiri-regular" in c["names"] for c in body)
 
 
-def acceptance_rows(rows, lines, folder):
-    """Keep the PNG measurement separate from the seven-line W3C criterion."""
+def review_text(folder, rows):
+    """Bind manual passCriteria findings to the exact output inspected.
+
+    The archive is pinned. A changed render invalidates the review, even if
+    the PNG metrics improve. Never infer compliance from a new pixel dump.
+    """
+    notes = json.loads(Path(__file__).with_name("w3c-svg11-text-criteria.json").read_text())
+    by_name = {r["name"]: r for r in rows}
+    evidence = {}
+    for name, note in notes.items():
+        row = by_name[name]
+        source = ET.parse(folder / "fixtures" / "svg" / name)
+        criterion, = source.findall(".//{http://www.w3.org/2000/02/svg/testsuite/description/}passCriteria")
+        text = " ".join(" ".join(criterion.itertext()).split())
+        data = (folder / "font-trace" / (name + ".rgba")).read_bytes()
+        trace = json.loads((folder / "font-trace" / (name + ".json")).read_text())
+        if not text or not trace or row["status"] not in ("match", "difference"):
+            raise ValueError(f"Incomplete text review: {name}")
+        digest = hashlib.sha256(data).hexdigest()
+        reviewed = digest in note["reviewedRGBA"]
+        evidence[name] = dict(passCriteria=text, category=note["category"], review=note["review"],
+                              rgbaSHA256=digest, pngStatus=row["status"],
+                              faces=sorted({c["names"][0] for c in trace if c["names"]}),
+                              verdict=note["verdict"] if reviewed else "changed")
+    (folder / "text-criteria.json").write_text(json.dumps(evidence, indent=2, ensure_ascii=False))
+    print("text passCriteria", Counter(item["verdict"] for item in evidence.values()))
+    return evidence
+
+
+def acceptance_rows(rows, lines, folder, reviews=None):
+    """Keep the PNG measurement separate from the W3C criteria."""
     if sum(line.rstrip().endswith("W3C_LANGUAGE_LINES 7") for line in lines) != 1:
         raise ValueError("Missing or duplicate multilingual rendering check")
     accepted = []
     for row in rows:
-        if row["name"] == LANGUAGE_CASE:
+        if reviews and reviews.get(row["name"], {}).get("verdict") == "pass":
+            accepted.append(dict(row, pngStatus=row["status"], status="pass", criterion="passCriteria"))
+        elif row["name"] == LANGUAGE_CASE:
             if row["status"] not in ("match", "difference"):
                 raise ValueError("Multilingual text did not render")
             accepted.append(dict(row, pngStatus=row["status"], status="pass", criterion="seven-lines"))
@@ -364,17 +398,23 @@ def report(folder, cases, rows, *, lines, requested=False):
     print("ignored", [r["name"] for r in ignored])
     rows = [r for r in rows if r["name"] not in IGNORED]
     print("metal PNG", Counter(r["status"] for r in rows))
-    accepted = acceptance_rows(rows, lines, folder)
-    (folder / "acceptance.json").write_text(json.dumps(accepted, indent=2))
-    print("W3C accepted", sum(r["status"] in ("pass", "match") for r in accepted), "of", len(accepted))
-    rows = [r for r in accepted if r["status"] != "pass"]
     baseline = json.loads(Path(__file__).with_name("w3c-svg11-baseline.json").read_text())
     if requested:
         for name in sorted(REQUESTED_MATCHES):
             if name in baseline["difference"]:
                 baseline["difference"].remove(name)
                 baseline["match"].append(name)
+    # Preserve the original PNG gate independently of manual acceptance.
     failures = check_baseline(cases, rows, baseline)
+    if failures:
+        raise SystemExit(f"W3C PNG regressions: {failures}")
+    reviews = review_text(folder, rows) if requested else {}
+    accepted = acceptance_rows(rows, lines, folder, reviews)
+    (folder / "acceptance.json").write_text(json.dumps(accepted, indent=2))
+    print("W3C accepted", sum(r["status"] in ("pass", "match") for r in accepted), "of", len(accepted))
+    rows = [r for r in accepted if r["status"] != "pass"]
+    failures.extend((name, "passCriteria", "reviewed", "changed")
+                    for name, item in reviews.items() if item["verdict"] == "changed")
     failures.extend((row["name"], "webkit-amiri", "pass", row["status"])
                     for row in rows if row.get("criterion") == "webkit-amiri")
     evidence = difference_evidence(rows)

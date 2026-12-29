@@ -1,0 +1,155 @@
+{
+  "text-align-02-b.svg": {
+    "category": "outline",
+    "review": "各行 7、−70%、sub/super 的位移方向和 te 复位正确，旧图上下标偏移不同。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "64ae3656aa587afb29c05ad4fe8e9a79c73af37681a0ebc006072cebb7b6ff9b"
+    ]
+  },
+  "text-align-03-b.svg": {
+    "category": "outline",
+    "review": "x=225 对齐首行末尾、次行第二个 d 内部和末行起点。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "103b4253ea59c5775065587b6cb581d31d6f4d234c5792740be7f0292d947d81"
+    ]
+  },
+  "text-align-04-b.svg": {
+    "category": "outline",
+    "review": "起点、跨 tspan 中点、tref 末端和路径末端对齐 x=220。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "e96de306a57739af52ed1d8555bf1c2b4918295eb489b2687bf051817616781c"
+    ]
+  },
+  "text-align-06-b.svg": {
+    "category": "font",
+    "review": "四列依次向右、左、左、右偏移再复位，Arial 竖向推进量不同。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "8459ecab9d0c8ecb5eda10b7daf926f10dc22cacdd890a8d6ca6333ed6143a38"
+    ]
+  },
+  "text-altglyph-01-b.svg": {
+    "category": "outline",
+    "review": "粉色 HAPPY 笑弧、绿色 SAD 皱眉、蓝色 SASSY 的 SS 共用一条横笔，连字推进 45。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "0a31f26268a1cb287aba6caad0b68f3a5eb46c3390431023c873c6508c092818"
+    ]
+  },
+  "text-deco-01-b.svg": {
+    "category": "outline",
+    "review": "四行依次无装饰、删除线、下划线、蓝底绿边下划线，different 为黄底绿边。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "f9e42d7a5a342689064a58b84e3f7a8239c4c25ea7d499c80e64519b63a8585a"
+    ]
+  },
+  "text-fonts-01-t.svg": {
+    "category": "font",
+    "review": "六行末尾均可见画像两个字，虚构字体列表也渲染出末行。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "15d431537cf1ff465266660bd36350f5cd9b780d2fea8ead277263b44291a707",
+      "4f668e915d4e6f14137938a9c7add3529d89bd1d1a3612ad4885099f4f67bc9d"
+    ]
+  },
+  "text-intro-02-b.svg": {
+    "category": "font",
+    "review": "三行按 LTR 覆盖、RTL 覆盖、RTL 正常顺序排列，Arial Unicode MS 字宽不同。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "ca4c1b2571b29f16d6da49d4bfc6a8a6e3db368923ca7b67cda522162dd0b2aa"
+    ]
+  },
+  "text-intro-03-b.svg": {
+    "category": "viewport",
+    "review": "横转与直立方向符合要求，第二列末字基线约 393，超出 360 视口，参考图也截断。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "815cf4d5f6e2831794790b3cc2e153206f98f92592208579ee8ca8ae4259a401"
+    ]
+  },
+  "text-intro-04-t.svg": {
+    "category": "font",
+    "review": "七行完整，逐行与直接塑形对照，希伯来文和意第绪语组合标记可见。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "6ac0a3bcef358808c1ca75e44be77d634fff9c936af84631d4aa93ae8f47db96"
+    ]
+  },
+  "text-intro-09-b.svg": {
+    "category": "outline",
+    "review": "三行覆盖和正常方向均正确，使用文档指定的 SVGHebrew，字形与旧图不同。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "78cc9aaff1e77ac1b1a215061e3141e39acdfa162d637bed07879b1d530ff9b5"
+    ]
+  },
+  "text-path-01-b.svg": {
+    "category": "reference",
+    "review": "粉色 Te 沿法线偏离路径，直线路径起点 212，但条款还明确要求匹配参考图。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "12147f9919044983067be5b79038c8bdab63b140f0551e2b4af2b6e8d905161d"
+    ]
+  },
+  "text-path-02-b.svg": {
+    "category": "outline",
+    "review": "四条路径文字内容和先后正确，两条负偏移靠近起点，两条正偏移沿路径后移。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "1422173910bf618d5f8ae6bbc42726e3163c7ee885fd89b3cacb77b2824f37be"
+    ]
+  },
+  "text-spacing-01-b.svg": {
+    "category": "units",
+    "review": "实际指定 .3 和 3 用户单位，字号 8 时条款写的 .3em 和 3em 分别为 2.4 和 24。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "55af4f8a23fb6f1cf6232cf059082aa3b80ba389f5ed9f1079832836fa5356d3"
+    ]
+  },
+  "text-text-01-b.svg": {
+    "category": "outline",
+    "review": "自然长度允许浮动，后三对宽 65，默认与 spacing 相同，末对同时缩放字形。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "557c13e217ff9e7bb82b51945c623467a5f46e4a8b047cbf4cbc93346da3514e"
+    ]
+  },
+  "text-text-03-b.svg": {
+    "category": "outline",
+    "review": "FreeSerif 常规、斜体、粗体、粗斜体和蓝色下划线、粉色删除线均可见。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "420afc098d3ea55bba26a351444bc010aa8d87a382b63276090c99c6a0f581f8"
+    ]
+  },
+  "text-text-08-b.svg": {
+    "category": "font",
+    "review": "四行分别为不透明、填充半透明、描边半透明、整体半透明，Verdana 轮廓不同。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "283e5e392cbcacecdcae877ccff5247d8bcb681efc448dec5f0488a60ef73be4"
+    ]
+  },
+  "text-text-11-t.svg": {
+    "category": "font",
+    "review": "四个正交角度与放射文字均可见，允许使用不同的 sans-serif 字体。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "d5c5cd757c317033028082a50294922fa2bdd0e46221bb8cd703c1861f6f893c"
+    ]
+  },
+  "text-tspan-01-b.svg": {
+    "category": "outline",
+    "review": "not 和 are 为粗绿，are 上移、a peach! 下移，末行逐字隔开且 fuzzy 换行。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "9970363eaed97fcda41c45c1142ec1432a73b2a92a00d959ebe34291a0f094bf"
+    ]
+  }
+}

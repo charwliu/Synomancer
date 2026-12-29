@@ -32,3 +32,50 @@ class W3CEvidenceTests(unittest.TestCase):
         for lines in ([], [line, line], [line.replace("align", "another")]):
             with self.assertRaises(ValueError):
                 RUNNER["text_evidence"](lines, cases)
+
+    def test_reviewed_text_requires_unchanged_output_and_official_criteria(self):
+        import hashlib
+        import json
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+
+        name = "text-example.svg"
+        note = dict(category="font", review="Visible", verdict="pass",
+                    reviewedRGBA=[hashlib.sha256(b"rgba").hexdigest()])
+        rows = [dict(name=name, status="difference")]
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "w3c-svg11-text-criteria.json").write_text(json.dumps({name: note}))
+            trace = folder / "font-trace"
+            trace.mkdir()
+            (trace / (name + ".json")).write_text('[{"names":["Example"]}]')
+            pixels = trace / (name + ".rgba")
+            pixels.write_bytes(b"rgba")
+            source = folder / "fixtures/svg" / name
+            source.parent.mkdir(parents=True)
+            source.write_text('<svg xmlns:d="http://www.w3.org/2000/02/svg/testsuite/description/">'
+                              '<d:passCriteria><p>Visible</p></d:passCriteria></svg>')
+            review = RUNNER["review_text"]
+            with patch.dict(review.__globals__, __file__=str(folder / "runner.py")):
+                def accept():
+                    return RUNNER["acceptance_rows"](rows, ["W3C_LANGUAGE_LINES 7"], folder,
+                                                     review(folder, rows))[0]
+                self.assertEqual(accept()["status"], "pass")
+                self.assertEqual(rows[0]["status"], "difference")
+                pixels.write_bytes(b"rgbA")
+                self.assertEqual(accept()["status"], "difference")
+                pixels.write_bytes(b"rgba")
+                source.write_text("<svg/>")
+                with self.assertRaises(ValueError):
+                    accept()
+
+    def test_text_review_scope(self):
+        import json
+        notes = json.loads(Path(__file__).with_name("w3c-svg11-text-criteria.json").read_text())
+        self.assertEqual(len(notes), 19)
+        self.assertEqual({name for name, item in notes.items() if item["verdict"] != "pass"},
+                         {"text-intro-03-b.svg", "text-path-01-b.svg", "text-spacing-01-b.svg"})
+        for item in notes.values():
+            self.assertTrue(item["reviewedRGBA"])
+            for digest in item["reviewedRGBA"]:
+                self.assertRegex(digest, "^[a-f0-9]{64}$")

@@ -2513,7 +2513,15 @@ extension ResvgSuiteTests {
         } else if arabic {
             lines = [80.0, 160, 240].map { ("لماذا لا يتكلمون اللّغة العربية فحسب؟", $0, ["Amiri"]) }
         } else {
-            lines = [("Yiddish: איך קען עסן גלאָז און עס טוט מיר נישט װײ.", 180, hebrew)]
+            lines = [
+                ("Polish: Mogę jeść szkło, i mi nie szkodzi.", 60, hebrew),
+                ("Russian: Я могу есть стекло, это мне не вредит.", 90, hebrew),
+                ("Greek: Μπορώ να φάω σπασμένα γυαλιά χωρίς να πάθω τίποτα.", 120, hebrew),
+                ("Text \"אני יכול לאכול זכוכית וזה לא מזיק לי\" is in Hebrew", 150, hebrew),
+                ("Yiddish: איך קען עסן גלאָז און עס טוט מיר נישט װײ.", 180, hebrew),
+                ("Chinese:我能吞下玻璃而不伤身体。", 210, hebrew),
+                ("Japanese: 私はガラスを食べられます。それは私を傷つけません。", 240, hebrew)
+            ]
         }
         let rows = scene.commands.compactMap { command -> SVGTextLayout? in
             guard case let .glyphs(layout, _) = command,
@@ -2527,11 +2535,11 @@ extension ResvgSuiteTests {
             let range = try TextIndexMap(phrase).range(0..<phrase.unicodeScalars.count, in: .unicodeScalar)
             let fonts = try XCTUnwrap(row.text.fonts as? HBFonts)
             let request = try FontRequest(descriptor: FontDescriptor(families: families),
-                size: arabic ? (y == 160 ? 36 : 30) : 17, style: .normal, language: arabic ? "ar" : nil, script: nil,
+                size: arabic ? (y == 160 ? 36 : 30) : (y == 120 || y == 240 ? 15 : 17), style: .normal, language: arabic ? "ar" : nil, script: nil,
                 features: FontFeatures([:]), orientation: .horizontal)
             let raw = try fonts.shape(range, request: request)
             let glyphs = raw.runs.flatMap(\.glyphs)
-            if !multilingual || y == 215 { XCTAssertTrue(glyphs.contains { $0.advance.x == 0 }) }
+            if arabic || y == 215 || (!multilingual && y == 180) { XCTAssertTrue(glyphs.contains { $0.advance.x == 0 }) }
             let left = arabic ? 460 - glyphs.reduce(0.0) { $0 + $1.advance.x } : 10
             XCTAssertEqual(row.text.runs.flatMap(\.glyphs).map(\.id), glyphs.map(\.id))
             let origins = row.text.runs.flatMap { run in run.glyphs.map { map(run.runToUser, $0.position) } }
@@ -2563,7 +2571,9 @@ extension ResvgSuiteTests {
         } else if name == "text-intro-05-t.svg" {
             regions = try [PixelRegion(x: 3, y: 3, width: 474, height: 280), PixelRegion(x: 228, y: 48, width: 94, height: 209)]
         } else {
-            regions = try [PixelRegion(x: 3, y: 162, width: 474, height: 26), PixelRegion(x: 235, y: 165, width: 48, height: 22)]
+            regions = try [60, 90, 120, 150, 180, 210, 240].map {
+                try PixelRegion(x: 3, y: $0 - 18, width: 474, height: 26)
+            } + [PixelRegion(x: 235, y: 165, width: 48, height: 22)]
         }
         for region in regions {
             let tile = try await renderer.render(compiled, request: RenderRequest(pageToPixels: .identity, region: region))
@@ -2580,7 +2590,7 @@ extension ResvgSuiteTests {
                 if bytes[j] != bgra[i+2] || bytes[j+1] != bgra[i+1] ||
                     bytes[j+2] != bgra[i] || bytes[j+3] != bgra[i+3] { rgba += 1 }
             }
-            if multilingual && region.width == 474 {
+            if region.width == 474 && region.height == 26 {
                 XCTAssertTrue(stride(from: 3, to: bgra.count, by: 4).contains { bgra[$0] > 0 },
                               "Empty text line at baseline \(region.y + 18)")
             }
@@ -2622,6 +2632,15 @@ extension ResvgSuiteTests {
                         glyph: glyph.id.value, x: origin.x, y: origin.y, dx: glyph.advance.x, dy: glyph.advance.y))
                 }
             }
+        }
+        if name == "text-altglyph-01-b.svg" {
+            // HappySad uses an 8-unit em at 60 px. SS is one six-unit glyph.
+            let happy = samples.filter { $0.y == 190 }
+            let lower = samples.filter { $0.y == 270 }
+            XCTAssertEqual(happy.map(\.x), [140, 177.5, 215, 252.5, 290])
+            XCTAssertEqual(lower.map(\.x), [50, 87.5, 125, 280, 317.5, 355, 400])
+            XCTAssertEqual(lower.first { $0.x == 355 }?.dx, 45)
+            XCTAssertNotEqual(lower.first?.glyph, lower.first { $0.x == 280 }?.glyph)
         }
         if name == "text-text-03-b.svg" {
             // First glyph of each independently positioned string in the test body.
@@ -2741,6 +2760,11 @@ extension ResvgSuiteTests {
                 XCTAssertEqual(listed.first?.x, 20)
                 XCTAssertEqual(generic.first?.x, 40)
                 XCTAssertEqual(listed.count, generic.count)
+                for line in [listed, generic] {
+                    let suffix = line.suffix(2).map(\.glyph)
+                    XCTAssertEqual(Set(suffix).count, 2, "Distinct 画像 glyphs")
+                    XCTAssertFalse(suffix.contains(0))
+                }
                 let (file, family, latin) = try XCTUnwrap(named[y])
                 if suite.localFaces?.contains(file) == true {
                     let fonts = try HBFonts(files: suite.fonts)
@@ -2882,6 +2906,20 @@ extension ResvgSuiteTests {
 
     private func positioningControl(_ data: Data, name: String, suite: W3CSelection) throws -> Data? {
         switch name {
+        case "text-text-11-t.svg":
+            var xml = String(decoding: data, as: UTF8.self)
+            // Multiply the four authored transforms analytically. The fan
+            // remains in the full-page comparison as an unchanged control.
+            for (source, matrix) in [
+                ("rotate(90) translate(120 -100)", "0 1 -1 0 100 120"),
+                ("rotate(-90) translate(-120 140)", "0 -1 1 0 140 120"),
+                ("rotate(180) translate(-120 -250)", "-1 0 0 -1 120 250"),
+                ("rotate(360) translate(120 230)", "1 0 0 1 120 230")
+            ] {
+                XCTAssertTrue(xml.contains(source))
+                xml = xml.replacingOccurrences(of: source, with: "matrix(\(matrix))")
+            }
+            return Data(xml.utf8)
         case "text-intro-02-b.svg", "text-intro-05-t.svg", "text-intro-09-b.svg":
             // Anchor at the midpoint using the fixed test fonts' advance sums.
             // Keep the same direction and shaping for both renderings.
@@ -3309,6 +3347,10 @@ extension ResvgSuiteTests {
             }
             let result = try compare(bytes, reference: reference, name: name, backend: "metal", filterAlphaProbes: [])
             let pixels = reference.data!.assumingMemoryBound(to: UInt8.self)
+            if name.hasPrefix("text-") {
+                let output = suite.root.deletingLastPathComponent().appendingPathComponent("font-trace")
+                try Data(bytes).write(to: output.appendingPathComponent(name + ".rgba"))
+            }
             if let directory = ProcessInfo.processInfo.environment["MVG_W3C_PIXELS"] {
                 let root = URL(fileURLWithPath: directory, isDirectory: true)
                 let stem = URL(fileURLWithPath: name).lastPathComponent
