@@ -6815,8 +6815,17 @@ actor ReaderLibrary {
             transfer: replacingOriginal ? preview.transfer : nil)
     }
 
+    func locateOriginal(in directory: ReaderImportSource, for report: ReaderBookFolder.Availability) async throws {
+        guard let name = report.originalFilename, !name.contains("/") else { throw ReaderBookFolder.Failure.fileUnavailable }
+        let file = try ReaderBookFolder.file(name, in: directory.url)
+        try ReaderBookFolder.validateFile(file)
+        let source = ReaderImportSource(file, folderAccess: directory)
+        try await locateFile(source, for: report, revision: false, category: nil)
+    }
+
+    // A nil category only permits rebinding in place, never publishing a copy.
     func locateFile(_ source: ReaderImportSource, for report: ReaderBookFolder.Availability,
-                    revision: Bool, category: String) async throws {
+                    revision: Bool, category: String?) async throws {
         let book = report.book
         try checkTarget(book, partition: report.partition)
         guard let expected = try expectedFile(book, revision: revision) else { throw ReaderFailure.cloudFileNotReady }
@@ -6843,7 +6852,7 @@ actor ReaderLibrary {
         if let inside, let root = inside.url, let relative = try ReaderBookFolder.relativePath(of: source.url, in: root, siblingInbox: inside.siblingInbox) {
             path = relative
         } else {
-            guard try !location.id.isEmpty || store().inboxEnabled() else { throw ReaderBookFolder.Failure.unavailable }
+            guard category != nil, try !location.id.isEmpty || store().inboxEnabled() else { throw ReaderBookFolder.Failure.unavailable }
             path = try publishInbox(stage, in: folder.access.url, useInbox: location.id.isEmpty && !revision,
                                           revisions: revision, siblingInbox: folder.siblingInbox, name: revision ? expected.identity.fingerprint + "." + expected.format.rawValue : source.url.lastPathComponent,
                                           format: expected.format, fingerprint: actual.0, size: actual.1, operation: UUID()) { _ in }

@@ -42470,7 +42470,27 @@ struct ReaderLibraryTests {
         try wrong.write(to: moved)
         let changed = try await inspect()
         precondition(changed.original.state == .changed && changed.original.bindingKey == found.original.bindingKey)
-        print("PASS inspector author, missing, wrong hash, ambiguity, nested relocation, restart and changed original")
+        precondition(changed.originalFilename == "Renamed.pdf")
+        let sameName = shelf.appending(path: "Renamed.pdf")
+        try wrong.write(to: sameName)
+        do {
+            try await library.locateOriginal(in: ReaderImportSource(shelf), for: changed)
+            preconditionFailure("Folder picker accepted a same-name file with a different hash")
+        } catch ReaderBookFolder.Failure.fileChanged {}
+        let external = root.appending(path: "Renamed.pdf")
+        try fm.copyItem(at: outside, to: external)
+        do {
+            try await library.locateOriginal(in: ReaderImportSource(root), for: changed)
+            preconditionFailure("Folder picker imported a copy from outside the library")
+        } catch ReaderBookFolder.Failure.unavailable {}
+        try fm.removeItem(at: sameName)
+        try fm.copyItem(at: outside, to: sameName)
+        try await library.locateOriginal(in: ReaderImportSource(shelf), for: changed)
+        let rebound = try await inspect()
+        precondition(rebound.ready && rebound.originalFilename == changed.originalFilename)
+        precondition(rebound.original.url?.standardizedFileURL.path == sameName.standardizedFileURL.path)
+        precondition(fm.fileExists(atPath: moved.path) && fm.fileExists(atPath: external.path))
+        print("PASS inspector author, missing, wrong hash, ambiguity, relocation, restart and folder-only rebinding")
     }
 
     private static func checkExternalChanges(in root: URL) async throws {

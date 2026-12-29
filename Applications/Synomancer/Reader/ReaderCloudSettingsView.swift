@@ -767,8 +767,10 @@ struct ReaderFileAvailabilityView: View {
     @State private var category = ""
     @State private var revision = false
     @State private var selecting = false
-    #if os(macOS)
+    @State private var selectingDirectory = false
     @State private var locateDirectory: URL?
+    #if os(iOS)
+    @State private var locateAccess: ReaderImportSource?
     #endif
     @State private var work: Task<Void, Never>?
     @State private var issue: String?
@@ -847,7 +849,7 @@ struct ReaderFileAvailabilityView: View {
                     recordPicker(selection, compact: false).fixedSize(horizontal: true, vertical: false)
                     recordPicker(selection, compact: true)
                 }
-                .frame(maxWidth: .infinity)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 if selection.wrappedValue == .revisions, let report, report.book.format == .pdf {
                     ReaderPDFVersionsView(report: report, account: account, refreshID: versionRefresh,
                                           opened: openOriginal, selectRevision: { selectPDFRevision($0, report: report) },
@@ -875,19 +877,24 @@ struct ReaderFileAvailabilityView: View {
         }
         .onChange(of: cloud.libraryRevision) { if !inline { dismiss() } }
         .onDisappear { work?.cancel() }
-        .fileImporter(isPresented: $selecting, allowedContentTypes: ReaderFormat.allCases.map(\.contentType)) { result in
+        .fileImporter(isPresented: $selecting, allowedContentTypes: selectingDirectory ? [.folder] : ReaderFormat.allCases.map(\.contentType)) { result in
             guard let report else { return }
             do {
                 let source = ReaderImportSource(try result.get())
                 run {
-                    try await ReaderLibrary.shared.locateFile(source, for: report, revision: revision, category: category)
+                    if selectingDirectory {
+                        try await ReaderLibrary.shared.locateOriginal(in: source, for: report)
+                    } else {
+                        try await ReaderLibrary.shared.locateFile(source, for: report, revision: revision, category: category)
+                    }
                     try await refresh()
                     NotificationCenter.default.post(name: .readerLibraryChanged, object: nil)
                 }
             } catch { issue = error.localizedDescription }
         }
-        #if os(macOS)
         .fileDialogDefaultDirectory(locateDirectory)
+        #if os(iOS)
+        .onChange(of: selecting) { if !selecting { locateAccess = nil } }
         #endif
     }
 
@@ -963,11 +970,11 @@ struct ReaderFileAvailabilityView: View {
         #endif
     }
 
-    #if os(macOS)
-    private static func existingDirectory(for file: URL?) -> URL? {
+    private static func existingDirectory(for file: URL?, within root: URL? = nil) -> URL? {
         guard let file, file.isFileURL else { return nil }
         var directory = file.deletingLastPathComponent()
         while directory.path != "/" {
+            if let root, !directory.pathComponents.starts(with: root.pathComponents) { break }
             if (try? directory.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true,
                FileManager.default.isReadableFile(atPath: directory.path) {
                 return directory
@@ -978,13 +985,39 @@ struct ReaderFileAvailabilityView: View {
         }
         return nil
     }
+
+    #if os(iOS)
+    private func savedReference(_ file: Report.File) -> ReaderBookFolder.Reference? {
+        file.bindingKey.flatMap { try? ReaderBookFolder.Reference(key: $0) }
+    }
+
+    private func originalPath(_ file: Report.File) -> String? {
+        if let url = file.url { return url.userVisiblePath }
+        // A disconnected folder can still have a saved relative path. Display only.
+        guard let ref = savedReference(file) else { return report?.book.pdfImportName }
+        guard !ref.location.isEmpty, let folder = report?.locations.first(where: { $0.id == ref.location }) else { return ref.path }
+        return folder.displayName + "/" + ref.path
+    }
+
+    private func prepareFilesPicker(_ file: Report.File?) {
+        locateDirectory = nil
+        locateAccess = nil
+        guard let file, let ref = savedReference(file),
+              let folder = report?.locations.first(where: { $0.id == ref.location }),
+              let root = ref.path.hasPrefix("Inbox/") ? folder.siblingInbox ?? folder.url : folder.url else { return }
+        locateAccess = ReaderImportSource(root)
+        locateDirectory = Self.existingDirectory(for: file.url, within: root)
+    }
     #endif
 
     private func locateButton(revision: Bool) -> some View {
         Button(revision ? "定位修订…" : "定位原件…", systemImage: "folder.fill") {
             self.revision = revision
+            selectingDirectory = false
             #if os(macOS)
             locateDirectory = Self.existingDirectory(for: revision ? report?.revision?.url : report?.original.url)
+            #else
+            prepareFilesPicker(revision ? report?.revision : report?.original)
             #endif
             selecting = true
         }
@@ -1046,14 +1079,23 @@ struct ReaderFileAvailabilityView: View {
                     locateOriginalIcon
                 }
             }
+            #if os(iOS)
+            if !revision, file.state != .verified, let path = originalPath(file) {
+                Text(verbatim: path)
+                    .font(.caption)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let url = file.url {
+                ReaderBookFilePath(url: url, state: file.state)
+            }
+            #else
             if let url = file.url {
                 HStack(alignment: .lastTextBaseline, spacing: 4) {
                     ReaderBookFilePath(url: url, state: file.state)
-                    #if os(macOS)
                     if showsLocateIcon(file, revision: revision) { locateOriginalIcon }
-                    #endif
                 }
             }
+            #endif
         }
     }
 
@@ -1061,8 +1103,23 @@ struct ReaderFileAvailabilityView: View {
         VStack(alignment: .leading, spacing: 6) {
             fileSummary(file, revision: revision)
             actionLayout {
+                #if os(iOS)
+                if !revision, file.state != .verified, file.state != .pending, report.originalFilename != nil {
+                    Button("选择所在文件夹…", systemImage: "folder") {
+                        selectingDirectory = true
+                        prepareFilesPicker(file)
+                        selecting = true
+                    }
+                    .disabled(report.locations.isEmpty)
+                    Text("在已授权的书库目录中选择文件夹，按原文件名核验，不复制文件。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                #endif
                 if file.state != .pending, !showsLocateIcon(file, revision: revision) {
-                    locateButton(revision: revision).labelStyle(.titleOnly)
+                    locateButton(revision: revision)
+                        #if os(macOS)
+                        .labelStyle(.titleOnly)
+                        #endif
                 }
                 if file.state == .changed, file.bindingKey != nil, file.url != nil {
                     Button("预览变化文件…") {

@@ -176,6 +176,13 @@ enum ReaderBookFolder {
         let original: File
         let revision: File?
         let locations: [Location]
+        var originalFilename: String? {
+            if let key = original.bindingKey, let ref = try? Reference(key: key) {
+                return ref.path.split(separator: "/").last.map(String.init)
+            }
+            return book.pdfImportName
+        }
+
         var ready: Bool { original.state == .verified && (revision == nil || revision?.state == .verified) }
     }
 
