@@ -8533,6 +8533,12 @@ struct ReaderLibraryTests {
     }
 
     private static func checkPDFLabelSelection(sample: URL?) throws {
+        let sampleText = "A𠀀😀e\u{301}" as NSString
+        precondition(ReaderAIPDFCitation.validTextRanges([0..<1, 1..<3, 3..<5, 5..<6, 6..<7], in: sampleText))
+        for invalid in [0..<2, 2..<3, 3..<4, 4..<5, 5..<8, -1..<1, 7..<7] {
+            precondition(!ReaderAIPDFCitation.validTextRanges([0..<1, invalid], in: sampleText))
+        }
+
         let data = NSMutableData()
         let consumer = try expect(CGDataConsumer(data: data))
         var paper = CGRect(x: 0, y: 0, width: 400, height: 240)

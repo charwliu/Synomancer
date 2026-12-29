@@ -805,12 +805,10 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     private func observeSpreadLayers(_ host: CALayer?) {
         guard host !== spreadHost else { return }
         spreadHost = host
-        spreadObservation = host?.observe(\.sublayers) { [weak self] _, _ in
-            if Thread.isMainThread {
-                MainActor.assumeIsolated { self?.alignSpreads() }
-            } else {
-                Task { @MainActor [weak self] in self?.alignSpreads() }
-            }
+        let align: @MainActor @Sendable () -> Void = { [weak self] in self?.alignSpreads() }
+        spreadObservation = host?.observe(\.sublayers) { _, _ in
+            if Thread.isMainThread { MainActor.assumeIsolated { align() } }
+            else { Task { @MainActor in align() } }
         }
     }
 
@@ -3687,12 +3685,15 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
                 #if os(macOS)
                 nativeVerticalIndicator = next.hasVerticalScroller
                 nativeHorizontalIndicator = next.hasHorizontalScroller
+                let hide: @MainActor @Sendable () -> Void = { [weak self] in
+                    self?.hideNativePositionScrollers()
+                }
                 positionScrollerObservations = [
-                    next.observe(\.hasHorizontalScroller, options: [.new]) { [weak self] _, change in
-                        if change.newValue == true { self?.hideNativePositionScrollers() }
+                    next.observe(\.hasHorizontalScroller, options: [.new]) { _, change in
+                        if change.newValue == true { Task { @MainActor in hide() } }
                     },
-                    next.observe(\.hasVerticalScroller, options: [.new]) { [weak self] _, change in
-                        if change.newValue == true { self?.hideNativePositionScrollers() }
+                    next.observe(\.hasVerticalScroller, options: [.new]) { _, change in
+                        if change.newValue == true { Task { @MainActor in hide() } }
                     }
                 ]
                 next.contentView.postsBoundsChangedNotifications = true
@@ -3701,38 +3702,36 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
                 #else
                 nativeVerticalIndicator = next.showsVerticalScrollIndicator
                 next.showsVerticalScrollIndicator = false
+                let update: @MainActor @Sendable () -> Void = { [weak self] in self?.schedulePositionUpdate() }
+                let changed: @Sendable () -> Void = {
+                    if Thread.isMainThread { MainActor.assumeIsolated { update() } }
+                    else { Task { @MainActor in update() } }
+                }
                 positionScrollObservations = [
-                    next.observe(\.contentOffset) { [weak self] _, _ in self?.positionScrollChangedFromUIKit() },
-                    next.observe(\.contentSize) { [weak self] _, _ in self?.positionScrollChangedFromUIKit() }
+                    next.observe(\.contentOffset) { _, _ in changed() },
+                    next.observe(\.contentSize) { _, _ in changed() }
                 ]
                 #endif
             }
         }
         #if os(macOS)
-        hideNativePositionScrollers()
+        Task { @MainActor [weak self] in self?.hideNativePositionScrollers() }
         #endif
         schedulePositionUpdate()
     }
 
     #if os(macOS)
     // PDFKit can re-enable its scrollers when a continuous row or fit is laid out.
-    private nonisolated func hideNativePositionScrollers() {
-        Task { @MainActor [weak self] in
-            guard let scroll = self?.positionScrollView else { return }
-            if scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
-            if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller = false }
-        }
+    private func hideNativePositionScrollers() {
+        guard let scroll = positionScrollView else { return }
+        if scroll.hasVerticalScroller { scroll.hasVerticalScroller = false }
+        if scroll.hasHorizontalScroller { scroll.hasHorizontalScroller = false }
     }
 
     @objc private func positionBoundsChanged() {
         if let turn = nativeTurn, positionScrollView?.contentView.bounds != turn.bounds { finishNativeTurn() }
         if displayMode == .twoUpContinuous { alignSpreads() }
         schedulePositionUpdate()
-    }
-    #else
-    private nonisolated func positionScrollChangedFromUIKit() {
-        if Thread.isMainThread { MainActor.assumeIsolated { schedulePositionUpdate() } }
-        else { Task { @MainActor [weak self] in self?.schedulePositionUpdate() } }
     }
     #endif
 

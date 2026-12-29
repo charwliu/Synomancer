@@ -173,6 +173,17 @@ extension ReaderAIPDFCitation {
         verifiedSelection(target, in: document, fingerprint: fingerprint, pageIDs: pageIDs)?.selection
     }
 
+    // Page offsets use UTF-16. A citation may split a grapheme, but never a scalar.
+    static func validTextRanges(_ ranges: [Range<Int>], in source: NSString) -> Bool {
+        func boundary(_ offset: Int) -> Bool {
+            offset == source.length || !(0xDC00...0xDFFF).contains(source.character(at: offset))
+        }
+        return !ranges.isEmpty && ranges.allSatisfy { range in
+            !range.isEmpty && range.lowerBound >= 0 && range.upperBound <= source.length
+                && boundary(range.lowerBound) && boundary(range.upperBound)
+        }
+    }
+
     private static func verifiedSelection(_ target: ReaderAICitationTarget, in document: PDFDocument,
                                           fingerprint: String, pageIDs: [String]) -> (selection: PDFSelection, text: String)? {
         guard !document.isLocked, document.allowsCopying, target.isValid,
@@ -182,7 +193,8 @@ extension ReaderAIPDFCitation {
         var previous = -1
         for entry in pages {
             guard let index = pageIDs.firstIndex(of: entry.pageID), index > previous,
-                  let page = document.page(at: index) else { return nil }
+                  let page = document.page(at: index), let source = page.string,
+                  validTextRanges(entry.ranges, in: source as NSString) else { return nil }
             previous = index
             for range in entry.ranges {
                 guard range.upperBound <= page.numberOfCharacters, let selected = page.selection(for: NSRange(range)) else { return nil }
