@@ -57,6 +57,11 @@ final class PageDelegate: NSObject, PDFDocumentDelegate {
     let _: NSColor = view.backgroundColor
     #else
     let _: UIColor = view.backgroundColor
+    if view.isUsingPageViewController { view.usePageViewController(false) }
+    view.displayDirection = .horizontal
+    view.usePageViewController(true, withViewOptions: [UIPageViewController.OptionsKey.interPageSpacing: 12])
+    view.displayDirection = .vertical
+    view.usePageViewController(false)
     #endif
     view.pageShadowsEnabled = true
     for quality in [PDFInterpolationQuality.none, .low, .high] { view.interpolationQuality = quality }

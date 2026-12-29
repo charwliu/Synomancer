@@ -325,7 +325,7 @@ func addCallout(to page: PDFPage) throws {
 python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived "$IPAD_DERIVED" --output .build/pdf-api.json
 ```
 
-本轮 macOS 记录 726 条 SDK 声明，其中 151 条没有同路径候选。iOS 记录 601 条，其中 35 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。下一轮优先核查旧 ReaderPDFNavigation 在 iPad 上使用的分页控制器切换。以上数字只描述本轮导出结果。
+本轮 macOS 记录 726 条 SDK 声明，其中 151 条没有同路径候选。iOS 记录 601 条，其中 33 条没有同路径候选。包括旧批注子类和 Swift 导入差异，例如 `init(URL:)` 需用调用验证。以上数字只描述本轮导出结果。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -371,7 +371,9 @@ macOS 默认单列，`maximumNumberOfColumns = 0` 自动适配可用宽度。可
 
 `pageShadowsEnabled` 默认开启。阴影绘制在页面内容裁剪前，切换只重绘视口，保持页面框、缩放和命中坐标不变。macOS 视图默认使用 `NSColor.underPageBackgroundColor`，缩略图默认透明。iPad 使用系统灰色页面背景和透明滚动层，缩略图背景允许为空。两端同一 Swift 客户端均编译，iPad 未做运行验证。
 
-macOS 回归对照 2×2 黑白图放大后的硬边和灰阶过渡，独立客户端另测 512×512 条纹图缩小、视图之间的采样隔离、直接绘制、阴影开关前后的边缘像素和页面位置。旧阅读器的 `ReaderPDFNavigation` 在 iPad 稳定翻页模式中还会读取 `isUsingPageViewController` 并调用 `usePageViewController(false)`，该依赖需要独立交接。
+macOS 回归对照 2×2 黑白图放大后的硬边和灰阶过渡，独立客户端另测 512×512 条纹图缩小、视图之间的采样隔离、直接绘制、阴影开关前后的边缘像素和页面位置。
+
+iPad 的 `PDFView.isUsingPageViewController` 和 `usePageViewController(_:withViewOptions:)` 支持旧阅读器切回自管翻页。启用后由 UIKit 的 `UIPageViewController` 按 `displayDirection` 单页滚动，横排遵循 `displaysRTL`，可传入 `UIPageViewController.OptionsKey.interPageSpacing`。原 `displayMode` 保留，关闭后按该模式恢复布局。相邻页仅绘制页面预览，交互画布和宿主叠层在翻页完成后切换，取消手势不写导航历史。iPad 仅验证 Release 编译及双客户端调用签名，手势、过渡画面及控制器生命周期尚未在设备上验证。
 
 ### 从平台图像创建页面
 
