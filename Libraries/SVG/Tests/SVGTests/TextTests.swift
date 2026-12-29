@@ -1795,6 +1795,27 @@ extension TextTests {
         XCTAssertEqual(origins, [[81, 90], [77, 88], [73, 86], [67, 84], [76, 88]])
     }
 
+    func testAnchoredKerningFromContainersAndUse() throws {
+        let drawing = try scene("""
+        <defs>
+          <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+            <glyph unicode="A" d="M0 0V500H300V0Z"/>
+          </font>
+          <text id="pair" x="80" text-anchor="end" font-family="Boxes" font-size="40" kerning="inherit">AA</text>
+        </defs>
+        <g font-size="20" kerning=".2em">
+          <text x="48" y="26" text-anchor="middle" font-family="Boxes" font-size="40">AA</text>
+          <text x="8" y="90" font-family="Boxes" font-size="40" kerning=".2em">AA</text>
+        </g>
+        <use href="#pair" y="58" font-size="30" kerning=".2em"/>
+        """)
+        let origins: [Double] = layouts(drawing).flatMap(\.text.runs).flatMap { run in
+            run.glyphs.map { run.runToUser.tx + $0.position.x }
+        }
+        // Advances 20 each, gaps 4, 8 (local declaration), 6 (instance).
+        XCTAssertEqual(origins, [26, 50, 8, 36, 34, 60])
+    }
+
     func testSpacingFromContainersAndUseInstances() throws {
         let drawing = try scene("""
         <defs><font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>

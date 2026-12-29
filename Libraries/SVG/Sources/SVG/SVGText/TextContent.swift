@@ -257,38 +257,29 @@ final class TextContent {
             return try lengths.context(for: units, basis: basis, viewport: viewport,
                                        verticalInlineAxis: verticalInlineAxis)
         }
-        var kerning: Double?
-        if !lists.isEmpty, style.inheritsProperty("kerning") {
-            kerning = inheritedKerning
-        } else if let raw = style["kerning"]?.tokens {
-            if let number = Double(raw), number.isFinite {
-                kerning = number
-            } else if let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) {
-                do { kerning = try length.resolve(in: fontContext(length.fontUnits, user.diagonal)) }
-                catch CSSError.invalidEnvironment { }
-            }
-        }
-        // The outer text can inherit each distance from a different group
-        // or use instance. Resolve font units on that declaration's ancestry.
+        // Each inherited distance can originate on a different group or use
+        // instance. Only local declarations use the current span's metrics.
         lazy var outerLength = builder.styleLengthResolver(id, style: style, user: user)
-        func spacing(_ property: String, inherited: Double?) throws -> Double {
-            // Lengths inherit as computed values. Only declarations on this
-            // span (including an identical token) use its own font metrics.
-            if let inherited, style.inheritsProperty(property) { return inherited }
-            guard let raw = style[property]?.tokens else { return 0 }
-            if let spacing = Double(raw), spacing.isFinite { return spacing }
-            guard !raw.contains("%"),
-                  let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return 0 }
+        func spacing(_ property: String, inherited: Double?) throws -> Double? {
+            let inherits = style.inheritsProperty(property)
+            if !lists.isEmpty, inherits { return inherited }
+            guard let raw = style[property]?.tokens else { return nil }
+            if let number = Double(raw), number.isFinite { return number }
+            let pair = property == "kerning"
+            guard pair || !raw.contains("%"),
+                  let length = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return nil }
             do {
-                if inherited == nil, style.inheritsProperty(property), !length.fontUnits.isEmpty {
+                if inherits, !length.fontUnits.isEmpty {
                     return try outerLength(raw, property)
                 }
-                return try length.resolve(in: fontContext(length.fontUnits, resolved.size))
-            }
-            catch CSSError.invalidEnvironment { return 0 }
+                let basis = pair ? user.diagonal : resolved.size
+                return try length.resolve(in: fontContext(length.fontUnits, basis))
+            } catch CSSError.invalidEnvironment { return nil }
         }
-        let letterSpacing = try spacing("letter-spacing", inherited: inheritedSpacing?.letter)
-        let wordSpacing = try spacing("word-spacing", inherited: inheritedSpacing?.word)
+        // Keep auto distinct from zero, which disables native kerning.
+        let kerning = try spacing("kerning", inherited: inheritedKerning)
+        let letterSpacing = try spacing("letter-spacing", inherited: inheritedSpacing?.letter) ?? 0
+        let wordSpacing = try spacing("word-spacing", inherited: inheritedSpacing?.word) ?? 0
         // SVG baseline shifts apply to text content children. An omitted
         // shift or `baseline` contributes zero to the enclosing offset.
         var baselineShift = inheritedShift

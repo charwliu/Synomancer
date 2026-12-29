@@ -2469,6 +2469,18 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-align-03-b.svg" {
+            // SVGFreeSans advances less hkern, including both preserved spaces
+            // on the middle line. Convert the 1000-unit face at size 30.
+            for (y, count, units, start) in [(110.0, 17, 7547 - 3, -1.32),
+                                             (160.0, 32, 13271 + 1 - 12, 26.1),
+                                             (210.0, 20, 8103 - 3 - 1 + 28, 225.0)] {
+                let row = samples.filter { $0.y == y }
+                XCTAssertEqual(row.count, count)
+                XCTAssertEqual(try XCTUnwrap(row.first).x, start, accuracy: 1e-8)
+                XCTAssertEqual(row.reduce(0.0) { $0 + $1.dx }, Double(units) * 0.03, accuracy: 1e-8)
+            }
+        }
         if name == "text-tspan-01-b.svg" {
             // FreeSerif "But you" advances 3195 units, FreeSerifBold "are"
             // advances 1388. Both faces have 1000 units per em at size 16.
@@ -2532,6 +2544,17 @@ extension ResvgSuiteTests {
         switch name {
         case "text-align-02-b.svg", "text-align-06-b.svg": return try scriptControl(data, name: name)
         case "text-spacing-01-b.svg": return try spacingControl(data)
+        case "text-align-03-b.svg":
+            var xml = String(decoding: data, as: UTF8.self)
+            for (anchored, absolute) in [
+                (#"x="225" y="110" text-anchor="end""#, #"x="-1.32" y="110" text-anchor="start""#),
+                (#"x="225" y="160" xml:space="preserve" text-anchor="middle""#,
+                 #"x="26.1" y="160" xml:space="preserve" text-anchor="start""#)
+            ] {
+                let range = try XCTUnwrap(xml.range(of: anchored))
+                xml.replaceSubrange(range, with: absolute)
+            }
+            return Data(xml.utf8)
         case "text-tspan-01-b.svg":
             var xml = String(decoding: data, as: UTF8.self)
             for (relative, absolute) in [

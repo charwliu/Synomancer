@@ -134,6 +134,7 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
+    "text-align-03-b": "SVGFreeSans pair adjustments, advances and three anchor origins",
     "text-tspan-01-b": "FreeSerif advances, inherited em offset and cumulative baselines",
     "text-spacing-01-b": "six rows of glyph advances and signed letter and word spacing",
     "text-deco-01-b": "declaring element fill and stroke on closed underline bands",
@@ -146,6 +147,7 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "text-align-03-b": "end and middle anchors against explicit start coordinates",
     "text-tspan-01-b": "relative tspan offsets against explicit x and y positions",
     "text-spacing-01-b": "explicit relative glyph positions against spacing properties",
     "text-deco-01-b": "underline interior and outline coverage across tspan overrides",

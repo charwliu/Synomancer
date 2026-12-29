@@ -10388,7 +10388,7 @@ extension ComparisonTests {
         </svg>
         """)
         // Inherited gaps total 4 + 6 + 4, redeclared gaps total 8 + 12 + 8.
-        try await checkSpacingPixels(drawing, label: "inherited spacing", rows: [(26, 52), (58, 52), (90, 66)])
+        try await checkSpacingPixels(drawing, label: "inherited spacing", rows: [(26, 8, 52), (58, 8, 52), (90, 8, 66)])
     }
 
     func testContainerSpacingPixels() async throws {
@@ -10409,15 +10409,35 @@ extension ComparisonTests {
         """)
         // Independent group declarations add 4 - 3 + 4. The two instances
         // contribute 0.7 times their respective font sizes, 20 and 30.
-        try await checkSpacingPixels(drawing, label: "container spacing", rows: [(26, 43), (58, 52), (90, 59)])
+        try await checkSpacingPixels(drawing, label: "container spacing", rows: [(26, 8, 43), (58, 8, 52), (90, 8, 59)])
     }
 
-    private func checkSpacingPixels(_ drawing: SVGScene, label: String, rows: [(Int, Int)]) async throws {
+    func testAnchoredKerningPixels() async throws {
+        let drawing = try scene("""
+        <svg version="1.1" width="96" height="96" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+            <text id="pair" x="80" text-anchor="end" font-family="Boxes" font-size="40" kerning="inherit">AA</text>
+          </defs>
+          <g font-size="20" kerning=".2em">
+            <text x="48" y="26" text-anchor="middle" font-family="Boxes" font-size="40">AA</text>
+            <text x="8" y="90" font-family="Boxes" font-size="40" kerning=".2em">AA</text>
+          </g>
+          <use href="#pair" y="58" font-size="30" kerning=".2em"/>
+        </svg>
+        """)
+        // Center 44 units at 48, end 46 units at 80, start 48 units at 8.
+        try await checkSpacingPixels(drawing, label: "anchored kerning", rows: [(26, 26, 50), (58, 34, 60), (90, 8, 36)])
+    }
+
+    private func checkSpacingPixels(_ drawing: SVGScene, label: String, rows: [(Int, Int, Int)]) async throws {
         let pixels = try await compare(drawing, label: label)
         // 12 by 20 ink. At 40px the A and space advance 20 and 10.
         var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
-        for (baseline, last) in rows {
-            for x in [8, last] {
+        for (baseline, first, last) in rows {
+            for x in [first, last] {
                 for y in (baseline - 20)..<baseline {
                     for column in x..<(x + 12) {
                         let offset = (96 * y + column) * 4
