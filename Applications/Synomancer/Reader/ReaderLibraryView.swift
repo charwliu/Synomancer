@@ -27,6 +27,7 @@ struct ReaderPDFEditorHandle: Equatable, Sendable {
     let canClose: @MainActor (Bool) -> Bool
     let save: @MainActor () async -> Bool
     let saveBeforeQuit: @MainActor () async -> Bool
+    let canQuitWithoutSaving: @MainActor () -> Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.tab == rhs.tab && lhs.comparison == rhs.comparison && lhs.revision == rhs.revision
@@ -58,7 +59,7 @@ enum ReaderPDFQuit {
         guard !editors.isEmpty else { return .terminateNow }
         pending = true
         let alert = NSAlert()
-        guard editors.allSatisfy({ $0.modified && $0.canSave }) else {
+        guard editors.allSatisfy({ $0.canQuitWithoutSaving() }) else {
             alert.messageText = String(appLocalized: "Review PDF Before Closing")
             alert.informativeText = String(appLocalized: "Finish the current PDF operation or save a copy before quitting.")
             alert.runModal()
@@ -66,10 +67,28 @@ enum ReaderPDFQuit {
             return .terminateCancel
         }
         alert.messageText = String(appLocalized: "Save PDF changes before quitting?")
-        alert.informativeText = String(appLocalized: "This writes the edited pages to the original file. This includes displayed annotations. Earlier content remains recoverable.")
-        alert.addButton(withTitle: String(appLocalized: "Save and Quit"))
-        alert.addButton(withTitle: String(appLocalized: "Cancel")).keyEquivalent = "\u{1b}"
-        guard alert.runModal() == .alertFirstButtonReturn else {
+        let canSave = editors.allSatisfy { $0.modified && $0.canSave }
+        alert.informativeText = canSave
+            ? String(appLocalized: "Saving writes changes to the original PDFs. Quitting without saving discards unsaved changes in all PDF windows.")
+            : String(appLocalized: "Some PDFs cannot be saved in place. Cancel to save a copy, or quit and lose all unsaved PDF changes.")
+        alert.addButton(withTitle: String(appLocalized: "Save and Quit")).isEnabled = canSave
+        let cancel = alert.addButton(withTitle: String(appLocalized: "Cancel"))
+        cancel.keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle: String(appLocalized: "Quit Without Saving")).hasDestructiveAction = true
+        if !canSave { alert.window.defaultButtonCell = cancel.cell as? NSButtonCell }
+        switch alert.runModal() {
+        case .alertThirdButtonReturn:
+            pending = false
+            // The modal loop can run autosave and change the active revision.
+            // Never discard an editor that was not covered by this prompt.
+            let remaining = outstanding
+            guard remaining.allSatisfy({ editors.contains($0) && $0.canQuitWithoutSaving() }) else {
+                return .terminateCancel
+            }
+            return .terminateNow
+        case .alertFirstButtonReturn where canSave:
+            break
+        default:
             pending = false
             return .terminateCancel
         }

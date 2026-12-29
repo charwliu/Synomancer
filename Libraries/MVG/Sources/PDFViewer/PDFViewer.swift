@@ -22,6 +22,7 @@ public struct PDFViewerCommands: Sendable, Equatable {
     public let canClose: @MainActor (_ discarding: Bool) -> Bool
     public let saveForClose: @MainActor () async -> Bool
     public let saveBeforeQuit: @MainActor () async -> Bool
+    public let canQuitWithoutSaving: @MainActor () -> Bool
     fileprivate var actions: [Command: Action] = [:]
 
     public subscript(_ command: Command) -> Action? { actions[command] }
@@ -923,6 +924,9 @@ private struct ViewerScroll: Equatable {
             }
             if model.dirty { await model.save() }
             return !model.dirty && !model.operation
+        }, canQuitWithoutSaving: {
+            // A draft may be discarded at quit, an in-flight write may not.
+            model.current?.id == id && !presentingOperation
         })
         // Save can finish an editable draft before writing the current revision.
         if !presenting, current.editor != nil, model.textBox == nil, reviewDraft == nil, replyDraft == nil,

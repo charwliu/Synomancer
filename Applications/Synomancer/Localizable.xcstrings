@@ -14977,6 +14977,36 @@
         }
       }
     },
+    "Quit Without Saving" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不保存并退出"
+          }
+        }
+      }
+    },
+    "Saving writes changes to the original PDFs. Quitting without saving discards unsaved changes in all PDF windows." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保存会将修改写入原 PDF。不保存并退出会丢弃所有 PDF 窗口中尚未保存的修改。"
+          }
+        }
+      }
+    },
+    "Some PDFs cannot be saved in place. Cancel to save a copy, or quit and lose all unsaved PDF changes." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分 PDF 无法写回原件。可取消退出并另存副本，或不保存并退出，丢弃所有 PDF 中尚未保存的修改。"
+          }
+        }
+      }
+    },
     "Save and Quit" : {
       "localizations" : {
         "zh-Hans" : {
