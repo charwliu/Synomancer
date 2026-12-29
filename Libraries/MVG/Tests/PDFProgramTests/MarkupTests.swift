@@ -20,7 +20,7 @@ final class MarkupTests: XCTestCase {
         let items = try await PDFReadingDocument(data: saved).annotations(1)
         let identifier = try XCTUnwrap(items.first?.identifier)
         var images = Set<Data>()
-        for style: PDFMarkupStyle in [.underline, .strikeOut, .squiggly, .highlight] {
+        for style: PDFMarkupStyle in [.underline, .strikeOut, .squiggly, .highlight, .redact] {
             let reopened = try XCTUnwrap(PDFDocument(data: saved))
             let current = try XCTUnwrap(reopened.page(at: 0)?.annotations.first)
             let points = try XCTUnwrap(current.quadrilateralPoints)
@@ -28,6 +28,7 @@ final class MarkupTests: XCTestCase {
             case .underline: current.markupType = .underline
             case .strikeOut: current.markupType = .strikeOut
             case .highlight: current.markupType = .highlight
+            case .redact: current.markupType = .redact
             case .squiggly: current.markupStyle = .squiggly
             }
             current.contents = style.rawValue
@@ -72,8 +73,16 @@ final class MarkupTests: XCTestCase {
         var opacity: CGFloat = 0
         XCTAssertTrue(CGPDFDictionaryGetNumber(try XCTUnwrap(item), "CA", &opacity))
         XCTAssertEqual(opacity, 0.32, accuracy: 0.00001)
+        // Changing the annotation creates a pending redaction. Permanent
+        // content removal is a separate edit.
+        let points = try XCTUnwrap(mark.quadrilateralPoints)
         mark.markupType = .redact
-        XCTAssertThrowsError(try doc.serialized())
+        let saved = try doc.serialized()
+        let reopened = try XCTUnwrap(PDFDocument(data: saved)?.page(at: 0)?.annotations.first)
+        XCTAssertEqual(reopened.type, "Redact")
+        XCTAssertEqual(reopened.markupType, .redact)
+        XCTAssertEqual(reopened.quadrilateralPoints, points)
+        XCTAssertEqual(reopened.contents, "Edited")
     }
 
     @MainActor func testMarkupWithColorAndGeometry() throws {
