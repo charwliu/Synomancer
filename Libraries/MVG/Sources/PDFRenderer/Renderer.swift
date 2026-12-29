@@ -126,7 +126,9 @@ public actor PDFMetalDocument {
         let geometry = try PageGeometry(page, box: box, rotation: rotation)
         // Identical output pixels can represent different viewport scales.
         // A fixed-size appearance changes even when the page grid is unchanged.
-        let zoom = annotations == .screen ? displayZoom : nil
+        // Standalone snapshots have a pixel density but no viewer zoom.
+        // Keep fixed-size notes at their nominal size in page points.
+        let zoom = annotations == .screen ? (displayZoom ?? 1) : nil
         let key = Key(page: number, box: box.rawValue, angle: rotation ?? page.rotationAngle,
                       pixels: pixels, annotations: annotations, displayZoom: zoom)
         let bounds = CGRect(origin: .zero, size: pixels)

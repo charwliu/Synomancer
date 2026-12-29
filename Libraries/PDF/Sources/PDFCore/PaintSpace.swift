@@ -302,6 +302,7 @@ extension State {
             strokeSpace = space
             stroke = value
         } else {
+            fillPattern = nil
             fillSpace = space
             fill = value
         }

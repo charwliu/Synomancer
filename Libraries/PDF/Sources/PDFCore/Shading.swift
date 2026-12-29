@@ -4,6 +4,68 @@ import GraphicsCore
 import GraphicsCoreCG
 
 extension Interpreter {
+    // Pattern space is anchored to the enclosing page or Form, independent
+    // of subsequent cm operations used to construct the painted path.
+    func fillPattern(_ pattern: StreamPattern, bounds: CGRect, depth: Int) throws {
+        let saved = state
+        defer { state = saved }
+        let fields = pattern.fields
+        var transform = pattern.base
+        if has(fields, "Matrix") {
+            transform = try matrix(numbers(list(fields, "Matrix"), 6)).concatenating(transform)
+        }
+        state.fillPattern = nil
+        state.ctm = transform
+        switch try integer(fields, "PatternType") {
+        case 2:
+            guard !has(fields, "ExtGState") else { throw PDFUnsupported("shading pattern graphics state") }
+            let source = stream(fields, "Shading")
+            let shading = try require(dict(fields, "Shading") ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "pattern shading")
+            try shade(shading, source: source, resources: pattern.resources)
+        case 1:
+            guard try integer(fields, "PaintType") == 1, let source = pattern.source,
+                  (1...3).contains(try integer(fields, "TilingType")),
+                  abs(transform.a * transform.d - transform.b * transform.c) > 1e-12 else {
+                throw PDFUnsupported("colored tiling pattern")
+            }
+            let local = try require(dict(fields, "Resources"), "tile resources")
+            let b = try numbers(list(fields, "BBox"), 4)
+            let box = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1]).standardized
+            let visible = bounds.intersection(pageRect)
+            guard !visible.isEmpty, !box.isEmpty else { return }
+            let area = visible.applying(transform.inverted())
+            func indices(_ key: String, _ low: CGFloat, _ high: CGFloat) throws -> (Range<Int>, CGFloat) {
+                var step: CGFloat = 0
+                guard CGPDFDictionaryGetNumber(fields, key, &step), step.isFinite, step != 0,
+                      let first = Int(exactly: floor(low / abs(step)) + 1),
+                      let end = Int(exactly: ceil(high / abs(step))),
+                      first <= end, !end.subtractingReportingOverflow(first).overflow, end - first <= 4096 else {
+                    throw PDFUnsupported("tile step or bounds")
+                }
+                return (first..<end, abs(step))
+            }
+            let (xs, dx) = try indices("XStep", area.minX - box.maxX, area.maxX - box.minX)
+            let (ys, dy) = try indices("YStep", area.minY - box.maxY, area.maxY - box.minY)
+            guard xs.count * ys.count <= 4096 - tileCount else { throw PDFUnsupported("tile budget") }
+            tileCount += xs.count * ys.count
+            let data = try decoded(source)
+            let initial = state
+            for y in ys {
+                for x in xs {
+                    try Task.checkCancellation()
+                    state = initial
+                    var t = transform.translatedBy(x: CGFloat(x) * dx, y: CGFloat(y) * dy)
+                    state.ctm = t
+                    commands.append(.save)
+                    commands.append(.clip(try GraphicsCG.path(CGPath(rect: box, transform: &t)), .nonZero))
+                    try run(data, local, depth: depth + 1, formStream: source)
+                    commands.append(.restore)
+                }
+            }
+        default: throw PDFUnsupported("pattern type")
+        }
+    }
+
     /// Keep coordinates in shading space so a nonuniform cm turns circles
     /// into ellipses and transforms the normal of an axial ramp correctly.
     func shade(_ fields: Dict, source: Stream?, resources: Dict?) throws {

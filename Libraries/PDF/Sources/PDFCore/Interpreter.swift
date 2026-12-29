@@ -9,7 +9,19 @@ struct FontResource: Hashable {
     let name: String
 }
 
+struct StreamPattern {
+    let fields: Dict
+    let source: Stream?
+    let resources: Dict?
+    let base: CGAffineTransform
+}
+
+enum PatternFill {
+    case unset, missing, selected(StreamPattern)
+}
+
 struct State {
+    var fillPattern: PatternFill?
     var ctm = CGAffineTransform.identity
     var intent = CGColorRenderingIntent.relativeColorimetric
     var fillSpace = PaintSpace.gray, strokeSpace = PaintSpace.gray
@@ -216,7 +228,8 @@ final class Interpreter {
         self.scale = scale
     }
     var inlineFilterBudget = 256 << 20
-    var ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
+    var previewingAppearance = false
+    var tileCount = 0, ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
 
     func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil) throws {
         contentBytes += data.count
@@ -242,6 +255,7 @@ final class Interpreter {
     }
 
     private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: Dict?, depth: Int, formStream: Stream?) throws {
+        let patternBase = state.ctm
         var lexer = Lexer(data: bytes)
         var args = [Operand]()
         var stack = [State]()
@@ -264,6 +278,7 @@ final class Interpreter {
             text = line
         }
         func show(_ items: [Operand]) throws {
+            if state.fillPattern != nil && state.fillsText { throw PDFUnsupported("pattern text") }
             guard inside, let font = state.font else { throw PDFUnsupported("text state") }
             let basis = font.outlineTransform.concatenating(CGAffineTransform(
                 a: state.size * state.horizontal, b: 0, c: 0, d: -state.size, tx: 0, ty: state.rise
@@ -566,10 +581,32 @@ final class Interpreter {
                     }
                 case "cs", "CS":
                     try arity(1)
-                    let space = try paintSpace(args[0].key(), resources: resources, forPainting: true)
+                    let key = try args[0].key()
+                    if op == "cs", key == "Pattern" {
+                        try state.setPaint(.gray, values: nil, stroking: false)
+                        state.fillPattern = .unset
+                        break
+                    }
+                    let space = try paintSpace(key, resources: resources, forPainting: true)
                     try state.setPaint(space, values: nil, stroking: op == "CS")
                 case "sc", "SC", "scn", "SCN":
                     let stroking = op == "SC" || op == "SCN"
+                    if !stroking, state.fillPattern != nil {
+                        try arity(1)
+                        guard op == "scn" else { throw PDFUnsupported("pattern operator") }
+                        let key = try args[0].key()
+                        guard let table = resources.flatMap({ dict($0, "Pattern") }), has(table, key) else {
+                            // Some stamp appearances omit the background resource.
+                            // Preserve their border and lettering in screen previews.
+                            guard previewingAppearance else { throw PDFUnsupported("pattern resource") }
+                            state.fillPattern = .missing
+                            break
+                        }
+                        let source = stream(table, key)
+                        let fields = try require(dict(table, key) ?? source.flatMap { CGPDFStreamGetDictionary($0) }, "pattern")
+                        state.fillPattern = .selected(StreamPattern(fields: fields, source: source, resources: resources, base: patternBase))
+                        break
+                    }
                     let space = stroking ? state.strokeSpace : state.fillSpace
                     try state.setPaint(space, values: nums(space.count), stroking: stroking)
                 case "g", "G", "rg", "RG", "k", "K":
@@ -612,13 +649,28 @@ final class Interpreter {
                         let rule: FillRule = op.hasSuffix("*") ? .evenOdd : .nonZero
                         // Reserve separate command slots before recording clip
                         // and glyph indices. The stroke can knock out its fill.
-                        let separate = state.insideKnockout && fill && stroke
+                        var solid = fill
+                        if fill, let pattern = state.fillPattern {
+                            switch pattern {
+                            case .unset: throw PDFUnsupported("unset pattern")
+                            case .missing: break
+                            case .selected(let selected):
+                                commands.append(.save)
+                                commands.append(.clip(elements, rule))
+                                try fillPattern(selected, bounds: path.boundingBoxOfPath, depth: depth)
+                                commands.append(.restore)
+                            }
+                            solid = false
+                        }
+                        let separate = state.insideKnockout && solid && stroke
                         if separate {
                             try appendDrawing(.path(elements, Paint(fill: state.fill, rule: rule)), space: nil)
                         }
-                        let paint = try Paint(fill: fill && !separate ? state.fill : nil, rule: rule,
-                                              stroke: stroke ? state.stroke : nil, style: pen?.style)
-                        try appendDrawing(.path(elements, paint), space: pen?.space)
+                        if solid || stroke {
+                            let paint = try Paint(fill: solid && !separate ? state.fill : nil, rule: rule,
+                                                  stroke: stroke ? state.stroke : nil, style: pen?.style)
+                            try appendDrawing(.path(elements, paint), space: pen?.space)
+                        }
                     }
                     if let clip { commands.append(.clip(elements, clip)) }
                     path = CGMutablePath()
@@ -768,6 +820,7 @@ final class Interpreter {
                     if name(info, "Subtype") == "Image" {
                         var mask: CGPDFBoolean = 0
                         if CGPDFDictionaryGetBoolean(info, "ImageMask", &mask), mask != 0 {
+                            if state.fillPattern != nil { throw PDFUnsupported("pattern stencil") }
                             if !state.fillSpace.marks { break }
                         } else if isNonmarkingSeparation(list(info, "ColorSpace")) { break }
                         if depth == 0 { corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm)) }

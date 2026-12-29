@@ -281,6 +281,8 @@ extension Interpreter {
     /// A page-level clip or color must not leak into the annotation layer.
     func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool, defaults: Dict?,
                      displayZoom: CGFloat?) throws {
+        previewingAppearance = !printing && displayZoom != nil
+        defer { previewingAppearance = false }
         let viewport = displayZoom.map { (geometry, $0) }
         guard CGPDFArrayGetCount(annotations) <= 4096 else { throw PDFUnsupported("annotation count") }
         for i in 0..<CGPDFArrayGetCount(annotations) {

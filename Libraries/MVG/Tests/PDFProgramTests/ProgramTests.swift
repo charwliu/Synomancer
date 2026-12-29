@@ -3326,6 +3326,78 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testPatternAppearanceFillAndStroke() async throws {
+        let tile = "1 0 0 rg 0 0 8 8 re f"
+        let body = """
+            /Pattern cs /Hatch scn 0 0 1 RG 2 w
+            q 1 0 0 1 2 0 cm 6 4 32 24 re 14 12 12 8 re B* Q
+            /Fade scn 44 4 24 24 re f
+            0 1 0 rg 8 32 16 4 re f
+            """
+        let source = fixture("", annotation: "/Annots [<< /Subtype /Square /F 28 /Rect [8 10 88 70] /AP << /N 10 0 R >> >>]",
+            extraObjects: [
+                """
+                << /Subtype /Form /BBox [0 0 80 60] /Length \(body.utf8.count)
+                /Resources << /Pattern << /Hatch 11 0 R /Fade << /PatternType 2
+                /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [48 0 64 0] /Extend [true true]
+                /Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >> >> >> >>
+                stream
+                \(body)
+                endstream
+                """,
+                """
+                << /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 4 8]
+                /XStep 8 /YStep 8 /Resources << >> /Length \(tile.utf8.count) >>
+                stream
+                \(tile)
+                endstream
+                """
+            ])
+        let image = try await PDFMetalDocument(data: source).pageImage(page: 1, width: 320)
+        let bytes = try XCTUnwrap(image.dataProvider?.data) as Data
+        func check(_ x: Int, _ y: Int, _ rgb: [Int]) {
+            let offset = ((60 - y) * 4 * 320 + x * 4) * 4
+            for c in 0..<3 {
+                XCTAssertEqual(Int(bytes[offset + 2 - c]), rgb[c], accuracy: 2, "at \(x),\(y)")
+            }
+        }
+        check(9, 10, [255,0,0])
+        check(13, 10, [255,255,255])
+        check(25, 16, [255,255,255])
+        check(8, 10, [0,0,255])
+        check(45, 16, [255,0,0])
+        check(66, 16, [0,0,255])
+        check(70, 16, [255,255,255])
+        check(14, 34, [0,255,0])
+    }
+
+    @MainActor func testMissingStampBackgroundKeepsOtherMarksOnScreen() async throws {
+        let body = "/Pattern cs /Missing scn 0 0 1 RG 2 w 4 4 32 32 re B 1 0 0 rg 12 12 8 8 re f"
+        let data = fixture("0 1 0 rg 8 10 80 60 re f",
+            annotation: "/Annots [<< /Subtype /Stamp /Rect [8 10 48 50] /AP << /N 10 0 R >> >>]",
+            extraObjects: ["""
+                << /Subtype /Form /BBox [0 0 40 40] /Resources << >> /Length \(body.utf8.count) >>
+                stream
+                \(body)
+                endstream
+                """])
+        XCTAssertThrowsError(try program(data))
+        let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+        let pixels = try XCTUnwrap(image.dataProvider?.data) as Data
+        func rgb(_ x: Int) -> [UInt8] {
+            let i = ((60 - 16) * 4 * 320 + x * 4) * 4
+            return [pixels[i + 2], pixels[i + 1], pixels[i]]
+        }
+        XCTAssertEqual(rgb(4), [0,0,255])
+        XCTAssertEqual(rgb(8), [0,255,0])
+        XCTAssertEqual(rgb(16), [255,0,0])
+        let page = fixture(body)
+        do {
+            _ = try await PDFMetalDocument(data: page).pageImage(page: 1, width: 320)
+            XCTFail("Missing page patterns must remain an error")
+        } catch is PDFUnsupported {}
+    }
+
     @MainActor func testIndexedPaintRoundTrip() async throws {
         let font = try Data(contentsOf: URL(fileURLWithPath: "/System/Library/Fonts/Supplemental/Arial.ttf"))
         let profile = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)?.copyICCData()) as Data
