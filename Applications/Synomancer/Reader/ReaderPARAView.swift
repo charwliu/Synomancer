@@ -61,7 +61,9 @@ struct ReaderPARAView: View {
     let request: Request
     let account: UUID
     var drafts: ReaderShelfDrafts?
-    private var embedded: Bool { drafts != nil }
+    var inlineAssignment = false
+    @State private var groupName = ""
+    private var embedded: Bool { drafts != nil || inlineAssignment }
     var finishAssignment: (() -> Void)?
     var selectionChanged: ((UUID?) -> Void)?
     let open: (ReaderPARA.Destination) -> Void
@@ -102,7 +104,9 @@ struct ReaderPARAView: View {
 
     var body: some View {
         Group {
-            if usesSidebarCategory {
+            if inlineAssignment, let member = request.member {
+                assignment(member)
+            } else if usesSidebarCategory {
                 ReaderWorkspaceColumns(showsDetail: draft != nil || group != nil || manifest != nil || knowledge != nil) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
@@ -256,6 +260,57 @@ struct ReaderPARAView: View {
         .padding()
     }
 
+    private func assignment(_ member: ReaderPARA.Member) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("分组类型", selection: $category) {
+                ForEach(ReaderPARA.Category.allCases, id: \.self) { Text($0.label).tag(Optional($0)) }
+                Text("归档").tag(ReaderPARA.Category?.none)
+            }.pickerStyle(.segmented).labelsHidden()
+            if let catalog {
+                if filtered.isEmpty { Text("暂无分组").foregroundStyle(.secondary) }
+                ForEach(filtered) { item in
+                    let joined = item.members.contains(member)
+                    Button {
+                        toggle(member, in: item)
+                    } label: {
+                        Label(item.details.name, systemImage: joined ? "checkmark.circle.fill" : "circle")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(item.details.archived || (!joined && catalog.titles[member] == nil))
+                    .accessibilityAddTraits(joined ? .isSelected : [])
+                }
+                if let category {
+                    HStack {
+                        TextField("新建\(category.label)", text: $groupName)
+                            .textFieldStyle(.roundedBorder)
+                        Button("创建并加入") {
+                            let group = ReaderPARA.Group(details: .init(id: UUID(), category: category, name: groupName),
+                                                         members: [member])
+                            save(group, expected: nil)
+                        }.disabled(groupName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                                   catalog.titles[member] == nil)
+                    }
+                }
+            }
+            if work != nil { ProgressView().controlSize(.small) }
+            if let issue {
+                Text(verbatim: issue).foregroundStyle(.orange)
+                Button("刷新") { run { try await load() } }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .readerOrganizationChanged).receive(on: RunLoop.main)) { _ in
+            if work == nil { run { try await load() } }
+        }
+    }
+
+    private func toggle(_ member: ReaderPARA.Member, in item: ReaderPARA.Group) {
+        var next = item
+        if item.members.contains(member) { next.members.removeAll { $0 == member } }
+        else { next.members.append(member) }
+        save(next, expected: item.details.version)
+    }
+
     private func browser(_ catalog: ReaderPARA.Catalog) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if let member = request.member {
@@ -273,9 +328,7 @@ struct ReaderPARAView: View {
                     if let member = request.member, !item.details.archived {
                         let joined = item.members.contains(member)
                         Button(joined ? "移出分组" : "加入分组", systemImage: joined ? "checkmark.circle.fill" : "circle") {
-                            var next = item
-                            if joined { next.members.removeAll { $0 == member } } else { next.members.append(member) }
-                            save(next, expected: item.details.version)
+                            toggle(member, in: item)
                         }.labelStyle(.iconOnly).buttonStyle(.borderless)
                             .disabled(!joined && catalog.titles[member] == nil)
                     }
@@ -588,6 +641,7 @@ struct ReaderPARAView: View {
             let saved = try await library.savePARA(scope: scope, group: value, expected: expected,
                                                    origins: origins)
             try await load()
+            if inlineAssignment && expected == nil { groupName = "" }
             if transition { category = saved.details.archived ? nil : saved.details.category }
             if draft != nil { selected = saved.id; draft = nil; type = "" }
         }

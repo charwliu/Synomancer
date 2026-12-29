@@ -334,7 +334,7 @@ struct ReaderLibraryView: View {
 #if os(macOS) || os(iOS)
     @State private var translatingBook: ReaderBook?
 #endif
-    @State private var showsRevisions = false
+    @State private var recordTab = ReaderBookRecordTab.journal
     @State private var openingLinked: Task<Void, Never>?
     @State private var checkingFiles: ReaderBook?
     @State private var monitorSession = UUID()
@@ -401,6 +401,7 @@ struct ReaderLibraryView: View {
     #endif
     @State private var selectingBooks = false
     @State private var selectedBooks: Set<String> = []
+    @State private var selectionRange: ReaderSelectionRange?
     @State private var pdfScriptRequest: ReaderPDFScriptRequest?
     @State private var query = ""
     @AppStorage("readerLibraryGrid") private var thumbnails = true
@@ -865,6 +866,7 @@ struct ReaderLibraryView: View {
     private var libraryContent: some View {
         libraryAlerts
         .onChange(of: filter) { previous, current in
+            selectionRange = nil
             selectedBooks.removeAll()
             revealAfterTrash = nil
             if current != .para {
@@ -881,6 +883,7 @@ struct ReaderLibraryView: View {
             if let activeCollection, !ids.contains(activeCollection) { filter = .all }
         }
         .onChange(of: visibleList.ids) { _, visible in
+            selectionRange = nil
             selectedBooks.formIntersection(visible)
             if filter != .notes, let inspectedBookID, !visible.contains(inspectedBookID) {
                 self.inspectedBookID = nil
@@ -1101,6 +1104,7 @@ struct ReaderLibraryView: View {
         bookList = ReaderBookList()
         snapshotLibrary = nil
         selectingBooks = false
+        selectionRange = nil
         selectedBooks.removeAll()
         libraryShelf = .all
         bookFolderLocations.removeAll()
@@ -1581,7 +1585,7 @@ struct ReaderLibraryView: View {
 
     private func fileAvailability(_ book: ReaderBook, inline: Bool) -> some View {
         ReaderFileAvailabilityView(scope: book.generation, account: cloud.libraryRevision, inline: inline,
-                                   revisionSelection: inline && book.format == .pdf ? $showsRevisions : nil,
+                                   recordTab: inline ? $recordTab : nil, isPDF: book.format == .pdf,
                                    pdfReplaced: { result in
             pdfReplacement = result
             if inspectedBookID == book.id { inspectedBookID = result.book.id }
@@ -1672,6 +1676,12 @@ struct ReaderLibraryView: View {
         }
     }
 
+    private func translationButton(_ book: ReaderBook) -> some View {
+        Button("译成中文书", systemImage: "character.book.closed") { translatingBook = book }
+            .buttonStyle(.bordered)
+            .padding(.vertical, 8)
+    }
+
     private func bookInspector(_ book: ReaderBook?) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -1690,6 +1700,13 @@ struct ReaderLibraryView: View {
             .padding(12)
             Divider()
             if inspectorSection == .ai {
+                if let book, book.removedAt == nil {
+                    #if os(iOS)
+                    if UIDevice.current.userInterfaceIdiom == .pad { translationButton(book) }
+                    #else
+                    translationButton(book)
+                    #endif
+                }
                 #if os(macOS)
                 ApplicationEntry(chatDetailOnly: true, bookDetails: book.map {
                     ReaderAISource(title: $0.title, author: $0.author, format: $0.format.rawValue.uppercased())
@@ -1856,9 +1873,9 @@ struct ReaderLibraryView: View {
                     .accessibilityIdentifier("ReaderLibraryCreateMenu")
             }
             if !organizing && filter?.isBookFolder != true {
-                if selectingBooks { selectedBookActions }
                 Button(selectingBooks ? "Done Selecting" : "Select Books",
                        systemImage: selectingBooks ? "checkmark" : "checkmark.circle") {
+                    selectionRange = nil
                     selectingBooks.toggle()
                     if !selectingBooks { selectedBooks.removeAll() }
                 }.disabled(!selectingBooks && visibleBooks.isEmpty)
@@ -1940,7 +1957,41 @@ struct ReaderLibraryView: View {
     }
     #endif
 
-    private var selectedBookActions: some View {
+    private func selectionBar(_ books: [ReaderBook]) -> some View {
+        let allSelected = !books.isEmpty && books.allSatisfy { selectedBooks.contains($0.id) }
+        let pdfs = books.filter { selectedBooks.contains($0.id) && $0.format == .pdf }
+        return HStack(spacing: 12) {
+            Button(allSelected ? "Deselect All" : "Select All") {
+                selectionRange = nil
+                selectedBooks = allSelected ? [] : Set(books.map(\.id))
+            }
+            .disabled(books.isEmpty)
+            Text("\(selectedBooks.count) / \(books.count)").monospacedDigit().foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            if filter != .deleted {
+                Button {
+                    runPDFScript(on: pdfs)
+                } label: {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 4) {
+                            Text("Run PDF Script…")
+                            Text("(\(pdfs.count))").monospacedDigit()
+                        }.fixedSize()
+                        Label("Run PDF Script…", systemImage: "curlybraces").labelStyle(.iconOnly)
+                    }
+                }
+                .disabled(pdfs.isEmpty || snapshotLibrary == nil || snapshotRevision != cloud.libraryRevision)
+            }
+            selectedBookActions(pdfs)
+                .labelStyle(.iconOnly)
+        }
+        .buttonStyle(.bordered)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.bar)
+    }
+
+    private func selectedBookActions(_ pdfs: [ReaderBook]) -> some View {
         Menu("Actions for \(selectedBooks.count) Selected Books", systemImage: "ellipsis.circle") {
             let ids = selectedBooks
             if filter == .deleted {
@@ -1951,10 +2002,6 @@ struct ReaderLibraryView: View {
                     askToDelete(visibleBooks.filter { ids.contains($0.id) })
                 }
             } else {
-                let pdfs = visibleBooks.filter { ids.contains($0.id) && $0.format == .pdf }
-                if !pdfs.isEmpty, pdfs.count == ids.count {
-                    Button("Run PDF Script…", systemImage: "curlybraces") { runPDFScript(on: pdfs) }
-                }
                 if supportsPDFComparison, ids.count == 2, pdfs.count == 2 {
                     Button("Read Side by Side", systemImage: "rectangle.split.2x1") {
                         if usesReadingWindows {
@@ -2027,6 +2074,9 @@ struct ReaderLibraryView: View {
         let list = visibleList
         return ScrollViewReader { proxy in
             bookShelf(list.books)
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    if selectingBooks { selectionBar(list.books) }
+                }
                 .onChange(of: list.ids) { _, ids in
                     // Wait for the new shelf order. A nil anchor scrolls only as far as needed.
                     guard let target = revealAfterTrash else { return }
@@ -2324,26 +2374,20 @@ struct ReaderLibraryView: View {
         } else {
             if !inline {
                 Button("阅读记录", systemImage: "book.pages") {
-                    showsRevisions = false
+                    recordTab = .journal
                     inspect(book, section: .details)
                 }
-            }
-            Button("加入分组…", systemImage: "square.grid.2x2") { showPARA(.book(book.generation)) }
-            if !inline {
+                Button("PARA 分组", systemImage: "square.grid.2x2") {
+                    recordTab = .groups
+                    inspect(book, section: .details)
+                }
                 Button("核验与定位文件", systemImage: "folder.badge.questionmark") { inspect(book, section: .details) }
-            }
-#if os(macOS)
-            Button("译成中文书", systemImage: "character.book.closed") {
-                inspect(book, section: .ai)
-                translatingBook = book
-            }
-#elseif os(iOS)
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                Button("译成中文书", systemImage: "character.book.closed") { translatingBook = book }
-            }
-#endif
-            if book.format == .pdf {
-                Button("Run PDF Script…", systemImage: "curlybraces") { runPDFScript(on: [book]) }
+                if book.format == .pdf {
+                    Button("Run PDF Script…", systemImage: "curlybraces") {
+                        recordTab = .script
+                        inspect(book, section: .details)
+                    }
+                }
             }
             if cloud.enabled {
                 if snapshot.cloudBooks.contains(book.id), !snapshot.localBooks.contains(book.id), !snapshot.linkedOriginals.contains(book.id),
@@ -2400,16 +2444,26 @@ struct ReaderLibraryView: View {
                     .id(book.generation)
                     .id(book.pdfRevisionID ?? book.epubRevisionID)
                     .id(cloud.libraryRevision)
-                if book.format != .pdf {
-                    Divider()
-                    Text("阅读记录").font(.headline)
-                }
-                ReaderJournalView(book: book, account: cloud.libraryRevision,
-                                  visible: book.format != .pdf || !showsRevisions,
+                let active = recordTab.available(forPDF: book.format == .pdf)
+                ReaderJournalView(book: book, account: cloud.libraryRevision, visible: active == .journal,
                                   openNote: openSavedNote, read: { open(book) },
-                                  compare: { showPARA(.book(book.generation)) })
+                                  compare: { recordTab = .groups })
                     .id(book.generation)
                     .id(cloud.libraryRevision)
+                if active == .groups {
+                    ReaderPARAView(request: .init(member: .book(book.generation)), account: cloud.libraryRevision,
+                                   inlineAssignment: true, open: openMember)
+                        .id(book.generation)
+                        .id(cloud.libraryRevision)
+                }
+                if book.format == .pdf, let library = snapshotLibrary, let account = snapshotRevision,
+                   account == cloud.libraryRevision {
+                    ReaderPDFScriptView(request: .init(books: [book], library: library, account: account),
+                                        inlineVisible: active == .script)
+                        .id(book.generation)
+                        .id(book.pdfRevisionID)
+                        .id(account)
+                }
             } else {
                 deleteBookButton(book)
             }
@@ -2729,6 +2783,7 @@ struct ReaderLibraryView: View {
             inspectedBookID = next
             revealAfterTrash = next
             if selectingBooks && !selected.isDisjoint(with: removed) {
+                selectionRange = nil
                 selectedBooks.subtract(removed)
                 if selectedBooks.isEmpty, let next { selectedBooks.insert(next) }
             }
@@ -2764,8 +2819,16 @@ struct ReaderLibraryView: View {
 
     private func choose(_ book: ReaderBook) {
         if selectingBooks {
+            #if os(macOS)
+            if NSEvent.modifierFlags.contains(.shift), let selectionRange,
+               let range = selectionRange.extending(to: book.id, in: visibleList.ids) {
+                selectedBooks = range
+                return
+            }
+            #endif
             if selectedBooks.contains(book.id) { selectedBooks.remove(book.id) }
             else { selectedBooks.insert(book.id) }
+            selectionRange = ReaderSelectionRange(anchor: book.id, baseline: selectedBooks)
         } else {
             inspectedBookID = book.id
             if !showsLibraryInspector && book.removedAt == nil { open(book) }
@@ -3371,7 +3434,7 @@ private struct ReaderJournalView: View {
                 }
             }
             .textFieldStyle(.roundedBorder)
-            .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: .readerLibraryChanged).receive(on: RunLoop.main)) { _ in
                 refreshID = UUID()
             }
             .task(id: refreshID) { await loadRecords() }
@@ -3434,6 +3497,16 @@ private extension ReaderLibrary {
             }
         }
         return (entries, unbound)
+    }
+}
+
+private struct ReaderSelectionRange {
+    let anchor: String
+    let baseline: Set<String>
+
+    func extending(to target: String, in order: [String]) -> Set<String>? {
+        guard let start = order.firstIndex(of: anchor), let end = order.firstIndex(of: target) else { return nil }
+        return baseline.union(order[min(start, end)...max(start, end)])
     }
 }
 

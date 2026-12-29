@@ -21,6 +21,8 @@ struct ReaderPDFScriptView: View {
     }
 
     let request: ReaderPDFScriptRequest
+    // nil presents the batch editor in its own window.
+    var inlineVisible: Bool? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var cloud = ReaderCloudController.shared
     @State private var script = """
@@ -37,63 +39,23 @@ struct ReaderPDFScriptView: View {
     private let runner = ReaderPDFScriptRunner()
 
     var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack {
-                    Text("\(request.books.count) PDF files").font(.subheadline)
-                    Spacer()
-                    Button("Open Script…") { importFile(.loadScript) }
-                    Button("Save Script…") { exportingScript = true }
-                }
-                Text("Read or set form fields with pdf.getField and pdf.setField, or rotate pages with pdf.rotatePage. Only run scripts you trust.")
-                    .font(.callout).foregroundStyle(.secondary)
-                TextEditor(text: $script)
-                    .font(.system(.body, design: .monospaced))
-                    .accessibilityLabel("JavaScript")
-                    .frame(minHeight: 135)
-                    .border(.secondary.opacity(0.25))
-                    .disabled(task != nil)
-                    .onChange(of: script) { previews = []; status = nil }
-                if !previews.isEmpty {
-                    List(previews) { preview in
-                        Section(preview.book.title) {
-                            switch preview.result {
-                            case .success(let plan):
-                                if plan.isEmpty { Text("No changes").foregroundStyle(.secondary) }
-                                ForEach(plan.displayedChanges, id: \.name) { change in
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(change.name).font(.headline)
-                                        Text("\(change.before) → \(change.after)").font(.callout)
-                                    }
-                                }
-                                ForEach(plan.rotations, id: \.page) { rotation in
-                                    Text("Page \(rotation.page): \(rotation.before)° → \(rotation.after)°")
-                                }
-                            case .failure(let failure):
-                                Text(failure.localizedDescription).foregroundStyle(.red)
-                            }
+        Group {
+            if let inlineVisible {
+                if inlineVisible { editor }
+            } else {
+                NavigationStack {
+                    editor
+                        .padding()
+                        .navigationTitle("PDF Scripts")
+                        .toolbar {
+                            ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
                         }
-                    }.listStyle(.plain)
                 }
-                if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
-                HStack {
-                    if task != nil { ProgressView().controlSize(.small) }
-                    Spacer()
-                    Button("Preview Changes", action: preview).disabled(task != nil || script.isEmpty)
-                    Button("Export PDF Copies…") { importFile(.outputFolder) }
-                        .disabled(task != nil || !canExport)
-                        .buttonStyle(.borderedProminent)
-                }
-            }
-            .padding()
-            .navigationTitle("PDF Scripts")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } }
+                #if os(macOS)
+                .frame(minWidth: 580, minHeight: 420)
+                #endif
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 580, minHeight: 420)
-        #endif
         .fileImporter(isPresented: $importing, allowedContentTypes: picker == .outputFolder ? [.folder] : [.javaScript]) {
             handleImport($0)
         }
@@ -105,7 +67,62 @@ struct ReaderPDFScriptView: View {
             Button("OK", role: .cancel) {}
         } message: { Text(error ?? "") }
         .onDisappear { task?.cancel() }
-        .onChange(of: cloud.libraryRevision) { task?.cancel(); dismiss() }
+        .onChange(of: cloud.libraryRevision) {
+            task?.cancel()
+            if inlineVisible == nil { dismiss() }
+        }
+    }
+
+    private var editor: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                if inlineVisible == nil { Text("\(request.books.count) PDF files").font(.subheadline) }
+                Spacer()
+                Button("Open Script…") { importFile(.loadScript) }.disabled(task != nil)
+                Button("Save Script…") { exportingScript = true }
+            }
+            Text("Read or set form fields with pdf.getField and pdf.setField, or rotate pages with pdf.rotatePage. Only run scripts you trust.")
+                .font(.callout).foregroundStyle(.secondary)
+            TextEditor(text: $script)
+                .font(.system(.body, design: .monospaced))
+                .accessibilityLabel("JavaScript")
+                .frame(minHeight: 135)
+                .border(.secondary.opacity(0.25))
+                .disabled(task != nil)
+                .onChange(of: script) { previews = []; status = nil }
+            if !previews.isEmpty {
+                List(previews) { preview in
+                    Section(preview.book.title) {
+                        switch preview.result {
+                        case .success(let plan):
+                            if plan.isEmpty { Text("No changes").foregroundStyle(.secondary) }
+                            ForEach(plan.displayedChanges, id: \.name) { change in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(change.name).font(.headline)
+                                    Text("\(change.before) → \(change.after)").font(.callout)
+                                }
+                            }
+                            ForEach(plan.rotations, id: \.page) { rotation in
+                                Text("Page \(rotation.page): \(rotation.before)° → \(rotation.after)°")
+                            }
+                        case .failure(let failure):
+                            Text(failure.localizedDescription).foregroundStyle(.red)
+                        }
+                    }
+                }.listStyle(.plain)
+                .frame(minHeight: inlineVisible == nil ? nil : 155)
+            }
+            if let status { Text(status).font(.callout).foregroundStyle(.secondary) }
+            let layout = inlineVisible == nil ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout(alignment: .leading))
+            layout {
+                if task != nil { ProgressView().controlSize(.small) }
+                if inlineVisible == nil { Spacer() }
+                Button("Preview Changes", action: preview).disabled(task != nil || script.isEmpty)
+                Button("Export PDF Copies…") { importFile(.outputFolder) }
+                    .disabled(task != nil || !canExport)
+                    .buttonStyle(.borderedProminent)
+            }
+        }
     }
 
     private var canExport: Bool {

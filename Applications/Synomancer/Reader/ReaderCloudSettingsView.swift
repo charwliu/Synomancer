@@ -738,12 +738,21 @@ private struct ReaderMigrationView: View {
     }
 }
 
+enum ReaderBookRecordTab {
+    case journal, groups, revisions, script
+
+    func available(forPDF pdf: Bool) -> Self {
+        !pdf && (self == .revisions || self == .script) ? .journal : self
+    }
+}
+
 struct ReaderFileAvailabilityView: View {
     typealias Report = ReaderBookFolder.Availability
     let scope: ReaderBookGeneration
     let account: UUID
     var inline = false
-    var revisionSelection: Binding<Bool>? = nil
+    var recordTab: Binding<ReaderBookRecordTab>? = nil
+    var isPDF = false
     var pdfReplaced: ((ReaderLibrary.PDFOriginalReplacement) -> Void)? = nil
     var openReplacement: ((ReaderBook) -> Void)? = nil
     let openOriginal: (ReaderDirectBook) -> Void
@@ -765,6 +774,19 @@ struct ReaderFileAvailabilityView: View {
     @State private var issue: String?
 
     @State private var showInitialProgress = false
+
+    private func recordPicker(_ selection: Binding<ReaderBookRecordTab>, compact: Bool) -> some View {
+        Picker("书籍记录", selection: selection) {
+            Text(compact ? "阅读" : "阅读记录").tag(ReaderBookRecordTab.journal)
+            Text(compact ? "分组" : "PARA 分组").tag(ReaderBookRecordTab.groups)
+            if isPDF {
+                Text(compact ? "修订" : "修订记录").tag(ReaderBookRecordTab.revisions)
+                Text(compact ? "脚本" : "PDF 脚本").tag(ReaderBookRecordTab.script)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+    }
 
     private var needsRecheck: Bool {
         report?.ready == false || issue != nil
@@ -817,15 +839,16 @@ struct ReaderFileAvailabilityView: View {
                     }
                 }
             }
-            if let revisionSelection {
+            if let recordTab {
                 Divider()
-                Picker("书籍记录", selection: revisionSelection) {
-                    Text("阅读记录").tag(false)
-                    Text("修订记录").tag(true)
+                let selection = Binding(get: { recordTab.wrappedValue.available(forPDF: isPDF) },
+                                        set: { recordTab.wrappedValue = $0 })
+                ViewThatFits(in: .horizontal) {
+                    recordPicker(selection, compact: false).fixedSize(horizontal: true, vertical: false)
+                    recordPicker(selection, compact: true)
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                if revisionSelection.wrappedValue, let report, report.book.format == .pdf {
+                .frame(maxWidth: .infinity)
+                if selection.wrappedValue == .revisions, let report, report.book.format == .pdf {
                     ReaderPDFVersionsView(report: report, account: account, refreshID: versionRefresh,
                                           opened: openOriginal, selectRevision: { selectPDFRevision($0, report: report) },
                                           replaced: pdfReplaced)
