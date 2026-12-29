@@ -89,7 +89,14 @@ xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
     Tests/PDFAPIClient.swift -o "$bin/PDFKitReference"
 xcrun swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" -D METAL_PDF_CLIENT Tests/PDFAPIClient.swift "${core[@]}" "$bin/MVG.o" "$bin/PDFRenderer.o" -lc++ -licucore -lz -o "$bin/PDFAPIClient"
-for client in "$bin"/{PDFReadingCheck,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck,PDFTextCheck,PDFPrintCheck,PDFLibraryMarksCheck,PDFAPIClient}; do
+xcrun swiftc -parse-as-library -swift-version 6 -D REFERENCE_PDFKIT \
+    Tests/PDFNativeViewClient.swift -o "$bin/NativeViewReference"
+xcrun swiftc -parse-as-library -swift-version 6 -target "$(uname -m)-apple-macos14.0" \
+    -I "$bin" "${flags[@]}" Tests/PDFNativeViewClient.swift "${viewer[@]}" -lc++ -licucore -lz -o "$bin/NativeViewClient"
+"$bin/NativeViewReference"
+"$bin/NativeViewClient" "${files[@]}"
+echo "Verified subclassed native PDF view, page transforms, overlays, Metal and navigation"
+for client in "$bin"/{PDFReadingCheck,NativeViewClient,PDFViewerSmoke,PDFCatalogCheck,PDFRecognitionCheck,PDFScriptCheck,PDFTextCheck,PDFPrintCheck,PDFLibraryMarksCheck,PDFAPIClient}; do
     links=$(otool -L "$client")
     symbols=$(nm -u "$client")
     if grep -Eq 'PDFKit|OBJC_CLASS_\$_PDF(Document|Page|View|Selection|Annotation)' <<<"$links $symbols"; then

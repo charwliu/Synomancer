@@ -302,7 +302,7 @@ func addCallout(to page: PDFPage) throws {
 | 1 | 建立接口清单和对照用例 | 以各平台 SDK 导入 Swift 后可见的公开声明为基准，逐项记录可用版本、签名、项目模块、编译结果和行为用例。先覆盖宿主和现有客户端调用，再补齐其余公开声明。未测试项保持未核验。 |
 | 2 | 文档、页面、选择与搜索 | `PDFDocument.copy()`、`findString(_:withOptions:)`、`PDFPage.selection(for:)` 和 `PDFSelection.numberOfTextRanges(on:)` 抽查可编译。已核验异步单词和多词查找、反向逐页通知、代理交付和取消。其余代理回调仍需单独核验。 |
 | 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。已接入阅读器常用批注键的读写。已验证 `PDFActionNamed` 链接和目录。继续补 `PDFAppearanceCharacteristics`、`PDFActionRemoteGoTo`、`PDFActionResetForm`。用保存重开核对可观察属性和链接目标。 |
-| 4 | 视图与代理 | 调用方目前找不到顶层 `PDFView(frame:)`、`PDFViewDelegate`、`PDFThumbnailView` 和 `PDFPageOverlayViewProvider`。现有 `PDFViewer.PDFView` 是嵌套 SwiftUI 视图。按 AppKit 和 UIKit 分别验证初始化、文档绑定、坐标转换、导航和代理回调。 |
+| 4 | 视图与代理 | 已提供顶层原生 `PDFView(frame:)`、链接代理和页面覆盖视图。继续补 `PDFThumbnailView`、代理其余回调及阅读器专用交互。 |
 | 5 | 收齐其余公开接口 | 按清单补齐写入选项、权限、通知、常量、类型别名和其余平台特有声明。核查系统可用、已弃用及明确不可用的区别。签名和表单仅按 SDK 对外公开的调用约定验收。 |
 
 ### 兼容验收方法
@@ -318,6 +318,12 @@ func addCallout(to page: PDFPage) throws {
 ```
 
 3. 分开记录“可编译”和“行为已核验”。对已实现的调用核对默认值、对象关系、返回结果、权限失败、保存重开及可取消操作。占位实现、固定空值或忽略参数不能作为行为通过的证据。以每个平台的公开声明清单和双侧编译结果判断源码兼容覆盖范围。
+
+### 原生视图交接
+
+导入 `PDFCore` 和 `PDFViewer` 后，顶层 `PDFView` 可由阅读器继承。原有 `PDFViewer.PDFView` 仍用于 SwiftUI。原生入口在主执行器安装 Metal 页面驱动，按 `PDFDisplayMode.pageStops` 分组，只为视口创建绘制表面，为可见页提供 `PDFPageOverlayViewProvider` 生命周期回调。点和矩形转换由平台视图处理滚动、缩放、页面框和旋转。外部链接仅转交弱引用代理，不自动打开，命名动作只执行页面、历史和缩放命令。
+
+[原生视图客户端](../../Tests/PDFNativeViewClient.swift) 与系统 PDFKit 分别编译并验证页面坐标往返。独立侧另外检查封面双页、RTL、导航历史、选区、覆盖视图和旋转页的离屏 Metal 像素。iPad 只编译。尚未验证真实设备触摸、鼠标拖选或窗口合成。当前使用同步绘制，设置选区时立即刷新，未实现动画。宿主继续负责原阅读器交互和界面迁移。
 
 ### 异步搜索交接
 
