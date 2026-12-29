@@ -32,6 +32,26 @@ struct AllocationPlan {
     let linearStride: Int?
     let working: Surface
     let directPDF: Bool
+    let monoTile: Bool
+
+    // Keep the pixel × glyph scan bounded. Full pages, color, external
+    // targets and multi-atlas runs retain the instanced render path.
+    private static func canResolveMono(_ plan: RasterPlan) -> Bool {
+        #if os(macOS)
+        guard let text = plan.textPass, text.paper.value == SIMD4<Float>(repeating: 1),
+              plan.atlases.count == 1, let page = plan.atlases.first?.page,
+              !page.color, page.bounds == page.bounds.integral,
+              plan.output.width <= 512, plan.output.height <= 512,
+              page.instances.count <= 128 else { return false }
+        return page.instances.allSatisfy {
+            $0.tint == SIMD4<Float>(0, 0, 0, 1)
+                && $0.destination.x.rounded() == $0.destination.x
+                && $0.destination.y.rounded() == $0.destination.y
+        }
+        #else
+        return false
+        #endif
+    }
 
     let history: ScratchHistory?
 
@@ -48,13 +68,15 @@ struct AllocationPlan {
         // BGRA storage, so the final fine pass can own the published texture.
         directPDF = (!external || writableTarget) && request?.pageAtlas == .pageLocal && request?.output == .sRGB
             && request?.format == .bgra8Unorm && plan.textPass == nil
+        monoTile = !external && request?.pageAtlas == .pageLocal && request?.format == .bgra8Unorm
+            && request?.output == .sRGB && Self.canResolveMono(plan)
         let surface = plan.output
         let output: Int
         if let request {
             guard plan.wide == (request.output != .sRGB) else { throw MVGError.invalidState }
             let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: request.format, width: surface.width,
                                                              height: surface.height, mipmapped: false)
-            d.usage = directPDF ? [.shaderWrite, .shaderRead] : [.renderTarget, .shaderRead]
+            d.usage = (directPDF || monoTile) ? [.shaderWrite, .shaderRead] : [.renderTarget, .shaderRead]
             d.storageMode = .shared
             destination = d
             // Only the completed, immutable HB text page needs CPU-addressable
@@ -355,6 +377,24 @@ final class MetalWork: @unchecked Sendable {
                                    instanceCount: atlas.page.instances.count)
         }
         if let text = plan.textPass {
+            if allocation.monoTile {
+                let atlas = plan.atlases[0], clip = text.scissors[0]
+                var placement = SIMD4<Int32>(Int32(atlas.page.bounds.minX), Int32(atlas.page.bounds.minY),
+                                             Int32(atlas.page.instances.count), 0)
+                var bounds = SIMD4<Int32>(Int32(clip.x), Int32(clip.y), Int32(clip.x + clip.width), Int32(clip.y + clip.height))
+                let state = try pipelines.glyphCompute("pdf_mono_tile")
+                guard let encoder = command.makeComputeCommandEncoder() else { throw MVGError.gpuFailure }
+                encoder.setComputePipelineState(state)
+                encoder.setBuffer(glyphBuffers[0], offset: 0, index: 0)
+                encoder.setBytes(&placement, length: MemoryLayout.size(ofValue: placement), index: 1)
+                encoder.setBytes(&bounds, length: MemoryLayout.size(ofValue: bounds), index: 2)
+                encoder.setTexture(textures[atlas.source], index: 0)
+                encoder.setTexture(output, index: 1)
+                encoder.dispatchThreadgroups(.init(width: (output.width + 15) / 16, height: (output.height + 7) / 8, depth: 1),
+                                             threadsPerThreadgroup: .init(width: 16, height: 8, depth: 1))
+                encoder.endEncoding()
+                return
+            }
             let state = try pipelines.atlasState(format: plan.glyphFormat)
             let encoder = try begin(output, text.paper)
             encoder.setRenderPipelineState(state)

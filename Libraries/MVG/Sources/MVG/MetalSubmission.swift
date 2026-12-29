@@ -34,7 +34,7 @@ final class MetalSubmission: @unchecked Sendable {
     // An empty command buffer does not initialize the render path. Overlap
     // the first render pass with outline recording, without sharing queues,
     // glyph caches or page outputs between independent readers.
-    func startOutlineQueue(coverage: (any MTLComputePipelineState)? = nil) {
+    func startOutlineQueue(coverage: (any MTLComputePipelineState)? = nil, render: Bool = true) {
         guard !Task.isCancelled, pool.budget.inFlight > 1 else { return }
         let first = lock.withLock {
             guard !started else { return false }
@@ -63,12 +63,14 @@ final class MetalSubmission: @unchecked Sendable {
                                          threadsPerThreadgroup: .init(width: 32, height: 4, depth: 1))
             compute.endEncoding()
         }
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = target
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].storeAction = .store
-        guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
-        encoder.endEncoding()
+        if render {
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = target
+            pass.colorAttachments[0].loadAction = .clear
+            pass.colorAttachments[0].storeAction = .store
+            guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { return }
+            encoder.endEncoding()
+        }
         guard !Task.isCancelled else { return }
         command.addCompletedHandler { [pool] _ in pool.finish(bytes, submitted: true) }
         pool.submitted(bytes)
@@ -103,7 +105,15 @@ final class MetalSubmission: @unchecked Sendable {
             _ = try? Pipelines.pdf(device: device, glyphOnly: false)
         }
         var glyphs = try? Pipelines.pdf(device: device, glyphOnly: true)
+        #if os(macOS)
+        // A dummy render pass activates a second driver context even for
+        // compute-only PDF tiles. Defer that cost until a page needs it.
+        if let coverage = try? glyphs?.coverageState() {
+            startOutlineQueue(coverage: coverage, render: false)
+        }
+        #else
         startOutlineQueue(coverage: try? glyphs?.coverageState())
+        #endif
     }
 
     private func ensurePipelines(_ plan: RasterPlan) throws {
@@ -154,7 +164,11 @@ final class MetalSubmission: @unchecked Sendable {
                         command: any MTLCommandBuffer) throws -> Submission {
         try lock.withLock {
             try ensurePipelines(plan)
-            if !plan.atlases.isEmpty { _ = try pipelines?.atlasState(format: plan.glyphFormat) }
+            if allocation.monoTile {
+                _ = try pipelines?.glyphCompute("pdf_mono_tile")
+            } else if !plan.atlases.isEmpty {
+                _ = try pipelines?.atlasState(format: plan.glyphFormat)
+            }
             if plan.textPass == nil, !allocation.directPDF, let request = allocation.request {
                 _ = try pipelines?.outputState(request.format)
             }

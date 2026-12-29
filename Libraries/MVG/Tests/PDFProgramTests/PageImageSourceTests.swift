@@ -448,7 +448,7 @@ extension PageImageSourceTests {
         let size = CGSize(width: 2048, height: 1024)
         let windows = [CGRect(x: 197, y: 103, width: 256, height: 256),
                        CGRect(x: 1531, y: 605, width: 256, height: 256)]
-        func document(_ window: CGRect?, shear: Bool = false) throws -> Data {
+        func document(_ window: CGRect?, shear: Bool = false, override: String? = nil) throws -> Data {
             let matrix = shear ? "1 0 0.25 1" : "1 0 0 1"
             var ops = "BT /F 28 Tf\n"
             for row in 0..<32 {
@@ -472,7 +472,7 @@ extension PageImageSourceTests {
             << /Subtype /CIDFontType0 /DW 1000 /FontDescriptor << /FontFile3 11 0 R >> >> ] >>
             """
             let file = "<< /Subtype /OpenType /Length \(font.count) >>\nstream\n\(marker)\nendstream"
-            var data = fixture(ops.replacingOccurrences(of: "28 Tf", with: "28 Tf 4 Tc") + "ET",
+            var data = fixture(override ?? (ops.replacingOccurrences(of: "28 Tf", with: "28 Tf 4 Tc") + "ET"),
                 annotation: "/Resources << /Font << /F 10 0 R >> >>", extraObjects: [face, file],
                 pageBoxes: "/MediaBox [0 0 2048 1024]")
             data.replaceSubrange(try XCTUnwrap(data.range(of: Data(marker.utf8))), with: font)
@@ -485,7 +485,7 @@ extension PageImageSourceTests {
         let fonts = try XCTUnwrap(dict(try XCTUnwrap(dict(try XCTUnwrap(page.dictionary), "Resources")), "Font"))
         let face = try XCTUnwrap(dict(fonts, "F"))
         #if !DEBUG
-        var times = Array(repeating: [Double](), count: 5)
+        var times = Array(repeating: [Double](), count: 8)
         for _ in 0..<5 {
             let cache = PageFontCache()
             let t = CACurrentMediaTime()
@@ -501,16 +501,23 @@ extension PageImageSourceTests {
                 XCTAssertLessThanOrEqual(loaded.windowExtentRejects, 2048)
                 XCTAssertLessThanOrEqual(loaded.outlineBytes, 1 << 20)
             }
+            let warm = CACurrentMediaTime()
             try await PDFMetalDocument.waitForPrewarm()
+            times[5].append((CACurrentMediaTime() - warm) * 1000)
             let renderer = try PDFMetalDocument(data: data)
             let start = CACurrentMediaTime()
             _ = try await renderer.render(page: 1, pixels: size, region: windows[0])
             times[4].append((CACurrentMediaTime() - start) * 1000)
             let usage = await renderer.usage()
+            for (index, window) in windows.enumerated() {
+                let replay = CACurrentMediaTime()
+                _ = try await renderer.render(page: 1, pixels: size, region: window)
+                times[6 + index].append((CACurrentMediaTime() - replay) * 1000)
+            }
             print("CID extent rejects=\(loaded.windowExtentRejects)")
             print("CID stats retained=\(loaded.outlineBytes) cpu=\(usage.peakCPUBytes) gpu=\(usage.peakGPUBytes)")
         }
-        print("CID stats median_ms load,first,repeat,pan,render=\(times.map { $0.sorted()[2] })")
+        print("CID stats median_ms load,first,repeat,pan,render,prewarm,redraw,panRender=\(times.map { $0.sorted()[2] })")
         #endif
         // Upright CIDs use stem darkening. Shear selects the original
         // instance and projects its control box into a different window.
@@ -532,5 +539,19 @@ extension PageImageSourceTests {
                 }
             }
         }
+        // A clipped run with partially overlapping glyphs exercises the R8
+        // source-over order. The full 2048 px canvas uses instanced drawing.
+        let code = String(decoding: codes.prefix(4), as: UTF8.self)
+        let ops = "217 714 45 64 re W n BT /F 28 Tf 1 0 0 1 213 730 Tm <" + code + "> Tj 1 0 0 1 215 730 Tm <" + code + "> Tj ET"
+        let overlap = try document(nil, override: ops)
+        let doc = try PDFMetalDocument(data: overlap)
+        let pageTile = try await doc.render(page: 1, pixels: size)
+        let small = try await doc.render(page: 1, pixels: size, region: windows[0])
+        var expected = [UInt32](repeating: 0, count: 65536)
+        var actual = expected
+        pageTile.texture.getBytes(&expected, bytesPerRow: 1024, from: MTLRegionMake2D(197, 103, 256, 256), mipmapLevel: 0)
+        small.texture.getBytes(&actual, bytesPerRow: 1024, from: MTLRegionMake2D(0, 0, 256, 256), mipmapLevel: 0)
+        XCTAssertGreaterThan(expected.filter { $0 != 0xffffffff }.count, 50)
+        XCTAssertNil(actual.indices.first { actual[$0] != expected[$0] })
     }
 }

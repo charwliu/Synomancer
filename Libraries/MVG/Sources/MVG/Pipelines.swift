@@ -59,7 +59,10 @@ struct Pipelines: Sendable {
     }
 
     mutating func coverageState() throws -> MTLComputePipelineState {
-        let name = "glyph_coverage"
+        try glyphCompute("glyph_coverage")
+    }
+
+    mutating func glyphCompute(_ name: String) throws -> MTLComputePipelineState {
         if let state = states[name] { return state }
         guard let function = glyphLibrary?.makeFunction(name: name) else { throw VectorError.missingKernel(name) }
         let state = try function.device.makeComputePipelineState(function: function)

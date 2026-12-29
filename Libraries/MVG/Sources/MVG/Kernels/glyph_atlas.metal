@@ -109,3 +109,28 @@ kernel void glyph_coverage(device const uint4 *data [[buffer(0)]],
         if (col < rect.z) atlas.write(float4(saturate(abs(area))), rect.xy + uint2(col, row));
     }
 }
+
+// One writer per output pixel, including paper and clipped margins. Preserve
+// ordered BGRA8 source-over rounding at each overlapping black glyph.
+kernel void pdf_mono_tile(const device GlyphInstance *glyphs [[buffer(0)]],
+                          constant int4 &placement [[buffer(1)]],
+                          constant int4 &clip [[buffer(2)]],
+                          texture2d<float, access::read> atlas [[texture(0)]],
+                          texture2d<float, access::write> output [[texture(1)]],
+                          uint2 p [[thread_position_in_grid]]) {
+    if (p.x >= output.get_width() || p.y >= output.get_height()) return;
+    uint paper = 255;
+    if (all(int2(p) >= clip.xy) && all(int2(p) < clip.zw)) {
+        int2 local = int2(p) - placement.xy;
+        for (int i = 0; i < placement.z; ++i) {
+            int4 box = int4(glyphs[i].destination);
+            int2 offset = local - box.xy;
+            if (all(offset >= 0) && all(offset < box.zw)) {
+                uint2 texel = uint2(glyphs[i].source.xy) + uint2(offset);
+                uint alpha = uint(atlas.read(texel).r * 255.0f + 0.5f);
+                paper = (paper * (255 - alpha) + 127) / 255;
+            }
+        }
+    }
+    output.write(float4(float3(float(paper) / 255.0f), 1), p);
+}
