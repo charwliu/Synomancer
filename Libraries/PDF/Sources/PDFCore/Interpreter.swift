@@ -233,7 +233,10 @@ final class Interpreter {
     }
     var inlineFilterBudget = 256 << 20
     var previewingAppearance = false
-    private var pathOperators = 0
+    // Share the old combined work ceiling across all nested streams. A rectangle
+    // expands to five path elements, so the previous 400k rectangles remain valid.
+    private var pathUnits = 2_000_000
+    private var otherOperators = 200_000
     var tileCount = 0, ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
 
     func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil, generated: Bool = false) throws {
@@ -265,6 +268,7 @@ final class Interpreter {
         var args = [Operand]()
         var stack = [State]()
         var path = CGMutablePath()
+        var pendingPathUnits = 0
         var clip: FillRule?
         var text = CGAffineTransform.identity
         var line = text
@@ -538,14 +542,22 @@ final class Interpreter {
             operandStart = lexer.i
             ordinal += 1
             if ordinal % 256 == 0 { try Task.checkCancellation() }
-            // Bound path construction separately from paint and state changes.
-            // Dense vector diagrams can contain several points per painted shape.
+            guard ordinal <= 600_000 else { throw PDFUnsupported("operation budget") }
             switch op {
             case "m", "l", "c", "v", "y", "h", "re":
-                pathOperators += 1
-                guard pathOperators <= 400_000 else { throw PDFUnsupported("path operation budget") }
+                let units = op == "re" ? 5 : 1
+                pathUnits -= units
+                pendingPathUnits += units
+                guard pathUnits >= 0 else { throw PDFUnsupported("path operation budget") }
+            case "cm", "w", "M", "J", "j", "g", "G", "rg", "RG",
+                 "Tc", "Tw", "Tz", "Ts", "TL", "Tr", "Tm", "Td", "TD", "T*":
+                // Fixed-size state updates do not grow the recorded command list.
+                break
+            case "n" where clip == nil:
+                break
             default:
-                guard ordinal - pathOperators <= 200_000 else { throw PDFUnsupported("operation budget") }
+                otherOperators -= 1
+                guard otherOperators >= 0 else { throw PDFUnsupported("operation budget") }
             }
             // Keep the large operator switch off the recursive Form and soft-mask
             // call stack, including in unoptimized builds on cooperative threads.
@@ -666,6 +678,15 @@ final class Interpreter {
                     clip = op == "W" ? .nonZero : .evenOdd
                 case "n", "f", "F", "f*", "B", "B*", "b", "b*", "S", "s":
                     try arity(0)
+                    if op == "n", clip == nil {
+                        // Discard only this stream's pending geometry. W n and
+                        // W* n must still record a clip, even for an empty path.
+                        pathUnits += pendingPathUnits
+                        pendingPathUnits = 0
+                        if !path.isEmpty { path = CGMutablePath() }
+                        break
+                    }
+                    pendingPathUnits = 0
                     if op.hasPrefix("b") || op == "s" { path.closeSubpath() }
                     let elements = try GraphicsCG.path(path)
                     let stroke = state.strokeSpace.marks && !op.lowercased().hasPrefix("f")
