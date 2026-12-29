@@ -6,8 +6,29 @@ import Foundation
 struct CMapLayer {
     let bytes: Data
     let writingMode: Int?
-    let parentName: String?
+    private(set) var parentName: String?
     let hasParentStream: Bool
+
+    // Some writers declare the name only inside the referenced stream.
+    // Inspect literal definitions, never execute PostScript or infer a map
+    // from its name. Strings, arrays, comments and dictionaries are opaque.
+    private static func declaredName(_ bytes: Data) throws -> String? {
+        try bytes.withUnsafeBytes { raw in
+            var lexer = Lexer(data: raw)
+            var key: Operand?, value: Operand?
+            var result: String?
+            while let token = try lexer.next() {
+                try Task.checkCancellation()
+                if case .op("def") = token, case .name("CMapName") = key, case .name(let name) = value {
+                    guard result == nil || result == name else { throw PDFUnsupported("conflicting CMap names") }
+                    result = name
+                }
+                key = value
+                value = token
+            }
+            return result
+        }
+    }
 
     static func resolve(_ stream: Stream) throws -> [Self] {
         var current = stream
@@ -23,6 +44,9 @@ struct CMapLayer {
             let bytes = try decoded(current)
             remaining -= bytes.count
             guard remaining >= 0 else { throw PDFUnsupported("inherited CMap byte limit") }
+            if let child = layers.indices.last, layers[child].parentName == nil {
+                layers[child].parentName = try declaredName(bytes)
+            }
             let mode = try has(fields, "WMode") ? integer(fields, "WMode") : nil
             guard mode == nil || mode == 0 || mode == 1 else { throw PDFUnsupported("CMap writing mode") }
             let base = PDFCore.stream(fields, "UseCMap")

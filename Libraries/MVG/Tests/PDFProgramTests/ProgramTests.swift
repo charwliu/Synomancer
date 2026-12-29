@@ -1610,6 +1610,7 @@ final class ProgramTests: XCTestCase {
             "<< /Length \(body.utf8.count) \(fields) >>\nstream\n\(body)\nendstream"
         }
         func sample(base: String = "13 0 R", parent: String = "14 0 R",
+                    bodyNames: Bool = false, extra: String = "",
                     child: String = "/BaseCID usecmap 1 begincidchar <42> 37 endcidchar") -> Data {
             fixture("BT /T 10 Tf 44 62 Td (ABC) Tj ET", annotation: "/Resources << /Font << /T 10 0 R /Shared 10 0 R >> >>",
                     font: font, extraObjects: [
@@ -1621,14 +1622,33 @@ final class ProgramTests: XCTestCase {
                 """,
                 map("/UseCMap \(base)", child),
                 map("/UseCMap \(parent)", "/BaseUnicode usecmap 1 beginbfchar <42> <0042> endbfchar"),
-                map("/CMapName /BaseCID /WMode 1", """
+                map(bodyNames ? "/WMode 1" : "/CMapName /BaseCID /WMode 1", """
+                    \(bodyNames ? "/CMapName /BaseCID def" : "")
+                    \(extra)
                     1 begincodespacerange <00> <FF> endcodespacerange
                     3 begincidchar <41> 36 <42> 55 <43> 38 endcidchar
                     """),
-                map("/CMapName /BaseUnicode /UseCMap 15 0 R", "1 beginbfchar <43> <0043> endbfchar"),
+                map(bodyNames ? "/UseCMap 15 0 R" : "/CMapName /BaseUnicode /UseCMap 15 0 R", """
+                    % /CMapName /Decoy def
+                    (/CMapName /Ignored def) pop
+                    \(bodyNames ? "/CMapName /BaseUnicode def" : "")
+                    1 beginbfchar <43> <0043> endbfchar
+                    """),
                 map("", "3 beginbfchar <41> <0041> <42> <0058> <43> <0059> endbfchar")
             ])
         }
+        let embedded = sample(bodyNames: true)
+        let original = try program(embedded)
+        XCTAssertEqual(original.glyphs.map { $0.id.value }, [36, 37, 38])
+        XCTAssertEqual(try PDFReadingSnapshot(data: embedded).text(1).text, "ABC")
+        XCTAssertThrowsError(try program(sample(bodyNames: true, extra: "/CMapName /Conflict def")))
+        XCTAssertThrowsError(try program(sample(bodyNames: true, child: "/Other usecmap")))
+        let embeddedEditor = try PDFEditingDocument(data: embedded)
+        let embeddedRuns = try await embeddedEditor.bodyRuns(page: 1)
+        try await embeddedEditor.correct(XCTUnwrap(embeddedRuns.first), text: "BCA")
+        let embeddedCopy = await embeddedEditor.data
+        XCTAssertEqual(try PDFReadingSnapshot(data: embeddedCopy).text(1).text, "BCA")
+        XCTAssertEqual(try program(embeddedCopy).glyphs.map { $0.id.value }, [37, 38, 36])
         let data = sample()
         let parsed = try program(data)
         XCTAssertEqual(parsed.glyphs.map { $0.id.value }, [36, 37, 38])
@@ -1659,6 +1679,7 @@ final class ProgramTests: XCTestCase {
             }
         }
         try verifyLocalMaps(saved)
+        try verifyLocalMaps(embeddedCopy)
         // A page copy shares the original font object. Editing page one
         // must leave both page-two aliases and their embedded bases intact.
         let pair = try PDFEditingDocument(data: data)
@@ -1684,6 +1705,7 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(words.text, "CBA")
         _ = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 160, height: 120))
         if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try embeddedCopy.write(to: URL(fileURLWithPath: dir).appendingPathComponent("body-named-map.pdf"))
             try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("inherited-map.pdf"))
         }
         XCTAssertThrowsError(try program(sample(base: "11 0 R")))

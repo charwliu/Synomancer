@@ -402,6 +402,9 @@ if shutil.which("pdftotext"):
     if result.stdout.strip() != b"CBA" or result.stderr.strip():
         raise SystemExit(f"Poppler inherited CMap extraction failed: {result.stdout!r} {result.stderr!r}")
     assert subprocess.check_output(["pdftotext", str(state_font), "-"]).strip() == b"CAB"
+    body_named = Path(sys.argv[1]) / "body-named-map.pdf"
+    result = subprocess.run(["pdftotext", str(body_named), "-"], check=True, capture_output=True)
+    assert result.stdout.strip() == b"BCA" and not result.stderr.strip(), (result.stdout, result.stderr)
     bmp = Path(sys.argv[1]) / "full-bmp.pdf"
     assert subprocess.check_output(["pdftotext", str(bmp), "-"]).strip() == b"CAB"
     named = Path(sys.argv[1]) / "named-unicode-base.pdf"
