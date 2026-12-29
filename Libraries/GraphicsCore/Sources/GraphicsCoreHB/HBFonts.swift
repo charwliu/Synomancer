@@ -1217,6 +1217,34 @@ private extension OpenTypeFace {
 }
 
 extension HBFonts {
+    /// Only use the CFF interpreter's extents. Other tables can take
+    /// precedence over the outline in HarfBuzz's extents dispatch.
+    @_spi(PDFText) public func pdfCFFBounds(in id: FontID) -> (@Sendable (GlyphID) -> Rect2D?)? {
+        guard let face = faces[id], let sfnt = hb_font_get_face(face.font) else { return nil }
+        func hasTable(_ tag: UInt32) -> Bool {
+            let table = hb_face_reference_table(sfnt, tag)
+            defer { hb_blob_destroy(table) }
+            return hb_blob_get_length(table) != 0
+        }
+        // Reject mixed glyf, CFF2, VARC, bitmap and color faces.
+        guard hasTable(0x43464620), !hasTable(0x676C7966), !hasTable(0x43464632),
+              !hasTable(0x56415243), !hasTable(0x73626978), !hasTable(0x43424454),
+              !hasTable(0x45424454), !hasTable(0x434F4C52), !hasTable(0x53564720) else { return nil }
+        return { glyph in
+            var box = hb_glyph_extents_t()
+            guard hb_font_get_glyph_extents(face.font, glyph.value, &box) != 0,
+                  box.width > 0, box.height < 0,
+                  ![box.width, box.height, box.x_bearing, box.y_bearing].contains(where: { $0 == .min || $0 == .max })
+            else { return nil }
+            // Allow for integer quantization of both bearings and dimensions.
+            let scale = face.scale
+            return Rect2D(origin: Point2D(x: (Double(box.x_bearing) - 2) / scale,
+                                          y: (-Double(box.y_bearing) - 2) / scale),
+                          size: Size2D(width: (Double(box.width) + 4) / scale,
+                                       height: (4 - Double(box.height)) / scale))
+        }
+    }
+
     /// Create a drawing-only instance. PDF advances remain owned by the content stream.
     @_spi(PDFText) public func darkenedPDFOutlines(strength: Float) throws -> HBFonts {
         guard ordered.count == 1, let base = ordered.first, strength > 0, strength <= 0.05,

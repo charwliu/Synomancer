@@ -448,7 +448,8 @@ extension PageImageSourceTests {
         let size = CGSize(width: 2048, height: 1024)
         let windows = [CGRect(x: 197, y: 103, width: 256, height: 256),
                        CGRect(x: 1531, y: 605, width: 256, height: 256)]
-        func document(_ window: CGRect?) throws -> Data {
+        func document(_ window: CGRect?, shear: Bool = false) throws -> Data {
+            let matrix = shear ? "1 0 0.25 1" : "1 0 0 1"
             var ops = "BT /F 28 Tf\n"
             for row in 0..<32 {
                 let y = row * 32
@@ -456,11 +457,11 @@ extension PageImageSourceTests {
                     for col in 0..<64 {
                         let x = col * 32, i = 4 * (row * 64 + col)
                         guard window.insetBy(dx: -32, dy: -32).intersects(CGRect(x: x, y: y, width: 32, height: 32)) else { continue }
-                        ops += "1 0 0 1 \(x) \(998-y) Tm <\(String(decoding: codes[i..<i+4], as: UTF8.self))> Tj\n"
+                        ops += "\(matrix) \(x) \(998-y) Tm <\(String(decoding: codes[i..<i+4], as: UTF8.self))> Tj\n"
                     }
                 } else {
                     let i = row * 256
-                    ops += "1 0 0 1 0 \(998-y) Tm <\(String(decoding: codes[i..<i+256], as: UTF8.self))> Tj\n"
+                    ops += "\(matrix) 0 \(998-y) Tm <\(String(decoding: codes[i..<i+256], as: UTF8.self))> Tj\n"
                 }
             }
             // 28 pt em + 4 pt tracking gives a 32 pt grid. The control
@@ -496,6 +497,8 @@ extension PageImageSourceTests {
                 times[i+1].append((CACurrentMediaTime() - start) * 1000)
                 XCTAssertGreaterThan(local.omittedGlyphCount, 1900)
                 XCTAssertEqual(local.omittedGlyphCount + local.glyphs.count, 2048)
+                XCTAssertGreaterThan(loaded.windowExtentRejects, 1900)
+                XCTAssertLessThanOrEqual(loaded.windowExtentRejects, 2048)
                 XCTAssertLessThanOrEqual(loaded.outlineBytes, 1 << 20)
             }
             try await PDFMetalDocument.waitForPrewarm()
@@ -504,23 +507,29 @@ extension PageImageSourceTests {
             _ = try await renderer.render(page: 1, pixels: size, region: windows[0])
             times[4].append((CACurrentMediaTime() - start) * 1000)
             let usage = await renderer.usage()
+            print("CID extent rejects=\(loaded.windowExtentRejects)")
             print("CID stats retained=\(loaded.outlineBytes) cpu=\(usage.peakCPUBytes) gpu=\(usage.peakGPUBytes)")
         }
         print("CID stats median_ms load,first,repeat,pan,render=\(times.map { $0.sorted()[2] })")
         #endif
-        let full = try await PDFMetalDocument(data: data).render(page: 1, pixels: size)
-        let renderer = try PDFMetalDocument(data: data)
-        for rect in windows {
-            let tile = try await renderer.render(page: 1, pixels: size, region: rect)
-            let control = try await PDFMetalDocument(data: document(rect)).render(page: 1, pixels: size)
-            var pixels = [UInt32](repeating: 0, count: 65536)
-            var crop = pixels
-            tile.texture.getBytes(&pixels, bytesPerRow: 1024, from: MTLRegionMake2D(0, 0, 256, 256), mipmapLevel: 0)
-            XCTAssertGreaterThan(pixels.filter { $0 != 0xffffffff }.count, 5000)
-            for other in [full, control] {
-                other.texture.getBytes(&crop, bytesPerRow: 1024,
-                    from: MTLRegionMake2D(Int(rect.minX), Int(rect.minY), 256, 256), mipmapLevel: 0)
-                XCTAssertNil(pixels.indices.first { pixels[$0] != crop[$0] })
+        // Upright CIDs use stem darkening. Shear selects the original
+        // instance and projects its control box into a different window.
+        for shear in [false, true] {
+            let sample = shear ? try document(nil, shear: true) : data
+            let full = try await PDFMetalDocument(data: sample).render(page: 1, pixels: size)
+            let renderer = try PDFMetalDocument(data: sample)
+            for rect in windows {
+                let tile = try await renderer.render(page: 1, pixels: size, region: rect)
+                let control = try await PDFMetalDocument(data: document(rect, shear: shear)).render(page: 1, pixels: size)
+                var pixels = [UInt32](repeating: 0, count: 65536)
+                var crop = pixels
+                tile.texture.getBytes(&pixels, bytesPerRow: 1024, from: MTLRegionMake2D(0, 0, 256, 256), mipmapLevel: 0)
+                XCTAssertGreaterThan(pixels.filter { $0 != 0xffffffff }.count, 5000)
+                for other in [full, control] {
+                    other.texture.getBytes(&crop, bytesPerRow: 1024,
+                        from: MTLRegionMake2D(Int(rect.minX), Int(rect.minY), 256, 256), mipmapLevel: 0)
+                    XCTAssertNil(pixels.indices.first { pixels[$0] != crop[$0] })
+                }
             }
         }
     }

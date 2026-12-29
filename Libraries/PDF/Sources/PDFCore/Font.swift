@@ -17,6 +17,13 @@ final class PageFont {
     private(set) var indexedSimpleCFF = false
     private(set) var simpleCFF2: Data?
     private(set) var compositeCFF2: Data?
+    // Owned by the interpreter, resolved once per drawing instance.
+    private lazy var regularBounds = source.flatMap { $0.fonts.pdfCFFBounds(in: $0.face) }
+    private lazy var darkBounds = darkFace.flatMap { darkened?.pdfCFFBounds(in: $0) }
+    fileprivate func boundsReader(darken: Bool) -> (@Sendable (GlyphID) -> Rect2D?)? {
+        guard cffIDs != nil else { return nil }
+        return darken ? darkBounds : regularBounds
+    }
     private var cffIDs: [UInt16: UInt16]?
     private(set) var indexedCount: Int?
     private(set) var cidMap: Data?
@@ -33,6 +40,7 @@ final class PageFont {
     let metrics: FontMetrics
     let readingFace: ReadingFace
     var outlineBytes = 0
+    fileprivate(set) var windowExtentRejects = 0
     // Same resolved CID and darkening bit as the outline cache. Bound both
     // caches together so a page of distinct glyphs cannot grow either forever.
     fileprivate var windowBounds = [Int: CGRect]()
@@ -459,7 +467,7 @@ final class PageFont {
         return true
     }
 
-    func glyph(_ code: Int, darken: Bool, batch: OutlineBatch?) throws -> (GlyphID, [PathElement2D]?) {
+    func glyph(_ code: Int, darken: Bool, batch: OutlineBatch?, cache: Bool = true) throws -> (GlyphID, [PathElement2D]?) {
         let code = try cidEncoding.map { try require($0.cid(code), "unmapped CMap code") } ?? code
         // Cache outlines by resolved CID, independently of source code length.
         let key = darken ? code | (1 << 16) : code
@@ -523,7 +531,7 @@ final class PageFont {
         let source = darken ? try require(darkened) : fonts
         let id = darken ? try require(darkFace) : face
         guard let outline = try source.outline(glyph, in: id) else { return (glyph, nil) }
-        store(key, glyph, outline)
+        if cache { store(key, glyph, outline) }
         return (glyph, outline)
     }
 
@@ -558,7 +566,7 @@ final class OutlineBatch {
 
     func resolve(into paths: inout [GlyphID: [PathElement2D]], bitmaps: inout Set<GlyphID>,
                  segments: inout Int) throws {
-        try visit { entry, outline in
+        try visit { entry, outline, _ in
             guard let outline else {
                 bitmaps.insert(entry.glyph)
                 return
@@ -570,20 +578,31 @@ final class OutlineBatch {
         }
     }
 
-    fileprivate func visit(parallel: Bool = true, _ body: (Entry, [PathElement2D]?) throws -> Void) throws {
+    fileprivate func visit(parallel: Bool = true, boundsFirst: Bool = false,
+                           _ body: (Entry, [PathElement2D]?, CGRect?) throws -> Void) throws {
         guard !entries.isEmpty else { return }
         let (fonts, original) = try require(font.source, "missing glyph outlines")
         let source = darken ? try require(font.darkened) : fonts
         let face = darken ? try require(font.darkFace) : original
+        let bounds = boundsFirst ? font.boundsReader(darken: darken) : nil
+        typealias Sample = (path: [PathElement2D]?, bounds: CGRect?)
+        @Sendable func read(_ glyph: GlyphID) throws -> Sample {
+            if let box = bounds?(glyph) {
+                return (nil, CGRect(x: box.origin.x, y: box.origin.y,
+                                    width: box.size.width, height: box.size.height))
+            }
+            return (try source.outline(glyph, in: face), nil)
+        }
         if !parallel {
             try Task.checkCancellation()
             for entry in entries {
-                try body(entry, source.outline(entry.glyph, in: face))
+                let sample = try read(entry.glyph)
+                try body(entry, sample.path, sample.bounds)
             }
             return
         }
         let jobs = entries
-        typealias Chunk = Result<[[PathElement2D]?], Error>
+        typealias Chunk = Result<[Sample], Error>
         for start in stride(from: 0, to: jobs.count, by: 256) {
             try Task.checkCancellation()
             let count = min(256, jobs.count - start)
@@ -593,7 +612,7 @@ final class OutlineBatch {
                 let lo = start + lane * count / lanes
                 let hi = start + (lane + 1) * count / lanes
                 let result = Chunk {
-                    try jobs[lo..<hi].map { try source.outline($0.glyph, in: face) }
+                    try jobs[lo..<hi].map { try read($0.glyph) }
                 }
                 chunks.withLock { $0[lane] = result }
             }
@@ -603,7 +622,7 @@ final class OutlineBatch {
                 for outline in try require(results[lane]).get() {
                     let entry = jobs[index]
                     index += 1
-                    try body(entry, outline)
+                    try body(entry, outline.path, outline.bounds)
                 }
             }
         }
@@ -616,6 +635,7 @@ final class OutlineBatch {
 final class WindowCID {
     private let batch: OutlineBatch
     private var pending = [Int: (GlyphID, [PathElement2D]?)]()
+    private var estimates = [Int: CGRect]()
 
     init(_ font: PageFont, darken: Bool) {
         batch = OutlineBatch(font, darken: darken)
@@ -629,6 +649,7 @@ final class WindowCID {
     private func prefetch(_ code: Int, bytes: [UInt8], after offset: Int) throws {
         let font = batch.font
         pending.removeAll(keepingCapacity: true)
+        estimates.removeAll(keepingCapacity: true)
         batch.slots.removeAll(keepingCapacity: true)
         batch.entries.removeAll(keepingCapacity: true)
         var i = offset
@@ -650,8 +671,9 @@ final class WindowCID {
         #else
         let parallel = true
         #endif
-        try batch.visit(parallel: parallel) { entry, path in
-            pending[entry.key] = (entry.glyph, path)
+        try batch.visit(parallel: parallel, boundsFirst: true) { entry, path, box in
+            if let box { estimates[entry.key] = box }
+            else { pending[entry.key] = (entry.glyph, path) }
         }
     }
 
@@ -661,21 +683,38 @@ final class WindowCID {
         let k = try key(code)
         if let box = font.windowBounds[k] {
             guard box.applying(transform).intersects(window) else { return nil }
-            return try font.glyph(code, darken: batch.darken, batch: nil)
-        }
-        if pending[k] == nil && font.outlines[k] == nil {
+            if let cached = font.outlines[k] { return cached }
+        } else if estimates[k] == nil && pending[k] == nil && font.outlines[k] == nil {
             try prefetch(code, bytes: bytes, after: offset)
         }
-        let result = try require(font.outlines[k] ?? pending[k], "window CID")
+        let result: (GlyphID, [PathElement2D]?)
+        if let cached = font.outlines[k] ?? pending[k] {
+            result = cached
+        } else {
+            if let box = estimates[k], font.windowBounds[k] == nil,
+               !box.applying(transform).intersects(window) {
+                font.windowExtentRejects += 1
+                remember(box, for: k)
+                return nil
+            }
+            // A conservative hit must still pass the original control-point test.
+            result = try font.glyph(code, darken: batch.darken, batch: nil, cache: false)
+        }
         guard let path = result.1, !path.isEmpty else { return result }
         let box = Self.controlBounds(path)
-        if font.outlineBytes + 96 <= 1 << 20 {
-            font.windowBounds[k] = box
-            font.outlineBytes += 96
-        }
+        remember(box, for: k)
         guard box.applying(transform).intersects(window) else { return nil }
         font.store(k, result.0, path)
         return result
+    }
+
+    private func remember(_ box: CGRect, for key: Int) {
+        let font = batch.font
+        if font.windowBounds[key] == nil {
+            guard font.outlineBytes + 96 <= 1 << 20 else { return }
+            font.outlineBytes += 96
+        }
+        font.windowBounds[key] = box
     }
 
     private static func controlBounds(_ path: [PathElement2D]) -> CGRect {
