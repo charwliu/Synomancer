@@ -416,6 +416,14 @@ enum AnnotationAppearance {
     case generated(GeneratedAppearance, CGAffineTransform)
 }
 
+func normalAnnotationStream(_ item: Dict) -> (stream: Stream, state: String?)? {
+    guard let ap = dict(item, "AP") else { return nil }
+    if let normal = stream(ap, "N") { return (normal, nil) }
+    guard let states = dict(ap, "N"), let key = name(item, "AS"),
+          let normal = stream(states, key) else { return nil }
+    return (normal, key)
+}
+
 func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
                           layers: PageLayers, viewport: (PageGeometry, CGFloat)? = nil,
                           footprint: (CGRect) -> Void = { _ in }) throws -> AnnotationAppearance? {
@@ -469,14 +477,7 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     // when constructing the missing normal appearance.
     // Buttons often store one normal appearance per export state.
     // Never guess the selected state or execute a widget action.
-    let ap = dict(item, "AP")
-    var stateName: String?
-    var selected = ap.flatMap { stream($0, "N") }
-    if selected == nil, let ap, let states = dict(ap, "N"), let key = name(item, "AS") {
-        selected = stream(states, key)
-        stateName = key
-    }
-    guard let normal = selected, let d = CGPDFStreamGetDictionary(normal),
+    guard let (normal, stateName) = normalAnnotationStream(item), let d = CGPDFStreamGetDictionary(normal),
         name(d, "Subtype") == "Form"
     else { throw PDFUnsupported("annotation appearance") }
     guard try layers.allows(d) else { return nil }

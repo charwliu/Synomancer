@@ -507,6 +507,9 @@ public final class PDFAnnotation: NSObject, NSCopying {
     fileprivate var explicitOpacity: CGFloat?
     /// Nil leaves ordinary imported artwork untouched. Automatic explicitly requests regeneration.
     public var appearance: PDFAnnotationAppearance?
+    /// Whether the source has a normal appearance for the current state.
+    public fileprivate(set) var hasAppearanceStream = false
+    var sourceSlot: Int? { original?.index }
     public fileprivate(set) var importedAppearance: PDFImportedAppearance?
     fileprivate var originalAppearance: PDFAnnotationAppearance?
     fileprivate var forceAppearance = false
@@ -1019,6 +1022,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
         originalDate = item.originalDate
         quadrilateralPoints = item.quadrilateralPoints
         appearance = item.appearance
+        hasAppearanceStream = item.hasAppearanceStream
         importedAppearance = item.importedAppearance
         originalAppearance = item.originalAppearance
         originalPaths = item.originalPaths
@@ -1460,6 +1464,7 @@ extension PDFPage {
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
             let mark = PDFAnnotation(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
             mark.page = self
+            mark.hasAppearanceStream = normalAnnotationStream(item)?.stream != nil
             if !reader.isEncrypted, reader.allowsCopying, let ap = dict(item, "AP"),
                let normal = stream(ap, "N"), let form = CGPDFStreamGetDictionary(normal), name(form, "Subtype") == "Form" {
                 let imported = PDFImportedAppearance(source: source, page: index, index: i)
@@ -1670,15 +1675,19 @@ extension PDFPage {
         }
     }
 
-    func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation]) throws {
-        for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
-        for mark in marks ?? [] where mark.appearance != mark.originalAppearance {
+    func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation], only: PDFAnnotation? = nil) throws {
+        // A single overlay keeps source slots stable and must not serialize unrelated drafts.
+        if only == nil {
+            for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
+        }
+        let candidates = only.map { [$0] } ?? marks ?? []
+        for mark in candidates where mark.appearance != mark.originalAppearance {
             guard mark.supportsRedraw, !mark.isNewWidget, mark.popupOwner == nil,
                   mark.type != "Widget", mark.type != "Link", mark.type != "Popup" else {
                 throw PDFUnsupported("annotation appearance subtype")
             }
         }
-        for mark in marks ?? [] where !mark.isNewWidget && mark.popupOwner == nil {
+        for mark in candidates where !mark.isNewWidget && mark.popupOwner == nil {
             if mark.originalMarkup != nil, mark.type == "Redact" {
                 throw PDFUnsupported("use permanent redaction for content removal")
             }

@@ -229,6 +229,12 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 - 键值接口中的 `/L` 和 `/QuadPoints` 使用未旋转 PDF 页面坐标。Swift 兼容属性继续相对批注左下角，原生几何扩展继续使用 GraphicsCore 类型。
 - FreeText 的 `/DA` 写入仅支持受限的字体与颜色操作符 Tf、g、rg、k，最多 4096 字节。原值回填保留外观。`/DS` 只读。保留旧签名标记和 `/ReaddleStampText`，通过 `isHandwrittenSignature` 判断手写签名。
 
+#### 单条批注绘制
+
+`PDFAnnotation.draw(with:in:)` 使用 `PDFMetalDocument.installPageDrawing()` 注册的驱动，单独回放目标批注的外观。未注册驱动时不绘制。原始槽位来自页面 `/Annots` 数组，新建批注只在临时修订追加自身。未入页的草稿用副本在临时页面上绘制，保持用户坐标。入页后应用一次指定页面框及旋转变换，保留调用者的缩放、裁切与图形状态。绘制不提交其他草稿，也不回放页面正文。
+
+`hasAppearanceStream` 表示源文件中有普通外观流，按钮按 `/AS` 选取 `/AP/N` 下的状态。可按需生成外观的草稿在写出重开前仍可能为 false。该值不表示允许将外观复制到别的文件。
+
 #### 命名动作
 
 `PDFAnnotation.action` 和 `PDFOutline.action` 可以读写 `PDFActionNamed(name:)`，名称类型为 `PDFActionNamedName`。支持 SDK 的 11 个有效名称，`.none` 不可作为有效目标保存。新增 `PDFPageEdit.namedLink(in:name:)` 接受可见页坐标的 `GraphicsCore.Rect2D`。链接的原始动作未变时保留原字典，改目标时用新动作替换整个字典。读取、复制及重开都不会执行动作或跟随 `/Next`。轻量 `PDFReadingLink` 仍仅表示页码或网页，交互层自行决定允许的命令。

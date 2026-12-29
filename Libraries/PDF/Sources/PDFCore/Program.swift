@@ -30,7 +30,11 @@ public struct PageGeometry: Sendable {
     }
 }
 
-@_spi(PDFRendering) public enum AnnotationMode: Sendable { case screen, omitted, print }
+@_spi(PDFRendering) public enum AnnotationMode: Sendable, Hashable {
+    case screen, omitted, print
+    /// Render one slot from the page's original Annots array on a transparent surface.
+    case single(Int)
+}
 
 /// The centerline is already in page space. Dash lengths and nonzero
 /// widths belong to the user space at the instant the stroke is painted.
@@ -146,9 +150,17 @@ public struct PageProgram: Sendable {
         self.geometry = geometry
         let d = try require(page.dictionary)
         let hasAnnotations = annotations != .omitted && has(d, "Annots")
+        let single: Int?
+        if case .single(let slot) = annotations {
+            guard let entries = list(d, "Annots"), slot >= 0, slot < CGPDFArrayGetCount(entries) else {
+                throw PDFUnsupported("annotation slot")
+            }
+            single = slot
+        } else { single = nil }
+        let zoom = single == nil ? displayZoom : (displayZoom ?? 1)
         let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts,
-                                        printing: annotations == .print, isolateBody: hasAnnotations, displayZoom: displayZoom,
-                                        skipBody: appearancesOnly, imageSource: imageSource, visiblePixels: visiblePixels)
+                                        printing: annotations == .print, isolateBody: hasAnnotations, displayZoom: zoom,
+                                        skipBody: appearancesOnly || single != nil, imageSource: imageSource, visiblePixels: visiblePixels)
         omittedImageTiles = engine.omittedImageTiles
         omittedPathCount = engine.omittedPathCount
         omittedImageCount = engine.omittedImageCount
@@ -158,8 +170,8 @@ public struct PageProgram: Sendable {
         if hasAnnotations {
             appearanceBounds = try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
                                    defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
-                                   displayZoom: annotations == .screen ? displayZoom : nil, collectBounds: appearancesOnly,
-                                   excluding: excludingAnnotation, only: onlyAnnotation)
+                                   displayZoom: annotations == .screen || single != nil ? zoom : nil, collectBounds: appearancesOnly,
+                                   excluding: excludingAnnotation, only: single ?? onlyAnnotation)
         }
         for (face, batch) in engine.batches {
             var bitmaps = Set<GlyphID>()

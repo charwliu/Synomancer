@@ -22,6 +22,42 @@ public typealias PDFThumbnailImage = UIImage
     static var current: Driver? { driver.withLock { $0 } }
 }
 
+extension PDFAnnotation {
+    /// Draw an isolated overlay with the installed page driver. Apply page rotation
+    /// and box origin exactly once, even when the caller supplies a scaled context.
+    public func draw(with box: PDFDisplayBox, in context: CGContext) {
+        guard let draw = PDFPageDrawing.current, shouldDisplay, type != "Popup",
+              !bounds.isEmpty, !bounds.isInfinite, !bounds.isNull else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        if let page {
+            page.transform(context, for: box)
+            try? drawOverlay(on: page, box: box, in: context, using: draw)
+        } else {
+            // Detached drafts have no page transform. Use a temporary media box
+            // around the artwork without taking ownership of the caller's object.
+            let sheet = PDFPage()
+            let frame = bounds.insetBy(dx: -8, dy: -8)
+            sheet.setBounds(frame, for: .mediaBox)
+            guard let mark = copy() as? PDFAnnotation else { return }
+            sheet.addAnnotation(mark)
+            guard mark.page === sheet else { return }
+            try? mark.drawOverlay(on: sheet, box: .mediaBox, in: context, using: draw)
+        }
+    }
+
+    private func drawOverlay(on page: PDFPage, box: PDFDisplayBox, in context: CGContext,
+                             using draw: PDFPageDrawing.Driver) throws {
+        context.clip(to: page.bounds(for: box))
+        guard !context.boundingBoxOfClipPath.isEmpty else { return }
+        let source = try require(page.pageRef?.dictionary)
+        let slot = sourceSlot ?? list(source, "Annots").map(CGPDFArrayGetCount) ?? 0
+        let pdf = try page.drawingRevision(only: self).1
+        let revision = try require(pdf.page(at: page.index + 1))
+        try draw(revision, box.box, .single(slot), context)
+    }
+}
+
 extension PDFPage {
     public func transform(for box: PDFDisplayBox) -> CGAffineTransform {
         let rect = bounds(for: box)
@@ -76,13 +112,13 @@ extension PDFPage {
     }
 
     // Limit the preview to this page so a pending edit elsewhere cannot affect it.
-    private func drawingRevision() throws -> (Data, CGPDFDocument) {
+    fileprivate func drawingRevision(only: PDFAnnotation? = nil) throws -> (Data, CGPDFDocument) {
         var edits = [PDFEdit]()
         var added = [PDFSnapshotAnnotation]()
-        try collect(edits: &edits, added: &added)
-        let widgets = marks?.contains(where: { $0.isNewWidget }) == true
+        try collect(edits: &edits, added: &added, only: only)
+        let widgets = only?.isNewWidget ?? (marks?.contains(where: { $0.isNewWidget }) == true)
         if edits.isEmpty && added.isEmpty && !widgets { return (source, reader.document) }
-        let source = try WidgetDraft.adding(to: self.source, pages: [self])
+        let source = try WidgetDraft.adding(to: self.source, pages: [self], only: only)
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(edits, to: source, calculation: nil)
         let data = try added.isEmpty ? base : PDFEditingDocument.snapshotting(base, removing: [:], adding: added)
         return (data, try PDFEditingDocument.open(data))

@@ -1200,6 +1200,79 @@ import GraphicsCoreCG
         precondition(doc.findString("Alpha", withOptions: []).count == 1)
     }
 
+    static func checkAnnotationDrawing() {
+        func check(_ mark: PDFAnnotation, box: PDFDisplayBox, expected: CGRect) {
+            let context = CGContext(data: nil, width: 480, height: 480, bitsPerComponent: 8, bytesPerRow: 1920,
+                                    space: CGColorSpaceCreateDeviceRGB(),
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            context.translateBy(x: 10, y: 12)
+            context.scaleBy(x: 2, y: 2)
+            let initial = context.ctm
+            let clip = context.boundingBoxOfClipPath
+            mark.draw(with: box, in: context)
+            precondition(context.ctm == initial && context.boundingBoxOfClipPath == clip)
+            let bytes = context.data!.assumingMemoryBound(to: UInt8.self)
+            let area = expected.applying(initial)
+            var count = 0
+            for i in 0..<(480 * 480) where bytes[4 * i + 3] > 32 {
+                let point = CGPoint(x: Double(i % 480) + 0.5, y: 479.5 - Double(i / 480))
+                precondition(area.insetBy(dx: -2, dy: -2).contains(point))
+                precondition(bytes[4 * i] > bytes[4 * i + 2])
+                count += 1
+            }
+            precondition(Double(count) >= area.width * area.height * 0.9, "missing annotation at \(area), pixels \(count)")
+        }
+        for rotation in [0, 90, 180, 270] {
+            let doc = PDFDocument(data: fixture(rotation: rotation))!
+            let page = doc.page(at: 0)!
+            let frame = CGRect(x: 30, y: 40, width: 70, height: 20)
+            let red = PDFAnnotation(bounds: frame, forType: .square, withProperties: nil)
+            red.color = .red
+            red.interiorColor = .red
+            precondition(!red.hasAppearanceStream)
+            check(red, box: .cropBox, expected: frame)
+            precondition(red.page == nil)
+            let blue = PDFAnnotation(bounds: CGRect(x: 120, y: 65, width: 45, height: 30),
+                                     forType: .square, withProperties: nil)
+            blue.color = .blue
+            blue.interiorColor = .blue
+            page.addAnnotation(blue)
+            page.addAnnotation(red)
+            for box in [PDFDisplayBox.cropBox, .mediaBox] {
+                check(red, box: box, expected: frame.applying(page.transform(for: box)))
+            }
+            let data = doc.dataRepresentation()!
+            let saved = PDFDocument(data: data)!
+            let reopened = saved.page(at: 0)!
+            let mark = reopened.annotations.first { $0.bounds.midX < 110 }!
+            precondition(mark.hasAppearanceStream)
+            check(mark, box: .cropBox, expected: frame.applying(reopened.transform(for: .cropBox)))
+            #if !REFERENCE_PDFKIT
+            // Keep original slots stable even after removing a preceding mark.
+            reopened.removeAnnotation(reopened.annotations.first!)
+            let invalid = PDFAnnotation(bounds: .zero, forType: .ink)
+            reopened.addAnnotation(invalid)
+            mark.bounds.origin.y += 10
+            let moved = mark.bounds
+            check(mark, box: .cropBox, expected: moved.applying(reopened.transform(for: .cropBox)))
+            precondition(mark.page === reopened && mark.bounds == moved && invalid.page === reopened)
+            #endif
+        }
+        #if METAL_PDF_CLIENT
+        // Only the selected state should count as the normal appearance.
+        let stateful = PDFDocument(data: fixture(entries: """
+            /Annots [
+                << /Subtype /Stamp /Rect [30 40 100 60] /AS /On /AP << /N << /On 8 0 R >> >> >>
+                << /Subtype /Stamp /Rect [30 80 100 100] /AS /Off /AP << /N << /On 8 0 R >> >> >>
+            ]
+            """, stamp: "1 0 0 rg 0 0 40 40 re f"))!
+        let page = stateful.page(at: 0)!
+        let pair = page.annotations
+        precondition(pair[0].hasAppearanceStream && !pair[1].hasAppearanceStream)
+        check(pair[0], box: .cropBox, expected: pair[0].bounds.applying(page.transform(for: .cropBox)))
+        #endif
+    }
+
     static func checkDrawing() {
         for angle in [0, 90, 180, 270] {
             let doc = PDFDocument(data: fixture(rotation: angle))!
@@ -2022,6 +2095,9 @@ import GraphicsCoreCG
         }
         let navigation = args.contains("--navigation")
         if args.contains("--verify") { verify(output, navigation: navigation); return }
+        #if REFERENCE_PDFKIT || METAL_PDF_CLIENT
+        checkAnnotationDrawing()
+        #endif
         checkDrawing()
         checkKeyAccess()
         checkMarkup()
