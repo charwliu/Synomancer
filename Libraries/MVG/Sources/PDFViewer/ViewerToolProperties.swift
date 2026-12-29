@@ -11,6 +11,7 @@ struct ViewerToolStyle {
     var highlight = false
     var intensity: CGFloat = 2
     var opacity: Double = 1
+    var hatch = PDFAnnotationHatch()
     var filled = false
     var fill = PDFInkColor.yellow
     var fillOpacity: Double = 0.35
@@ -18,6 +19,10 @@ struct ViewerToolStyle {
 }
 
 extension ViewerTool {
+    var isClosedShape: Bool {
+        [.square, .ellipse, .polygon, .cloud, .freeformCloud].contains(self)
+    }
+
     var defaultColor: PDFInkColor {
         switch self {
         case .note: .yellow
@@ -238,6 +243,18 @@ struct ViewerToolProperties: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private static func shapeSamplePoints(_ tool: ViewerTool, in rect: CGRect) -> [CGPoint] {
+        let points: [CGPoint] = switch tool {
+        case .freeformCloud: [.init(x: 0.08, y: 0.36), .init(x: 0.24, y: 0.14), .init(x: 0.56, y: 0.07),
+                              .init(x: 0.83, y: 0.23), .init(x: 0.92, y: 0.52), .init(x: 0.77, y: 0.82),
+                              .init(x: 0.43, y: 0.91), .init(x: 0.14, y: 0.72)]
+        case .polygon: [.init(x: 0.05, y: 0.55), .init(x: 0.25, y: 0.09), .init(x: 0.78, y: 0.09),
+                        .init(x: 0.95, y: 0.45), .init(x: 0.75, y: 0.91), .init(x: 0.25, y: 0.91)]
+        default: [.init(x: 0.15, y: 0.10), .init(x: 0.85, y: 0.10), .init(x: 0.85, y: 0.90), .init(x: 0.15, y: 0.90)]
+        }
+        return points.map { CGPoint(x: rect.minX + rect.width * $0.x, y: rect.minY + rect.height * $0.y) }
+    }
+
     @ViewBuilder private var preview: some View {
         if let markup {
             let sample = Text("Sample").font(.title2)
@@ -252,8 +269,6 @@ struct ViewerToolProperties: View {
             }
         } else {
             let stroke = StrokeStyle(lineWidth: style.width, lineCap: .round, lineJoin: .round, dash: style.dash)
-            let fill = style.filled ? Color(red: style.fill.r, green: style.fill.g, blue: style.fill.b)
-                .opacity(style.fillOpacity) : .clear
             switch tool {
             case .freeText, .callout:
                 Text("Sample").font(.system(size: CGFloat(style.fontSize))).minimumScaleFactor(0.2)
@@ -264,17 +279,25 @@ struct ViewerToolProperties: View {
                     .overlay(RoundedRectangle(cornerRadius: 3).stroke(.black))
                     .overlay(Image(systemName: "bubble.left.fill").font(.title).foregroundStyle(.white))
                     .frame(width: 44, height: 44).accessibilityLabel("Note Preview")
-            case .cloud, .freeformCloud:
-                let corners = PDFCloudBorder.corners(CGRect(x: 12, y: 12, width: 84, height: 48))
-                let vertices = tool == .cloud ? corners : [corners[0], corners[1], corners[2], CGPoint(x: 33, y: 52)]
-                if let border = try? PDFCloudBorder(vertices, width: style.width, intensity: style.intensity) {
-                    border.preview().fill(style.filled ? Color(red: style.fill.r, green: style.fill.g, blue: style.fill.b)
-                        .opacity(style.fillOpacity) : .clear)
-                        .overlay(border.preview().stroke(tint.opacity(style.opacity), lineWidth: style.width))
-                        .frame(width: 108, height: 72)
+            case .cloud, .freeformCloud, .square, .ellipse, .polygon:
+                let rect = CGRect(x: 18, y: 14, width: 84, height: 64)
+                let points = Self.shapeSamplePoints(tool, in: rect)
+                let outline = Path { path in
+                    switch tool {
+                    case .cloud, .freeformCloud:
+                        let vertices = tool == .cloud ? PDFCloudBorder.corners(rect) : points
+                        if let border = try? PDFCloudBorder(vertices, width: style.width, intensity: style.intensity) {
+                            path.addPath(border.preview())
+                        }
+                    case .ellipse: path.addEllipse(in: rect)
+                    case .polygon:
+                        path.addLines(points)
+                        path.closeSubpath()
+                    default: path.addRect(rect)
+                    }
                 }
-            case .ellipse: Ellipse().fill(fill).overlay(Ellipse().stroke(tint.opacity(style.opacity), style: stroke)).frame(width: 95, height: 48)
-            case .square: Rectangle().fill(fill).overlay(Rectangle().stroke(tint.opacity(style.opacity), style: stroke)).frame(width: 95, height: 48)
+                style.preview(outline, tint: tint).frame(width: 120, height: 92)
+                    .accessibilityLabel("Shape Preview")
             default:
                 Path { path in
                     path.move(to: CGPoint(x: 0, y: 24))
@@ -282,9 +305,8 @@ struct ViewerToolProperties: View {
                         path.addCurve(to: CGPoint(x: 120, y: 24), control1: CGPoint(x: 40, y: -40),
                                       control2: CGPoint(x: 80, y: 88))
                     } else {
-                        if tool == .polyline || tool == .polygon { path.addLine(to: CGPoint(x: 65, y: 0)) }
+                        if tool == .polyline { path.addLine(to: CGPoint(x: 65, y: 0)) }
                         path.addLine(to: CGPoint(x: 120, y: 24))
-                        if tool == .polygon { path.closeSubpath() }
                         if tool == .doubleArrow {
                             path.addLines([CGPoint(x: 16, y: 9), CGPoint(x: 0, y: 24), CGPoint(x: 16, y: 39)])
                         }
@@ -298,18 +320,29 @@ struct ViewerToolProperties: View {
         }
     }
 
+    private func shapeChoices(_ choices: [ViewerTool]) -> some View {
+        HStack {
+            ForEach(choices, id: \.self) { item in
+                Button { choose(item) } label: {
+                    Image(systemName: item.rawValue).frame(maxWidth: .infinity, minHeight: 28)
+                        .background(.quaternary, in: .rect(cornerRadius: 5))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 5)
+                                .strokeBorder(item == tool ? Color.accentColor : .secondary.opacity(0.3))
+                        }
+                }.buttonStyle(.plain).help(item.title).accessibilityLabel(item.title)
+            }
+        }
+    }
+
     @ViewBuilder private var shapeSettings: some View {
         let cloud = tool == .cloud || tool == .freeformCloud
-        let choices: [ViewerTool] = cloud ? [.cloud, .freeformCloud] :
-            [.square, .ellipse, .line, .arrow, .doubleArrow, .polyline, .polygon]
         if !editing {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 36))]) {
-                ForEach(choices, id: \.self) { item in
-                    Button { choose(item) } label: {
-                        Image(systemName: item.rawValue).frame(width: 34, height: 32)
-                            .background(item == tool ? Color.accentColor.opacity(0.18) : .clear, in: .rect(cornerRadius: 6))
-                    }.buttonStyle(.plain).help(item.title).accessibilityLabel(item.title)
-                }
+            if cloud {
+                shapeChoices([.cloud, .freeformCloud])
+            } else {
+                shapeChoices([.square, .ellipse, .line, .arrow, .doubleArrow])
+                shapeChoices([.polyline, .polygon])
             }
         }
         lineWidth
@@ -319,13 +352,14 @@ struct ViewerToolProperties: View {
         } else {
             ReaderPDFBorderStyles(selection: $style.dash)
         }
+        if tool.isClosedShape { ReaderPDFHatchChoices(hatch: $style.hatch) }
         Text("Opacity").foregroundStyle(.secondary)
         HStack {
             Slider(value: $style.opacity, in: 0...1).accessibilityLabel("Opacity")
             Text(style.opacity, format: .percent.precision(.fractionLength(0))).monospacedDigit()
         }
         palette
-        if cloud || [.square, .ellipse, .polygon].contains(tool) {
+        if tool.isClosedShape {
             ReaderPDFColorChoices(title: "Fill Color", selection: Binding(
                 get: { style.filled ? style.fill : nil }, set: { value in
                     var next = style
@@ -498,6 +532,82 @@ struct ReaderPDFBorderStyles: View {
                 option(dotted, "Dotted")
                 if !selection.isEmpty && selection != dashed && selection != dotted {
                     option(selection, "Original pattern")
+                }
+            }
+        }
+    }
+}
+
+extension ViewerToolStyle {
+    func preview(_ outline: Path, tint: Color, scale: CGFloat = 1) -> some View {
+        Canvas { context, _ in
+            if filled {
+                let color = Color(red: fill.r, green: fill.g, blue: fill.b).opacity(fillOpacity)
+                context.fill(outline, with: .color(color))
+            }
+            if hatch.pattern != .none && scale > 0 {
+                var clipped = context
+                clipped.clip(to: outline)
+                let box = outline.boundingRect
+                // Mirror PDF's upward y-axis without rotating the enclosing shape.
+                let rect = CGRect(x: 0, y: 0, width: box.width / scale, height: box.height / scale)
+                clipped.translateBy(x: box.minX, y: box.maxY)
+                clipped.scaleBy(x: scale, y: -scale)
+                hatch.draw(in: rect, context: &clipped, color: tint.opacity(PDFAnnotationHatch.opacity * opacity))
+            }
+            let stroke = StrokeStyle(lineWidth: width * scale, lineCap: .round, lineJoin: .round,
+                                     dash: dash.map { $0 * scale })
+            context.stroke(outline, with: .color(tint.opacity(opacity)), style: stroke)
+        }
+    }
+}
+
+private extension PDFAnnotationHatch {
+    func draw(in rect: CGRect, context: inout GraphicsContext, color: Color) {
+        let marks = Path(path(in: rect))
+        if filled { context.fill(marks, with: .color(color)) }
+        else { context.stroke(marks, with: .color(color), lineWidth: width) }
+    }
+}
+
+private struct ReaderPDFHatchChoices: View {
+    @Binding var hatch: PDFAnnotationHatch
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("Hatch Patterns").foregroundStyle(.secondary)
+                Spacer()
+                if hatch.pattern != .none {
+                    Button("Rotate") { hatch.rotate() }
+                        .buttonStyle(.borderless)
+                        .accessibilityValue("\(hatch.angle)°")
+                }
+            }
+            HStack(spacing: 6) {
+                ForEach(PDFAnnotationHatch.Pattern.allCases, id: \.self) { pattern in
+                    Button { hatch.pattern = pattern } label: {
+                        Canvas { context, size in
+                            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 4, dy: 4)
+                            if pattern == .none {
+                                context.stroke(Path(ellipseIn: rect), with: .color(.secondary), lineWidth: 1)
+                                var slash = Path()
+                                slash.move(to: CGPoint(x: rect.minX + 2, y: rect.maxY - 2))
+                                slash.addLine(to: CGPoint(x: rect.maxX - 2, y: rect.minY + 2))
+                                context.stroke(slash, with: .color(.red), lineWidth: 1)
+                            } else {
+                                context.clip(to: Path(rect))
+                                PDFAnnotationHatch(pattern).draw(in: rect, context: &context, color: .primary)
+                            }
+                        }
+                        .frame(width: 25, height: 25)
+                        .background(hatch.pattern == pattern ? Color.accentColor.opacity(0.16) : .clear, in: .rect(cornerRadius: 4))
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(pattern.rawValue)
+                    .accessibilityAddTraits(hatch.pattern == pattern ? .isSelected : [])
+                    .help(pattern.rawValue)
                 }
             }
         }

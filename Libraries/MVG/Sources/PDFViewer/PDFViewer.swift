@@ -2274,6 +2274,7 @@ private struct ViewerScroll: Equatable {
             var value = ViewerToolStyle()
             value.width = pen?.width ?? 2
             value.dash = pen?.dash ?? []
+            value.hatch = pen?.hatch ?? PDFAnnotationHatch()
             value.intensity = pen?.cloudIntensity ?? 2
             value.opacity = paintDraft.opacity ?? item.annotationOpacity ?? 1
             value.filled = paintDraft.fillEnabled ?? (item.interiorColor != nil)
@@ -2288,6 +2289,7 @@ private struct ViewerScroll: Equatable {
                 var pen = paintDraft.stroke ?? original
                 pen.width = value.width
                 pen.dash = value.dash
+                pen.hatch = value.hatch
                 if pen.cloudIntensity != nil { pen.cloudIntensity = value.intensity }
                 paintDraft.stroke = pen == original ? nil : pen
             }

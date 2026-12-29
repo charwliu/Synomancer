@@ -233,12 +233,12 @@ final class Interpreter {
     private var pathOperators = 0
     var tileCount = 0, ordinal = 0, segments = 0, imageBytes = 0, sourcePixels = 0, fontBytes = 0, contentBytes = 0
 
-    func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil) throws {
+    func run(_ data: Data, _ resources: Dict?, depth: Int, formStream: Stream? = nil, generated: Bool = false) throws {
         contentBytes += data.count
         guard contentBytes <= 64 << 20 else { throw PDFUnsupported("expanded Form budget") }
         guard depth <= 16 else { throw PDFUnsupported("Form depth") }
         try data.withUnsafeBytes { bytes in
-            try interpret(bytes, resources, depth: depth, formStream: formStream)
+            try interpret(bytes, resources, depth: depth, formStream: formStream, generated: generated)
         }
     }
 
@@ -256,7 +256,7 @@ final class Interpreter {
         state.size = size
     }
 
-    private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: Dict?, depth: Int, formStream: Stream?) throws {
+    private func interpret(_ bytes: UnsafeRawBufferPointer, _ resources: Dict?, depth: Int, formStream: Stream?, generated: Bool) throws {
         let patternBase = state.ctm
         var lexer = Lexer(data: bytes)
         var args = [Operand]()
@@ -579,8 +579,16 @@ final class Interpreter {
                     state.intent = renderingIntent(try args[0].key())
                 case "gs":
                     try arity(1)
-                    let states = try require(dict(require(resources), "ExtGState"))
                     let resource = try args[0].key()
+                    // Synthesized appearances have no resource dictionary until serialized.
+                    if generated && resource == "Hatch" {
+                        guard case .solid(let ink) = state.stroke else { throw PDFUnsupported("hatch color") }
+                        let rgb = ink.components
+                        state.stroke = .solid(try SRGBA(rgb.x, rgb.y, rgb.z, rgb.w * PDFAnnotationHatch.opacity))
+                        state.fill = state.stroke
+                        break
+                    }
+                    let states = try require(dict(require(resources), "ExtGState"))
                     let fields = try require(dict(states, resource))
                     if let (font, size) = try state.applyGraphicsState(fields, stencil: type3Stencil == true) {
                         try selectFont(font, size: size, resource: FontResource(kind: .graphicsState, name: resource))

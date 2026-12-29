@@ -270,6 +270,7 @@ struct AnnotationWriter {
         var interior = snapshot?.interior
         let signatureInk = toolStyle?.signatureInk == true
         let pen = toolStyle?.annotationStroke
+        let hatch = pen?.hatch ?? PDFAnnotationHatch()
         if let pen {
             let subtype: String
             let requested: CGFloat
@@ -287,6 +288,10 @@ struct AnnotationWriter {
                 let rgb = try ink.checkedComponents().map { try numberString($0) }.joined(separator: " ")
                 interior = (rgb, CGFloat(opacity))
             }
+        }
+        func hatchTint(_ ink: PDFInkColor) throws -> String {
+            guard hatch.filled else { return "" }
+            return try ink.checkedComponents().map { try numberString($0) }.joined(separator: " ") + " rg"
         }
         let border = try stroke?.dictionary
         var inset: String?
@@ -396,19 +401,20 @@ struct AnnotationWriter {
                 extra += try " /IC [\(interior.rgb)] /ca \(numberString(interior.alpha))"
                 body += "\(interior.rgb) rg "
             }
+            let shape: String
             if case .ellipse = action {
                 kind = "Circle"
-                body += try ellipsePath(bounds)
+                shape = try ellipsePath(bounds)
             } else {
                 kind = "Square"
                 if let pen, pen.cloudIntensity != nil {
                     extra += try " /BE " + pen.effect
-                    body += outline
+                    shape = outline
                 } else {
-                    body += try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re"
+                    shape = try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re"
                 }
             }
-            body += interior == nil ? (width == 0 ? " n" : " S") : (width == 0 ? " f" : " B")
+            body += try hatch.appearance(shape, in: bounds, fill: interior != nil, stroke: width > 0, tint: hatchTint(tint))
         case .line(let start, let end, let arrow, let width, let tint):
             guard start != end, (0.01...100).contains(width) else { throw PDFUnsupported("line") }
             kind = "Line"
@@ -459,18 +465,19 @@ struct AnnotationWriter {
                 extra += try " /IC [\(interior.rgb)] /ca \(numberString(interior.alpha))"
                 body += "\(interior.rgb) rg "
             }
+            var shape = ""
             if let pen, let intensity = pen.cloudIntensity {
                 let cloud = try PDFCloudBorder(locations, width: width, intensity: intensity)
                 extra += try " /BE " + pen.effect + " /SynomancerFreeformCloud true"
                 bounds = cloud.bounds
                 margin = 0
-                body += try cloud.path()
+                shape += try cloud.path()
             } else {
-                body += "\(points[0]) m "
-                for point in points.dropFirst() { body += point + " l " }
-                if closed { body += "h " }
+                shape += "\(points[0]) m "
+                for point in points.dropFirst() { shape += point + " l " }
+                if closed { shape += "h " }
             }
-            body += closed && interior != nil ? "B" : "S"
+            body += try hatch.appearance(shape, in: bounds, fill: closed && interior != nil, stroke: true, tint: hatchTint(tint))
         case .vectorStamp(let box, let stamp):
             kind = "Stamp"
             color = stamp.color
@@ -571,8 +578,10 @@ struct AnnotationWriter {
             alpha = opacity
             extra += try " /CA " + numberString(opacity)
         }
+        extra += hatch.attributes
+        let states = try styled?.states ?? snapshot?.drawing?.resources ?? hatch.state(alpha: alpha)
         let appearance = try form(box: box, rgb: rgb, body: body, alpha: alpha, fillAlpha: interior?.alpha,
-                                  resources: resources, states: styled?.states ?? snapshot?.drawing?.resources ?? "")
+                                  resources: resources, states: states)
         if let reply {
             extra += try " /IRT \(reply.parent.token) /RT /R /T \(stringToken(reply.author)) /Popup \(reply.popup.token)"
         }
@@ -1124,6 +1133,9 @@ public actor PDFEditingDocument {
                                 guard edit.commentTranslation == nil else { throw PDFUnsupported("stroke and move") }
                                 let border = try pen.validated(for: subtype)
                                 changes["BS"] = try Data(border.dictionary.utf8)
+                                if pen.hatch != PDFAnnotationHatch.read(item) {
+                                    for (key, value) in pen.hatch.fields { changes[key] = Data(value.utf8) }
+                                }
                                 if pen.cloudIntensity != nil || annotation["BE"] != nil {
                                     changes["BE"] = try Data(pen.effect.utf8)
                                     if subtype == "Polygon" {

@@ -479,7 +479,7 @@ struct ViewerRevision: Sendable {
     func redo() { change(direction: .redo) { editor, _ in await editor.redo() } }
 
     func change(target: Int? = nil, damage: Damage = .document, direction: Direction = .edit,
-                styleTarget: (page: Int, slot: Int, retain: Bool)? = nil,
+                styleTarget: (page: Int, slot: Int, retain: Bool)? = nil, autosave: Bool = false,
                 _ action: @Sendable @escaping (PDFEditingDocument, UUID) async throws -> Void) {
         guard let old = current, let editor = old.editor, !operation else { return }
         cancel()
@@ -543,7 +543,7 @@ struct ViewerRevision: Sendable {
                 canWrite = baseline != nil
                 displayPage = min(updated.reader.count, max(1, target ?? displayPage))
                 if updated.bodyID != old.bodyID || target != nil { jump = displayPage }
-                if styleTarget != nil {
+                if styleTarget != nil || autosave {
                     if writer != nil && canWrite { await writeCurrent() }
                     else { error = String(localized: "This PDF cannot be saved in place. Save a copy to keep your changes.") }
                 }
@@ -645,17 +645,17 @@ struct ViewerRevision: Sendable {
         return (box, image)
     }
 
-    func edit(_ commands: [PDFEdit]) {
+    func edit(_ commands: [PDFEdit], autosave: Bool = false) {
         var pages = [Int: Set<Int>]()
         for command in commands {
             guard let damage = command.annotationDamage else {
-                change { editor, id in try await editor.apply(commands, expected: id) }
+                change(autosave: autosave) { editor, id in try await editor.apply(commands, expected: id) }
                 return
             }
             if let slot = damage.slot { pages[damage.page, default: []].insert(slot) }
             else if pages[damage.page] == nil { pages[damage.page] = [] }
         }
-        change(damage: .annotations(pages)) { editor, id in try await editor.apply(commands, expected: id) }
+        change(damage: .annotations(pages), autosave: autosave) { editor, id in try await editor.apply(commands, expected: id) }
     }
 
     func mark(_ style: PDFMarkupStyle, color: PDFInkColor?) {

@@ -358,7 +358,7 @@ extension Interpreter {
                 state.stroke = .solid(try SRGBA(0, 0, 0, drawing.alpha))
                 commands.append(.save)
                 commands.append(.clip(try GraphicsCG.path(CGPath(rect: drawing.rect, transform: &t)), .nonZero))
-                try run(drawing.operations, nil, depth: 1)
+                try run(drawing.operations, nil, depth: 1, generated: true)
                 commands.append(.restore)
             }
             if previewingAppearance, name(item, "Subtype") == "Highlight",

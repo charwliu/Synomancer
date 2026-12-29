@@ -99,6 +99,7 @@ struct ViewerPage: View {
         if tool == .cloud || tool == .freeformCloud {
             stroke.cloudIntensity = shapeStyle.intensity
         }
+        if tool.isClosedShape { stroke.hatch = shapeStyle.hatch }
         if tool == .doubleArrow { stroke.start = .closedArrow }
         if tool == .doubleArrow || tool == .arrow { stroke.end = .closedArrow }
         if tool == .arrow || tool == .doubleArrow {
@@ -108,7 +109,7 @@ struct ViewerPage: View {
         }
         edit.annotationStroke = stroke
         edit.annotationOpacity = shapeStyle.opacity
-        model.edit([edit])
+        model.edit([edit], autosave: stroke.hatch.pattern != .none)
     }
 
     private func finishShape() {
@@ -378,13 +379,18 @@ struct ViewerPage: View {
                 }
             } else if vertexTool {
                 let points = vertices.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
-                Path { p in
+                let outline = Path { p in
                     if tool == .freeformCloud && vertices.count >= 3 {
                         p.addPath(cloudPreview(vertices))
                     } else { p.addLines(points) }
                     if let last = path.last, !points.isEmpty { p.addLine(to: last) }
                     if tool != .polyline && points.count >= 3 { p.closeSubpath() }
-                }.stroke(tint, lineWidth: factor * penWidth).allowsHitTesting(false)
+                }
+                if tool.isClosedShape && points.count >= 3 {
+                    shapeStyle.preview(outline, tint: tint, scale: factor).allowsHitTesting(false)
+                } else {
+                    outline.stroke(tint, lineWidth: factor * penWidth).allowsHitTesting(false)
+                }
                 Path { p in
                     for point in points {
                         p.addEllipse(in: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6))
@@ -394,7 +400,7 @@ struct ViewerPage: View {
                 ViewerInkOverlay(points: path, width: factor * penWidth,
                                  color: tint).opacity(shapeStyle.opacity)
             } else if tool != .eraser, let a = path.first, let b = path.last {
-                Path { p in
+                let outline = Path { p in
                     let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
                     switch tool {
                     case .square, .freeText, .callout, .link: p.addRect(box)
@@ -415,8 +421,13 @@ struct ViewerPage: View {
                         }
                     default: p.addLines(path)
                     }
-                }.stroke(tint, style: StrokeStyle(lineWidth: factor * penWidth, lineCap: .round, lineJoin: .round))
-                    .allowsHitTesting(false)
+                }
+                if tool.isClosedShape {
+                    shapeStyle.preview(outline, tint: tint, scale: factor).allowsHitTesting(false)
+                } else {
+                    outline.stroke(tint, style: StrokeStyle(lineWidth: factor * penWidth, lineCap: .round, lineJoin: .round))
+                        .allowsHitTesting(false)
+                }
             }
         }
         .frame(width: width, height: revision.sizes[page - 1].height * factor)

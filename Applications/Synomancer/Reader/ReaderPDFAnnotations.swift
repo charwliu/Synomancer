@@ -8,6 +8,7 @@ import struct PDFCatalogCore.PDFCatalogAnnotation
 import struct PDFCore.PDFSnapshotAnnotation
 import struct PDFCore.PDFNativeSnapshot
 import struct PDFCore.PDFSnapshotDrawing
+import struct PDFCore.PDFAnnotationHatch
 import struct PDFCore.PDFStampImage
 import struct PDFCore.PDFVectorStamp
 import struct PDFCore.PDFTextBoxStyle
@@ -518,61 +519,8 @@ enum ReaderPDFShapeDrawing {
         if pattern == .dots || pattern == .stipple { context.fillPath() } else { context.strokePath() }
     }
 
-    static func patternPath(_ pattern: ReaderPDFShapeStyle.Pattern, in rect: CGRect, rotation: Int = 0) -> CGPath {
-        if rotation != 0 {
-            let radius = hypot(rect.width, rect.height) / 2
-            let box = CGRect(x: -radius, y: -radius, width: 2 * radius, height: 2 * radius)
-            var matrix = CGAffineTransform(translationX: rect.midX, y: rect.midY).rotated(by: CGFloat(rotation) * .pi / 180)
-            return patternPath(pattern, in: box).copy(using: &matrix) ?? CGMutablePath()
-        }
-        let path = CGMutablePath()
-        let gap = max(8, max(rect.width, rect.height) / 70)
-        switch pattern {
-        case .none: break
-        case .grid:
-            for x in stride(from: rect.minX, through: rect.maxX, by: gap) {
-                path.move(to: CGPoint(x: x, y: rect.minY))
-                path.addLine(to: CGPoint(x: x, y: rect.maxY))
-            }
-            for y in stride(from: rect.minY, through: rect.maxY, by: gap) {
-                path.move(to: CGPoint(x: rect.minX, y: y))
-                path.addLine(to: CGPoint(x: rect.maxX, y: y))
-            }
-        case .weave:
-            let tile = 3 * gap
-            for x in stride(from: rect.minX, through: rect.maxX, by: tile) {
-                for y in stride(from: rect.minY, through: rect.maxY, by: tile) {
-                    for index in 1...4 {
-                        let d = CGFloat(index) * tile / 10
-                        for origin in [CGPoint(x: x, y: y), CGPoint(x: x + tile / 2, y: y + tile / 2)] {
-                            path.move(to: CGPoint(x: origin.x + d, y: origin.y))
-                            path.addLine(to: CGPoint(x: origin.x + d, y: origin.y + tile / 2))
-                        }
-                        path.move(to: CGPoint(x: x + tile / 2, y: y + d))
-                        path.addLine(to: CGPoint(x: x + tile, y: y + d))
-                        path.move(to: CGPoint(x: x, y: y + tile / 2 + d))
-                        path.addLine(to: CGPoint(x: x + tile / 2, y: y + tile / 2 + d))
-                    }
-                }
-            }
-        case .dots, .stipple:
-            for (row, y) in stride(from: rect.minY, through: rect.maxY, by: gap).enumerated() {
-                let offset = pattern == .stipple && !row.isMultiple(of: 2) ? gap / 2 : 0
-                for x in stride(from: rect.minX + offset, through: rect.maxX, by: gap) {
-                    path.addEllipse(in: CGRect(x: x, y: y, width: 1.6, height: 1.6))
-                }
-            }
-        case .diagonal, .crosshatch:
-            for x in stride(from: rect.minX - rect.height, through: rect.maxX, by: gap) {
-                path.move(to: CGPoint(x: x, y: rect.minY))
-                path.addLine(to: CGPoint(x: x + rect.height, y: rect.maxY))
-                if pattern == .crosshatch {
-                    path.move(to: CGPoint(x: x + rect.height, y: rect.minY))
-                    path.addLine(to: CGPoint(x: x, y: rect.maxY))
-                }
-            }
-        }
-        return path
+    static func patternPath(_ pattern: ReaderPDFShapeStyle.Pattern, in rect: CGRect) -> CGPath {
+        PDFAnnotationHatch(.init(rawValue: pattern.rawValue) ?? .none).path(in: rect)
     }
 }
 
@@ -1509,16 +1457,15 @@ enum ReaderPDFAnnotations {
                 }
             }
             let fill = closed ? shape.fill : nil
-            let pattern = closed && shape.pattern != .none
-                ? ReaderPDFShapeDrawing.patternPath(shape.pattern, in: path.boundingBoxOfPath, rotation: shape.patternRotation ?? 0)
-                : nil
+            let hatch = PDFAnnotationHatch(.init(rawValue: shape.pattern.rawValue) ?? .none, angle: shape.patternRotation ?? 0)
+            let pattern = closed && hatch.pattern != .none ? hatch.path(in: path.boundingBoxOfPath) : nil
             guard shape.stroke != nil || fill != nil || pattern != nil else { return nil }
             drawing = try PDFSnapshotDrawing(action: action, path: path, border: border, heads: heads,
                 stroke: shape.stroke != nil, fill: fill.map { .init(red: $0.red, green: $0.green, blue: $0.blue) },
                 fillOpacity: shape.opacity * (fill?.alpha ?? 1), dashes: dashes,
                 cloud: shape.line == .scalloped ? shape.cloud?.intensity : nil, pattern: pattern,
-                dots: shape.pattern == .dots || shape.pattern == .stipple,
-                patternOpacity: mark.vertexShape == nil ? shape.opacity * 0.3 : opacity)
+                dots: hatch.filled, patternOpacity: mark.vertexShape == nil ? shape.opacity * CGFloat(PDFAnnotationHatch.opacity) : opacity,
+                hatch: hatch)
         case .textBox:
             if let size = mark.fontSize, !mark.contents.isEmpty {
                 action = .freeText(in: bounds, text: mark.contents, size: size, color: color)

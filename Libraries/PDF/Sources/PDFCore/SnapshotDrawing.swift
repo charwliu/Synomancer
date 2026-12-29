@@ -13,7 +13,8 @@ public struct PDFSnapshotDrawing: Sendable {
     public init(action: PDFPageEdit, path: CGPath, border: CGPath? = nil, heads: [CGPath] = [],
                 stroke: Bool, fill: PDFInkColor? = nil, fillOpacity: CGFloat = 1,
                 dashes: [CGFloat] = [], cloud: CGFloat? = nil,
-                pattern: CGPath? = nil, dots: Bool = false, patternOpacity: CGFloat = 0.3) throws {
+                pattern: CGPath? = nil, dots: Bool = false, patternOpacity: CGFloat = 0.3,
+                hatch: PDFAnnotationHatch = PDFAnnotationHatch()) throws {
         guard !path.isEmpty, heads.count <= 2, dashes.count <= 16,
               dashes.allSatisfy({ $0.isFinite && $0 > 0 }), (0...1).contains(fillOpacity),
               (0...1).contains(patternOpacity) else { throw PDFUnsupported("drawing style") }
@@ -71,6 +72,7 @@ public struct PDFSnapshotDrawing: Sendable {
             output += "q \(rgb) rg /Interior gs \(outline)f Q\n"
         }
         if let pattern {
+            fields += hatch.attributes
             let opacity = try numberString(patternOpacity)
             states += " /Hatch << /CA \(opacity) /ca \(opacity) >>"
             output += try "q \(outline)W n /Hatch gs 0.65 w \(Self.encode(pattern))\(dots ? "f" : "S") Q\n"

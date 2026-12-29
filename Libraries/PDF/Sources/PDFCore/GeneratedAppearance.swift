@@ -26,6 +26,7 @@ struct GeneratedAppearance {
     let alpha: Double
     let fillAlpha: Double
     let operations: Data
+    private let hatchState: String
     private(set) var borderInsets: [CGFloat]?
 
     func write(to store: PDFObjectStore) throws -> PDFObjectReference {
@@ -36,7 +37,7 @@ struct GeneratedAppearance {
         let prefix = "/GS gs\n"
         let header = """
         << /Type /XObject /Subtype /Form /BBox [\(box)]
-        /Resources << /ExtGState << /GS << /ca \(fillOpacity) /CA \(opacity) >> >> >>
+        /Resources << /ExtGState << /GS << /ca \(fillOpacity) /CA \(opacity) >> \(hatchState) >> >>
         /Length \(prefix.utf8.count + operations.count) >>
         stream
 
@@ -235,7 +236,11 @@ struct GeneratedAppearance {
             if closed { result += "h " }
             return result
         }
-        let finish = fill.isEmpty ? (stroke ? "S" : "n") : (stroke ? "B" : "f")
+        let hatch = pen?.hatch ?? PDFAnnotationHatch.read(item)
+        hatchState = try hatch.state(alpha: alpha)
+        func closedShape(_ outline: String, _ bounds: CGRect) throws -> String {
+            try hatch.appearance(outline, in: bounds, fill: !fill.isEmpty, stroke: stroke, tint: paint(tint))
+        }
         switch kind {
         case "Widget":
             let info = try WidgetInfo(item)
@@ -383,10 +388,11 @@ struct GeneratedAppearance {
                 borderInsets = [inset.minX - paintBox.minX, inset.minY - paintBox.minY,
                                 paintBox.maxX - inset.maxX, paintBox.maxY - inset.maxY]
             }
-            if let border { body += try border.path() }
-            else if kind == "Circle" { body += try ellipsePath(inset) }
-            else { body += try "\(pointString(inset.origin)) \(numberString(inset.width)) \(numberString(inset.height)) re" }
-            body += " " + finish
+            let outline: String
+            if let border { outline = try border.path() }
+            else if kind == "Circle" { outline = try ellipsePath(inset) }
+            else { outline = try "\(pointString(inset.origin)) \(numberString(inset.width)) \(numberString(inset.height)) re" }
+            body += try closedShape(outline, border?.bounds ?? inset)
         case "Line", "PolyLine", "Polygon":
             let closed = kind == "Polygon"
             var vertices = try points(list(item, kind == "Line" ? "L" : "Vertices"), minimum: closed ? 3 : 2)
@@ -400,9 +406,12 @@ struct GeneratedAppearance {
             if let cloud {
                 let border = try PDFCloudBorder(vertices, width: width, intensity: cloud)
                 if pen != nil { paintBox = border.bounds }
-                body += try border.path() + finish
+                body += try closedShape(border.path(), border.bounds)
+            } else if closed {
+                let bounds = vertices.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+                body += try closedShape(path(vertices, closed: true), bounds)
             } else {
-                body += try path(vertices, closed: closed) + (closed ? finish : (stroke ? "S" : "n"))
+                body += try path(vertices, closed: false) + (stroke ? "S" : "n")
             }
             if pen != nil || has(item, "LE"), stroke, !closed {
                 let ends = try pen.map { ($0.start, $0.end) } ?? PDFLineStyle.read(item)
