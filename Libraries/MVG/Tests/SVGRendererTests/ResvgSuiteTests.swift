@@ -1989,6 +1989,7 @@ extension ResvgSuiteTests {
         let cases, resources: [String]
         let fonts: [URL]
         let localFaces: [String]?
+        let browserReferences: [String: URL]?
     }
 
     private func w3cResult(_ result: Result, diagnostics: [String: Double] = [:]) throws {
@@ -2491,27 +2492,46 @@ extension ResvgSuiteTests {
     private func markReference(_ scene: SVGScene, name: String) throws -> DisplayList {
         let recorder = try MVGRecorder(bounds: scene.bounds, resources: scene.resources)
         let arabic = name == "text-intro-05-t.svg"
-        let short = name == "text-intro-01-t.svg"
-        let phrase = arabic ? "لماذا لا يتكلمون اللّغة العربية فحسب؟" :
-            (short ? "Yiddish: איך קען עסן גלאָז און ..." : "Yiddish: איך קען עסן גלאָז און עס טוט מיר נישט װײ.")
-        let baselines: [Double] = arabic ? [80, 160, 240] : [short ? 215 : 180]
-        let families = arabic ? ["Amiri"] : (short ? ["MissingInAction", "Georgia"] : []) +
-            ["Arial Hebrew", "Arial Unicode MS", "LucidaSansUnicode", "MS-Gothic"]
-        let range = try TextIndexMap(phrase).range(0..<phrase.unicodeScalars.count, in: .unicodeScalar)
+        let multilingual = name == "text-intro-01-t.svg"
+        let hebrew = ["Arial Hebrew", "Arial Unicode MS", "LucidaSansUnicode", "MS-Gothic"]
+        let lines: [(String, Double, [String])]
+        if multilingual {
+            // W3C passCriteria, in logical order. Use the same available fonts
+            // as the document, independently of its SVG text placement.
+            let latin = ["MissingInAction", "Georgia"] + hebrew
+            lines = [
+                ("Polish: Mogę jeść szkło, i mi ...", 75, latin),
+                ("Russian: Я могу есть стекло, ...", 110, latin),
+                ("Greek: Μπορώ να φάω ...", 145, latin),
+                ("Hebrew: אני יכול לאכול זכוכית ...", 180, latin),
+                ("Yiddish: איך קען עסן גלאָז און ...", 215, latin),
+                ("Chinese:我能吞下玻璃而不伤身体。", 250,
+                 ["MissingInAction", "MS Song", "SimHei", "LucidaSansUnicode", "Arial Unicode MS"]),
+                ("Japanese: 私はガラスを食べます。", 285,
+                 ["MissingInAction", "MS-Gothic", "LucidaSansUnicode", "Arial Unicode MS"])
+            ]
+        } else if arabic {
+            lines = [80.0, 160, 240].map { ("لماذا لا يتكلمون اللّغة العربية فحسب؟", $0, ["Amiri"]) }
+        } else {
+            lines = [("Yiddish: איך קען עסן גלאָז און עס טוט מיר נישט װײ.", 180, hebrew)]
+        }
         let rows = scene.commands.compactMap { command -> SVGTextLayout? in
             guard case let .glyphs(layout, _) = command,
-                  layout.geometry.mapping.coverage.source.text == phrase else { return nil }
+                  lines.contains(where: { $0.0 == layout.geometry.mapping.coverage.source.text }) else { return nil }
             return layout
         }
-        XCTAssertEqual(rows.count, baselines.count)
-        for (row, y) in zip(rows, baselines) {
+        XCTAssertEqual(rows.count, lines.count)
+        for (row, line) in zip(rows, lines) {
+            let (phrase, y, families) = line
+            XCTAssertEqual(row.geometry.mapping.coverage.source.text, phrase)
+            let range = try TextIndexMap(phrase).range(0..<phrase.unicodeScalars.count, in: .unicodeScalar)
             let fonts = try XCTUnwrap(row.text.fonts as? HBFonts)
             let request = try FontRequest(descriptor: FontDescriptor(families: families),
                 size: arabic ? (y == 160 ? 36 : 30) : 17, style: .normal, language: arabic ? "ar" : nil, script: nil,
                 features: FontFeatures([:]), orientation: .horizontal)
             let raw = try fonts.shape(range, request: request)
             let glyphs = raw.runs.flatMap(\.glyphs)
-            XCTAssertTrue(glyphs.contains { $0.advance.x == 0 })
+            if !multilingual || y == 215 { XCTAssertTrue(glyphs.contains { $0.advance.x == 0 }) }
             let left = arabic ? 460 - glyphs.reduce(0.0) { $0 + $1.advance.x } : 10
             XCTAssertEqual(row.text.runs.flatMap(\.glyphs).map(\.id), glyphs.map(\.id))
             let origins = row.text.runs.flatMap { run in run.glyphs.map { map(run.runToUser, $0.position) } }
@@ -2534,12 +2554,17 @@ extension ResvgSuiteTests {
         let compiled = try await renderer.compile(markReference(scene, name: name))
         // Exclude the test harness frame and revision line from the independent
         // control. The full official comparison still includes every pixel.
-        let short = name == "text-intro-01-t.svg"
-        let y = short ? 215 : 180
-        let regions = try name == "text-intro-05-t.svg"
-            ? [PixelRegion(x: 3, y: 3, width: 474, height: 280), PixelRegion(x: 228, y: 48, width: 94, height: 209)]
-            : [PixelRegion(x: 3, y: y - 18, width: 474, height: 26),
-               PixelRegion(x: short ? 80 : 235, y: y - 15, width: 48, height: 22)]
+        let multilingual = name == "text-intro-01-t.svg"
+        let regions: [PixelRegion]
+        if multilingual {
+            regions = try [75, 110, 145, 180, 215, 250, 285].map {
+                try PixelRegion(x: 3, y: $0 - 18, width: 474, height: 26)
+            } + [PixelRegion(x: 80, y: 200, width: 48, height: 22)]
+        } else if name == "text-intro-05-t.svg" {
+            regions = try [PixelRegion(x: 3, y: 3, width: 474, height: 280), PixelRegion(x: 228, y: 48, width: 94, height: 209)]
+        } else {
+            regions = try [PixelRegion(x: 3, y: 162, width: 474, height: 26), PixelRegion(x: 235, y: 165, width: 48, height: 22)]
+        }
         for region in regions {
             let tile = try await renderer.render(compiled, request: RenderRequest(pageToPixels: .identity, region: region))
             var bgra = [UInt8](repeating: 0, count: region.width * region.height * 4)
@@ -2554,6 +2579,10 @@ extension ResvgSuiteTests {
                 if bytes[j+3] != bgra[i+3] { alpha += 1 }
                 if bytes[j] != bgra[i+2] || bytes[j+1] != bgra[i+1] ||
                     bytes[j+2] != bgra[i] || bytes[j+3] != bgra[i+3] { rgba += 1 }
+            }
+            if multilingual && region.width == 474 {
+                XCTAssertTrue(stride(from: 3, to: bgra.count, by: 4).contains { bgra[$0] > 0 },
+                              "Empty text line at baseline \(region.y + 18)")
             }
             XCTAssertEqual(alpha, 0)
             XCTAssertEqual(rgba, 0)
@@ -3230,6 +3259,7 @@ extension ResvgSuiteTests {
             if name == "text-text-08-b.svg" {
                 try await checkTextOpacityPixels(bytes, scene: scene, text: text, renderer: renderer)
             }
+            if name == "text-intro-01-t.svg" { print("W3C_LANGUAGE_LINES 7") }
             if let xml = try positioningControl(data, name: name, suite: suite) {
                 let control = try SVGDocument(data: xml, source: source, limits: SVGLimits())
                     .scene(viewport: .init(width: Double(w), height: Double(h)), resources: resources,
@@ -3301,6 +3331,17 @@ extension ResvgSuiteTests {
                 if i < end { body += delta }
             }
             var diagnostics = ["alphaMean": Double(alpha) / Double(w * h), "upperMean": Double(body) / Double(end)]
+            if let url = suite.browserReferences?[name] {
+                let browser = try referenceImage(Data(contentsOf: url))
+                guard browser.width == w, browser.height == h else { return XCTFail("Unexpected WebKit viewport") }
+                let canvas = try bitmap(w, h)
+                canvas.draw(browser, in: CGRect(x: 0, y: 0, width: w, height: h))
+                canvas.flush()
+                let check = try compare(bytes, reference: canvas, name: name, backend: "metal", filterAlphaProbes: [])
+                diagnostics["webkitMean"] = check.mean
+                diagnostics["webkitOutliers"] = check.outliers
+                diagnostics["webkitMatch"] = check.status == "match" ? 1 : 0
+            }
             if total > 0 { diagnostics["outlierShareNearText"] = Double(near) / Double(total) }
             try w3cResult(result, diagnostics: diagnostics)
             await renderer.trim()

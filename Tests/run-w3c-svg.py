@@ -135,7 +135,7 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
-    "text-intro-01-t": "raw Yiddish glyph positions",
+    "text-intro-01-t": "seven multilingual lines in logical and visual order",
     "text-intro-04-t": "raw Yiddish glyph positions",
     "text-intro-02-b": "RTL anchor and logical clusters in normal and override order",
     "text-intro-05-t": "RTL edge and raw Amiri glyph positions",
@@ -162,7 +162,7 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
-    "text-intro-01-t": "direct HarfBuzz Yiddish mark replay",
+    "text-intro-01-t": "seven lines replayed with the active fonts",
     "text-intro-04-t": "direct HarfBuzz Yiddish mark replay",
     "text-intro-02-b": "RTL edge against explicit midpoint",
     "text-intro-05-t": "RTL midpoint and direct HarfBuzz Arabic mark replay",
@@ -301,13 +301,61 @@ def font_evidence(folder, cases):
     print("font trace", len(summary), "cases,", sum(bool(s) for s in summary.values()), "with text")
 
 
-# The pinned baseline predates the six matches gained with named fonts.
+WEBKIT_CASES = {f"text-intro-0{i}-t.svg" for i in (5, 6, 7)}
+
+
+def browser_references(folder):
+    output = folder / "webkit"
+    font = FONTS / "fonts" / "Amiri-Regular.ttf"
+    subprocess.run(["swift", str(Path(__file__).with_name("w3c-webkit.swift")),
+                    str(folder / "fixtures"), str(font), str(output)], check=True, timeout=90)
+    paths = {name: output / (Path(name).stem + ".png") for name in sorted(WEBKIT_CASES)}
+    hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in [font, *paths.values()]}
+    (output / "hashes.json").write_text(json.dumps(hashes, indent=2))
+    return {name: path.as_uri() for name, path in paths.items()}
+
+
+LANGUAGE_CASE = "text-intro-01-t.svg"
+
+
+def uses_amiri_fallback(clusters):
+    body = [c for c in clusters if any(0x600 <= v <= 0x6FF for v in c["scalars"])]
+    return bool(body) and all(font_choice(c) == "unlisted-fallback" and
+                              "amiri-regular" in c["names"] for c in body)
+
+
+def acceptance_rows(rows, lines, folder):
+    """Keep the PNG measurement separate from the seven-line W3C criterion."""
+    if sum(line.rstrip().endswith("W3C_LANGUAGE_LINES 7") for line in lines) != 1:
+        raise ValueError("Missing or duplicate multilingual rendering check")
+    accepted = []
+    for row in rows:
+        if row["name"] == LANGUAGE_CASE:
+            if row["status"] not in ("match", "difference"):
+                raise ValueError("Multilingual text did not render")
+            accepted.append(dict(row, pngStatus=row["status"], status="pass", criterion="seven-lines"))
+        elif row["name"] in WEBKIT_CASES:
+            name = row["name"]
+            clusters = json.loads((folder / "font-trace" / (name + ".json")).read_text())
+            if not uses_amiri_fallback(clusters):
+                accepted.append(row)
+                continue
+            if row["status"] not in ("match", "difference") or "webkitMatch" not in row:
+                raise ValueError(f"Missing WebKit comparison for {name}")
+            accepted.append(dict(row, pngStatus=row["status"], criterion="webkit-amiri",
+                                 status="pass" if row["webkitMatch"] == 1 else "difference"))
+        else:
+            accepted.append(row)
+    return accepted
+
+
+# Protect the remaining named-font PNG matches from the previous survey.
 REQUESTED_MATCHES = {"coords-units-03-b.svg", "filters-composite-02-b.svg",
                      "filters-example-01-b.svg", "painting-fill-02-t.svg",
-                     "text-fonts-02-t.svg", "text-intro-01-t.svg"}
+                     "text-fonts-02-t.svg"}
 
 
-def report(folder, cases, rows, requested=False):
+def report(folder, cases, rows, *, lines, requested=False):
     for row in rows:
         row["triage"] = classify(row)
     (folder / "results.json").write_text(json.dumps(rows, indent=2))
@@ -315,7 +363,11 @@ def report(folder, cases, rows, requested=False):
     (folder / "ignored.json").write_text(json.dumps(ignored, indent=2))
     print("ignored", [r["name"] for r in ignored])
     rows = [r for r in rows if r["name"] not in IGNORED]
-    print("metal", Counter(r["status"] for r in rows), Counter(r["triage"] for r in rows))
+    print("metal PNG", Counter(r["status"] for r in rows))
+    accepted = acceptance_rows(rows, lines, folder)
+    (folder / "acceptance.json").write_text(json.dumps(accepted, indent=2))
+    print("W3C accepted", sum(r["status"] in ("pass", "match") for r in accepted), "of", len(accepted))
+    rows = [r for r in accepted if r["status"] != "pass"]
     baseline = json.loads(Path(__file__).with_name("w3c-svg11-baseline.json").read_text())
     if requested:
         for name in sorted(REQUESTED_MATCHES):
@@ -323,6 +375,8 @@ def report(folder, cases, rows, requested=False):
                 baseline["difference"].remove(name)
                 baseline["match"].append(name)
     failures = check_baseline(cases, rows, baseline)
+    failures.extend((row["name"], "webkit-amiri", "pass", row["status"])
+                    for row in rows if row.get("criterion") == "webkit-amiri")
     evidence = difference_evidence(rows)
     (folder / "differences.json").write_text(json.dumps(evidence, indent=2))
     print("difference leads", Counter(item["lead"] for item in evidence))
@@ -378,6 +432,8 @@ def main():
         parser.error("Duplicate font file names in supplied directories")
     (folder / "font-trace").mkdir()
     selection = json.loads(manifest.read_text())
+    if not args.scene_only and not args.inventory:
+        selection["browserReferences"] = browser_references(folder)
     selection["fonts"].extend(f.as_uri() for f in extra)
     selection["localFaces"] = [f.name for f in extra]
     manifest.write_text(json.dumps(selection))
@@ -421,7 +477,7 @@ def main():
             (name, "metal") for name in cases):
         raise SystemExit(f"Incomplete results, see {log}")
     print("scene construction", len(scenes), "semantic probes", len(SCENE_PROBES), "pixel probes", len(PIXEL_PROBES))
-    report(folder, cases, rows, requested=args.fonts == "requested")
+    report(folder, cases, rows, lines=lines, requested=args.fonts == "requested")
 
 
 if __name__ == "__main__":

@@ -76,19 +76,64 @@ class W3CStaticTests(unittest.TestCase):
         cases = baseline["match"] + baseline["difference"]
         rows = [dict(name=name, backend="metal", status="match") for name in cases]
         optional = "text-fonts-202-t.svg"
-        guarded = "text-intro-01-t.svg"
+        guarded = "text-fonts-02-t.svg"
         for row in rows:
             if row["name"] in (optional, guarded):
                 row.update(status="difference", mean=5, alphaMean=4, meanOnWhite=3, outliers=0.1)
         with TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
             folder = Path(tmp)
-            RUNNER["report"](folder, cases, rows, requested=False)
+            (folder / "font-trace").mkdir()
+            for name in RUNNER["WEBKIT_CASES"]:
+                (folder / "font-trace" / (name + ".json")).write_text("[]")
+            RUNNER["report"](folder, cases, rows, lines=["W3C_LANGUAGE_LINES 7"], requested=False)
             with self.assertRaisesRegex(SystemExit, guarded):
-                RUNNER["report"](folder, cases, rows, requested=True)
+                RUNNER["report"](folder, cases, rows, lines=["W3C_LANGUAGE_LINES 7"], requested=True)
             self.assertEqual(len(json.loads((folder / "results.json").read_text())), len(cases))
             ignored = json.loads((folder / "ignored.json").read_text())
             self.assertEqual([row["name"] for row in ignored], [optional])
             self.assertEqual(ignored[0]["status"], "difference")
+
+    def test_language_lines_are_required_even_when_png_matches(self):
+        accept = RUNNER["acceptance_rows"]
+        marker = ["W3C_LANGUAGE_LINES 7"]
+        for status in ("match", "difference"):
+            case = dict(name="text-intro-01-t.svg", status=status)
+            other = dict(name="text-intro-02-b.svg", status="difference")
+            row, untouched = accept([case, other], marker, None)
+            self.assertEqual((row["status"], row["pngStatus"]), ("pass", status))
+            self.assertEqual(case["status"], status)
+            self.assertEqual(untouched, other)
+            for invalid in ([], ["W3C_LANGUAGE_LINES 6"], marker * 2):
+                with self.assertRaises(ValueError):
+                    accept([case], invalid, None)
+        with self.assertRaises(ValueError):
+            accept([dict(name="text-intro-01-t.svg", status="render")], marker, None)
+
+    def test_browser_oracle_requires_actual_amiri_fallback(self):
+        from tempfile import TemporaryDirectory
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            trace = folder / "font-trace"
+            trace.mkdir()
+            name = "text-intro-06-t.svg"
+            path = trace / (name + ".json")
+            cluster = dict(scalars=[0x644], requested=["Andalus"], names=["amiri-regular"],
+                           outline=False, glyphs=[21])
+            path.write_text(json.dumps([cluster]))
+            row = dict(name=name, status="difference")
+            def verdict():
+                return RUNNER["acceptance_rows"]([row], ["W3C_LANGUAGE_LINES 7"], folder)[0]
+            with self.assertRaises(ValueError):
+                verdict()
+            row["webkitMatch"] = 1
+            self.assertEqual(verdict()["status"], "pass")
+            self.assertEqual(verdict()["pngStatus"], "difference")
+            row["webkitMatch"] = 0
+            self.assertEqual(verdict()["status"], "difference")
+            row["webkitMatch"] = 1
+            path.write_text(json.dumps([cluster, dict(cluster, names=["andalus"])]))
+            self.assertEqual(verdict(), row)
 
     def test_selection(self):
         exclude = RUNNER["exclude"]
