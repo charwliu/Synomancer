@@ -23,7 +23,7 @@ extension PDFEditingDocument {
     }
 
     static func exportPages(_ pages: Set<Int>, from data: Data) throws -> Data {
-        let retained = try Self.retaining(data, pages: pages.sorted())
+        let retained = try Self.retainingWithLinks(data, pages: pages.sorted(), exporting: true).data
         let copy = try Self.exportWithTextAppearances(retained)
         let document = try Self.open(copy)
         guard document.numberOfPages == pages.count, try PDFObjectStore(copy).pages.count == pages.count,
@@ -137,7 +137,8 @@ extension PDFEditingDocument {
     }
 
     static func inserting(_ incoming: Data, into data: Data, at page: Int,
-                          group: (String?, String)?, freshAnnotationNames: Bool = false) throws -> Data {
+                          group: (String?, String)?, freshAnnotationNames: Bool = false,
+                          intoEmptyDocument: Bool = false) throws -> Data {
         let host = try open(data)
         let other = try open(incoming)
         guard (0...host.numberOfPages).contains(page), host.numberOfPages + other.numberOfPages <= 100_000,
@@ -164,7 +165,8 @@ extension PDFEditingDocument {
         }
         let order = try store.insert(source, at: page, labels: entries,
                                      fieldNames: renamedRoots(host, other),
-                                     freshAnnotationNames: freshAnnotationNames, outline: outline)
+                                     freshAnnotationNames: freshAnnotationNames, intoEmptyDocument: intoEmptyDocument,
+                                     outline: outline)
         try store.repairShadowedDestinations(in: order)
         let candidate = try store.export()
         let reopened = try open(candidate)

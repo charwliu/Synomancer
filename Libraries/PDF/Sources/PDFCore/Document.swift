@@ -223,7 +223,8 @@ public final class PDFDocument {
         // Import through the same page-only graph copier even for the first
         // page. Never adopt another book's catalog, actions or file history.
         let imported = try PDFEditingDocument.inserting(incoming, into: empty ? PDFPage.blank : source,
-                                                       at: index, group: nil, freshAnnotationNames: true)
+                                                       at: index, group: nil, freshAnnotationNames: true,
+                                                       intoEmptyDocument: empty)
         let bytes = try empty ? PDFEditingDocument.exportPages([1], from: imported) : imported
         var order = Array(0..<pageCount)
         order.insert(-1, at: index)

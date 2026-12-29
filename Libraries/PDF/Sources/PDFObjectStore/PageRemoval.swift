@@ -29,16 +29,17 @@ extension PDFObjectStore {
 
     /// Unlike a single interactive delete, the book journal also prunes
     /// navigation to the discarded pages. Keep all surviving page identities.
-    package func retainPages(_ kept: Set<PDFObjectReference>) throws
+    package func retainPages(_ kept: Set<PDFObjectReference>, exporting: Bool) throws
         -> (pages: [PDFObjectReference], deletedLinks: [PDFObjectReference: IndexSet]) {
         let removed = Set(pages).subtracting(kept)
         guard !kept.isEmpty, kept.count + removed.count == pages.count,
               let root = trailer["Root"], let id = root.reference else { throw PDFObjectError.invalid }
         if removed.isEmpty { return (pages, [:]) }
         var catalog = try dictionary(root)
-        guard catalog["StructTreeRoot"] == nil, let tree = catalog["Pages"] else { throw PDFObjectError.unsupported }
+        guard let tree = catalog["Pages"] else { throw PDFObjectError.unsupported }
         let order = pages.filter(kept.contains)
         let pruning = Removal(store: self, removed: removed)
+        pruning.exporting = exporting
         var patch = [String: Data]()
         try pruning.destinations(&catalog, patch: &patch)
         if let action = catalog["OpenAction"], try pruning.targetsRemoved(action) {
@@ -49,6 +50,9 @@ extension PDFObjectStore {
             if try pruning.outlines(ref, depth: 0) == 0 { catalog.removeValue(forKey: "Outlines") }
         }
         guard try pruning.pages(tree, depth: 0) == order.count else { throw PDFObjectError.invalid }
+        if let structure = catalog["StructTreeRoot"] {
+            try pruning.retainStructure(structure)
+        }
         try pruning.pruneForm(&catalog, patch: &patch)
         patch["PageLabels"] = try labelTree(catalog, order: order, duplicateOf: nil)
         try replace(id, with: Self.encode(catalog, replacing: patch))
@@ -63,6 +67,8 @@ private final class Removal {
     var names = Set<Data>()
     var legacy = Set<String>()
     var visited = Set<Ref>()
+    var exporting = false
+    var retainedAnnotations = Set<Ref>()
     var deletedLinks = [Ref: IndexSet]()
     var discardedWidgets = Set<Ref>()
     var fieldNodes = Set<Ref>()
@@ -106,6 +112,7 @@ private final class Removal {
             if let annots = fields["Annots"] {
                 let items = try array(annots)
                 var kept = [Data]()
+                var changed = false
                 for (index, item) in items.enumerated() {
                     try step(depth)
                     let annotation = try store.dictionary(item)
@@ -125,9 +132,24 @@ private final class Removal {
                         deletedLinks[ref, default: IndexSet()].insert(index)
                         continue
                     }
-                    kept.append(item.raw)
+                    if let id = item.reference { retainedAnnotations.insert(id) }
+                    // Standalone copies cannot safely replay script navigation
+                    // from the original viewer. Keep the link geometry and AP.
+                    if exporting, kind == "Link", let action = annotation["A"],
+                       try store.dictionary(action)["S"]?.name == "JavaScript" {
+                        var inert = annotation
+                        inert.removeValue(forKey: "A")
+                        let bytes = try PDFObjectStore.encode(inert, replacing: [:])
+                        if let id = item.reference {
+                            try store.replace(id, with: bytes)
+                            kept.append(item.raw)
+                        } else {
+                            changed = true
+                            kept.append(bytes)
+                        }
+                    } else { kept.append(item.raw) }
                 }
-                if !discarded && kept.count != items.count {
+                if !discarded && (changed || kept.count != items.count) {
                     try store.replace(ref, with: PDFObjectStore.encode(fields, replacing: ["Annots": token(kept)]))
                 }
             }
@@ -388,5 +410,109 @@ private final class Removal {
             try store.replace(child.ref, with: PDFObjectStore.encode(child.fields, replacing: patch))
         }
         return children
+    }
+}
+
+private extension Removal {
+    /// Rebuild both directions of the tagged graph. MCIDs in page streams
+    /// stay unchanged, including gaps left by discarded marked content.
+    func retainStructure(_ root: PDFValue) throws {
+        guard let rootID = root.reference else { throw PDFObjectError.unsupported }
+        let fields = try store.dictionary(root)
+        guard fields["IDTree"] == nil, let kids = fields["K"] else { throw PDFObjectError.unsupported }
+        let pages = Set(store.pages)
+        var seen = Set<Ref>()
+        var slots = [Int: [Int: Ref]]()
+        var objects = [Int: Ref]()
+        var keys = [Ref: Int]()
+        var slotBudget = 1_000_000
+
+        func register(_ container: Ref, _ mcid: Int, _ parent: Ref) throws {
+            if keys[container] == nil {
+                let dict = try store.dictionary(container.value)
+                guard let index = dict["StructParents"]?.integer, index >= 0 else {
+                    if fields["ParentTree"] == nil { return }
+                    throw PDFObjectError.invalid
+                }
+                keys[container] = index
+            }
+            guard let key = keys[container], (0..<250_000).contains(mcid),
+                  objects[key] == nil, slots[key]?[mcid] == nil else { throw PDFObjectError.invalid }
+            slots[key, default: [:]][mcid] = parent
+        }
+
+        func visit(_ value: PDFValue, parent: Ref, page: Ref?, depth: Int) throws -> Data? {
+            try step(depth)
+            let resolved = try store.resolve(value)
+            if let children = resolved.array {
+                var result = [Data]()
+                for child in children {
+                    if let data = try visit(child, parent: parent, page: page, depth: depth + 1) { result.append(data) }
+                }
+                return result.isEmpty ? nil : try token(result)
+            }
+            if let mcid = resolved.integer {
+                guard let page else { throw PDFObjectError.invalid }
+                if removed.contains(page) { return nil }
+                try register(page, mcid, parent)
+                return value.raw
+            }
+            guard var node = resolved.dictionary else { throw PDFObjectError.unsupported }
+            let owner = node["Pg"]?.reference ?? page
+            if let owner, !pages.contains(owner) { throw PDFObjectError.invalid }
+            switch node["Type"]?.name {
+            case "MCR":
+                guard let owner, let mcid = node["MCID"]?.integer else { throw PDFObjectError.invalid }
+                if removed.contains(owner) { return nil }
+                try register(node["Stm"]?.reference ?? owner, mcid, parent)
+                return value.raw
+            case "OBJR":
+                guard let object = node["Obj"]?.reference else { throw PDFObjectError.invalid }
+                if let owner, removed.contains(owner) { return nil }
+                guard retainedAnnotations.contains(object) else { return nil }
+                if let key = try store.dictionary(object.value)["StructParent"]?.integer {
+                    guard key >= 0, slots[key] == nil, objects[key] == nil else { throw PDFObjectError.invalid }
+                    objects[key] = parent
+                }
+                return value.raw
+            default: break
+            }
+            // Some writers repeat the same empty reference placeholder.
+            // A leaf without content or a retained page owns no reading slot.
+            if node["K"] == nil, node["S"] != nil, owner == nil || owner.map(removed.contains) == true { return nil }
+            guard let id = value.reference, seen.insert(id).inserted, node["S"] != nil,
+                  node["P"]?.reference == parent, node["Ref"] == nil else { throw PDFObjectError.unsupported }
+            var patch = [String: Data]()
+            if let children = node["K"] {
+                guard let kept = try visit(children, parent: id, page: owner, depth: depth + 1) else { return nil }
+                patch["K"] = kept
+            }
+            if let owner, removed.contains(owner) { node.removeValue(forKey: "Pg") }
+            try store.replace(id, with: PDFObjectStore.encode(node, replacing: patch))
+            return value.raw
+        }
+
+        let retained = try visit(kids, parent: rootID, page: nil, depth: 0)
+        var patch = ["K": retained ?? Data("[]".utf8)]
+        var pairs = [Data]()
+        for key in Set(objects.keys).union(slots.keys).sorted() {
+            pairs.append(Data(String(key).utf8))
+            if let id = objects[key] {
+                pairs.append(Data(id.token.utf8))
+            } else if let refs = slots[key], let last = refs.keys.max() {
+                slotBudget -= last + 1
+                guard slotBudget >= 0 else { throw PDFObjectError.limit }
+                let array = try token((0...last).map { Data((refs[$0]?.token ?? "null").utf8) })
+                let ref = try store.allocate()
+                try store.replace(ref, with: array)
+                pairs.append(Data(ref.token.utf8))
+            }
+        }
+        if fields["ParentTree"] != nil || !pairs.isEmpty {
+            let tree = try store.allocate()
+            try store.replace(tree, with: PDFObjectStore.encode([:], replacing: ["Nums": token(pairs)]))
+            patch["ParentTree"] = Data(tree.token.utf8)
+        }
+        try store.replace(rootID, with: PDFObjectStore.encode(fields, replacing: patch))
     }
 }

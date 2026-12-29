@@ -1310,7 +1310,7 @@ public actor PDFEditingDocument {
         try retainingWithLinks(data, pages: pages).data
     }
 
-    static func retainingWithLinks(_ data: Data, pages: [Int]) throws
+    static func retainingWithLinks(_ data: Data, pages: [Int], exporting: Bool = false) throws
         -> (data: Data, deletedLinks: [Int: IndexSet]) {
         let doc = try open(data)
         guard try PDFCatalogInspection(doc).allowsEditing else { throw PDFReadOnly() }
@@ -1319,7 +1319,7 @@ public actor PDFEditingDocument {
               pages.allSatisfy({ (1...doc.numberOfPages).contains($0) }) else { throw PDFUnsupported("page selection") }
         let kept = Set(pages.map { store.pages[$0 - 1] })
         if kept.count == store.pages.count { return (data, [:]) }
-        let (order, deleted) = try store.retainPages(kept)
+        let (order, deleted) = try store.retainPages(kept, exporting: exporting)
         let removed = Set(store.pages).subtracting(kept)
         let bytes = try verifiedOrder(store, doc, order, operation: nil, page: 1, removed: removed)
         var links = [Int: IndexSet]()

@@ -70,7 +70,7 @@ extension PDFObjectStore {
     /// Insert only the source page graph. Catalog actions and outlines from
     /// the other file must not replace the resident document's navigation.
     package func insert(_ other: PDFObjectStore, at slot: Int, labels: [(Int, Data)],
-                        fieldNames: [Int: Data], freshAnnotationNames: Bool,
+                        fieldNames: [Int: Data], freshAnnotationNames: Bool, intoEmptyDocument: Bool,
                         outline: OutlineBuilder? = nil) throws -> [PDFObjectReference] {
         guard (0...pages.count).contains(slot), !pages.isEmpty else { throw PDFObjectError.invalid }
         let index = slot == 0 ? 0 : slot - 1
@@ -80,12 +80,23 @@ extension PDFObjectStore {
               let parent = try object(pages[index]).dictionary?["Parent"]?.reference else { throw PDFObjectError.invalid }
         let catalog = try dictionary(root)
         let source = try other.dictionary(incoming)
-        guard catalog["StructTreeRoot"] == nil, source["StructTreeRoot"] == nil else { throw PDFObjectError.unsupported }
+        // Combining two structure trees requires remapping ParentTree keys
+        // and resolving role/class conflicts. Keep that operation separate.
+        guard catalog["StructTreeRoot"] == nil else { throw PDFObjectError.unsupported }
         let copier = PageImporter(source: other, destination: self)
         copier.freshAnnotationNames = freshAnnotationNames
         try copier.readDestinations(source)
         let added = try other.pages.map { try copier.assign($0) }
         var patch = [String: Data]()
+        if let structure = source["StructTreeRoot"] {
+            guard intoEmptyDocument, pages.count == 1, slot == 0 else {
+                throw PDFObjectError.unsupported
+            }
+            copier.copyStructure = true
+            patch["StructTreeRoot"] = try copier.copy(structure)
+            if let mark = source["MarkInfo"] { patch["MarkInfo"] = try copier.copy(mark) }
+            if let lang = source["Lang"] { patch["Lang"] = try copier.copy(lang) }
+        }
         if !labels.isEmpty { patch["PageLabels"] = try encodeLabels(labels) }
         if let form = source["AcroForm"] {
             patch["AcroForm"] = try copier.mergeForm(form, resident: catalog["AcroForm"], names: fieldNames)
@@ -126,6 +137,7 @@ private final class PageImporter {
     let destination: PDFObjectStore
     let standalone: Bool
     var freshAnnotationNames = false
+    var copyStructure = false
     var mapping = [Ref: Ref]()
     let pages: Set<Ref>
     var pending = [Ref]()
@@ -203,7 +215,7 @@ private final class PageImporter {
     func copyPage(_ ref: Ref, parent: Ref) throws {
         try Task.checkCancellation()
         guard let output = mapping[ref], var page = try source.object(ref).dictionary,
-              page["B"] == nil, page["StructParents"] == nil else { throw PDFObjectError.unsupported }
+              page["B"] == nil else { throw PDFObjectError.unsupported }
         var ancestor = page.removeValue(forKey: "Parent")
         var depth = 0
         while let value = ancestor {
@@ -262,6 +274,8 @@ private final class PageImporter {
         }
         for (key, value) in fields where updates[key] == nil {
             if localLink && key == "Dest" { continue }
+            // Orphan keys from an untagged source have no meaning in another document.
+            if !standalone && !copyStructure && (key == "StructParent" || key == "StructParents") { continue }
             if (key == "D" && fields["S"]?.name == "GoTo") || (standalone && key == "Dest" && fields["Title"] != nil) {
                 updates[key] = try copy(explicit(value))
             } else { updates[key] = try copy(value) }
