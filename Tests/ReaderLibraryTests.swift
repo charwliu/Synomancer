@@ -44211,9 +44211,36 @@ extension ReaderLibraryTests {
         precondition(saved.members == [1, 0, 2].map { .book(books[$0]) })
         let repeated = try await library.addBooksToPARA(books, scope: scope, category: .area, groupID: group.id, name: "Batch")
         precondition(repeated == saved)
-        var archive = saved
+        let note = try await library.captureThought("Keep", operation: UUID())
+        let base = try await library.saveKnowledge(scope: scope, previous: nil, name: "Keep", members: [])
+        var mixed = saved
+        mixed.members.insert(.note(note.noteID), at: 1)
+        mixed.members.append(.knowledge(base.id))
+        mixed = try await library.savePARA(scope: scope, group: mixed, expected: saved.details.version)
+        let sidebar = try await library.organizationSidebar()
+        precondition(sidebar.bookGroups.first?.books == Set(books))
+        let reduced = try await library.removeBooksFromPARA([books[0], books[1], books[0], stale],
+            scope: scope, groupID: group.id, expected: mixed.details.version)
+        precondition(reduced.members == [.note(note.noteID), .book(books[2]), .knowledge(base.id)])
+        let noChange = try await library.removeBooksFromPARA([books[0], stale], scope: scope,
+            groupID: group.id, expected: reduced.details.version)
+        precondition(noChange == reduced)
+        do {
+            try await library.removeBooksFromPARA(books, scope: scope, groupID: group.id, expected: mixed.details.version)
+            preconditionFailure("Stale batch removal")
+        } catch is ReaderKnowledgeError {}
+        var archive = reduced
         archive.details.archived = true
-        try await library.savePARA(scope: scope, group: archive, expected: saved.details.version)
+        archive = try await library.savePARA(scope: scope, group: archive, expected: reduced.details.version)
+        let archivedSidebar = try await library.organizationSidebar()
+        precondition(archivedSidebar.bookGroups.isEmpty)
+        do {
+            try await library.removeBooksFromPARA(books, scope: scope, groupID: group.id, expected: archive.details.version)
+            preconditionFailure("Archived group allowed removal")
+        } catch is ReaderKnowledgeError {}
+        let remaining = try await library.snapshot().books
+        precondition(remaining == unchanged)
+        print("PASS batch PARA removal, mixed members, generation, stale group and archive protection")
         do {
             try await library.addBooksToPARA(books, scope: scope, category: .area, groupID: group.id, name: "Batch")
             preconditionFailure("Archived group accepted a batch")

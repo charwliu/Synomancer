@@ -141,6 +141,15 @@ struct ReaderOrganizationSidebar: Sendable, Equatable {
         let name: String
     }
 
+    struct BookGroup: Identifiable, Sendable, Equatable {
+        let id: UUID
+        let version: UUID
+        let category: ReaderPARA.Category
+        let name: String
+        let books: Set<ReaderBookGeneration>
+    }
+
+    var bookGroups: [BookGroup] = []
     var bases: [Item] = []
     var groups: [ReaderPARA.Category?: [Item]] = [:]
 }
@@ -150,6 +159,21 @@ extension Notification.Name {
 }
 
 extension ReaderLibrary {
+    @discardableResult
+    func removeBooksFromPARA(_ books: [ReaderBookGeneration], scope: UUID, groupID: UUID,
+                             expected: UUID) throws -> ReaderPARA.Group {
+        let db = try knowledgeDatabase(scope)
+        guard var group = try db.paraGroups().first(where: { $0.id == groupID }),
+              !group.details.archived, group.details.version == expected else {
+            throw ReaderKnowledgeError("分组已变化，请刷新后重试。")
+        }
+        let selected = Set(books.map(ReaderPARA.Member.book))
+        let count = group.members.count
+        group.members.removeAll { selected.contains($0) }
+        guard group.members.count != count else { return group }
+        return try savePARA(scope: scope, group: group, expected: expected)
+    }
+
     func organizationSidebar() throws -> ReaderOrganizationSidebar {
         let db = try knowledgeDatabase(researchLocation().scope)
         return try db.transaction {
@@ -159,6 +183,15 @@ extension ReaderLibrary {
                 let details = group.details
                 let category = details.archived ? nil : details.category
                 result.groups[category, default: []].append(.init(id: details.id, name: details.name))
+                guard let category else { continue }
+                let books = Set(group.members.compactMap { member -> ReaderBookGeneration? in
+                    if case .book(let generation) = member { return generation }
+                    return nil
+                })
+                if !books.isEmpty {
+                    result.bookGroups.append(.init(id: group.id, version: details.version, category: category,
+                                                   name: details.name, books: books))
+                }
             }
             return result
         }

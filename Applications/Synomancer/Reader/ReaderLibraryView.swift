@@ -2044,6 +2044,32 @@ struct ReaderLibraryView: View {
                 }
             }
         }.disabled(unavailable || selection.contains { $0.requiresPassword || $0.pdfEncrypted == true })
+        removalMenu(books, selected: Set(selection.map(\.generation)))
+            .disabled(unavailable)
+    }
+
+    private func removalMenu(_ books: [ReaderBook], selected: Set<ReaderBookGeneration>) -> some View {
+        let matches = organization.bookGroups.filter { !$0.books.isDisjoint(with: selected) }
+        return Menu("移出 PARA 分组") {
+            ForEach(ReaderPARA.Category.allCases, id: \.self) { category in
+                let groups = matches.filter { $0.category == category }
+                if !groups.isEmpty {
+                    Section(category.label) {
+                        ForEach(groups) { group in
+                            let count = group.books.intersection(selected).count
+                            Button("\(group.name)（\(count) 本）") {
+                                applySelection(books, sync: false) { library, scope, generations in
+                                    try await library.removeBooksFromPARA(generations, scope: scope, groupID: group.id,
+                                                                        expected: group.version)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .disabled(matches.isEmpty)
+        .help(matches.isEmpty ? "所选书籍未加入可移出的分组" : "仅移出所选书籍，保留书籍和分组")
     }
 
     @ViewBuilder
