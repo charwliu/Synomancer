@@ -58,14 +58,143 @@
 
 建议将九种旧绘制子类的外观数据交给自研 [PDFAnnotation](Sources/PDFCore/Annotation.swift) 管理。通用字段继续使用兼容接口，标准属性只有一份可变状态。扩展通过带类型的样式和几何描述表达额外能力，避免要求客户端继承批注类、传入闭包绘制或直接拼装 PDF 字典。此方案属于项目扩展，仍需单独记录系统子类化调用的源码兼容差异。
 
-| 旧绘制对象 | 标准 PDF 表达 | 自研扩展需要补齐或公开的内容 |
+#### Swift 公开接口提案
+
+以下为目标 API 摘要，省略已存在的 Widget 字段和常规访问器。调用者只需 `import PDFCore`。通过兼容层保留原有 Swift 调用方式，PDFCore 的扩展单独验证，不能计入系统同名接口的兼容率。类仍为 `final`，依赖子类覆写 `draw(with:in:)` 的旧代码需要改用组合。
+
+| 范围 | 当前状态与目标 |
+| --- | --- |
+| 构造与归属 | 保留 `PDFAnnotation(bounds:forType:withProperties:)`、`page` 和 `type`。计划给 `withProperties` 增加默认值 `nil` |
+| 通用字段 | 沿用 `bounds`、`contents`、`userName`、`modificationDate`、`shouldDisplay`、`shouldPrint`、`color`、`interiorColor`、`border` |
+| 标记、线条和笔迹 | 沿用 `markupType`、`quadrilateralPoints`、`startPoint`、`endPoint`、`startLineStyle`、`endLineStyle`、`paths`、`add(_:)`、`remove(_:)` |
+| 便笺、图章、链接和表单 | 沿用 `iconType`、`isOpen`、`popup`、`stampName`、`action`、`destination`、`url` 和现有 Widget 字段 |
+| 待补兼容属性 | `font: PDFAnnotationFont?`、`fontColor: PDFAnnotationColor?`、`alignment: NSTextAlignment`。字体按平台映射到 NSFont 或 UIFont |
+| 待补标准子类型 | 为 `PDFAnnotationSubtype` 增加 `.polygon`、`.polyLine` 和 `.redact`，分别映射到 `/Polygon`、`/PolyLine` 和 `/Redact`。创建涂黑标记与执行不可逆的内容移除是两个操作 |
+
+下面列出拟增加到类定义中的成员。已经存在的 [PDFTextBoxStyle](Sources/PDFCore/StyledText.swift)、[PDFVectorStamp](Sources/PDFCore/VectorStamp.swift) 和 [PDFStampImage](Sources/PDFCore/StampImage.swift) 直接复用，补足客户端读回需要的访问器。
+
+```swift
+public final class PDFAnnotation: NSObject, NSCopying {
+    public init(bounds: CGRect, forType annotationType: PDFAnnotationSubtype,
+                withProperties properties: [AnyHashable: Any]? = nil)
+
+    // 保留上表中的兼容属性。
+    public var rotation: Int
+    public var opacity: CGFloat
+    public var textBoxStyle: PDFTextBoxStyle?
+    public var callout: PDFCallout?
+    public var stamp: PDFStamp?
+    public var signature: PDFSignatureAppearance?
+    public var vertices: [CGPoint]?
+    public var shapeStyle: PDFShapeStyle?
+    public var penStyle: PDFPenStyle?
+    public var underlineStyle: PDFUnderlineStyle?
+    public var appearance: PDFAnnotationAppearance?
+
+    public func validate() throws
+    public func regenerateAppearance() throws
+}
+```
+
+#### 外观与几何类型
+
+下列结构体提供与所列字段同名的公开初始化参数。几何采用未旋转的 PDF 页面用户坐标，长度单位为点。引线的点序从箭头尖端指向文字框。签名只表达可见外观，不提供证书签署或验证。
+
+```swift
+public struct PDFCallout: Sendable {
+    public var textBounds: CGRect
+    public var tip: CGPoint
+    public var knee: CGPoint?
+    public var anchor: CGPoint
+    public var ending: PDFLineStyle
+}
+
+public enum PDFStamp: Sendable {
+    case named(String)
+    case vector(PDFVectorStamp)
+    case image(PDFStampImage)
+}
+
+public enum PDFSignatureAppearance: Sendable {
+    case handwritten([[CGPoint]])
+    case typed(String, fontName: String)
+    case image(PDFStampImage)
+}
+
+public struct PDFShapeStyle: Sendable {
+    public enum BorderEffect: Sendable {
+        case solid
+        case cloudy(intensity: CGFloat)
+    }
+    public var borderEffect: BorderEffect
+    public var cornerRadius: CGFloat
+    public var fillOpacity: CGFloat
+}
+
+public struct PDFPenStyle: Sendable {
+    public enum Tip: Sendable { case round, square, fountain, marker }
+    public var tip: Tip
+    public var width: CGFloat
+    public var pressureSensitivity: CGFloat
+}
+
+public struct PDFUnderlineStyle: Sendable {
+    public var amplitude: CGFloat
+    public var wavelength: CGFloat
+    public var lineWidth: CGFloat
+}
+
+public enum PDFAnnotationAppearance {
+    case automatic
+    case image(PDFStampImage)
+    case vector(PDFVectorAppearance)
+    case imported(PDFImportedAppearance)
+}
+```
+
+`PDFVectorAppearance` 和 `PDFImportedAppearance` 是待设计的外观载体。前者承载可序列化的 GraphicsCore 路径、填充、描边和文字，后者保留导入外观及其资源。先实现现有动作可以表达的类型，再决定通用矢量外观所需的最小接口。压感参数本身无法还原逐点压力，笔迹验收必须覆盖原始采样或可保真的轮廓。
+
+#### 九个旧绘制子类的对应关系
+
+| 旧子类 | 标准子类型 | 对应属性 |
 | --- | --- | --- |
-| StyledFreeText、CalloutAnnotation | FreeText、FreeTextCallout | 复用 `PDFTextBoxStyle`，保留文字框、旋转、边距、引线折点和端点 |
-| ImageOrTypedSignature、RubberStamp | Stamp，手写路径可用 Ink | 复用 `PDFStampImage` 和 `PDFVectorStamp`，保留源外观、比例、着色和旋转。手写签名只表示可见笔迹 |
-| StickyNote | Text 与关联 Popup | 图标、打开状态、弹窗关系与便笺样式 |
-| StyledShape、VertexAnnotation | Square、Circle、Line、PolyLine、Polygon | 端点、顶点、填充、边框和虚线 |
-| StyledPen | Ink | 分笔路径、笔宽变化及笔锋 |
-| WavyUnderline | Squiggly | 四边形、跨行分段和波形 |
+| ReaderPDFStyledFreeText | `.freeText` | `textBoxStyle`、`contents`、字体、对齐和旋转 |
+| ReaderPDFCalloutAnnotation | `.freeText` | `callout` 与 `textBoxStyle` |
+| ReaderPDFImageOrTypedSignature | `.stamp` | `signature`，手写分笔可用 `.ink` 保存 |
+| ReaderPDFRubberStamp | `.stamp` | `stamp` 与 `stampName` |
+| ReaderPDFStickyNote | `.text` | `iconType`、`isOpen`、`popup` |
+| ReaderPDFStyledShape | `.square`、`.circle`、`.line` | `shapeStyle`、边框、填充与端点 |
+| ReaderPDFVertexAnnotation | `.polygon`、`.polyLine` | `vertices` 与 `shapeStyle` |
+| ReaderPDFStyledPen | `.ink` | `paths` 与 `penStyle` |
+| ReaderPDFWavyUnderline | `.squiggly` | `quadrilateralPoints` 与 `underlineStyle` |
+
+#### 调用示例与状态规则
+
+以下示例用于后续编译验收，依赖尚未实现的扩展接口。
+
+```swift
+import CoreGraphics
+import PDFCore
+
+func addCallout(to page: PDFPage) throws {
+    let box = CGRect(x: 100, y: 100, width: 200, height: 80)
+    let note = PDFAnnotation(bounds: box, forType: .freeText, withProperties: nil)
+    note.contents = "这里需要修改"
+    note.color = .yellow
+    note.fontColor = .red
+    note.callout = PDFCallout(textBounds: box, tip: CGPoint(x: 30, y: 60),
+                              knee: CGPoint(x: 80, y: 140),
+                              anchor: CGPoint(x: 100, y: 140), ending: .openArrow)
+    try note.validate()
+    page.addAnnotation(note)
+}
+```
+
+- 标准属性和组合样式共享状态。写入样式时同步对应字段，以后修改单个字段时读出的样式反映最新值。图章与签名互斥，不能让两份内容同时决定外观。
+- `opacity` 范围为 0 至 1。首批文本框和矢量图章沿用现有 0、90、180、270 度限制。任意角度需要另行验证，不能静默取整。
+- `appearance == nil` 表示没有显式覆盖，优先保留未修改的原外观。`.automatic` 明确要求按属性生成。显式图片或矢量外观优先于自动外观，修改作者、日期等元数据不触发重绘。
+- `validate()` 检查子类型与属性组合、数值、几何及资源。保存和生成外观时也必须校验。`regenerateAppearance()` 可主动刷新，常规编辑按需刷新。失败时保留上一次有效外观并向调用方报告错误。
+- 通过现有批注快照与编辑动作生成外观，MVG 显示、打印与 PDF 保存读取相同结果。避免引入第二套绘制器、撤销记录或保存逻辑。
 
 以 PDF 用户坐标保存几何，在编辑与绘制边界转换一次。沿用 [编辑动作](Sources/PDFCore/Editing.swift) 和 [批注快照](Sources/PDFCore/AnnotationSnapshot.swift) 的外观生成能力。原样保存未经修改的外部 `/AP`。改变外观后生成标准 `/AP /N`，让其他阅读器也能显示。只有标准字段无法表达的可编辑信息才使用项目扩展键。无法无损重建的外观应保留原件并明确报告编辑限制。
 
