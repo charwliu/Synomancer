@@ -23,7 +23,8 @@ URL = "https://www.w3.org/Graphics/SVG/Test/20110816/archives/" + ARCHIVE.name
 SHA = "b5f46cca1ad79b670f9179770b2366c57efd5c671d084144090feab4b7ff1030"
 FONTS = BUILD / "resvg-test-suite"
 REV = "d8e064337faf01bc5a9579187a56dbdbe3eacc72"
-TESTS = ["ResvgSuiteTests/testW3CScenes", "ResvgSuiteTests/testW3CStaticImages"]
+TESTS = ["ResvgSuiteTests/testW3CScenes", "ResvgSuiteTests/testW3CStaticImages",
+         "ResvgSuiteTests/testSVG11PaintBlurSubregion"]
 
 
 def exclude(name, data):
@@ -164,6 +165,7 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "filters-overview-01-b": "both paint panels against separable Gaussian RGBA coverage",
     "painting-marker-03-f": "26 blue marker centers in both rows",
     "painting-marker-04-f": "no blue centers above, 26 below",
     "pservers-grad-21-b": "three ellipse bounds and paired radial gradient samples",
@@ -397,7 +399,7 @@ def acceptance_rows(rows, lines, folder, reviews=None):
 
 
 # Protect the remaining named-font PNG matches from the previous survey.
-REQUESTED_MATCHES = {"pservers-grad-21-b.svg", "coords-units-03-b.svg", "filters-composite-02-b.svg",
+REQUESTED_MATCHES = {"filters-overview-01-b.svg", "pservers-grad-21-b.svg", "coords-units-03-b.svg", "filters-composite-02-b.svg",
                      "filters-example-01-b.svg", "painting-fill-02-t.svg",
                      "text-fonts-02-t.svg"}
 

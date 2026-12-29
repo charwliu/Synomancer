@@ -2404,6 +2404,71 @@ extension ResvgSuiteTests {
         }
     }
 
+    // Integrate the two rectangular paint inputs independently of the renderer.
+    // Each axis has an input coverage before convolution and an output clip.
+    private func checkW3CPaintBlur(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected paint image size") }
+        let weights = (-15...15).map { exp(-Double($0 * $0) / 50) }
+        let total = weights.reduce(0, +)
+        func axis(_ i: Int, _ low: Double, _ high: Double) -> Double {
+            func coverage(_ j: Int) -> Double {
+                max(0, min(Double(j + 1), high) - max(Double(j), low))
+            }
+            var sum = 0.0
+            for j in weights.indices { sum += weights[j] * coverage(i + j - 15) }
+            return coverage(i) * sum / total
+        }
+        // Circle bounds [335,421] × [60,135] extended by 20% on each side.
+        let horizontal = (316...439).map { axis($0, 317.8, 438.2) }
+        for top in [45, 180] {
+            var peak = 0
+            for y in (top - 1)..<(top + 105) {
+                let vertical = axis(y, Double(top), Double(top + 105))
+                for x in 316...439 where x < 365 || x >= 391 {
+                    // Keep clear of the dashed backing rectangle and the label.
+                    if y == top + 104 && (340...415).contains(x) { continue }
+                    let alpha = Int((153 * horizontal[x - 316] * vertical).rounded())
+                    let i = (480 * y + x) * 4
+                    peak = max(peak, Int(pixels[i]), Int(pixels[i + 1]),
+                               abs(Int(pixels[i + 2]) - alpha), abs(Int(pixels[i + 3]) - alpha))
+                }
+            }
+            XCTAssertLessThanOrEqual(peak, 1, "paint blur RGBA at y=\(top)")
+        }
+    }
+
+    func testSVG11PaintBlurSubregion() async throws {
+        let renderer = try MVGRenderer()
+        for version in ["1.1", "2.0"] {
+            for input in ["FillPaint", "StrokePaint"] {
+                let tail = input == "FillPaint" ? "" : #"<feOffset in="soft" dx="0" dy="0"/>"#
+                let xml = """
+                <svg xmlns="http://www.w3.org/2000/svg" version="\(version)" width="48" height="40">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="48" height="40">
+                    <feGaussianBlur in="\(input)" x="8" y="8" width="24" height="20" stdDeviation="2" result="soft"/>
+                    \(tail)
+                  </filter>
+                  <rect x="12" y="12" width="8" height="8" fill="red" stroke="blue" filter="url(#f)"/>
+                </svg>
+                """
+                let scene = try SVGDocument(data: Data(xml.utf8), source: "paint.svg", limits: SVGLimits()).scene()
+                var stage = "record"
+                let pixels = try await metalPixels(scene, width: 48, height: 40, renderer: renderer, stage: &stage)
+                // Discrete sigma=2 half-plane at the first pixel, including the center tap.
+                let taps: [Double] = (-6...6).map { exp(-Double($0 * $0) / 8.0) }
+                let half = 0.5 + 0.5 / taps.reduce(0.0, +)
+                for (x, y, fraction) in [(8, 8, half * half), (8, 18, half), (20, 18, 1.0), (32, 18, 0.0)] {
+                    let alpha = version == "1.1" ? fraction : (x < 32 ? 1.0 : 0.0)
+                    let expected = input == "FillPaint" ? [alpha, 0, 0, alpha] : [0, 0, alpha, alpha]
+                    for c in 0..<4 {
+                        XCTAssertEqual(Double(pixels[(y * 48 + x) * 4 + c]), expected[c] * 255, accuracy: 1,
+                                       "\(version) \(input) at \(x),\(y) channel \(c)")
+                    }
+                }
+            }
+        }
+    }
+
     private func checkW3CArithmetic(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected arithmetic image size") }
         // Identical reds cancel over lime. The second square retains half
@@ -3364,6 +3429,7 @@ extension ResvgSuiteTests {
             checkW3CGeometry(name, bytes)
             if name == "filters-composite-02-b.svg" { checkW3CPorterDuff(bytes) }
             if name == "filters-blend-01-b.svg" { checkW3CBlend(bytes) }
+            if name == "filters-overview-01-b.svg" { checkW3CPaintBlur(bytes) }
             if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }

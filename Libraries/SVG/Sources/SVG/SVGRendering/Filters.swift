@@ -436,7 +436,10 @@ extension SceneBuilder {
     /// A standalone blur of a paint input samples the paint beyond its output
     /// crop. Keep enough of that paint for the finite Gaussian kernel.
     func paintBlurSurface(_ filter: FilterDefinition, space: EffectSpace, region: Rect2D) throws -> Rect2D? {
-        guard filter.children.count == 1, let child = filter.children.first else { return nil }
+        // SVG 1.1 clips both sides of a primitive. Route even a single
+        // paint blur through the subregion-aware input below.
+        guard !document.nodes[0].svg11, filter.children.count == 1,
+              let child = filter.children.first else { return nil }
         let node = document.nodes[child]
         guard node.name == "feGaussianBlur", let input = node.attributes["in"], paintInputs.contains(input) else { return nil }
         let (_, map) = try space.units(filter.attributes["primitiveUnits"] == "objectBoundingBox"
@@ -777,9 +780,9 @@ extension SceneBuilder {
                     if encoded { paintOptions.sRGBSteps.insert(0) }
                     let layer = SVGGroup(opacity: 1, clip: nil, mask: nil, maskMode: .alpha,
                                          filterOptions: paintOptions, filters: [blur], region: sample)
-                    // Sample the expanded paint without the implicit input
-                    // clip. The explicit crop below owns its pixel coverage.
-                    let commands = try customInput(isolatedPaint, sample)
+                    // SVG 1.1 §15.7.3 clips the paint before convolution.
+                    // Keep transparent padding and crop the result separately.
+                    let commands = try customInput(isolatedPaint, document.nodes[0].svg11 ? visible : sample)
                     let slot = storeInput([.beginGroup(layer)] + commands + [.endGroup])
                     options.inputsWithDeferredCrop.insert(slot)
                     hasIsolatedPaintBlur = true

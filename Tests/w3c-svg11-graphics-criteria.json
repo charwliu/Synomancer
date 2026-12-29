@@ -73,10 +73,10 @@
   },
   "filters-overview-01-b.svg": {
     "category": "filter",
-    "review": "六种输入都已显示，画刷输入的两块蓝色面板边缘平直，未达到指定的模糊边缘。",
-    "verdict": "pending",
+    "review": "六种输入均显示。两块蓝色画刷面板边缘模糊，背后虚线矩形保持清晰，独立卷积核对预乘 RGBA，原 PNG 阈值通过。",
+    "verdict": "match",
     "reviewedRGBA": [
-      "d9f4bd948f38ab7ebf61df5ec05b6202e76490db27730093c2495039f84b1191"
+      "e5b0cfa84dfc373a430a58715a4d8a28f15fb258274e7a7a85d164d06a5d94e9"
     ]
   },
   "filters-turb-01-f.svg": {
