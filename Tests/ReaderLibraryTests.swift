@@ -10058,8 +10058,40 @@ struct ReaderLibraryTests {
             let snapshot = try await store.independentPDFSnapshot(book: item, original: clean)
             let marks = try await store.pdfMarks(for: item.id)
             precondition(snapshot.issue == .collision && snapshot.state == nil && snapshot.data == bytes && marks == [note])
+            try await store.deletePDFMark(note.id)
+            let invalid = ReaderPDFMark(bookID: item.id, pageIndex: 0, pageID: page,
+                                        bounds: .zero, kind: .note, contents: "Do not disclose")
+            try await store.addPDFMarks([invalid])
+            let refused = try await store.independentPDFSnapshot(book: item, original: clean)
+            precondition(refused.issue?.code == "p1-note-geometry" && refused.state == nil && refused.data == bytes)
         }
         let stage = directory.appending(path: "Unindexed.pdf")
+        // A conflict copy keeps the note's appearance without claiming its original PDF object.
+        do {
+            let root = directory.appending(path: "Detached note")
+            let store = ReaderLibrary(root: root)
+            let branch = try await store.importBook(from: source)
+            let file = try await store.file(for: branch)
+            let initial = try expect(try await store.pdfMarks(for: branch.id).first)
+            var copy = initial
+            copy.id = String(repeating: "c", count: 64)
+            copy.nativeOriginID = nil
+            copy.nativeStyle?.noteIcon = PDFCore.PDFTextAnnotationIconType.key.rawValue
+            copy.contents = "Conflict copy"
+            try await store.addPDFMarks([copy])
+            let projected = try await store.independentPDFSnapshot(book: branch, original: file)
+            let state = try expect(projected.state)
+            let notes = try await PDFReadingDocument(data: projected.data).annotations(1)
+            let detached = try expect(notes.first { $0.identifier == copy.id })
+            precondition(notes.count == 2 && detached.contents == copy.contents && detached.noteIcon == .key)
+            precondition(notes.contains { $0.contents == "Note" && $0.reviewHistory.count == 1 })
+            let records = try await store.pdfMarks(for: branch.id)
+            precondition(records.count == 2 && records.contains(initial) && records.contains(copy))
+            _ = try await store.saveReadingPDF(projected.data, book: branch, revisionID: nil, pageCount: 1,
+                                               replacing: original, annotations: state)
+            let reopened = try await ReaderLibrary(root: root).independentPDFSnapshot(book: branch, original: file)
+            precondition(reopened.state != nil && reopened.data == projected.data)
+        }
         // A legacy edition renamed the original /NM but kept its note unchanged.
         // A subsequent library-only edit must survive reopening without rewriting the edition.
         do {

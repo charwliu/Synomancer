@@ -1390,7 +1390,7 @@ enum ReaderPDFAnnotations {
         mark.nativeStyle = nil
         mark.nativeStampName = nil
         mark.nativeStampSignature = nil
-        var snapshot = try independentSnapshot(mark, page: page)
+        var snapshot = try makeIndependentSnapshot(mark, page: page)
         if source.kind == .note, let raw = source.nativeStyle?.noteIcon,
            let icon = PDFCore.PDFTextAnnotationIconType(rawValue: raw) {
             snapshot?.noteIcon = icon
@@ -1400,7 +1400,14 @@ enum ReaderPDFAnnotations {
 
     /// Describe library marks without constructing PDFKit pages or annotations.
     static func independentSnapshot(_ mark: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {
-        guard mark.hasValidGeometry, mark.nativeOriginID == nil, mark.nativeStyle == nil else { return nil }
+        guard mark.nativeOriginID == nil else { return nil }
+        // A cloud conflict copy retains its native style but has its own identity.
+        if mark.nativeStyle != nil { return try rebuiltSnapshot(mark, page: page) }
+        return try makeIndependentSnapshot(mark, page: page)
+    }
+
+    private static func makeIndependentSnapshot(_ mark: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {
+        guard mark.hasValidGeometry else { return nil }
         if mark.textStyle != nil || mark.callout != nil {
             func ink(_ color: ReaderPDFAnnotationStyle.Color) -> PDFTextBoxStyle.Ink {
                 .init(.init(red: color.red, green: color.green, blue: color.blue), alpha: color.alpha)

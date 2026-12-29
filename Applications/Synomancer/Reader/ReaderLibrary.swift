@@ -1819,10 +1819,23 @@ actor ReaderLibrary {
         fileprivate let versions: [String: String]
     }
 
-    enum AnnotationIssue: String, Error {
+    enum AnnotationIssue: Error, Equatable {
         case edition, pages, encrypted, manifest, identity, conflict, appearance, projection
         case originalAccess, records, permissions, nativeIdentity, nativeMapping, drawing, text, linked
         case collision, replacement, serialization, versions, writeback, storage
+        case conversion(Int, ReaderPDFMark.Kind, ConversionFailure)
+
+        enum ConversionFailure: String {
+            case geometry, nativeStyle, image, unsupported, style, path, signature
+        }
+
+        // No annotation text, file path or user identifiers in diagnostics.
+        var code: String {
+            if case let .conversion(page, kind, failure) = self {
+                return "p\(page)-\(kind.rawValue)-\(failure.rawValue)"
+            }
+            return String(describing: self)
+        }
     }
 
     private func annotationVersions(_ scope: ReaderBookGeneration, in database: ReaderDatabase) throws -> [String: String] {
@@ -2809,21 +2822,43 @@ actor ReaderLibrary {
             }
             guard handled.count == imported.count || base != nil else { return try declined(.nativeMapping) }
         }
-        checking(.drawing)
         var adding = [PDFSnapshotAnnotation]()
         for mark in presentation.marks where !handled.contains(mark.id) {
             try Task.checkCancellation()
             let pageID = mark.pageID ?? ReaderPDFAnchor.originalID(at: mark.pageIndex)
             guard let index = order.indices[pageID] else { continue }
             let item: PDFSnapshotAnnotation?
-            if mark.nativeOriginID != nil {
-                guard !mark.isHandwrittenSignature || artwork[mark.id] != nil else { return try declined(.drawing) }
-                item = try ReaderPDFAnnotations.rebuiltSnapshot(mark, page: index + 1)
-            } else {
-                item = try ReaderPDFAnnotations.independentSnapshot(mark, page: index + 1)
+            let page = index + 1
+            checking(.drawing)
+            do {
+                if mark.nativeOriginID != nil {
+                    guard !mark.isHandwrittenSignature || artwork[mark.id] != nil else {
+                        return try declined(.conversion(page, mark.kind, .signature))
+                    }
+                    item = try ReaderPDFAnnotations.rebuiltSnapshot(mark, page: page)
+                } else {
+                    item = try ReaderPDFAnnotations.independentSnapshot(mark, page: page)
+                }
+            } catch let error as PDFUnsupported where verified != nil {
+                let failure: AnnotationIssue.ConversionFailure
+                switch error.description {
+                case "stamp image dimensions": failure = .image
+                case "stamp label or style", "text box style", "drawing style": failure = .style
+                case "arrow geometry", "drawing vertices", "drawing path budget", "empty or oversized drawing": failure = .path
+                default: failure = .unsupported
+                }
+                throw AnnotationIssue.conversion(page, mark.kind, failure)
             }
-            guard let item else { return try declined(.drawing) }
+            guard let item else {
+                let failure: AnnotationIssue.ConversionFailure
+                if !mark.hasValidGeometry { failure = .geometry }
+                else if mark.nativeStyle != nil { failure = .nativeStyle }
+                else if mark.signatureAppearance != nil || mark.stamp?.image != nil { failure = .image }
+                else { failure = .unsupported }
+                return try declined(.conversion(page, mark.kind, failure))
+            }
             adding.append(item)
+            checking(.versions)
             manifest.append(.init(id: mark.id, pageID: pageID, version: try database.versionPDFAnnotation(mark.id),
                                   nativeOriginID: mark.nativeOriginID))
         }
