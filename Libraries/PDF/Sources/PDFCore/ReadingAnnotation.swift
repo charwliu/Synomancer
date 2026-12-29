@@ -143,6 +143,8 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     @_spi(PDFRendering) public let taperedInk: Bool
     @_spi(PDFRendering) public let signaturePaths: [[CGPoint]]
     @_spi(PDFRendering) public let stampName: String?
+    @_spi(PDFRendering) public let markupRegions: [CGRect]
+    @_spi(PDFRendering) public let hasStampAppearance: Bool
     @_spi(PDFRendering) public let stampRotation: Int?
     @_spi(PDFRendering) public let stampColor: PDFInkColor?
     /// Line endpoints, original polygon vertices or opposing shape corners in page space.
@@ -422,6 +424,8 @@ extension PDFReadingDocument {
                     signaturePaths: (try? signaturePaths()) ?? [],
                     stampName: kind == "Stamp" ? name(annotation, "Name") :
                         (signatureInk ? "Signature" : nil),
+                    markupRegions: PDFMarkupStyle(rawValue: kind) == nil ? [] : markupBoxes(annotation, geometry: geometry),
+                    hasStampAppearance: kind == "Stamp" && dict(annotation, "AP").flatMap { stream($0, "N") } != nil,
                     stampRotation: try? integer(annotation, "SynomancerDesignRotation"),
                     stampColor: kind == "Stamp" ? try? PDFInkColor.read(annotation, key: "C") : nil,
                     shapePoints: (try? editablePoints()) ?? [],

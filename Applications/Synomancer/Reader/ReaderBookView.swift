@@ -279,7 +279,9 @@ struct ReaderBookView: View {
                     }.padding(.top, 8)
                 }
                 .savingExcerpts(excerptHandler(book: book, file: file))
-            let configured = preview ? viewer : viewer.paragraphEditor(ReaderPDFBodyText.inlineTarget).readerWorkspace { ReaderPDFWorkspace(content: $0, book: book, external: store.opensExternalFile) }
+            let configured = preview ? viewer : viewer.paragraphEditor(ReaderPDFBodyText.inlineTarget)
+                .annotationParagraphs(ReaderPDFBodyText.markupParagraphs)
+                .readerWorkspace { ReaderPDFWorkspace(content: $0, book: book, external: store.opensExternalFile) }
                 .hostedInTab(
                 menu: comparisonMenu, comparison: pdfPane?.synchronization, focused: isActive)
             #if os(macOS)

@@ -154,6 +154,7 @@ public struct PDFEdit: Sendable {
     var commentTranslation: CGSize?
     var redraw: PDFSnapshotAnnotation?
     @_spi(PDFRendering) public var textReplacement: PDFPageEdit?
+    @_spi(PDFRendering) public var stampTurn: (box: CGRect, degrees: Int)?
     @_spi(PDFRendering) public var stampReplacement: PDFPageEdit?
     @_spi(PDFRendering) public var signatureInk = false
     @_spi(PDFRendering) public var taperedInk = false
@@ -1068,6 +1069,16 @@ public actor PDFEditingDocument {
                             let ref = try relations.refs[i] ?? store.allocate()
                             entries[i] = try writer.make(replacement, crop: CGRect(origin: .zero, size: geometry.size),
                                 toolStyle: edit, replacing: (ref, annotation, subtype))
+                            continue
+                        }
+                        if let turn = edit.stampTurn {
+                            guard visible, subtype == "Stamp", !turn.box.isEmpty,
+                                  CGRect(origin: .zero, size: geometry.size).contains(turn.box),
+                                  !["A", "AA", "AS", "Path", "Measure"].contains(where: { annotation[$0] != nil })
+                            else { throw PDFUnsupported("protected stamp") }
+                            let updated = try store.turnedStamp(annotation, box: turn.box.applying(writer.map),
+                                                                degrees: turn.degrees)
+                            if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                             continue
                         }
                         if let replacement = edit.stampReplacement {

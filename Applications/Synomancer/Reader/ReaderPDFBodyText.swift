@@ -24,12 +24,7 @@ extension PDFPage: ReaderBodyPage {
 
     func editingColumns() -> [[[ReaderPDFTranslation.Line]]] {
         guard let pageRef, let lines = try? readingPage().lines(geometry: PageGeometry(pageRef)) else { return [] }
-        let rows = lines.map { line in
-            ReaderPDFTranslation.Line(text: line.text, page: 0,
-                bounds: CGRect(x: line.bounds.minX, y: -line.bounds.maxY,
-                               width: line.bounds.width, height: line.bounds.height), sourceRange: line.range)
-        }
-        return ReaderPDFTranslation.searchColumns(in: rows, keepsWrappedSpanningRows: true)
+        return ReaderPDFBodyText.editingColumns(lines)
     }
 }
 
@@ -132,7 +127,11 @@ extension ReaderPDFBodyText {
 
     static func paragraphs<P: ReaderBodyPage>(on page: P) -> [Paragraph] {
         guard page.rotation == 0 else { return [] }
-        return page.editingColumns().flatMap { column in
+        return paragraphs(in: page.editingColumns())
+    }
+
+    private static func paragraphs(in columns: [[[ReaderPDFTranslation.Line]]]) -> [Paragraph] {
+        columns.flatMap { column in
             column.flatMap { rows in
                 var blocks: [[ReaderPDFTranslation.Line]] = []
                 for row in rows {
@@ -153,6 +152,70 @@ extension ReaderPDFBodyText {
                 guard !bounds.isEmpty else { return nil }
                 return Paragraph(bounds: bounds, ranges: ranges)
             }
+        }
+    }
+
+    fileprivate static func editingColumns(_ lines: [PDFReadingLine]) -> [[[ReaderPDFTranslation.Line]]] {
+        let rows = lines.map { line in
+            ReaderPDFTranslation.Line(text: line.text, page: 0,
+                bounds: CGRect(x: line.bounds.minX, y: -line.bounds.maxY,
+                               width: line.bounds.width, height: line.bounds.height), sourceRange: line.range)
+        }
+        return ReaderPDFTranslation.searchColumns(in: rows, keepsWrappedSpanningRows: true)
+    }
+
+    static func markupParagraphs(_ page: PDFReadingPage, _ geometry: PageGeometry, _ covered: [Int: [NSRange]])
+        throws -> [[(text: String, slots: [Int])]] {
+        let source = page.text as NSString
+        let columns = editingColumns(try page.lines(geometry: geometry))
+        // Keep pathological pages on the individual excerpt path.
+        let rangeCount = covered.values.reduce(0) { $0 + $1.count }
+        var remaining = 2_000_000
+        return try paragraphs(in: columns).compactMap { paragraph in
+            try Task.checkCancellation()
+            var spans: [(text: String, slots: [Int])] = []
+            var hasMarkup = false
+            var previousText = ""
+            for range in paragraph.ranges {
+                guard range.lowerBound >= 0, range.upperBound <= source.length, !range.isEmpty else { continue }
+                let line = source.substring(with: NSRange(range))
+                let visible = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !visible.isEmpty else { continue }
+                let visibleRange = (line as NSString).range(of: visible)
+                let start = range.lowerBound + visibleRange.location
+                let end = start + visibleRange.length
+                remaining -= rangeCount
+                guard remaining >= 0 else { throw PDFUnsupported("annotation paragraph complexity") }
+                var boundaries: Set<Int> = [start, end]
+                let hits = covered.compactMap { mark -> (id: Int, ranges: [NSRange])? in
+                    let overlaps = mark.value.map { NSIntersectionRange($0, NSRange(start..<end)) }.filter { $0.length > 0 }
+                    for overlap in overlaps {
+                        boundaries.insert(overlap.location)
+                        boundaries.insert(NSMaxRange(overlap))
+                    }
+                    return overlaps.isEmpty ? nil : (mark.key, overlaps)
+                }
+                if !previousText.isEmpty {
+                    // CJK line wraps need no separator. Keep any inserted Western word space nonbreaking.
+                    let nonbreakingSpace: Character = "\u{00A0}"
+                    let length = previousText.utf16.count
+                    ReaderTranslationText.append(visible, to: &previousText, separator: nonbreakingSpace)
+                    if previousText.utf16.count > length + visibleRange.length {
+                        spans.append((String(nonbreakingSpace), []))
+                    }
+                }
+                previousText = visible
+                let ordered = boundaries.sorted()
+                remaining -= ordered.count * hits.reduce(0) { $0 + $1.ranges.count }
+                guard remaining >= 0 else { throw PDFUnsupported("annotation paragraph complexity") }
+                for (lower, upper) in zip(ordered, ordered.dropFirst()) {
+                    let ids = hits.filter { $0.ranges.contains { NSLocationInRange(lower, $0) } }.map(\.id)
+                    if !ids.isEmpty { hasMarkup = true }
+                    let text = source.substring(with: NSRange(lower..<upper)).replacingOccurrences(of: "\u{00AD}", with: "")
+                    if !text.isEmpty { spans.append((text, ids.sorted())) }
+                }
+            }
+            return hasMarkup ? spans : nil
         }
     }
 

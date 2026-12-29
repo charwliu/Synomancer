@@ -587,6 +587,19 @@ private struct ViewerScroll: Equatable {
                   item.supportsEditing, item.kind == "Stamp" || item.stampName == "Signature" else { return nil }
             return (page, item)
         }
+        public func stampPreview(page: Int, item: PDFReadingAnnotation) -> some View {
+            ViewerStampPreview(revision: document.revision, page: page, item: item)
+                .id(document.revision.id)
+        }
+
+        public func rotateStamp(page: Int, slot: Int, box: CGRect, degrees: Int) {
+            guard let activeStamp, activeStamp.page == page, activeStamp.item.id == slot, !busy,
+                  document.viewer.model.current?.id == document.revision.id else { return }
+            var edit = PDFEdit(page: page, action: .comment(index: slot, text: activeStamp.item.contents ?? ""))
+            edit.stampTurn = (box, degrees)
+            document.viewer.model.commitStyle(edit, page: page, slot: slot)
+        }
+
         public func closePlacement() {
             document.viewer.placement = nil
             if activeStamp != nil { document.viewer.closeNote() }
@@ -661,6 +674,16 @@ private struct ViewerScroll: Equatable {
         public let panel: Binding<Panel>
         public let hasBookmarks: Bool
         public let panelContent: (Panel, @escaping () -> Void) -> AnyView
+    }
+
+    public typealias MarkupParagraphs = @Sendable (PDFReadingPage, PageGeometry, [Int: [NSRange]]) throws
+        -> [[(text: String, slots: [Int])]]
+    private var groupMarkup: MarkupParagraphs?
+
+    public func annotationParagraphs(_ group: @escaping MarkupParagraphs) -> Self {
+        var viewer = self
+        viewer.groupMarkup = group
+        return viewer
     }
 
     private var paragraphLookup: PDFViewerParagraph.Lookup?
@@ -1819,7 +1842,7 @@ private struct ViewerScroll: Equatable {
                 model.navigate(to: page, point: point)
             }
         case .annotations:
-            ViewerAnnotations(model: model, revision: revision, didNavigate: didNavigate,
+            ViewerAnnotations(model: model, revision: revision, groupMarkup: groupMarkup, didNavigate: didNavigate,
                               inlineEnabled: workspace != nil, canSwitch: workspace == nil || canSwitchAnnotation,
                               prepareSelection: prepareAnnotationSelection).id(revision.bodyID)
         case .search:

@@ -16,14 +16,14 @@ struct ReaderPDFMarkupPreview: TextRenderer {
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         for line in layout {
             for run in line {
-                let styles = (style.map { [$0] } ?? [])
+                let styles = run[ReaderPDFParagraphMarkupStyles.self]?.values ?? (style.map { [$0] } ?? [])
                 for style in styles where style.kind == .highlight {
                     context.fill(Path(run.typographicBounds.rect), with: .color(style.color))
                 }
             }
             for run in line {
                 context.draw(run)
-                let styles = (style.map { [$0] } ?? [])
+                let styles = run[ReaderPDFParagraphMarkupStyles.self]?.values ?? (style.map { [$0] } ?? [])
                 for style in styles where style.kind != .highlight {
                     stroke(style, in: run.typographicBounds.rect, context: &context)
                 }
@@ -43,6 +43,35 @@ struct ReaderPDFMarkupPreview: TextRenderer {
             path.addLine(to: CGPoint(x: bounds.maxX, y: y))
         }
         context.stroke(path, with: .color(style.color), lineWidth: 1.1)
+    }
+}
+
+@available(macOS 15, iOS 18, *)
+private struct ReaderPDFParagraphMarkupStyles: TextAttribute {
+    let values: [ReaderPDFMarkupStyle]
+}
+
+private struct ReaderPDFGroupedMarkupIcon: View {
+    var body: some View {
+        ZStack {
+            Path { path in
+                path.move(to: CGPoint(x: 18, y: 7))
+                path.addQuadCurve(to: CGPoint(x: 21, y: 10), control: CGPoint(x: 21, y: 7))
+                path.addLine(to: CGPoint(x: 21, y: 18))
+                path.addQuadCurve(to: CGPoint(x: 18, y: 21), control: CGPoint(x: 21, y: 21))
+                path.addLine(to: CGPoint(x: 9, y: 21))
+                path.addQuadCurve(to: CGPoint(x: 6, y: 18), control: CGPoint(x: 6, y: 21))
+            }
+            .stroke(.primary, style: StrokeStyle(lineWidth: 1.35, lineCap: .round))
+            RoundedRectangle(cornerRadius: 2)
+                .strokeBorder(.primary, lineWidth: 1.35)
+                .frame(width: 16, height: 16)
+                .overlay {
+                    Text(verbatim: "A").font(.system(size: 12, weight: .medium))
+                }
+                .offset(x: -1, y: -1)
+        }
+        .frame(width: 23, height: 23)
     }
 }
 
@@ -81,6 +110,8 @@ private struct ReaderPDFAnnotationStatusButton: View {
 struct ViewerAnnotations: View {
     let model: ViewerModel
     let revision: ViewerRevision
+    let groupMarkup: PDFViewer.MarkupParagraphs?
+    private typealias Paragraph = [(text: String, slots: [Int])]
     let didNavigate: () -> Void
     let inlineEnabled: Bool
     let canSwitch: Bool
@@ -115,6 +146,7 @@ struct ViewerAnnotations: View {
         let id: Int
         let generation: UUID
         let entries: [Mark]
+        var paragraphs: [Paragraph] = []
     }
 
     private struct Key: Equatable {
@@ -187,14 +219,24 @@ struct ViewerAnnotations: View {
                 }
                 let slots = Set(items.filter { PDFMarkupStyle(rawValue: $0.kind) != nil }.map(\.id))
                 var excerpts = [Int: String]()
-                if !slots.isEmpty {
-                    excerpts = (try? await revision.reader.markupExcerpts(page, displayWidth: request.width, slots: slots)) ?? [:]
+                var paragraphs = [Paragraph]()
+                if !slots.isEmpty, let coverage = try? await revision.reader.markupCoverage(
+                    page, displayWidth: request.width, slots: slots) {
+                    excerpts = coverage.excerpts
+                    if let groupMarkup, !coverage.ranges.isEmpty,
+                       let text = try? await revision.reader.text(page, displayWidth: request.width) {
+                        let geometry = revision.geometries[index]
+                        paragraphs = await withTaskGroup(of: [Paragraph].self) { group in
+                            group.addTask { (try? groupMarkup(text, geometry, coverage.ranges)) ?? [] }
+                            return await group.next() ?? []
+                        }
+                    }
                 }
                 let parents = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.contents ?? $0.kind) })
                 let entries = items.map { item in
                     Mark(page: page, item: item, excerpt: excerpts[item.id] ?? "", parent: item.replyTo.flatMap { parents[$0] })
                 }
-                result.append(PageMarks(id: page, generation: generation, entries: entries))
+                result.append(PageMarks(id: page, generation: generation, entries: entries, paragraphs: paragraphs))
             }
             guard !Task.isCancelled, request == key else { return }
             pages = result
@@ -270,23 +312,67 @@ struct ViewerAnnotations: View {
 
     private struct Row: Identifiable {
         let id: String
-        let pageIndex, entryIndex: Int
-        let startsPage: Bool
+        let pageIndex: Int
+        let members: [Mark]
+        let paragraph: Paragraph?
+        let headingCount: Int?
     }
 
-    // A single lazy child per scroll target, including its optional heading.
-    // Retain only indices into this render's snapshot, not copies of all marks.
     private func visibleRows(in snapshot: [PageMarks], revealing exception: String?) -> [Row] {
         var result = [Row]()
+        let grouped = annotationSearchTerm.isEmpty
         for (pageIndex, page) in snapshot.enumerated() {
-            var startsPage = true
-            for (entryIndex, mark) in page.entries.enumerated() {
-                guard mark.id == exception || matches(mark) else { continue }
-                result.append(Row(id: mark.id, pageIndex: pageIndex, entryIndex: entryIndex, startsPage: startsPage))
-                startsPage = false
+            let marks = page.entries.filter { $0.id == exception || matches($0) }
+            guard !marks.isEmpty else { continue }
+            var count: Int? = marks.count
+            var represented = Set<Int>()
+            if grouped && !page.paragraphs.isEmpty {
+                let bySlot = Dictionary(uniqueKeysWithValues: marks.map { ($0.item.id, $0) })
+                for (index, paragraph) in page.paragraphs.enumerated() {
+                    var seen = Set<Int>()
+                    let members = paragraph.flatMap(\.slots).compactMap { slot in
+                        seen.insert(slot).inserted ? bySlot[slot] : nil
+                    }
+                    guard !members.isEmpty else { continue }
+                    represented.formUnion(seen)
+                    result.append(Row(id: "paragraph:\(page.id):\(index)", pageIndex: pageIndex,
+                                      members: members, paragraph: paragraph, headingCount: count))
+                    count = nil
+                }
+            }
+            for mark in marks where !represented.contains(mark.item.id) {
+                result.append(Row(id: mark.id, pageIndex: pageIndex, members: [mark], paragraph: nil, headingCount: count))
+                count = nil
             }
         }
         return result
+    }
+
+    @ViewBuilder private func card(_ entry: Row, page: PageMarks) -> some View {
+        let mark = entry.members.first { $0.id == model.selectedAnnotationID } ?? entry.members[0]
+        VStack(alignment: .leading, spacing: 5) {
+            if let count = entry.headingCount {
+                HStack {
+                    Text(verbatim: revision.numbering.title(mark.page))
+                    Spacer()
+                    Text("\(count) items")
+                }.font(.caption.bold()).foregroundStyle(.secondary)
+            }
+            if let paragraph = entry.paragraph {
+                paragraphCard(paragraph, members: entry.members, target: mark)
+            } else { row(mark) }
+            if inlineEnabled && !isSelectingAnnotations &&
+                (entry.paragraph == nil || model.selectedAnnotationID == mark.id) &&
+                (mark.item.supportsEditing || !mark.item.reviewHistory.isEmpty) {
+                AnnotationDiscussion(item: mark.item, writable: mark.item.supportsEditing && revision.canEditPages) { action in
+                    guard canManageAnnotations else { return }
+                    model.edit([PDFEdit(page: mark.page, action: action)], autosave: true)
+                }
+                .id("\(page.generation):\(mark.id)")
+                .disabled(!canManageAnnotations && revision.canEditPages)
+                .padding(.horizontal, 8)
+            }
+        }
     }
 
     private var annotationList: some View {
@@ -294,8 +380,8 @@ struct ViewerAnnotations: View {
         let exception = target == filteredSelection ? nil : target?.id
         let snapshot = pages
         let visible = visibleRows(in: snapshot, revealing: exception)
-        let scrollTarget = target.flatMap { request in
-            visible.contains { $0.id == request.id } ? request : nil
+        let scrollRow = target.flatMap { request in
+            visible.first { row in row.members.contains { $0.id == request.id } }?.id
         }
         return ScrollViewReader { proxy in
             ScrollView {
@@ -304,33 +390,15 @@ struct ViewerAnnotations: View {
                         Text("No annotations").font(.callout).foregroundStyle(.secondary).padding()
                     }
                     ForEach(visible) { entry in
-                        let page = snapshot[entry.pageIndex]
-                        let mark = page.entries[entry.entryIndex]
-                        VStack(alignment: .leading, spacing: 5) {
-                            if entry.startsPage {
-                                Text(verbatim: revision.numbering.title(mark.page))
-                                    .font(.caption.bold()).foregroundStyle(.secondary)
-                            }
-                            row(mark)
-                            if inlineEnabled && !isSelectingAnnotations &&
-                                (mark.item.supportsEditing || !mark.item.reviewHistory.isEmpty) {
-                                AnnotationDiscussion(item: mark.item, writable: mark.item.supportsEditing && revision.canEditPages) { action in
-                                    guard canManageAnnotations else { return }
-                                    model.edit([PDFEdit(page: mark.page, action: action)], autosave: true)
-                                }
-                                .id(page.generation)
-                                .disabled(!canManageAnnotations && revision.canEditPages)
-                                .padding(.horizontal, 8)
-                            }
-                        }.id(mark.id)
+                        card(entry, page: snapshot[entry.pageIndex]).id(entry.id)
                     }
                 }.padding(10)
             }
-            .task(id: scrollTarget) {
-                guard let target = scrollTarget else { return }
+            .task(id: scrollRow == nil ? nil : target) {
+                guard let target, let scrollRow else { return }
                 await Task.yield()
                 guard !Task.isCancelled, reveal == target else { return }
-                proxy.scrollTo(target.id)
+                proxy.scrollTo(scrollRow)
             }
             .onChange(of: annotationQuery) { filteredSelection = target }
             .onChange(of: markFilter) { filteredSelection = target }
@@ -365,6 +433,99 @@ struct ViewerAnnotations: View {
             model.active = (mark.page, mark.item)
         }
         didNavigate()
+    }
+
+    @available(macOS 15, iOS 18, *)
+    private func styledParagraph(_ spans: Paragraph, members: [Mark]) -> Text {
+        var styles = [Int: ReaderPDFMarkupStyle]()
+        for mark in members {
+            guard let kind = PDFMarkupStyle(rawValue: mark.item.kind) else { continue }
+            let ink = mark.rgb.map(annotationFilterColor) ?? .accentColor
+            styles[mark.item.id] = .init(kind: kind, color: ink.opacity(kind == .highlight ? 0.38 : 1))
+        }
+        return spans.reduce(Text("")) { text, span in
+            let applied = span.slots.compactMap { styles[$0] }
+            let part = Text(verbatim: span.text)
+            let styled = applied.isEmpty ? part : part.customAttribute(ReaderPDFParagraphMarkupStyles(values: applied))
+            return Text("\(text)\(styled)")
+        }
+    }
+
+    private func paragraphCard(_ spans: Paragraph, members: [Mark], target: Mark) -> some View {
+        let ids = Set(members.filter(\.item.supportsEditing).map(\.id))
+        let all = !ids.isEmpty && ids.isSubset(of: selectedAnnotationIDs)
+        let selected = isSelectingAnnotations ? all : target.id == model.selectedAnnotationID
+        let completed = members.allSatisfy(\.completed)
+        let navigate = {
+            if !isSelectingAnnotations { open(target) }
+            else if all { selectedAnnotationIDs.subtract(ids) }
+            else { selectedAnnotationIDs.formUnion(ids) }
+        }
+        return annotationCard {
+            HStack {
+                if isSelectingAnnotations {
+                    Image(systemName: all ? "checkmark.circle.fill" :
+                            ids.isDisjoint(with: selectedAnnotationIDs) ? "circle" : "minus.circle.fill")
+                }
+                if members.count > 1 { ReaderPDFGroupedMarkupIcon() }
+                else if let kind = PDFMarkupStyle(rawValue: target.item.kind) {
+                    let ink = target.rgb.map(annotationFilterColor) ?? .accentColor
+                    if #available(macOS 15, iOS 18, *) {
+                        Text(verbatim: "A").font(.title3.bold())
+                            .textRenderer(ReaderPDFMarkupPreview(kind: kind, color: ink.opacity(kind == .highlight ? 0.38 : 1)))
+                    } else { Text(kindName(target.category)) }
+                }
+                Spacer()
+                if showsAnnotationStatus && !isSelectingAnnotations {
+                    ReaderPDFAnnotationStatusButton(completed: completed) {
+                        guard canManageAnnotations, ids.count == members.count else { return }
+                        model.edit(members.filter { $0.completed == completed }.map {
+                            PDFEdit(page: $0.page, action: .review(index: $0.item.id,
+                                state: completed ? .reset : .completed, author: nil))
+                        }, autosave: true)
+                    }.disabled(!canManageAnnotations || ids.count != members.count)
+                }
+            }
+            if #available(macOS 15, iOS 18, *) {
+                styledParagraph(spans, members: members).textRenderer(ReaderPDFMarkupPreview())
+            } else {
+                Text(verbatim: spans.map(\.text).joined())
+            }
+            ForEach(members) { mark in
+                if let note = mark.item.contents, !note.isEmpty, note != mark.excerpt {
+                    Text(verbatim: note).font(.caption).lineLimit(3)
+                }
+            }
+            if showsAnnotationMetadata {
+                HStack {
+                    annotationListAuthor(Set(members.compactMap(\.displayAuthor)).sorted()).lineLimit(1)
+                    Spacer(minLength: 0)
+                    annotationListDate(members.compactMap(\.item.modificationDate).max())
+                }.font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .background {
+            if selected { RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.15)) }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .onTapGesture(perform: navigate)
+        .accessibilityAction { navigate() }
+        .contextMenu {
+            if !isSelectingAnnotations {
+                ForEach(members) { mark in
+                    Menu {
+                        Button("Go to Annotation") { open(mark) }.disabled(!canSwitch)
+                        if mark.item.supportsEditing && canManageAnnotations {
+                            Button("Remove Annotation", role: .destructive) {
+                                annotationDeletion = Deletion(request: key, marks: [mark], isEntireDocument: false)
+                            }
+                        }
+                    } label: {
+                        Text("\(Text(kindName(mark.category))) · \(mark.excerpt.prefix(48))")
+                    }
+                }
+            }
+        }
     }
 
     private func row(_ mark: Mark) -> some View {

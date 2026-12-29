@@ -202,7 +202,14 @@ struct ViewerPage: View {
     }
 
     @ViewBuilder private func hitTarget(_ item: PDFReadingAnnotation) -> some View {
-        let box = item.bounds
+        let regions = item.markupRegions
+        let box = regions.isEmpty ? item.bounds : regions.reduce(CGRect.null) { $0.union($1) }
+        let outline = Path { path in
+            for region in regions.isEmpty ? [box] : regions {
+                path.addRect(CGRect(x: (region.minX - box.minX) * factor, y: (region.minY - box.minY) * factor,
+                                    width: region.width * factor, height: region.height * factor))
+            }
+        }
         let selected = model.active?.0 == page && model.active?.1.id == item.id
         let editable = item.supportsEditing && revision.canEditPages
         #if os(iOS)
@@ -212,7 +219,7 @@ struct ViewerPage: View {
         #endif
         let double = TapGesture(count: 2).onEnded { activate(item, inline: true) }
         let single = TapGesture().onEnded { activate(item) }
-        let target = Color.clear.contentShape(Rectangle())
+        let target = Color.clear.contentShape(outline)
             .frame(width: max(1, box.width * factor), height: max(1, box.height * factor))
             .accessibilityElement()
             .accessibilityLabel(Text(item.field?.name ?? item.contents ?? item.kind))
@@ -228,7 +235,7 @@ struct ViewerPage: View {
         .highPriorityGesture(moveGesture(item), including: draggable ? .all : .subviews)
         .position(x: box.midX * factor, y: box.midY * factor)
         if selected && moving == nil && dropped == nil {
-            Rectangle().stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1.5, dash: [5, 3]))
+            outline.stroke(Color.accentColor, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 .frame(width: box.width * factor, height: box.height * factor)
                 .position(x: box.midX * factor, y: box.midY * factor)
                 .allowsHitTesting(false)
@@ -672,6 +679,50 @@ struct ViewerPage: View {
             hitKey = nil
             vertices = []
             path = []
+        }
+    }
+}
+
+// Render just the selected appearance, with no page content or neighboring marks.
+struct ViewerStampPreview: View {
+    let revision: ViewerRevision
+    let page: Int
+    let item: PDFReadingAnnotation
+    @State private var layer: PDFMetalDocument.AnnotationLayer?
+    @State private var failed = false
+
+    var body: some View {
+        GeometryReader { proxy in
+            if failed {
+                Image(systemName: "seal").frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let layer {
+                let size = revision.sizes[page - 1]
+                let bounds = item.bounds.applying(CGAffineTransform(
+                    scaleX: layer.pixels.width / size.width, y: layer.pixels.height / size.height))
+                let sx = proxy.size.width / bounds.width
+                let sy = proxy.size.height / bounds.height
+                ForEach(layer.patches) { patch in
+                    ViewerPageSurface(frame: patch.frame, transparent: true) { failed = true }
+                        .frame(width: patch.region.width * sx, height: patch.region.height * sy)
+                        .position(x: (patch.region.midX - bounds.minX) * sx,
+                                  y: (patch.region.midY - bounds.minY) * sy)
+                }
+            }
+        }
+        .clipped()
+        .aspectRatio(item.bounds.width / item.bounds.height, contentMode: .fit)
+        .allowsHitTesting(false)
+        .task {
+            let size = revision.sizes[page - 1]
+            let scale = 460 / max(item.bounds.width, item.bounds.height)
+            do {
+                let result = try await revision.renderer.annotationLayer(
+                    page: page, width: size.width * scale, size: size, displayScale: 2,
+                    previous: nil, changedSlots: [], lifting: item.id)
+                try Task.checkCancellation()
+                failed = result.patches.isEmpty
+                layer = result
+            } catch { if !Task.isCancelled { failed = true } }
         }
     }
 }

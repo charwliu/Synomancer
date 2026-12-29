@@ -3,6 +3,47 @@ import Foundation
 import PDFObjectStore
 
 extension PDFObjectStore {
+    // Clone the form because other stamps can reference the same artwork.
+    // The viewer fits its transformed BBox into the new Rect, including translation.
+    func turnedStamp(_ fields: PDFDictionary, box: CGRect, degrees: Int) throws -> Data {
+        guard degrees == 90 || degrees == -90 else { throw PDFUnsupported("stamp rotation") }
+        let ap = try dictionary(require(fields["AP"]))
+        let ref = try require(ap["N"]?.reference)
+        let value = try object(ref)
+        let form = try require(value.dictionary)
+        let bytes = try require(encodedStream(ref, value: value))
+        var m: [CGFloat] = [1, 0, 0, 1, 0, 0]
+        if let matrix = form["Matrix"] {
+            let components = try require(resolve(matrix).array)
+            guard components.count == 6 else { throw PDFUnsupported("stamp matrix") }
+            m = try components.map { CGFloat(try require(Double(String(decoding: $0.raw, as: UTF8.self)))) }
+        }
+        let sign: CGFloat = degrees == 90 ? 1 : -1
+        let rotated = [-m[1], m[0], -m[3], m[2], -m[5], m[4]].map { $0 * sign }
+        func arrayToken(_ values: [CGFloat]) throws -> Data {
+            let body = try values.map(numberString).joined(separator: " ")
+            return Data("[\(body)]".utf8)
+        }
+        var copy = try PDFObjectStore.encode(form, replacing: ["Matrix": arrayToken(rotated)])
+        copy.append(Data("\nstream\n".utf8))
+        copy.append(bytes)
+        copy.append(Data("\nendstream".utf8))
+        let next = try allocate()
+        try replace(next, with: copy)
+        let angle = ((fields["SynomancerDesignRotation"]?.integer ?? 0) % 360 + degrees + 360) % 360
+        var patch = try [
+            "Rect": arrayToken([box.minX, box.minY, box.maxX, box.maxY]),
+            "AP": PDFObjectStore.encode(ap, replacing: ["N": Data(next.token.utf8)]),
+            "SynomancerDesignRotation": Data(String(angle).utf8)
+        ]
+        // Custom text stamps also record the angle in unrotated PDF space.
+        if let original = fields["SynomancerStampAngle"]?.integer {
+            patch["SynomancerStampAngle"] = Data(String((original % 360 + degrees + 360) % 360).utf8)
+        }
+        return try PDFObjectStore.encode(fields, replacing: patch)
+    }
+
+
     /// The normal appearance is fitted to Rect by the PDF viewer. Translate
     /// only page-space geometry so authored appearance streams stay untouched.
     func movedAnnotation(_ fields: PDFDictionary, by delta: CGSize, pageToUser map: CGAffineTransform,

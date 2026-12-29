@@ -120,23 +120,21 @@ struct ReaderPDFPlacementPanel: View {
         let angle = item.stampRotation ?? 0
         return propertyScroll(spacing: 12) {
             placementHeader(signed ? "Signature" : "Stamp", dismiss: closePlacementPanel)
-            Group {
-                if let image {
-                    Image(decorative: image, scale: 1).resizable().scaledToFit()
-                        .rotationEffect(.degrees(-Double(angle)))
-                } else if let design {
-                    ReaderPDFStampPreview(stamp: design)
-                } else if signed, item.kind == "Ink" {
-                    ReaderPDFSignaturePreview(preset: .init(paths: item.signaturePaths, color: color(item)))
-                } else if signed, let text = item.contents, !text.isEmpty {
-                    ReaderPDFSignaturePreview(preset: .init(paths: [], color: color(item), appearance: .typed(text)))
-                } else {
-                    Image(systemName: signed ? "signature" : "seal").font(.largeTitle)
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 88, maxHeight: 108)
-            .padding(10).background(.quaternary, in: .rect(cornerRadius: 8))
             if signed {
+                Group {
+                    if let image {
+                        Image(decorative: image, scale: 1).resizable().scaledToFit()
+                            .rotationEffect(.degrees(-Double(angle)))
+                    } else if item.kind == "Ink" {
+                        ReaderPDFSignaturePreview(preset: .init(paths: item.signaturePaths, color: color(item)))
+                    } else if let text = item.contents, !text.isEmpty {
+                        ReaderPDFSignaturePreview(preset: .init(paths: [], color: color(item), appearance: .typed(text)))
+                    } else {
+                        Image(systemName: "signature").font(.largeTitle)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 88, maxHeight: 108)
+                .padding(10).background(.quaternary, in: .rect(cornerRadius: 8))
                 if item.kind == "Ink" || (item.stampRotation != nil && item.contents?.isEmpty == false && image == nil) {
                     toolColorChoices(selection: Binding(get: { color(item) }, set: { newValue in
                         guard let newValue else { return }
@@ -151,11 +149,32 @@ struct ReaderPDFPlacementPanel: View {
                         }
                     }))
                 }
-            } else if design != nil || image != nil {
+                Button("Replace Signature", systemImage: "arrow.triangle.2.circlepath") {
+                    content.replacePlacement(.signature)
+                }
+            } else if !item.bounds.isEmpty {
+                Group {
+                    if item.hasStampAppearance {
+                        content.stampPreview(page: page, item: item)
+                    } else if let design {
+                        ReaderPDFStampPreview(stamp: design)
+                            .aspectRatio(item.bounds.width / item.bounds.height, contentMode: .fit)
+                    } else {
+                        Image(systemName: "seal").font(.largeTitle)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: 108)
+                .padding(10)
+                .frame(maxWidth: .infinity, minHeight: 100)
+                .background(.quaternary, in: .rect(cornerRadius: 8))
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Stamp Preview")
+
                 HStack {
                     Button("Rotate Left", systemImage: "rotate.left") { rotate(item, page: page, by: 90) }
                     Button("Rotate Right", systemImage: "rotate.right") { rotate(item, page: page, by: -90) }
                 }
+                .disabled(!item.hasStampAppearance && design == nil)
                 if let image {
                     Button("Crop…", systemImage: "crop") { croppingStamp = true }
                         .sheet(isPresented: $croppingStamp) {
@@ -164,9 +183,6 @@ struct ReaderPDFPlacementPanel: View {
                             }
                         }
                 }
-            }
-            Button(signed ? "Replace Signature" : "Replace Stamp", systemImage: "arrow.triangle.2.circlepath") {
-                content.replacePlacement(signed ? .signature : .stamp)
             }
         }
         .disabled(writingMarks)
@@ -192,12 +208,13 @@ struct ReaderPDFPlacementPanel: View {
         let w = bounds.height * scale, h = bounds.width * scale
         let rect = CGRect(x: min(max(0, bounds.midX - w / 2), size.width - w),
                           y: min(max(0, bounds.midY - h / 2), size.height - h), width: w, height: h)
+        if item.hasStampAppearance {
+            content.rotateStamp(page: page, slot: item.id, box: rect, degrees: degrees)
+            return
+        }
         let angle = ((item.stampRotation ?? 0) + degrees + 360) % 360
         do {
-            if let image {
-                content.place(.imageStamp(in: rect, image: try PDFStampImage(image), signature: false, rotation: angle),
-                              page: page, replacing: item.id)
-            } else if var stamp = design(item) {
+            if var stamp = design(item) {
                 stamp.rotation = angle
                 try content.applyStamp(stamp, page: page, rect: rect, replacing: item.id)
             }
