@@ -182,6 +182,11 @@ struct ViewerPage: View {
                       height: min(size.height - box.maxY, max(-box.minY, translation.height / factor)))
     }
 
+    private func canMove(_ item: PDFReadingAnnotation) -> Bool {
+        // Markup stays anchored to the text even with the Move tool active.
+        item.supportsEditing && revision.canEditPages && PDFMarkupStyle(rawValue: item.kind) == nil
+    }
+
     private func moveGesture(_ item: PDFReadingAnnotation) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .named(scope))
             .updating($moving) { value, state, _ in state = (item.id, value.translation) }
@@ -193,7 +198,7 @@ struct ViewerPage: View {
             .onEnded { value in
                 defer { model.movingAnnotation = false }
                 guard model.current?.id == revision.id, hitKey == layerKey, !model.operation,
-                      item.supportsEditing, revision.canEditPages else { return }
+                      canMove(item) else { return }
                 let delta = movement(item, value.translation)
                 if delta != .zero {
                     if lift?.key.slot == item.id { dropped = delta }
@@ -214,9 +219,9 @@ struct ViewerPage: View {
         let selected = model.active?.0 == page && model.active?.1.id == item.id
         let editable = item.supportsEditing && revision.canEditPages
         #if os(iOS)
-        let draggable = editable && (selected || tool == .move)
+        let draggable = canMove(item) && (selected || tool == .move)
         #else
-        let draggable = editable && (tool != .select || selected)
+        let draggable = canMove(item) && (tool != .select || selected)
         #endif
         let double = TapGesture(count: 2).onEnded { activate(item, inline: true) }
         let single = TapGesture().onEnded { activate(item) }
