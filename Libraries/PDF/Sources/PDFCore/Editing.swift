@@ -5,8 +5,41 @@ import PDFCatalogCore
 
 public struct PDFReadOnly: Error {}
 
-public struct PDFInkColor: Sendable {
-    let r, g, b: Double
+public struct PDFInkColor: Sendable, Equatable {
+    public let r, g, b: Double
+
+    static func read(_ item: Dict, key: String) throws -> Self? {
+        guard has(item, key) else { return nil }
+        let array = try require(list(item, key))
+        let count = CGPDFArrayGetCount(array)
+        if count == 0 { return nil }
+        guard [1, 3, 4].contains(count) else { throw PDFUnsupported("shape color components") }
+        var values = try numbers(array, count).map { CGFloat($0) }
+        guard values.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("shape color range") }
+        if count == 1 { values = Array(repeating: values[0], count: 3) }
+        if count == 4 {
+            let color = try require(CGColor(colorSpace: CGColorSpaceCreateDeviceCMYK(), components: values + [1]))
+            let rgb = try require(CGColorSpace(name: CGColorSpace.sRGB))
+            values = try require(color.converted(to: rgb, intent: .defaultIntent, options: nil)?.components)
+        }
+        return Self(red: values[0], green: values[1], blue: values[2])
+    }
+
+    static func defaultInk(_ kind: String) -> Self {
+        ["Highlight", "Text"].contains(kind) ? Self(red: 1, green: 0.84, blue: 0) : Self(red: 0, green: 0, blue: 0)
+    }
+
+    static func supportsColor(_ kind: String) -> Bool {
+        PDFMarkupStyle(rawValue: kind) != nil ||
+            ["Text", "Ink", "Square", "Circle", "Line", "PolyLine", "Polygon"].contains(kind)
+    }
+
+    func checkedComponents() throws -> [Double] {
+        let values = [r, g, b]
+        guard values.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("annotation RGB range") }
+        return values
+    }
+
     public init(red: Double, green: Double, blue: Double) {
         r = red
         g = green
@@ -72,6 +105,7 @@ public struct PDFEdit: Sendable {
     let page: Int
     let action: PDFPageEdit
     // A comment and translation must replace the same Annots slot atomically.
+    public var annotationColor: PDFInkColor?
     @_spi(PDFRendering) public var markupStyle: PDFMarkupStyle?
     @_spi(PDFRendering) public var noteIcon: PDFTextAnnotationIconType?
     var commentTranslation: CGSize?
@@ -826,26 +860,27 @@ public actor PDFEditingDocument {
                             }
                             changes["AP"] = try writer.updatedStamp(nativeStamp, text: text)
                         }
-                        if let style = edit.markupStyle {
+                        if edit.markupStyle != nil || edit.noteIcon != nil || edit.annotationColor != nil {
                             var item: Dict?
-                            guard visible, edit.noteIcon == nil, PDFMarkupStyle(rawValue: subtype) != nil,
+                            guard visible, PDFInkColor.supportsColor(subtype),
+                                  edit.markupStyle == nil || PDFMarkupStyle(rawValue: subtype) != nil,
+                                  edit.noteIcon == nil || subtype == "Text",
                                   !["AS", "Rotate", "RC", "A", "AA"].contains(where: { annotation[$0] != nil }),
                                   let native, CGPDFArrayGetDictionary(native, i, &item), let item else {
-                                throw PDFUnsupported("markup style update")
+                                throw PDFUnsupported("annotation appearance update")
                             }
-                            let generated = try GeneratedAppearance(item, markup: style)
+                            let generated = try GeneratedAppearance(item, noteIcon: edit.noteIcon,
+                                markup: edit.markupStyle, ink: edit.annotationColor)
                             let appearance = try generated.write(to: store)
-                            changes["Subtype"] = Data("/\(style.rawValue)".utf8)
-                            changes["CA"] = try Data(numberString(generated.alpha).utf8)
-                            changes["AP"] = Data("<< /N \(appearance.token) >>".utf8)
-                        } else if let icon = edit.noteIcon {
-                            var item: Dict?
-                            guard subtype == "Text", visible, annotation["AS"] == nil, annotation["Rotate"] == nil,
-                                  let native, CGPDFArrayGetDictionary(native, i, &item), let item else {
-                                throw PDFUnsupported("note icon update")
+                            if let style = edit.markupStyle {
+                                changes["Subtype"] = Data("/\(style.rawValue)".utf8)
+                                changes["CA"] = try Data(numberString(generated.alpha).utf8)
                             }
-                            let appearance = try GeneratedAppearance(item, noteIcon: icon).write(to: store)
-                            changes["Name"] = Data(icon.token.utf8)
+                            if let icon = edit.noteIcon { changes["Name"] = Data(icon.token.utf8) }
+                            if let color = edit.annotationColor {
+                                let rgb = try color.checkedComponents().map { try numberString($0) }.joined(separator: " ")
+                                changes["C"] = Data("[\(rgb)]".utf8)
+                            }
                             changes["AP"] = Data("<< /N \(appearance.token) >>".utf8)
                         } else if subtype == "FreeText", annotation["SynomancerText"] == nil || annotation["SynomancerTextStyle"] != nil {
                             var item: Dict?

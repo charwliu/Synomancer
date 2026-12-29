@@ -131,6 +131,7 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     /// Stable only in this document revision and page.
     public let id: Int
     public let kind: String
+    public let annotationColor: PDFInkColor?
     public let noteIcon: PDFTextAnnotationIconType?
     public let bounds: CGRect
     public let contents: String?
@@ -313,9 +314,19 @@ extension PDFReadingDocument {
                     .standardized.applying(geometry.userToPage)
             }
             let destination = kind == "Link" ? snapshot.target(annotation) : nil
+            let ink: PDFInkColor?
+            if PDFInkColor.supportsColor(kind), !["AS", "Rotate", "RC", "A", "AA", "Path", "Measure", "BM", "BE"]
+                .contains(where: { has(annotation, $0) }) {
+                if has(annotation, "C") {
+                    ink = try? PDFInkColor.read(annotation, key: "C")
+                } else {
+                    ink = .defaultInk(kind)
+                }
+            } else { ink = nil }
             result.append(
                 .init(
                     id: index, kind: kind,
+                    annotationColor: ink,
                     noteIcon: kind == "Text" ? PDFTextAnnotationIconType(name: name(annotation, "Name") ?? "Note") : nil,
                     bounds: bounds,
                     contents: field?.password == true ? nil : string(annotation, "Contents"),

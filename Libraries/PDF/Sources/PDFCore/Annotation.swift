@@ -385,20 +385,8 @@ public final class PDFAnnotation {
     }
 
     fileprivate static func shapeColor(_ item: Dict, key: String, alpha: CGFloat) throws -> PDFAnnotationColor? {
-        guard has(item, key) else { return nil }
-        let array = try require(list(item, key))
-        let count = CGPDFArrayGetCount(array)
-        if count == 0 { return nil }
-        guard [1, 3, 4].contains(count) else { throw PDFUnsupported("shape color components") }
-        var values = try numbers(array, count).map { CGFloat($0) }
-        guard values.allSatisfy({ (0...1).contains($0) }) else { throw PDFUnsupported("shape color range") }
-        if count == 1 { values = Array(repeating: values[0], count: 3) }
-        if count == 4 {
-            let color = try require(CGColor(colorSpace: CGColorSpaceCreateDeviceCMYK(), components: values + [1]))
-            let rgb = try require(CGColorSpace(name: CGColorSpace.sRGB))
-            values = try require(color.converted(to: rgb, intent: .defaultIntent, options: nil)?.components)
-        }
-        return PDFAnnotationColor(red: values[0], green: values[1], blue: values[2], alpha: alpha)
+        guard let ink = try PDFInkColor.read(item, key: key) else { return nil }
+        return PDFAnnotationColor(red: ink.r, green: ink.g, blue: ink.b, alpha: alpha)
     }
 
     fileprivate func loadShapeColors(_ item: Dict) throws {
@@ -717,11 +705,12 @@ extension PDFPage {
             if mark.isShape {
                 do { try mark.loadShapeColors(item) }
                 catch is PDFUnsupported { mark.supportsRedraw = false }
-            } else if kind == "Text" {
-                let opacity = mark.originalOpacity ?? 1
+            } else if PDFInkColor.supportsColor(kind) {
+                let opacity = kind == "Text" ? mark.originalOpacity ?? 1 : 1
+                let ink = PDFInkColor.defaultInk(kind)
                 do {
                     mark.color = try PDFAnnotation.shapeColor(item, key: "C", alpha: opacity)
-                        ?? PDFAnnotationColor(red: 1, green: 0.84, blue: 0, alpha: opacity)
+                        ?? PDFAnnotationColor(red: ink.r, green: ink.g, blue: ink.b, alpha: opacity)
                 } catch is PDFUnsupported { mark.supportsRedraw = false }
             } else if let rgb = try? numbers(list(item, "C"), 3) {
                 var alpha: CGFloat = 1

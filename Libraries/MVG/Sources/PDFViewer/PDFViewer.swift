@@ -294,6 +294,7 @@ private struct ViewerScroll: Equatable {
     @State private var exporting = false
     @State private var importingFile = false
     @State private var replyDraft: String?
+    @State private var colorDraft: PDFInkColor?
     @State private var markupDraft: PDFMarkupStyle?
     @State private var noteIcon: PDFTextAnnotationIconType?
     @State private var stampTarget: (revision: UUID, page: Int, signature: Bool)?
@@ -1096,6 +1097,26 @@ private struct ViewerScroll: Equatable {
         }
     }
 
+    private struct AnnotationColorPicker: View {
+        @Environment(\.self) private var environment
+        let initial: PDFInkColor
+        @Binding var draft: PDFInkColor?
+
+        var body: some View {
+            ColorPicker("Annotation color", selection: Binding(get: {
+                let ink = draft ?? initial
+                return Color(.sRGB, red: ink.r, green: ink.g, blue: ink.b)
+            }, set: { selected in
+                let color = selected.resolve(in: environment)
+                func channel(_ component: Float) -> Double { Double(min(1, max(0, component))) }
+                let ink = PDFInkColor(red: channel(color.red), green: channel(color.green), blue: channel(color.blue))
+                let unchanged = abs(ink.r - initial.r) < 0.000001 && abs(ink.g - initial.g) < 0.000001
+                    && abs(ink.b - initial.b) < 0.000001
+                draft = unchanged ? nil : ink
+            }), supportsOpacity: false)
+        }
+    }
+
     private func iconPicker(_ initial: PDFTextAnnotationIconType) -> some View {
         Picker("Note icon", selection: Binding(get: { noteIcon ?? initial }, set: { noteIcon = $0 == initial ? nil : $0 })) {
             Text("Comment").tag(PDFTextAnnotationIconType.comment)
@@ -1109,6 +1130,7 @@ private struct ViewerScroll: Equatable {
     }
 
     private func closeNote() {
+        colorDraft = nil
         markupDraft = nil
         noteIcon = nil
         replyDraft = nil
@@ -1172,6 +1194,9 @@ private struct ViewerScroll: Equatable {
                                    || (replyDraft ?? "").utf8.count > 32768)
                     }
                 } else if item.supportsEditing, model.current?.canEditPages == true {
+                    if let ink = item.annotationColor {
+                        AnnotationColorPicker(initial: ink, draft: $colorDraft)
+                    }
                     if let icon = item.noteIcon { iconPicker(icon) }
                     if let style = PDFMarkupStyle(rawValue: item.kind) {
                         Picker("Markup style", selection: Binding(get: { markupDraft ?? style }, set: {
@@ -1190,9 +1215,11 @@ private struct ViewerScroll: Equatable {
                             closeNote()
                         }
                         Spacer()
-                        Button("Reply") { replyDraft = "" }.disabled(markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? ""))
+                        Button("Reply") { replyDraft = "" }
+                            .disabled(colorDraft != nil || markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? ""))
                         Button("Update") {
                             var edit = PDFEdit(page: page, action: .comment(index: item.id, text: model.draft))
+                            if item.annotationColor != nil { edit.annotationColor = colorDraft }
                             if item.noteIcon != nil { edit.noteIcon = noteIcon }
                             if PDFMarkupStyle(rawValue: item.kind) != nil { edit.markupStyle = markupDraft }
                             model.edit([edit])

@@ -89,10 +89,10 @@ struct GeneratedAppearance {
 
     init(_ item: Dict, replacement: String? = nil, checked: Bool? = nil, defaults: Dict? = nil,
          choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil,
-         markup: PDFMarkupStyle? = nil) throws {
+         markup: PDFMarkupStyle? = nil, ink: PDFInkColor? = nil) throws {
         let original = try require(name(item, "Subtype"))
         let kind = markup?.rawValue ?? original
-        guard (!has(item, "AP") || markup != nil || (kind == "Text" && noteIcon != nil) || choice != nil || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
+        guard (!has(item, "AP") || ink != nil || markup != nil || (kind == "Text" && noteIcon != nil) || choice != nil || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
               !has(item, "Path"), !has(item, "BE"), !has(item, "Measure"),
               !has(item, "LL"), !has(item, "Cap"), !has(item, "BM") else {
             throw PDFUnsupported("custom annotation appearance")
@@ -131,7 +131,7 @@ struct GeneratedAppearance {
             let op = components.count == 1 ? "g" : (components.count == 3 ? "rg" : "k")
             return try components.map { try numberString($0) }.joined(separator: " ") + " " + (stroke ? op.uppercased() : op) + "\n"
         }
-        let tint = try color("C", default: ["Highlight", "Text"].contains(kind) ? [1, 0.84, 0] : [0])
+        let tint = try ink?.checkedComponents() ?? color("C", default: ["Highlight", "Text"].contains(kind) ? [1, 0.84, 0] : [0])
         let fill = try color("IC", default: [])
         var width = 1.0
         var dash: List?
