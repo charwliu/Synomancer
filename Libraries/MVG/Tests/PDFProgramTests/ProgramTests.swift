@@ -6244,6 +6244,36 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testConcurrentAnnotationPatchesAtHighZoom() async throws {
+        let source = fixture("", annotation: "/Annots [<< /Subtype /Square /Rect [9 11 87 69] /IC [1 0 0] /F 4 >>]")
+        let renderer = try PDFMetalDocument(viewerData: source, password: nil)
+        let size = CGSize(width: 80, height: 60)
+        for width: CGFloat in [2048, 1536, 2048] {
+            let body = try await renderer.displayFrame(page: 1, width: width, size: size, displayScale: 2)
+            let layer = try await renderer.annotationLayer(page: 1, width: width, size: size, displayScale: 2,
+                                                           previous: nil, changedSlots: [])
+            XCTAssertGreaterThan(layer.patches.count, 3)
+            let tasks = ([body] + layer.patches.map(\.frame)).map { frame in
+                Task { @MainActor in
+                    let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm,
+                        width: Int(frame.pixels.width), height: Int(frame.pixels.height), mipmapped: false)
+                    descriptor.usage = [.renderTarget, .shaderRead, .shaderWrite]
+                    descriptor.storageMode = .shared
+                    let target = try XCTUnwrap(frame.device.makeTexture(descriptor: descriptor))
+                    try await frame.draw(into: target)
+                    var sample = [UInt8](repeating: 0, count: 4)
+                    target.getBytes(&sample, bytesPerRow: 4,
+                                    from: MTLRegionMake2D(target.width / 2, target.height / 2, 1, 1), mipmapLevel: 0)
+                    return sample
+                }
+            }
+            for (index, task) in tasks.enumerated() {
+                let pixel = try await task.value
+                XCTAssertEqual(pixel, index == 0 ? [255, 255, 255, 255] : [0, 0, 255, 255])
+            }
+        }
+    }
+
     @MainActor func testLayeredAnnotationScreenAndPrint() async throws {
         let square = "/Subtype /Square /Rect [14 20 38 44] /C [1 0 0] /IC [0 1 0] /F 4"
         let stamp = "/Subtype /Stamp /Rect [45 20 63 45] /AP << /N 5 0 R >> /F 36"

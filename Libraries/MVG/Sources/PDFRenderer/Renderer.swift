@@ -529,11 +529,17 @@ extension PDFMetalDocument {
     package struct DisplayFrame: Sendable {
         package let id = UUID()
         package let pixels: CGSize
+        fileprivate let owner: PDFMetalDocument
         fileprivate let driver: MVGRenderer
         fileprivate let work: PreparedScene
         package var device: any MTLDevice { driver.displayDevice }
 
         @MainActor package func draw(into target: any MTLTexture) async throws {
+            // All visible patches may request a drawable in the same run loop.
+            // Bound submission through completion, not just scene preparation.
+            await owner.acquireSnapshot()
+            defer { Task { await owner.releaseSnapshot() } }
+            try Task.checkCancellation()
             let ticket = try await driver.submit(work, target: target)
             _ = try await withTaskCancellationHandler {
                 try await ticket.result()
@@ -554,7 +560,7 @@ extension PDFMetalDocument {
         defer { releaseSnapshot() }
         let work = try await preparePage(page: number, pixels: pixels, annotations: .omitted,
                                          displayZoom: width / displayScale / size.width)
-        return try await DisplayFrame(pixels: pixels, driver: driverTask.value, work: work)
+        return try await DisplayFrame(pixels: pixels, owner: self, driver: driverTask.value, work: work)
     }
 
     /// Sparse, non-overlapping windows. Empty cells do not allocate a drawable.
@@ -659,7 +665,7 @@ extension PDFMetalDocument {
                                             width: Int(region.width), height: Int(region.height)))
                     work = try await driver.prepare(scene, request: request)
                 }
-                let frame = DisplayFrame(pixels: region.size, driver: driver, work: work)
+                let frame = DisplayFrame(pixels: region.size, owner: self, driver: driver, work: work)
                 patches.append(.init(id: id, region: region, frame: frame))
             }
         }

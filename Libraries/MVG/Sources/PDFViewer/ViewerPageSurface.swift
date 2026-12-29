@@ -2,6 +2,22 @@ import MetalKit
 import PDFRenderer
 import SwiftUI
 
+/// Lazy page rows may detach between invalidation and presentation. A paused
+/// MTKView needs a fresh draw request when the same frame rejoins a window.
+@MainActor private final class PageMetalView: MTKView {
+    #if os(macOS)
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { needsDisplay = true }
+    }
+    #else
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { setNeedsDisplay() }
+    }
+    #endif
+}
+
 /// Keep the page on the GPU. Changes to SwiftUI selection and speech overlays
 /// must not make the page acquire another drawable.
 @MainActor struct ViewerPageSurface {
@@ -45,7 +61,7 @@ import SwiftUI
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     private func make() -> MTKView {
-        let view = MTKView(frame: .zero, device: frame.device)
+        let view = PageMetalView(frame: .zero, device: frame.device)
         view.isPaused = true
         view.enableSetNeedsDisplay = true
         view.autoResizeDrawable = false
