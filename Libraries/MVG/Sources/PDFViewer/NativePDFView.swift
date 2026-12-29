@@ -156,6 +156,14 @@ private final class PDFScroller: UIScrollView {
     public var document: PDFDocument? {
         didSet {
             guard oldValue !== document else { return }
+            let center = NotificationCenter.default
+            if let oldValue {
+                center.removeObserver(self, name: .PDFDocumentDidUnlock, object: oldValue)
+            }
+            if let document, document.isLocked {
+                center.addObserver(self, selector: #selector(documentUnlocked(_:)),
+                                   name: .PDFDocumentDidUnlock, object: document)
+            }
             #if os(macOS)
             cancelPress()
             #else
@@ -173,6 +181,25 @@ private final class PDFScroller: UIScrollView {
             post(.PDFViewPageChanged)
         }
     }
+
+    @objc private nonisolated func documentUnlocked(_ notification: Notification) {
+        guard let source = notification.object as? PDFDocument else { return }
+        let identity = ObjectIdentifier(source)
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { refreshUnlockedDocument(identity) }
+        } else {
+            Task { @MainActor [weak self] in self?.refreshUnlockedDocument(identity) }
+        }
+    }
+
+    private func refreshUnlockedDocument(_ identity: ObjectIdentifier) {
+        guard let document, ObjectIdentifier(document) == identity, !document.isLocked else { return }
+        NotificationCenter.default.removeObserver(self, name: .PDFDocumentDidUnlock, object: document)
+        let previousPage = currentPage
+        layoutDocumentView()
+        if self.document === document && previousPage !== currentPage { post(.PDFViewPageChanged) }
+    }
+
     public var displayMode: PDFDisplayMode = .singlePageContinuous {
         didSet { if oldValue != displayMode { layoutDocumentView(); post(.PDFViewDisplayModeChanged) } }
     }
@@ -881,6 +908,18 @@ private final class PDFScroller: UIScrollView {
         guard document === self.document else { return }
         operation.printPanel.options.insert(.showsPageRange)
         operation.run()
+    }
+
+    @available(macOS, deprecated: 10.12, message: "Use document?.unlock(withPassword:) instead")
+    @IBAction open func takePasswordFrom(_ sender: Any) {
+        guard let field = sender as? NSControl else { return }
+        document?.unlock(withPassword: field.stringValue)
+    }
+
+    @available(macOS, deprecated: 10.12, message: "Set backgroundColor directly")
+    @IBAction open func takeBackgroundColorFrom(_ sender: Any) {
+        if let well = sender as? NSColorWell { backgroundColor = well.color }
+        else if let panel = sender as? NSColorPanel { backgroundColor = panel.color }
     }
 
     private var registeredFileDrop = false

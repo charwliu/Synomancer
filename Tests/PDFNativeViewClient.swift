@@ -667,8 +667,15 @@ extension Overlays: PDFPageOverlayViewProvider {}
         return doc
     }
 
-    @MainActor static func checkFileDrops() {
+    @MainActor static func checkViewActions() {
         let view = PDFView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+        let well = NSColorWell(frame: .zero)
+        well.color = .magenta
+        view.takeBackgroundColorFrom(well)
+        #if !REFERENCE_PDFKIT
+        // The deprecated SDK action leaves the color unchanged on some macOS releases.
+        precondition(view.backgroundColor == well.color)
+        #endif
         precondition(!view.acceptsDraggedFiles && !view.allowsDragging)
         view.registerForDraggedTypes([.string])
         view.allowsDragging = true
@@ -726,7 +733,34 @@ extension Overlays: PDFPageOverlayViewProvider {}
         precondition(probe.calls == 1)
         if CommandLine.arguments.contains("--denied") {
             let doc = PDFDocument(url: URL(fileURLWithPath: CommandLine.arguments.last!))!
-            precondition(doc.unlock(withPassword: "reader") && !doc.allowsCopying && !doc.allowsPrinting)
+            let lockedView = PDFView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+            let mirror = PDFView(frame: lockedView.frame)
+            let detached = PDFView(frame: lockedView.frame)
+            lockedView.document = doc
+            mirror.document = doc
+            detached.document = doc
+            detached.document = nil
+            let sidebar = PDFThumbnailView(frame: NSRect(x: 0, y: 0, width: 180, height: 400))
+            sidebar.pdfView = lockedView
+            let events = ViewObserver(lockedView)
+            NotificationCenter.default.addObserver(events, selector: #selector(ViewObserver.receive(_:)),
+                                                   name: .PDFViewPageChanged, object: lockedView)
+            defer { NotificationCenter.default.removeObserver(events) }
+            let field = NSSecureTextField(frame: .zero)
+            field.stringValue = "wrong"
+            lockedView.takePasswordFrom(field)
+            precondition(doc.isLocked && lockedView.currentPage == nil && lockedView.visiblePages.isEmpty)
+            precondition(events.names.isEmpty)
+            field.stringValue = "reader"
+            lockedView.takePasswordFrom(field)
+            precondition(!doc.isLocked && !doc.allowsCopying && !doc.allowsPrinting)
+            let first = doc.page(at: 0)!
+            precondition(lockedView.currentPage === first && lockedView.visiblePages.first === first)
+            precondition(mirror.currentPage === first && mirror.visiblePages.first === first)
+            precondition(sidebar.selectedPages?.first === first)
+            precondition(detached.document == nil && detached.currentPage == nil)
+            lockedView.takePasswordFrom(field)
+            precondition(events.names == [.PDFViewPageChanged])
             let search = PDFViewSearch()
             search.append(doc.page(at: 0)!, query: "a", options: [], mode: .contains)
             precondition(search.count == 0)
@@ -747,7 +781,7 @@ extension Overlays: PDFPageOverlayViewProvider {}
         }
         #endif
         if CommandLine.arguments.contains("--rows") { checkRows(); return }
-        checkFileDrops()
+        checkViewActions()
         checkViewAppearance()
         // PDFKit can finish a queued area redraw after the test window closes.
         let areaDocument = checkAreas()
