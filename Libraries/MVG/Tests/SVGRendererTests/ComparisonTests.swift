@@ -10568,6 +10568,28 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testInlineLineHeightPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-family="Boxes" font-size="40" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+            <text id="pair" x=".5lh" y="90" letter-spacing=".25lh">AA</text>
+          </defs>
+          <g font-size="20" line-height="2">
+            <text x=".25lh" y="36" font-size="40"><tspan baseline-shift=".125lh">AA</tspan></text>
+          </g>
+          <text x="8" y="68"><tspan line-height="50px" baseline-shift=".2lh" textLength="1.2lh">AA</tspan></text>
+          <use href="#pair" line-height="32px"/>
+        </svg>
+        """)
+        // 80, 50 and 32 units per lh. Two 20-unit advances with a
+        // 60-unit textLength leave a gap of 20 in the middle row.
+        try await checkSpacingPixels(drawing, label: "inline line height",
+                                     rows: [(26, 20, 40), (58, 8, 48), (90, 16, 44)])
+    }
+
     func testReferencedGuideTransformPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-family="Boxes" font-size="40" fill="blue" fill-opacity=".5">

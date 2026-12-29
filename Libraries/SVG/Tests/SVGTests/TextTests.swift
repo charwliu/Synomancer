@@ -1057,6 +1057,29 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(ends, [68, 48, 64, 48])
     }
 
+    func testInlineLineHeightLengths() throws {
+        let drawing = try scene("""
+        <g font-family="Boxes" font-size="40">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+            <text id="pair" x=".5lh" y="90" letter-spacing=".25lh">AA</text>
+          </defs>
+          <g font-size="20" line-height="2">
+            <text x=".25lh" y="36" font-size="40"><tspan baseline-shift=".125lh">AA</tspan></text>
+          </g>
+          <text x="8" y="68"><tspan line-height="50px" baseline-shift=".2lh" textLength="1.2lh">AA</tspan></text>
+          <use href="#pair" line-height="32px"/>
+        </g>
+        """)
+        // The unitless multiplier follows the child's size. Absolute heights
+        // on the span and use instance stay at 50 and 32 respectively.
+        let runs = layouts(drawing).flatMap(\.text.runs)
+        XCTAssertEqual(runs.map { $0.runToUser.tx + $0.glyphs[0].position.x }, [20, 40, 8, 48, 16, 44])
+        XCTAssertEqual(runs.map { $0.runToUser.ty }, [26, 26, 58, 58, 90, 90])
+    }
+
     func testReferencedGuideTransformOrigin() throws {
         let drawing = try scene("""
         <defs>

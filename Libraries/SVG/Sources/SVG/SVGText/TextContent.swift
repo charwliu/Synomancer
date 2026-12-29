@@ -287,11 +287,22 @@ final class TextContent {
         let start = positions.count
         let fontSizeAdjust = style["font-size-adjust"].flatMap { Double($0.tokens) }
         var metrics: ShapeFontLengths?
+        var lineMetrics: ShapeFontLengths?
         func fontContext(_ units: Set<String>, _ basis: Double) throws -> CSSLengthContext {
             let em = resolved.size
             if units.isEmpty || em == 0 {
                 return try CSSLengthContext(basis: basis, em: em, rem: 16, ex: em / 2, ch: em / 2,
                                             viewport: viewport, verticalInlineAxis: verticalInlineAxis)
+            }
+            // A font request alone cannot recover inherited line-height.
+            // Cache the instance and inline ancestry once per positioning list.
+            if units.contains("lh"), let height = style["line-height"], height.tokens.lowercased() != "normal" {
+                let lengths = try lineMetrics ?? ShapeFontLengths(
+                    styles: builder.fontStyles(id, style: style, usingSceneAncestry: true, inlineStyles: styles),
+                    viewport: viewport, shaper: builder.text as? any SVGTextShaper)
+                lineMetrics = lengths
+                return try lengths.context(for: units, basis: basis, viewport: viewport,
+                                           verticalInlineAxis: verticalInlineAxis)
             }
             let lengths = metrics ?? ShapeFontLengths(textFont: font, sizeAdjust: fontSizeAdjust,
                                                       shaper: builder.text as? any SVGTextShaper)
