@@ -321,9 +321,13 @@ private struct ViewerScroll: Equatable {
     @State private var confirming = false
     @State private var confirmingWrite = false
     @State private var confirmingLibrary = false
-    @State private var showObjects = false
-    @State private var showImages = false
-    @State private var showCorrections = false
+    private struct PageInspector: Identifiable {
+        enum Kind { case objects, images, corrections }
+        let kind: Kind
+        let page: Int
+        let id: UUID
+    }
+    @State private var inspector: PageInspector?
     @State private var showPages = false
     @State private var showRedaction = false
     @State private var resizeRequest: ViewerPaperRequest?
@@ -350,8 +354,54 @@ private struct ViewerScroll: Equatable {
     @State private var sidebar = false
     @State private var tools: Tools?
     @State private var markupTool: PDFMarkupStyle?
-    @State private var penWidth: CGFloat = 2
-    @State private var penColor = PDFInkColor.red
+    @State private var styles = [ViewerTool: ViewerToolStyle]()
+    @State private var markupColors = [PDFMarkupStyle: PDFInkColor]()
+    @State private var eraseTolerance: CGFloat = 0
+
+    private func styleBinding(_ item: ViewerTool) -> Binding<ViewerToolStyle> {
+        Binding(get: { styles[item] ?? ViewerToolStyle() }, set: { styles[item] = $0 })
+    }
+
+    private var editingProperties: Bool {
+        guard workspace != nil else { return false }
+        if let item = model.active?.1 {
+            return item.field == nil && item.kind != "Link" && usesReviewPanel
+        }
+        return model.textBox != nil || model.note != nil || stampTarget != nil
+    }
+
+    @ViewBuilder private func pageInspector(_ request: PageInspector) -> some View {
+        if let revision = model.current, revision.id == request.id, let editor = revision.editor,
+           revision.sizes.indices.contains(request.page - 1) {
+            switch request.kind {
+            case .objects:
+                ViewerObjectMove(model: model, editor: editor, page: request.page) { inspector = nil }
+            case .images:
+                ViewerImages(model: model, editor: editor, page: request.page, revision: revision.id,
+                             size: revision.sizes[request.page - 1]) { inspector = nil }
+            case .corrections:
+                ViewerCorrections(model: model, editor: editor, page: request.page) { inspector = nil }
+            }
+        }
+    }
+
+    private var properties: AnyView? {
+        if let inspector { return AnyView(pageInspector(inspector)) }
+        if editingProperties {
+            return AnyView(ScrollView { notePanel }.accessibilityIdentifier("ReaderPDFAnnotationProperties"))
+        }
+        guard tools != nil, tool.hasProperties || markupTool != nil else { return nil }
+        let style = styleBinding(tool)
+        let color: Binding<PDFInkColor?>
+        if let markupTool {
+            color = Binding(get: { markupColors[markupTool] }, set: { markupColors[markupTool] = $0 })
+        } else {
+            color = style.color
+        }
+        return AnyView(ViewerToolProperties(tool: tool, style: style, markup: $markupTool,
+            color: color, tolerance: $eraseTolerance, close: { choose(.scroll) })
+            .accessibilityIdentifier("ReaderPDFAnnotationProperties"))
+    }
 
     /// The host owns the reader layout while the open revision owns its commands.
     @MainActor public struct Workspace {
@@ -363,6 +413,8 @@ private struct ViewerScroll: Equatable {
         public let pan: Bool
         public let selectPan: () -> Void
         public let actions: (Bool) -> AnyView
+        public let properties: AnyView?
+        public let editingProperties: Bool
         public let document: PDFView
         public let sidebar: Binding<Bool>
         public let navigationPanel: (Bool) -> AnyView
@@ -428,7 +480,7 @@ private struct ViewerScroll: Equatable {
         guard let current = model.current else { return nil }
         let id = current.id
         let blocked = model.operation || exporting || importingFile || stampTarget != nil
-            || resizeRequest != nil || showObjects || showImages || showCorrections || showPages || showRedaction || confirming || confirmingWrite
+            || resizeRequest != nil || inspector != nil || showPages || showRedaction || confirming || confirmingWrite
             || confirmingLibrary || !model.canClose(revision: id, discarding: true)
         let live: @MainActor (Bool) -> Bool = { [weak model] discard in
             !blocked && model?.canClose(revision: id, discarding: discard) == true
@@ -454,7 +506,7 @@ private struct ViewerScroll: Equatable {
                 }
             }
             if current.canEditPages && !model.selection.isEmpty {
-                add(.highlight) { if !model.selection.isEmpty { model.mark(.highlight) } }
+                add(.highlight) { if !model.selection.isEmpty { model.mark(.highlight, color: markupColors[.highlight]) } }
             }
         }
         if current.editor != nil {
@@ -536,6 +588,7 @@ private struct ViewerScroll: Equatable {
         }
         .onChange(of: model.current?.id) { previous, _ in
             if previous != nil { speech?.stop() }
+            if inspector?.id != model.current?.id { inspector = nil }
             if let tools, model.current.map({ availableModes($0).contains(tools) }) != true {
                 self.tools = nil
                 choose(.scroll)
@@ -607,29 +660,15 @@ private struct ViewerScroll: Equatable {
         }
         .sheet(
             isPresented: Binding(
-                get: { model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil || stampTarget != nil },
+                get: { !editingProperties && (model.linkBox != nil || model.note != nil || model.active != nil || model.textBox != nil || stampTarget != nil) },
                 set: { if !$0 { closeNote() } })
         ) {
             if usesReviewPanel {
                 ScrollView { notePanel }.frame(idealWidth: 420, idealHeight: 480)
             } else { notePanel }
         }
-        .sheet(isPresented: $showObjects) {
-            if let editor = model.current?.editor {
-                ViewerObjectMove(model: model, editor: editor, page: model.displayPage)
-            }
-        }
-        .sheet(isPresented: $showImages) {
-            if let revision = model.current, let editor = revision.editor,
-               revision.sizes.indices.contains(model.displayPage - 1) {
-                ViewerImages(model: model, editor: editor, page: model.displayPage, revision: revision.id,
-                             size: revision.sizes[model.displayPage - 1])
-            }
-        }
-        .sheet(isPresented: $showCorrections) {
-            if let editor = model.current?.editor {
-                ViewerCorrections(model: model, editor: editor, page: model.displayPage)
-            }
+        .sheet(item: Binding(get: { workspace == nil ? inspector : nil }, set: { inspector = $0 })) { request in
+            pageInspector(request)
         }
         .sheet(item: $resizeRequest) { request in
             ViewerPaperSheet(request: request) { pages, size in
@@ -708,7 +747,7 @@ private struct ViewerScroll: Equatable {
                     AnyView(Group {
                         if let tools { actionBar(tools, revision, vertical: vertical) }
                     })
-                }, document: document, sidebar: $sidebar,
+                }, properties: properties, editingProperties: editingProperties || inspector != nil, document: document, sidebar: $sidebar,
                 navigationPanel: { AnyView(navigationPanel(revision, compact: $0)) }
             ))
             .overlay { if model.operation { ProgressView() } }
@@ -971,7 +1010,7 @@ private struct ViewerScroll: Equatable {
             choose(selected ? .scroll : .select)
             if !selected {
                 markupTool = style
-                if !model.selection.isEmpty { model.mark(style) }
+                if !model.selection.isEmpty { model.mark(style, color: markupColors[style]) }
             }
         } label: {
             Label(title, systemImage: icon)
@@ -985,14 +1024,14 @@ private struct ViewerScroll: Equatable {
 
     private var penSettings: some View {
         Menu("Pen Settings", systemImage: "slider.horizontal.3") {
-            Picker("Width", selection: $penWidth) {
+            Picker("Width", selection: styleBinding(.ink).width) {
                 ForEach([1, 2, 3, 5, 8], id: \.self) { width in
                     Text(verbatim: "\(width) pt").tag(CGFloat(width))
                 }
             }
-            Button("Red") { penColor = .red }
-            Button("Blue") { penColor = PDFInkColor(red: 0, green: 0.35, blue: 0.9) }
-            Button("Black") { penColor = PDFInkColor(red: 0, green: 0, blue: 0) }
+            Button("Red") { styles[.ink, default: ViewerToolStyle()].color = .red }
+            Button("Blue") { styles[.ink, default: ViewerToolStyle()].color = PDFInkColor(red: 0, green: 0.35, blue: 0.9) }
+            Button("Black") { styles[.ink, default: ViewerToolStyle()].color = PDFInkColor(red: 0, green: 0, blue: 0) }
         }.help("Pen Settings")
     }
 
@@ -1019,12 +1058,12 @@ private struct ViewerScroll: Equatable {
                 markupButton(.squiggly, "Squiggly", "waveform.path")
                 markupButton(.strikeOut, "Strikeout", "strikethrough")
                 if let markupTool, !model.selection.isEmpty {
-                    Button("Apply Markup to Selection", systemImage: "checkmark") { model.mark(markupTool) }
+                    Button("Apply Markup to Selection", systemImage: "checkmark") { model.mark(markupTool, color: markupColors[markupTool]) }
                 }
             }
             toolButton(.ink)
             toolButton(.eraser)
-            penSettings
+            if workspace == nil { penSettings }
             toolButton(.freeText)
             Menu("Shapes", systemImage: "square.on.circle") {
                 ForEach([ViewerTool.square, .ellipse, .line, .arrow, .polyline, .polygon], id: \.self) { item in
@@ -1100,7 +1139,7 @@ private struct ViewerScroll: Equatable {
             case .edit:
                 if revision.canEditPages {
                     Button {
-                        showCorrections = true
+                        inspector = PageInspector(kind: .corrections, page: model.displayPage, id: revision.id)
                     } label: {
                         Label("Edit body text", systemImage: "character.cursor.ibeam")
                     }
@@ -1111,12 +1150,12 @@ private struct ViewerScroll: Equatable {
                             .disabled(model.selection.isEmpty)
                     }
                     Button {
-                        showObjects = true
+                        inspector = PageInspector(kind: .objects, page: model.displayPage, id: revision.id)
                     } label: {
                         Label("Move page objects", systemImage: "arrow.up.and.down.and.arrow.left.and.right")
                     }
                     Button {
-                        showImages = true
+                        inspector = PageInspector(kind: .images, page: model.displayPage, id: revision.id)
                     } label: {
                         Label("Edit page images", systemImage: "photo")
                     }
@@ -1423,7 +1462,8 @@ private struct ViewerScroll: Equatable {
                                         let page = offset + 1
                                         ViewerPage(
                                             model: model, revision: revision, page: page, width: width, tool: tool, scope: scope,
-                                            penWidth: penWidth, penColor: penColor,
+                                            penWidth: styles[tool]?.width ?? 2, penColor: styles[tool]?.color ?? tool.defaultColor,
+                                            eraseTolerance: eraseTolerance,
                                             spoken: speech?.highlight?.page == page ? speech?.highlight?.regions ?? [] : []
                                         )
                                     }
@@ -1614,7 +1654,7 @@ private struct ViewerScroll: Equatable {
         }
     }
 
-    private struct AnnotationColorPicker: View {
+    struct AnnotationColorPicker: View {
         let title: LocalizedStringKey
         @Environment(\.self) private var environment
         let initial: PDFInkColor
@@ -1839,20 +1879,20 @@ private struct ViewerScroll: Equatable {
                            model.draft.utf8.count > 1024)
             } else if let (page, box) = model.textBox, let revision = model.current,
                       revision.sizes.indices.contains(page - 1) {
-                ViewerTextBox(model: model, page: page, box: box, size: revision.sizes[page - 1], close: closeNote)
+                ViewerTextBox(model: model, page: page, box: box, size: revision.sizes[page - 1], close: closeNote, style: styleBinding(.freeText))
             } else if let (page, point) = model.note {
                 Text("Note").font(.headline)
                 iconPicker(.note)
                 TextEditor(text: $model.draft).frame(minHeight: 100)
                 Button("Add") {
-                    var edit = PDFEdit(page: page, action: .note(at: point, text: model.draft, color: .yellow))
+                    var edit = PDFEdit(page: page, action: .note(at: point, text: model.draft, color: styles[.note]?.color ?? .yellow))
                     edit.noteIcon = noteIcon
                     model.edit([edit])
                     closeNote()
                 }.disabled(model.draft.isEmpty)
             }
             Button("Close") { closeNote() }
-        }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: usesReviewPanel ? nil : (model.textBox == nil ? 260 : 460))
+        }.padding().frame(minWidth: 280, idealWidth: 420, idealHeight: usesReviewPanel || editingProperties ? nil : (model.textBox == nil ? 260 : 460))
     }
 }
 
@@ -1862,10 +1902,7 @@ private struct ViewerTextBox: View {
     let box: CGRect
     let size: CGSize
     let close: () -> Void
-    @State private var fontSize = 12
-    @State private var angle = 0
-    @State private var highlight = false
-    @State private var colored = false
+    @Binding var style: ViewerToolStyle
     @State private var callout = false
     @State private var dashed = false
     @State private var closed = false
@@ -1887,14 +1924,12 @@ private struct ViewerTextBox: View {
         @Bindable var model = model
         Text("Text box").font(.headline)
         TextEditor(text: $model.draft).frame(minHeight: 72)
-        Stepper("Size \(fontSize) pt", value: $fontSize, in: 4...144)
-        Picker("Rotation", selection: $angle) {
+        Stepper("Size \(style.fontSize) pt", value: $style.fontSize, in: 4...144)
+        Picker("Rotation", selection: $style.rotation) {
             ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
         }.pickerStyle(.segmented)
-        HStack {
-            Toggle("Red text", isOn: $colored)
-            Toggle("Yellow background", isOn: $highlight)
-        }
+        PDFViewer.AnnotationColorPicker(title: "Color", initial: ViewerTool.freeText.defaultColor, draft: $style.color)
+        Toggle("Yellow background", isOn: $style.highlight)
         Toggle("Callout", isOn: $callout).disabled(leader.isEmpty)
         if callout {
             HStack {
@@ -1904,12 +1939,12 @@ private struct ViewerTextBox: View {
         }
         Button("Add") {
             do {
-                let ink = colored ? PDFInkColor.red : .init(red: 0, green: 0, blue: 0)
-                let style = try PDFTextBoxStyle(size: CGFloat(fontSize), rotation: angle, ink: .init(ink),
-                    paper: highlight ? .init(.yellow, alpha: 0.35) : nil,
+                let ink = style.color ?? ViewerTool.freeText.defaultColor
+                let textStyle = try PDFTextBoxStyle(size: CGFloat(style.fontSize), rotation: style.rotation, ink: .init(ink),
+                    paper: style.highlight ? .init(.yellow, alpha: 0.35) : nil,
                     points: callout ? leader : [], ending: closed ? .closed : .open,
                     dash: callout && dashed ? [4, 3] : [])
-                model.edit([.init(page: page, action: .styledText(in: box, text: model.draft, style: style))])
+                model.edit([.init(page: page, action: .styledText(in: box, text: model.draft, style: textStyle))])
                 close()
             } catch {
                 close()
@@ -2082,7 +2117,7 @@ private struct ViewerObjectMove: View {
     let model: ViewerModel
     let editor: PDFEditingDocument
     let page: Int
-    @Environment(\.dismiss) var dismiss
+    let dismiss: () -> Void
     @State private var items: [PDFPageObject]?
     @State private var selected = Set<Int>()
     @State private var filter = ""
@@ -2155,7 +2190,7 @@ private struct ViewerImages: View {
     let page: Int
     let revision: UUID
     let size: CGSize
-    @Environment(\.dismiss) var dismiss
+    let dismiss: () -> Void
     @State private var items: [PDFPageImage]?
     @State private var selected: PDFPageImage?
     @State private var x = 0.0
@@ -2244,7 +2279,7 @@ private struct ViewerCorrections: View {
     let model: ViewerModel
     let editor: PDFEditingDocument
     let page: Int
-    @Environment(\.dismiss) var dismiss
+    let dismiss: () -> Void
     @State private var items: [PDFBodyRun]?
     @State private var selected: PDFBodyRun?
     @State private var edits = [Int: String]()

@@ -527,11 +527,11 @@ struct ViewerRevision: Sendable {
         change(damage: .annotations(pages)) { editor, id in try await editor.apply(commands, expected: id) }
     }
 
-    func mark(_ style: PDFMarkupStyle) {
+    func mark(_ style: PDFMarkupStyle, color: PDFInkColor?) {
         edit(
             selection.map {
                 PDFEdit(
-                    page: $0.page, action: .markup(style, quads: $0.quads, color: style == .highlight ? .yellow : .red))
+                    page: $0.page, action: .markup(style, quads: $0.quads, color: color ?? style.defaultColor))
             })
     }
 

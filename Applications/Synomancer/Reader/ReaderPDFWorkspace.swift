@@ -10,14 +10,14 @@ struct ReaderPDFWorkspace: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            documentToolbar.frame(height: 54)
+            documentToolbar.frame(height: 54).disabled(content.editingProperties)
             Divider()
             #if os(macOS)
             readingArea
                 .padding(toolbarPosition.edge, content.selected == nil ? 0 : ReaderPDFToolbarPosition.thickness)
-                .overlay { if content.selected != nil { documentModeToolbar } }
+                .overlay { if content.selected != nil { documentModeToolbar.disabled(content.editingProperties) } }
             #else
-            if content.selected != nil { documentModeToolbar.frame(height: 44) }
+            if content.selected != nil { documentModeToolbar.frame(height: 44).disabled(content.editingProperties) }
             readingArea
             #endif
         }
@@ -25,22 +25,49 @@ struct ReaderPDFWorkspace: View {
 
     private var readingArea: some View {
         GeometryReader { proxy in
-            let compact = proxy.size.width < 650
-            HStack(spacing: 0) {
-                if content.sidebar.wrappedValue && !compact {
-                    content.navigationPanel(false).frame(width: 288)
+            let bottom = proxy.size.width < 650
+            let width: CGFloat = 320
+            let height = content.editingProperties
+                ? min(proxy.size.height, max(360, proxy.size.height * 0.65))
+                : min(260, proxy.size.height * 0.45)
+            let reserved = bottom || content.properties == nil ? 0 : width + 1
+            let compact = proxy.size.width - reserved < 650
+            let layout = bottom ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            layout {
+                pages(compact: compact, width: proxy.size.width - reserved)
+                    .disabled(content.editingProperties)
+                if let properties = content.properties {
                     Divider()
-                }
-                content.document
-            }
-            .overlay(alignment: .leading) {
-                if content.sidebar.wrappedValue && compact {
-                    ZStack(alignment: .leading) {
-                        Color.black.opacity(0.15).onTapGesture { content.sidebar.wrappedValue = false }
-                        content.navigationPanel(true)
-                            .frame(width: min(288, proxy.size.width))
-                            .background(.background)
+                    Group {
+                        if content.editingProperties && proxy.size.height < 360 {
+                            ScrollView { properties.frame(height: 480) }
+                        } else {
+                            properties
+                        }
                     }
+                    .frame(width: bottom ? nil : width, height: bottom ? height : nil)
+                    .frame(maxWidth: bottom ? .infinity : nil, maxHeight: bottom ? nil : .infinity, alignment: .top)
+                    .background(.background)
+                }
+            }
+        }
+    }
+
+    private func pages(compact: Bool, width: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            if content.sidebar.wrappedValue && !compact {
+                content.navigationPanel(false).frame(width: 288)
+                Divider()
+            }
+            content.document
+        }
+        .overlay(alignment: .leading) {
+            if content.sidebar.wrappedValue && compact {
+                ZStack(alignment: .leading) {
+                    Color.black.opacity(0.15).onTapGesture { content.sidebar.wrappedValue = false }
+                    content.navigationPanel(true)
+                        .frame(width: min(288, width))
+                        .background(.background)
                 }
             }
         }

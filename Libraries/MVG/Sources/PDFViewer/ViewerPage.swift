@@ -53,6 +53,8 @@ struct ViewerPage: View {
     let scope: UUID
     let penWidth: CGFloat
     let penColor: PDFInkColor
+    let eraseTolerance: CGFloat
+    private var tint: Color { Color(red: penColor.r, green: penColor.g, blue: penColor.b) }
     @State private var eraseTarget: PDFReadingAnnotation?
     var spoken: [CGRect] = []
     @Environment(\.displayScale) var displayScale
@@ -75,7 +77,7 @@ struct ViewerPage: View {
     private func finishShape() {
         let closed = tool == .polygon
         guard vertexTool, vertices.count >= (closed ? 3 : 2) else { return }
-        model.edit([.init(page: page, action: .polyline(points: vertices, closed: closed, width: 2, color: .red))])
+        model.edit([.init(page: page, action: .polyline(points: vertices, closed: closed, width: penWidth, color: penColor))])
         vertices = []
     }
 
@@ -179,15 +181,15 @@ struct ViewerPage: View {
                     p.addLines(points)
                     if let last = path.last, !points.isEmpty { p.addLine(to: last) }
                     if tool == .polygon && points.count >= 3 { p.closeSubpath() }
-                }.stroke(.red, lineWidth: factor * 2).allowsHitTesting(false)
+                }.stroke(tint, lineWidth: factor * penWidth).allowsHitTesting(false)
                 Path { p in
                     for point in points {
                         p.addEllipse(in: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6))
                     }
-                }.fill(.red).allowsHitTesting(false)
+                }.fill(tint).allowsHitTesting(false)
             } else if tool == .ink, path.count > 1 {
                 ViewerInkOverlay(points: path, width: factor * penWidth,
-                                 color: Color(red: penColor.r, green: penColor.g, blue: penColor.b))
+                                 color: tint)
             } else if tool != .eraser, let a = path.first, let b = path.last {
                 Path { p in
                     let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
@@ -197,12 +199,12 @@ struct ViewerPage: View {
                     case .line, .arrow:
                         p.addLines([a, b])
                         if tool == .arrow {
-                            let wings = arrowWings(from: a, to: b, width: 2 * factor)
+                            let wings = arrowWings(from: a, to: b, width: penWidth * factor)
                             if wings.count == 2 { p.addLines([wings[0], b, wings[1]]) }
                         }
                     default: p.addLines(path)
                     }
-                }.stroke(.red, style: StrokeStyle(lineWidth: factor * 2, lineCap: .round, lineJoin: .round))
+                }.stroke(tint, style: StrokeStyle(lineWidth: factor * penWidth, lineCap: .round, lineJoin: .round))
                     .allowsHitTesting(false)
             }
             if tool == .scroll {
@@ -249,7 +251,7 @@ struct ViewerPage: View {
                     }
                 case .eraser:
                     eraseTarget = annotations.last {
-                        $0.kind == "Ink" && $0.supportsEditing && $0.bounds.contains(local(v.location))
+                        $0.kind == "Ink" && $0.supportsEditing && $0.bounds.insetBy(dx: -eraseTolerance, dy: -eraseTolerance).contains(local(v.location))
                     }
                 case .ink:
                     if path.count > 1 {
@@ -264,7 +266,7 @@ struct ViewerPage: View {
                     let a = local(v.startLocation), b = local(v.location)
                     guard hypot(b.x - a.x, b.y - a.y) >= 2 else { return }
                     model.edit([.init(page: page, action: .line(from: a, to: b, arrow: tool == .arrow,
-                                                                width: 2, color: .red))])
+                                                                width: penWidth, color: penColor))])
                 case .square, .ellipse, .freeText, .link:
                     let a = local(v.startLocation)
                     let b = local(v.location)
@@ -284,7 +286,7 @@ struct ViewerPage: View {
                         model.textBox = (page, box)
                     } else if !box.isEmpty {
                         let action: PDFPageEdit = tool == .ellipse
-                            ? .ellipse(box, width: 2, color: .red) : .square(box, width: 2, color: .red)
+                            ? .ellipse(box, width: penWidth, color: penColor) : .square(box, width: penWidth, color: penColor)
                         model.edit([.init(page: page, action: action)])
                     }
                 case .note:
