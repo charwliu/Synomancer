@@ -239,7 +239,15 @@ struct WidgetInfo {
         let choice = type == "Ch" ? try? PDFChoiceField(flags: flags, owner: owner) : nil
         if let choice { value = choice.values.first }
         let names = chain.reversed().compactMap { string($0, "T") }
-        let locked = chain.contains { has($0, "A") || has($0, "AA") }
+        let locked = chain.contains { node in
+            if has(node, "AA") { return true }
+            guard has(node, "A") else { return false }
+            guard node == item, type == "Btn", bits & 65536 != 0,
+                  let action = dict(node, "A"), !has(action, "Next"),
+                  let value = try? PDFLinkAction.read(node, base: nil),
+                  (try? value.encodedAction()) != nil else { return true }
+            return false
+        }
         let annotationFlags = try has(item, "F") ? integer(item, "F") : 0
         metadataReadOnly = locked || flags & 1 != 0 || annotationFlags & 0x2c3 != 0
         field = .init(name: names.joined(separator: "."), type: type, value: value,

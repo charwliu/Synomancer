@@ -24,6 +24,8 @@ extension Notification.Name {
 }
 
 @MainActor @objc public protocol PDFViewDelegate: NSObjectProtocol {
+    @objc(PDFViewOpenPDF:forRemoteGoToAction:)
+    optional func pdfViewOpenPDF(_ sender: PDFView, forRemoteGoToAction action: PDFActionRemoteGoTo)
     @objc optional func pdfViewWillClick(onLink sender: PDFView, with url: URL)
 }
 
@@ -520,6 +522,10 @@ private final class PDFScroller: UIScrollView {
     open func perform(_ action: PDFAction) {
         if let target = action as? PDFActionGoTo { go(to: target.destination) }
         if let url = (action as? PDFActionURL)?.url { delegate?.pdfViewWillClick?(onLink: self, with: url) }
+        if let remote = action as? PDFActionRemoteGoTo {
+            delegate?.pdfViewOpenPDF?(self, forRemoteGoToAction: remote)
+            return
+        }
         guard let named = action as? PDFActionNamed else { return }
         switch named.name {
         case .firstPage: goToFirstPage(nil)
@@ -539,7 +545,8 @@ private final class PDFScroller: UIScrollView {
     private func activate(at location: CGPoint, clicks: Int) {
         guard !isInMarkupMode, let page = page(for: location, nearest: false) else { return }
         let point = convert(location, to: page)
-        if let annotation = page.annotation(at: point), annotation.type == "Link",
+        if let annotation = page.annotation(at: point),
+           annotation.type == "Link" || (annotation.type == "Widget" && annotation.action is PDFActionRemoteGoTo),
            annotation.shouldDisplay, let action = annotation.action {
             perform(action)
         } else if document?.allowsCopying == true {

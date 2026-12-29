@@ -237,6 +237,8 @@ public enum PDFAnnotationAppearance: Sendable, Equatable {
 
 #### 命名动作
 
+链接、目录和直接按钮支持 `PDFActionResetForm()` 与 `PDFActionRemoteGoTo(pageIndex:at:fileURL:)`。仅保存动作数据，读取和显示均不会打开外部文件或清空表单。显式调用 PDFView.perform 或点击远程链接会通知 pdfViewOpenPDF(_:forRemoteGoToAction:) 代理，由宿主决定是否打开。重置动作区分缺省字段、空数组和排除列表。只允许编辑无动作链、使用字段名称的直接重置按钮，附加动作、脚本、签名和计算字段保留原保护规则。远程跳转支持文件路径和显式 XYZ 目标，页码从零开始。兼容属性 `point` 使用 CGPoint，`PDFPageEdit.actionLink(in:action:)` 使用 Rect2D 与 Point2D。显式相对文件 URL 以相对路径写入，重开时需提供源 PDF 的 URL 才能解析。绝对路径在自研客户端保留，系统 PDFKit 可能无法打开。未识别的原始目标随未修改的对象保留。
+
 `PDFAnnotation.action` 和 `PDFOutline.action` 可以读写 `PDFActionNamed(name:)`，名称类型为 `PDFActionNamedName`。支持 SDK 的 11 个有效名称，`.none` 不可作为有效目标保存。新增 `PDFPageEdit.namedLink(in:name:)` 接受可见页坐标的 `GraphicsCore.Rect2D`。链接的原始动作未变时保留原字典，改目标时用新动作替换整个字典。读取、复制及重开都不会执行动作或跟随 `/Next`。轻量 `PDFReadingLink` 仍仅表示页码或网页，交互层自行决定允许的命令。
 
 固定客户端分别用 PDFCore 和系统 PDFKit 写链接、互读验证。当前本机系统写出样例时未保留新建的目录树，因此目录用 PDFCore 写出并由双方重开核对。qpdf 检查替换目标后没有沿用原动作链。
@@ -303,7 +305,7 @@ func addCallout(to page: PDFPage) throws {
 | --- | --- | --- |
 | 1 | 建立接口清单和对照用例 | 以各平台 SDK 导入 Swift 后可见的公开声明为基准，逐项记录可用版本、签名、项目模块、编译结果和行为用例。先覆盖宿主和现有客户端调用，再补齐其余公开声明。未测试项保持未核验。 |
 | 2 | 文档、页面、选择与搜索 | `PDFDocument.copy()`、`findString(_:withOptions:)`、`PDFPage.selection(for:)` 和 `PDFSelection.numberOfTextRanges(on:)` 抽查可编译。已核验异步单词和多词查找、反向逐页通知、代理交付和取消。其余代理回调仍需单独核验。 |
-| 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。已接入阅读器常用批注键的读写。已验证 `PDFActionNamed` 链接和目录。已支持 `PDFAppearanceCharacteristics`。继续补 `PDFActionRemoteGoTo`、`PDFActionResetForm`。用保存重开核对可观察属性和链接目标。 |
+| 3 | 批注、表单、目录与动作 | `PDFAnnotation.copy()` 已可编译。已接入阅读器常用批注键的读写。已验证 `PDFActionNamed` 链接和目录。已支持 `PDFAppearanceCharacteristics`。已验证 `PDFActionRemoteGoTo`、`PDFActionResetForm` 的保存重开。 |
 | 4 | 视图与代理 | 已提供顶层原生 `PDFView(frame:)`、`PDFThumbnailView`、链接代理和页面覆盖视图。继续补代理其余回调及阅读器专用交互。 |
 | 5 | 收齐其余公开接口 | 按清单补齐写入选项、权限、通知、常量、类型别名和其余平台特有声明。核查系统可用、已弃用及明确不可用的区别。签名和表单仅按 SDK 对外公开的调用约定验收。 |
 

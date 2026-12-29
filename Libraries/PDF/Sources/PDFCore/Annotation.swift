@@ -1590,7 +1590,9 @@ extension PDFPage {
                 mark.textDirty = false
                 mark.supportsRedraw = has(item, "SynomancerTextStyle")
             }
-            if kind == "Link", let document {
+            let buttonAction = kind == "Widget" && dict(item, "A").flatMap { name($0, "S") }
+                .map { ["ResetForm", "GoToR"].contains($0) } == true
+            if kind == "Link" || buttonAction, let document {
                 try mark.navigation.load(reader.target(item), from: item, in: document)
             }
             mark.defaultAppearance = PDFCore.string(item, "DA", limit: 4096)
@@ -1711,7 +1713,17 @@ extension PDFPage {
             if mark.originalMarkup != nil, mark.type == "Redact" {
                 throw PDFUnsupported("use permanent redaction for content removal")
             }
-            let metadata = try mark.metadataChanges()
+            var metadata = try mark.metadataChanges()
+            if mark.type == "Widget" {
+                let action = try mark.action?.linkAction()
+                if action.map(NavigationValue.extra) != mark.navigation.original {
+                    if let action {
+                        guard mark.widgetControlType == .pushButtonControl else { throw PDFUnsupported("widget action") }
+                        metadata.fields["A"] = try Data(action.encodedAction().utf8)
+                    }
+                    else { metadata.removing.insert("A") }
+                }
+            }
             if mark.storedPen != nil, mark.type != "Ink" { throw PDFUnsupported("pen subtype") }
             if mark.underlineStyle != nil, mark.type != "Squiggly" { throw PDFUnsupported("wave subtype") }
             let changedPoints = mark.quadrilateralPoints != mark.originalPoints
@@ -1734,10 +1746,17 @@ extension PDFPage {
                 let box = mark.bounds.applying(try reader.geometry(index + 1).userToPage)
                 var edit: PDFEdit
                 switch target {
+                case .extra(let action):
+                    if let original {
+                        edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box, to: nil))
+                        if changed { edit.linkPatch.replacementAction = try action.encodedAction() }
+                    } else {
+                        edit = PDFEdit(page: index + 1, action: .actionLink(in: try GraphicsCG.rect(box), action: action))
+                    }
                 case .named(let name):
                     if let original {
                         edit = PDFEdit(page: index + 1, action: .reshapeLink(index: original.index, in: box, to: nil))
-                        if changed { edit.linkPatch.namedAction = name }
+                        if changed { edit.linkPatch.replacementAction = try name.encodedAction() }
                     } else {
                         edit = PDFEdit(page: index + 1, action: .namedLink(in: try GraphicsCG.rect(box), name: name))
                     }
@@ -1777,7 +1796,7 @@ extension PDFPage {
                 edits.append(edit)
                 continue
             }
-            guard mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
+            guard mark.type == "Widget" || mark.action == nil else { throw PDFUnsupported("action on non-link annotation") }
             if let original = mark.original {
                 // The imported artwork can be shared by several stamps. Rotate a
                 // cloned Form or tint through its alpha mask without flattening it.
@@ -1942,6 +1961,10 @@ extension PDFAnnotation {
     @discardableResult
     public func setValue(_ value: Any, forAnnotationKey key: PDFAnnotationKey) -> Bool {
         switch key {
+        case .action:
+            guard let target = value as? PDFAction,
+                  type == "Link" || (type == "Widget" && (try? target.linkAction()) != nil) else { return false }
+            action = target
         case .name:
             guard type != "Popup", let id = value as? String, (1...128).contains(id.utf8.count) else { return false }
             annotationName = id
@@ -2056,6 +2079,7 @@ extension PDFAnnotation {
 
     public func removeValue(forAnnotationKey key: PDFAnnotationKey) {
         switch key {
+        case .action: action = nil
         case .widgetAppearanceDictionary: widgetLook = nil
         case .name: annotationName = nil
         case .contents: contents = nil

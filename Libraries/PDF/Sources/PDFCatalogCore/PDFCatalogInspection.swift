@@ -5,6 +5,27 @@ import Foundation
 /// A form may depend on another field or carry a hidden signature without any
 /// widget on a page. Conversely, a widget may be missing from /Fields.
 public struct PDFCatalogInspection: Sendable {
+    // Direct reset buttons can be round-tripped without executing the action.
+    // Indirect field objects and chained actions remain protected.
+    package static func resetFields(_ a: CGPDFDictionaryRef) -> (fields: [String]?, included: Bool)? {
+        var flags = 0
+        if present(a, "Flags"), !CGPDFDictionaryGetInteger(a, "Flags", &flags) { return nil }
+        guard flags == 0 || flags == 1 else { return nil }
+        guard present(a, "Fields") else { return (nil, flags == 0) }
+        guard let items = array(a, "Fields"), CGPDFArrayGetCount(items) <= 4096 else { return nil }
+        var fields = [String]()
+        var remaining = 65536
+        for i in 0..<CGPDFArrayGetCount(items) {
+            var value: CGPDFStringRef?
+            guard CGPDFArrayGetString(items, i, &value), let value, CGPDFStringGetLength(value) <= 8194,
+                  let text = CGPDFStringCopyTextString(value) as String? else { return nil }
+            remaining -= text.utf8.count
+            guard remaining >= 0, !text.isEmpty, text.utf8.count <= 4096, !text.contains("\0") else { return nil }
+            fields.append(text)
+        }
+        return (fields, flags == 0)
+    }
+
     public private(set) var allowsEditing = false
     public private(set) var hasLibraryAnnotations = false
     public private(set) var linksOnly = false
@@ -138,7 +159,13 @@ private struct FormScan {
             return false
         }
         if present(field, "A") {
-            guard let direct = dictionary(field, "A"), try action(direct) else { return false }
+            guard let direct = dictionary(field, "A") else { return false }
+            if name(direct, "S") == "ResetForm" {
+                var bits = 0
+                guard calculation == nil, name(field, "Subtype") == "Widget", name(field, "FT") == "Btn",
+                      CGPDFDictionaryGetInteger(field, "Ff", &bits), bits & 65536 != 0,
+                      !present(direct, "Next"), PDFCatalogInspection.resetFields(direct) != nil else { return false }
+            } else if try !action(direct) { return false }
         }
         if calculation?.approved.contains(field) == true { return true }
         return try checkActions(field)

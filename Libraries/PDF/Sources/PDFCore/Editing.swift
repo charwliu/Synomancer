@@ -89,6 +89,7 @@ public enum PDFPageEdit: Sendable {
     case setChecked(index: Int, value: Bool)
     case setChoice(index: Int, indices: [Int])
     case link(in: CGRect, to: PDFReadingLink)
+    case actionLink(in: Rect2D, action: PDFLinkAction)
     case namedLink(in: Rect2D, name: PDFActionNamedName)
     case retarget(index: Int, to: PDFReadingLink)
     /// A nil target keeps the complete authored destination or action.
@@ -1130,6 +1131,9 @@ public actor PDFEditingDocument {
                 case .link(let box, let link):
                     let target = try link.destination(in: store, landing: edit.landing ?? linkLanding, zoom: edit.zoom)
                     entries.append(try edit.linkPatch.create(in: store, on: ref, box: box, geometry: PageGeometry(page), target: target))
+                case .actionLink(let box, let action):
+                    entries.append(try edit.linkPatch.create(in: store, on: ref, box: GraphicsCG.rect(box),
+                                                             geometry: PageGeometry(page), target: ("A", action.encodedAction())))
                 case .namedLink(let box, let name):
                     entries.append(try edit.linkPatch.create(in: store, on: ref, box: GraphicsCG.rect(box),
                                                              geometry: PageGeometry(page), target: ("A", name.encodedAction())))

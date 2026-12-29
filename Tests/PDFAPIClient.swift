@@ -524,6 +524,93 @@ import GraphicsCoreCG
         #endif
     }
 
+    static func checkFileActions(_ directory: URL, verify: Bool) throws {
+        let target = URL(fileURLWithPath: "target file.pdf", isDirectory: false, relativeTo: directory.absoluteURL)
+        let url = directory.appendingPathComponent("file-actions.pdf")
+        let point = CGPoint(x: 42.25, y: 77.5)
+        let reset = PDFActionResetForm()
+        precondition(reset.type == "ResetForm" && reset.fields == nil && reset.fieldsIncludedAreCleared)
+        reset.fields = ["Parent.Child", "金额"]
+        reset.fieldsIncludedAreCleared = false
+        let remote = PDFActionRemoteGoTo(pageIndex: 1, at: point, fileURL: target)
+        precondition(remote.type == "GoToR" && remote.url == target)
+        if !verify {
+            try fixture().write(to: target)
+            let doc = PDFDocument(data: fixture())!
+            let page = doc.page(at: 0)!
+            let root = PDFOutline()
+            for (i, action) in [reset, remote].enumerated() {
+                let mark = PDFAnnotation(bounds: CGRect(x: 20, y: 20 + 30 * i, width: 60, height: 20),
+                                         forType: .link, withProperties: nil)
+                mark.action = action
+                page.addAnnotation(mark)
+                let item = PDFOutline()
+                item.label = "Action \(i)"
+                item.action = action
+                root.insertChild(item, at: i)
+            }
+            doc.outlineRoot = root
+            #if REFERENCE_PDFKIT
+            precondition(doc.write(to: directory.appendingPathComponent("reset-reference.pdf")))
+            #else
+            let widget = PDFAnnotation(bounds: CGRect(x: 30, y: 90, width: 72, height: 24),
+                                       forType: .widget, withProperties: nil)
+            widget.widgetFieldType = .button
+            widget.widgetControlType = .pushButtonControl
+            widget.fieldName = "Clear"
+            precondition(widget.setValue(reset, forAnnotationKey: .action))
+            page.addAnnotation(widget)
+            try doc.serialized().write(to: url)
+            #endif
+            return
+        }
+        let saved = PDFDocument(url: url)!
+        let marks = saved.page(at: 0)!.annotations
+        let links = marks.filter { $0.type == "Link" }.sorted { $0.bounds.minY < $1.bounds.minY }
+        let clear = links[0].action as! PDFActionResetForm
+        precondition(clear.fields == reset.fields && !clear.fieldsIncludedAreCleared)
+        let jump = links[1].action as! PDFActionRemoteGoTo
+        precondition(jump.pageIndex == 1 && jump.point == point)
+        precondition(jump.url.path == target.path)
+        #if !REFERENCE_PDFKIT
+        for bad in ["/Next << /S /JavaScript /JS (ignored) >>", "/Fields [123]", "/Flags 2"] {
+            let protected = PDFDocument(data: fixture(entries: """
+                /Annots [<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /Rect [30 40 90 60]
+                /A << /S /ResetForm \(bad) >> >>]
+                """))!
+            precondition(!protected.allowsDocumentChanges)
+        }
+        let sdk = PDFDocument(url: directory.appendingPathComponent("reset-reference.pdf"))!
+        let source = sdk.page(at: 0)!.annotations.compactMap { $0.action as? PDFActionResetForm }.first!
+        precondition(source.fields == reset.fields && !source.fieldsIncludedAreCleared)
+        let button = marks.first { $0.fieldName == "Clear" }!
+        precondition((button.action as? PDFActionResetForm)?.fields == reset.fields)
+        let item = saved.outlineRoot!.child(at: 1)!
+        precondition((item.action as? PDFActionRemoteGoTo)?.point == point)
+        precondition(try! saved.serialized() == Data(contentsOf: url))
+        let clone = saved.copy() as! PDFDocument
+        (clone.page(at: 0)!.annotations.compactMap { $0.action as? PDFActionRemoteGoTo }.first!).pageIndex = 3
+        precondition(jump.pageIndex == 1)
+        jump.url = URL(string: "https://example.org/document.pdf")!
+        precondition((try? saved.serialized()) == nil)
+        jump.url = directory.appendingPathComponent("离线.pdf").absoluteURL
+        jump.pageIndex = 7
+        clear.fields = []
+        clear.fieldsIncludedAreCleared = true
+        button.removeValue(forAnnotationKey: .action)
+        item.action = clear
+        let edited = try saved.serialized()
+        try edited.write(to: directory.appendingPathComponent("file-actions-edit.pdf"))
+        let reopened = PDFDocument(data: edited)!
+        let changed = reopened.page(at: 0)!.annotations
+        let next = changed.compactMap { $0.action as? PDFActionRemoteGoTo }.first!
+        precondition(next.pageIndex == 7 && next.url == jump.url)
+        precondition(changed.first { $0.fieldName == "Clear" }!.action == nil)
+        let final = reopened.outlineRoot!.child(at: 1)!.action as! PDFActionResetForm
+        precondition(final.fields == [] && final.fieldsIncludedAreCleared)
+        #endif
+    }
+
     static func checkKeyAccess() {
         let box = CGRect(x: 30, y: 35, width: 100, height: 40)
         let note = PDFAnnotation(bounds: box, forType: .text, withProperties: nil)
@@ -2088,6 +2175,10 @@ import GraphicsCoreCG
         let output = URL(fileURLWithPath: args[1])
         if args.contains("--widget-appearance") {
             try! checkWidgetAppearance(output)
+            return
+        }
+        if args.contains("--file-actions") {
+            try! checkFileActions(output, verify: args.contains("--verify"))
             return
         }
         if args.contains("--find") {

@@ -290,6 +290,8 @@ extension PDFEditingDocument {
                 case .link(let link, let point, let zoom):
                     let (key, action) = try link.destination(in: store, landing: point, zoom: zoom)
                     node.patch[key] = Data(action.utf8)
+                case .extra(let action):
+                    node.patch["A"] = try Data(action.encodedAction().utf8)
                 case .named(let name):
                     node.patch["A"] = try Data(name.encodedAction().utf8)
                 case nil: break

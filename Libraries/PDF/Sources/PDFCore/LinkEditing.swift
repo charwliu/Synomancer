@@ -7,7 +7,7 @@ import PDFCatalogCore
 // original annotation. Unchanged fields retain their authored encoding.
 struct PDFLinkPatch: Sendable {
     var fields = [String: Data]()
-    var namedAction: PDFActionNamedName?
+    var replacementAction: String?
     var removeContents = false
     var preserveBounds = false
 }
@@ -90,9 +90,9 @@ extension PDFObjectStore {
             let bounds = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
             patch["Rect"] = Data("[\(bounds)]".utf8)
         }
-        if let name = changes.namedAction {
+        if let replacement = changes.replacementAction {
             kept.removeValue(forKey: "Dest")
-            patch["A"] = try Data(name.encodedAction().utf8)
+            patch["A"] = Data(replacement.utf8)
         } else if let target {
             let (key, action) = try target.destination(in: self, landing: landing, zoom: zoom)
             kept.removeValue(forKey: "Dest")

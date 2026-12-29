@@ -1,5 +1,8 @@
 import CoreGraphics
 import Foundation
+import PDFCatalogCore
+import GraphicsCoreCG
+import struct GraphicsCore.Point2D
 
 public final class PDFDestination: NSObject {
     public private(set) weak var page: PDFPage?
@@ -33,6 +36,106 @@ public final class PDFActionGoTo: PDFAction {
     public init(destination: PDFDestination) {
         self.destination = destination
         super.init("GoTo")
+    }
+}
+
+public final class PDFActionResetForm: PDFAction, NSCopying {
+    public var fields: [String]?
+    public var fieldsIncludedAreCleared = true
+
+    public init() { super.init("ResetForm") }
+
+    public func copy(with zone: NSZone? = nil) -> Any {
+        let result = PDFActionResetForm()
+        result.fields = fields
+        result.fieldsIncludedAreCleared = fieldsIncludedAreCleared
+        return result
+    }
+}
+
+public final class PDFActionRemoteGoTo: PDFAction, NSCopying {
+    public var pageIndex: Int
+    public var point: CGPoint
+    public var url: URL
+
+    public init(pageIndex: Int, at point: CGPoint, fileURL url: URL) {
+        self.pageIndex = pageIndex
+        self.point = point
+        self.url = url
+        super.init("GoToR")
+    }
+
+    public func copy(with zone: NSZone? = nil) -> Any {
+        PDFActionRemoteGoTo(pageIndex: pageIndex, at: point, fileURL: url)
+    }
+}
+
+/// Data only. Loading a document never opens a second file or clears a field.
+public enum PDFLinkAction: Equatable, Sendable {
+    case resetForm(fields: [String]?, included: Bool)
+    case remote(pageIndex: Int, point: Point2D, fileURL: URL)
+
+    static func read(_ item: Dict, base: URL?) throws -> Self? {
+        guard let a = dict(item, "A") else { return nil }
+        switch name(a, "S") {
+        case "ResetForm":
+            guard let reset = PDFCatalogInspection.resetFields(a) else { return nil }
+            return .resetForm(fields: reset.fields, included: reset.included)
+        case "GoToR":
+            let spec = dict(a, "F") ?? a
+            guard !has(spec, "FS"), !has(spec, "EF"),
+                  let path = string(spec, "UF", limit: 16386) ?? string(spec, "F", limit: 16386),
+                  !path.isEmpty, !path.contains("\0"), !path.contains("://"),
+                  let d = list(a, "D"), CGPDFArrayGetCount(d) == 5 else { return nil }
+            var index = 0
+            var mode: UnsafePointer<CChar>?
+            guard CGPDFArrayGetInteger(d, 0, &index), CGPDFArrayGetName(d, 1, &mode),
+                  let mode, String(cString: mode) == "XYZ" else { return nil }
+            let url: URL
+            if path.hasPrefix("/") {
+                url = URL(fileURLWithPath: path, isDirectory: false)
+            } else {
+                guard let base, base.isFileURL else { return nil }
+                url = base.deletingLastPathComponent().appendingPathComponent(path, isDirectory: false)
+            }
+            return try .remote(pageIndex: index, point: Point2D(x: number(d, 2), y: number(d, 3)), fileURL: url)
+        default: return nil
+        }
+    }
+
+    func encodedAction() throws -> String {
+        switch self {
+        case .resetForm(let fields, let included):
+            var body = "<< /S /ResetForm /Flags \(included ? 0 : 1)"
+            if let fields {
+                guard fields.count <= 4096, fields.allSatisfy({ !$0.isEmpty && !$0.contains("\0") && $0.utf8.count <= 4096 }),
+                      fields.reduce(0, { $0 + $1.utf8.count }) <= 65536 else { throw PDFUnsupported("reset fields") }
+                body += try " /Fields [" + fields.map(stringToken).joined(separator: " ") + "]"
+            }
+            return body + " >>"
+        case .remote(let page, let point, let url):
+            // Explicitly relative file URLs travel with the document.
+            let path = url.baseURL == nil ? url.path(percentEncoded: false) : url.relativePath
+            guard (0...Int(Int32.max)).contains(page), url.isFileURL, url.host?.isEmpty != false,
+                  url.query == nil, url.fragment == nil, !path.isEmpty, !path.contains("\0"), !path.contains("://"),
+                  path.utf8.count <= 8192 else { throw PDFUnsupported("remote destination") }
+            let unicode = try stringToken(path)
+            let file = "<" + path.utf8.map { String(format: "%02X", $0) }.joined() + ">"
+            let xy = try pointString(GraphicsCG.point(point))
+            return "<< /S /GoToR /F << /Type /Filespec /F \(file) /UF \(unicode) >> /D [\(page) /XYZ \(xy) 0] >>"
+        }
+    }
+}
+
+extension PDFAction {
+    func linkAction() throws -> PDFLinkAction {
+        if let reset = self as? PDFActionResetForm {
+            return .resetForm(fields: reset.fields, included: reset.fieldsIncludedAreCleared)
+        }
+        if let remote = self as? PDFActionRemoteGoTo {
+            return try .remote(pageIndex: remote.pageIndex, point: GraphicsCG.point(remote.point), fileURL: remote.url)
+        }
+        throw PDFUnsupported("unsupported widget action")
     }
 }
 
@@ -87,6 +190,7 @@ public final class PDFActionURL: PDFAction {
 enum NavigationValue: Equatable {
     case link(PDFReadingLink, point: CGPoint?, zoom: CGFloat)
     case named(PDFActionNamedName)
+    case extra(PDFLinkAction)
 }
 
 final class NavigationAction {
@@ -101,6 +205,8 @@ final class NavigationAction {
             action = PDFActionURL(copying: url)
         } else if let named = other.action as? PDFActionNamed {
             action = PDFActionNamed(name: named.name)
+        } else if let copyable = other.action as? NSCopying {
+            action = copyable.copy(with: nil) as? PDFAction
         }
     }
 
@@ -113,6 +219,20 @@ final class NavigationAction {
         if let name = PDFActionNamedName.read(dictionary) {
             action = PDFActionNamed(name: name)
             original = .named(name)
+            return
+        }
+        if let extra = try? PDFLinkAction.read(dictionary, base: document.documentURL),
+           (try? extra.encodedAction()) != nil {
+            switch extra {
+            case .resetForm(let fields, let included):
+                let reset = PDFActionResetForm()
+                reset.fields = fields
+                reset.fieldsIncludedAreCleared = included
+                action = reset
+            case .remote(let index, let point, let url):
+                action = try PDFActionRemoteGoTo(pageIndex: index, at: GraphicsCG.point(point), fileURL: url)
+            }
+            original = .extra(extra)
             return
         }
         guard let target else { return }
@@ -146,6 +266,9 @@ final class NavigationAction {
         if let named = action as? PDFActionNamed {
             guard named.name != .none else { throw PDFUnsupported("empty named action") }
             return .named(named.name)
+        }
+        if action is PDFActionResetForm || action is PDFActionRemoteGoTo {
+            return .extra(try action.linkAction())
         }
         guard let url = (action as? PDFActionURL)?.url, PDFReadingLink.allowed(url) else {
             throw PDFUnsupported("unsupported URL action")

@@ -40,6 +40,10 @@ extension Overlays: PDFPageOverlayViewProvider {}
 
 @MainActor private final class LinkListener: NSObject, PDFViewDelegate {
     var last: URL?
+    nonisolated func pdfViewOpenPDF(_ sender: PDFView, forRemoteGoToAction action: PDFActionRemoteGoTo) {
+        let url = action.url
+        MainActor.assumeIsolated { last = url }
+    }
     nonisolated func pdfViewWillClick(onLink sender: PDFView, with url: URL) {
         MainActor.assumeIsolated { last = url }
     }
@@ -171,6 +175,10 @@ extension Overlays: PDFPageOverlayViewProvider {}
         let url = URL(string: "https://example.org")!
         view.perform(PDFActionURL(url: url))
         precondition(listener.last == url)
+        let local = URL(fileURLWithPath: "/example/other.pdf")
+        let before = view.currentPage
+        view.perform(PDFActionRemoteGoTo(pageIndex: 3, at: .zero, fileURL: local))
+        precondition(listener.last == local && view.currentPage === before && view.document === doc)
         let active = doc.page(at: 3)!
         let square = PDFAnnotation(bounds: CGRect(x: 50, y: 45, width: 50, height: 20), forType: .square)
         square.color = .red

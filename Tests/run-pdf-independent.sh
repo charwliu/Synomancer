@@ -50,7 +50,7 @@ done
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderCitedPDFView.swift \
     Tests/PDFViewerSmoke.swift "${viewer[@]}" -lc++ -licucore -lz -o "$bin/PDFViewerSmoke"
-xcrun swiftc -parse-as-library -swift-version 6 -O Libraries/PDF/Sources/PDFCatalogCore/*.swift \
+xcrun swiftc -parse-as-library -swift-version 6 -O -package-name pdf Libraries/PDF/Sources/PDFCatalogCore/*.swift \
     Tests/PDFCatalogCheck.swift -o "$bin/PDFCatalogCheck"
 xcrun swiftc -parse-as-library -swift-version 6 -O -target "$(uname -m)-apple-macos14.0" \
     -I "$bin" "${flags[@]}" Applications/Synomancer/Reader/ReaderPDFRecognition.swift \
@@ -146,6 +146,31 @@ for edited in (False, True):
 PYTHON
 echo "Verified mutable widget appearance, rotation, captions and retained export states"
 echo "Verified asynchronous find notifications, cancellation and delegate delivery"
+for client in PDFKitReference PDFAPIClient; do
+    "$bin/$client" "$out" --file-actions
+done
+for client in PDFAPIClient PDFKitReference; do
+    "$bin/$client" "$out" --file-actions --verify
+done
+python3 - "$out" <<'PYTHON'
+import json, pathlib, subprocess, sys
+for edited in (False, True):
+    path = pathlib.Path(sys.argv[1]) / ("file-actions-edit.pdf" if edited else "file-actions.pdf")
+    objects = json.loads(subprocess.check_output(["qpdf", "--json", path]))["qpdf"][1]
+    doc = [o["value"] for o in objects.values() if isinstance(o.get("value"), dict)]
+    page = next(o for o in doc if o.get("/Type") == "/Page" and "/Annots" in o)
+    marks = [objects["obj:" + ref]["value"] for ref in page["/Annots"]]
+    actions = {m["/A"]["/S"]: m["/A"] for m in marks if m["/Subtype"] == "/Link"}
+    reset = actions["/ResetForm"]
+    assert reset["/Flags"] == (0 if edited else 1)
+    assert reset["/Fields"] == ([] if edited else ["u:Parent.Child", "u:金额"])
+    jump = actions["/GoToR"]
+    assert jump["/D"] == [7 if edited else 1, "/XYZ", 42.25, 77.5, 0]
+    assert jump["/F"]["/UF"].endswith("离线.pdf" if edited else "target file.pdf")
+    button = next(m for m in marks if m["/Subtype"] == "/Widget")
+    assert ("/A" in button) != edited
+PYTHON
+echo "Verified inert reset buttons, field exclusions and remote file destinations"
 for writer in PDFKitReference PDFAPIClient; do
     "$bin/$writer" "$out/named-$writer.pdf" --named
     "$bin/PDFAPIClient" "$out/named-$writer.pdf" --named --verify

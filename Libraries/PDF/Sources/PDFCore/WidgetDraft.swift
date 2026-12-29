@@ -162,7 +162,7 @@ struct WidgetDraft {
             let mark = pair.1
             guard let title = mark.fieldName, !title.isEmpty, title.utf8.count <= 1024,
                   !title.contains("."), !title.contains("\u{0}"), !names.contains(title),
-                  mark.action == nil, mark.bounds.width > 0, mark.bounds.height > 0,
+                  mark.bounds.width > 0, mark.bounds.height > 0,
                   mark.bounds.width < 1e6, mark.bounds.height < 1e6 else { throw PDFUnsupported("widget name or bounds") }
             groups[title, default: []].append(index)
         }
@@ -229,6 +229,12 @@ struct WidgetDraft {
                     var body = "<< /Type /Annot /Subtype /Widget /F \(mark.annotationFlags) /Rect [\(rect)] /P \(store.pages[page].token) \(binding)"
                     if let id = mark.annotationName { body += try " /NM " + stringToken(id) }
                     if let date = try mark.checkedDate() { body += " /M (\(snapshotDate(date)))" }
+                    if let action = mark.action {
+                        guard draft.type == .button, draft.control == .pushButtonControl else {
+                            throw PDFUnsupported("action on non-button widget")
+                        }
+                        body += try " /A " + action.linkAction().encodedAction()
+                    }
                     let appearance = try WidgetAppearance(mark.widgetLook, on: mark)
                     if !appearance.removed {
                         body += " /MK " + String(decoding: try appearance.encoded(), as: UTF8.self)
