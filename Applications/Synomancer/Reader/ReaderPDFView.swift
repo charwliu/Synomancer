@@ -1,16 +1,6 @@
 import EBookLayout
 import CoreTransferable
-import PDFKit
-import enum PDFKit.PDFDisplayMode
-import struct PDFCore.PDFRedactedCopy
-@_spi(PDFRendering) import struct PDFCore.PDFPagePreview
-import class PDFKit.PDFOutline
-import class PDFKit.PDFDestination
-import class PDFKit.PDFActionGoTo
-import class PDFKit.PDFDocument
-import class PDFKit.PDFPage
-import class PDFKit.PDFSelection
-import class PDFKit.PDFAnnotation
+@_spi(PDFRendering) import PDFCore
 #if canImport(PDFViewer)
 import PDFRenderer
 import PDFViewer
@@ -911,7 +901,6 @@ struct ReaderPDFView: View {
     @State private var savedPageLinkDestination: ReaderPDFPageContent.Link.Destination?
     @GestureState private var pageLinkDrag: (draftIndex: Int?, geometry: PageImageDrag)?
     @State private var pendingPageLinkBounds: CGRect?
-    @State private var redactionResolution = PDFRedactedCopy.Resolution.dpi300
     @State private var redactionStyle = ReaderPDFPageContent.Redaction.blackout
     @State private var redactionQuery = ""
     @State private var searchingRedaction = false
@@ -954,6 +943,7 @@ struct ReaderPDFView: View {
     @AppStorage("readerPDFSelectedSignatureID") private var selectedSignatureID = ""
     @State private var drawTool: ReaderPDFDrawingTool?
     @State private var drawColor: ReaderPDFMark.Color = .blue
+    @State private var redactionResolution = PDFRedactedCopy.Resolution.dpi300
     @State private var redacting = false
     @State private var erasingInk = false
     @State private var eraserSize: CGFloat = 10
@@ -4225,7 +4215,7 @@ struct ReaderPDFView: View {
     private var canFocusPageArrows: Bool { canUsePageArrows && pane?.isReading != false }
 
     private func handlePageKey(_ right: Bool, repeating: Bool) {
-        pdfView.pageBuffer.pageKey(right, repeating: repeating, turn: turnWithArrow)
+        pdfView.pageKey(right, repeating: repeating, turn: turnWithArrow)
     }
     #endif
 
@@ -14056,10 +14046,10 @@ private struct ReaderPDFPlatformView: NSViewRepresentable {
                ReaderPDFOverlayRegion.Region.contains(event.locationInWindow, in: content) { return false }
             if event.momentumPhase.isEmpty { pane?.activate() }
             guard pane?.isReading != false, !event.modifierFlags.contains(.command) else { return false }
-            if view.pageBuffer.ignoresScrollMomentum(event) { return true }
+            if view.ignoresScrollMomentum(event) { return true }
             guard event.scrollingDeltaY != 0 || event.scrollingDeltaX != 0 else { return false }
             didNavigate?(true)
-            return false // PDFKit handles the original wheel event.
+            return false // Let the native view handle the original wheel event.
         }
 
         private func receive(_ event: NSEvent) {

@@ -16,24 +16,9 @@ import CoreText
 import Darwin
 import Foundation
 import ImageIO
-import PDFKit
-import enum PDFKit.PDFDisplayMode
 @_spi(PDFRendering) import PDFCore
-import class PDFKit.PDFDocument
-import class PDFKit.PDFPage
-import class PDFKit.PDFSelection
-import class PDFKit.PDFAnnotation
-import class PDFKit.PDFBorder
-import enum PDFKit.PDFWidgetCellState
-import enum PDFKit.PDFLineStyle
-import enum PDFKit.PDFTextAnnotationIconType
-import class PDFKit.PDFOutline
-import class PDFKit.PDFDestination
-import class PDFKit.PDFActionGoTo
-import class PDFKit.PDFActionURL
-import struct PDFKit.PDFAnnotationKey
-import struct PDFKit.PDFAnnotationSubtype
-import enum PDFKit.PDFDisplayBox
+import class PDFRenderer.PDFMetalDocument
+import PDFViewer
 import SQLite3
 import SwiftUI
 import Synchronization
@@ -112,6 +97,7 @@ struct ReaderLibraryTests {
     private static let catalogCrashAccount = "crash-test:catalog"
 
     static func main() async throws {
+        PDFMetalDocument.installPageDrawing()
         if CommandLine.arguments.dropFirst().first == "--virtual-cover" {
             guard CommandLine.arguments.count == 4, ["virtual", "original"].contains(CommandLine.arguments[2]) else {
                 throw ReaderFailure.invalidFormat
@@ -4135,7 +4121,7 @@ struct ReaderLibraryTests {
             objects[7] = invalid
             let damaged = PDFDocument(data: makeClassicPDF(objects))!
             let selection = damaged.selectionForEntireDocument!
-            precondition(PDFTaggedSelection.text(for: selection, joining: { $1 += $0 }) == nil)
+            precondition(PDFTaggedSelection.content(for: selection, joining: { $1 += $0 })?.text == nil)
             let fallback = ReaderPDFTranslation.text(for: selection)
             precondition(fallback.contains("Read the caption") && fallback.contains("The author placed the")
                          && fallback.contains("continuation on another page."))
@@ -4178,7 +4164,7 @@ struct ReaderLibraryTests {
         let formDocument = PDFDocument(data: makeClassicPDF(formObjects))!
         let formSelection = formDocument.selectionForEntireDocument!
         let formText = "The author watched boats enter the harbour.\nRead the caption separately."
-        precondition(PDFTaggedSelection.text(for: formSelection, joining: ReaderTranslationText.append) == formText)
+        precondition(PDFTaggedSelection.content(for: formSelection, joining: ReaderTranslationText.append)?.text == formText)
         precondition(ReaderPDFTranslation.text(for: formSelection) == formText)
         let formPage = formDocument.page(at: 0)!
         let formSource = formPage.string! as NSString
@@ -4225,7 +4211,7 @@ struct ReaderLibraryTests {
         formObjects[6] = formOrder.replacingOccurrences(of: "/Stm 12 0 R", with: "/Stm 13 0 R")
         let unresolvedDocument = PDFDocument(data: makeClassicPDF(formObjects))!
         let unresolved = unresolvedDocument.selectionForEntireDocument!
-        precondition(PDFTaggedSelection.text(for: unresolved, joining: ReaderTranslationText.append) == nil)
+        precondition(PDFTaggedSelection.content(for: unresolved, joining: ReaderTranslationText.append)?.text == nil)
         precondition(ReaderPDFTranslation.text(for: unresolved).contains("The author watched"))
         print("Tagged PDF followed nested Form XObjects, inherited form tags and distinct stream-local MCIDs through excerpt and citation recovery")
 
@@ -4343,7 +4329,7 @@ struct ReaderLibraryTests {
         view.setReadingViewportActive(true)
         view.restoreReadingPage(third, canProceed: {
             permissionChecks += 1
-            // Move focus after PDFKit starts displaying the target and before it confirms the jump.
+            // Move focus after the viewer starts displaying the target and before it confirms the jump.
             if permissionChecks == 2 {
                 canProceed = false
                 view.setReadingViewportActive(false)
@@ -4614,7 +4600,7 @@ struct ReaderLibraryTests {
         guard let page = view.readingFocusPage,
               let speech = ReaderPDFSpeech(document: document, recognition: [:], selection: nil,
                                            origin: .page(document.index(for: page))) else {
-            preconditionFailure("The PDFKit viewport did not supply a current page")
+            preconditionFailure("The PDF viewport did not supply a current page")
         }
         let firstPassage = try speech.segment(after: speech.stream().position)
         precondition(firstPassage?.text == phrase)
@@ -4831,7 +4817,7 @@ struct ReaderLibraryTests {
         view.scrollReadingLine(down: false) { moves += 1 }
         let above = try expect(view.positionScrollMetrics).fraction
         // Delivery is frame-coalesced. Wait for the actual post-scroll hit test,
-        // including any layout change PDFKit makes during the first frame.
+        // including any layout change the viewer makes during the first frame.
         let deadline = ContinuousClock.now.advanced(by: .seconds(1))
         while refreshedPoint != view.convert(pointer, to: page) || refreshedPoint == beforeScroll {
             guard ContinuousClock.now < deadline else { break }
@@ -5476,7 +5462,7 @@ struct ReaderLibraryTests {
         precondition(ink.shouldDisplay && vertices.allSatisfy(\.shouldDisplay) && !view.hasSurfaceAnnotations)
         view.previewAnnotationMove(ink, offset: CGSize(width: 1, height: 1))
         guard let surface = hostDocument.subviews.first(where: { !previousSubviews.contains(ObjectIdentifier($0)) }) else {
-            preconditionFailure("Vector annotations must scroll inside the PDFKit document view")
+            preconditionFailure("Vector annotations must scroll inside the document view")
         }
         precondition(view.screenAnnotations(on: page).contains(ink))
         view.updateAnnotationSurface(redraw: false)
@@ -6694,7 +6680,7 @@ struct ReaderLibraryTests {
         }
         for (mark, fixture) in zip(marks, fixtures) {
             let annotation = rendered[mark.id]!
-            precondition(annotation.shouldDisplay && !view.hasSurfaceAnnotations, "Expected PDFKit ownership for \(mark.kind)")
+            precondition(annotation.shouldDisplay && !view.hasSurfaceAnnotations, "Expected page ownership for \(mark.kind)")
             precondition(hit(fixture.hit)?.id == mark.id, "Could not click \(mark.kind)")
         }
         // Moving screen ownership must preserve hit testing and the PDF's
@@ -7608,7 +7594,7 @@ struct ReaderLibraryTests {
             let original = before.page(at: pageIndex)!
             view.go(toReaderPage: original)
             view.layoutSubtreeIfNeeded()
-            // PDFKit may update visiblePages on a later run loop turn after navigation.
+            // The viewer may update visiblePages on a later run loop turn after navigation.
             for _ in 0..<100 where !view.isReadingPageVisible(original) {
                 try await Task.sleep(for: .milliseconds(10))
             }

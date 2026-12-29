@@ -1,5 +1,6 @@
 #if os(iOS)
-import PDFKit
+import PDFCore
+import PDFViewer
 import SwiftUI
 import UniformTypeIdentifiers
 

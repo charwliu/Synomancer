@@ -1,6 +1,7 @@
 #if os(macOS)
 import AppKit
-import PDFKit
+import PDFCore
+import PDFViewer
 @_spi(PDFRendering) import struct PDFCore.PDFPagePreview
 import SwiftUI
 

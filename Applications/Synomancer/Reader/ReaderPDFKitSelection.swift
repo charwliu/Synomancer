@@ -1,21 +1,5 @@
 import Foundation
-#if READER_LIBRARY_TESTS
-import PDFKit
-#else
 @_spi(PDFRendering) import PDFCore
-#endif
-
-#if READER_LIBRARY_TESTS
-// Only the comparison client still builds the old system viewer.
-extension PDFSelection: ReaderBodySelection {}
-extension PDFPage: ReaderBodyPage {
-    func editingBounds(of selection: PDFSelection) -> CGRect { selection.bounds(for: self) }
-
-    func editingColumns() -> [[[ReaderPDFTranslation.Line]]] {
-        ReaderPDFTranslation.searchColumns(on: self, keepsWrappedSpanningRows: true)
-    }
-}
-#endif
 
 extension ReaderAIPDFCitation {
     struct ViewportTarget {

@@ -1,9 +1,5 @@
 import Foundation
-#if READER_LIBRARY_TESTS
-import PDFKit
-#else
 @_spi(PDFRendering) import PDFCore
-#endif
 import SwiftText
 import SwiftTextPDF
 
@@ -160,7 +156,6 @@ final class ReaderPDFSpeech {
         self.lastPage = self.selection?.pages.map(document.index(for:)).max() ?? document.pageCount - 1
     }
 
-    #if !READER_LIBRARY_TESTS
     /// Live edits and embedded OCR belong to the viewer revision, not the
     /// original file. Keep extraction and segmentation off the main actor.
     static func stream(for document: PDFReadingDocument, page: Int, selection: [PDFTextFragment]?,
@@ -168,7 +163,6 @@ final class ReaderPDFSpeech {
         try ReaderPDFNarration(document: document, page: page, selection: selection,
                                wholeParagraphs: wholeParagraphs).stream()
     }
-    #endif
 
     func stream() -> SpeechReadingStream {
         SpeechReadingStream(start: .init(section: firstPage, offset: 0)) { try self.segment(after: $0) }

@@ -1,3 +1,6 @@
+#if READER_LIBRARY_TESTS
+import PDFCore
+#else
 import PDFKit
 #if os(iOS)
 import UIKit
@@ -29,6 +32,8 @@ extension PDFView {
         if let page { go(to: page) }
     }
 }
+
+#endif
 
 extension PDFDisplayMode {
     public var readerIsContinuous: Bool { self == .singlePageContinuous || self == .twoUpContinuous }

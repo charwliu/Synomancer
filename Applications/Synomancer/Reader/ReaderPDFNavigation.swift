@@ -1,6 +1,7 @@
 import EBookSystemRenderer
 import Foundation
-import PDFKit
+import PDFCore
+import PDFViewer
 @_spi(PDFRendering) import struct PDFCore.PDFReadingPage
 import struct PDFCore.PageGeometry
 @_spi(PDFRendering) import struct PDFCore.PDFPagePreview
@@ -21,6 +22,7 @@ extension PDFPage {
                        crop: bounds(for: box), rotation: rotation) { [self, weak surface] context in
             func paint(_ annotation: PDFAnnotation) {
                 context.saveGState()
+                if annotation.page == nil { self.transform(context, for: box) }
                 annotation.draw(with: box, in: context)
                 context.restoreGState()
             }
@@ -419,6 +421,7 @@ private final class ReaderPDFOCRHighlightView: ReaderPDFOCRHighlightHost {
 @MainActor
 private final class ReaderPDFAnnotationSurface: NSView {
     struct Page: Equatable {
+        let source: PDFPage
         let frame: CGRect
         let scale: CGSize
         let annotations: [PDFAnnotation]
@@ -465,6 +468,8 @@ private final class ReaderPDFAnnotationSurface: NSView {
                     context.translateBy(x: move.offset.width, y: move.offset.height)
                 }
                 context.scaleBy(x: page.scale.width, y: -page.scale.height)
+                // Detached previews use unrotated PDF user space.
+                if annotation.page == nil { page.source.transform(context, for: displayBox) }
                 annotation.draw(with: displayBox, in: context)
                 context.restoreGState()
             }
@@ -551,13 +556,13 @@ class ReaderPDFArtworkPage: ReaderArtworkView {
         context.concatenate(drawingTransform(for: paper, in: reader, on: page))
         for annotation in owner.visible(on: page) {
             context.saveGState()
+            if annotation.page == nil { page.transform(context, for: box) }
             annotation.draw(with: box, in: context)
             context.restoreGState()
         }
     }
 
-    // PDFKit rounds overlay bounds and rotates the view itself. Map the
-    // displayed page axes back into this view so PDFAnnotation.draw can
+    // Map the displayed page axes back into this view so PDFAnnotation.draw can
     // apply the page transform exactly once, including nonzero crop origins.
     func drawingTransform(for paper: CGRect, in reader: PDFView, on page: PDFPage) -> CGAffineTransform {
         let frame = reader.convert(paper, from: page).standardized
@@ -581,7 +586,7 @@ class ReaderPDFArtworkPage: ReaderArtworkView {
 }
 
 @MainActor
-final class ReaderPDFArtwork: NSObject, @preconcurrency PDFPageOverlayViewProvider {
+final class ReaderPDFArtwork: NSObject, PDFPageOverlayViewProvider {
     private let managed = NSHashTable<PDFAnnotation>(options: [.weakMemory, .objectPointerPersonality])
     private let views = NSHashTable<ReaderPDFArtworkPage>.weakObjects()
     var previewing: [PDFAnnotation] = [] { didSet { refresh() } }
@@ -655,7 +660,7 @@ final class ReaderPDFArtwork: NSObject, @preconcurrency PDFPageOverlayViewProvid
 }
 
 @MainActor
-final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCitationPresenter {
+final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
     // PDFKit invokes the tile callback from its background rendering pool.
     private nonisolated let tileMode = OSAllocatedUnfairLock(initialState: (false, PDFDisplayBox.cropBox))
 
@@ -1048,7 +1053,7 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
             let size = page.rotation.isMultiple(of: 180) ? box.size : CGSize(width: box.height, height: box.width)
             let frame = host.convert(convert(box, from: page), from: self).standardized
             guard size.width > 0, size.height > 0, !frame.isEmpty else { continue }
-            pages.append(.init(frame: frame, scale: CGSize(width: frame.width / size.width, height: frame.height / size.height),
+            pages.append(.init(source: page, frame: frame, scale: CGSize(width: frame.width / size.width, height: frame.height / size.height),
                                annotations: displayedAnnotations))
         }
         if pages.isEmpty {
@@ -1076,7 +1081,7 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
         let changesDisplayBox = annotationSurface.displayBox != displayBox
         annotationSurface.displayBox = displayBox
         let positionedPages = pages.map {
-            ReaderPDFAnnotationSurface.Page(frame: annotationSurface.convert($0.frame, from: host).standardized,
+            ReaderPDFAnnotationSurface.Page(source: $0.source, frame: annotationSurface.convert($0.frame, from: host).standardized,
                                              scale: $0.scale, annotations: $0.annotations)
         }
         if changesHost || changesDisplayBox || redraw || annotationSurface.pages != positionedPages {
@@ -1102,7 +1107,6 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
     }
 
     func previewDrawing(_ original: PDFAnnotation, as replacement: PDFAnnotation?) {
-        replacement?.page = original.page
         let previous = annotationSurface.drawingPreview?.original
         annotationSurface.drawingPreview = replacement.map { (original, $0) }
         if previous !== annotationSurface.drawingPreview?.original { syncPreviewVisibility() }
@@ -1130,7 +1134,6 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
     private func makeMarkupPreview(_ mark: ReaderPDFMark) -> (page: PDFPage, annotation: PDFAnnotation)? {
         guard let document, (0..<document.pageCount).contains(mark.pageIndex), let page = document.page(at: mark.pageIndex),
               let annotation = ReaderPDFAnnotations.annotation(for: mark, on: page, forReading: true) else { return nil }
-        annotation.page = page
         return (page, annotation)
     }
 
@@ -1350,7 +1353,11 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
     var isRestoringReadingPage: Bool { pendingRestore != nil }
     var defersReadingPosition: Bool {
         #if os(macOS)
+        #if READER_LIBRARY_TESTS
         if pageBuffer.defersPosition { return true }
+        #else
+        if nativeTurn != nil { return true }
+        #endif
         #endif
         return pendingRestore?.rollback != nil
     }
@@ -2488,7 +2495,7 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
         defer { alignSpreads() }
         finishNativeTurn()
         #if os(macOS)
-        pageBuffer.reset()
+        resetPageInput()
         steppedContinuousPage = nil
         fitReferencePage = readingFocusPage
         applyReaderPageLayout(mode.readerShowsSpread ? .twoUpContinuous : .singlePageContinuous)
@@ -2505,7 +2512,6 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
         spreadScrollY = nil
         restoreSpreadScrollSettings()
         if usesStableTurns {
-            if isUsingPageViewController { usePageViewController(false) }
             // PDFKit lays out double-page rows vertically even with horizontal display direction.
             displayMode = mode == .twoUp ? .twoUpContinuous : .singlePageContinuous
             displayDirection = mode == .twoUp ? .vertical : .horizontal
@@ -2577,7 +2583,7 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
     func setReadingViewportActive(_ active: Bool) {
         readingViewportIsActive = active
         #if os(macOS)
-        if !active { pageBuffer.reset() }
+        if !active { resetPageInput() }
         #endif
         if !active { finishNativeTurn() }
         #if os(iOS)
@@ -2597,7 +2603,7 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
                               turnViewport: PDFPageTurnViewport? = nil, firstFrameReady: (() -> Void)? = nil,
                               finished: @escaping (ReadingRestoreResult) -> Void) {
         cancelReadingRestore(notify: notifyOnReplacement)
-        #if os(macOS)
+        #if os(macOS) && READER_LIBRARY_TESTS
         if confirmsNavigation { pageBuffer.cancelRequest() }
         #endif
         finishNativeTurn()
@@ -3154,7 +3160,26 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
     }
 
     #if os(macOS)
+    #if READER_LIBRARY_TESTS
     let pageBuffer = PDFPageBuffer()
+    private func resetPageInput() { pageBuffer.reset() }
+    #else
+    private var suppressMomentum = false
+    private func resetPageInput() { suppressMomentum = false }
+
+    func pageKey(_ forward: Bool, repeating: Bool, turn: (Bool) -> Void) {
+        suppressMomentum = true
+        if !repeating || !isRestoringReadingPage { turn(forward) }
+    }
+
+    func ignoresScrollMomentum(_ event: NSEvent) -> Bool {
+        if event.momentumPhase.isEmpty {
+            if event.phase.contains(.began) || event.scrollingDeltaY != 0 { suppressMomentum = false }
+            return false
+        }
+        return suppressMomentum
+    }
+    #endif
     #endif
 
     func refreshBufferedScale() {
@@ -3321,11 +3346,10 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
         }
         #endif
         turn.observations.removeAll()
-        let changed: @Sendable () -> Void = { [weak self, weak turn] in
-            Task { @MainActor in
-                if let turn { self?.checkNativeTurn(turn) }
-            }
+        let check: @MainActor @Sendable () -> Void = { [weak self, weak turn] in
+            if let turn { self?.checkNativeTurn(turn) }
         }
+        let changed: @Sendable () -> Void = { Task { @MainActor in check() } }
         // On a long jump PDFKit can attach empty page views and then insert
         // tile containers in a separate transaction. A transaction completing
         // does not mean the destination is drawable. Observe insertion itself.
@@ -3640,7 +3664,7 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
         observesPositionScroll = enabled
         bindPositionScroll()
         #if os(macOS)
-        if !enabled { pageBuffer.reset() }
+        if !enabled { resetPageInput() }
         #endif
     }
 
@@ -4210,7 +4234,7 @@ final class ReaderPDFNavigationView: PDFView, PDFViewportRestoring, ReaderPDFCit
         finishNativeTurn()
         stopScrollFrames()
         if window != nil { schedulePositionUpdate() }
-        pageBuffer.reset()
+        resetPageInput()
         window?.acceptsMouseMovedEvents = true
         lastLayout = nil
         sidebarResize = nil
@@ -5081,5 +5105,23 @@ extension ReaderPDFBoundaryMatch {
             result.add(piece)
         }
         return result
+    }
+}
+
+#if READER_LIBRARY_TESTS
+extension ReaderPDFNavigationView: PDFViewportRestoring {}
+#endif
+
+extension PDFDisplayMode {
+    var readerIsContinuous: Bool { isContinuous }
+    var readerShowsSpread: Bool { showsSpread }
+}
+
+extension ReaderPDFNavigationView {
+    func applyReaderPageLayout(_ mode: PDFDisplayMode) {
+        let page = currentPage
+        displayDirection = .vertical
+        displayMode = mode
+        if let page, currentPage !== page { go(to: page) }
     }
 }

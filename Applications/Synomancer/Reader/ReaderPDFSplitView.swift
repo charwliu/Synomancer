@@ -18,6 +18,39 @@ final class ReaderPDFSplitFocus {
     var syncEnabled = false
     let synchronization = PDFViewerComparison()
 
+    @ObservationIgnored private weak var primaryView: ReaderPDFNavigationView?
+    @ObservationIgnored private weak var comparisonView: ReaderPDFNavigationView?
+    @ObservationIgnored private var syncScheduled = false
+
+    func attach(_ view: ReaderPDFNavigationView, to side: Side) {
+        switch side {
+        case .primary: primaryView = view
+        case .comparison: comparisonView = view
+        }
+        scheduleSync(from: self.side)
+    }
+
+    func detach(_ view: ReaderPDFNavigationView, from side: Side) {
+        switch side {
+        case .primary: if primaryView === view { primaryView = nil }
+        case .comparison: if comparisonView === view { comparisonView = nil }
+        }
+    }
+
+    func scheduleSync(from side: Side) {
+        guard syncEnabled, self.side == side, !syncScheduled else { return }
+        syncScheduled = true
+        Task {
+            syncScheduled = false
+            guard syncEnabled, let primaryView, let comparisonView else { return }
+            let side = self.side
+            let source = side == .primary ? primaryView : comparisonView
+            let target = side == .primary ? comparisonView : primaryView
+            guard source.window != nil, target.window != nil else { return }
+            if let viewport = source.comparisonViewport { target.applyComparisonViewport(viewport) }
+        }
+    }
+
     func select(_ side: Side, capturingWith writer: ReaderReadingPositionWriter? = nil) {
         guard self.side != side else { return }
         writer?.captureVisibleReadingPositions()

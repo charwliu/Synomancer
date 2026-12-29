@@ -1,14 +1,11 @@
 import CoreGraphics
 import CoreText
 import Foundation
-import PDFKit
-import class PDFKit.PDFOutline
-import class PDFKit.PDFDestination
-import class PDFKit.PDFActionGoTo
-import class PDFKit.PDFDocument
-import class PDFKit.PDFPage
-import class PDFKit.PDFSelection
-import class PDFKit.PDFAnnotation
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 import PDFCore
 
 struct ReaderPDFInsertedPages {
@@ -391,7 +388,7 @@ enum ReaderPDFExportData {
         if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore
             && !hasSquigglyAnnotations(in: document) && !hasNamedStamps(in: document)
             && !needsAnnotationRepair(in: document) {
-            guard performPDFKitWrite({ document.write(to: url) }) else { throw ReaderFailure.unsupportedPDFEdit }
+            guard document.write(to: url) else { throw ReaderFailure.unsupportedPDFEdit }
         } else {
             let data = try representation(of: document, restoring: forms, labels: labels, insertedPages: navigation)
             try data.write(to: url, options: .atomic)
@@ -404,7 +401,7 @@ enum ReaderPDFExportData {
                                reviews: [Int: [String: ReaderPDFAnnotations.Review]] = [:]) throws -> Data {
         let labels = try PDFPageLabels.ranges(pageCount: document.pageCount) { document.page(at: $0)?.pageRef }
         if options[.burnInAnnotationsOption] as? Bool == true {
-            guard let bytes = performPDFKitWrite({ document.dataRepresentation(options: options) }) else {
+            guard let bytes = document.dataRepresentation(options: options) else {
                 throw ReaderFailure.unsupportedPDFEdit
             }
             let pdf = CGDataProvider(data: bytes as CFData).flatMap { CGPDFDocument($0) }
@@ -466,7 +463,7 @@ enum ReaderPDFExportData {
                                        options: [PDFDocumentWriteOption: Any] = [:],
                                        insertedPages: ReaderPDFInsertedPages) throws -> Data {
         let calculation = forms.hasWidgets ? ReaderPDFEditing.formCalculation(in: document) : nil
-        guard var bytes = performPDFKitWrite({ document.dataRepresentation(options: options) }) else {
+        guard var bytes = document.dataRepresentation(options: options) else {
             throw ReaderFailure.unsupportedPDFEdit
         }
         bytes = try restoringAnnotationProperties(in: bytes, from: document)
@@ -482,10 +479,6 @@ enum ReaderPDFExportData {
                 guard !links.registeredFields else { throw ReaderFailure.unsupportedPDFEdit }
             }
             _ = try output.restoreButtons(forms, canonicalWidgets: links.replacements)
-            // PDFKit can omit /Length on an embedded widget font even when
-            // the form links are already correct. Repair before reopening the
-            // snapshot, including after a registration pass reset the delta.
-            output.normalizePDFKitAnnotations()
         }
         if !insertedPages.links.isEmpty { try output.restorePageLinks(insertedPages.links) }
         try output.restorePageLabels(labels)
@@ -496,14 +489,6 @@ enum ReaderPDFExportData {
             }
         }
         return result
-    }
-
-    private static func performPDFKitWrite<T>(_ write: () -> T) -> T {
-        #if os(macOS)
-        // PDFKit creates and releases AppKit annotation adapters while flushing pending edits.
-        if !Thread.isMainThread { return DispatchQueue.main.sync(execute: write) }
-        #endif
-        return write()
     }
 
     private static func hasSquigglyAnnotations(in document: PDFDocument) -> Bool {

@@ -1,14 +1,10 @@
 import CoreText
-#if READER_LIBRARY_TESTS
-import PDFKit
-#else
 import PDFCore
 import GraphicsCoreCG
 #if os(macOS)
 import AppKit
 #else
 import UIKit
-#endif
 #endif
 
 #if os(macOS)
@@ -283,9 +279,6 @@ extension ReaderPDFAnnotations {
                              kind: .textBox, contents: text, textStyle: style)
     }
 
-    #if READER_LIBRARY_TESTS
-    // PDFKit export and dictionary repairs belong to the reference client.
-    // Release saves use PDFCore snapshots, never the drawing callbacks above.
     static func writeSnapshot(_ document: PDFDocument, to url: URL, order: ReaderPDFPageOrder,
                               manifest: [ReaderPDFEmbeddedAnnotation], formSource: URL? = nil,
                               insertedPages: ReaderPDFInsertedPages? = nil) throws {
@@ -410,7 +403,6 @@ extension ReaderPDFAnnotations {
                                                       originalNotes: originalNotes, reviews: reviews)
     }
 
-    #endif
 
     static func originals(on page: PDFPage, index: Int, scope: ReaderBookGeneration,
                           includesDrawingAnnotations: Bool = true, recoversInkOutsideBounds: Bool = true)
@@ -591,17 +583,7 @@ extension ReaderPDFAnnotations {
                                  createdAt: creation ?? annotation.modificationDate ?? Date(timeIntervalSince1970: 0),
                                  libraryGeneration: scope.number == 0 ? nil : scope.number, nativeOriginID: origin,
                                  modifiedAt: annotation.modificationDate)
-        #if READER_LIBRARY_TESTS
-        func marked(_ key: String) -> Bool {
-            let value = annotation.value(forAnnotationKey: PDFAnnotationKey(rawValue: "/" + key)) as? NSNumber
-            return value?.doubleValue == 1
-        }
-        let signed = marked("SynoSignType") || marked("SignType")
-            || (kind == .ink && marked("SynomancerSignature"))
-            || (kind == .stamp && marked("ReaddleSignType"))
-        #else
         let signed = annotation.isHandwrittenSignature
-        #endif
         switch kind {
         case .highlight, .underline, .strikeOut, .squiggly:
             mark.quadrilateralPoints = annotation.quadrilateralPoints?.map { pagePoint(point(from: $0), in: bounds) }
@@ -760,7 +742,6 @@ extension ReaderPDFAnnotations {
         } else {
             annotation = PDFAnnotation(bounds: bounds, forType: subtype, withProperties: nil)
         }
-        #if !READER_LIBRARY_TESTS
         // Store geometry on the base annotation as well as the drawing subclass.
         // These properties use absolute, unrotated PDF points, unlike paths.
         do {
@@ -782,7 +763,6 @@ extension ReaderPDFAnnotations {
                 annotation.signature = .handwritten(try strokes.map { try $0.map(GraphicsCG.point) })
             }
         } catch { return nil }
-        #endif
         if mark.isHandwrittenSignature {
             guard annotation.setValue(NSNumber(value: 1), forAnnotationKey: PDFAnnotationKey(rawValue: "/SynoSignType")) else { return nil }
         }
@@ -805,10 +785,8 @@ extension ReaderPDFAnnotations {
             if mark.signatureAppearance == nil {
                 annotation.border = border(width: mark.penStyle?.width ?? (mark.kind == .signature ? 1.8 : 2.2))
             }
-            #if !READER_LIBRARY_TESTS
             // The handwritten setter has already populated relative InkList paths.
             if mark.kind == .signature { break }
-            #endif
             for stroke in mark.paths ?? [] {
                 let path = AnnotationPath()
                 path.move(to: local(stroke[0], in: mark.bounds))

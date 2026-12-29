@@ -1,4 +1,10 @@
+#if READER_LIBRARY_TESTS
+import AppKit
+import PDFCore
+import PDFViewer
+#else
 import PDFKit
+#endif
 import QuartzCore
 import os.signpost
 

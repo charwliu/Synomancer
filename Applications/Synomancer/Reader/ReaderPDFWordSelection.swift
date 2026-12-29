@@ -1,10 +1,6 @@
 import CoreGraphics
 import Foundation
-#if READER_LIBRARY_TESTS
-import PDFKit
-#else
 @_spi(PDFRendering) import PDFCore
-#endif
 
 enum ReaderPDFSelectionCopies {
     static func textWithoutOverlaps(in selection: PDFSelection) -> String? {
@@ -108,7 +104,6 @@ struct ReaderPDFWordSelection {
         }
     }
 
-    #if !READER_LIBRARY_TESTS
     /// The viewer hits UTF-8 clusters. Only consult the document-level
     /// paragraph/lexicon for Han text, never during a drag or for Latin words.
     @concurrent static func fragments(_ data: Data, _ hitPage: PDFReadingPage, _ hit: PDFTextPosition)
@@ -137,7 +132,6 @@ struct ReaderPDFWordSelection {
         }
         return result.isEmpty ? nil : result.sorted { $0.page < $1.page }
     }
-    #endif
 
     static func chineseWord(at point: CGPoint, on page: PDFPage) -> Self? {
         guard let document = page.document, !document.isLocked, document.allowsCopying,

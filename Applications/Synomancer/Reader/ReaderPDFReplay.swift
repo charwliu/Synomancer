@@ -1,9 +1,7 @@
 #if canImport(PDFRenderer)
     import MetalKit
-    import PDFKit
-    import class PDFKit.PDFPage
-    import class PDFKit.PDFAnnotation
-    import enum PDFKit.PDFDisplayBox
+    import PDFCore
+    import PDFViewer
     @_spi(PDFReplay) import PDFRenderer
     import SwiftUI
 
@@ -149,6 +147,7 @@
                             y: -rect.height / (rotated ? size.width : size.height))
                         for annotation in annotations {
                             cg.saveGState()
+                            if annotation.page == nil { page.transform(cg, for: request.box) }
                             annotation.draw(with: request.box, in: cg)
                             cg.restoreGState()
                         }

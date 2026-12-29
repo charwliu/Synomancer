@@ -71,8 +71,9 @@ build_reader_module "$module_dir" MVG PDFRenderer "${module_flags[@]}"
 build_reader_module "$module_dir" EBook EBookMVGRenderer "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFRenderer.a" "$module_dir/libEBookMVGRenderer.a")
 build_reader_module "$module_dir" SwiftMarkdown SwiftMarkdown "${module_flags[@]}"
-# Only this legacy test client needs the PDFKit comparison adapters.
-build_reader_module "$module_dir" PDF PDF "${module_flags[@]}" Tests/PDFKitAdapters/*.swift
+build_reader_module "$module_dir" MVG PDFViewer "${module_flags[@]}"
+ebook_flags+=("$module_dir/libPDFViewer.a")
+build_reader_module "$module_dir" PDF PDF "${module_flags[@]}" Tests/PDFKitAdapters/{PDFKitLayout,PDFPageBuffer}.swift
 ebook_flags+=("$module_dir/libSwiftMarkdown.a" "$module_dir/libPDF.a")
 for module in SwiftText SwiftTextPDF SwiftTextEBook SwiftTextMarkdown; do
     build_reader_module "$module_dir" SwiftText "$module" "${module_flags[@]}"
