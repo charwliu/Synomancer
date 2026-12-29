@@ -24,10 +24,15 @@ enum PDFInfo {
         "Title", "Author", "Subject", "Creator", "Producer", "CreationDate", "ModDate", "Keywords", "AAPL:Keywords"
     ]
 
-    static func read(_ document: CGPDFDocument?) -> [AnyHashable: Any] {
-        guard let document, let info = document.info else { return [:] }
-        defer { withExtendedLifetime(document) {} }
+    static func read(_ document: CGPDFDocument?, source: Data) -> [AnyHashable: Any] {
         var result = [AnyHashable: Any]()
+        defer { withExtendedLifetime(document) {} }
+        if let info = document?.info { readInfo(info, into: &result) }
+        if let packet = try? DocumentXMP.load(document, source: source) { packet.supplement(&result) }
+        return result
+    }
+
+    private static func readInfo(_ info: Dict, into result: inout [AnyHashable: Any]) {
         for key in standard.subtracting(dates) where key != "Keywords" && key != "AAPL:Keywords" {
             result[key] = string(info, key)
         }
@@ -42,7 +47,6 @@ enum PDFInfo {
         } else if let text = string(info, "Keywords") {
             result["Keywords"] = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         }
-        return result
     }
 
     private static func keywords(_ array: List) -> [String]? {
@@ -88,6 +92,9 @@ enum PDFInfo {
                 updates[name] = Data(try stringToken(text).utf8)
             }
         }
-        return try PDFObjectStore(data).replacingInfo(updates, removing: standard)
+        let store = try PDFObjectStore(data)
+        let packet = try DocumentXMP.load(PDFEditingDocument.open(data), source: data, store: store)
+        try packet?.write(attributes, to: store)
+        return try store.replacingInfo(updates, removing: standard)
     }
 }

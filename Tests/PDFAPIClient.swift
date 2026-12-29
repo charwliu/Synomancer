@@ -1,4 +1,6 @@
 import AppKit
+import ImageIO
+import zlib
 #if REFERENCE_PDFKIT
 import PDFKit
 #elseif METAL_PDF_CLIENT
@@ -9,10 +11,10 @@ import PDFCore
 
 // Keep all calls below identical for the system and independent clients.
 @main struct PDFAPIClient {
-    static func fixture(rotation: Int = 90, entries: String = "") -> Data {
+    static func fixture(rotation: Int = 90, entries: String = "", xmp: String? = nil, flateLayers: Int? = nil) -> Data {
         let text = "0 0 5 5 re f 30 27 8 8 re f BT /F 13 Tf 30 90 Td (Alpha beta) Tj 0 -26 Td (Gamma) Tj ET"
         let other = "BT /F 13 Tf 30 90 Td (Delta) Tj ET"
-        let objects = [
+        var objects = [
             "<< /Type /Catalog /Pages 2 0 R >>",
             "<< /Type /Pages /Count 2 /Kids [3 0 R 4 0 R] /MediaBox [0 0 200 150] /Resources << /Font << /F 5 0 R >> >> >>",
             "<< /Type /Page /Parent 2 0 R /CropBox [10 15 190 130] /Rotate \(rotation) /Contents 6 0 R \(entries) >>",
@@ -21,13 +23,42 @@ import PDFCore
             "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream",
             "<< /Length \(other.utf8.count) >>\nstream\n\(other)\nendstream"
         ]
+        var metadata: Data?
+        if let xmp {
+            objects[0] = "<< /Type /Catalog /Pages 2 0 R /Metadata 8 0 R >>"
+            var bytes = Data(xmp.utf8)
+            for _ in 0..<(flateLayers ?? 0) {
+                var length = compressBound(uLong(bytes.count))
+                var output = Data(count: Int(length))
+                let status = output.withUnsafeMutableBytes { dest in
+                    bytes.withUnsafeBytes { src in
+                        compress(dest.bindMemory(to: UInt8.self).baseAddress, &length,
+                                 src.bindMemory(to: UInt8.self).baseAddress, uLong(bytes.count))
+                    }
+                }
+                precondition(status == Z_OK)
+                output.count = Int(length)
+                bytes = output
+            }
+            let filter = flateLayers == nil ? "" : "/Filter /FlateDecode"
+            metadata = Data("<< /Type /Metadata /Subtype /XML \(filter) /Length \(bytes.count) >>\nstream\n".utf8)
+            metadata!.append(bytes)
+            metadata!.append(Data("\nendstream".utf8))
+        }
+        let size = objects.count + (metadata == nil ? 1 : 2)
         var data = Data("%PDF-1.7\n".utf8)
-        var xref = "xref\n0 8\n0000000000 65535 f \n"
+        var xref = "xref\n0 \(size)\n0000000000 65535 f \n"
         for (i, object) in objects.enumerated() {
             xref += String(format: "%010d 00000 n \n", data.count)
             data.append(Data("\(i + 1) 0 obj\n\(object)\nendobj\n".utf8))
         }
-        data.append(Data("\(xref)trailer\n<< /Size 8 /Root 1 0 R >>\nstartxref\n\(data.count)\n%%EOF\n".utf8))
+        if let metadata {
+            xref += String(format: "%010d 00000 n \n", data.count)
+            data.append(Data("8 0 obj\n".utf8))
+            data.append(metadata)
+            data.append(Data("\nendobj\n".utf8))
+        }
+        data.append(Data("\(xref)trailer\n<< /Size \(size) /Root 1 0 R >>\nstartxref\n\(data.count)\n%%EOF\n".utf8))
         return data
     }
 
@@ -42,6 +73,76 @@ import PDFCore
         precondition(context.ctm == initial && context.boundingBoxOfClipPath == clip)
         return Data(bytes: context.data!, count: 960 * 240)
     }
+
+    #if !REFERENCE_PDFKIT
+    static func checkXMP(_ url: URL) throws {
+        let xml = """
+        <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?>
+        <x:xmpmeta xmlns:x="adobe:ns:meta/"><r:RDF xmlns:r="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+        <r:Description r:about="" xmlns:d="http://purl.org/dc/elements/1.1/"
+            xmlns:ext="https://example.org/ext/" xmlns:p="http://ns.adobe.com/pdf/1.3/"
+            xmlns:time="http://ns.adobe.com/xap/1.0/" time:CreateDate="2024-02-03T04:05:06Z"
+            ext:custom="a &amp; b" p:Producer="Old tool">
+          <d:title><r:Alt><r:li xml:lang="x-default">Old title</r:li>
+            <r:li xml:lang="fr">Livre français</r:li></r:Alt></d:title>
+          <d:creator><r:Seq><r:li>Ada</r:li><r:li>Bob</r:li></r:Seq></d:creator>
+          <d:subject><r:Bag><r:li>old tag</r:li></r:Bag></d:subject>
+        </r:Description></r:RDF></x:xmpmeta>
+        <?xpacket end="w"?>
+        """
+        let input = fixture(xmp: xml)
+        let doc = PDFDocument(data: input)!
+        precondition(doc.documentAttributes?["Title"] as? String == "Old title")
+        precondition(doc.documentAttributes?["Author"] as? String == "Ada; Bob")
+        precondition(doc.documentAttributes?["CreationDate"] is Date)
+        precondition(doc.documentAttributes?["Keywords"] as? [String] == ["old tag"])
+        precondition(doc.dataRepresentation() == input)
+        doc.documentAttributes?["Title"] = "更新 & <编辑>"
+        doc.documentAttributes?["Producer"] = "New tool"
+        doc.documentAttributes?["Subject"] = "Summary"
+        doc.documentAttributes?["Keywords"] = ["A, B", "数学"]
+        let page = doc.page(at: 0)!
+        let mark = PDFAnnotation(bounds: CGRect(x: 30, y: 44, width: 18, height: 18), forType: .square, withProperties: nil)
+        mark.contents = "XMP test"
+        page.addAnnotation(mark)
+        let saved = try doc.serialized()
+        try saved.write(to: url)
+        let reopened = PDFDocument(url: url)!
+        precondition(reopened.page(at: 0)?.annotations.first?.contents == "XMP test")
+        func packet(_ document: PDFDocument) -> String {
+            let native = document.documentRef!
+            defer { withExtendedLifetime(native) {} }
+            var stream: CGPDFStreamRef?
+            precondition(CGPDFDictionaryGetStream(native.catalog!, "Metadata", &stream))
+            var format = CGPDFDataFormat.raw
+            let bytes = CGPDFStreamCopyData(stream!, &format)! as Data
+            let imageInfo = CGImageMetadataCreateFromXMPData(bytes as CFData)!
+            let producer = CGImageMetadataCopyStringValueWithPath(imageInfo, nil, "pdf:Producer" as CFString)
+            precondition(producer as String? == document.documentAttributes?["Producer"] as? String)
+            return String(decoding: bytes, as: UTF8.self)
+        }
+        let output = packet(reopened)
+        precondition(output.hasPrefix("<?xpacket") && output.hasSuffix("?>"))
+        for expected in ["更新 &amp; &lt;编辑&gt;", "Livre français", "a &amp; b", "New tool", "数学", "Summary", ">Ada<", ">Bob<"] {
+            precondition(output.contains(expected))
+        }
+        for old in ["Old title", "Old tool", "old tag"] { precondition(!output.contains(old)) }
+        reopened.documentAttributes = nil
+        let cleared = packet(PDFDocument(data: try reopened.serialized())!)
+        precondition(cleared.contains("a &amp; b") && !cleared.contains("New tool") && !cleared.contains("更新"))
+        for layers in 0...2 {
+            let compressed = PDFDocument(data: fixture(xmp: xml, flateLayers: layers))!
+            precondition(compressed.documentAttributes?["Title"] as? String == "Old title")
+            compressed.documentAttributes?["Title"] = "Rewritten"
+            let changed = packet(PDFDocument(data: try compressed.serialized())!)
+            precondition(changed.contains("Rewritten") && changed.contains("Livre français"))
+        }
+        let invalid = PDFDocument(data: fixture(xmp: "<invalid>"))!
+        invalid.documentAttributes = ["Title": "Blocked"]
+        precondition(!invalid.write(to: url))
+        precondition((try! Data(contentsOf: url)) == saved)
+    }
+    #endif
 
     static func checkAttributes(_ url: URL, verify: Bool) {
         let created = Date(timeIntervalSince1970: 1234567890)
@@ -751,6 +852,24 @@ import PDFCore
             checkStamp(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
             return
         }
+        #if !REFERENCE_PDFKIT
+        if args.contains("--xref") {
+            let doc = PDFDocument(url: output)!
+            let bytes = try! Data(contentsOf: output)
+            doc.documentAttributes = ["Title": "Revised"]
+            let saved = try! doc.serialized()
+            precondition(saved.starts(with: bytes))
+            let reopened = PDFDocument(data: saved)!
+            precondition(reopened.documentAttributes?["Title"] as? String == "Revised")
+            precondition(reopened.pageCount == doc.pageCount)
+            try! saved.write(to: output)
+            return
+        }
+        if args.contains("--xmp") {
+            try! checkXMP(output)
+            return
+        }
+        #endif
         if args.contains("--attributes") {
             checkAttributes(output, verify: args.contains("--verify"))
             return

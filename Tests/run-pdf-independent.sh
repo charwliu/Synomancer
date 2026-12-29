@@ -124,6 +124,8 @@ echo "Verified named stamps, comments and escaped names with both readers"
 "$bin/PDFAPIClient" "$out/attributes-system.pdf" --attributes --verify
 "$bin/PDFAPIClient" "$out/attributes-client.pdf" --attributes
 "$bin/PDFKitReference" "$out/attributes-client.pdf" --attributes --verify
+"$bin/PDFAPIClient" "$out/xmp.pdf" --xmp
+qpdf --check "$out/xmp.pdf"
 "$bin/PDFKitReference" "$out/new-system.pdf" --new
 "$bin/PDFAPIClient" "$out/new-system.pdf" --new --verify
 "$bin/PDFAPIClient" "$out/new-client.pdf" --new

@@ -18,7 +18,7 @@ public final class PDFDocument {
     public var documentAttributes: [AnyHashable: Any]? {
         get {
             guard !isLocked else { return nil }
-            return pendingAttributes ?? PDFInfo.read(documentRef)
+            return pendingAttributes ?? PDFInfo.read(documentRef, source: source)
         }
         set {
             guard allowsDocumentChanges else { return }
@@ -242,7 +242,7 @@ public final class PDFDocument {
         guard (0..<pageCount).contains(index) else { return }
         if pageCount == 1 {
             guard standalone == nil, allowsDocumentChanges, !Task.isCancelled else { return }
-            if pendingAttributes == nil { pendingAttributes = PDFInfo.read(documentRef) }
+            if pendingAttributes == nil { pendingAttributes = PDFInfo.read(documentRef, source: source) }
             pages[0]?.document = nil
             pages.removeAll()
             root?.owner = nil

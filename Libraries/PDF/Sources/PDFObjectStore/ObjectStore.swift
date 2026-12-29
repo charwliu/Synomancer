@@ -47,6 +47,7 @@ package final class PDFObjectStore {
     package var catalogReference: PDFObjectReference? { trailer["Root"]?.reference }
     package let source: Data
     private let previous: Int
+    private var usesXRefStream = false
     private var next = 0
     private var changes = [PDFObjectReference: Data]()
     private var changeBytes = 0
@@ -95,7 +96,10 @@ package final class PDFObjectStore {
             guard fields["XRefStm"] == nil else { throw PDFObjectError.unsupported }
             trailer.merge(fields) { recent, _ in recent }
             if let prev = fields["Prev"] {
-                guard let n = prev.integer, n < current else { throw PDFObjectError.invalid }
+                guard let n = prev.integer else { throw PDFObjectError.invalid }
+                if n >= current {
+                    guard try isLinearizedPair(first: current, main: n) else { throw PDFObjectError.invalid }
+                }
                 offset = n
             } else {
                 offset = nil
@@ -153,9 +157,26 @@ package final class PDFObjectStore {
         guard !pages.isEmpty else { throw PDFObjectError.invalid }
     }
 
+    // A linearized first-page directory points forward to the main directory.
+    // /T may address its first entry rather than the xref keyword. Require the
+    // linearization dictionary immediately before the first-page directory.
+    private func isLinearizedPair(first: Int, main: Int) throws -> Bool {
+        guard first < main, first < 4096, main < source.count else { return false }
+        var header = PDFScanner(bytes: Data(source.prefix(first)))
+        _ = try integer(header.token())
+        guard try header.token() == "0", try header.token() == "obj",
+              let fields = try header.value().dictionary, fields["Linearized"] != nil,
+              let length = fields["L"]?.integer, length <= source.count, main < length,
+              let target = fields["T"]?.integer, target >= main - 1, target < length, target - main <= 64,
+              try header.token() == "endobj" else { return false }
+        return source[header.cursor..<first].allSatisfy { [0, 9, 10, 12, 13, 32].contains($0) }
+    }
+
     private func directory(at offset: Int) throws -> PDFDictionary {
         var scanner = PDFScanner(bytes: source, cursor: offset)
         let first = try scanner.token()
+        // Some classic trailers retain /Type /XRef after conversion.
+        if offset == previous { usesXRefStream = first != "xref" }
         if first == "xref" {
             while true {
                 let head = try scanner.token()
@@ -246,7 +267,9 @@ package final class PDFObjectStore {
             budget -= length
             return Data(bytes)
         }
-        guard d["Filter"]?.name == "FlateDecode", d["DecodeParms"] == nil else { throw PDFObjectError.unsupported }
+        guard d["Filter"]?.name == "FlateDecode" else { throw PDFObjectError.unsupported }
+        let parameters = d["DecodeParms"]?.dictionary
+        if d["DecodeParms"] != nil && parameters == nil { throw PDFObjectError.unsupported }
         let limit = min(budget, 32 << 20)
         var capacity = min(limit, max(4096, length * 3))
         while capacity > 0 {
@@ -262,12 +285,55 @@ package final class PDFObjectStore {
             if status == Z_OK {
                 result.count = Int(actual)
                 budget -= result.count
-                return result
+                guard let parameters else { return result }
+                return try Self.undoPredictor(result, parameters: parameters)
             }
             guard status == Z_BUF_ERROR, capacity < limit else { throw PDFObjectError.invalid }
             capacity = min(limit, capacity * 2)
         }
         throw PDFObjectError.limit
+    }
+
+    private static func undoPredictor(_ bytes: Data, parameters: PDFDictionary) throws -> Data {
+        func parameter(_ key: String, _ fallback: Int) throws -> Int {
+            guard let value = parameters[key] else { return fallback }
+            guard let n = value.integer else { throw PDFObjectError.invalid }
+            return n
+        }
+        let predictor = try parameter("Predictor", 1)
+        if predictor == 1 { return bytes }
+        guard (10...15).contains(predictor), try parameter("Colors", 1) == 1,
+              try parameter("BitsPerComponent", 8) == 8 else { throw PDFObjectError.unsupported }
+        let width = try parameter("Columns", 1)
+        guard (1...65536).contains(width), bytes.count.isMultiple(of: width + 1) else {
+            throw PDFObjectError.invalid
+        }
+        var output = Data()
+        output.reserveCapacity(bytes.count)
+        for start in stride(from: 0, to: bytes.count, by: width + 1) {
+            if start.isMultiple(of: 1024) { try Task.checkCancellation() }
+            let filter = bytes[start]
+            guard filter <= 4 else { throw PDFObjectError.invalid }
+            for column in 0..<width {
+                let i = output.count
+                let left = column == 0 ? 0 : Int(output[i - 1])
+                let up = start == 0 ? 0 : Int(output[i - width])
+                let prediction: Int
+                switch filter {
+                case 0: prediction = 0
+                case 1: prediction = left
+                case 2: prediction = up
+                case 3: prediction = (left + up) / 2
+                default:
+                    let corner = column == 0 || start == 0 ? 0 : Int(output[i - width - 1])
+                    let p = left + up - corner
+                    let a = abs(p - left), b = abs(p - up), c = abs(p - corner)
+                    prediction = a <= b && a <= c ? left : b <= c ? up : corner
+                }
+                output.append(bytes[start + column + 1] &+ UInt8(prediction))
+            }
+        }
+        return output
     }
 
     private func header(_ n: Int, _ generation: Int) throws -> PDFScanner {
@@ -476,7 +542,7 @@ package final class PDFObjectStore {
         var result = source
         result.append(10)
         let refs = changes.keys.sorted { $0.number < $1.number }
-        let packed = trailer["Type"]?.name == "XRef"
+        let packed = usesXRefStream
         var xref = "xref\n"
         var index = ""
         var binary = Data()
