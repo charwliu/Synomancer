@@ -24,7 +24,7 @@
 
 ## 独立 PDF 引擎与 MVG 绘制
 
-**状态**　P0 已建立离屏基线，P1 已接入实验性直接绘制。P2 和 P4 的独立阅读器已能编辑、保存原文件、导出副本和重开，宿主仍保留 PDFKit。目标是让 Reader 能在不链接 PDFKit 的情况下打开、绘制、搜索、选择、批注和保存 PDF，最终让同一套内容解释器也能脱离 CGPDF。现有 [PDFRendering](Sources/PDF/PDFRendering.swift) 通过 Quartz 的 `drawPDFPage` 生成页面像素，Metal 负责呈现。新路径在 GPU 上栅格化页面的矢量内容。普通图片仍需解码，扫描件保留原图分辨率。
+**状态**　宿主通过 PDFViewer 打开、搜索、选择、批注和编辑 PDF，PDFRenderer 使用 MVG 绘制，PDFCore 仍使用 CGPDF 读取页面对象。PDF 包的源码和单元测试均可脱离 PDFKit 编译。旧版视图布局、翻页缓冲和结构化选区的 [PDFKit 对照适配器](../../Tests/PDFKitAdapters) 只由独立测试脚本编入对照程序。[独立回归](../../Tests/run-pdf-independent.sh) 检查源码导入，[宿主检查](../../Tests/check-pdf-host.sh) 验证实际编译的文件和应用二进制。下文保留原分阶段设计。
 
 ### 产品边界与组装
 
@@ -48,7 +48,7 @@
 ### 一页只解释一次
 
 1. 宿主固定源文件版本。会话解析继承的 Resources、MediaBox、CropBox、Rotate 与页面 UserUnit，生成页键和坐标变换。禁止按路径或页码跨修订复用。
-2. 首阶段从 [结构化选区扫描器](Sources/PDF/PDFTaggedSelection.swift) 提取通用操作数读取逻辑。每次扫描独占 CGPDFDocument、操作表和回调状态。数组形式的 Contents 按顺序共享图形状态。所有借用的字符串、字典和流在离开解码器前复制或转换成资源引用。扫描失败、无法确认完整消费或遇到未知绘制操作时，丢弃未完成结果。
+2. 首阶段从 [结构化选区扫描器](../../Tests/PDFKitAdapters/PDFTaggedSelection.swift) 提取通用操作数读取逻辑。每次扫描独占 CGPDFDocument、操作表和回调状态。数组形式的 Contents 按顺序共享图形状态。所有借用的字符串、字典和流在离开解码器前复制或转换成资源引用。扫描失败、无法确认完整消费或遇到未知绘制操作时，丢弃未完成结果。
 3. 解释器按绘制顺序产生页面命令。每条命令带源流、操作序号、嵌套调用路径与保守包围盒。资源身份包含文件修订、对象号、代号和资源作用域。直接对象使用所属字典及局部序号。多次调用同一 Form 可共享资源，仍分别记录变换和文本位置。
 4. 冻结页面结果后，文字索引和绘制列表各自延迟生成。文本提取无需 Metal 设备。页面结果不含 PDFPage、PDFSelection、CGContext 或 MTLTexture。并发请求合并，最后一个消费者退出后才能取消尚未提交的工作。
 5. 适配器以 [MVGRecorder](../MVG/Sources/MVG/Recorder.swift) 录制路径、图片、字形和子列表，交给 [MVGRenderer](../MVG/Sources/MVG/PageRenderer.swift) 编译。帧只引用同修订的底页、批注外观和瞬时叠层。可见瓦片直接交给呈现器，禁止整页先画成位图再作为 MVG 的唯一图片命令。系统对照帧不进入正式输出。
@@ -344,7 +344,7 @@ import PDF
 
 ## 迁移验收
 
-以已迁入的 [页组布局](Sources/PDF/PDFPageLayout.swift)、[渲染调度](Sources/PDF/PDFRendering.swift) 和 [翻页缓冲](Sources/PDF/PDFPageBuffer.swift) 为基础，先接入快照、页键和文字定位，再拆分帧请求、Metal 呈现与原生交互产品，最后接入编辑、批注与搜索。用混合方向、偏移裁切、奇数页、密集批注及重复字形样本验证坐标往返、单像素页缝、双页反向翻页、拖动及保存后重开。覆盖旧代次晚到、取消、图层卸载、内存压力与多窗口。两端分别记录预渲染整组命中率、实际呈现间隔、丢帧、首帧 P50/P95 和在途峰值；不能用提交速度替代屏幕帧率。
+以已迁入的 [页组布局](Sources/PDF/PDFPageLayout.swift)、[渲染调度](Sources/PDF/PDFRendering.swift) 和 [翻页缓冲](../../Tests/PDFKitAdapters/PDFPageBuffer.swift) 为基础，先接入快照、页键和文字定位，再拆分帧请求、Metal 呈现与原生交互产品，最后接入编辑、批注与搜索。用混合方向、偏移裁切、奇数页、密集批注及重复字形样本验证坐标往返、单像素页缝、双页反向翻页、拖动及保存后重开。覆盖旧代次晚到、取消、图层卸载、内存压力与多窗口。两端分别记录预渲染整组命中率、实际呈现间隔、丢帧、首帧 P50/P95 和在途峰值；不能用提交速度替代屏幕帧率。
 
 ## 实施进展
 

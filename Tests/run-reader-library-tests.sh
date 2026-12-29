@@ -70,10 +70,10 @@ ebook_flags+=("$module_dir/libPDFObjectStore.a" "$module_dir/libPDFCore.a")
 build_reader_module "$module_dir" MVG PDFRenderer "${module_flags[@]}"
 build_reader_module "$module_dir" EBook EBookMVGRenderer "${module_flags[@]}"
 ebook_flags+=("$module_dir/libPDFRenderer.a" "$module_dir/libEBookMVGRenderer.a")
-for module in SwiftMarkdown PDF; do
-    build_reader_module "$module_dir" "$module" "$module" "${module_flags[@]}"
-    ebook_flags+=("$module_dir/lib$module.a")
-done
+build_reader_module "$module_dir" SwiftMarkdown SwiftMarkdown "${module_flags[@]}"
+# Only this legacy test client needs the PDFKit comparison adapters.
+build_reader_module "$module_dir" PDF PDF "${module_flags[@]}" Tests/PDFKitAdapters/*.swift
+ebook_flags+=("$module_dir/libSwiftMarkdown.a" "$module_dir/libPDF.a")
 for module in SwiftText SwiftTextPDF SwiftTextEBook SwiftTextMarkdown; do
     build_reader_module "$module_dir" SwiftText "$module" "${module_flags[@]}"
     ebook_flags+=("$module_dir/lib$module.a")

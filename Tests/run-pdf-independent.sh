@@ -9,6 +9,13 @@ if (( ${#files[@]} == 0 )); then
     exit 1
 fi
 pkg=Libraries/MVG
+python3 - Libraries/PDF/{Sources,Tests} "$pkg"/Sources/{MVG,PDFRenderer,PDFViewer} <<'PYTHON'
+import pathlib, re, sys
+for root in sys.argv[1:]:
+    for path in pathlib.Path(root).rglob("*.swift"):
+        if re.search(r"\bimport\s+(?:\w+\s+)?PDFKit\b", path.read_text()):
+            sys.exit(f"Unexpected PDFKit import in {path}. Keep comparison adapters in Tests/PDFKitAdapters.")
+PYTHON
 if grep -En 'drawPDFPage|PDFDrawingBackend|[.]quartz' "$pkg"/Sources/{PDFRenderer,PDFViewer}/*.swift \
     Applications/Synomancer/Reader/{ReaderLibrary,ReaderPDFRecognition,ReaderPDFContentWriter}.swift \
     Libraries/PDF/Sources/PDFCore/Redaction.swift; then

@@ -1,4 +1,4 @@
-import PDFKit
+import CoreGraphics
 import PDF
 import XCTest
 
@@ -15,9 +15,18 @@ final class PDFTests: XCTestCase {
     }
 
     func testUnauthoredPageLabels() throws {
-        let document = PDFDocument()
-        document.insert(PDFPage(), at: 0)
-        XCTAssertTrue(try PDFPageLabels.read(pageCount: document.pageCount) { document.page(at: $0)?.pageRef }.isEmpty)
+        let output = NSMutableData()
+        let consumer = try XCTUnwrap(CGDataConsumer(data: output))
+        var bounds = CGRect(x: 0, y: 0, width: 64, height: 64)
+        let context = try XCTUnwrap(CGContext(consumer: consumer, mediaBox: &bounds, nil))
+        context.beginPDFPage(nil)
+        context.endPDFPage()
+        context.closePDF()
+        let provider = try XCTUnwrap(CGDataProvider(data: output as CFData))
+        let document = try XCTUnwrap(CGPDFDocument(provider))
+        XCTAssertEqual(document.numberOfPages, 1)
+        let page = try XCTUnwrap(document.page(at: 1))
+        XCTAssertTrue(try PDFPageLabels.read(pageCount: 1) { _ in page }.isEmpty)
     }
 
     func testFieldFormula() throws {
