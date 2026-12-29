@@ -47,7 +47,7 @@ actor ReaderPDFNarration {
                     if !box.isEmpty { result.append(.init(range: start..<offset, bounds: box, vertical: vertical)) }
                 }
             }
-            if let runs = page.taggedRuns {
+            if let runs = selection == nil ? page.narrationRuns : page.taggedRuns {
                 // Speech cursors advance in authored order. Remap each glyph into that
                 // domain while keeping the page rectangles in their original positions.
                 let raw = page.text as NSString
@@ -60,7 +60,7 @@ actor ReaderPDFNarration {
                 for run in runs {
                     try Task.checkCancellation()
                     let source = run.range.clamped(to: limits)
-                    guard !source.isEmpty else { continue }
+                    guard !source.isEmpty || run.imageBounds != nil else { continue }
                     // A selection always reads exactly the selected page text.
                     // For continuous speech, the first visible run speaks for
                     // the entire element, including its later-page fragments.
@@ -89,6 +89,10 @@ actor ReaderPDFNarration {
                             ranges.append(speech)
                         }
                         previous = run
+                    }
+                    if let bounds = run.imageBounds {
+                        orderedGlyphs.append(.init(range: speech, bounds: bounds, vertical: false))
+                        continue
                     }
                     let shift = speech.lowerBound - source.lowerBound
                     for item in result[Self.firstGlyph(result, at: source.lowerBound)...] {
@@ -212,7 +216,7 @@ actor ReaderPDFNarration {
             if let cached, cached.number == number { page = cached }
             else {
                 let text = try await document.text(number)
-                if text.clusters.isEmpty { continue }
+                if text.clusters.isEmpty && text.narrationRuns?.isEmpty != false { continue }
                 let geometry = try await document.geometry(number)
                 page = try Page(text, geometry: geometry, selection: selected?[number], spoken: &firstSpokenPage)
                 cached = page

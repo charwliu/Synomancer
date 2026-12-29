@@ -24,6 +24,7 @@ struct State {
     var weaveAngle: CGFloat?
     var fillPattern: PatternFill?
     var ctm = CGAffineTransform.identity
+    var readingClip = CGRect.infinite
     var intent = CGColorRenderingIntent.relativeColorimetric
     var fillSpace = PaintSpace.gray, strokeSpace = PaintSpace.gray
     var fill = Brush.solid(try! SRGBA(0, 0, 0))
@@ -204,6 +205,8 @@ final class Interpreter {
     var glyphs = [PageGlyph]()
     var spans = [PageSpan]()
     var spanStreams = [Int: Stream]()
+    var spanImages = [Int: CGRect]()
+    private var enclosingImageSpan: Int?
     var images = [ImageResource]()
     var opaqueKnockoutImages = Set<ImageID>()
     var softKnockoutImages = Set<ImageID>()
@@ -271,6 +274,23 @@ final class Interpreter {
         var textClip: CGMutablePath?
         var clipGlyphs = [TextClipGlyph]()
         var marked = [(span: Int, suppressed: Int)]()
+        if reading, let formStream, let info = CGPDFStreamGetDictionary(formStream),
+           let box = list(info, "BBox") {
+            let b = try numbers(box, 4)
+            let rect = CGRect(x: b[0], y: b[1], width: b[2] - b[0], height: b[3] - b[1])
+            state.readingClip = state.readingClip.intersection(rect.applying(state.ctm))
+        }
+        func imageSpan() -> Int? {
+            guard !marked.contains(where: { spans[$0.span].tag == "Artifact" }) else { return nil }
+            return marked.last(where: { spans[$0.span].mcid != nil })?.span ?? enclosingImageSpan
+        }
+        func recordImage() {
+            guard reading, let index = imageSpan() else { return }
+            if case .solid(let color) = state.fill, color.components.w == 0 { return }
+            let bounds = CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm).intersection(state.readingClip)
+            guard !bounds.isEmpty, !bounds.isInfinite else { return }
+            spanImages[index] = (spanImages[index] ?? .null).union(bounds)
+        }
         // Marked content does not save the graphics state. Suppress painting
         // and extraction while continuing to execute state and cursor changes.
         var hiddenAt: Int?
@@ -685,7 +705,10 @@ final class Interpreter {
                             try appendDrawing(.path(elements, paint), space: pen?.space)
                         }
                     }
-                    if let clip { commands.append(.clip(elements, clip)) }
+                    if let clip {
+                        if reading { state.readingClip = state.readingClip.intersection(path.boundingBoxOfPath) }
+                        commands.append(.clip(elements, clip))
+                    }
                     path = CGMutablePath()
                     clip = nil
                 case "BT":
@@ -827,6 +850,7 @@ final class Interpreter {
                     try arity(0)
                     guard !inside else { throw PDFUnsupported("inline image in text") }
                     let marks = try inlineImage(&lexer, resources: resources, paint: hiddenAt == nil)
+                    if marks, hiddenAt == nil { recordImage() }
                     if marks, hiddenAt == nil, depth == 0 {
                         corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm))
                         movement?.add(bytes: start..<lexer.i, glyphs: firstGlyph..<glyphCount,
@@ -897,8 +921,12 @@ final class Interpreter {
                             if state.fillPattern != nil { throw PDFUnsupported("pattern stencil") }
                             if !state.fillSpace.marks { break }
                         } else if isNonmarkingSeparation(list(info, "ColorSpace")) { break }
+                        recordImage()
                         if depth == 0 { corrections?.images.append(.init(bytes: start..<lexer.i, matrix: state.ctm)) }
                     }
+                    let enclosing = enclosingImageSpan
+                    if reading { enclosingImageSpan = imageSpan() }
+                    defer { enclosingImageSpan = enclosing }
                     let form = try object(resource, resources, depth)
                     if depth == 0, let movement {
                         let bounds = form ?? CGRect(x: 0, y: 0, width: 1, height: 1).applying(state.ctm)

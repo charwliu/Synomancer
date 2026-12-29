@@ -334,3 +334,51 @@ extension TaggedExportTests {
         }
     }
 }
+
+extension TaggedExportTests {
+    func testNarrateOnlyVisibleTaggedImagesWithoutChangingPageText() throws {
+        let image = """
+        /Figure << /MCID 0 >> BDC q 16 25 12 9 re W n 35 0 0 22 12 20 cm /Im Do Q EMC
+        /Figure << /MCID 1 >> BDC q 12 0 0 8 100 100 cm /Im Do Q EMC
+        /Artifact BMC /Figure << /MCID 2 >> BDC q 12 0 0 8 14 20 cm /Im Do Q EMC EMC
+        """
+        let mixed = """
+        /P << /MCID 0 >> BDC BT /F 8 Tf 12 56 Td (Body) Tj ET EMC
+        /Figure << /MCID 1 >> BDC q 2 0 0 2 8 8 cm /Fm Do Q EMC
+        /Figure << /MCID 2 >> BDC q 12 0 0 8 45 20 cm BI /W 1 /H 1 /BPC 8 /CS /G ID A EI Q EMC
+        """
+        let data = fixture(image, form: "q 15 0 0 15 0 0 cm /Im Do Q", annotation: "/StructParents 0",
+            second: mixed, secondAnnotation: "/StructParents 1", catalog: "/StructTreeRoot 12 0 R",
+            baseFont: "Helvetica", extraObjects: [
+                """
+                << /Type /StructTreeRoot /K [13 0 R 14 0 R 15 0 R 17 0 R 16 0 R 18 0 R]
+                   /ParentTree << /Nums [0 [13 0 R 14 0 R 15 0 R] 1 [16 0 R 17 0 R 18 0 R]] >> >>
+                """,
+                "<< /S /Figure /P 12 0 R /Pg 3 0 R /K 0 /Alt (Clipped image) >>",
+                "<< /S /Figure /P 12 0 R /Pg 3 0 R /K 1 /Alt (Outside crop) >>",
+                "<< /S /Figure /P 12 0 R /Pg 3 0 R /K 2 /Alt (Decoration) >>",
+                "<< /S /P /P 12 0 R /Pg 10 0 R /K 0 >>",
+                "<< /S /Figure /P 12 0 R /Pg 10 0 R /K 1 /Alt (Nested image) >>",
+                "<< /S /Figure /P 12 0 R /Pg 10 0 R /K 2 /Alt (Inline image) >>"
+            ])
+        let reader = try PDFReadingSnapshot(data: data)
+        let photo = try reader.text(1)
+        XCTAssertTrue(photo.text.isEmpty && photo.clusters.isEmpty)
+        XCTAssertNil(photo.taggedRuns)
+        let spoken = try XCTUnwrap(photo.narrationRuns)
+        XCTAssertEqual(spoken.compactMap { $0.alternative?.text }, ["Clipped image"])
+        XCTAssertEqual(spoken.first?.imageBounds, CGRect(x: 8, y: 36, width: 12, height: 9))
+        let page = try reader.text(2)
+        XCTAssertEqual(page.text, "Body")
+        XCTAssertEqual(page.taggedRuns?.count, 1)
+        let runs = try XCTUnwrap(page.narrationRuns)
+        XCTAssertEqual(runs.map { $0.alternative?.text }, ["Nested image", nil, "Inline image"])
+        XCTAssertEqual(runs.first?.imageBounds, CGRect(x: 24, y: 32, width: 20, height: 20))
+        let saved = try PDFEditingDocument.exportPages([2], from: data)
+        let reopened = try PDFReadingSnapshot(data: saved).text(1)
+        XCTAssertEqual(reopened.narrationRuns?.map(\.imageBounds), runs.map(\.imageBounds))
+        if let path = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try data.write(to: URL(fileURLWithPath: path).appendingPathComponent("tagged-images.pdf"))
+        }
+    }
+}

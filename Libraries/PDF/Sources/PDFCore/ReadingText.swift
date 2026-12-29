@@ -167,6 +167,8 @@ public struct PDFReadingPage: Sendable {
     let styles: [ReadingStyleRun]
     /// Authored order, expressed in UTF-16 offsets into the unchanged page string.
     public let taggedRuns: [PDFTaggedRun]?
+    /// Authored narration order, including described images with no text range.
+    public let narrationRuns: [PDFTaggedRun]?
 
     /// A legacy view can expose several physical ranges for one reading position.
     @_spi(PDFRendering) public func isOverprinted(atUTF16 offset: Int) -> Bool {
@@ -253,7 +255,11 @@ public struct PDFReadingPage: Sendable {
                 merged.append(entry)
             }
         }
-        taggedRuns = try order?.runs(in: result, clusters: merged, spans: spans)
+        narrationRuns = try order?.runs(in: result, clusters: merged, spans: spans, size: size)
+        if order?.images.isEmpty == false {
+            let textRuns = narrationRuns?.filter { $0.imageBounds == nil }
+            taggedRuns = textRuns?.isEmpty == false ? textRuns : nil
+        } else { taggedRuns = narrationRuns }
         self.styles = styles
         self.overprints = overprints
         clusters = merged

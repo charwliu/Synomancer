@@ -5,6 +5,7 @@ import Foundation
 public struct PDFTaggedRun: Sendable {
     public let range: Range<Int>
     public let paragraph: Int
+    public let imageBounds: CGRect?
     /// Whole-element speech text. All runs of the element share a group
     /// within this document revision, including runs on subsequent pages.
     public let alternative: (group: Int, text: String)?
@@ -27,21 +28,26 @@ struct ReadingStructure {
         guard !references.isEmpty, let id = page.dictionary?.rawValue else { return nil }
         var order = Order()
         var seen = Set<Int>()
-        for (i, span) in engine.spans.enumerated() where !span.glyphRange.isEmpty {
+        for (i, span) in engine.spans.enumerated() where !span.glyphRange.isEmpty || engine.spanImages[i] != nil {
             guard let mcid = span.mcid else { continue }
             let key = PDFStructureOrder.Key(page: id, stream: engine.spanStreams[i], mcid: mcid)
             guard let entry = references[key] else { continue }
             // Reused Forms cannot be assigned a unique location in the structure tree.
             guard seen.insert(entry.rank).inserted else { return nil }
-            order.items[i] = entry
+            if span.glyphRange.isEmpty {
+                if let bounds = engine.spanImages[i], entry.alternative != nil {
+                    order.images.append((entry, bounds))
+                }
+            } else { order.items[i] = entry }
         }
-        return order.items.isEmpty ? nil : order
+        return order.items.isEmpty && order.images.isEmpty ? nil : order
     }
 
     struct Order {
         var items = [Int: Entry]()
+        var images = [(Entry, CGRect)]()
 
-        func runs(in text: String, clusters: [PDFTextCluster], spans: [PageSpan]) throws -> [PDFTaggedRun]? {
+        func runs(in text: String, clusters: [PDFTextCluster], spans: [PageSpan], size: CGSize) throws -> [PDFTaggedRun]? {
             let bytes = Array(text.utf8)
             var active = [Int]()
             var next = 0, cursor = 0, offset = 0
@@ -78,8 +84,15 @@ struct ReadingStructure {
                     pieces.removeLast()
                 }
                 interrupted = false
-                pieces.append((item.rank, PDFTaggedRun(range: first..<offset, paragraph: item.paragraph,
+                pieces.append((item.rank, PDFTaggedRun(range: first..<offset, paragraph: item.paragraph, imageBounds: nil,
                                                        alternative: item.alternative)))
+            }
+            let crop = CGRect(origin: .zero, size: size)
+            for (entry, bounds) in images {
+                let visible = bounds.intersection(crop)
+                guard !visible.isEmpty else { continue }
+                pieces.append((entry.rank, PDFTaggedRun(range: 0..<0, paragraph: entry.paragraph,
+                                                        imageBounds: visible, alternative: entry.alternative)))
             }
             return pieces.sorted { ($0.rank, $0.run.range.lowerBound) < ($1.rank, $1.run.range.lowerBound) }.map(\.run)
         }
