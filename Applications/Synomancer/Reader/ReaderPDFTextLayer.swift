@@ -7,6 +7,7 @@ import AppKit
 import UIKit
 #endif
 import PDFCore
+import class PDFRenderer.PDFMetalDocument
 
 struct ReaderPDFInsertedPages {
     private struct Name {
@@ -321,7 +322,11 @@ struct ReaderPDFAuthoredDestinations {
         context.scaleBy(x: scale, y: scale)
         context.translateBy(x: -box.minX, y: -box.minY)
         context.clip(to: box)
-        context.drawPDFPage(pageRef)
+        do {
+            try PDFMetalDocument.drawBody(pageRef, in: context, opaque: false)
+        } catch {
+            return nil
+        }
         let pixels = buffer.assumingMemoryBound(to: UInt8.self)
         var minX = width
         var maxX = -1

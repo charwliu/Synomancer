@@ -8627,7 +8627,7 @@ struct ReaderPDFView: View {
 
     private func bodyTextVectorPreview(_ vector: CGPDFPage, draft: BodyTextDraft, on page: PDFPage) -> some View {
         let paper = annotationFrame(page.bounds(for: pdfView.displayBox), on: page)
-        let original = vector.getBoxRect(.mediaBox)
+        let original = vector.getBoxRect(.cropBox)
         let target = annotationFrame(original.offsetBy(dx: draft.frame.minX - draft.initialFrame.minX,
                                                        dy: draft.frame.maxY - draft.initialFrame.maxY), on: page)
         return Canvas { context, _ in
@@ -8636,7 +8636,7 @@ struct ReaderPDFView: View {
                 graphics.translateBy(x: target.minX, y: target.maxY)
                 graphics.scaleBy(x: target.width / original.width, y: -target.height / original.height)
                 graphics.translateBy(x: -original.minX, y: -original.minY)
-                graphics.drawPDFPage(vector)
+                try? PDFMetalDocument.drawBody(vector, in: graphics, opaque: false)
             }
         }
     }
@@ -14184,7 +14184,7 @@ private final class ReaderPDFPencilPageOverlay: ReaderPDFArtworkPage {
 }
 
 @MainActor
-private final class ReaderPDFPencilOverlay: NSObject, PKCanvasViewDelegate, @preconcurrency PDFPageOverlayViewProvider {
+private final class ReaderPDFPencilOverlay: NSObject, PKCanvasViewDelegate, PDFPageOverlayViewProvider {
     private weak var pencilView: PDFView?
     private var onPencil: (([[CGPoint]], PDFPage) -> Void)?
     private var pencilStyle = ReaderPDFPenStyle(width: 2)
