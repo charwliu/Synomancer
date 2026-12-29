@@ -1057,6 +1057,33 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(ends, [68, 48, 64, 48])
     }
 
+    func testCalibratedPathOffset() throws {
+        let drawing = try scene("""
+        <defs>
+          <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+            <glyph unicode="A" d="M0 0V500H300V0Z"/>
+          </font>
+          <path id="rail" pathLength="40" d="M4 26H84"/>
+          <line id="line" pathLength="160" x1="4" x2="84" y1="58" y2="58"/>
+          <path id="zero" pathLength="0" d="M4 90H84"/>
+          <path id="invalid" pathLength="-10" d="M4 122H84"/>
+        </defs>
+        <g font-family="Boxes" font-size="40">
+          <text><textPath href="#rail" startOffset="10">AA</textPath></text>
+          <text><textPath href="#rail" startOffset="25%">A</textPath></text>
+          <text><textPath href="#rail" startOffset="calc(25% + .25em)">A</textPath></text>
+          <text><textPath href="#line" startOffset="40px">A</textPath></text>
+          <text><textPath href="#zero" startOffset="1">A</textPath></text>
+          <text><textPath href="#zero" startOffset="0">A</textPath></text>
+          <text><textPath href="#zero" startOffset="50%">A</textPath></text>
+          <text><textPath href="#invalid" startOffset="10">A</textPath></text>
+        </g>
+        """)
+        let origins = layouts(drawing).flatMap(\.text.runs).map { $0.runToUser.tx + $0.glyphs[0].position.x }
+        // Only the starting distance changes. The second glyph advances 20.
+        XCTAssertEqual(origins, [24, 44, 24, 44, 24, 4, 44, 14])
+    }
+
     func testTextPathOffsetUsesGuideFontAndMeasuredLength() throws {
         let drawing = try scene("""
         <defs>

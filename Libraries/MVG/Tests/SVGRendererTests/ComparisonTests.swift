@@ -10568,6 +10568,27 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testCalibratedPathOffsetPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-family="Boxes" font-size="40" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+            <path id="a" pathLength="40" d="M4 26H84"/>
+            <path id="b" pathLength="160" d="M4 58H84"/>
+            <path id="c" pathLength="40" d="M4 90H84"/>
+          </defs>
+          <text><textPath href="#a" startOffset="10">AA</textPath></text>
+          <text><textPath href="#b" startOffset="25%">AA</textPath></text>
+          <text><textPath href="#c" startOffset="calc(25% + .25em)">AA</textPath></text>
+        </svg>
+        """)
+        // Each guide spans 80. Offsets in measured units are 20, 20 and 40.
+        try await checkSpacingPixels(drawing, label: "calibrated path offset",
+                                     rows: [(26, 24, 44), (58, 24, 44), (90, 44, 64)])
+    }
+
     func testLigatureDeltaPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-family="Boxes" font-size="40" fill="blue" fill-opacity=".5">

@@ -9,7 +9,8 @@ import GraphicsCore
 
 private struct TextGuide {
     let measure: PathMeasure
-    let offset: Double
+    // No finite start for a nonzero distance on a zero-calibrated guide.
+    let offset: Double?
     let closed: Bool
     let singleContour: Bool
     let warp: TextWarp?
@@ -64,6 +65,7 @@ extension SceneBuilder {
         guard method == "align" || method == "stretch",
               side == "left" || side == "right" else { throw SVGError.unsupported("textPath") }
         var path: [PathElement2D]
+        var calibration: Double?
         let transform: Affine2D
         if let inline = node.geometry {
             path = inline
@@ -71,6 +73,11 @@ extension SceneBuilder {
         } else {
             guard let target = try textPathTarget(id) else { throw SVGError.invalidGeometry }
             let shape = document.nodes[target]
+            if let raw = shape.attributes["pathLength"],
+               let value = Double(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+               value.isFinite, value >= 0 {
+                calibration = value
+            }
             let style = try gradients.style(target)
             path = try shapePath(Shapes(user: user, viewport: viewport.size, style: style, node: shape),
                                  id: target, usingSceneAncestry: false)
@@ -95,12 +102,24 @@ extension SceneBuilder {
         }
         let measure = try PathMeasure(guide, tolerance: (stretch ? 0.001 : 0.05) / max(1, scale))
         guard measure.length > 0 else { throw SVGError.invalidGeometry }
-        // Percentages use the measured guide. Font units belong to the
-        // textPath itself, even if the first glyph is in a resized tspan.
         guard let style = styles[id] else { throw SVGError.invalidGeometry }
-        let length = styleLengthResolver(id, style: style, user: user, basis: measure.length, inlineStyles: styles)
-        let offset = try length(node.attributes["startOffset"], "startOffset")
-        return TextGuide(measure: measure, offset: closed ? measure.wrappedDistance(offset) : offset, closed: closed,
+        func resolve(_ basis: Double) throws -> Double {
+            let length = styleLengthResolver(id, style: style, user: user, basis: basis, inlineStyles: styles)
+            return try length(node.attributes["startOffset"], "startOffset")
+        }
+        // Resolve mixed percentages and textPath font units in the author's
+        // coordinate system, then map the starting distance onto the guide.
+        let offset: Double?
+        if let calibration, calibration == 0 {
+            offset = try resolve(0) == 0 ? resolve(measure.length) : nil
+        } else if let calibration {
+            let distance = try resolve(calibration) / calibration * measure.length
+            offset = distance.isFinite ? distance : nil
+        } else {
+            offset = try resolve(measure.length)
+        }
+        let start = offset.map { closed ? measure.wrappedDistance($0) : $0 }
+        return TextGuide(measure: measure, offset: start, closed: closed,
                          singleContour: singleContour,
                          warp: stretch ? TextWarp(guide: measure, scale: max(1, scale), closed: closed) : nil)
     }
@@ -379,7 +398,7 @@ extension SceneBuilder {
                 if part.pathID == nil, let guide = line, first.x == nil, first.y == nil {
                     // Resume ordinary text at the end of the guide. A closed
                     // guide completes a lap at its offset starting point.
-                    cursor = try guide.measure.sample(distance: guide.closed ? guide.offset : guide.measure.length).point
+                    cursor = try guide.measure.sample(distance: guide.closed ? (guide.offset ?? 0) : guide.measure.length).point
                 } else {
                     cursor = .zero
                 }
@@ -388,6 +407,7 @@ extension SceneBuilder {
                     try textPath($0, user: user, world: world, styles: content.styles)
                 }
             }
+            if let line, line.offset == nil { continue }
             let input = try map.range(part.range, in: .unicodeScalar)
             let placements = try part.range.map { i -> SVGTextPlacement in
                 let p = content.positions[i]
