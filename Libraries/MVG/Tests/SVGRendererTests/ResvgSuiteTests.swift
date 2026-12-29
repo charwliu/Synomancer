@@ -1963,6 +1963,32 @@ extension ResvgSuiteTests {
 
     // Additional checks only. The unmodified full PNG comparison still includes
     // the overlay and labels, and uses the same acceptance thresholds.
+    private func checkW3CMorphology(_ pixels: [UInt8]) {
+        guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C morphology size") }
+        // Across this horizontal strip only the top stroke of the white
+        // rectangle contributes. Its premultiplied channels are monotone
+        // from transparent to blue to white, so each extremum is an endpoint.
+        let center = 25.0 - 6 + 13.539
+        let halfWidth = 7.1711 / 2
+        for (left, top, offset) in [(0, 0, -1), (255, 0, -2), (0, 140, 1), (255, 140, 3)] {
+            var peak = [0, 0, 0, 0]
+            for y in 24..<42 {
+                let end = Double(y + offset + 1)
+                let alpha = min(1, max(0, end - (center - halfWidth)))
+                let white = min(1, max(0, end - (center + halfWidth)))
+                let red = 102 * (alpha - white) + 255 * white
+                for x in 52..<64 {
+                    let i = 4 * ((y + top) * 480 + x + left)
+                    for (c, value) in [red, red, 255 * alpha, 255 * alpha].enumerated() {
+                        peak[c] = max(peak[c], abs(Int(pixels[i+c]) - Int(value.rounded())))
+                    }
+                }
+            }
+            print("W3C morphology offset=\(offset) RGBA peak=\(peak)")
+            XCTAssertLessThanOrEqual(peak.max()!, 1, "morphology \(offset)")
+        }
+    }
+
     private func checkW3CDisplacement(_ pixels: [UInt8], resources: [String: SVGResource]) throws {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected W3C displacement size") }
         func checker(_ x: Int, _ y: Int) -> SIMD4<Double> {
@@ -2261,6 +2287,7 @@ extension ResvgSuiteTests {
             if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
             if name == "filters-color-01-b.svg" { checkW3CColorMatrix(bytes) }
             if name == "filters-comptran-01-b.svg" { checkW3CTransfer(bytes) }
+            if name == "filters-morph-01-f.svg" { checkW3CMorphology(bytes) }
             if name == "filters-displace-01-f.svg" {
                 try checkW3CDisplacement(bytes, resources: resources)
             }

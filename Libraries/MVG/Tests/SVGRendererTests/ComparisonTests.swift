@@ -9362,6 +9362,51 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testMorphologyIntermediatePrecision() async throws {
+        // Halfway between consecutive Float16 values near 3/8. Both byte
+        // storage and half precision change the downstream arithmetic result.
+        let shift = 0.3751220703125
+        for op in ["erode", "dilate"] {
+            for space in ["sRGB", "linearRGB"] {
+                let drawing = try scene("""
+                <svg width="64" height="56">
+                  <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="56" color-interpolation-filters="sRGB">
+                    <feFlood flood-color="red" result="control"/>
+                    <feDisplacementMap in="SourceGraphic" in2="control" scale="\(2 * shift)"
+                                       xChannelSelector="R" yChannelSelector="G" result="moved"/>
+                    <feMorphology in="moved" operator="\(op)" radius="2 1" color-interpolation-filters="\(space)" result="edges"/>
+                    <feComposite in="edges" in2="SourceAlpha" operator="arithmetic" k2="64" k4="-23.75"/>
+                  </filter>
+                  <rect x="20" y="16" width="24" height="24" fill="red" filter="url(#f)"/>
+                </svg>
+                """)
+                let label = "morphology precision \(op) \(space)"
+                let bytes = try await compare(drawing, label: label)
+                var peak = [0, 0, 0, 0]
+                for pixel in 0..<(64 * 56) {
+                    // Evaluate the full 5x3 neighborhood independently of the
+                    // separable GPU passes. Pure red and alpha have equal coverage.
+                    var a = op == "erode" ? 1.0 : 0.0
+                    for dy in -1...1 {
+                        for dx in -2...2 {
+                            let x = Double(pixel % 64 + dx) + shift
+                            let y = Double(pixel / 64 + dy) - shift
+                            let w = max(0, min(x + 1, 44) - max(x, 20))
+                            let h = max(0, min(y + 1, 40) - max(y, 16))
+                            a = op == "erode" ? min(a, w * h) : max(a, w * h)
+                        }
+                    }
+                    let value = Int((255 * min(1, max(0, 64 * a - 23.75))).rounded())
+                    for (channel, expected) in [value, 0, 0, value].enumerated() {
+                        peak[channel] = max(peak[channel], abs(Int(bytes[4 * pixel + channel]) - expected))
+                    }
+                }
+                print("\(label) RGBA peak \(peak)")
+                XCTAssertEqual(peak, [0, 0, 0, 0], label)
+            }
+        }
+    }
+
     func testMorphologyExtentAndTransparentEdges() async throws {
         for (op, radius, left, top, width, height) in [
             ("erode", "3 2", 35, 18, 26, 28), ("dilate", "3 2", 29, 14, 38, 36),

@@ -386,7 +386,7 @@ extension RasterPlan {
                     values[row..<(row + 4)].reduce(0.0) { $0 + abs($1) } > 1
                 }
                 if amplifies || preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
-            case .gaussian:
+            case .gaussian, .morphology:
                 if preciseInputs.contains(index) { preciseInputs.insert(index - 1) }
             case .convolve(let info, _) where info.bias < 0 && !info.preserveAlpha:
                 preciseInputs.insert(index - 1)
@@ -635,17 +635,20 @@ extension RasterPlan {
                 }
                 let axes = radii.indices.filter { radii[$0] > 0 }
                 let direction = transfer(linear)
+                // Each extremum can pass an input channel through unchanged.
+                // Keep its precision through conversion and both axes.
+                let precise = preciseInputs.contains(index)
                 for axis in axes {
                     let radius = Int(min(radii[axis], Double(sizes[axis] - 1)))
                     guard rect.width * rect.height <= 256_000_000 / (radius * 2 + 1) else {
                         throw MVGError.capacityExceeded
                     }
                     if axis == axes.first, direction != 0 {
-                        try step(&self, [11, direction], intermediate: true)
+                        try step(&self, [11, direction], preciseOutput: precise, intermediate: true)
                     }
                     let last = axis == axes.last
                     try step(&self, [14, Float(axis), Float(radius), dilate ? 1 : 0, last ? -direction : 0],
-                             intermediate: !last)
+                             preciseOutput: precise, intermediate: !last)
                 }
             case .gaussian(let x, let y, let linear):
                 let axes = [x * layer.scale.x, y * layer.scale.y].enumerated().filter { $0.element != 0 }
