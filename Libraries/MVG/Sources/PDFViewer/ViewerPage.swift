@@ -59,7 +59,14 @@ struct ViewerPage: View {
     @State private var frame: PDFMetalDocument.DisplayFrame?
     @State private var error: String?
     @State private var text: PDFReadingPage?
-    @State private var annotations = [PDFReadingAnnotation]()
+    @State private var overlay: PDFMetalDocument.AnnotationLayer?
+    @State private var overlayKey: Key?
+    @State private var overlayError: String?
+    @State private var hitItems = [PDFReadingAnnotation]()
+    @State private var hitKey: Key?
+    // Annots slots are revision-local. Never hit-test an old slot while a
+    // deletion, undo or zoom is rebuilding the interactive layer.
+    private var annotations: [PDFReadingAnnotation] { hitKey == layerKey ? hitItems : [] }
     @State private var path = [CGPoint]()
     @State private var vertices = [CGPoint]()
 
@@ -103,6 +110,28 @@ struct ViewerPage: View {
         let width: CGFloat
         let scale: CGFloat
     }
+    private var layerKey: Key {
+        Key(id: revision.overlays[page]?.current ?? revision.bodyID, width: width, scale: displayScale)
+    }
+
+    @ViewBuilder private var appearanceLayer: some View {
+        if let overlay {
+            let scaleX = width / overlay.pixels.width
+            let scaleY = revision.sizes[page - 1].height * factor / overlay.pixels.height
+            ForEach(overlay.patches) { patch in
+                ViewerPageSurface(frame: patch.frame, transparent: true) { [id = patch.frame.id] in
+                    guard self.overlay?.patches.contains(where: { $0.frame.id == id }) == true else { return }
+                    overlayError = String(localized: "Unable to display PDF annotations.")
+                }
+                .id(patch.frame.id)
+                .frame(width: patch.region.width * scaleX, height: patch.region.height * scaleY)
+                .position(x: patch.region.midX * scaleX, y: patch.region.midY * scaleY)
+                .allowsHitTesting(false)
+            }
+        }
+        if let overlayError { Text(verbatim: overlayError).foregroundStyle(.red) }
+    }
+
     var body: some View {
         ZStack {
             Color.white
@@ -118,6 +147,7 @@ struct ViewerPage: View {
             } else {
                 ProgressView()
             }
+            appearanceLayer
             if !spoken.isEmpty {
                 Path { shape in
                     let transform = CGAffineTransform(scaleX: factor, y: factor)
@@ -125,12 +155,7 @@ struct ViewerPage: View {
                 }.fill(Color.orange.opacity(0.35)).allowsHitTesting(false)
             }
             if let selected = model.selection.first(where: { $0.page == page }) {
-                Path { shape in
-                    for quad in selected.quads {
-                        shape.addLines(quad.points.map { CGPoint(x: $0.x * factor, y: $0.y * factor) })
-                        shape.closeSubpath()
-                    }
-                }.fill(Color.blue.opacity(0.28)).allowsHitTesting(false)
+                ViewerSelectionOverlay(quads: selected.quads, factor: factor)
             }
             if tool == .link {
                 ForEach(annotations.filter { $0.kind == "Link" }) { item in
@@ -160,7 +185,10 @@ struct ViewerPage: View {
                         p.addEllipse(in: CGRect(x: point.x - 3, y: point.y - 3, width: 6, height: 6))
                     }
                 }.fill(.red).allowsHitTesting(false)
-            } else if let a = path.first, let b = path.last {
+            } else if tool == .ink, path.count > 1 {
+                ViewerInkOverlay(points: path, width: factor * penWidth,
+                                 color: Color(red: penColor.r, green: penColor.g, blue: penColor.b))
+            } else if tool != .eraser, let a = path.first, let b = path.last {
                 Path { p in
                     let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
                     switch tool {
@@ -174,8 +202,7 @@ struct ViewerPage: View {
                         }
                     default: p.addLines(path)
                     }
-                }.stroke(tool == .ink ? Color(red: penColor.r, green: penColor.g, blue: penColor.b) : Color.red,
-                         style: StrokeStyle(lineWidth: factor * (tool == .ink ? penWidth : 2), lineCap: .round, lineJoin: .round))
+                }.stroke(.red, style: StrokeStyle(lineWidth: factor * 2, lineCap: .round, lineJoin: .round))
                     .allowsHitTesting(false)
             }
             if tool == .scroll {
@@ -282,14 +309,13 @@ struct ViewerPage: View {
             }
         }
         .onChange(of: tool) { path = []; vertices = []; eraseTarget = nil }
-        .onChange(of: revision.id) { path = []; vertices = [] }
+        .onChange(of: revision.id) { path = []; vertices = []; eraseTarget = nil }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(Text("Page \(page)"))
         .accessibilityValue(Text(text?.text ?? ""))
-        .task(id: Key(id: revision.id, width: width, scale: displayScale)) {
+        .task(id: Key(id: revision.bodyID, width: width, scale: displayScale)) {
             error = nil
             if revision.reader.usesZoomLayers {
-                annotations = []
                 text = nil
             } else if text?.size != revision.sizes[page - 1] { text = nil }
             do {
@@ -302,17 +328,40 @@ struct ViewerPage: View {
                 self.error = String(describing: error)
                 frame = nil
             }
-            let items = try? await revision.reader.annotations(page, displayWidth: width)
             let pageText = try? await revision.reader.text(page, displayWidth: width)
+            if !Task.isCancelled { text = pageText }
+        }
+        .task(id: layerKey) {
+            let update = revision.overlays[page]
+            let prior = overlayKey == Key(id: update?.previous ?? revision.bodyID, width: width, scale: displayScale)
+                ? overlay : nil
+            overlayError = nil
+            do {
+                let next = try await revision.renderer.annotationLayer(
+                    page: page, width: width * displayScale, size: revision.sizes[page - 1], displayScale: displayScale,
+                    previous: prior, changedSlots: update?.slots ?? [])
+                try Task.checkCancellation()
+                overlay = next
+                overlayKey = layerKey
+            } catch {
+                guard !Task.isCancelled else { return }
+                overlay = nil
+                overlayKey = nil
+                overlayError = String(describing: error)
+            }
+            let items = try? await revision.reader.annotations(page, displayWidth: width)
             if !Task.isCancelled {
-                text = pageText
-                annotations = items ?? []
+                hitItems = items ?? []
+                hitKey = layerKey
             }
         }
         .onDisappear {
             frame = nil
+            overlay = nil
+            overlayKey = nil
             text = nil
-            annotations = []
+            hitItems = []
+            hitKey = nil
             vertices = []
             path = []
         }

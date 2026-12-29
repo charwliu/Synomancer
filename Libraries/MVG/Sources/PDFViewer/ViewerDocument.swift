@@ -73,6 +73,14 @@ public struct PDFCopy: FileDocument {
 }
 
 struct ViewerRevision: Sendable {
+    struct OverlayUpdate: Sendable {
+        let previous: UUID
+        let current: UUID
+        let slots: Set<Int>
+    }
+    var bodyID = UUID()
+    var overlays: [Int: OverlayUpdate] = [:]
+
     let id: UUID
     let reader: PDFReadingDocument
     let editor: PDFEditingDocument?
@@ -115,10 +123,24 @@ struct ViewerRevision: Sendable {
                               origins: origins, exactEdition: length == data.count)
     }
 
-    static func load(_ editor: PDFEditingDocument, origins: PDFPageOrigins? = nil) async throws -> Self {
+    static func load(_ editor: PDFEditingDocument, origins: PDFPageOrigins? = nil,
+                     reusingLayoutOf previous: Self? = nil) async throws -> Self {
         let id = await editor.revision
         let bytes = await editor.data
-        return try await load(editor, id: id, bytes: bytes, reader: PDFReadingDocument(data: bytes), password: nil, origins: origins)
+        let reader = try PDFReadingDocument(data: bytes)
+        // Annotation edits cannot change the page tree, crop boxes or labels.
+        // Avoid walking the entire book again for a single stroke.
+        if let previous, previous.editor === editor, previous.sizes.count == reader.count {
+            let renderer = try PDFMetalDocument(viewerData: bytes, password: nil)
+            let canUndo = await editor.canUndo
+            let canRedo = await editor.canRedo
+            guard id == (await editor.revision) else { throw PDFUnsupported("stale revision") }
+            return Self(bodyID: previous.bodyID, overlays: previous.overlays, id: id, reader: reader,
+                        editor: editor, renderer: renderer, sizes: previous.sizes, geometries: previous.geometries,
+                        numbering: previous.numbering, origins: previous.origins, sourceCount: previous.sourceCount,
+                        sourcePages: previous.sourcePages, copy: PDFCopy(bytes), canUndo: canUndo, canRedo: canRedo)
+        }
+        return try await load(editor, id: id, bytes: bytes, reader: reader, password: nil, origins: origins)
     }
 
     private static func load(_ editor: PDFEditingDocument?, id: UUID, bytes: Data, reader: PDFReadingDocument,
@@ -238,6 +260,8 @@ struct ViewerRevision: Sendable {
         opening = request
         cancel()
         current = nil
+        undoDamage.removeAll()
+        redoDamage.removeAll()
         unlock = nil
         baseline = nil
         writer = nil
@@ -338,7 +362,21 @@ struct ViewerRevision: Sendable {
         }
     }
 
-    func change(target: Int? = nil, _ action: @Sendable @escaping (PDFEditingDocument, UUID) async throws -> Void) {
+    enum Damage {
+        case document
+        case annotations([Int: Set<Int>])
+    }
+    enum Direction { case edit, undo, redo }
+
+    // Mirror only the damage descriptors, never the document or its GPU resources.
+    private var undoDamage = [Damage]()
+    private var redoDamage = [Damage]()
+
+    func undo() { change(direction: .undo) { editor, _ in await editor.undo() } }
+    func redo() { change(direction: .redo) { editor, _ in await editor.redo() } }
+
+    func change(target: Int? = nil, damage: Damage = .document, direction: Direction = .edit,
+                _ action: @Sendable @escaping (PDFEditingDocument, UUID) async throws -> Void) {
         guard let old = current, let editor = old.editor, !operation else { return }
         cancel()
         operation = true
@@ -346,15 +384,42 @@ struct ViewerRevision: Sendable {
             defer { operation = false }
             do {
                 try await action(editor, old.id)
-                let updated = try await ViewerRevision.load(editor, origins: old.origins)
+                let change: Damage = switch direction {
+                case .edit: damage
+                case .undo: undoDamage.last ?? .document
+                case .redo: redoDamage.last ?? .document
+                }
+                let reusable: ViewerRevision?
+                if case .annotations = change { reusable = old } else { reusable = nil }
+                var updated = try await ViewerRevision.load(editor, origins: old.origins, reusingLayoutOf: reusable)
+                guard current?.id == old.id, updated.id != old.id else { return }
+                await updated.renderer.shareDisplayDriver(with: old.renderer)
                 guard current?.id == old.id else { return }
+                switch direction {
+                case .edit:
+                    undoDamage.append(change)
+                    if undoDamage.count > 64 { undoDamage.removeFirst() }
+                    redoDamage.removeAll()
+                case .undo:
+                    _ = undoDamage.popLast()
+                    redoDamage.append(change)
+                case .redo:
+                    _ = redoDamage.popLast()
+                    undoDamage.append(change)
+                }
+                if case .annotations(let pages) = change, old.bodyID == updated.bodyID {
+                    for (page, slots) in pages {
+                        let previous = old.overlays[page]?.current ?? old.bodyID
+                        updated.overlays[page] = .init(previous: previous, current: updated.id, slots: slots)
+                    }
+                }
                 selection = []
                 hits = []
                 current = updated
                 dirty = true
                 canWrite = baseline != nil
                 displayPage = min(updated.reader.count, max(1, target ?? displayPage))
-                jump = displayPage
+                if updated.bodyID != old.bodyID || target != nil { jump = displayPage }
             } catch { self.error = String(describing: error) }
         }
     }
@@ -418,7 +483,7 @@ struct ViewerRevision: Sendable {
     func insertImage(_ url: URL, page: Int, signature: Bool) {
         guard let revision = current, revision.canEditPages, revision.sizes.indices.contains(page - 1) else { return }
         let size = revision.sizes[page - 1]
-        change(target: page) { editor, id in
+        change(damage: .annotations([page: []])) { editor, id in
             let action = try Self.imageAction(url, pageSize: size, signature: signature)
             try await editor.apply([.init(page: page, action: action)], expected: id)
         }
@@ -450,7 +515,16 @@ struct ViewerRevision: Sendable {
     }
 
     func edit(_ commands: [PDFEdit]) {
-        change { editor, id in try await editor.apply(commands, expected: id) }
+        var pages = [Int: Set<Int>]()
+        for command in commands {
+            guard let damage = command.annotationDamage else {
+                change { editor, id in try await editor.apply(commands, expected: id) }
+                return
+            }
+            if let slot = damage.slot { pages[damage.page, default: []].insert(slot) }
+            else if pages[damage.page] == nil { pages[damage.page] = [] }
+        }
+        change(damage: .annotations(pages)) { editor, id in try await editor.apply(commands, expected: id) }
     }
 
     func mark(_ style: PDFMarkupStyle) {

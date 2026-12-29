@@ -6,6 +6,7 @@ import SwiftUI
 /// must not make the page acquire another drawable.
 @MainActor struct ViewerPageSurface {
     let frame: PDFMetalDocument.DisplayFrame
+    var transparent = false
     let failed: @MainActor @Sendable () -> Void
 
     @MainActor final class Coordinator: NSObject, MTKViewDelegate {
@@ -52,8 +53,11 @@ import SwiftUI
         view.colorPixelFormat = .bgra8Unorm
         #if os(iOS)
         (view.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+        view.isOpaque = !transparent
+        view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
         #else
+        view.layer?.isOpaque = !transparent
         view.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         #endif
         return view

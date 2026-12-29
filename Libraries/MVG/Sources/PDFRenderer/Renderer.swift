@@ -103,6 +103,13 @@ public actor PDFMetalDocument {
         document = try openReadingSource(viewerData, password: password)
     }
 
+    // Retained patches from earlier revisions use the same device, queue
+    // and resource budget. Each revision still has its own PDF and scene cache.
+    package func shareDisplayDriver(with previous: PDFMetalDocument) async {
+        guard startup == nil, let driver = try? await previous.driverTask.value, startup == nil else { return }
+        startup = Task { driver }
+    }
+
     private static func acquireDriver() -> Task<MVGRenderer, Error> {
         standby.withLock { slot in
             defer { slot = nil }
@@ -154,7 +161,7 @@ public actor PDFMetalDocument {
         // A fixed-size appearance changes even when the page grid is unchanged.
         // Standalone snapshots have a pixel density but no viewer zoom.
         // Keep fixed-size notes at their nominal size in page points.
-        let zoom = annotations == .screen ? (displayZoom ?? 1) : nil
+        let zoom = annotations == .screen ? (displayZoom ?? 1) : displayZoom
         let key = Key(page: number, box: box.rawValue, angle: rotation ?? page.rotationAngle,
                       pixels: pixels, annotations: annotations, displayZoom: zoom)
         let bounds = CGRect(origin: .zero, size: pixels)
@@ -545,9 +552,118 @@ extension PDFMetalDocument {
         let pixels = try pagePixels(width: width, size: size, annotations: .screen)
         await acquireSnapshot()
         defer { releaseSnapshot() }
-        let work = try await preparePage(page: number, pixels: pixels, annotations: .screen,
+        let work = try await preparePage(page: number, pixels: pixels, annotations: .omitted,
                                          displayZoom: width / displayScale / size.width)
         return try await DisplayFrame(pixels: pixels, driver: driverTask.value, work: work)
+    }
+
+    /// Sparse, non-overlapping windows. Empty cells do not allocate a drawable.
+    package struct AnnotationLayer: Sendable {
+        package struct Patch: Identifiable, Sendable {
+            package let id: Int
+            package let region: CGRect
+            package let frame: DisplayFrame
+        }
+
+        package let pixels: CGSize
+        package let patches: [Patch]
+        fileprivate let bounds: [Int: CGRect]
+        fileprivate let backdrop: Bool
+    }
+
+    package func annotationLayer(page number: Int, width: CGFloat, size: CGSize, displayScale: CGFloat,
+                                 previous: AnnotationLayer?, changedSlots: Set<Int>) async throws -> AnnotationLayer {
+        guard let page = document.page(at: number), size.width > 0, size.height > 0,
+              displayScale.isFinite, displayScale > 0 else { throw PDFUnsupported("annotation viewport") }
+        let pixels = try pagePixels(width: width, size: size, annotations: .screen)
+        let geometry = try PageGeometry(page)
+        let zoom = width / displayScale / size.width
+        let scale = CGAffineTransform(scaleX: pixels.width / size.width, y: pixels.height / size.height)
+        let viewport = CGRect(origin: .zero, size: pixels)
+        await acquireSnapshot()
+        defer { releaseSnapshot() }
+        try Task.checkCancellation()
+        let program = try PageProgram(page: page, geometry: geometry, cache: fonts, pixels: pixels,
+                                      annotations: .screen, displayZoom: zoom, appearancesOnly: true)
+        // Multiply and other PDF blend modes must see the original backdrop.
+        // Replay that composite only in the occupied windows, never into the body surface.
+        let backdrop = program.commands.contains {
+            if case .beginTransparency(_, let mode) = $0 { return mode != .normal }
+            return false
+        }
+        var bounds = [Int: CGRect]()
+        for (slot, rect) in program.appearanceBounds {
+            let clipped = rect.applying(scale).insetBy(dx: -2, dy: -2).integral.intersection(viewport)
+            if !clipped.isEmpty { bounds[slot] = clipped }
+        }
+        if bounds.isEmpty { return AnnotationLayer(pixels: pixels, patches: [], bounds: [:], backdrop: false) }
+
+        let prior = previous?.pixels == pixels && previous?.backdrop == backdrop ? previous : nil
+        let retained = Dictionary(uniqueKeysWithValues: (prior?.patches ?? []).map { ($0.id, $0) })
+        // Compare footprints as a multiset: deletion renumbers following Annots
+        // slots but does not invalidate their appearance or stacking order.
+        struct Footprint: Hashable {
+            let rect: CGRect
+            func hash(into hasher: inout Hasher) {
+                hasher.combine(rect.minX)
+                hasher.combine(rect.minY)
+                hasher.combine(rect.width)
+                hasher.combine(rect.height)
+            }
+        }
+        var counts = [Footprint: Int]()
+        var dirty = [CGRect]()
+        for (slot, rect) in prior?.bounds ?? [:] {
+            counts[Footprint(rect: rect), default: 0] -= 1
+            if changedSlots.contains(slot) { dirty.append(rect) }
+        }
+        for (slot, rect) in bounds {
+            counts[Footprint(rect: rect), default: 0] += 1
+            if changedSlots.contains(slot) { dirty.append(rect) }
+        }
+        for (key, count) in counts where count != 0 { dirty.append(key.rect) }
+
+        let driver = try await driverTask.value
+        var scene: CompiledScene?
+        var patches = [AnnotationLayer.Patch]()
+        let side = 512
+        let columns = (Int(pixels.width) + side - 1) / side
+        for y in stride(from: 0, to: Int(pixels.height), by: side) {
+            for x in stride(from: 0, to: Int(pixels.width), by: side) {
+                try Task.checkCancellation()
+                let cell = CGRect(x: x, y: y, width: side, height: side)
+                var region = CGRect.null
+                for rect in bounds.values where rect.intersects(cell) {
+                    region = region.union(rect.intersection(cell))
+                }
+                guard !region.isEmpty else { continue }
+                let id = (y / side) * columns + x / side
+                if let patch = retained[id], patch.region == region,
+                   !dirty.contains(where: { $0.intersects(region) }) {
+                    patches.append(patch)
+                    continue
+                }
+
+                let work: PreparedScene
+                if backdrop {
+                    work = try await preparePage(page: number, pixels: pixels, region: region,
+                                                 annotations: .screen, displayZoom: zoom)
+                } else {
+                    if scene == nil {
+                        let list = try Self.record(program, pixels: pixels, opaque: false)
+                        scene = try await driver.compilePDF(list)
+                    }
+                    guard let scene else { throw PDFUnsupported("annotation scene") }
+                    let request = try RenderRequest.pdfPage(pageToPixels: GraphicsCG.transform(scale),
+                        region: PixelRegion(x: Int(region.minX), y: Int(region.minY),
+                                            width: Int(region.width), height: Int(region.height)))
+                    work = try await driver.prepare(scene, request: request)
+                }
+                let frame = DisplayFrame(pixels: region.size, driver: driver, work: work)
+                patches.append(.init(id: id, region: region, frame: frame))
+            }
+        }
+        return AnnotationLayer(pixels: pixels, patches: patches, bounds: bounds, backdrop: backdrop)
     }
 
     private func pagePixels(width: CGFloat, size: CGSize, annotations: AnnotationMode) throws -> CGSize {

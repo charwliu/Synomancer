@@ -105,6 +105,8 @@ struct TextClipGlyph: Sendable {
 }
 
 public struct PageProgram: Sendable {
+    /// Visible appearance footprints in page coordinates, keyed by the original Annots slot.
+    @_spi(PDFRendering) public private(set) var appearanceBounds: [Int: CGRect] = [:]
     public let spans: [PageSpan]
     public let geometry: PageGeometry
     public let masks: [PDFSoftMask]
@@ -119,22 +121,22 @@ public struct PageProgram: Sendable {
     }
 
     @_spi(PDFRendering) public init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
-                 annotations: AnnotationMode = .screen, displayZoom: CGFloat? = nil) throws {
+                 annotations: AnnotationMode = .screen, displayZoom: CGFloat? = nil, appearancesOnly: Bool = false) throws {
         try self.init(page: page, geometry: geometry, cache: cache, pixels: pixels, annotations: annotations,
-                      displayZoom: displayZoom, redactionCuts: [])
+                      displayZoom: displayZoom, redactionCuts: [], appearancesOnly: appearancesOnly)
     }
 
     init(page: CGPDFPage, geometry: PageGeometry, cache: PageFontCache, pixels: CGSize? = nil,
-         annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect]) throws {
+         annotations: AnnotationMode, displayZoom: CGFloat? = nil, redactionCuts: [CGRect], appearancesOnly: Bool = false) throws {
         self.geometry = geometry
         let d = try require(page.dictionary)
         let hasAnnotations = annotations != .omitted && has(d, "Annots")
         let engine = try Self.interpret(page, geometry, cache, pixels, redactionCuts: redactionCuts,
-                                        printing: annotations == .print, isolateBody: hasAnnotations, displayZoom: displayZoom)
+                                        printing: annotations == .print, isolateBody: hasAnnotations, displayZoom: displayZoom, skipBody: appearancesOnly)
         if hasAnnotations {
-            try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
+            appearanceBounds = try engine.appearances(require(list(d, "Annots")), geometry, printing: annotations == .print,
                                    defaults: page.document?.catalog.flatMap { dict($0, "AcroForm") },
-                                   displayZoom: annotations == .screen ? displayZoom : nil)
+                                   displayZoom: annotations == .screen ? displayZoom : nil, collectBounds: appearancesOnly)
         }
         for (face, batch) in engine.batches {
             var bitmaps = Set<GlyphID>()
@@ -177,7 +179,7 @@ public struct PageProgram: Sendable {
     static func interpret(_ page: CGPDFPage, _ geometry: PageGeometry, _ cache: PageFontCache,
                           _ pixels: CGSize?, reading: Bool = false, corrections: CorrectionIndex? = nil,
                           movement: MovementIndex? = nil, redactionCuts: [CGRect] = [],
-                          printing: Bool = false, isolateBody: Bool = false, displayZoom: CGFloat? = nil) throws -> Interpreter {
+                          printing: Bool = false, isolateBody: Bool = false, displayZoom: CGFloat? = nil, skipBody: Bool = false) throws -> Interpreter {
         let d = try require(page.dictionary)
         var parent: Dict? = d
         for _ in 0..<64 {
@@ -195,6 +197,7 @@ public struct PageProgram: Sendable {
         engine.movement = movement
         engine.pageRect = CGRect(origin: .zero, size: geometry.size)
         engine.state.ctm = geometry.userToPage
+        if skipBody { return engine }
         var content = Data()
         if let array = list(d, "Contents") {
             guard CGPDFArrayGetCount(array) <= 4096 else { throw PDFUnsupported("stream count") }

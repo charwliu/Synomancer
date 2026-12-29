@@ -460,8 +460,8 @@ private struct ViewerScroll: Equatable {
         if current.editor != nil {
             add(.saveAs) { exporting = true }
             if model.canWrite { add(.save) { if model.canWrite { confirmingWrite = true } } }
-            if current.canUndo { add(.undo) { model.change { editor, _ in await editor.undo() } } }
-            if current.canRedo { add(.redo) { model.change { editor, _ in await editor.redo() } } }
+            if current.canUndo { add(.undo) { model.undo() } }
+            if current.canRedo { add(.redo) { model.redo() } }
         }
         return result
     }
@@ -544,7 +544,7 @@ private struct ViewerScroll: Equatable {
         .onChange(of: speech?.highlight) { _, highlight in
             guard let highlight, let revision = model.current, revision.reader.allowsCopying,
                   revision.sizes.indices.contains(highlight.page - 1), let first = highlight.regions.first,
-                  let layout = settled, layout.revision == revision.id else { return }
+                  let layout = settled, layout.revision == revision.bodyID else { return }
             let page = highlight.page
             let geometry = revision.geometries[page - 1]
             let center = CGPoint(x: first.midX, y: first.midY)
@@ -713,7 +713,7 @@ private struct ViewerScroll: Equatable {
             ))
             .overlay { if model.operation { ProgressView() } }
         } else {
-            readingArea(document, revision).id(revision.id)
+            readingArea(document, revision).id(revision.bodyID)
         }
     }
 
@@ -1178,13 +1178,13 @@ private struct ViewerScroll: Equatable {
             if revision.editor != nil {
                 Divider().frame(width: vertical ? 24 : 1, height: vertical ? 1 : 24)
                 Button {
-                    model.change { editor, _ in await editor.undo() }
+                    model.undo()
                 } label: {
                     Label("Undo", systemImage: "arrow.uturn.backward")
                 }
                 .disabled(!revision.canUndo)
                 Button {
-                    model.change { editor, _ in await editor.redo() }
+                    model.redo()
                 } label: {
                     Label("Redo", systemImage: "arrow.uturn.forward")
                 }
@@ -1211,7 +1211,7 @@ private struct ViewerScroll: Equatable {
 
         public var body: some View {
             viewer.pages(revision)
-                .id(revision.id)
+                .id(revision.bodyID)
                 .scaleEffect(magnification)
                 .clipped()
                 .simultaneousGesture(
@@ -1334,7 +1334,7 @@ private struct ViewerScroll: Equatable {
                 point = target
             } else if settled == nil {
                 point = source == initialPage ? navigation?.initialPoint : nil
-            } else if settled != layout, source == focus?.source, source != nil || settled?.revision == revision.id {
+            } else if settled != layout, source == focus?.source, source != nil || settled?.revision == revision.bodyID {
                 point = focus?.point
             } else { point = nil }
         }
@@ -1353,13 +1353,13 @@ private struct ViewerScroll: Equatable {
                                   rowSize: CGSize(width: rowWidth, height: rowHeight),
                                   leading: page == row.lowerBound ? 0 : layout.width + ViewerLayout.gutter)
         let viewport = CGRect(origin: .zero, size: layout.viewport)
-        let user = request != nil || (command.page != nil && settled?.revision == revision.id)
+        let user = request != nil || (command.page != nil && settled?.revision == revision.bodyID)
         var previousFrame: CGRect?
         for attempt in 0..<24 {
-            guard !Task.isCancelled, revision.id == model.current?.id else { return }
+            guard !Task.isCancelled, revision.bodyID == model.current?.bodyID else { return }
             if attempt.isMultiple(of: 6), previousFrame == nil { scroll.scrollTo(ViewerRowID(index: rowIndex), anchor: anchor) }
             do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
-            guard !Task.isCancelled, revision.id == model.current?.id, model.jump == command.page else { return }
+            guard !Task.isCancelled, revision.bodyID == model.current?.bodyID, model.jump == command.page else { return }
             guard let frame = frames[page], abs(frame.width - size.width) < 2,
                   let center = paper.center(in: frame) else { previousFrame = nil; continue }
             if let local {
@@ -1403,7 +1403,7 @@ private struct ViewerScroll: Equatable {
             let available = proxy.size.width - 32
             let fittedWidth = max(80, mode.showsSpread ? (available - ViewerLayout.gutter) / 2 : available)
             let width = fittedWidth * zoom
-            let layout = ViewerLayout(revision: revision.id, viewport: proxy.size, width: width, mode: mode, cover: cover)
+            let layout = ViewerLayout(revision: revision.bodyID, viewport: proxy.size, width: width, mode: mode, cover: cover)
             let stops = mode.pageStops(pageCount: revision.reader.count, displaysAsBook: cover)
             let requested = navigation?.request != handledRequest ? navigation?.page.flatMap(revision.physicalPage) : nil
             let target = requested ?? model.jump ?? model.displayPage

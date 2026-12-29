@@ -280,7 +280,8 @@ extension Interpreter {
     /// Map a static normal appearance's transformed BBox into the annotation Rect.
     /// A page-level clip or color must not leak into the annotation layer.
     func appearances(_ annotations: List, _ geometry: PageGeometry, printing: Bool, defaults: Dict?,
-                     displayZoom: CGFloat?) throws {
+                     displayZoom: CGFloat?, collectBounds: Bool) throws -> [Int: CGRect] {
+        var bounds = [Int: CGRect]()
         previewingAppearance = !printing && displayZoom != nil
         defer { previewingAppearance = false }
         let viewport = displayZoom.map { (geometry, $0) }
@@ -289,7 +290,9 @@ extension Interpreter {
             var item: Dict?
             guard CGPDFArrayGetDictionary(annotations, i, &item), let item else { throw PDFUnsupported("annotation") }
             guard let appearance = try annotationAppearance(item, printing: printing, defaults: defaults,
-                                                            layers: layers, viewport: viewport) else { continue }
+                                                            layers: layers, viewport: viewport, footprint: { rect in
+                if collectBounds { bounds[i] = rect.applying(geometry.userToPage) }
+            }) else { continue }
             state = State()
             switch appearance {
             case .form(let stream, _, let transform):
@@ -315,6 +318,7 @@ extension Interpreter {
                 commands.append(.restore)
             }
         }
+        return bounds
     }
 }
 
@@ -324,7 +328,8 @@ enum AnnotationAppearance {
 }
 
 func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
-                          layers: PageLayers, viewport: (PageGeometry, CGFloat)? = nil) throws -> AnnotationAppearance? {
+                          layers: PageLayers, viewport: (PageGeometry, CGFloat)? = nil,
+                          footprint: (CGRect) -> Void = { _ in }) throws -> AnnotationAppearance? {
     let flags = has(item, "F") ? try integer(item, "F") : 0
     if printing {
         guard flags & 6 == 4 else { return nil }
@@ -362,7 +367,9 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     }
     if !has(item, "AP") {
         let drawing = try GeneratedAppearance(item, defaults: defaults)
-        return .generated(drawing, try adjustment(drawing.rect))
+        let adjusted = try adjustment(drawing.rect)
+        footprint(drawing.rect.applying(adjusted))
+        return .generated(drawing, adjusted)
     }
     // An explicit appearance carries its own opacity. CA is used only
     // when constructing the missing normal appearance.
@@ -389,7 +396,9 @@ func annotationAppearance(_ item: Dict, printing: Bool, defaults: Dict?,
     let transform = CGAffineTransform(translationX: rect.minX, y: rect.minY)
         .scaledBy(x: rect.width / mapped.width, y: rect.height / mapped.height)
         .translatedBy(x: -mapped.minX, y: -mapped.minY)
-    return .form(normal, stateName, transform.concatenating(try adjustment(rect)))
+    let adjusted = try adjustment(rect)
+    footprint(rect.applying(adjusted))
+    return .form(normal, stateName, transform.concatenating(adjusted))
 }
 
 extension Interpreter {
