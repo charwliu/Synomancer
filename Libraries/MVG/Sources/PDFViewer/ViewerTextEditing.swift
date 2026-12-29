@@ -395,8 +395,10 @@ struct ViewerTextProperties: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
-    private func color(_ title: LocalizedStringKey, _ binding: Binding<PDFInkColor>, presets: [Color]) -> some View {
-        ReaderPDFColorChoices(title: title,
+    private var textTool: ViewerTool { callout ? .callout : .freeText }
+
+    private func color(_ title: LocalizedStringKey, role: ViewerCustomColors.Role, _ binding: Binding<PDFInkColor>, presets: [Color]) -> some View {
+        ReaderPDFColorChoices(role: role, title: title,
             selection: Binding(get: { binding.wrappedValue }, set: { if let value = $0 { binding.wrappedValue = value } }),
             defaultColor: .black, presets: presets)
     }
@@ -448,7 +450,7 @@ struct ViewerTextProperties: View {
                 }
                 Stepper(value: $edit.format.size, in: 4...144) { Text("Size \(Int(edit.format.size)) pt") }
                 HStack { trait(true); trait(false) }
-                color("Text Color", $edit.format.ink, presets: [.red, .black, .blue, .green, .orange])
+                color("Text Color", role: edit.bodyMode ? .bodyText : .text(textTool), $edit.format.ink, presets: [.red, .black, .blue, .green, .orange])
                 if edit.bodyMode {
                     Picker("Alignment", selection: $edit.format.alignment) {
                         Image(systemName: "text.alignleft").tag("left")
@@ -457,7 +459,7 @@ struct ViewerTextProperties: View {
                         Image(systemName: "text.justify").tag("justified")
                     }.pickerStyle(.segmented)
                 } else {
-                    ReaderPDFColorChoices(title: "Background Color", selection: $edit.format.paper,
+                    ReaderPDFColorChoices(role: .paper(textTool), title: "Background Color", selection: $edit.format.paper,
                         defaultColor: .clear, presets: callout ? [.white, .gray, .green, .blue] : [.white, .gray, .yellow, .green],
                         allowsClear: true)
                     HStack {
@@ -466,7 +468,7 @@ struct ViewerTextProperties: View {
                     }
                     if callout {
                         Divider()
-                        color("Border Color", $edit.format.edge, presets: [.red, .black, .blue, .green])
+                        color("Border Color", role: .border, $edit.format.edge, presets: [.red, .black, .blue, .green])
                         Text("Border Thickness").foregroundStyle(.secondary)
                         HStack {
                             Slider(value: $edit.format.width, in: 0...24, step: 0.5).accessibilityLabel("Border Thickness")

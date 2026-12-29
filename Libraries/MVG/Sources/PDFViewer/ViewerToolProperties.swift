@@ -59,14 +59,73 @@ extension PDFInkColor {
     var panelColor: Color { Color(.sRGB, red: r, green: g, blue: b) }
 }
 
+// Keep definitions across inspector rebuilds without sharing them between documents.
+@Observable final class ViewerCustomColors {
+    enum Role: Hashable {
+        case markup(PDFMarkupStyle), stroke(ViewerTool), fill(ViewerTool)
+        case text(ViewerTool), paper(ViewerTool), border, bodyText
+        case annotation, interior
+    }
+    var values: [Role: PDFInkColor] = [:]
+}
+
+#if os(macOS)
+private struct ReaderPDFColorWheel: NSViewRepresentable {
+    let color: Color
+    let onChange: (Color) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(title: "", target: context.coordinator, action: #selector(Coordinator.openPanel(_:)))
+        button.isBordered = false
+        button.setAccessibilityLabel(String(localized: "Choose Custom Color"))
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.onChange = onChange
+        let color = NSColor(color)
+        if context.coordinator.well.color != color { context.coordinator.well.color = color }
+    }
+
+    static func dismantleNSView(_ button: NSButton, coordinator: Coordinator) {
+        coordinator.well.deactivate()
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        let well = NSColorWell()
+        var onChange: ((Color) -> Void)?
+
+        override init() {
+            super.init()
+            well.supportsAlpha = false
+            well.isContinuous = true
+            well.target = self
+            well.action = #selector(changeColor(_:))
+        }
+
+        @objc func openPanel(_ button: NSButton) {
+            well.activate(true)
+            NSColorPanel.shared.makeKeyAndOrderFront(button)
+        }
+
+        @objc private func changeColor(_ sender: NSColorWell) {
+            onChange?(Color(nsColor: sender.color))
+        }
+    }
+}
+#endif
+
 struct ReaderPDFColorChoices: View {
+    let role: ViewerCustomColors.Role
+    @Environment(ViewerCustomColors.self) private var palette
     let title: LocalizedStringKey
     @Binding var selection: PDFInkColor?
     let defaultColor: Color
     let presets: [Color]
     var allowsClear = false
     var clearLabel: LocalizedStringKey = "No Background"
-    var customColor: Binding<PDFInkColor?>?
     var swatchColor: ((PDFInkColor?) -> Color)?
     @Environment(\.self) private var environment
     private func resolve(_ color: Color) -> PDFInkColor {
@@ -74,10 +133,10 @@ struct ReaderPDFColorChoices: View {
         return .init(red: Double(min(1, max(0, c.red))), green: Double(min(1, max(0, c.green))),
                      blue: Double(min(1, max(0, c.blue))))
     }
-    @State private var usesCustomColor = false
+    @State private var activeRole: ViewerCustomColors.Role?
 
     private var isCustomColorSelected: Bool {
-        usesCustomColor && selection != nil && selection == customColor?.wrappedValue
+        activeRole == role && selection != nil && selection == palette.values[role]
     }
 
     var body: some View {
@@ -85,7 +144,7 @@ struct ReaderPDFColorChoices: View {
             Text(title).foregroundStyle(.secondary)
             HStack(spacing: 8) {
                 if allowsClear {
-                    Button { selection = nil } label: {
+                    Button { activeRole = nil; selection = nil } label: {
                         Image(systemName: "nosign")
                             .frame(width: 21, height: 21)
                             .foregroundStyle(selection == nil ? Color.accentColor : .secondary)
@@ -102,7 +161,7 @@ struct ReaderPDFColorChoices: View {
                         && value == resolve(defaultColor)
                     let selected = !isCustomColorSelected && (value == selection || isDefault)
                     Button {
-                        usesCustomColor = false
+                        activeRole = nil
                         selection = value
                     } label: {
                         Circle().fill(swatchColor?(value) ?? color)
@@ -116,45 +175,44 @@ struct ReaderPDFColorChoices: View {
                     .accessibilityLabel(color.description)
                     .accessibilityAddTraits(selected ? .isSelected : [])
                 }
-                if let customColor {
-                    customColorControls(customColor)
-                } else {
-                    ColorPicker(title, selection: Binding(
-                        get: { selection?.panelColor ?? defaultColor },
-                        set: { selection = resolve($0) }
-                    ), supportsOpacity: false)
-                    .labelsHidden()
-                    .help("Custom Color")
-                }
+                customColorControls
             }
         }
     }
 
-    private func customColorControls(_ customColor: Binding<PDFInkColor?>) -> some View {
-        let saved = customColor.wrappedValue
-        let fallback = resolve(defaultColor)
+    private var customColorControls: some View {
+        let saved = palette.values[role] ?? resolve(defaultColor)
+        let define: (Color) -> Void = { color in
+            let apply = isCustomColorSelected
+            let value = resolve(color)
+            palette.values[role] = value
+            if apply { selection = value }
+        }
         return HStack(spacing: 3) {
             Button {
-                let color = saved ?? fallback
-                customColor.wrappedValue = color
-                usesCustomColor = true
-                selection = color
+                palette.values[role] = saved
+                activeRole = role
+                selection = saved
             } label: {
-                Circle().fill(swatchColor?(saved ?? fallback) ?? saved?.panelColor ?? defaultColor)
+                Circle().fill(saved.panelColor)
                     .frame(width: 15, height: 15)
                     .padding(3)
+                    .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Use Custom Color")
             .accessibilityAddTraits(isCustomColorSelected ? .isSelected : [])
             .help("Use Custom Color")
 
-            ColorPicker(title, selection: Binding(get: { saved?.panelColor ?? defaultColor }, set: { color in
-                let value = resolve(color)
-                customColor.wrappedValue = value
-                usesCustomColor = true
-                selection = value
-            }), supportsOpacity: false).labelsHidden()
+            Group {
+                #if os(macOS)
+                ReaderPDFColorWheel(color: saved.panelColor, onChange: define)
+                #else
+                ColorPicker("Choose Custom Color", selection: Binding(get: { saved.panelColor }, set: define),
+                            supportsOpacity: false).labelsHidden().opacity(0.02)
+                #endif
+            }
+            .id(role)
             .frame(width: 21, height: 21)
             .overlay {
                 Circle()
@@ -216,22 +274,21 @@ struct ViewerToolProperties: View {
         return Color(red: ink.r, green: ink.g, blue: ink.b)
     }
 
-    @State private var customColor: PDFInkColor?
     @ViewBuilder private var palette: some View {
         if let markup {
-            ReaderPDFColorChoices(title: "Color", selection: $color, defaultColor: initial.panelColor,
-                presets: [.yellow, .red, .orange, .green, .purple], customColor: $customColor,
+            ReaderPDFColorChoices(role: .markup(markup), title: "Color", selection: $color, defaultColor: initial.panelColor,
+                presets: [.yellow, .red, .orange, .green, .purple],
                 swatchColor: { ($0 ?? initial).panelColor.opacity(markup == .highlight ? 0.55 : 1) })
         } else if tool == .ink {
-            ReaderPDFColorChoices(title: "Color", selection: $color, defaultColor: .red,
+            ReaderPDFColorChoices(role: .stroke(tool), title: "Color", selection: $color, defaultColor: .red,
                                   presets: [.red, .black, .green, .orange, .purple])
         } else if tool == .note {
-            ReaderPDFColorChoices(title: "Color", selection: $color, defaultColor: .yellow,
+            ReaderPDFColorChoices(role: .stroke(tool), title: "Color", selection: $color, defaultColor: .yellow,
                                   presets: [Color.yellow.opacity(0.55), Color.red.opacity(0.35),
                                             Color.orange.opacity(0.35), Color.green.opacity(0.35),
                                             Color.blue.opacity(0.35), Color.purple.opacity(0.45)])
         } else if tool.isClosedShape {
-            ReaderPDFColorChoices(title: "Stroke Color", selection: Binding(get: {
+            ReaderPDFColorChoices(role: .stroke(tool), title: "Stroke Color", selection: Binding(get: {
                 style.noStroke ? nil : color ?? initial
             }, set: { ink in
                 var next = style
@@ -245,7 +302,7 @@ struct ViewerToolProperties: View {
                 if let ink { color = ink }
             }), defaultColor: initial.panelColor, presets: [.red, .black, .green], allowsClear: true, clearLabel: "No Stroke")
         } else {
-            ReaderPDFColorChoices(title: tool == .polyline ? "Color" : "Stroke Color", selection: $color,
+            ReaderPDFColorChoices(role: .stroke(tool), title: tool == .polyline ? "Color" : "Stroke Color", selection: $color,
                                   defaultColor: initial.panelColor, presets: tool == .polyline ? [.red, .black, .blue, .green] : [.red, .black, .green])
         }
     }
@@ -415,7 +472,7 @@ struct ViewerToolProperties: View {
         }
         palette
         if tool.isClosedShape {
-            ReaderPDFColorChoices(title: "Fill Color", selection: Binding(
+            ReaderPDFColorChoices(role: .fill(tool), title: "Fill Color", selection: Binding(
                 get: { style.filled ? style.fill : nil }, set: { value in
                     var next = style
                     next.filled = value != nil

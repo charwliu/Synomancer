@@ -320,6 +320,7 @@ private struct ViewerScroll: Equatable {
     }
 
     @State private var printAnchor = PrintAnchor()
+    @State private var customColors = ViewerCustomColors()
     @State private var model = ViewerModel()
     @State private var query = ""
     @FocusState private var finding: Bool
@@ -969,6 +970,7 @@ private struct ViewerScroll: Equatable {
         .sheet(item: Binding(get: { workspace == nil ? inspector : nil }, set: { inspector = $0 })) { request in
             pageInspector(request)
         }
+        .environment(customColors)
         .sheet(item: $resizeRequest) { request in
             ViewerPaperSheet(request: request) { pages, size in
                 guard model.current?.id == request.id else { return }
@@ -2229,22 +2231,17 @@ private struct ViewerScroll: Equatable {
 
     struct AnnotationColorPicker: View {
         let title: LocalizedStringKey
-        @Environment(\.self) private var environment
+        let role: ViewerCustomColors.Role
         let initial: PDFInkColor
         @Binding var draft: PDFInkColor?
 
         var body: some View {
-            ColorPicker(title, selection: Binding(get: {
-                let ink = draft ?? initial
-                return Color(.sRGB, red: ink.r, green: ink.g, blue: ink.b)
-            }, set: { selected in
-                let color = selected.resolve(in: environment)
-                func channel(_ component: Float) -> Double { Double(min(1, max(0, component))) }
-                let ink = PDFInkColor(red: channel(color.red), green: channel(color.green), blue: channel(color.blue))
+            ReaderPDFColorChoices(role: role, title: title, selection: Binding(get: { draft ?? initial }, set: { ink in
+                guard let ink else { return }
                 let unchanged = abs(ink.r - initial.r) < 0.000001 && abs(ink.g - initial.g) < 0.000001
                     && abs(ink.b - initial.b) < 0.000001
                 draft = unchanged ? nil : ink
-            }), supportsOpacity: false)
+            }), defaultColor: .black, presets: [initial.panelColor])
         }
     }
 
@@ -2434,7 +2431,7 @@ private struct ViewerScroll: Equatable {
                 }
             }))
             if paintDraft.fillEnabled ?? filled {
-                AnnotationColorPicker(title: "Fill color", initial: item.interiorColor ?? .yellow,
+                AnnotationColorPicker(title: "Fill color", role: .interior, initial: item.interiorColor ?? .yellow,
                                       draft: $paintDraft.fillColor)
                 OpacitySlider(title: "Fill opacity", initial: item.interiorOpacity ?? 0.25,
                               draft: $paintDraft.fillOpacity)
@@ -2535,7 +2532,7 @@ private struct ViewerScroll: Equatable {
                         if let selected {
                             selectedControls(item, tool: selected, ink: ink)
                         } else {
-                            AnnotationColorPicker(title: "Annotation color", initial: ink, draft: $paintDraft.color)
+                            AnnotationColorPicker(title: "Annotation color", role: .annotation, initial: ink, draft: $paintDraft.color)
                             if workspace != nil { additionalProperties(item, selected: nil) }
                         }
                     }
@@ -2644,7 +2641,7 @@ private struct ViewerTextBox: View {
         Picker("Rotation", selection: $style.rotation) {
             ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
         }.pickerStyle(.segmented)
-        PDFViewer.AnnotationColorPicker(title: "Color", initial: ViewerTool.freeText.defaultColor, draft: $style.color)
+        PDFViewer.AnnotationColorPicker(title: "Color", role: .text(.freeText), initial: ViewerTool.freeText.defaultColor, draft: $style.color)
         Toggle("Yellow background", isOn: $style.highlight)
         Toggle("Callout", isOn: $callout).disabled(leader.isEmpty)
             .onAppear { if startsWithLeader && !leader.isEmpty { callout = true } }
