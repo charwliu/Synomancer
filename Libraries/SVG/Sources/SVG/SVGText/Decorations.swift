@@ -13,7 +13,14 @@ enum DecorationInk {
     case tile(PatternTile, Double)
 }
 
-struct UnderlineBand {
+struct DecorationBand {
+    static func supportsFill(_ fill: Brush?) -> Bool {
+        switch fill {
+        case nil, .color?, .solid?: return true
+        default: return false
+        }
+    }
+
     let source: Int
     let command: Int
     let left, right, top, bottom: Double
@@ -35,7 +42,8 @@ extension SceneBuilder {
     func drawDecorations(_ layers: ArraySlice<CSSTextDecoration>, layout: SVGTextLayout,
                          content: TextContent, part: TextPart, user: Size2D, warp: TextWarp?,
                          bindings: [Int: DecorationInk], world: Affine2D,
-                         previous: UnderlineBand?, underline: inout UnderlineBand?) throws -> [SVGCommand] {
+                         previous: [CSSDecorationLine: DecorationBand],
+                         bands: inout [CSSDecorationLine: DecorationBand]) throws -> [SVGCommand] {
         var foreground: [SVGCommand] = []
         let outlineFont = layout.text.fonts as? SVGOutlineFont
         var spans: [(start: Point2D, end: Point2D, size: Double)] = []
@@ -111,7 +119,7 @@ extension SceneBuilder {
                 }
                 for line in [CSSDecorationLine.underline, .overline, .lineThrough] where layer.lines.contains(line) {
                     let thickness = line == .underline ? face?.underlineThickness :
-                        (line == .lineThrough ? face?.strikeThickness : nil)
+                        (line == .lineThrough ? face?.strikeThickness : face?.overlineThickness)
                     let width = try layer.thickness?.resolve(in: context) ?? em * (thickness ?? 1.0 / 16)
                     guard width > 0 else { continue }
                     let y: Double
@@ -119,7 +127,7 @@ extension SceneBuilder {
                     case .underline:
                         let fallback = face?.underlineOffset.map { $0 * em } ?? (face == nil ? em / 8 : width / 2)
                         y = try layer.offset?.resolve(in: context) ?? fallback
-                    case .overline: y = -0.8 * em
+                    case .overline: y = (face?.overlineOffset ?? -0.8) * em
                     case .lineThrough: y = (face?.strikeOffset ?? -0.3) * em
                     }
                     if case .band(let paint, let source)? = binding {
@@ -130,13 +138,14 @@ extension SceneBuilder {
                         let top = y - width / 2, bottom = y + width / 2
                         // A glyph paint change must not close the inherited outline
                         // twice at a shared edge. Keep the band below all its glyphs.
-                        if line == .underline, layers.count == 1, spans.count == 1,
+                        if line != .lineThrough, layers.count == 1, spans.count == 1,
                            part.pathID == nil, warp == nil, d.y == 0, d.x > 0,
-                           case .color? = paint.stroke, case .color? = paint.fill {
+                           case .color? = paint.stroke, DecorationBand.supportsFill(paint.fill) {
                             let a = span.start.y + top, b = span.start.y + bottom
                             let position = content.positions[part.range.lowerBound]
                             var left = span.start.x, slot = output.commands.count
-                            if let previous, previous.source == source, position.x == nil, position.y == nil,
+                            if let previous = previous[line], previous.source == source,
+                               position.x == nil, position.y == nil,
                                abs(previous.right - left) < 1e-6, previous.top == a, previous.bottom == b {
                                 left = previous.left
                                 slot = previous.command
@@ -147,8 +156,8 @@ extension SceneBuilder {
                                 paint: paint, nonScalingStroke: false)
                             if slot == output.commands.count { output.commands.append(command) }
                             else { output.commands[slot] = command }
-                            underline = UnderlineBand(source: source, command: slot, left: left,
-                                                      right: right, top: a, bottom: b)
+                            bands[line] = DecorationBand(source: source, command: slot, left: left,
+                                                         right: right, top: a, bottom: b)
                             continue
                         }
                         let band: [PathElement2D] = [.move(.init(0, top)), .line(.init(length, top)),

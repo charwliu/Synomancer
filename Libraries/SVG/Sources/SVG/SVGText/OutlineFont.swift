@@ -8,6 +8,8 @@ struct SVGOutlineFont: FontResources {
     private let faceInfo: FontFace
     let underlineOffset: Double?
     let underlineThickness: Double
+    let overlineOffset: Double?
+    let overlineThickness: Double?
     let strikeOffset: Double?
     let strikeThickness: Double
     private let glyphs: [UInt32: (advance: Double, path: [PathElement2D])]
@@ -33,6 +35,8 @@ struct SVGOutlineFont: FontResources {
         // a 1/20 em band with its upper edge just below the baseline.
         underlineOffset = metric("underline-position").map { -$0 }
         underlineThickness = metric("underline-thickness").flatMap { $0 > 0 ? $0 : nil } ?? 0.05
+        overlineOffset = metric("overline-position").map { -$0 }
+        overlineThickness = metric("overline-thickness").flatMap { $0 > 0 ? $0 : nil }
         strikeOffset = metric("strikethrough-position").map { -$0 }
         strikeThickness = metric("strikethrough-thickness").flatMap { $0 > 0 ? $0 : nil } ?? 0.05
         let ascent = Double(attrs["ascent"] ?? "") ?? em

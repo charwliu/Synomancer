@@ -280,16 +280,16 @@ extension SceneBuilder {
                                           commandStart: commandStart))
             }
         }
-        var underline: UnderlineBand?
+        var bands: [CSSDecorationLine: DecorationBand] = [:]
         func emit(_ ink: TextInk) throws {
             // Position lists and nested spans can split one element into
             // multiple layouts. Composite its effects once over all of them.
             let previousGroup = inlineGroups.last?.node
             try updateInlineGroups(for: ink.part.node)
-            if previousGroup != inlineGroups.last?.node { underline = nil }
+            if previousGroup != inlineGroups.last?.node { bands = [:] }
             try emitTextInk(ink, content: content, root: id, viewport: viewport, world: world, instance: instance,
                             objectBounds: objectBounds, insideOwnGroup: inlineGroups.last?.node == ink.part.node,
-                            underline: &underline)
+                            bands: &bands)
         }
         let adjustLengths = !content.lengths.isEmpty ||
             shaper != nil && content.parts.contains(where: {
@@ -500,9 +500,9 @@ extension SceneBuilder {
 
     private func emitTextInk(_ ink: TextInk, content: TextContent, root: Int, viewport: Rect2D, world: Affine2D,
                              instance: SVGInstance, objectBounds: [Int: Rect2D], insideOwnGroup: Bool,
-                             underline: inout UnderlineBand?) throws {
-        let previous = underline
-        underline = nil
+                             bands: inout [CSSDecorationLine: DecorationBand]) throws {
+        let previous = bands
+        bands = [:]
         try Task.checkCancellation()
         let part = ink.part
         let inverse = try Geometry64.inverse(world)
@@ -561,8 +561,8 @@ extension SceneBuilder {
         let foreground = try decorations.isEmpty ? [] :
             drawDecorations(decorations, layout: ink.layout, content: content, part: part, user: user, warp: ink.warp,
                             bindings: decorationPaints, world: world,
-                            previous: groupIndex == nil ? previous : nil, underline: &underline)
-        if groupIndex != nil { underline = nil }
+                            previous: groupIndex == nil ? previous : [:], bands: &bands)
+        if groupIndex != nil { bands = [:] }
         if let paint {
             try drawTextPaint(ink.layout, path: ink.path, fixedStroke: ink.fixedStroke, measure: ink.measure,
                               paint: paint, style: part.style,

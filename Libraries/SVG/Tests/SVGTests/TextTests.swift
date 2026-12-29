@@ -813,6 +813,56 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(opacity, [0.5, 0.25])
     }
 
+    func testOverlineMetricFallback() throws {
+        for (metrics, center, thickness) in [
+            ("overline-position='9' overline-thickness='2'", 22.0, 4.0),
+            ("overline-position='9' overline-thickness='-2'", 22.0, 1.25),
+            ("overline-thickness='2'", 24.0, 4.0),
+            ("", 24.0, 1.25)
+        ] {
+            let drawing = try scene("""
+            <defs><font horiz-adv-x="10"><font-face font-family="Boxes" units-per-em="10" \(metrics)/>
+                <glyph unicode="A" d="M0 0H5V5H0Z"/></font></defs>
+            <text x="10" y="40" font-size="20" font-family="Boxes"
+                text-decoration="overline from-font">A</text>
+            """)
+            var positions = [Double](), widths = [Double]()
+            for command in drawing.commands {
+                guard case .path(let path, let paint, _) = command,
+                      case .move(let origin) = path.first, let pen = paint.style else { continue }
+                positions.append(origin.y)
+                widths.append(pen.width)
+            }
+            XCTAssertEqual(positions, [center], metrics)
+            XCTAssertEqual(widths, [thickness], metrics)
+        }
+    }
+
+    func testOutlineDecorationBands() throws {
+        let xml = """
+        <svg version="1.1" width="96" height="96">
+          <defs><font horiz-adv-x="10"><font-face font-family="Boxes" units-per-em="10"
+            overline-position="10" overline-thickness="3" underline-position="-4" underline-thickness="3"/>
+            <glyph unicode="A" d="M0 0V5H5V0Z"/></font></defs>
+          <text x="18" y="48" font-family="Boxes" font-size="20" text-decoration="underline overline"
+            fill="none" stroke="lime" stroke-width="2" stroke-opacity=".5"><tspan fill="red"
+            stroke="none">A<tspan fill="blue">A</tspan>A</tspan></text>
+        </svg>
+        """
+        let drawing = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
+            .scene(text: SVGHarfBuzzProvider())
+        let bands = drawing.commands.compactMap { command -> [PathElement2D]? in
+            guard case .path(let path, let paint, _) = command, paint.stroke != nil else { return nil }
+            XCTAssertNil(paint.fill)
+            return path
+        }
+        let expected: [[PathElement2D]] = [56.0, 28.0].map { y in
+            [.move(.init(x: 18, y: y - 3)), .line(.init(x: 78, y: y - 3)),
+             .line(.init(x: 78, y: y + 3)), .line(.init(x: 18, y: y + 3)), .close]
+        }
+        XCTAssertEqual(bands, expected)
+    }
+
     func testContinuousDecorationBand() throws {
         let xml = """
         <svg version="1.1" width="96" height="96">
