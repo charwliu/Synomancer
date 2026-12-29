@@ -5,6 +5,21 @@ import XCTest
 @_spi(PDFRendering) import PDFCore
 
 final class ViewerCompatibilityTests: XCTestCase {
+    func testConcurrentThumbnailGridCompletesOnMetal() async throws {
+        let data = fixture("1 0 0 rg 20 20 30 30 re f", second: "0 0 1 rg 20 20 30 30 re f")
+        let document = try PDFMetalDocument(data: data)
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for index in 0..<24 {
+                group.addTask {
+                    let width = 184 + index
+                    let image = try await document.pageImage(page: index % 2 + 1, width: CGFloat(width))
+                    XCTAssertEqual(image.width, width)
+                }
+            }
+            try await group.waitForAll()
+        }
+    }
+
     func testMetalCoverAndOCRRespectClipAndRotation() async throws {
         for angle in [0, 90, 180, 270] {
             let data = fixture("1 0 0 rg 12 20 9 14 re f 0 0 1 rg 46 24 20 35 re f", rotation: angle)

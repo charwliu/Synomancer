@@ -74,6 +74,24 @@ public actor PDFMetalDocument {
     private var prepared: PreparedScene?
     private var generation: UInt64 = 0
 
+    // Actor isolation ends at each await. Bound the number of live screen
+    // snapshots so a thumbnail grid cannot exhaust the Metal resource pool.
+    private var availableSnapshots = 2
+    private var snapshotWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func acquireSnapshot() async {
+        if availableSnapshots > 0 {
+            availableSnapshots -= 1
+        } else {
+            await withCheckedContinuation { snapshotWaiters.append($0) }
+        }
+    }
+
+    private func releaseSnapshot() {
+        if snapshotWaiters.isEmpty { availableSnapshots += 1 }
+        else { snapshotWaiters.removeFirst().resume() }
+    }
+
     /// Document errors are synchronous. Metal initialization overlaps the first
     /// page recording and reports device or queue errors through render.
     public init(data: Data, password: String? = nil) throws {
@@ -498,6 +516,10 @@ extension PDFMetalDocument {
         guard width.isFinite, width > 0 else { throw PDFUnsupported("image width") }
         let scale = min(
             width / size.width, sqrt(12_000_000 / (size.width * size.height)), 8192 / max(size.width, size.height))
+        let screen = annotations == .screen
+        if screen { await acquireSnapshot() }
+        defer { if screen { releaseSnapshot() } }
+        try Task.checkCancellation()
         let rounding: FloatingPointRoundingRule = annotations == .print ? .down : .up
         let w = max(1, Int((size.width * scale).rounded(rounding)))
         let h = max(1, Int((size.height * scale).rounded(rounding)))

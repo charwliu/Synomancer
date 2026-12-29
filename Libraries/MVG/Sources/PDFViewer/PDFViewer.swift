@@ -251,6 +251,15 @@ private struct ViewerScroll: Equatable {
     private var leadsComparison = false
     private var comparisonMenu: AnyView?
     private var showsClose = true
+    #if os(iOS)
+    private var leadingControl: AnyView?
+
+    public func leadingControl<Content: View>(@ViewBuilder _ content: () -> Content) -> Self {
+        var viewer = self
+        viewer.leadingControl = AnyView(content())
+        return viewer
+    }
+    #endif
 
     /// A tab host owns its close confirmation across both panes.
     public func hostedInTab(menu: AnyView?, comparison: PDFViewerComparison?, focused: Bool) -> Self {
@@ -427,6 +436,12 @@ private struct ViewerScroll: Equatable {
     public var body: some View {
         VStack(spacing: 0) {
             HStack {
+                #if os(iOS)
+                if !showsClose {
+                    leadingControl
+                    if model.current == nil { Spacer() }
+                }
+                #endif
                 if showsClose {
                     Button {
                         if model.dirty { confirming = true } else { onClose(model.displayPage) }
@@ -699,10 +714,17 @@ private struct ViewerScroll: Equatable {
         let previous = stops.nextPage(from: model.displayPage - 1, forward: false)
         let next = stops.nextPage(from: model.displayPage - 1, forward: true)
         return HStack(spacing: compact ? 5 : 10) {
-            Button("Reader Sidebar", systemImage: "sidebar.leading") { sidebar.toggle() }
-                .foregroundStyle(sidebar ? Color.accentColor : .primary)
-                .accessibilityIdentifier("ReaderPDFSidebarToggle")
-                .help("Reader Sidebar")
+            Button { sidebar.toggle() } label: {
+                Label("Reader Sidebar", systemImage: "sidebar.leading")
+                    #if os(iOS)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                    #endif
+            }
+            .foregroundStyle(sidebar ? Color.accentColor : .primary)
+            .accessibilityIdentifier("ReaderPDFSidebarToggle")
+            .accessibilityAddTraits(sidebar ? .isSelected : [])
+            .help("Reader Sidebar")
             Menu {
                 Picker("Page Layout", selection: modeBinding ?? $standaloneMode) {
                     Text("Single Page").tag(PDFDisplayMode.singlePage)
@@ -1033,8 +1055,10 @@ private struct ViewerScroll: Equatable {
                     Label("Pages", systemImage: "square.grid.2x2").tag(Panel.thumbnails)
                 }
                 .pickerStyle(.segmented).labelsHidden().labelStyle(.iconOnly)
+                #if os(macOS)
                 Button("Close", systemImage: "xmark") { sidebar = false }
                     .labelStyle(.iconOnly).buttonStyle(.plain)
+                #endif
             }.padding(10)
             Divider()
             switch panel {
@@ -1044,7 +1068,7 @@ private struct ViewerScroll: Equatable {
                         if compact, request != nil { sidebar = false }
                     }
             case .contents:
-                ViewerOutline(reader: revision.reader) { page, point in
+                ViewerOutline(reader: revision.reader, page: model.displayPage) { page, point in
                     if compact { sidebar = false }
                     model.navigate(to: page, point: point)
                 }
@@ -1787,9 +1811,31 @@ private struct ViewerAnnotations: View {
 
 private struct ViewerOutline: View {
     let reader: PDFReadingDocument
+    let page: Int
     let jump: (Int, CGPoint?) -> Void
     @State private var entries: [PDFOutlineEntry]?
     @State private var error: String?
+
+    @ViewBuilder private func row(_ item: PDFOutlineEntry) -> some View {
+        switch item.link {
+        case .page(let number):
+            Button {
+                jump(number, item.destinationPoint)
+            } label: {
+                HStack {
+                    Text(item.title)
+                    Spacer()
+                    Text(verbatim: String(number)).foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        case .web(let url):
+            Link(item.title, destination: url)
+        case nil:
+            Text(item.title)
+        }
+    }
 
     var body: some View {
         VStack {
@@ -1800,27 +1846,20 @@ private struct ViewerOutline: View {
                 if entries.isEmpty {
                     Text("No table of contents")
                 } else {
-                    List(entries) { item in
-                        Group {
-                            switch item.link {
-                            case .page(let number):
-                                Button {
-                                    jump(number, item.destinationPoint)
-                                } label: {
-                                    HStack {
-                                        Text(item.title)
-                                        Spacer()
-                                        Text(verbatim: String(number)).foregroundStyle(.secondary)
-                                    }
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                            case .web(let url):
-                                Link(item.title, destination: url)
-                            case nil:
-                                Text(item.title)
-                            }
-                        }.padding(.leading, CGFloat(min(10, item.level)) * 12)
+                    let selected = entries.last { entry in
+                        if case .page(let number) = entry.link { return number <= page }
+                        return false
+                    }?.id
+                    ScrollViewReader { scroll in
+                        List(entries) { item in
+                            row(item)
+                                .padding(.leading, CGFloat(min(10, item.level)) * 10)
+                                .listRowBackground(item.id == selected ? Color.accentColor.opacity(0.14) : nil)
+                        }
+                        .listStyle(.plain)
+                        .onChange(of: selected, initial: true) { _, id in
+                            if let id { scroll.scrollTo(id, anchor: .center) }
+                        }
                     }
                 }
             } else {

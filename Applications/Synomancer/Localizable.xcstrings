@@ -12181,6 +12181,16 @@
         }
       }
     },
+    "Page number or printed label" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "页码或印刷页码"
+          }
+        }
+      }
+    },
     "Page Number" : {
       "localizations" : {
         "zh-Hans" : {

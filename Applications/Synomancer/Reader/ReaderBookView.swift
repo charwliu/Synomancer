@@ -239,16 +239,14 @@ struct ReaderBookView: View {
             #if os(macOS)
             let narrated = ReaderNarratedPDF(viewer: configured.printCommand(\.readerPrint, active: isActive))
             #else
-            let narrated = ReaderNarratedPDF(viewer: configured)
+            let narrated = ReaderNarratedPDF(viewer: configured.leadingControl {
+                if !preview, let tabBar, controls?.hidden != true, !tabBar.showsLibraryTab {
+                    ReaderPublicationExitButton(tabBar: tabBar)
+                }
+            })
             #endif
             VStack(spacing: 0) {
                 if !preview, let tabBar, controls?.hidden != true {
-                    #if os(iOS)
-                    if !tabBar.showsLibraryTab {
-                        ReaderPublicationExitButton(tabBar: tabBar)
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12)
-                    }
-                    #endif
                     tabBar
                 }
                 narrated.id(book.generation)
