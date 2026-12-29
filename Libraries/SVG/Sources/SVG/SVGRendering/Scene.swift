@@ -1253,10 +1253,12 @@ final class SceneBuilder {
 
     private func originStroke(_ id: Int, style: CSSComputedStyle, user: Size2D,
                               inlineStyles: [Int: CSSComputedStyle] = [:],
+                              usingSceneAncestry: Bool = true,
                               bounds: @autoclosure () throws -> Rect2D) throws -> StrokeStyle? {
         guard let token = style["stroke"]?.tokens.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
         func pen() throws -> StrokeStyle? {
-            let length = styleLengthResolver(id, style: style, user: user, inlineStyles: inlineStyles)
+            let length = styleLengthResolver(id, style: style, user: user, inlineStyles: inlineStyles,
+                                             usingSceneAncestry: usingSceneAncestry)
             return try style.svgStrokeStyle(width: length(style["stroke-width"]?.tokens, "stroke-width"))
         }
         // Resolve local URLs with the same fallback rules as drawing. A nil brush
@@ -1445,6 +1447,45 @@ final class SceneBuilder {
         return nil
     }
 
+    // A referenced guide uses its own geometry and font ancestry, but is
+    // projected into the text's coordinate system before distance sampling.
+    func textGuideGeometry(_ shape: Shapes, id: Int, world: Affine2D) throws -> ([PathElement2D], Affine2D) {
+        let outline = try shapeOutline(shape, id: id, usingSceneAncestry: false)
+        let path = outline.path
+        guard path.count <= segments else { throw SVGError.limitExceeded }
+        let style = shape.style
+        let local = try svgElementTransform(style["transform"]?.tokens)
+        guard !path.isEmpty, local.a != 1 || local.b != 0 || local.c != 0 || local.d != 1 else {
+            return (path, local)
+        }
+        let box = style["transform-box"]?.tokens.lowercased() ?? "view-box"
+        var origin = style["transform-origin"]?.tokens
+        let reference: Rect2D
+        switch box {
+        case "fill-box", "content-box", "stroke-box", "border-box":
+            origin = origin ?? "0 0"
+            let measure = try PathMeasure(path, tolerance: 0.1)
+            let bounds = outline.roundedBox?.bounds ?? measure.bounds
+            if box == "stroke-box" || box == "border-box",
+               let pen = try originStroke(id, style: style, user: shape.user, usingSceneAncestry: false, bounds: bounds) {
+                reference = try clipStrokeBounds(path, shape: shape.node.name, measure: measure,
+                    cornerRadii: outline.roundedBox?.radii, stroke: pen, world: Geometry64.compose(world, local),
+                    nonScaling: style["vector-effect"]?.tokens == "non-scaling-stroke", needsLocalBox: true).0
+            } else {
+                reference = bounds
+            }
+        default:
+            reference = Rect2D(origin: .zero, size: shape.user)
+        }
+        var lengths: ShapeFontLengths?
+        let transform = try svgApplyTransformOrigin(local, origin, reference: reference,
+            viewport: shape.viewport, verticalInlineAxis: style.verticalViewportInlineAxis) { units, basis in
+                try self.shapeLengthContext(shape, id: id, usingSceneAncestry: false,
+                                            units: units, basis: basis, lengths: &lengths)
+            }
+        return (path, transform)
+    }
+
     func shapePath(_ shape: Shapes, id: Int, usingSceneAncestry: Bool) throws -> [PathElement2D] {
         try shapeOutline(shape, id: id, usingSceneAncestry: usingSceneAncestry).path
     }
@@ -1495,7 +1536,8 @@ final class SceneBuilder {
     }
 
     func styleLengthResolver(_ id: Int, style: CSSComputedStyle, user: Size2D, basis: Double? = nil,
-                      inlineStyles: [Int: CSSComputedStyle] = [:]) -> (String?, String) throws -> Double {
+                      inlineStyles: [Int: CSSComputedStyle] = [:],
+                      usingSceneAncestry: Bool = true) -> (String?, String) throws -> Double {
         var ancestry: [CSSComputedStyle]?
         var measurements: [Int: ShapeFontLengths] = [:]
         // Percentages default to the local diagonal unless a guide supplies its length. CSS viewport
@@ -1505,7 +1547,7 @@ final class SceneBuilder {
         return { token, property in
             try svgLength(token, basis: basis ?? user.diagonal, viewport: viewport, fallback: property == "stroke-width" ? 1 : 0,
                           verticalInlineAxis: vertical) { units, basis in
-                let styles = try ancestry ?? self.fontStyles(id, style: style, usingSceneAncestry: true, inlineStyles: inlineStyles)
+                let styles = try ancestry ?? self.fontStyles(id, style: style, usingSceneAncestry: usingSceneAncestry, inlineStyles: inlineStyles)
                 ancestry = styles
                 // Inherited font units retain the declaring element's metrics.
                 var owner = styles.count - 1

@@ -1057,6 +1057,34 @@ final class TextTests: XCTestCase {
         XCTAssertEqual(ends, [68, 48, 64, 48])
     }
 
+    func testReferencedGuideTransformOrigin() throws {
+        let drawing = try scene("""
+        <defs>
+          <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+            <glyph unicode="A" d="M0 0V500H300V0Z"/>
+          </font>
+          <g font-size="16">
+            <path id="a" d="M24 26H64" transform="scale(2 1)" transform-box="fill-box"
+                  transform-origin="center" pathLength="40"/>
+            <line id="b" x1="26" x2="66" y1="58" y2="58" transform="scale(2 1)" transform-origin="12% 0"/>
+            <path id="c" d="M20 90H60" transform="scale(2 1)" transform-box="stroke-box"
+                  stroke="black" stroke-width=".5em" stroke-linecap="square"/>
+            <path id="d" d="M20 122H60" transform="scale(2 1)" transform-origin="1em 0"/>
+          </g>
+        </defs>
+        <g font-size="40" font-family="Boxes">
+          <text><textPath href="#a" startOffset="10">AA</textPath></text>
+          <text><textPath href="#b" startOffset="25%">A</textPath></text>
+          <text><textPath href="#c" startOffset="20">A</textPath></text>
+          <text><textPath href="#d">A</textPath></text>
+        </g>
+        """)
+        // Scaling x about p gives 2x-p. The pivots are 44, 48, 16 and 16.
+        let runs = layouts(drawing).flatMap(\.text.runs)
+        XCTAssertEqual(runs.map { $0.runToUser.tx + $0.glyphs[0].position.x }, [24, 44, 24, 44, 24])
+        XCTAssertEqual(runs.map { $0.runToUser.ty }, [26, 26, 58, 90, 122])
+    }
+
     func testCalibratedPathOffset() throws {
         let drawing = try scene("""
         <defs>

@@ -10568,6 +10568,29 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testReferencedGuideTransformPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-family="Boxes" font-size="40" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+            <path id="a" d="M24 26H64" transform="scale(2 1)" transform-box="fill-box"
+                  transform-origin="center" pathLength="40"/>
+            <line id="b" x1="26" x2="66" y1="58" y2="58" transform="scale(2 1)" transform-origin="50% 0"/>
+            <path id="c" d="M20 90H60" transform="scale(2 1)" transform-box="stroke-box"
+                  stroke="black" stroke-width="8" stroke-linecap="square"/>
+          </defs>
+          <text><textPath href="#a" startOffset="10">AA</textPath></text>
+          <text><textPath href="#b" startOffset="25%">AA</textPath></text>
+          <text><textPath href="#c" startOffset="20">AA</textPath></text>
+        </svg>
+        """)
+        // The transformed starts are 4, 4 and 24. Each offset adds 20.
+        try await checkSpacingPixels(drawing, label: "guide transform origin",
+                                     rows: [(26, 24, 44), (58, 24, 44), (90, 44, 64)])
+    }
+
     func testCalibratedPathOffsetPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" font-family="Boxes" font-size="40" fill="blue" fill-opacity=".5">

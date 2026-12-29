@@ -79,9 +79,8 @@ extension SceneBuilder {
                 calibration = value
             }
             let style = try gradients.style(target)
-            path = try shapePath(Shapes(user: user, viewport: viewport.size, style: style, node: shape),
-                                 id: target, usingSceneAncestry: false)
-            transform = try svgElementTransform(style["transform"]?.tokens)
+            let shapes = Shapes(user: user, viewport: viewport.size, style: style, node: shape)
+            (path, transform) = try textGuideGeometry(shapes, id: target, world: world)
         }
         guard path.count <= segments else { throw SVGError.limitExceeded }
         segments -= path.count
