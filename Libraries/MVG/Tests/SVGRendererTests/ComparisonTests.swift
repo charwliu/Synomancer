@@ -11049,6 +11049,37 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testContinuousDecorationBandPixels() async throws {
+        let drawing = try scene("""
+        <svg version="1.1" width="96" height="96">
+          <defs><font horiz-adv-x="10"><font-face font-family="Boxes" units-per-em="10"
+            underline-position="-4" underline-thickness="3"/>
+            <glyph unicode="A" d="M0 0V5H5V0Z"/></font></defs>
+          <text x="18" y="40" font-family="Boxes" font-size="20" text-decoration="underline"
+            fill="blue" fill-opacity=".5" stroke="lime" stroke-width="2"><tspan fill="red" stroke="none">A</tspan><tspan
+            stroke="none">A</tspan><tspan fill="red" stroke="none">A</tspan></text>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "continuous decoration bands")
+        // Three 10×10 glyphs, 20px advance. One closed 60×6 band with a centred 2px pen.
+        var expected = [UInt8](repeating: 0, count: 96 * 96 * 4)
+        for y in 0..<96 {
+            for x in 0..<96 {
+                let i = (y * 96 + x) * 4
+                if (30..<40).contains(y), (18..<78).contains(x), (x - 18) % 20 < 10 {
+                    expected[i + ((38..<48).contains(x) ? 2 : 0)] = 128
+                    expected[i + 3] = 128
+                } else if (17..<79).contains(x), (44..<52).contains(y) {
+                    let inside = (19..<77).contains(x) && (46..<50).contains(y)
+                    expected[i + (inside ? 2 : 1)] = inside ? 128 : 255
+                    expected[i + 3] = inside ? 128 : 255
+                }
+            }
+        }
+        XCTAssertEqual(pixels.count, expected.count)
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testDecorationBandPixels() async throws {
         let drawing = try scene("""
         <svg version="1.1" width="112" height="64">

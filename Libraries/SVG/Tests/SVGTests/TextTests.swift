@@ -707,12 +707,13 @@ final class TextTests: XCTestCase {
             guard case .color(let fill) = paint.fill, case .color(let stroke) = paint.stroke else {
                 return XCTFail("decoration must retain both paints")
             }
-            XCTAssertEqual(fill.channels, count == 2 ? .init(1, 1, 0, 0.5) : .init(0, 0, 1, 0.5))
+            XCTAssertEqual(fill.channels, count == 1 ? .init(1, 1, 0, 0.5) : .init(0, 0, 1, 0.5))
             XCTAssertEqual(stroke.channels, .init(0, 1, 0, 0.25))
-            XCTAssertEqual(paint.style?.width, count == 2 ? 1 : 2)
+            XCTAssertEqual(paint.style?.width, count == 1 ? 1 : 2)
             count += 1
         }
-        XCTAssertEqual(count, 4)
+        // A and B share the parent band. C owns a new one, D resumes the parent.
+        XCTAssertEqual(count, 3)
     }
 
     func testModernDecorationLayersAndSVGFontMetrics() throws {
@@ -810,6 +811,34 @@ final class TextTests: XCTestCase {
             opacity.append(Double(color.channels.w))
         }
         XCTAssertEqual(opacity, [0.5, 0.25])
+    }
+
+    func testContinuousDecorationBand() throws {
+        let xml = """
+        <svg version="1.1" width="96" height="96">
+          <defs><font horiz-adv-x="10"><font-face font-family="Boxes" units-per-em="10"
+            underline-position="-4" underline-thickness="3"/>
+            <glyph unicode="A" d="M0 0V5H5V0Z"/></font></defs>
+          <text x="18" y="40" font-family="Boxes" font-size="20" text-decoration="underline"
+            fill="blue" fill-opacity=".5" stroke="lime" stroke-width="2"><tspan fill="red" stroke="none">A</tspan><tspan
+            stroke="none">A</tspan><tspan fill="red" stroke="none">A</tspan></text>
+        </svg>
+        """
+        func bands(_ source: String) throws -> [[PathElement2D]] {
+            let drawing = try SVGDocument(data: Data(source.utf8), source: "a.svg", limits: SVGLimits())
+                .scene(text: SVGHarfBuzzProvider())
+            return drawing.commands.compactMap {
+                guard case .path(let path, let paint, _) = $0, paint.stroke != nil else { return nil }
+                return path
+            }
+        }
+        XCTAssertEqual(try bands(xml), [[.move(.init(x: 18, y: 45)), .line(.init(x: 78, y: 45)),
+                                         .line(.init(x: 78, y: 51)), .line(.init(x: 18, y: 51)), .close]])
+        for boundary in ["dx='2'", "opacity='.5'", "text-decoration='underline' stroke='black'"] {
+            let split = xml.replacingOccurrences(of: #"stroke="none">A</tspan><tspan fill="#,
+                                                 with: boundary + ">A</tspan><tspan fill=")
+            XCTAssertEqual(try bands(split).count, boundary == "dx='2'" ? 2 : 3, boundary)
+        }
     }
 
     func testNestedDecorationLengthOwners() throws {

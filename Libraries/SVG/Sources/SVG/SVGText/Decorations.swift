@@ -9,8 +9,14 @@ import GraphicsCore
 
 enum DecorationInk {
     case brush(Brush?, fromFont: Bool)
-    case band(Paint)
+    case band(Paint, source: Int)
     case tile(PatternTile, Double)
+}
+
+struct UnderlineBand {
+    let source: Int
+    let command: Int
+    let left, right, top, bottom: Double
 }
 
 extension SceneBuilder {
@@ -28,7 +34,8 @@ extension SceneBuilder {
      */
     func drawDecorations(_ layers: ArraySlice<CSSTextDecoration>, layout: SVGTextLayout,
                          content: TextContent, part: TextPart, user: Size2D, warp: TextWarp?,
-                         bindings: [Int: DecorationInk], world: Affine2D) throws -> [SVGCommand] {
+                         bindings: [Int: DecorationInk], world: Affine2D,
+                         previous: UnderlineBand?, underline: inout UnderlineBand?) throws -> [SVGCommand] {
         var foreground: [SVGCommand] = []
         let outlineFont = layout.text.fonts as? SVGOutlineFont
         var spans: [(start: Point2D, end: Point2D, size: Double)] = []
@@ -115,12 +122,35 @@ extension SceneBuilder {
                     case .overline: y = -0.8 * em
                     case .lineThrough: y = (face?.strikeOffset ?? -0.3) * em
                     }
-                    if case .band(let paint)? = binding {
+                    if case .band(let paint, let source)? = binding {
                         // A stroked decoration has an interior and an outline.
                         // Stroke the closed perimeter, not the baseline itself.
                         guard segments >= 5 else { throw SVGError.limitExceeded }
                         segments -= 5
                         let top = y - width / 2, bottom = y + width / 2
+                        // A glyph paint change must not close the inherited outline
+                        // twice at a shared edge. Keep the band below all its glyphs.
+                        if line == .underline, layers.count == 1, spans.count == 1,
+                           part.pathID == nil, warp == nil, d.y == 0, d.x > 0,
+                           case .color? = paint.stroke, case .color? = paint.fill {
+                            let a = span.start.y + top, b = span.start.y + bottom
+                            let position = content.positions[part.range.lowerBound]
+                            var left = span.start.x, slot = output.commands.count
+                            if let previous, previous.source == source, position.x == nil, position.y == nil,
+                               abs(previous.right - left) < 1e-6, previous.top == a, previous.bottom == b {
+                                left = previous.left
+                                slot = previous.command
+                            }
+                            let right = span.end.x
+                            let command = SVGCommand.path([.move(.init(left, a)), .line(.init(right, a)),
+                                .line(.init(right, b)), .line(.init(left, b)), .close],
+                                paint: paint, nonScalingStroke: false)
+                            if slot == output.commands.count { output.commands.append(command) }
+                            else { output.commands[slot] = command }
+                            underline = UnderlineBand(source: source, command: slot, left: left,
+                                                      right: right, top: a, bottom: b)
+                            continue
+                        }
                         let band: [PathElement2D] = [.move(.init(0, top)), .line(.init(length, top)),
                             .line(.init(length, bottom)), .line(.init(0, bottom)), .close]
                         let projected = band.map { $0.mapped(map) }

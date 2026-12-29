@@ -280,12 +280,16 @@ extension SceneBuilder {
                                           commandStart: commandStart))
             }
         }
+        var underline: UnderlineBand?
         func emit(_ ink: TextInk) throws {
             // Position lists and nested spans can split one element into
             // multiple layouts. Composite its effects once over all of them.
+            let previousGroup = inlineGroups.last?.node
             try updateInlineGroups(for: ink.part.node)
+            if previousGroup != inlineGroups.last?.node { underline = nil }
             try emitTextInk(ink, content: content, root: id, viewport: viewport, world: world, instance: instance,
-                            objectBounds: objectBounds, insideOwnGroup: inlineGroups.last?.node == ink.part.node)
+                            objectBounds: objectBounds, insideOwnGroup: inlineGroups.last?.node == ink.part.node,
+                            underline: &underline)
         }
         let adjustLengths = !content.lengths.isEmpty ||
             shaper != nil && content.parts.contains(where: {
@@ -495,7 +499,10 @@ extension SceneBuilder {
     }
 
     private func emitTextInk(_ ink: TextInk, content: TextContent, root: Int, viewport: Rect2D, world: Affine2D,
-                             instance: SVGInstance, objectBounds: [Int: Rect2D], insideOwnGroup: Bool) throws {
+                             instance: SVGInstance, objectBounds: [Int: Rect2D], insideOwnGroup: Bool,
+                             underline: inout UnderlineBand?) throws {
+        let previous = underline
+        underline = nil
         try Task.checkCancellation()
         let part = ink.part
         let inverse = try Geometry64.inverse(world)
@@ -546,14 +553,16 @@ extension SceneBuilder {
                 // The placeholder white mask paint must not escape the pattern.
                 decorationPaints[index] = .brush(owner?.fill, fromFont: fromFont)
             } else if let owner, owner.stroke != nil, decorations[index].style == .solid {
-                decorationPaints[index] = .band(owner)
+                decorationPaints[index] = .band(owner, source: source)
             } else {
                 decorationPaints[index] = .brush(owner?.fill, fromFont: fromFont)
             }
         }
         let foreground = try decorations.isEmpty ? [] :
             drawDecorations(decorations, layout: ink.layout, content: content, part: part, user: user, warp: ink.warp,
-                            bindings: decorationPaints, world: world)
+                            bindings: decorationPaints, world: world,
+                            previous: groupIndex == nil ? previous : nil, underline: &underline)
+        if groupIndex != nil { underline = nil }
         if let paint {
             try drawTextPaint(ink.layout, path: ink.path, fixedStroke: ink.fixedStroke, measure: ink.measure,
                               paint: paint, style: part.style,
