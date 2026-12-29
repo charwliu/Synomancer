@@ -270,7 +270,7 @@ struct AnnotationWriter {
         var lineFields: (points: String, ends: String)?
         var stroke = snapshot?.stroke
         var interior = snapshot?.interior
-        let signatureInk = toolStyle?.signatureInk == true
+        let signatureInk = toolStyle?.signatureInk == true || snapshot?.isHandwrittenSignature == true
         let pen = toolStyle?.annotationStroke
         let hatch = pen?.hatch ?? PDFAnnotationHatch()
         if let pen {
@@ -376,7 +376,7 @@ struct AnnotationWriter {
                 alpha = opacity
                 extra += try " /CA " + numberString(opacity)
             }
-            if signatureInk { extra += " /SynomancerSignature 1" }
+            if signatureInk { extra += " /SynomancerSignature 1 /SignType 1" }
             if preserveMetadata { inkList = Data(lines.utf8) }
         case .square(let rect, let width, let tint), .ellipse(let rect, let width, let tint):
             guard !rect.isEmpty, !rect.isInfinite, (0.01...100).contains(width) || (width == 0 && stroke != nil)
@@ -495,6 +495,7 @@ struct AnnotationWriter {
             } else {
                 extra = "/Name /\(stamp.name)"
             }
+            if stamp.name == "Signature" || snapshot?.isHandwrittenSignature == true { extra += " /SignType 1" }
             if snapshot == nil {
                 extra += " /SynomancerDesignRotation \(stamp.rotation)"
                 let text = stamp.detail.map { stamp.label + "\n" + $0 } ?? stamp.label
@@ -512,7 +513,7 @@ struct AnnotationWriter {
             let transform = snapshot == nil ? flip.concatenating(map) : map
             body = try image.paint(in: box, signature: signature, rotation: rotation, transform: transform)
             resources = try "/XObject << /StampImage \(image.write(to: store)) >>"
-            extra = signature ? "/Name /Signature" : "/Name /Custom"
+            extra = signature ? "/Name /Signature /SignType 1" : "/Name /Custom"
             extra += " /SynomancerDesignRotation \(rotation)"
         case .styledText(let box, let text, let style):
             let frame = try style.autoFit ? style.fitting(text, anchor: box, page: require(crop), topDown: snapshot == nil) : box
@@ -732,7 +733,7 @@ struct AnnotationWriter {
             states: "/SynoTint << /SMask << /S /Alpha /G \(mask.token) >> >>")
         return try PDFObjectStore.encode(fields, replacing: [
             "AP": PDFObjectStore.encode(ap, replacing: ["N": Data(result.token.utf8)]),
-            "C": color.encoded()
+            "C": color.encoded(), "SignType": Data("1".utf8)
         ])
     }
 
@@ -1135,7 +1136,7 @@ public actor PDFEditingDocument {
                         }
                         if let replacement = edit.stampReplacement {
                             guard visible, let ref = relations.refs[i],
-                                  subtype == "Stamp" || (subtype == "Ink" && annotation["SynomancerSignature"]?.integer == 1),
+                                  subtype == "Stamp" || (subtype == "Ink" && (annotation["SynomancerSignature"]?.integer == 1 || annotation["SignType"]?.integer == 1)),
                                   !["A", "AA", "AS", "RC", "Rotate", "Path", "Measure"].contains(where: { annotation[$0] != nil })
                             else { throw PDFUnsupported("protected stamp") }
                             switch replacement {

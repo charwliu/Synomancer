@@ -393,7 +393,8 @@ extension PDFReadingDocument {
                     CGPoint(x: coordinates[$0], y: coordinates[$0 + 1]).applying(geometry.userToPage)
                 }
             }
-            let signatureInk = kind == "Ink" && (try? integer(annotation, "SynomancerSignature")) == 1
+            let signature = isSignatureAnnotation(annotation)
+            let signatureInk = kind == "Ink" && signature
             func signaturePaths() throws -> [[CGPoint]] {
                 guard signatureInk, let strokes = list(annotation, "InkList") else { return [] }
                 var budget = 131072
@@ -423,7 +424,7 @@ extension PDFReadingDocument {
                     textFrame: styled?.0, textStyle: styled?.1,
                     taperedInk: kind == "Ink" && (try? integer(annotation, "SynomancerTapered")) == 1,
                     signaturePaths: (try? signaturePaths()) ?? [],
-                    isHandwrittenSignature: isSignatureAnnotation(annotation),
+                    isHandwrittenSignature: signature,
                     stampName: kind == "Stamp" ? name(annotation, "Name") :
                         (signatureInk ? "Signature" : nil),
                     markupRegions: PDFMarkupStyle(rawValue: kind) == nil ? [] : markupBoxes(annotation, geometry: geometry),
@@ -486,12 +487,12 @@ extension PDFReadingDocument {
 // Keep the stored subtype and /Name intact. PDF Expert and the classic
 // reader also encode handwritten signatures as ordinary rubber stamps.
 func isSignatureAnnotation(_ item: Dict) -> Bool {
-    switch name(item, "Subtype") {
-    case "Ink": return (try? integer(item, "SynomancerSignature")) == 1
-    case "Stamp":
+    guard let kind = name(item, "Subtype"), kind == "Stamp" || kind == "Ink" else { return false }
+    func marked(_ key: String) -> Bool {
         var type: CGPDFReal = 0
-        return name(item, "Name") == "Signature" ||
-            (CGPDFDictionaryGetNumber(item, "ReaddleSignType", &type) && type == 1)
-    default: return false
+        return CGPDFDictionaryGetNumber(item, key, &type) && type == 1
     }
+    if marked("SignType") { return true }
+    if kind == "Ink" { return marked("SynomancerSignature") }
+    return name(item, "Name") == "Signature" || marked("ReaddleSignType")
 }

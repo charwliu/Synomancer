@@ -974,6 +974,9 @@ enum ReaderPDFAnnotations {
             let icon = PDFCore.PDFTextAnnotationIconType(name: pdfName("Name", in: dictionary) ?? "Note")
             style.noteIcon = (icon ?? .note).rawValue
         case .ink:
+            if pdfNumber("SignType", in: dictionary) == 1 || pdfNumber("SynomancerSignature", in: dictionary) == 1 {
+                mark.kind = .signature
+            }
             mark.paths = rawInkPaths(in: bounds, dictionary: dictionary).flatMap {
                 normalizedInkPaths($0, in: bounds, lineWidth: style.lineWidth ?? 1, recoversOutsideBounds: true)
             }
@@ -991,8 +994,10 @@ enum ReaderPDFAnnotations {
             style.startLine = ending(0)
             style.endLine = ending(1)
         case .stamp:
-            setStamp(&mark, name: pdfName("Name", in: dictionary) ?? "Draft",
-                     authoredText: string("ReaddleStampText"), signature: pdfNumber("ReaddleSignType", in: dictionary) == 1,
+            let name = pdfName("Name", in: dictionary) ?? "Draft"
+            let signed = name == "Signature" || pdfNumber("SignType", in: dictionary) == 1
+                || pdfNumber("ReaddleSignType", in: dictionary) == 1
+            setStamp(&mark, name: name, authoredText: string("ReaddleStampText"), signature: signed,
                      color: style.color)
         case .textBox:
             let appearance = string("DA") ?? legacyFreeTextAppearance(in: dictionary) ?? ""
@@ -1316,7 +1321,7 @@ enum ReaderPDFAnnotations {
         var mark = source
         if let style = mark.nativeStyle {
             switch mark.kind {
-            case .ink:
+            case .ink, .signature:
                 if mark.penStyle == nil { mark.penStyle = .init(width: style.lineWidth ?? 1, color: style.color) }
             case .rectangle, .ellipse, .arrow:
                 if mark.shapeStyle == nil {
@@ -1331,7 +1336,7 @@ enum ReaderPDFAnnotations {
                 if mark.noteStyle == nil { mark.noteStyle = .init(color: style.color) }
             case .underline, .squiggly, .strikeOut, .highlight:
                 if mark.markupColor == nil && mark.color == nil { mark.markupColor = style.color }
-            case .stamp, .signature: break
+            case .stamp: break
             }
         }
         mark.nativeOriginID = nil
@@ -1339,6 +1344,7 @@ enum ReaderPDFAnnotations {
         mark.nativeStampName = nil
         mark.nativeStampSignature = nil
         var snapshot = try makeIndependentSnapshot(mark, page: page)
+        snapshot?.isHandwrittenSignature = source.isHandwrittenSignature
         if source.kind == .note, let raw = source.nativeStyle?.noteIcon,
            let icon = PDFCore.PDFTextAnnotationIconType(rawValue: raw) {
             snapshot?.noteIcon = icon
@@ -1351,7 +1357,9 @@ enum ReaderPDFAnnotations {
         guard mark.nativeOriginID == nil else { return nil }
         // A cloud conflict copy retains its native style but has its own identity.
         if mark.nativeStyle != nil { return try rebuiltSnapshot(mark, page: page) }
-        return try makeIndependentSnapshot(mark, page: page)
+        var snapshot = try makeIndependentSnapshot(mark, page: page)
+        snapshot?.isHandwrittenSignature = mark.isHandwrittenSignature
+        return snapshot
     }
 
     private static func makeIndependentSnapshot(_ mark: ReaderPDFMark, page: Int) throws -> PDFSnapshotAnnotation? {

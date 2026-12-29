@@ -18,7 +18,7 @@ extension PDFObjectStore {
                 guard fields["Subtype"]?.name == "Stamp", let ap = fields["AP"],
                       try source.dictionary(ap)["N"] != nil else { throw PDFObjectError.invalid }
                 var artwork = ["AP": try copier.copy(ap)]
-                for key in ["Name", "AS", "ReaddleSignType", "ReaddleStampText"] {
+                for key in ["Name", "AS", "SignType", "ReaddleSignType", "ReaddleStampText"] {
                     if let field = fields[key] { artwork[key] = try copier.copy(field) }
                 }
                 result[id] = artwork
