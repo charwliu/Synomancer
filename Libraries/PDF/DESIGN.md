@@ -363,6 +363,8 @@ macOS 的 `PDFAnnotation(dictionary:for:)` 接受类型化键或带斜杠的 PDF
 
 macOS 兼容使用 `NSGraphicsContext.current` 的 `PDFPage.draw(with:)`、`transformContext(for:)`、`PDFAnnotation.draw(with:)`、`PDFView.draw(_:)` 和 `drawPagePost(_:)`。显式上下文入口可调用只重写旧方法的 Swift 子类。调用期间临时绑定目标上下文，返回时恢复之前的 AppKit 上下文，页面变换仍作用于指定目标。无当前上下文时旧入口直接返回。页面和批注仍由已安装的 Metal 驱动绘制。
 
+`PDFView.enableDataDetectors` 默认关闭。本机 macOS 的系统 PDFKit 实测开启后读回仍为关闭。自研视图开启后按需扫描允许复制的可见页，只接受符合现有链接规则的 HTTP 和 HTTPS 地址。按字符命中，原有批注优先，点击走批注通知及链接代理。临时目标仅由视图缓存，离开可见范围、换文档或关闭识别时释放，不进入 `PDFPage.annotations`、编辑历史、书库或保存结果。当前不自动激活电话、地址或日历事件。
+
 macOS 的 `PDFView.acceptsDraggedFiles` 默认关闭，旧属性 `allowsDragging` 共用此开关。开启后接受允许复制的单个本地 PDF 文件（扩展名忽略大小写）。悬停只检查拖放信息，释放时才用 `PDFDocument(url:)` 读取，成功后通过 `document` 切换并清理旧导航和选区。读取失败保留原文档。关闭时保留宿主原有的拖放类型。此接口不负责询问是否保存，管理未保存编辑的宿主应自行控制开关。
 
 锁定文档绑定到 `PDFView` 后，视图监听该文档的 `PDFDocumentDidUnlock`。成功解锁后在主线程重新布局并更新可见页及缩略图，换书或解绑后忽略旧文档的通知。macOS 的 `takePasswordFrom(_:)` 读取 `NSControl.stringValue` 调用文档解锁，权限仍由文档决定。旧操作 `takeBackgroundColorFrom(_:)` 支持颜色井和颜色面板，本机系统 PDFKit 实测对这两种发送者保持背景色不变。新代码直接设置 `backgroundColor`。

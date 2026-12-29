@@ -156,6 +156,7 @@ private final class PDFScroller: UIScrollView {
     public var document: PDFDocument? {
         didSet {
             guard oldValue !== document else { return }
+            detectedLinks.removeAll()
             let center = NotificationCenter.default
             if let oldValue {
                 center.removeObserver(self, name: .PDFDocumentDidUnlock, object: oldValue)
@@ -604,7 +605,10 @@ private final class PDFScroller: UIScrollView {
         let old = visiblePages
         visiblePages = frames.keys.filter { frames[$0]!.intersects(viewport) }.sorted().compactMap { document?.page(at: $0) }
         updateOverlays()
-        if visiblePages != old { post(.PDFViewVisiblePagesChanged) }
+        if visiblePages != old {
+            detectedLinks = detectedLinks.filter { visiblePages.contains($0.key) }
+            post(.PDFViewVisiblePagesChanged)
+        }
     }
 
     private func removeOverlays(using provider: PDFPageOverlayViewProvider?) {
@@ -809,10 +813,53 @@ private final class PDFScroller: UIScrollView {
         }
     }
 
+    /// Detect web links on demand without changing page annotations or saved data.
+    public var enableDataDetectors = false {
+        didSet {
+            guard !enableDataDetectors else { return }
+            detectedLinks.removeAll()
+        }
+    }
+
+    private struct WebLinks {
+        let source: CGPDFPage
+        let matches: [NSTextCheckingResult]
+        var targets = [NSRange: PDFAnnotation]()
+    }
+    private var detectedLinks = [PDFPage: WebLinks]()
+    private static let webDetector = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
+
+    private func detectedLink(on page: PDFPage, at point: CGPoint) -> PDFAnnotation? {
+        guard enableDataDetectors, page.displaysAnnotations, document?.allowsCopying == true,
+              visiblePages.contains(page), let source = page.pageRef else { return nil }
+        if detectedLinks[page]?.source !== source {
+            guard let detector = Self.webDetector, let text = page.string else { return nil }
+            let matches = detector.matches(in: text, range: NSRange(location: 0, length: text.utf16.count))
+                .filter { $0.url.map(PDFReadingLink.allowed) == true }
+            detectedLinks[page] = WebLinks(source: source, matches: matches)
+        }
+        guard let matches = detectedLinks[page]?.matches, !matches.isEmpty else { return nil }
+        let index = page.characterIndex(at: point)
+        guard index != NSNotFound, let match = matches.first(where: { NSLocationInRange(index, $0.range) }),
+              let url = match.url else { return nil }
+        if let link = detectedLinks[page]?.targets[match.range] { return link }
+        let link = page.temporaryLink(for: match.range, url: url)
+        detectedLinks[page]?.targets[match.range] = link
+        return link
+    }
+
+    private func hitTarget(on page: PDFPage, at point: CGPoint) -> PDFAnnotation? {
+        page.annotation(at: point) ?? detectedLink(on: page, at: point)
+    }
+
     open func areaOfInterest(for cursorLocation: CGPoint) -> PDFAreaOfInterest {
         guard bounds.contains(cursorLocation), let page = page(for: cursorLocation, nearest: false) else { return [] }
         let p = convert(cursorLocation, to: page)
-        return page.areas(at: .init(x: p.x, y: p.y))
+        var area = page.areas(at: .init(x: p.x, y: p.y))
+        if area.contains(.textArea), !area.contains(.annotationArea), detectedLink(on: page, at: p) != nil {
+            area.formUnion([.annotationArea, .linkArea])
+        }
+        return area
     }
 
     #if os(macOS)
@@ -838,8 +885,15 @@ private final class PDFScroller: UIScrollView {
 
     private func reportHit(_ name: Notification.Name, mark: PDFAnnotation, page: PDFPage) -> Bool {
         guard let document, page.document === document else { return false }
+        let detectedRange = detectedLinks[page]?.targets.first { $0.value === mark }?.key
         NotificationCenter.default.post(name: name, object: self,
                                         userInfo: ["PDFAnnotation": mark, "PDFPage": page])
+        if let detectedRange {
+            guard let links = detectedLinks[page], links.source === page.pageRef,
+                  links.targets[detectedRange] === mark,
+                  let url = links.matches.first(where: { $0.range == detectedRange })?.url,
+                  mark.url == url else { return false }
+        }
         // Observers can synchronously close the document or remove the target.
         return self.document === document && page.document === document && mark.page === page
             && page.displaysAnnotations && mark.shouldDisplay && !isInMarkupMode
@@ -853,7 +907,7 @@ private final class PDFScroller: UIScrollView {
     private func activate(at location: CGPoint, clicks: Int) {
         guard !isInMarkupMode, let page = page(for: location, nearest: false) else { return }
         let point = convert(location, to: page)
-        if page.displaysAnnotations, let annotation = page.annotation(at: point), annotation.shouldDisplay {
+        if page.displaysAnnotations, let annotation = hitTarget(on: page, at: point), annotation.shouldDisplay {
             guard reportHit(.PDFViewAnnotationWillHit, mark: annotation, page: page) else { return }
             #if os(macOS)
             pendingHit = annotation
@@ -993,7 +1047,7 @@ private final class PDFScroller: UIScrollView {
         let location = convert(event.locationInWindow, from: nil as NSView?)
         guard !isInMarkupMode, bounds.contains(location), let page = page(for: location, nearest: false),
               mark.page === page, page.displaysAnnotations, mark.shouldDisplay else { return false }
-        return page.annotation(at: convert(location, to: page)) === mark
+        return hitTarget(on: page, at: convert(location, to: page)) === mark
     }
 
     open override func mouseDown(with event: NSEvent) {

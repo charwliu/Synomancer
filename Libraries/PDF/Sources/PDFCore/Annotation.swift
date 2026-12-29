@@ -1960,6 +1960,19 @@ extension PDFPage {
         return marks ?? []
     }
 
+    /// View-owned hit target. Never insert it into the document's editable marks.
+    @_spi(PDFRendering) public func temporaryLink(for range: NSRange, url: URL) -> PDFAnnotation? {
+        guard document?.allowsCopying == true, PDFReadingLink.allowed(url),
+              let selection = selection(for: range) else { return nil }
+        let box = selection.bounds(for: self)
+        guard !box.isEmpty, !box.isInfinite else { return nil }
+        let link = PDFAnnotation(bounds: box, forType: .link)
+        link.url = url
+        link.shouldPrint = false
+        link.page = self
+        return link
+    }
+
     public func annotation(at point: CGPoint) -> PDFAnnotation? {
         annotations.last { $0.hit(point) }
     }

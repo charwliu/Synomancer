@@ -90,6 +90,7 @@ extension Overlays: PDFPageOverlayViewProvider {}
     weak var owner: PDFView?
     var names = [Notification.Name]()
     var closeOn: Notification.Name?
+    var disableLinksOn: Notification.Name?
     init(_ view: PDFView) {
         owner = view
         super.init()
@@ -107,6 +108,7 @@ extension Overlays: PDFPageOverlayViewProvider {}
         }
         names.append(event.name)
         if event.name == closeOn { owner?.document = nil }
+        if event.name == disableLinksOn { owner?.enableDataDetectors = false }
     }
 }
 
@@ -700,6 +702,88 @@ private final class LegacyMark: PDFAnnotation {
         precondition(view.convert(page.bounds(for: .cropBox), from: page) == original)
     }
 
+    @MainActor static func checkWebLinks() {
+        let view = PDFView(frame: CGRect(x: 0, y: 0, width: 500, height: 500))
+        precondition(!view.enableDataDetectors)
+        view.enableDataDetectors = true
+        #if !REFERENCE_PDFKIT
+        let host = NSWindow(contentRect: view.bounds, styleMask: .borderless, backing: .buffered, defer: false)
+        host.isReleasedWhenClosed = false
+        host.contentView = view
+        defer { view.document = nil; host.close() }
+        let body = "BT /F 11 Tf 25 105 Td (Visit https://example.org/review today) Tj 0 -30 Td (ftp://example.org/data) Tj ET"
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /CropBox [10 15 260 175] /Rotate 90 /Resources << /Font << /F 4 0 R >> >> /Contents 5 0 R >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            "<< /Length \(body.utf8.count) >>\nstream\n\(body)\nendstream"
+        ]
+        var bytes = Data("%PDF-1.7\n".utf8)
+        var table = "xref\n0 6\n0000000000 65535 f \n"
+        for (index, object) in objects.enumerated() {
+            table += String(format: "%010d 00000 n \n", bytes.count)
+            bytes.append(Data("\(index + 1) 0 obj\n\(object)\nendobj\n".utf8))
+        }
+        bytes.append(Data("\(table)trailer\n<< /Root 1 0 R /Size 6 >>\nstartxref\n\(bytes.count)\n%%EOF\n".utf8))
+        let doc = PDFDocument(data: bytes)!
+        let page = doc.page(at: 0)!
+        let listener = LinkListener()
+        view.delegate = listener
+        view.document = doc
+        view.scaleFactor = 1.5
+        view.layoutDocumentView()
+        func location(_ text: String) -> CGPoint {
+            let index = (page.string! as NSString).range(of: text).location
+            precondition(index != NSNotFound)
+            let box = page.characterBounds(at: index)
+            return view.convert(CGPoint(x: box.midX, y: box.midY), from: page)
+        }
+        let hit = location("example")
+        let outside = location("today")
+        func send(_ type: NSEvent.EventType, _ point: CGPoint) {
+            let event = NSEvent.mouseEvent(with: type, location: view.convert(point, to: nil as NSView?),
+                modifierFlags: [], timestamp: 1, windowNumber: host.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1)!
+            if type == .leftMouseDown { view.mouseDown(with: event) }
+            else { view.mouseUp(with: event) }
+        }
+        let observer = ViewObserver(view)
+        defer { NotificationCenter.default.removeObserver(observer) }
+        precondition(view.areaOfInterest(for: hit).contains(.linkArea))
+        precondition(!view.areaOfInterest(for: outside).contains(.linkArea))
+        precondition(!view.areaOfInterest(for: location("ftp")).contains(.linkArea))
+        send(.leftMouseDown, hit)
+        send(.leftMouseUp, hit)
+        precondition(listener.last?.absoluteString == "https://example.org/review")
+        precondition(observer.names == [.PDFViewAnnotationWillHit, .PDFViewAnnotationHit])
+        listener.last = nil
+        send(.leftMouseDown, hit)
+        send(.leftMouseUp, outside)
+        precondition(listener.last == nil)
+        send(.leftMouseDown, hit)
+        view.enableDataDetectors = false
+        send(.leftMouseUp, hit)
+        precondition(listener.last == nil && !view.areaOfInterest(for: hit).contains(.linkArea))
+        for name in [Notification.Name.PDFViewAnnotationWillHit, .PDFViewAnnotationHit] {
+            view.enableDataDetectors = true
+            observer.disableLinksOn = name
+            send(.leftMouseDown, hit)
+            send(.leftMouseUp, hit)
+            precondition(!view.enableDataDetectors && listener.last == nil)
+        }
+        observer.disableLinksOn = nil
+        precondition(page.annotations.isEmpty && doc.dataRepresentation() == bytes)
+        view.enableDataDetectors = true
+        let author = PDFAnnotation(bounds: page.characterBounds(at: 6).union(page.characterBounds(at: 27)), forType: .link)
+        author.url = URL(string: "https://example.net/authored")!
+        page.addAnnotation(author)
+        send(.leftMouseDown, hit)
+        send(.leftMouseUp, hit)
+        precondition(listener.last == author.url)
+        #endif
+    }
+
     @MainActor static func checkAreas() -> PDFDocument {
         let masks: [PDFAreaOfInterest] = [.pageArea, .textArea, .annotationArea, .linkArea, .controlArea,
                                          .textFieldArea, .iconArea, .popupArea, .imageArea, .anyArea]
@@ -872,6 +956,7 @@ private final class LegacyMark: PDFAnnotation {
         }
         #endif
         if CommandLine.arguments.contains("--rows") { checkRows(); return }
+        checkWebLinks()
         checkViewActions()
         checkViewAppearance()
         // PDFKit can finish a queued area redraw after the test window closes.
