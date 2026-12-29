@@ -10,6 +10,12 @@ public final class PDFDestination: NSObject {
         self.page = page
         self.point = point
     }
+
+    fileprivate init(copying other: PDFDestination, from source: PDFDocument, into target: PDFDocument) {
+        point = other.point
+        zoom = other.zoom
+        if let old = other.page, old.document === source { page = target.page(at: old.index) }
+    }
 }
 
 public class PDFAction: NSObject {
@@ -33,6 +39,11 @@ public final class PDFActionURL: PDFAction {
         self.url = url
         super.init("URI")
     }
+
+    fileprivate init(copying other: PDFActionURL) {
+        url = other.url
+        super.init("URI")
+    }
 }
 
 /// Keep the original PDF action bytes when the caller has not changed the
@@ -46,6 +57,15 @@ struct NavigationValue: Equatable {
 final class NavigationAction {
     var action: PDFAction?
     private(set) var original: NavigationValue?
+
+    func duplicate(_ other: NavigationAction, from source: PDFDocument, into target: PDFDocument) {
+        original = other.original
+        if let dest = other.destination {
+            destination = PDFDestination(copying: dest, from: source, into: target)
+        } else if let url = other.action as? PDFActionURL {
+            action = PDFActionURL(copying: url)
+        }
+    }
 
     var destination: PDFDestination? {
         get { (action as? PDFActionGoTo)?.destination }
@@ -109,6 +129,28 @@ public final class PDFOutline: NSObject {
     private(set) var children = [PDFOutline]()
     var dirty = false
     var origin: (document: UUID, ordinal: Int)?
+
+    func duplicate(from source: PDFDocument, into target: PDFDocument) -> PDFOutline {
+        let root = PDFOutline()
+        root.owner = target
+        var pending = [(self, root)]
+        while let (node, copy) = pending.popLast() {
+            copy.label = node.label
+            copy.isOpen = node.isOpen
+            copy.dirty = node.dirty
+            copy.navigation.duplicate(node.navigation, from: source, into: target)
+            if let origin = node.origin {
+                copy.origin = (origin.document == source.identity ? target.identity : origin.document, origin.ordinal)
+            }
+            for child in node.children {
+                let next = PDFOutline()
+                next.parent = copy
+                copy.children.append(next)
+                pending.append((child, next))
+            }
+        }
+        return root
+    }
 
     public func child(at index: Int) -> PDFOutline? {
         children.indices.contains(index) ? children[index] : nil

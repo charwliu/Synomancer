@@ -37,8 +37,11 @@ public final class PDFReadingSnapshot {
     public let allowsPrinting: Bool
     public let allowsCopying: Bool
 
-    public init(data: Data, password: String? = nil) throws {
-        let source = try openReadingSource(data, password: password)
+    public convenience init(data: Data, password: String? = nil) throws {
+        self.init(document: try openReadingSource(data, password: password))
+    }
+
+    init(document source: CGPDFDocument) {
         isEncrypted = source.isEncrypted
         accessPermissions = PDFAccessPermissions(document: source)
         allowsPrinting = source.allowsPrinting

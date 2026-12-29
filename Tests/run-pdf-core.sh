@@ -45,6 +45,8 @@ qpdf --check "$work/hybrid.source.pdf"
 qpdf --check "$work/hybrid.pdf"
 "$bin" "$work/burn.pdf" --write-options
 qpdf --check "$work/burn.pdf"
+"$bin" "$work/document-copy.pdf" --document-copy
+qpdf --check "$work/document-copy.pdf"
 qpdf --encrypt reader owner 256 --print=none --extract=n --modify=none -- "$work/burn.pdf" "$work/permissions.pdf"
 "$bin" "$work/permissions.pdf" --permissions
 "$bin" "$work/attributes.pdf" --attributes

@@ -136,6 +136,10 @@ echo "Verified named stamps, comments and escaped names with both readers"
 "$bin/PDFKitReference" "$out/hybrid.pdf" --hybrid --verify
 qpdf --check "$out/hybrid.source.pdf"
 qpdf --check "$out/hybrid.pdf"
+"$bin/PDFAPIClient" "$out/document-copy.pdf" --document-copy
+"$bin/PDFKitReference" "$out/document-copy.pdf" --document-copy --verify
+"$bin/PDFKitReference" "$out/system-copy.pdf" --document-copy
+"$bin/PDFAPIClient" "$out/system-copy.pdf" --document-copy --verify
 for mode in none low full; do
     protected="$out/access-$mode.pdf"
     qpdf --encrypt reader owner 256 --print="$mode" --extract=n --modify=none -- "$out/hybrid.pdf" "$protected"

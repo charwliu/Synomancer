@@ -988,9 +988,15 @@ import PDFCore
         precondition(!protected.allowsFormFieldEntry && !protected.allowsDocumentAssembly)
         precondition(!protected.unlock(withPassword: "incorrect"))
         report(protected, .none)
+        #if !REFERENCE_PDFKIT
+        let lockedCopy = protected.copy() as! PDFDocument
+        precondition(lockedCopy.isLocked && lockedCopy.unlock(withPassword: "reader") && protected.isLocked)
+        #endif
         precondition(protected.unlock(withPassword: "reader"))
         report(protected, .user)
         #if !REFERENCE_PDFKIT
+        let unlocked = protected.copy() as! PDFDocument
+        precondition(!unlocked.isLocked && unlocked.accessPermissions == protected.accessPermissions)
         precondition(!protected.allowsDocumentChanges && !protected.allowsCommenting)
         precondition(!protected.allowsFormFieldEntry && !protected.allowsDocumentAssembly)
         let page = protected.page(at: 0)!
@@ -1004,6 +1010,88 @@ import PDFCore
         #endif
     }
 
+    static func checkDocumentCopy(_ file: URL, verify: Bool) {
+        if !verify {
+            precondition((PDFDocument().copy() as! PDFDocument).pageCount == 0)
+            try! fixture().write(to: file)
+            let doc = PDFDocument(url: file)!
+            let page = doc.page(at: 0)!
+            page.rotation = 180
+            page.displaysAnnotations = false
+            let rect = CGRect(x: 40, y: 40, width: 20, height: 20)
+            let mark = PDFAnnotation(bounds: rect, forType: .text, withProperties: nil)
+            mark.contents = "Draft"
+            page.addAnnotation(mark)
+            let copy = doc.copy(with: nil) as! PDFDocument
+            let other = copy.page(at: 0)!
+            precondition(copy !== doc && copy.documentURL == doc.documentURL && copy.pageCount == 2)
+            precondition(other !== page && other.document === copy && other.rotation == 180 && !other.displaysAnnotations)
+            let note = other.annotations.first!
+            precondition(note !== mark && note.page === other && note.contents == "Draft")
+            note.contents = "Saved"
+            other.displaysAnnotations = true
+            precondition(mark.contents == "Draft" && !page.displaysAnnotations)
+            #if REFERENCE_PDFKIT
+            // This system version drops pending rotations and notes when
+            // writing the clone. Produce the reciprocal fixture from its source.
+            mark.contents = "Saved"
+            page.displaysAnnotations = true
+            precondition(doc.write(to: file))
+            #else
+            precondition(copy.write(to: file))
+            precondition(mark.contents == "Draft" && !page.displaysAnnotations)
+            #endif
+        }
+        let reopened = PDFDocument(url: file)!
+        precondition(reopened.pageCount == 2 && reopened.page(at: 0)?.rotation == 180)
+        precondition(reopened.page(at: 0)?.annotations.first?.contents == "Saved")
+        #if !REFERENCE_PDFKIT
+        let doc = PDFDocument(data: fixture(rotation: 0, entries:
+            "/Annots [<< /Subtype /Link /Rect [30 30 60 50] /Dest [4 0 R /Fit] >>]"))!
+        let page = doc.page(at: 0)!, link = page.annotations[0]
+        let root = PDFOutline(), chapter = PDFOutline()
+        chapter.label = "Chapter"
+        chapter.destination = PDFDestination(page: doc.page(at: 1)!, at: CGPoint(x: 40, y: 40))
+        root.insertChild(chapter, at: 0)
+        doc.outlineRoot = root
+        doc.documentAttributes = ["Title": "Draft"]
+        let rect = CGRect(x: 60, y: 50, width: 30, height: 30)
+        let note = PDFAnnotation(bounds: rect, forType: .text, withProperties: nil)
+        note.popup = PDFAnnotation(bounds: rect, forType: .popup, withProperties: nil)
+        page.addAnnotation(note)
+        let ink = PDFAnnotation(bounds: rect, forType: .ink, withProperties: nil)
+        let path = NSBezierPath()
+        path.move(to: CGPoint(x: 3, y: 3))
+        path.line(to: CGPoint(x: 15, y: 15))
+        ink.add(path)
+        page.addAnnotation(ink)
+        ink.bounds = .zero
+        let copy = doc.copy() as! PDFDocument
+        let marks = copy.page(at: 0)!.annotations
+        let copiedNote = marks.first { $0.type == "Text" }!
+        precondition(copiedNote.popup !== note.popup && copiedNote.popup === marks.first { $0.type == "Popup" })
+        precondition(marks[0].destination !== link.destination && marks[0].destination?.page === copy.page(at: 1))
+        let child = copy.outlineRoot!.child(at: 0)!
+        precondition(child.destination?.page === copy.page(at: 1) && child.parent === copy.outlineRoot)
+        child.label = "Edited"
+        precondition(chapter.label == "Chapter" && copy.documentAttributes?["Title"] as? String == "Draft")
+        let stroke = marks.first { $0.type == "Ink" }!
+        precondition(stroke.bounds == .zero && stroke.paths!.first !== path && stroke.border !== ink.border)
+        stroke.bounds = rect
+        precondition(ink.bounds == .zero)
+        let saved = PDFDocument(data: copy.dataRepresentation()!)!
+        precondition(saved.outlineRoot?.child(at: 0)?.label == "Edited")
+        let savedPage = saved.page(at: 0)!
+        let savedNote = savedPage.annotations.first { $0.type == "Text" }!
+        let next = saved.copy() as! PDFDocument
+        next.outlineRoot!.child(at: 0)!.label = "Revised"
+        next.page(at: 0)!.annotations.first { $0.type == "Text" }!.popup = nil
+        let revised = PDFDocument(data: next.dataRepresentation()!)!
+        precondition(revised.outlineRoot?.child(at: 0)?.label == "Revised")
+        precondition(savedNote.popup != nil && !revised.page(at: 0)!.annotations.contains { $0.type == "Popup" })
+        #endif
+    }
+
     static func main() {
         #if METAL_PDF_CLIENT
         PDFMetalDocument.installPageDrawing()
@@ -1012,6 +1100,10 @@ import PDFCore
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--document-copy") {
+            checkDocumentCopy(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--permissions") {
             checkPermissions(output)
             return

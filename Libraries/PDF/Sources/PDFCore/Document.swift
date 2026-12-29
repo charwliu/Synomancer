@@ -48,7 +48,7 @@ public struct PDFDocumentWriteOption: RawRepresentable, Hashable, Sendable {
 
 /// Synchronous PDF client for one isolation domain. Public indices are zero-based,
 /// text ranges use UTF-16 and geometry is in unrotated PDF user space.
-public final class PDFDocument {
+public final class PDFDocument: NSObject, NSCopying {
     public private(set) var documentURL: URL?
     let identity = UUID()
     private(set) var pageOrderVersion: UInt64 = 0
@@ -187,8 +187,40 @@ public final class PDFDocument {
     }
     fileprivate lazy var labels = reference.flatMap { try? PDFPageLabels.display(in: $0) } ?? []
 
-    public init() {
+    public override init() {
         source = Data()
+        super.init()
+    }
+
+    /// Clone the live editing graph. Serializing first would lose incomplete
+    /// drafts and turn an in-memory copy into a new file revision.
+    public func copy(with zone: NSZone? = nil) -> Any {
+        let result = PDFDocument()
+        result.source = source
+        result.documentURL = documentURL
+        result.pendingAttributes = pendingAttributes?.mapValues { ($0 as? NSCopying)?.copy(with: zone) ?? $0 }
+        result.geometryBase = geometryBase
+        result.turns = turns
+        result.boxes = boxes
+        result.pageOrderVersion = pageOrderVersion
+        if let reader {
+            // Reuse immutable page bytes, with independent reader caches.
+            // This also preserves an unlocked session without retaining a password.
+            result.reference = reader.document
+            result.reader = PDFReadingSnapshot(document: reader.document)
+        } else if !empty, let provider = CGDataProvider(data: source as CFData) {
+            result.reference = CGPDFDocument(provider)
+        }
+        for (index, page) in pages {
+            guard let target = result.page(at: index) else { continue }
+            target.displaysAnnotations = page.displaysAnnotations
+            target.removed = page.removed
+            target.marks = PDFAnnotation.duplicate(page.marks, on: target, from: self, into: result)
+        }
+        result.loadedOutline = loadedOutline
+        result.replacedOutline = replacedOutline
+        result.root = root?.duplicate(from: self, into: result)
+        return result
     }
 
     private var empty: Bool { reference == nil && reader == nil }

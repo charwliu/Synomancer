@@ -425,12 +425,13 @@ public final class PDFAnnotation {
         set { action = newValue.map(PDFActionURL.init(url:)) }
     }
 
-    fileprivate let name = UUID().uuidString
+    fileprivate let name: String
     var draft = WidgetDraft()
     var isNewWidget: Bool { type == "Widget" && original == nil }
     fileprivate var original: (index: Int, bounds: CGRect, contents: String?, color: PDFAnnotationColor)?
 
     public init(bounds: CGRect, forType subtype: PDFAnnotationSubtype, withProperties properties: [AnyHashable: Any]?) {
+        name = UUID().uuidString
         self.bounds = bounds
         type = String(subtype.rawValue.drop(while: { $0 == "/" }))
         originalMarkup = markupStyle
@@ -455,6 +456,70 @@ public final class PDFAnnotation {
         userName = (properties?[PDFAnnotationKey.textLabel] ?? properties?["/T"]) as? String
         modificationDate = (properties?[PDFAnnotationKey.date] ?? properties?["/M"]) as? Date
         contents = (properties?[PDFAnnotationKey.contents] ?? properties?["/Contents"]) as? String
+    }
+
+    private init(copying item: PDFAnnotation, from source: PDFDocument, into target: PDFDocument) {
+        bounds = item.bounds
+        type = item.type
+        originalMarkup = item.originalMarkup
+        contents = item.contents
+        originalOpen = item.originalOpen
+        isOpen = item.isOpen
+        stampName = item.stampName
+        originalStampName = item.originalStampName
+        namedStamp = item.namedStamp
+        iconType = item.iconType
+        originalIcon = item.originalIcon
+        modificationDate = item.modificationDate
+        annotationFlags = item.annotationFlags
+        originalFlags = item.originalFlags
+        layerVisible = item.layerVisible
+        author = item.author
+        originalAuthor = item.originalAuthor
+        originalDate = item.originalDate
+        quadrilateralPoints = item.quadrilateralPoints
+        originalPaths = item.originalPaths
+        startPoint = item.startPoint
+        endPoint = item.endPoint
+        startLineStyle = item.startLineStyle
+        endLineStyle = item.endLineStyle
+        originalLine = item.originalLine
+        originalPoints = item.originalPoints
+        originalOpacity = item.originalOpacity
+        interiorColor = item.interiorColor
+        originalInterior = item.originalInterior
+        supportsRedraw = item.supportsRedraw
+        color = item.color
+        assignedColor = item.assignedColor
+        name = item.name
+        draft = item.draft
+        original = item.original
+        paths = item.paths?.map { $0.copy() as! PDFAnnotationPath }
+        border = item.border?.copy() as? PDFBorder
+        originalBorder = item.originalBorder?.copy() as? PDFBorder
+        navigation.duplicate(item.navigation, from: source, into: target)
+    }
+
+    static func duplicate(_ marks: [PDFAnnotation]?, on page: PDFPage,
+                          from source: PDFDocument, into target: PDFDocument) -> [PDFAnnotation]? {
+        // A popup can be both a page entry and a child. Deleted popups
+        // still belong to the original state used by the incremental writer.
+        var copies = [ObjectIdentifier: PDFAnnotation]()
+        func clone(_ item: PDFAnnotation) -> PDFAnnotation {
+            let key = ObjectIdentifier(item)
+            if let existing = copies[key] { return existing }
+            let result = PDFAnnotation(copying: item, from: source, into: target)
+            copies[key] = result
+            return result
+        }
+        return marks?.map { item in
+            let result = clone(item)
+            result.page = page
+            result.panel = item.panel.map(clone)
+            result.originalPanel = item.originalPanel.map(clone)
+            result.popupOwner = item.popupOwner.map(clone)
+            return result
+        }
     }
 
     fileprivate static func shapeColor(_ item: Dict, key: String, alpha: CGFloat) throws -> PDFAnnotationColor? {
