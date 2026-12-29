@@ -303,11 +303,15 @@ extension SceneBuilder {
                     let vertical = start.font.orientation != .horizontal
                     var advance = 0.0
                     var extent = TextAnchorExtent()
-                    for index in first..<end {
+                    // Measure in the same visual order as the positioning pass.
+                    // The first glyph cluster need not start at the logical head.
+                    var leading: Int?
+                    for index in traversal[first..<end] {
                         let item = content.parts[index]
                         let input = try map.range(item.range, in: .unicodeScalar)
                         let blob = try prepared[index] ?? shape(item, input, using: shaper)
                         prepared[index] = blob
+                        if leading == nil { leading = blob.mapping?.clusters.first?.source.bounds.lowerBound }
                         let fontScales = try blob.sizeAdjustScales(item.fontSizeAdjust)
                         if !lengthAdjustments.isEmpty, let mapping = blob.mapping {
                             for (cluster, adjustment) in zip(mapping.clusters, lengthAdjustments[index]) {
@@ -315,7 +319,7 @@ extension SceneBuilder {
                                 advance += adjustment.advance(width)
                                 let scalar = cluster.source.bounds.lowerBound
                                 let position = content.positions[scalar]
-                                let offset = scalar == start.range.lowerBound ? 0 : (vertical ? position.dy : position.dx) ?? 0
+                                let offset = scalar == leading ? 0 : (vertical ? position.dy : position.dx) ?? 0
                                 extent.append(width: width, adjustment: adjustment, offset: offset)
                             }
                         } else {
@@ -327,7 +331,7 @@ extension SceneBuilder {
                         advance += content.positions[item.range].reduce(0.0) { $0 + ((vertical ? $1.dy : $1.dx) ?? 0) }
                         anchorShift[index] = (0, anchor)
                     }
-                    let initial = content.positions[start.range.lowerBound]
+                    let initial = content.positions[leading ?? start.range.lowerBound]
                     advance -= (vertical ? initial.dy : initial.dx) ?? 0
                     let shift = extent.shift(for: anchor, advance: advance)
                     anchorShift[first] = (shift, anchor)

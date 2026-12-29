@@ -10568,6 +10568,38 @@ extension ComparisonTests {
         XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
     }
 
+    func testRTLVisualDeltaPixels() async throws {
+        func rows(_ body: String) throws -> SVGScene {
+            try scene("""
+            <svg width="200" height="128" font-size="24" fill="blue" fill-opacity=".5">\(body)</svg>
+            """)
+        }
+        let actual = try rows("""
+          <text direction="rtl" x="100" y="30" text-anchor="middle" dx="-3 6 9">אבג</text>
+          <text direction="rtl" x="100" y="70" textLength="72" text-anchor="middle"
+            dx="-3 6 9">א<tspan fill="red">ב</tspan>ג</text>
+          <text direction="rtl"><textPath path="M0 110H200" startOffset="150"><tspan dx="-3 6 9">אבג</tspan></textPath></text>
+        """)
+        // Explicit LTR order with the leading displacement baked into x.
+        let control = try rows("""
+          <text unicode-bidi="bidi-override" x="109" y="30" text-anchor="middle" dx="0 6 -3">גבא</text>
+          <text unicode-bidi="bidi-override" x="109" y="70" textLength="72" text-anchor="middle"
+            dx="0 6 -3">ג<tspan fill="red">ב</tspan>א</text>
+          <text text-anchor="end"><textPath path="M0 110H200" startOffset="159"><tspan
+            unicode-bidi="bidi-override" dx="0 6 -3">גבא</tspan></textPath></text>
+        """)
+        let pixels = try await compare(actual, label: "RTL visual dx")
+        let reference = try await compare(control, label: "explicit visual dx")
+        XCTAssertEqual(pixels.count, reference.count)
+        for row in [0..<40, 40..<80, 80..<128] {
+            let bytes = (row.lowerBound * 800)..<(row.upperBound * 800)
+            XCTAssertTrue(pixels[bytes].elementsEqual(reference[bytes]), "RGBA \(row)")
+            let alpha = stride(from: bytes.lowerBound + 3, to: bytes.upperBound, by: 4)
+            XCTAssertTrue(alpha.contains { pixels[$0] == 128 })
+            XCTAssertTrue(alpha.allSatisfy { pixels[$0] == reference[$0] }, "Alpha \(row)")
+        }
+    }
+
     func testHorizontalRTLAnchorPixels() async throws {
         let drawing = try scene("""
         <svg width="96" height="96" fill="blue" fill-opacity=".5">

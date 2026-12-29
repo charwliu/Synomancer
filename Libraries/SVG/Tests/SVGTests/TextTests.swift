@@ -1273,6 +1273,30 @@ extension TextTests {
         XCTAssertEqual(runs[4].runToUser.ty, 120, accuracy: 0.1)
     }
 
+    func testRTLAnchorExcludesVisualLeadingDelta() throws {
+        for body in ["בבב", "ב<tspan fill='red'>ב</tspan>ב"] {
+            for length in ["", "textLength='72'"] {
+                let lines = try layouts(scene("""
+                <text direction="rtl" font-size="24" x="100" y="48" dx="-3 6 9"
+                      text-anchor="middle" \(length)>\(body)</text>
+                """))
+                let runs = lines.flatMap { $0.text.runs }
+                let positions = runs.flatMap { run in run.glyphs.map { run.runToUser.tx + $0.position.x } }.sorted()
+                let width = try XCTUnwrap(runs.first?.glyphs.first).advance.x
+                // Visual order is 2, 1, 0. The leading 9 shifts the origin.
+                // Only the internal gaps of 6 and -3 contribute to length.
+                let extent = length.isEmpty ? 3 * width + 3 : 72
+                let gap = (extent - 3 * width - 3) / 2
+                let start = 109 - extent / 2
+                let expected = [start, start + width + gap + 6, start + extent - width]
+                XCTAssertEqual(positions.count, 3)
+                for (x, target) in zip(positions, expected) {
+                    XCTAssertEqual(x, target, accuracy: 1e-8, "\(body) \(length)")
+                }
+            }
+        }
+    }
+
     func testArabicMarkRetainsShapingOffset() throws {
         let text = "اللّغة"
         let provider = SVGHarfBuzzProvider()

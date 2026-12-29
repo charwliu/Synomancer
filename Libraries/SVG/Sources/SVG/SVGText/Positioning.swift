@@ -238,7 +238,9 @@ extension SVGTextRequest {
         var extent = TextAnchorExtent()
         for (index, cluster) in original.clusters.enumerated() {
             let start = cluster.source.bounds.lowerBound
-            let offset = start == input.bounds.lowerBound ? Point2D.zero : delta(at: start)
+            // Relative positions follow their clusters through bidi reordering.
+            // The first visual delta moves the anchor, not the measured span.
+            let offset = index == 0 ? Point2D.zero : delta(at: start)
             let inlineOffset = vertical ? offset.y : offset.x
             total += inlineOffset
             if anchor != .start, lengthAdjustments != nil {
