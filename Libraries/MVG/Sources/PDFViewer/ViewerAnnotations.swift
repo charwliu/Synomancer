@@ -515,12 +515,7 @@ struct ViewerAnnotations: View {
             if !isSelectingAnnotations {
                 ForEach(members) { mark in
                     Menu {
-                        Button("Go to Annotation") { open(mark) }.disabled(!canSwitch)
-                        if mark.item.supportsEditing && canManageAnnotations {
-                            Button("Remove Annotation", role: .destructive) {
-                                annotationDeletion = Deletion(request: key, marks: [mark], isEntireDocument: false)
-                            }
-                        }
+                        annotationMenu(mark)
                     } label: {
                         Text("\(Text(kindName(mark.category))) · \(mark.excerpt.prefix(48))")
                     }
@@ -579,12 +574,21 @@ struct ViewerAnnotations: View {
         .accessibilityAction { open(mark) }
         .contextMenu {
             if !isSelectingAnnotations {
-                Button("Go to Annotation") { open(mark) }.disabled(!canSwitch)
-                if item.supportsEditing && canManageAnnotations {
-                    Button("Remove Annotation", role: .destructive) {
-                        annotationDeletion = Deletion(request: key, marks: [mark], isEntireDocument: false)
-                    }
-                }
+                annotationMenu(mark)
+            }
+        }
+    }
+
+    @ViewBuilder private func annotationMenu(_ mark: Mark) -> some View {
+        Button("Go to Annotation") { open(mark) }.disabled(!canSwitch)
+        if mark.item.field == nil && mark.item.kind != "Link" {
+            ViewerAnnotationMenu(model: model, revision: revision, page: mark.page, item: mark.item,
+                                 available: canManageAnnotations, displayWidth: model.layerWidth, delete: {
+                annotationDeletion = Deletion(request: key, marks: [mark], isEntireDocument: false)
+            })
+        } else if mark.item.supportsEditing && canManageAnnotations {
+            Button("Remove Annotation", role: .destructive) {
+                annotationDeletion = Deletion(request: key, marks: [mark], isEntireDocument: false)
             }
         }
     }

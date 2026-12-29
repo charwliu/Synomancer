@@ -60,6 +60,7 @@ struct ViewerPage: View {
     let tool: ViewerTool
     let scope: UUID
     let inlineEnabled: Bool
+    let canChangeAnnotation: Bool
     let paragraphLookup: PDFViewerParagraph.Lookup?
     let placement: ((Int, CGPoint, CGSize) -> Void)?
     let shapeStyle: ViewerToolStyle
@@ -230,6 +231,12 @@ struct ViewerPage: View {
                 target.gesture(double.exclusively(before: single))
             } else {
                 target.gesture(single)
+            }
+        }
+        .contextMenu {
+            if item.field == nil && item.kind != "Link" {
+                ViewerAnnotationMenu(model: model, revision: revision, page: page, item: item,
+                                     available: canChangeAnnotation, displayWidth: width)
             }
         }
         .highPriorityGesture(moveGesture(item), including: draggable ? .all : .subviews)

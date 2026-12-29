@@ -6,7 +6,7 @@ extension PDFObjectStore {
     // Clone the form because other stamps can reference the same artwork.
     // The viewer fits its transformed BBox into the new Rect, including translation.
     func turnedStamp(_ fields: PDFDictionary, box: CGRect, degrees: Int) throws -> Data {
-        guard degrees == 90 || degrees == -90 else { throw PDFUnsupported("stamp rotation") }
+        guard degrees == 90 || degrees == -90 || degrees == 180 else { throw PDFUnsupported("stamp rotation") }
         let ap = try dictionary(require(fields["AP"]))
         let ref = try require(ap["N"]?.reference)
         let value = try object(ref)
@@ -19,7 +19,7 @@ extension PDFObjectStore {
             m = try components.map { CGFloat(try require(Double(String(decoding: $0.raw, as: UTF8.self)))) }
         }
         let sign: CGFloat = degrees == 90 ? 1 : -1
-        let rotated = [-m[1], m[0], -m[3], m[2], -m[5], m[4]].map { $0 * sign }
+        let rotated = degrees == 180 ? m.map { -$0 } : [-m[1], m[0], -m[3], m[2], -m[5], m[4]].map { $0 * sign }
         func arrayToken(_ values: [CGFloat]) throws -> Data {
             let body = try values.map(numberString).joined(separator: " ")
             return Data("[\(body)]".utf8)

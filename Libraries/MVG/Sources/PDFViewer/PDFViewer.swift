@@ -607,6 +607,10 @@ private struct ViewerScroll: Equatable {
         public let allowsPageInteraction: Bool
         /// Browsing remains available even while a draft blocks target changes.
         public var allowsAnnotationList: Bool { document.viewer.model.current != nil }
+        public var allowsAnnotationTools: Bool {
+            let viewer = document.viewer
+            return viewer.canLeavePDF && viewer.floatingTarget == nil && viewer.editingProperties
+        }
         public let document: PDFView
         public var placement: Placement? {
             activeStamp == nil || document.viewer.replacingPlacement ? document.viewer.placement : nil
@@ -1407,10 +1411,15 @@ private struct ViewerScroll: Equatable {
 
     private func toggleMode(_ mode: Tools) {
         tools = tools == mode ? nil : mode
+        if mode == .annotate && editingProperties { return }
         choose(.scroll)
     }
 
     private func choose(_ next: ViewerTool) {
+        if tools == .annotate, editingProperties, canLeavePDF {
+            model.inlineEdit.clear()
+            closeNote()
+        }
         model.inlineEdit.bodyMode = false
         placement = nil
         replacingPlacement = false
@@ -2195,7 +2204,8 @@ private struct ViewerScroll: Equatable {
                                         let page = offset + 1
                                         ViewerPage(
                                             model: model, revision: revision, page: page, width: width, tool: tool, scope: scope,
-                                            inlineEnabled: workspace != nil, paragraphLookup: paragraphLookup,
+                                            inlineEnabled: workspace != nil, canChangeAnnotation: canSwitchAnnotation,
+                                            paragraphLookup: paragraphLookup,
                                             placement: placementAction, shapeStyle: styles[tool] ?? ViewerToolStyle(),
                                             penWidth: styles[tool]?.width ?? 2, penColor: styles[tool]?.color ?? tool.defaultColor,
                                             eraseTolerance: eraseTolerance,

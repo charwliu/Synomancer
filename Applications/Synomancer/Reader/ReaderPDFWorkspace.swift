@@ -173,7 +173,7 @@ struct ReaderPDFWorkspace: View {
                             usesFullReader: ReaderPresentation.usesFullReader && pane == nil,
                             usesGroupedDocumentToolbar: true,
                             documentToolOptions: content.selected == nil || immersive ? nil :
-                                AnyView(documentModeToolbar.disabled(content.editingProperties)),
+                                AnyView(documentModeToolbar.disabled(content.editingProperties && !(content.selected == .annotate && content.allowsAnnotationTools))),
                             documentProperties: rightSidebar) {
             readingArea
         } panel: { current, didNavigate in
@@ -563,8 +563,8 @@ struct ReaderPDFWorkspace: View {
         #else
         let navigation = documentNavigation.disabled(content.editingProperties)
         #endif
-        let editing = AnyView(documentEditingTools(compact: false).disabled(content.editingProperties))
-        let compactEditing = AnyView(documentEditingTools(compact: true).disabled(content.editingProperties))
+        let editing = AnyView(documentEditingTools(compact: false).disabled(content.editingProperties && !content.allowsAnnotationTools))
+        let compactEditing = AnyView(documentEditingTools(compact: true).disabled(content.editingProperties && !content.allowsAnnotationTools))
         let reading = HStack(spacing: 12) {
             if canShowAI {
                 Button {
@@ -730,6 +730,7 @@ struct ReaderPDFWorkspace: View {
                                     Text(mode.title)
                                 }
                             }
+                            .disabled(content.editingProperties && mode != .annotate)
                         }
                     }
                     #endif
@@ -771,6 +772,7 @@ struct ReaderPDFWorkspace: View {
                 #else
                 .buttonStyle(.plain)
                 #endif
+                .disabled(content.editingProperties && mode != .annotate)
                 .accessibilityAddTraits(content.selected == mode ? .isSelected : [])
             }
         }

@@ -221,7 +221,7 @@ struct ReaderCommands: Commands {
             }
         }
         #if os(macOS)
-        CommandGroup(after: .saveItem) {
+        CommandGroup(replacing: .saveItem) {
             command("Save", book?.savePDF, key: "s")
             command("Save As…", book?.savePDFAs, key: "s", modifiers: [.command, .shift])
             Divider()
