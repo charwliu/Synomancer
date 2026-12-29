@@ -144,6 +144,7 @@ private final class PageImporter {
     let standalone: Bool
     var freshAnnotationNames = false
     var copyStructure = false
+    var roleNames = [String: String]()
     var classNames = [String: String]()
     var parentKeys: [Int: Int]?
     var inheritedLanguages = [Ref: Data]()
@@ -267,10 +268,16 @@ private final class PageImporter {
     func encode(_ fields: PDFDictionary, patch: [String: Data] = [:]) throws -> Data {
         if let font = fields["FontFile2"]?.reference { trueTypeFonts.insert(font) }
         var updates = patch
-        if !classNames.isEmpty, let classes = fields["C"],
-           fields["Type"]?.name == "StructElem" ||
-           (fields["Type"] == nil && fields["S"]?.name != nil && fields["P"]?.reference != nil) {
-            updates["C"] = try mappedClasses(classes)
+        // /S also identifies actions and /C can be an annotation color.
+        // Only structure elements use the catalog's roles and classes.
+        if fields["Type"]?.name == "StructElem" ||
+            (fields["Type"] == nil && fields["Subtype"] == nil &&
+             fields["S"] != nil && fields["P"]?.reference != nil) {
+            if !roleNames.isEmpty, let value = fields["S"], let role = try source.resolve(value).name,
+               let fresh = roleNames[role] {
+                updates["S"] = Data("/\(fresh)".utf8)
+            }
+            if !classNames.isEmpty, let classes = fields["C"] { updates["C"] = try mappedClasses(classes) }
         }
         if let parentKeys {
             for key in ["StructParent", "StructParents"] {
@@ -356,6 +363,49 @@ private final class PageImporter {
 }
 
 private extension PDFObjectStore {
+    func nonNullMap(_ value: PDFValue) throws -> PDFDictionary {
+        // Some producers explicitly null out standard roles.
+        let null = Data("null".utf8)
+        return try dictionary(value).filter { try resolve($0.value).raw != null }
+    }
+
+    // A role can be used directly without an entry in RoleMap. Look only
+    // at the structure hierarchy, never action dictionaries or stream data.
+    func directRoles(_ root: PDFDictionary, excluding map: PDFDictionary) throws -> Set<String> {
+        guard let kids = root["K"] else { throw PDFObjectError.unsupported }
+        var roles = Set<String>()
+        var pending = [kids], seen = Set<Ref>()
+        var budget = 1_000_000
+        while let value = pending.popLast() {
+            budget -= 1
+            guard budget >= 0 else { throw PDFObjectError.limit }
+            if budget.isMultiple(of: 512) { try Task.checkCancellation() }
+            if let id = value.reference, !seen.insert(id).inserted { continue }
+            let item = try resolve(value)
+            if let children = item.array {
+                guard children.count + pending.count <= budget else { throw PDFObjectError.limit }
+                pending += children
+            } else if let node = item.dictionary, let key = node["S"] {
+                if let role = try resolve(key).name, map[role] == nil { roles.insert(role) }
+                if let nested = node["K"] { pending.append(nested) }
+            }
+        }
+        return roles
+    }
+
+    func terminalRole(_ key: String, in map: PDFDictionary) throws -> PDFValue {
+        var current = key
+        var visited = Set<String>()
+        while let item = map[current] {
+            guard visited.count < 64, visited.insert(current).inserted else { throw PDFObjectError.invalid }
+            let value = try resolve(item)
+            guard let next = value.name else { throw PDFObjectError.unsupported }
+            if map[next] == nil { return value }
+            current = next
+        }
+        throw PDFObjectError.invalid
+    }
+
     func partialTags(_ catalog: PDFDictionary) throws -> Data {
         let mark = try catalog["MarkInfo"].map(dictionary) ?? [:]
         return try Self.encode(mark, replacing: ["Marked": Data("false".utf8)])
@@ -432,6 +482,69 @@ private extension PageImporter {
         }
     }
 
+    // Resolve aliases within their own document before combining the two
+    // dictionaries. An existing intermediate name can mean something else.
+    private func mergeRoles(_ other: PDFDictionary, host: PDFDictionary, splice: inout StructureSplice) throws -> Data {
+        let local = try host["RoleMap"].map(destination.nonNullMap) ?? [:]
+        let incoming = try other["RoleMap"].map(source.nonNullMap) ?? [:]
+        let hostRoles = try Dictionary(uniqueKeysWithValues: local.keys.map {
+            ($0, try destination.terminalRole($0, in: local))
+        })
+        let importedRoles = try Dictionary(uniqueKeysWithValues: incoming.keys.map {
+            ($0, try source.terminalRole($0, in: incoming))
+        })
+        var active = Set(hostRoles.values.compactMap(\.name))
+        var targets = Set(importedRoles.values.compactMap(\.name))
+        if !incoming.isEmpty { active.formUnion(try destination.directRoles(host, excluding: local)) }
+        if !local.isEmpty { targets.formUnion(try source.directRoles(other, excluding: incoming)) }
+        var reserved = Set(local.keys).union(incoming.keys).union(active).union(targets)
+        var suffix = 0
+        func uniqueName() -> String {
+            while true {
+                let fresh = "ImportedRole\(suffix)"
+                suffix += 1
+                if reserved.insert(fresh).inserted { return fresh }
+            }
+        }
+        var merged = [String: Data]()
+        for key in hostRoles.keys.sorted() {
+            // A host definition such as /Art /P must not capture an
+            // incoming /Article /Art. Move the host alias and its uses.
+            let output = targets.contains(key) ? uniqueName() : key
+            if output != key { splice.residentRoles[key] = output }
+            merged[output] = hostRoles[key]?.raw
+        }
+        for key in importedRoles.keys.sorted() {
+            guard let target = importedRoles[key] else { throw PDFObjectError.invalid }
+            if hostRoles[key]?.name == target.name { continue }
+            let output = merged[key] != nil || active.contains(key) ? uniqueName() : key
+            if output != key { roleNames[key] = output }
+            merged[output] = target.raw
+        }
+        return try PDFObjectStore.encode([:], replacing: merged)
+    }
+
+    private func mergeClasses(_ classes: PDFValue, resident: PDFValue?) throws -> Data {
+        let local = try resident.map(destination.nonNullMap) ?? [:]
+        let incoming = try source.nonNullMap(classes)
+        var additions = [String: Data]()
+        var suffix = 0
+        for key in incoming.keys.sorted() {
+            guard let item = incoming[key] else { throw PDFObjectError.invalid }
+            // Identical serialized references can point to different objects.
+            if local[key] != nil {
+                var fresh: String
+                repeat {
+                    fresh = "ImportedClass\(suffix)"
+                    suffix += 1
+                } while local[fresh] != nil || incoming[fresh] != nil
+                classNames[key] = fresh
+                additions[fresh] = try copy(item)
+            } else { additions[key] = try copy(item) }
+        }
+        return try PDFObjectStore.encode(local, replacing: additions)
+    }
+
     /// Reuse the resident root so imported /P references point back to it.
     /// MCIDs stay local to their page or stream. Only ParentTree keys move.
     func mergeStructure(_ incoming: PDFValue, into resident: PDFValue, slot: Int,
@@ -447,7 +560,10 @@ private extension PageImporter {
         let middle = slot > 0 && slot < destination.pages.count
         let imported = try source.structureChildren(incoming).map(copy)
         var patch = [String: Data]()
-        if middle {
+        if other["RoleMap"] != nil || host["RoleMap"] != nil {
+            patch["RoleMap"] = try mergeRoles(other, host: host, splice: &splice)
+        }
+        if middle || !splice.residentRoles.isEmpty {
             patch["K"] = try splice.splice(resident, inserting: imported)
         } else {
             let local = try destination.structureChildren(resident).map(\.raw)
@@ -485,37 +601,8 @@ private extension PageImporter {
         }
         parentKeys = remap
         try inheritLanguage(incoming, language)
-        for name in ["RoleMap", "ClassMap"] {
-            guard let value = other[name] else { continue }
-            // A dictionary value of null is equivalent to an absent entry.
-            // Some producers explicitly null out all standard roles.
-            let null = Data("null".utf8)
-            let existing = try (host[name].map(destination.dictionary) ?? [:]).filter {
-                try destination.resolve($0.value).raw != null
-            }
-            var additions = [String: Data]()
-            let incomingMap = try source.dictionary(value)
-            var suffix = 0
-            for key in incomingMap.keys.sorted() {
-                guard let item = incomingMap[key] else { throw PDFObjectError.invalid }
-                if try source.resolve(item).raw == null { continue }
-                if name == "ClassMap", existing[key] != nil {
-                    // Class dictionaries can contain indirect references. Keep
-                    // both definitions even when their serialized bytes match.
-                    var fresh: String
-                    repeat {
-                        fresh = "ImportedClass\(suffix)"
-                        suffix += 1
-                    } while existing[fresh] != nil || incomingMap[fresh] != nil
-                    classNames[key] = fresh
-                    additions[fresh] = try copy(item)
-                    continue
-                }
-                if let prior = existing[key] {
-                    guard let role = try destination.resolve(prior).name, role == (try source.resolve(item).name) else { throw PDFObjectError.unsupported }
-                } else { additions[key] = try copy(item) }
-            }
-            patch[name] = try PDFObjectStore.encode(existing, replacing: additions)
+        if let classes = other["ClassMap"] {
+            patch["ClassMap"] = try mergeClasses(classes, resident: host["ClassMap"])
         }
         // A page with no parent entries does not require reading or
         // flattening the host's potentially very sparse number tree.

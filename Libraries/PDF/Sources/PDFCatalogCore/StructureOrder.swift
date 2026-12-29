@@ -81,7 +81,13 @@ import Foundation
                         && record(id, page: containingPage, stream: stream, paragraph: paragraph)
                 }
                 var role = name(node, "S") ?? ""
-                if let mapped = name(dictionary(root, "RoleMap"), role) { role = mapped }
+                if let roles = dictionary(root, "RoleMap") {
+                    var visited = Set<String>()
+                    while let mapped = name(roles, role) {
+                        guard visited.count < 64, visited.insert(role).inserted else { return false }
+                        role = mapped
+                    }
+                }
                 let startsParagraph = Self.paragraphRoles.contains(role)
                 return children(of: node, page: containingPage, paragraph: startsParagraph ? allocateParagraph() : paragraph, depth: depth)
             case .null: return true

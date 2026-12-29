@@ -7,6 +7,7 @@ struct StructureSplice {
     let store: PDFObjectStore
     let before: Set<Ref>
     let after: Set<Ref>
+    var residentRoles = [String: String]()
     private var seen = Set<Ref>()
     private var budget = 1_000_000
     private var replacements = [Int: [Int: Ref]]()
@@ -98,10 +99,15 @@ struct StructureSplice {
         guard let id = value.reference, seen.insert(id).inserted, fields["S"] != nil,
               fields["P"]?.reference == parent, fields["Ref"] == nil else { throw PDFObjectError.unsupported }
         var first = Part(token: value.raw, element: id)
+        if !residentRoles.isEmpty, let value = fields["S"], let role = try store.resolve(value).name,
+           let fresh = residentRoles[role] {
+            first.patch["S"] = Data("/\(fresh)".utf8)
+        }
         let (left, right) = try fields["K"].map {
             try split($0, page: owner, parent: id, depth: depth + 1)
         } ?? ([], [])
         if left.isEmpty || right.isEmpty {
+            if !residentRoles.isEmpty { try attach(left + right, to: id, original: id) }
             let second = !right.isEmpty || (left.isEmpty && owner.map(after.contains) == true)
             return second ? ([], [first]) : ([first], [])
         }
@@ -112,7 +118,8 @@ struct StructureSplice {
         }
         let clone = try store.allocate()
         first.patch["K"] = try array(left)
-        let last = Part(token: Data(clone.token.utf8), element: id, output: clone, patch: ["K": try array(right)])
+        var last = Part(token: Data(clone.token.utf8), element: id, output: clone, patch: first.patch)
+        last.patch["K"] = try array(right)
         try attach(left, to: id, original: id)
         try attach(right, to: clone, original: id)
         return ([first], [last])
@@ -122,7 +129,9 @@ struct StructureSplice {
         guard let id = root.reference, let kids = try store.dictionary(root)["K"] else { throw PDFObjectError.invalid }
         let (left, right) = try split(kids, page: nil, parent: id, depth: 0)
         try attach(left + right, to: id, original: id)
-        return try array(left + imported.map { Part(token: $0) } + right)
+        let added = imported.map { Part(token: $0) }
+        if before.isEmpty { return try array(added + left + right) }
+        return try array(left + added + right)
     }
 
     var needsParentChanges: Bool { !replacements.isEmpty || !objects.isEmpty }

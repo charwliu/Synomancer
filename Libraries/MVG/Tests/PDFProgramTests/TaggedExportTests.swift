@@ -181,3 +181,58 @@ extension TaggedExportTests {
         XCTAssertTrue(try PDFReadingSnapshot(data: restored).text(2).text.contains("Right"))
     }
 }
+
+extension TaggedExportTests {
+    private func roleBook(_ role: String, _ map: String) -> Data {
+        fixture("""
+            /P << /MCID 0 >> BDC BT /F 8 Tf 12 58 Td (First) Tj ET EMC
+            /P << /MCID 1 >> BDC BT /F 8 Tf 12 28 Td (Last) Tj ET EMC
+            """, annotation: "/StructParents 0 /Annots [<< /Subtype /Link /Rect [0 0 10 10] /A << /S /URI /URI (https://example.org) >> >>]",
+            catalog: "/StructTreeRoot 10 0 R", baseFont: "Helvetica", extraObjects: [
+                "<< /Type /StructTreeRoot /K 11 0 R /ParentTree << /Nums [0 [12 0 R 12 0 R]] >> /RoleMap << \(map) >> >>",
+                "<< /Type /StructElem /S /Document /P 10 0 R /K 12 0 R >>",
+                "<< /S /\(role) /P 11 0 R /Pg 3 0 R /K [0 1] >>"
+            ])
+    }
+
+    func testRoleConflictsKeepParagraphsAndActionTypes() throws {
+        let first = roleBook("URI", "/URI /Span /ImportedRole0 /P")
+        let second = roleBook("URI", "/URI /Alias /Alias /H1")
+        let a = try PDFReadingSnapshot(data: first).text(1)
+        let b = try PDFReadingSnapshot(data: second).text(1)
+        XCTAssertEqual(Set(try XCTUnwrap(a.taggedRuns).map(\.paragraph)).count, 2)
+        XCTAssertEqual(Set(try XCTUnwrap(b.taggedRuns).map(\.paragraph)).count, 1)
+        let merged = try PDFEditingDocument.inserting(second, into: first, after: 1)
+        let snapshot = try PDFReadingSnapshot(data: merged)
+        for page in 1...2 {
+            let runs = try XCTUnwrap(snapshot.text(page).taggedRuns)
+            XCTAssertEqual(Set(runs.map(\.paragraph)).count, page == 1 ? 2 : 1)
+        }
+        let document = try XCTUnwrap(PDFDocument(data: merged))
+        defer { withExtendedLifetime(document) {} }
+        let page = try XCTUnwrap(document.documentRef?.page(at: 2)?.dictionary)
+        let annots = try XCTUnwrap(list(page, "Annots"))
+        var link: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFArrayGetDictionary(annots, 0, &link))
+        let action = try XCTUnwrap(dict(XCTUnwrap(link), "A"))
+        XCTAssertEqual(PDFCore.name(action, "S"), "URI")
+        let cyclic = roleBook("URI", "/URI /Alias /Alias /URI")
+        XCTAssertNil(try PDFReadingSnapshot(data: cyclic).text(1).taggedRuns)
+        XCTAssertThrowsError(try PDFEditingDocument.inserting(cyclic, into: first, after: 1))
+    }
+
+    func testResidentAliasCannotCaptureImportedTerminalRole() throws {
+        let host = roleBook("Art", "/Art /P")
+        let other = roleBook("Article", "/Article /Art")
+        let direct = roleBook("Art", "")
+        for (left, right, expected) in [(host, other, [1, 2]), (other, host, [2, 1]),
+                                        (host, direct, [1, 2]), (direct, host, [2, 1])] {
+            let merged = try PDFEditingDocument.inserting(right, into: left, after: 1)
+            let reader = try PDFReadingSnapshot(data: merged)
+            for index in 0..<2 {
+                let runs = try XCTUnwrap(reader.text(index + 1).taggedRuns)
+                XCTAssertEqual(Set(runs.map(\.paragraph)).count, expected[index])
+            }
+        }
+    }
+}
