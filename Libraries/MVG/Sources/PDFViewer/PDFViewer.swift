@@ -189,7 +189,7 @@ private struct ViewerScroll: Equatable {
             let geometry = pages[target - 1]
             let point = CGPoint(x: anchor.x * geometry.size.width, y: anchor.y * geometry.size.height)
                 .applying(geometry.userToPage.inverted())
-            return (target, point, min(4, max(0.5, scale * geometry.size.width / fittedWidth)))
+            return (target, point, min(4, max(0.25, scale * geometry.size.width / fittedWidth)))
         }
     }
 
@@ -433,7 +433,7 @@ private struct ViewerScroll: Equatable {
         } else {
             color = style.color
         }
-        return AnyView(ViewerToolProperties(tool: tool, style: style, markup: $markupTool,
+        return AnyView(ViewerToolProperties(tool: tool, choose: choose, style: style, markup: $markupTool,
             color: color, tolerance: $eraseTolerance, close: { choose(.scroll) })
             .accessibilityIdentifier("ReaderPDFAnnotationProperties"))
     }
@@ -453,7 +453,56 @@ private struct ViewerScroll: Equatable {
     /// The host owns the reader layout while the open revision owns its commands.
     @MainActor public struct Workspace {
         public let navigation: AnyView
+        public let speechTools: AnyView
         public let reading: AnyView
+        public let displayMode: Binding<PDFDisplayMode>
+        public let firstPageAlone: Binding<Bool>
+        public let zoom: Binding<Double>
+        public let browsePages: () -> Void
+        public var shareData: Data? { document.revision.editor == nil ? nil : document.revision.copy.data }
+        #if os(macOS)
+        public var overviewSize: CGSize {
+            let sizes = document.revision.sizes
+            return sizes.indices.contains(readingPage - 1) ? sizes[readingPage - 1] : .zero
+        }
+
+        @ViewBuilder public var overview: some View {
+            if overviewSize.width > 0 { ViewerThumbnail(revision: document.revision, page: readingPage) }
+        }
+
+        public var visibleRegion: CGRect? {
+            let viewer = document.viewer
+            guard let frame = viewer.frames[readingPage], !frame.isEmpty, let layout = viewer.settled else { return nil }
+            let rect = frame.intersection(CGRect(origin: .zero, size: layout.viewport))
+            guard !rect.isEmpty else { return nil }
+            return CGRect(x: (rect.minX - frame.minX) / frame.width, y: (rect.minY - frame.minY) / frame.height,
+                          width: rect.width / frame.width, height: rect.height / frame.height)
+        }
+
+        public func moveViewport(center: CGPoint, scale: CGFloat) {
+            let viewer = document.viewer
+            let index = readingPage - 1
+            guard document.revision.geometries.indices.contains(index), viewer.model.current?.id == document.revision.id,
+                  center.x.isFinite, center.y.isFinite, scale.isFinite else { return }
+            let geometry = document.revision.geometries[index]
+            let point = CGPoint(x: min(1, max(0, center.x)) * geometry.size.width,
+                                y: min(1, max(0, center.y)) * geometry.size.height)
+            zoom.wrappedValue = min(4, max(0.25, scale))
+            viewer.model.navigate(to: index + 1, point: point.applying(geometry.userToPage.inverted()))
+        }
+        #endif
+
+        public func fitPage() {
+            let viewer = document.viewer
+            guard let layout = viewer.settled, layout.width > 0 else { return }
+            let sizes = document.revision.sizes
+            guard sizes.indices.contains(readingPage - 1) else { return }
+            let height = layout.pages(for: readingPage, count: sizes.count).map { number in
+                let size = sizes[number - 1]
+                return layout.width / viewer.zoom * size.height / size.width
+            }.max() ?? 1
+            zoom.wrappedValue = min(1, max(0.25, (layout.viewport.height - 32) / height))
+        }
         public let modes: [Tools]
         public let selected: Tools?
         public let toggle: (Tools) -> Void
@@ -576,7 +625,7 @@ private struct ViewerScroll: Equatable {
         }
         add(.pages) { showPages = true }
         if current.reader.allowsCopying {
-            add(.find) { finding = true }
+            add(.find) { if workspace != nil { revealSearch() } else { finding = true } }
             if let speech {
                 add(.readPage) { speech.start(current.reader, model.displayPage, nil) }
                 if !model.selection.isEmpty {
@@ -809,18 +858,17 @@ private struct ViewerScroll: Equatable {
         let document = PDFView(viewer: self, revision: revision)
         if let workspace {
             workspace(Workspace(
-                navigation: AnyView(HStack(spacing: 8) {
+                navigation: AnyView(Group {
                     #if os(iOS)
                     leadingControl
+                    #else
+                    EmptyView()
                     #endif
-                    navigationTools(revision, compact: true)
                 }),
-                reading: AnyView(ScrollViewReader { proxy in
-                    readingTools(revision, compact: true)
-                        .onChange(of: finding) { _, active in
-                            if active { proxy.scrollTo("viewer-find", anchor: .center) }
-                        }
-                }),
+                speechTools: AnyView(Group { speechControls(revision) }),
+                reading: AnyView(workspaceReadingTools(revision)),
+                displayMode: modeBinding ?? $standaloneMode, firstPageAlone: coverBinding ?? $standaloneCover,
+                zoom: $zoom, browsePages: { showPages = true },
                 modes: availableModes(revision), selected: tools, toggle: toggleMode,
                 pan: tool == .scroll && panOnly, selectPan: { let next = !panOnly; choose(.scroll); panOnly = next },
                 actions: { vertical, renderer in
@@ -1025,6 +1073,52 @@ private struct ViewerScroll: Equatable {
         #endif
     }
 
+    private func revealSearch() {
+        panel = .search
+        sidebar = true
+        finding = true
+    }
+
+    @ViewBuilder private func workspaceReadingTools(_ revision: ViewerRevision) -> some View {
+        if revision.reader.allowsCopying {
+            #if os(macOS)
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search PDF", text: $query)
+                    .textFieldStyle(.plain).frame(width: 132).focused($finding)
+                    .onSubmit { revealSearch(); model.search(query) }
+                    .onExitCommand {
+                        finding = false
+                        if panel == .search { sidebar = false }
+                    }
+                    .task(id: query) {
+                        guard finding, !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                        try? await Task.sleep(for: .milliseconds(300))
+                        guard !Task.isCancelled, finding, !model.operation, model.active == nil else { return }
+                        revealSearch()
+                        model.search(query)
+                    }
+                Button {
+                    query = ""
+                    model.cancel()
+                    model.hits = []
+                    model.selection = []
+                    finding = true
+                } label: { Image(systemName: "xmark.circle.fill") }
+                .buttonStyle(.plain).foregroundStyle(.secondary)
+                .accessibilityLabel("Clear Search").disabled(query.isEmpty).opacity(query.isEmpty ? 0 : 1)
+            }
+            .padding(.horizontal, 6).frame(height: 28)
+            .background(.primary.opacity(0.08), in: .rect(cornerRadius: 5))
+            .overlay {
+                if finding { RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor.opacity(0.7), lineWidth: 3) }
+            }
+            #else
+            Button("Search PDF", systemImage: "magnifyingglass", action: revealSearch)
+            #endif
+        }
+    }
+
     private func readingTools(_ revision: ViewerRevision, compact: Bool) -> some View {
         HStack(spacing: compact ? 6 : 10) {
             if let navigation {
@@ -1144,57 +1238,109 @@ private struct ViewerScroll: Equatable {
         .help(title)
     }
 
-    @ViewBuilder private func annotationActions(_ revision: ViewerRevision) -> some View {
+    @ViewBuilder private func annotationActions(_ revision: ViewerRevision, vertical: Bool) -> some View {
+        let group = vertical ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 4))
         if revision.canEditPages {
             if revision.reader.allowsCopying {
-                markupButton(.highlight, "Highlight", "highlighter")
-                #if os(macOS)
-                if workspace != nil {
-                    if markupTool == .squiggly { markupButton(.squiggly, "Squiggly", "waveform.path") }
-                    else { markupButton(.underline, "Underline", "underline") }
-                } else {
+                group {
+                    markupButton(.highlight, "Highlight", "highlighter")
+                    #if os(macOS)
+                    if workspace != nil {
+                        if markupTool == .squiggly { markupButton(.squiggly, "Squiggly", "waveform.path") }
+                        else { markupButton(.underline, "Underline", "underline") }
+                    } else {
+                        markupButton(.underline, "Underline", "underline")
+                        markupButton(.squiggly, "Squiggly", "waveform.path")
+                    }
+                    #else
                     markupButton(.underline, "Underline", "underline")
                     markupButton(.squiggly, "Squiggly", "waveform.path")
+                    #endif
+                    markupButton(.strikeOut, "Strikeout", "strikethrough")
+                }
+            }
+            group {
+                toolButton(.ink)
+                toolButton(.eraser)
+                #if os(iOS)
+                penSettings
+                #else
+                if workspace == nil { penSettings }
+                #endif
+                toolButton(.freeText)
+                #if os(macOS)
+                toolButton(.callout)
+                if workspace != nil {
+                    shapeGroupButton(cloud: true)
+                    shapeGroupButton(cloud: false)
+                        .contextMenu { shapeChoices(revision) }
+                } else {
+                    toolButton(.cloud)
+                    shapeMenu(revision)
                 }
                 #else
-                markupButton(.underline, "Underline", "underline")
-                markupButton(.squiggly, "Squiggly", "waveform.path")
+                shapeMenu(revision)
                 #endif
-                markupButton(.strikeOut, "Strikeout", "strikethrough")
             }
-            toolButton(.ink)
-            toolButton(.eraser)
-            #if os(iOS)
-            penSettings
-            #else
-            if workspace == nil { penSettings }
-            #endif
-            toolButton(.freeText)
-            #if os(macOS)
-            toolButton(.callout)
-            toolButton(.cloud)
-            #endif
-            Menu("Shapes", systemImage: "square.on.circle") {
-                ForEach([ViewerTool.square, .ellipse, .line, .arrow, .doubleArrow, .polyline, .polygon, .cloud, .freeformCloud, .callout], id: \.self) { item in
-                    Button { choose(tool == item ? .scroll : item) } label: {
-                        Label(item.title, systemImage: tool == item ? "checkmark" : item.rawValue)
-                    }
-                }
-            }.help("Shapes")
-            toolButton(.note)
-            stampMenu(revision, signature: false)
-            stampMenu(revision, signature: true)
-            toolButton(.move)
-            toolButton(.link)
+            group {
+                toolButton(.note)
+                stampMenu(revision, signature: false)
+                stampMenu(revision, signature: true)
+            }
+            if workspace == nil {
+                toolButton(.move)
+                toolButton(.link)
+            }
         }
         if revision.reader.allowsCopying {
-            toolButton(.select)
-            selectionMenu(revision)
+            if workspace == nil || !revision.canEditPages { toolButton(.select) }
+            if workspace == nil || !model.selection.isEmpty { selectionMenu(revision) }
         }
-        Button("Annotations", systemImage: "list.bullet") {
-            panel = .annotations
-            sidebar = true
-        }.help("Annotations")
+        if workspace == nil {
+            Button("Annotations", systemImage: "list.bullet") {
+                panel = .annotations
+                sidebar = true
+            }.help("Annotations")
+        }
+    }
+
+    #if os(macOS)
+    private func shapeGroupButton(cloud: Bool) -> some View {
+        let shapes: [ViewerTool] = cloud ? [.cloud, .freeformCloud] :
+            [.square, .ellipse, .line, .arrow, .doubleArrow, .polyline, .polygon]
+        let selected = shapes.contains(tool)
+        let item: ViewerTool = selected ? tool : (cloud ? .cloud : .square)
+        return annotationButton(.init(title: cloud ? "Cloud" : "Shapes", icon: cloud ? "cloud" : "square.on.circle",
+                                      selected: selected, markup: nil, ink: styles[item]?.color ?? item.defaultColor) {
+            choose(selected ? .scroll : item)
+        })
+    }
+    #endif
+
+    private func shapeMenu(_ revision: ViewerRevision) -> some View {
+        Menu("Shapes", systemImage: "square.on.circle") { shapeChoices(revision) }.help("Shapes")
+    }
+
+    @ViewBuilder private func shapeChoices(_ revision: ViewerRevision) -> some View {
+        Button("Select Existing Shapes", systemImage: "cursorarrow") { choose(.scroll) }
+        ForEach([ViewerTool.square, .ellipse, .line, .arrow, .doubleArrow, .ink, .polyline, .polygon,
+                 .cloud, .freeformCloud, .callout], id: \.self) { item in
+            Button { choose(tool == item ? .scroll : item) } label: {
+                Label(item.title, systemImage: tool == item ? "checkmark" : item.rawValue)
+            }
+        }
+        if workspace != nil {
+            Divider()
+            Button("Move", systemImage: ViewerTool.move.rawValue) { choose(.move) }
+            Button("Add or edit link", systemImage: ViewerTool.link.rawValue) { choose(.link) }
+            if revision.reader.allowsCopying {
+                Button("Select Text", systemImage: ViewerTool.select.rawValue) { choose(.select) }
+            }
+            Button("Annotations", systemImage: "list.bullet") {
+                panel = .annotations
+                sidebar = true
+            }
+        }
     }
 
     private func selectionMenu(_ revision: ViewerRevision) -> some View {
@@ -1221,12 +1367,12 @@ private struct ViewerScroll: Equatable {
     }
 
     private func actionBar(_ mode: Tools, _ revision: ViewerRevision, vertical: Bool = false) -> some View {
-        let layout = vertical ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+        let layout = vertical ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 16))
         return layout {
             if workspace == nil { toolButton(.scroll) }
             switch mode {
             case .annotate:
-                annotationActions(revision)
+                annotationActions(revision, vertical: vertical)
             case .sign:
                 if revision.canEditPages {
                     toolButton(.freeText)
@@ -1367,10 +1513,10 @@ private struct ViewerScroll: Equatable {
                 .simultaneousGesture(
                     MagnifyGesture()
                         .updating($magnification) { value, scale, _ in
-                            scale = min(4, max(0.5, viewer.zoom * value.magnification)) / viewer.zoom
+                            scale = min(4, max(0.25, viewer.zoom * value.magnification)) / viewer.zoom
                         }
                         .onEnded { value in
-                            viewer.zoom = min(4, max(0.5, viewer.zoom * value.magnification))
+                            viewer.zoom = min(4, max(0.25, viewer.zoom * value.magnification))
                         }
                 )
         }
@@ -1439,9 +1585,22 @@ private struct ViewerScroll: Equatable {
         case .search:
             VStack {
                 HStack {
-                    TextField("Find", text: $query).textFieldStyle(.roundedBorder).onSubmit { model.search(query) }
-                    Button("Close", systemImage: "xmark") { sidebar = false }.labelStyle(.iconOnly)
-                }.padding(10)
+                    #if os(iOS)
+                    TextField("Find", text: $query).textFieldStyle(.roundedBorder).focused($finding)
+                        .onSubmit { model.search(query) }
+                    #else
+                    Text("Search PDF").font(.headline)
+                    Spacer()
+                    #endif
+                    if !model.hits.isEmpty {
+                        Text("\(model.hitIndex + 1)/\(model.hits.count)").font(.caption.monospacedDigit())
+                        Button("Previous match", systemImage: "chevron.up") { model.show(model.hitIndex - 1) }
+                        Button("Next match", systemImage: "chevron.down") { model.show(model.hitIndex + 1) }
+                    }
+                    #if os(macOS)
+                    Button("Close", systemImage: "xmark") { sidebar = false; finding = false }
+                    #endif
+                }.labelStyle(.iconOnly).buttonStyle(.borderless).padding(10)
                 if model.searching { ProgressView() }
                 List(model.hits.indices, id: \.self) { index in
                     let match = model.hits[index]
@@ -1580,6 +1739,7 @@ private struct ViewerScroll: Equatable {
                                         let page = offset + 1
                                         ViewerPage(
                                             model: model, revision: revision, page: page, width: width, tool: tool, scope: scope,
+                                            shapeStyle: styles[tool] ?? ViewerToolStyle(),
                                             penWidth: styles[tool]?.width ?? 2, penColor: styles[tool]?.color ?? tool.defaultColor,
                                             eraseTolerance: eraseTolerance,
                                             previewInk: markupTool.map { markupColors[$0] ?? $0.defaultColor },
@@ -1718,6 +1878,7 @@ private struct ViewerScroll: Equatable {
     private struct StrokeControls: View {
         let initial: PDFAnnotationStroke
         let endpoints: Bool
+        let allowsCloud: Bool
         @Binding var draft: PDFAnnotationStroke?
 
         private func binding<Value>(_ key: WritableKeyPath<PDFAnnotationStroke, Value>) -> Binding<Value> {
@@ -1745,6 +1906,16 @@ private struct ViewerScroll: Equatable {
             let dotted: [CGFloat] = [0.1, 3]
             Stepper(value: binding(\.width), in: min(0.25, initial.width)...100, step: 0.25) {
                 Text("Line width: \(pen.width, format: .number.precision(.fractionLength(0...2))) pt")
+            }
+            if allowsCloud {
+                Toggle("Cloud", isOn: Binding(get: { pen.cloudIntensity != nil }, set: {
+                    binding(\.cloudIntensity).wrappedValue = $0 ? 2 : nil
+                }))
+                if let intensity = pen.cloudIntensity {
+                    Text("Cloud intensity")
+                    Slider(value: Binding(get: { intensity }, set: { binding(\.cloudIntensity).wrappedValue = $0 }),
+                           in: 0...2, step: 0.1)
+                }
             }
             Picker("Line style", selection: binding(\.dash)) {
                 Text("Solid").tag([CGFloat]())
@@ -1933,7 +2104,8 @@ private struct ViewerScroll: Equatable {
                         }
                         let endpoints = item.kind == "Line" || item.kind == "PolyLine"
                         if let pen = item.annotationStroke {
-                            StrokeControls(initial: pen, endpoints: endpoints, draft: $paintDraft.stroke)
+                            StrokeControls(initial: pen, endpoints: endpoints,
+                                           allowsCloud: item.kind == "Square" || item.kind == "Polygon", draft: $paintDraft.stroke)
                         }
                         let pen = paintDraft.stroke ?? item.annotationStroke
                         let fillableEnd = [pen?.start, pen?.end].contains {

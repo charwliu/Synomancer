@@ -146,6 +146,8 @@ public struct PDFEdit: Sendable {
     public var annotationColor: PDFInkColor?
     public var annotationOpacity: Double?
     public var annotationStroke: PDFAnnotationStroke?
+    /// Replacement geometry in page coordinates, used with a stroke edit.
+    @_spi(PDFRendering) public var shapePoints: [CGPoint]?
     public var interior: PDFInteriorEdit?
     @_spi(PDFRendering) public var markupStyle: PDFMarkupStyle?
     @_spi(PDFRendering) public var noteIcon: PDFTextAnnotationIconType?
@@ -230,14 +232,34 @@ struct AnnotationWriter {
     let map: CGAffineTransform
 
     func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil,
+              shape: PDFEdit? = nil,
               reply: (parent: PDFObjectReference, author: String, popup: PDFObjectReference)? = nil,
               replacing: (ref: PDFObjectReference, fields: PDFDictionary, subtype: String)? = nil,
               popup: PDFObjectReference? = nil, noteIcon: PDFTextAnnotationIconType? = nil, preserveMetadata: Bool = false, metadata: [String: Data] = [:]) throws -> Data {
         var quadPoints: Data?
         var inkList: Data?
         var lineFields: (points: String, ends: String)?
-        let stroke = snapshot?.stroke
-        let interior = snapshot?.interior
+        var stroke = snapshot?.stroke
+        var interior = snapshot?.interior
+        let pen = shape?.annotationStroke
+        if let pen {
+            let subtype: String
+            let requested: CGFloat
+            switch action {
+            case .square(_, let w, _): subtype = "Square"; requested = w
+            case .ellipse(_, let w, _): subtype = "Circle"; requested = w
+            case .line(_, _, _, let w, _): subtype = "Line"; requested = w
+            case .polyline(_, let closed, let w, _): subtype = closed ? "Polygon" : "PolyLine"; requested = w
+            default: throw PDFUnsupported("shape stroke")
+            }
+            guard requested == pen.width else { throw PDFUnsupported("stroke width mismatch") }
+            stroke = try pen.validated(for: subtype)
+            if case .fill(let ink?, let opacity) = shape?.interior {
+                guard (0...1).contains(opacity) else { throw PDFUnsupported("fill opacity") }
+                let rgb = try ink.checkedComponents().map { try numberString($0) }.joined(separator: " ")
+                interior = (rgb, CGFloat(opacity))
+            }
+        }
         let border = try stroke?.dictionary
         var inset: String?
         var bounds = CGRect.null
@@ -314,11 +336,19 @@ struct AnnotationWriter {
             color = tint
             margin = width
             bounds = rect.applying(map)
-            if stroke != nil {
+            if let intensity = pen?.cloudIntensity {
+                let pad = min(width * 3 + 2, min(bounds.width, bounds.height) / 3)
+                bounds = bounds.insetBy(dx: pad, dy: pad)
+                let cloud = try PDFCloudBorder(PDFCloudBorder.corners(bounds), width: width, intensity: intensity)
+                margin = max(pad, bounds.minX - cloud.bounds.minX, bounds.minY - cloud.bounds.minY,
+                             cloud.bounds.maxX - bounds.maxX, cloud.bounds.maxY - bounds.maxY)
+                body = try cloud.path()
+            } else if snapshot?.stroke != nil {
                 guard bounds.width > width, bounds.height > width else { throw PDFUnsupported("annotation border inset") }
                 bounds = bounds.insetBy(dx: width / 2, dy: width / 2)
                 margin = width / 2
             }
+            let outline = body
             body = try "\(numberString(width)) w "
             let style = try border ?? "<< /W \(numberString(width)) >>"
             let distances = try "[\(String(repeating: numberString(margin) + " ", count: 4))]"
@@ -333,7 +363,12 @@ struct AnnotationWriter {
                 body += try ellipsePath(bounds)
             } else {
                 kind = "Square"
-                body += try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re"
+                if let pen, pen.cloudIntensity != nil {
+                    extra += try " /BE " + pen.effect
+                    body += outline
+                } else {
+                    body += try "\(pointString(bounds.origin)) \(numberString(bounds.width)) \(numberString(bounds.height)) re"
+                }
             }
             body += interior == nil ? (width == 0 ? " n" : " S") : (width == 0 ? " f" : " B")
         case .line(let start, let end, let arrow, let width, let tint):
@@ -344,7 +379,7 @@ struct AnnotationWriter {
             let first = try convert(start), last = try convert(end)
             let a = try pointString(first), b = try pointString(last)
             let weight = try numberString(width)
-            let ends = snapshot?.lineEnds ?? (.none, arrow ? .openArrow : .none)
+            let ends = snapshot?.lineEnds ?? pen.map { ($0.start, $0.end) } ?? (.none, arrow ? .openArrow : .none)
             let fields = (points: "[\(a) \(b)]", ends: "[\(ends.0.token) \(ends.1.token)]")
             lineFields = fields
             let style = border ?? "<< /W \(weight) >>"
@@ -354,8 +389,13 @@ struct AnnotationWriter {
                 extra += try " /IC [\(interior.rgb)] /ca \(numberString(interior.alpha))"
                 body += " \(interior.rgb) rg"
             }
-            if arrow {
-                for wing in arrowWings(from: start, to: end, width: width) { _ = try convert(wing) }
+            for (style, a, b) in [(ends.0, end, start), (ends.1, start, end)] {
+                switch style {
+                case .none: break
+                case .openArrow, .closedArrow:
+                    for wing in arrowWings(from: a, to: b, width: width) { _ = try convert(wing) }
+                default: margin = max(margin, width * 3.5)
+                }
             }
             if ends.0 != .none || ends.1 != .none {
                 body += " [] 0 d\n"
@@ -370,13 +410,29 @@ struct AnnotationWriter {
             kind = closed ? "Polygon" : "PolyLine"
             color = tint
             margin = width
-            let points = try vertices.map { try pointString(convert($0)) }
+            let locations = try vertices.map(convert)
+            let points = try locations.map(pointString)
             guard Set(points).count >= minimum else { throw PDFUnsupported("degenerate shape") }
-            let stroke = try numberString(width)
-            extra = "/Vertices [\(points.joined(separator: " "))] /BS << /W \(stroke) >>"
-            body = "\(stroke) w 1 J 1 j \(points[0]) m "
-            for point in points.dropFirst() { body += point + " l " }
-            body += closed ? "h S" : "S"
+            let weight = try numberString(width)
+            let style = border ?? "<< /W \(weight) >>"
+            extra = "/Vertices [\(points.joined(separator: " "))] /BS \(style)"
+            body = "\(weight) w 1 J 1 j "
+            if let interior {
+                extra += try " /IC [\(interior.rgb)] /ca \(numberString(interior.alpha))"
+                body += "\(interior.rgb) rg "
+            }
+            if let pen, let intensity = pen.cloudIntensity {
+                let cloud = try PDFCloudBorder(locations, width: width, intensity: intensity)
+                extra += try " /BE " + pen.effect + " /SynomancerFreeformCloud true"
+                bounds = cloud.bounds
+                margin = 0
+                body += try cloud.path()
+            } else {
+                body += "\(points[0]) m "
+                for point in points.dropFirst() { body += point + " l " }
+                if closed { body += "h " }
+            }
+            body += closed && interior != nil ? "B" : "S"
         case .vectorStamp(let box, let stamp):
             kind = "Stamp"
             color = stamp.color
@@ -467,6 +523,11 @@ struct AnnotationWriter {
             if styled == nil { bounds = snapshot.bounds }
         }
         let box = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x:bounds.maxX,y:bounds.maxY)))]"
+        if let opacity = shape?.annotationOpacity {
+            guard (0...1).contains(opacity) else { throw PDFUnsupported("shape opacity") }
+            alpha = opacity
+            extra += try " /CA " + numberString(opacity)
+        }
         let appearance = try form(box: box, rgb: rgb, body: body, alpha: alpha, fillAlpha: interior?.alpha,
                                   resources: resources, states: styled?.states ?? snapshot?.drawing?.resources ?? "")
         if let reply {
@@ -944,14 +1005,31 @@ public actor PDFEditingDocument {
                                   let native, CGPDFArrayGetDictionary(native, i, &item), let item else {
                                 throw PDFUnsupported("annotation appearance update")
                             }
+                            let points = try edit.shapePoints.map { points -> [CGPoint] in
+                                let crop = CGRect(origin: .zero, size: geometry.size).insetBy(dx: -0.001, dy: -0.001)
+                                guard points.count <= 8192, points.allSatisfy(crop.contains) else {
+                                    throw PDFUnsupported("shape outside page")
+                                }
+                                return points.map { $0.applying(writer.map) }
+                            }
                             let generated = try GeneratedAppearance(item, noteIcon: edit.noteIcon,
                                 markup: edit.markupStyle, ink: edit.annotationColor,
-                                opacity: edit.annotationOpacity, interior: edit.interior, pen: edit.annotationStroke)
+                                opacity: edit.annotationOpacity, interior: edit.interior, pen: edit.annotationStroke, shapePoints: points)
                             let appearance = try generated.write(to: store)
                             if let pen = edit.annotationStroke {
                                 guard edit.commentTranslation == nil else { throw PDFUnsupported("stroke and move") }
                                 let border = try pen.validated(for: subtype)
                                 changes["BS"] = try Data(border.dictionary.utf8)
+                                if pen.cloudIntensity != nil || annotation["BE"] != nil {
+                                    changes["BE"] = try Data(pen.effect.utf8)
+                                    if subtype == "Polygon" {
+                                        changes["SynomancerFreeformCloud"] = Data((pen.cloudIntensity == nil ? "false" : "true").utf8)
+                                    }
+                                }
+                                if let points, ["Line", "Polygon", "PolyLine"].contains(subtype) {
+                                    let values = try points.map(pointString).joined(separator: " ")
+                                    changes[subtype == "Line" ? "L" : "Vertices"] = Data("[\(values)]".utf8)
+                                }
                                 if annotation["Border"] != nil {
                                     let dash = try pen.dash.isEmpty ? "" : " " + border.pattern
                                     changes["Border"] = try Data("[0 0 \(numberString(pen.width))\(dash)]".utf8)
@@ -1025,7 +1103,7 @@ public actor PDFEditingDocument {
                     }
                 default:
                     entries.append(try writer.make(edit.action, crop: CGRect(origin: .zero, size: geometry.size),
-                                                   noteIcon: edit.noteIcon))
+                                                   shape: edit.annotationStroke == nil ? nil : edit, noteIcon: edit.noteIcon))
                 }
             }
             let kept = entries.compactMap { $0 }

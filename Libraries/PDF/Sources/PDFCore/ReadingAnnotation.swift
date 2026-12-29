@@ -138,6 +138,8 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let annotationColor: PDFInkColor?
     public let annotationOpacity: Double?
     public let annotationStroke: PDFAnnotationStroke?
+    /// Line endpoints, original polygon vertices or opposing shape corners in page space.
+    @_spi(PDFRendering) public let shapePoints: [CGPoint]
     public let interiorColor: PDFInkColor?
     public let interiorOpacity: Double?
     public let noteIcon: PDFTextAnnotationIconType?
@@ -343,7 +345,8 @@ extension PDFReadingDocument {
                 return value
             }
             let ink: PDFInkColor?
-            if PDFInkColor.supportsColor(kind), !["AS", "Rotate", "RC", "A", "AA", "Path", "Measure", "BM", "BE"]
+            let validBorder = !has(annotation, "BE") || (try? PDFAnnotationStroke.read(annotation, kind: kind)) != nil
+            if validBorder, PDFInkColor.supportsColor(kind), !["AS", "Rotate", "RC", "A", "AA", "Path", "Measure", "BM", "LL", "Cap"]
                 .contains(where: { has(annotation, $0) }) {
                 if has(annotation, "C") {
                     ink = try? PDFInkColor.read(annotation, key: "C")
@@ -353,13 +356,34 @@ extension PDFReadingDocument {
             } else { ink = nil }
             let stroke = ink != nil && PDFAnnotationStroke.supports(kind)
                 ? try? PDFAnnotationStroke.read(annotation, kind: kind) : nil
+            func editablePoints() throws -> [CGPoint] {
+                guard let stroke else { return [] }
+                if kind == "Square" || kind == "Circle" {
+                    let offsets = try has(annotation, "RD") ? numbers(list(annotation, "RD"), 4)
+                        : Array(repeating: Double(stroke.width / 2), count: 4)
+                    let inner = CGRect(x: min(rect[0], rect[2]) + offsets[0], y: min(rect[1], rect[3]) + offsets[1],
+                                       width: abs(rect[2] - rect[0]) - offsets[0] - offsets[2],
+                                       height: abs(rect[3] - rect[1]) - offsets[1] - offsets[3])
+                    guard inner.size.width > 0, inner.size.height > 0 else { return [] }
+                    let box = inner.applying(geometry.userToPage)
+                    return [box.origin, CGPoint(x: box.maxX, y: box.maxY)]
+                }
+                guard ["Line", "Polygon", "PolyLine"].contains(kind),
+                      let values = list(annotation, kind == "Line" ? "L" : "Vertices") else { return [] }
+                let count = CGPDFArrayGetCount(values)
+                guard count.isMultiple(of: 2), (4...16384).contains(count), kind != "Line" || count == 4 else { return [] }
+                let coordinates = try numbers(values, count)
+                return stride(from: 0, to: count, by: 2).map {
+                    CGPoint(x: coordinates[$0], y: coordinates[$0 + 1]).applying(geometry.userToPage)
+                }
+            }
             let alpha = ink == nil ? nil : opacity("CA", default: kind == "Highlight" ? 0.32 : 1)
             let fill = PDFInteriorEdit.supported(kind) ? try? PDFInkColor.read(annotation, key: "IC") : nil
             let fillAlpha = fill == nil ? nil : opacity("ca", default: alpha ?? 1)
             result.append(
                 .init(
                     id: index, kind: kind,
-                    annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke,
+                    annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke, shapePoints: (try? editablePoints()) ?? [],
                     interiorColor: fill, interiorOpacity: fillAlpha,
                     noteIcon: kind == "Text" ? PDFTextAnnotationIconType(name: name(annotation, "Name") ?? "Note") : nil,
                     bounds: bounds,

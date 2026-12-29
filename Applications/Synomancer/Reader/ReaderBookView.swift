@@ -268,14 +268,7 @@ struct ReaderBookView: View {
                 }
             })
             #endif
-            VStack(spacing: 0) {
-                #if os(iOS)
-                if !preview, let tabBar, controls?.hidden != true {
-                    tabBar
-                }
-                #endif
-                narrated.id(book.generation)
-            }
+            narrated.id(book.generation)
             .sheet(isPresented: $showPDFBookmarks) {
                 VStack {
                     HStack {

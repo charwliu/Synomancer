@@ -1,4 +1,4 @@
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import SwiftUI
 
 struct ViewerToolStyle {
@@ -7,6 +7,12 @@ struct ViewerToolStyle {
     var fontSize = 12
     var rotation = 0
     var highlight = false
+    var intensity: CGFloat = 2
+    var opacity: Double = 1
+    var filled = false
+    var fill = PDFInkColor.yellow
+    var fillOpacity: Double = 0.35
+    var dash: [CGFloat] = []
 }
 
 extension ViewerTool {
@@ -40,6 +46,7 @@ extension PDFMarkupStyle {
 
 struct ViewerToolProperties: View {
     let tool: ViewerTool
+    let choose: (ViewerTool) -> Void
     @Binding var style: ViewerToolStyle
     @Binding var markup: PDFMarkupStyle?
     @Binding var color: PDFInkColor?
@@ -99,7 +106,15 @@ struct ViewerToolProperties: View {
                     .foregroundStyle(tint).background(style.highlight ? Color.yellow.opacity(0.35) : .clear)
                     .rotationEffect(.degrees(Double(style.rotation))).frame(maxWidth: 180, maxHeight: 72).clipped()
             case .note: Image(systemName: "note.text").font(.largeTitle).foregroundStyle(tint)
-            case .cloud, .freeformCloud: Image(systemName: "cloud").font(.largeTitle).foregroundStyle(tint)
+            case .cloud, .freeformCloud:
+                let corners = PDFCloudBorder.corners(CGRect(x: 12, y: 12, width: 84, height: 48))
+                let vertices = tool == .cloud ? corners : [corners[0], corners[1], corners[2], CGPoint(x: 33, y: 52)]
+                if let border = try? PDFCloudBorder(vertices, width: style.width, intensity: style.intensity) {
+                    border.preview().fill(style.filled ? Color(red: style.fill.r, green: style.fill.g, blue: style.fill.b)
+                        .opacity(style.fillOpacity) : .clear)
+                        .overlay(border.preview().stroke(tint.opacity(style.opacity), lineWidth: style.width))
+                        .frame(width: 108, height: 72)
+                }
             case .ellipse: Ellipse().stroke(tint, lineWidth: style.width).frame(width: 95, height: 48)
             case .square: Rectangle().stroke(tint, lineWidth: style.width).frame(width: 95, height: 48)
             default:
@@ -121,6 +136,40 @@ struct ViewerToolProperties: View {
                     }
                 }.stroke(tint, style: StrokeStyle(lineWidth: style.width, lineCap: .round, lineJoin: .round))
                     .frame(width: 120, height: 48)
+            }
+        }
+    }
+
+    @ViewBuilder private var shapeSettings: some View {
+        let cloud = tool == .cloud || tool == .freeformCloud
+        let choices: [ViewerTool] = cloud ? [.cloud, .freeformCloud] :
+            [.square, .ellipse, .line, .arrow, .doubleArrow, .polyline, .polygon]
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 36))]) {
+            ForEach(choices, id: \.self) { item in
+                Button { choose(item) } label: {
+                    Image(systemName: item.rawValue).frame(width: 34, height: 32)
+                        .background(item == tool ? Color.accentColor.opacity(0.18) : .clear, in: .rect(cornerRadius: 6))
+                }.buttonStyle(.plain).help(item.title).accessibilityLabel(item.title)
+            }
+        }
+        if cloud {
+            Text("Cloud intensity")
+            Slider(value: $style.intensity, in: 0...2, step: 0.1)
+        } else {
+            Picker("Line style", selection: $style.dash) {
+                Text("Solid").tag([CGFloat]())
+                Text("Dashed").tag([CGFloat(6), 3])
+                Text("Dotted").tag([CGFloat(0.1), 3])
+            }.pickerStyle(.segmented)
+        }
+        Text("Opacity")
+        Slider(value: $style.opacity, in: 0...1)
+        if cloud || [.square, .ellipse, .polygon].contains(tool) {
+            Toggle("Fill", isOn: $style.filled)
+            if style.filled {
+                PDFViewer.AnnotationColorPicker(title: "Fill color", initial: .yellow, draft: Binding(
+                    get: { style.fill }, set: { style.fill = $0 ?? .yellow }))
+                Slider(value: $style.fillOpacity, in: 0...1) { Text("Fill opacity") }
             }
         }
     }
@@ -152,8 +201,11 @@ struct ViewerToolProperties: View {
                         }.pickerStyle(.segmented)
                         Toggle("Yellow background", isOn: $style.highlight)
                     } else if markup == nil && tool != .note {
-                        Stepper("Line width: \(style.width, format: .number) pt", value: $style.width, in: 0.5...20, step: 0.5)
-                        Slider(value: $style.width, in: 0.5...20, step: 0.5) { Text("Width") }
+                        if tool != .ink {
+                            shapeSettings
+                        }
+                        Stepper("Line width: \(style.width, format: .number) pt", value: $style.width, in: 0.5...24, step: 0.5)
+                        Slider(value: $style.width, in: 0.5...24, step: 0.5) { Text("Width") }
                     }
                 }
             }.padding(14)

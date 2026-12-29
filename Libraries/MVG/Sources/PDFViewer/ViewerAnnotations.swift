@@ -89,6 +89,15 @@ struct ViewerAnnotations: View {
         let excerpt: String
         let parent: String?
         var id: String { "\(page):\(item.id)" }
+        var category: String {
+            guard let stroke = item.annotationStroke else { return item.kind }
+            if stroke.cloudIntensity != nil { return item.kind == "Square" ? "Cloud" : "Freeform Cloud" }
+            let arrows: [PDFLineStyle] = [.closedArrow, .openArrow]
+            if item.kind == "Line", arrows.contains(stroke.start), arrows.contains(stroke.end) {
+                return "Double Arrow"
+            }
+            return item.kind
+        }
         var displayAuthor: String? { item.author?.isEmpty == false ? item.author : nil }
         var completed: Bool { item.review?.state == .completed }
         var rgb: Int? {
@@ -179,12 +188,12 @@ struct ViewerAnnotations: View {
     }
 
     private func matches(_ mark: Mark) -> Bool {
-        if let markFilter, markFilter != mark.item.kind { return false }
+        if let markFilter, markFilter != mark.category { return false }
         if let annotationColorFilter, annotationColorFilter != mark.rgb { return false }
         if let annotationAuthorFilter, annotationAuthorFilter != mark.displayAuthor { return false }
         if let annotationStatusFilter, annotationStatusFilter != mark.completed { return false }
         let term = annotationSearchTerm
-        return term.isEmpty || [mark.excerpt, mark.item.contents ?? "", mark.displayAuthor ?? "", mark.item.kind]
+        return term.isEmpty || [mark.excerpt, mark.item.contents ?? "", mark.displayAuthor ?? "", mark.category]
             .contains { $0.localizedCaseInsensitiveContains(term) }
     }
 
@@ -204,7 +213,7 @@ struct ViewerAnnotations: View {
     private var annotationTypeOptions: some View {
         Picker("Type", selection: $markFilter) {
             Text("All Types").tag(nil as String?)
-            ForEach(Set(marks.map(\.item.kind)).sorted(), id: \.self) { kind in
+            ForEach(Set(marks.map(\.category)).sorted(), id: \.self) { kind in
                 Text(kindName(kind)).tag(Optional(kind))
             }
         }
@@ -281,7 +290,7 @@ struct ViewerAnnotations: View {
                     Image(systemName: selectedAnnotationIDs.contains(mark.id) ? "checkmark.circle.fill" : "circle")
                 }
                 Circle().fill(color).frame(width: 10, height: 10)
-                Text(kindName(item.kind)).font(.subheadline.bold())
+                Text(kindName(mark.category)).font(.subheadline.bold())
                 Spacer(minLength: 0)
                 if showsAnnotationStatus && !isSelectingAnnotations {
                     ReaderPDFAnnotationStatusButton(completed: mark.completed) {

@@ -113,6 +113,7 @@ public struct PDFAnnotationStroke: Equatable, Sendable {
     public var dash: [CGFloat]
     public var start: PDFLineStyle
     public var end: PDFLineStyle
+    @_spi(PDFRendering) public var cloudIntensity: CGFloat?
 
     public init(width: CGFloat, dash: [CGFloat] = [], start: PDFLineStyle = .none, end: PDFLineStyle = .none) {
         self.width = width
@@ -130,10 +131,17 @@ public struct PDFAnnotationStroke: Equatable, Sendable {
         let border = try PDFBorder.read(item) ?? PDFBorder()
         let style = try border.validated(allowZero: kind == "Square" || kind == "Circle")
         let ends = try PDFLineStyle.read(item)
-        return Self(width: style.width, dash: style.dash, start: ends.0, end: ends.1)
+        var pen = Self(width: style.width, dash: style.dash, start: ends.0, end: ends.1)
+        pen.cloudIntensity = try cloud(item, kind: kind)
+        return pen
     }
 
     func validated(for kind: String) throws -> AnnotationStroke {
+        if let cloudIntensity {
+            guard (0...2).contains(cloudIntensity), kind == "Square" || kind == "Polygon" else {
+                throw PDFUnsupported("invalid cloud border")
+            }
+        }
         guard Self.supports(kind), dash.count <= 32,
               (start == .none && end == .none) || kind == "Line" || kind == "PolyLine" else {
             throw PDFUnsupported("annotation stroke type or endpoints")

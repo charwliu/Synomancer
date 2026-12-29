@@ -92,14 +92,19 @@ struct GeneratedAppearance {
          choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil,
          markup: PDFMarkupStyle? = nil, ink: PDFInkColor? = nil,
          opacity override: Double? = nil, interior: PDFInteriorEdit? = nil,
-         pen: PDFAnnotationStroke? = nil) throws {
+         pen: PDFAnnotationStroke? = nil, shapePoints: [CGPoint]? = nil) throws {
         let original = try require(name(item, "Subtype"))
         let kind = markup?.rawValue ?? original
+        let originalCloud = try PDFAnnotationStroke.cloud(item, kind: kind)
+        let cloud = pen == nil ? originalCloud : pen?.cloudIntensity
+        if shapePoints != nil {
+            guard pen != nil, PDFInteriorEdit.supported(kind) else { throw PDFUnsupported("shape points") }
+        }
         let repaint = pen != nil || ink != nil || markup != nil || override != nil || interior != nil
         guard interior == nil || PDFInteriorEdit.supported(kind),
               (!has(item, "AP") || repaint || (kind == "Text" && noteIcon != nil) || choice != nil
                || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
-              !has(item, "Path"), !has(item, "BE"), !has(item, "Measure"),
+              !has(item, "Path"), !has(item, "Measure"),
               !has(item, "LL"), !has(item, "Cap"), !has(item, "BM") else {
             throw PDFUnsupported("custom annotation appearance")
         }
@@ -364,21 +369,41 @@ struct GeneratedAppearance {
             guard d.allSatisfy({ $0 >= 0 }), box.width > d[0] + d[2], box.height > d[1] + d[3] else {
                 throw PDFUnsupported("shape inset")
             }
-            let inset = CGRect(x: box.minX + d[0], y: box.minY + d[1],
+            var inset = CGRect(x: box.minX + d[0], y: box.minY + d[1],
                                width: box.width - d[0] - d[2], height: box.height - d[1] - d[3])
+            if let shapePoints {
+                guard shapePoints.count == 2 else { throw PDFUnsupported("shape corners") }
+                inset = CGRect(origin: shapePoints[0], size: .zero).union(CGRect(origin: shapePoints[1], size: .zero))
+                guard !inset.isEmpty else { throw PDFUnsupported("shape size") }
+            }
+            let border = try cloud.map { try PDFCloudBorder(PDFCloudBorder.corners(inset), width: width, intensity: $0) }
             if pen != nil {
-                paintBox = box.union(inset.insetBy(dx: -width / 2, dy: -width / 2))
+                let extent = border?.bounds ?? inset.insetBy(dx: -width / 2, dy: -width / 2)
+                paintBox = shapePoints == nil && originalCloud == nil && cloud == nil ? box.union(extent) : extent
                 borderInsets = [inset.minX - paintBox.minX, inset.minY - paintBox.minY,
                                 paintBox.maxX - inset.maxX, paintBox.maxY - inset.maxY]
             }
-            if kind == "Circle" { body += try ellipsePath(inset) }
+            if let border { body += try border.path() }
+            else if kind == "Circle" { body += try ellipsePath(inset) }
             else { body += try "\(pointString(inset.origin)) \(numberString(inset.width)) \(numberString(inset.height)) re" }
             body += " " + finish
         case "Line", "PolyLine", "Polygon":
             let closed = kind == "Polygon"
-            let vertices = try points(list(item, kind == "Line" ? "L" : "Vertices"), minimum: closed ? 3 : 2)
+            var vertices = try points(list(item, kind == "Line" ? "L" : "Vertices"), minimum: closed ? 3 : 2)
+            if let shapePoints {
+                guard shapePoints.count == vertices.count else { throw PDFUnsupported("vertex count") }
+                vertices = shapePoints
+                paintBox = .null
+                for point in vertices { include(point, radius: width / 2) }
+            }
             guard kind != "Line" || vertices.count == 2 else { throw PDFUnsupported("line endpoints") }
-            body += try path(vertices, closed: closed) + (closed ? finish : (stroke ? "S" : "n"))
+            if let cloud {
+                let border = try PDFCloudBorder(vertices, width: width, intensity: cloud)
+                if pen != nil { paintBox = border.bounds }
+                body += try border.path() + finish
+            } else {
+                body += try path(vertices, closed: closed) + (closed ? finish : (stroke ? "S" : "n"))
+            }
             if pen != nil || has(item, "LE"), stroke, !closed {
                 let ends = try pen.map { ($0.start, $0.end) } ?? PDFLineStyle.read(item)
                 let last = vertices.count - 1

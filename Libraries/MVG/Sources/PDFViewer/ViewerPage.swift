@@ -59,6 +59,7 @@ struct ViewerPage: View {
     let width: CGFloat
     let tool: ViewerTool
     let scope: UUID
+    let shapeStyle: ViewerToolStyle
     let penWidth: CGFloat
     let penColor: PDFInkColor
     let eraseTolerance: CGFloat
@@ -83,40 +84,32 @@ struct ViewerPage: View {
 
     private var vertexTool: Bool { tool == .polyline || tool == .polygon || tool == .freeformCloud }
 
-    // Keep the scallops in PDF page space so zoom, the preview and export agree.
-    private func cloud(_ corners: [CGPoint]) -> [CGPoint] {
-        guard corners.count >= 3 else { return corners }
-        let edges = zip(corners, corners.dropFirst() + [corners[0]])
-        let area = edges.reduce(CGFloat.zero) { $0 + $1.0.x * $1.1.y - $1.1.x * $1.0.y }
-        let direction: CGFloat = area < 0 ? -1 : 1
-        var result = [CGPoint]()
-        let size = revision.sizes[page - 1]
-        let limit = max(1, 1024 / corners.count)
-        for (a, b) in edges {
-            let dx = b.x - a.x, dy = b.y - a.y
-            let length = hypot(dx, dy)
-            guard length > 0 else { continue }
-            let count = max(1, Int(min(CGFloat(limit), (length / max(12, penWidth * 4)).rounded())))
-            for i in 0..<(count * 8) {
-                let t = CGFloat(i) / CGFloat(count * 8)
-                let h = direction * sin(CGFloat(i % 8) * .pi / 8) * 0.4 / CGFloat(count)
-                let x = a.x + dx * t + dy * h
-                let y = a.y + dy * t - dx * h
-                result.append(CGPoint(x: min(size.width, max(0, x)), y: min(size.height, max(0, y))))
-            }
-        }
-        return result
+    private func cloudPreview(_ points: [CGPoint]) -> Path {
+        (try? PDFCloudBorder(points, width: penWidth, intensity: shapeStyle.intensity).preview(scale: factor)) ?? Path()
     }
 
-    private func cloudBox(_ box: CGRect) -> [CGPoint] {
-        cloud([box.origin, CGPoint(x: box.maxX, y: box.minY),
-               CGPoint(x: box.maxX, y: box.maxY), CGPoint(x: box.minX, y: box.maxY)])
+    private func addShape(_ action: PDFPageEdit) {
+        var edit = PDFEdit(page: page, action: action)
+        var stroke = PDFAnnotationStroke(width: penWidth, dash: shapeStyle.dash)
+        if tool == .cloud || tool == .freeformCloud {
+            stroke.cloudIntensity = shapeStyle.intensity
+        }
+        if tool == .doubleArrow { stroke.start = .closedArrow }
+        if tool == .doubleArrow || tool == .arrow { stroke.end = .closedArrow }
+        if tool == .arrow || tool == .doubleArrow {
+            edit.interior = .fill(color: penColor, opacity: shapeStyle.opacity)
+        } else if shapeStyle.filled && tool != .line && tool != .polyline {
+            edit.interior = .fill(color: shapeStyle.fill, opacity: shapeStyle.fillOpacity)
+        }
+        edit.annotationStroke = stroke
+        edit.annotationOpacity = shapeStyle.opacity
+        model.edit([edit])
     }
 
     private func finishShape() {
         let closed = tool != .polyline
         guard vertexTool, vertices.count >= (closed ? 3 : 2) else { return }
-        model.edit([.init(page: page, action: .polyline(points: tool == .freeformCloud ? cloud(vertices) : vertices, closed: closed, width: penWidth, color: penColor))])
+        addShape(.polyline(points: vertices, closed: closed, width: penWidth, color: penColor))
         vertices = []
     }
 
@@ -218,6 +211,17 @@ struct ViewerPage: View {
                 model.active = nil
             }
             ForEach(annotations) { item in hitTarget(item) }
+            if let (number, item) = model.active, number == page, item.supportsEditing, revision.canEditPages,
+               hitKey == layerKey, let pen = item.annotationStroke, (2...256).contains(item.shapePoints.count) {
+                ViewerShapeHandles(item: item, pen: pen, size: revision.sizes[page - 1], scope: scope, scale: factor) { points in
+                    guard model.current?.id == revision.id, model.active?.1.id == item.id,
+                          model.active?.0 == page, !model.operation else { return }
+                    var edit = PDFEdit(page: page, action: .comment(index: item.id, text: item.contents ?? ""))
+                    edit.annotationStroke = pen
+                    edit.shapePoints = points
+                    model.edit([edit])
+                }
+            }
         }
         .onChange(of: moving?.0) { _, slot in
             if slot == nil { model.movingAnnotation = false }
@@ -289,9 +293,11 @@ struct ViewerPage: View {
             if tool == .scroll || tool == .move {
                 annotationTargets
             } else if vertexTool {
-                let points = (tool == .freeformCloud ? cloud(vertices) : vertices).map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
+                let points = vertices.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
                 Path { p in
-                    p.addLines(points)
+                    if tool == .freeformCloud && vertices.count >= 3 {
+                        p.addPath(cloudPreview(vertices))
+                    } else { p.addLines(points) }
                     if let last = path.last, !points.isEmpty { p.addLine(to: last) }
                     if tool != .polyline && points.count >= 3 { p.closeSubpath() }
                 }.stroke(tint, lineWidth: factor * penWidth).allowsHitTesting(false)
@@ -310,8 +316,8 @@ struct ViewerPage: View {
                     case .square, .freeText, .callout, .link: p.addRect(box)
                     case .cloud:
                         let scaled = box.applying(CGAffineTransform(scaleX: 1 / factor, y: 1 / factor))
-                        p.addLines(cloudBox(scaled).map { CGPoint(x: $0.x * factor, y: $0.y * factor) })
-                        p.closeSubpath()
+                        let pad = min(penWidth * 3 + 2, min(scaled.width, scaled.height) / 3)
+                        p.addPath(cloudPreview(PDFCloudBorder.corners(scaled.insetBy(dx: pad, dy: pad))))
                     case .ellipse: p.addEllipse(in: box)
                     case .line, .arrow, .doubleArrow:
                         p.addLines([a, b])
@@ -356,24 +362,15 @@ struct ViewerPage: View {
                     if path.count > 1 {
                         model.edit([PDFEdit(page: page, action: .ink(paths: [path.map(local)], width: penWidth, color: penColor))])
                     }
-                case .polyline, .polygon:
+                case .polyline, .polygon, .freeformCloud:
                     let point = local(v.location)
-                    guard vertices.count < (tool == .freeformCloud ? 1024 : 8192), !vertices.contains(point),
+                    guard vertices.count < (tool == .freeformCloud ? 256 : 8192), !vertices.contains(point),
                           CGRect(origin: .zero, size: revision.sizes[page - 1]).contains(point) else { return }
                     vertices.append(point)
                 case .line, .arrow, .doubleArrow:
                     let a = local(v.startLocation), b = local(v.location)
                     guard hypot(b.x - a.x, b.y - a.y) >= 2 else { return }
-                    if tool == .doubleArrow {
-                        let first = arrowWings(from: b, to: a, width: penWidth)
-                        let last = arrowWings(from: a, to: b, width: penWidth)
-                        guard first.count == 2, last.count == 2 else { return }
-                        let paths = [[a, b], [first[0], a, first[1]], [last[0], b, last[1]]]
-                        model.edit([.init(page: page, action: .ink(paths: paths, width: penWidth, color: penColor))])
-                        return
-                    }
-                    model.edit([.init(page: page, action: .line(from: a, to: b, arrow: tool == .arrow,
-                                                                width: penWidth, color: penColor))])
+                    addShape(.line(from: a, to: b, arrow: tool != .line, width: penWidth, color: penColor))
                 case .square, .ellipse, .freeText, .callout, .cloud, .link:
                     let a = local(v.startLocation)
                     let b = local(v.location)
@@ -386,8 +383,7 @@ struct ViewerPage: View {
                         }
                     } else if tool == .cloud {
                         guard box.width > 2, box.height > 2 else { return }
-                        model.edit([.init(page: page, action: .polyline(points: cloudBox(box), closed: true,
-                                                                       width: penWidth, color: penColor))])
+                        addShape(.square(box, width: penWidth, color: penColor))
                     } else if tool == .freeText || tool == .callout {
                         guard box.width >= 16, box.height >= 20 else {
                             model.error = String(localized: "Drag to create a larger text box.")
@@ -398,7 +394,7 @@ struct ViewerPage: View {
                     } else if !box.isEmpty {
                         let action: PDFPageEdit = tool == .ellipse
                             ? .ellipse(box, width: penWidth, color: penColor) : .square(box, width: penWidth, color: penColor)
-                        model.edit([.init(page: page, action: action)])
+                        addShape(action)
                     }
                 case .note:
                     model.draft = ""

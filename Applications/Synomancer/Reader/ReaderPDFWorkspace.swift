@@ -1,3 +1,5 @@
+import CoreTransferable
+import UniformTypeIdentifiers
 import PDFCore
 import PDFViewer
 import SwiftUI
@@ -162,6 +164,24 @@ struct ReaderPDFWorkspace: View {
         }
         #if os(macOS)
         .reportingPDFSidebarInsets(to: { insets = $0 }, toolbarPosition: toolbarPosition)
+        .background {
+            if showsPanZoom && isActive {
+                WorkspacePanZoomWindow(content: content, presented: $showsPanZoom)
+            }
+        }
+        .preference(key: ReaderPDFLayoutSidebar.self, value: isActive && splitOptions?.showsSidebar.wrappedValue == true
+            ? AnyView(pdfLayoutOptions) : nil)
+        .onChange(of: section.wrappedValue, initial: true) { _, current in
+            guard isActive else { return }
+            if let current, current.isPDFNavigation { lastNavigationSection = current }
+            splitOptions?.navigationSection.wrappedValue = current
+        }
+        .onChange(of: splitOptions?.showsSidebar.wrappedValue) { _, shown in
+            if shown == true { section.wrappedValue = nil }
+        }
+        .onChange(of: isActive) { _, active in
+            if active && pane != nil { section.wrappedValue = splitOptions?.navigationSection.wrappedValue }
+        }
         #endif
         .onChange(of: canImmerse) { _, allowed in
             if isActive && !allowed { controls?.show() }
@@ -235,12 +255,266 @@ struct ReaderPDFWorkspace: View {
             .disabled(content.editingProperties && !content.allowsPageInteraction)
     }
 
+    private var documentNavigation: some View {
+        #if os(macOS)
+        pdfLeadingTools
+        #else
+        HStack(spacing: 8) {
+            if let tabBar {
+                ReaderPublicationExitButton(tabBar: tabBar, followsTheme: true)
+            } else {
+                content.navigation
+            }
+            Menu {
+                Picker("Page Layout", selection: content.displayMode) {
+                    Text("Single Page").tag(PDFDisplayMode.singlePage)
+                    Text("Single Page Continuous").tag(PDFDisplayMode.singlePageContinuous)
+                    Text("Two Pages").tag(PDFDisplayMode.twoUp)
+                    Text("Two Pages Continuous").tag(PDFDisplayMode.twoUpContinuous)
+                }
+                if content.displayMode.wrappedValue.showsSpread {
+                    Toggle("Show first page alone", isOn: content.firstPageAlone)
+                }
+                Button("Page Thumbnails", action: content.browsePages)
+                if let comparisonMenu { comparisonMenu }
+            } label: {
+                Label("Pages", systemImage: "square.grid.2x2")
+            } primaryAction: {
+                section.wrappedValue = section.wrappedValue == .pages ? nil : .pages
+            }
+            .buttonStyle(.bordered)
+            .buttonBorderShape(.circle)
+            .accessibilityIdentifier("ReaderPDFPages")
+            .disabled(content.editingProperties)
+        }
+        .controlSize(.large)
+        #endif
+    }
+
+    #if os(macOS)
+    @Environment(\.readerPDFSplitOptions) private var splitOptions
+    @State private var lastNavigationSection: ReaderSidebarSection = .contents
+    @State private var showsPanZoom = false
+    @State private var showingZoomOptions = false
+    @State private var customZoom = ""
+    private var zoomPercentage: Int? { Int((content.zoom.wrappedValue * 100).rounded()) }
+    private var sidebarSection: ReaderSidebarSection? {
+        get { section.wrappedValue }
+        nonmutating set { section.wrappedValue = newValue }
+    }
+
+    private var pdfSidebarButton: some View {
+        let isShowing = sidebarSection?.isPDFNavigation == true
+        return Button("Reader Sidebar", systemImage: "sidebar.leading") {
+            splitOptions?.showsSidebar.wrappedValue = false
+            sidebarSection = isShowing ? nil : lastNavigationSection
+        }
+        .foregroundStyle(isShowing ? Color.accentColor : .primary)
+        .accessibilityIdentifier("ReaderPDFSidebarToggle")
+        .accessibilityValue(isShowing ? sidebarSection?.title ?? "" : String(appLocalized: "Hidden"))
+        .accessibilityAddTraits(isShowing ? .isSelected : [])
+        .help(isShowing ? "Hide Reader Sidebar" : "Show Reader Sidebar")
+    }
+
+    private var pdfLeadingTools: some View {
+        let layoutVisible = splitOptions?.showsSidebar.wrappedValue == true
+        return HStack(spacing: 8) {
+            pdfSidebarButton
+            Button(action: content.browsePages) {
+                Label("Page Thumbnails", systemImage: "square.grid.2x2").padding(5)
+            }
+            .accessibilityIdentifier("ReaderPDFPages")
+            .help("Page Thumbnails")
+            Button {
+                if !layoutVisible { sidebarSection = nil }
+                splitOptions?.showsSidebar.wrappedValue = !layoutVisible
+            } label: {
+                Label("Page Layout", systemImage: "book")
+                    .padding(5)
+                    .foregroundStyle(layoutVisible ? Color.accentColor : .primary)
+            }
+            .accessibilityIdentifier("ReaderPDFPageLayout")
+            .accessibilityAddTraits(layoutVisible ? .isSelected : [])
+            .help(layoutVisible ? "Hide Layout Sidebar" : "Show Layout Sidebar")
+            .disabled(splitOptions == nil)
+            Button {
+                customZoom = zoomPercentage.map { String($0) } ?? ""
+                showingZoomOptions.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    if let zoomPercentage { Text("\(zoomPercentage)%").monospacedDigit() }
+                    else { Text("Zoom") }
+                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
+                }
+                .frame(minWidth: 58)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+            }
+            .popover(isPresented: $showingZoomOptions, arrowEdge: .bottom) { pdfZoomOptions }
+            .accessibilityLabel("Zoom")
+            .accessibilityValue(zoomPercentage.map { "\($0)%" } ?? "")
+            .accessibilityIdentifier("ReaderPDFZoom")
+            .help("Zoom")
+            HStack(spacing: 0) {
+                Button("Zoom Out", systemImage: "minus") { content.zoom.wrappedValue = max(0.25, content.zoom.wrappedValue - 0.25) }
+                    .accessibilityIdentifier("ReaderPDFZoomOut")
+                    .help("Zoom Out")
+                    .disabled(content.zoom.wrappedValue <= 0.25)
+                Button("Zoom In", systemImage: "plus") { content.zoom.wrappedValue = min(4, content.zoom.wrappedValue + 0.25) }
+                    .accessibilityIdentifier("ReaderPDFZoomIn")
+                    .help("Zoom In")
+                    .disabled(content.zoom.wrappedValue >= 4)
+            }
+            .font(.system(size: 13, weight: .medium))
+            .overlay {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.35))
+                    .frame(width: 1, height: 16)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .buttonStyle(ReaderPDFToolbarButtonStyle())
+        .disabled(content.editingProperties)
+    }
+
+    private var pdfLayoutOptions: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Layout Options").font(.headline)
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("Page Layout").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    Picker("Page Layout", selection: Binding(
+                        get: { content.displayMode.wrappedValue.showsSpread }, set: { spread in
+                            content.displayMode.wrappedValue = content.displayMode.wrappedValue.isContinuous
+                                ? (spread ? .twoUpContinuous : .singlePageContinuous) : (spread ? .twoUp : .singlePage)
+                         }
+                    )) {
+                        Label("Single Page", systemImage: "doc").tag(false)
+                        Label("Two Pages", systemImage: "book").tag(true)
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    Toggle("Continuous Scrolling", isOn: Binding(
+                        get: { content.displayMode.wrappedValue.isContinuous },
+                        set: { continuous in
+                            content.displayMode.wrappedValue = content.displayMode.wrappedValue.showsSpread
+                                ? (continuous ? .twoUpContinuous : .twoUp) : (continuous ? .singlePageContinuous : .singlePage)
+                        }
+                    ))
+                    if content.displayMode.wrappedValue.showsSpread {
+                        Toggle("Show first page alone", isOn: content.firstPageAlone)
+                    }
+                }
+                if let splitOptions {
+                    Divider()
+                    pdfSplitOptions(splitOptions)
+                }
+            }
+            .padding(16)
+        }
+        .labelStyle(.titleAndIcon)
+        .frame(maxHeight: .infinity)
+        .background(.bar)
+        .accessibilityIdentifier("ReaderPDFLayoutOptions")
+    }
+
+    private func pdfSplitOptions(_ options: ReaderPDFSplitOptions) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Split View").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                ForEach(ReaderPDFSplitLayout.allCases) { layout in
+                    let isSelected = layout == options.layout
+                    Button {
+                        options.select(layout)
+                    } label: {
+                        VStack(spacing: 6) {
+                            Image(systemName: layout.icon).font(.title3)
+                            Text(layout.title).font(.caption)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(isSelected ? Color.accentColor.opacity(0.14) : .clear, in: .rect(cornerRadius: 6))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.2))
+                        }
+                        .contentShape(.rect)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+            if options.layout != .none {
+                options.documents
+            }
+        }
+    }
+
+    private var pdfZoomOptions: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            zoomOption("Fit Page") {
+                content.fitPage()
+            }
+            zoomOption("Fit Width") {
+                content.zoom.wrappedValue = 1
+            }
+            Divider()
+            zoomOption("Pan & Zoom") { showsPanZoom = true }
+                .accessibilityIdentifier("ReaderPDFPanZoom")
+            Divider()
+            ForEach([25, 50, 75, 100, 150, 200], id: \.self) { percentage in
+                zoomOption("\(percentage)%") { setZoomPercentage(Double(percentage)) }
+            }
+            Divider()
+            HStack(spacing: 8) {
+                TextField("Custom Zoom", text: $customZoom)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityIdentifier("ReaderPDFCustomZoom")
+                    .onSubmit(applyCustomZoom)
+                Button("Apply", action: applyCustomZoom).disabled(customZoomValue == nil)
+            }
+        }
+        .padding(12)
+        .frame(width: 230)
+        .accessibilityIdentifier("ReaderPDFZoomOptions")
+    }
+
+    private func zoomOption(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button {
+            showingZoomOptions = false
+            action()
+        } label: {
+            Text(title).frame(maxWidth: .infinity, alignment: .leading).padding(5).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var customZoomValue: Double? {
+        let input = customZoom.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "%")))
+        guard let value = try? Double(input, format: .number), value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    private func applyCustomZoom() {
+        guard let value = customZoomValue else { return }
+        setZoomPercentage(value)
+        showingZoomOptions = false
+    }
+
+    private func setZoomPercentage(_ percentage: Double) {
+        content.zoom.wrappedValue = min(4, max(0.25, percentage / 100))
+    }
+
+    #else
+    @Environment(\.readerPDFComparisonMenu) private var comparisonMenu
+    #endif
+
     private var documentToolbar: some View {
-        let navigation = content.navigation.disabled(content.editingProperties)
+        let navigation = documentNavigation.disabled(content.editingProperties)
         let editing = AnyView(documentEditingTools(compact: false).disabled(content.editingProperties))
         let compactEditing = AnyView(documentEditingTools(compact: true).disabled(content.editingProperties))
-        let reading = HStack(spacing: 8) {
-            content.reading.disabled(content.editingProperties)
+        let reading = HStack(spacing: 12) {
             if canShowAI {
                 Button {
                     #if os(macOS)
@@ -256,21 +530,35 @@ struct ReaderPDFWorkspace: View {
                 .help("AI")
                 .accessibilityIdentifier("ReaderPDFAI")
             }
-            #if os(macOS)
-            Button { pinned.toggle() } label: {
-                Label("Always Show Toolbar", systemImage: pinned ? "pin.fill" : "pin")
-            }.help("Always Show Toolbar")
-            #endif
-            Button { controls?.hide() } label: {
-                Label("Immersive Reading", systemImage: "rectangle.inset.filled")
+            content.speechTools
+            if let bytes = content.shareData {
+                let name = String(book.title.prefix(100)).replacingOccurrences(of: "/", with: "–")
+                let item = WorkspacePDFShare(filename: name + ".pdf") { bytes }
+                ShareLink(item: item, preview: SharePreview(book.title)) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                .help("Share")
             }
-            .disabled(!canImmerse || controls == nil)
-            .help("Immersive Reading")
-            .accessibilityIdentifier("ReaderPDFImmersive")
+            content.reading
+            #if os(iOS)
+            ReaderSidebarToggle(section: section)
+            #endif
         }
+        #if os(macOS)
+        .buttonStyle(ReaderPDFToolbarButtonStyle())
+        #else
+        .buttonStyle(.bordered)
+        .buttonBorderShape(.circle)
+        .controlSize(.large)
+        #endif
+        .disabled(content.editingProperties)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
+                #if os(macOS)
                 navigation.fixedSize(horizontal: true, vertical: false)
+                #else
+                navigation.frame(width: 176, alignment: .leading)
+                #endif
                 Spacer(minLength: 0)
                 editing
                 Spacer(minLength: 0)
@@ -290,28 +578,36 @@ struct ReaderPDFWorkspace: View {
         .buttonStyle(.borderless)
         .menuIndicator(.hidden)
         .padding(.horizontal, 12)
+        .contextMenu {
+            #if os(macOS)
+            Toggle("Always Show Toolbar", isOn: $pinned)
+            #endif
+            Button("Immersive Reading") { controls?.hide() }.disabled(!canImmerse || controls == nil)
+        }
     }
 
     private func annotationButton(_ button: PDFViewer.AnnotationButton) -> AnyView {
-        #if os(macOS)
         let ink = Color(red: button.ink.r, green: button.ink.g, blue: button.ink.b)
-        #endif
         return AnyView(ReaderPDFAnnotationToolButton(title: button.title, selected: button.selected,
                                                       action: button.action) { styled in
-            #if os(macOS)
-            if let markup = button.markup {
-                WorkspaceMarkupIcon(kind: markup, color: styled ? ink : nil)
-            } else if button.icon == "pencil.tip.crop.circle" {
-                ReaderPDFPenToolIcon(color: styled ? ink : nil)
-            } else if button.icon == "eraser" {
-                ReaderPDFEraserToolIcon(color: styled ? ink : nil)
+            if button.icon == "note.text" {
+                WorkspaceNoteIcon(color: ink).frame(width: 20, height: 20)
             } else {
+                #if os(macOS)
+                if let markup = button.markup {
+                    WorkspaceMarkupIcon(kind: markup, color: styled ? ink : nil)
+                } else if button.icon == "pencil.tip.crop.circle" {
+                    ReaderPDFPenToolIcon(color: styled ? ink : nil)
+                } else if button.icon == "eraser" {
+                    ReaderPDFEraserToolIcon(color: styled ? ink : nil)
+                } else {
+                    Image(systemName: button.icon).font(.body)
+                        .foregroundStyle(styled && button.icon == "square.on.circle" ? ink : Color.primary)
+                }
+                #else
                 Image(systemName: button.icon).font(.body)
-                    .foregroundStyle(button.icon == "note.text" ? ink : Color.primary)
+                #endif
             }
-            #else
-            Image(systemName: button.icon).font(.body)
-            #endif
         })
     }
 
@@ -459,3 +755,267 @@ private struct WorkspaceMarkupIcon: View {
     }
 }
 #endif
+
+private struct WorkspacePDFShare: Transferable {
+    let filename: String
+    let data: @MainActor @Sendable () async throws -> Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(exportedContentType: .pdf) { item in
+            try await item.data()
+        }
+        .suggestedFileName { $0.filename }
+    }
+}
+
+#if os(macOS)
+private struct WorkspacePanZoomWindow: NSViewRepresentable {
+    let content: PDFViewer.Workspace
+    @Binding var presented: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(presented: $presented) }
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ view: NSView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.preview = WorkspacePanZoomPreview(content: content)
+        DispatchQueue.main.async { [weak view, weak coordinator] in
+            guard let parent = view?.window else { return }
+            coordinator?.show(in: parent)
+        }
+    }
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        coordinator.close()
+    }
+
+    @MainActor final class Coordinator: NSObject, NSWindowDelegate {
+        let presented: Binding<Bool>
+        var preview: WorkspacePanZoomPreview? {
+            didSet {
+                if let preview, let host = panel?.contentViewController as? NSHostingController<WorkspacePanZoomPreview> {
+                    host.rootView = preview
+                }
+            }
+        }
+        private var panel: NSPanel?
+
+        init(presented: Binding<Bool>) { self.presented = presented }
+
+        func show(in parent: NSWindow) {
+            guard panel == nil, presented.wrappedValue, let preview else { return }
+            let panel = NSPanel(contentRect: CGRect(origin: .zero, size: CGSize(width: 300, height: 440)),
+                                styleMask: [.titled, .closable, .resizable, .utilityWindow],
+                                backing: .buffered, defer: false)
+            panel.title = String(appLocalized: "Pan & Zoom")
+            panel.contentViewController = NSHostingController(rootView: preview)
+            panel.contentMinSize = CGSize(width: 240, height: 240)
+            panel.isReleasedWhenClosed = false
+            panel.delegate = self
+            let parentFrame = parent.frame
+            let screen = parent.screen?.visibleFrame ?? parentFrame
+            let frame = panel.frame
+            panel.setFrameOrigin(CGPoint(x: max(screen.minX, min(parentFrame.maxX - frame.width - 20, screen.maxX - frame.width)),
+                                         y: max(screen.minY, min(parentFrame.maxY - frame.height - 56, screen.maxY - frame.height))))
+            self.panel = panel
+            parent.addChildWindow(panel, ordered: .above)
+            panel.makeKeyAndOrderFront(nil)
+        }
+
+        func close() {
+            guard let panel else { return }
+            panel.delegate = nil
+            panel.parent?.removeChildWindow(panel)
+            panel.close()
+            self.panel = nil
+        }
+
+        func windowWillClose(_ notification: Notification) {
+            guard let panel else { return }
+            panel.parent?.removeChildWindow(panel)
+            self.panel = nil
+            presented.wrappedValue = false
+        }
+    }
+}
+
+private struct WorkspacePanZoomPreview: View {
+    let content: PDFViewer.Workspace
+    private var viewport: CGRect? { content.visibleRegion }
+    private var pageIndex: Int { content.readingPage - 1 }
+    private var pageCount: Int { content.readingDocument.count }
+    private var scaleFactor: CGFloat { content.zoom.wrappedValue }
+    @State private var percent = ""
+    @FocusState private var editingZoom: Bool
+    @State private var drag: ViewportDrag?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            GeometryReader { geometry in
+                let page = content.overviewSize
+                if page.width > 0, page.height > 0 {
+                    let scale = min(geometry.size.width / page.width, geometry.size.height / page.height)
+                    pagePreview(size: CGSize(width: page.width * scale, height: page.height * scale))
+                        .position(x: geometry.size.width / 2, y: geometry.size.height / 2)
+                }
+            }
+            .background(.quaternary)
+            Divider()
+            controls
+        }
+        .onChange(of: pageIndex) { _, _ in drag = nil }
+        .onChange(of: scaleFactor, initial: true) { _, _ in if !editingZoom { updatePercent() } }
+        .onChange(of: editingZoom) { _, focused in if !focused { updatePercent() } }
+    }
+
+    private func zoom(_ value: Double) {
+        content.zoom.wrappedValue = min(4, max(0.25, value / 100))
+    }
+
+    private var controls: some View {
+        HStack(spacing: 9) {
+            control("Zoom Out", icon: "minus") { zoom(Double(scaleFactor) * 100 / 1.2) }
+                .disabled(scaleFactor <= 0.25)
+            TextField("Zoom Percentage", text: $percent)
+                .labelsHidden()
+                .multilineTextAlignment(.center)
+                .monospacedDigit()
+                .frame(width: 58)
+                .focused($editingZoom)
+                .onSubmit { submitZoom() }
+            control("Zoom In", icon: "plus") { zoom(Double(scaleFactor) * 120) }
+                .disabled(scaleFactor >= 4.0)
+            Spacer(minLength: 4)
+            control("First Page", icon: "arrow.up.to.line") { content.seek(to: 0) }.disabled(pageIndex == 0)
+            control("Previous Page", icon: "chevron.up") { content.step(forward: false) }.disabled(pageIndex == 0)
+            control("Next Page", icon: "chevron.down") { content.step(forward: true) }.disabled(pageIndex >= pageCount - 1)
+            control("Last Page", icon: "arrow.down.to.line") { content.seek(to: 1) }.disabled(pageIndex >= pageCount - 1)
+        }
+        .buttonStyle(.borderless)
+        .padding(8)
+        .background(.bar)
+    }
+
+    private func control(_ title: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
+        Button(title, systemImage: icon, action: action)
+            .labelStyle(.iconOnly)
+            .help(title)
+    }
+
+    private func pagePreview(size: CGSize) -> some View {
+        content.overview
+            .frame(width: size.width, height: size.height)
+            .overlay(alignment: .topLeading) {
+                if let viewport {
+                    let region = viewport.applying(CGAffineTransform(scaleX: size.width, y: size.height))
+                    Canvas { context, _ in
+                        context.stroke(Path(region), with: .color(.red), lineWidth: 1.5)
+                        for point in Self.corners(of: region) {
+                            let handle = Path(CGRect(x: point.x - 3.5, y: point.y - 3.5, width: 7, height: 7))
+                            context.fill(handle, with: .color(.white))
+                            context.stroke(handle, with: .color(.red), lineWidth: 1)
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .contentShape(.rect)
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { value in updateDrag(value, size: size) }
+                .onEnded { value in
+                    updateDrag(value, size: size)
+                    drag = nil
+                })
+            .accessibilityLabel("Page Overview")
+    }
+
+    private func submitZoom() {
+        let input = percent.trimmingCharacters(in: .whitespacesAndNewlines.union(.init(charactersIn: "%")))
+        if let value = try? Double(input, format: .number), value.isFinite, value > 0 { zoom(value) }
+        updatePercent()
+    }
+
+    private func updatePercent() {
+        percent = (Double(scaleFactor) * 100).formatted(.number.precision(.fractionLength(0))) + "%"
+    }
+
+    private static let pageRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    private static func corners(of region: CGRect) -> [CGPoint] {
+        [CGPoint(x: region.minX, y: region.minY), CGPoint(x: region.maxX, y: region.minY),
+         CGPoint(x: region.minX, y: region.maxY), CGPoint(x: region.maxX, y: region.maxY)]
+    }
+
+    private struct ViewportDrag {
+        let region: CGRect
+        let scale: CGFloat
+        let anchor: CGPoint
+        let corner: CGPoint?
+    }
+
+    private func updateDrag(_ value: DragGesture.Value, size: CGSize) {
+        guard let viewport, size.width > 0, size.height > 0 else { return }
+        let location = CGPoint(x: value.location.x / size.width, y: value.location.y / size.height)
+        let interaction: ViewportDrag
+        if let drag {
+            interaction = drag
+        } else {
+            let start = CGPoint(x: value.startLocation.x / size.width, y: value.startLocation.y / size.height)
+            let corner = Self.corners(of: viewport).first {
+                hypot(($0.x - start.x) * size.width, ($0.y - start.y) * size.height) <= 9
+            }
+            let anchor = viewport.contains(start) || corner != nil ? start : CGPoint(x: viewport.midX, y: viewport.midY)
+            interaction = ViewportDrag(region: viewport, scale: scaleFactor, anchor: anchor, corner: corner)
+            drag = interaction
+        }
+        let region = interaction.region
+        if let corner = interaction.corner {
+            let opposite = CGPoint(x: corner.x == region.minX ? region.maxX : region.minX,
+                                   y: corner.y == region.minY ? region.maxY : region.minY)
+            let width = (location.x - interaction.anchor.x + corner.x - opposite.x) / (corner.x - opposite.x)
+            let height = (location.y - interaction.anchor.y + corner.y - opposite.y) / (corner.y - opposite.y)
+            let factor = max(0.01, abs(width - 1) >= abs(height - 1) ? width : height)
+            let scale = min(4.0, max(0.25, interaction.scale / factor))
+            let actual = interaction.scale / scale
+            content.moveViewport(center: CGPoint(x: opposite.x + (corner.x - opposite.x) * actual / 2,
+                                 y: opposite.y + (corner.y - opposite.y) * actual / 2), scale: scale)
+        } else {
+            let center = CGPoint(x: min(1, max(0, region.midX + location.x - interaction.anchor.x)),
+                                 y: min(1, max(0, region.midY + location.y - interaction.anchor.y)))
+            content.moveViewport(center: center, scale: interaction.scale)
+        }
+    }
+}
+#endif
+
+private struct WorkspaceNoteIcon: View {
+    let color: Color
+
+    private var outline: Path {
+        var bubble = Path()
+        bubble.move(to: CGPoint(x: 0.31, y: 0.34))
+        bubble.addCurve(to: CGPoint(x: 0.15, y: 0.55), control1: CGPoint(x: 0.20, y: 0.39),
+                        control2: CGPoint(x: 0.15, y: 0.46))
+        bubble.addCurve(to: CGPoint(x: 0.50, y: 0.80), control1: CGPoint(x: 0.15, y: 0.69),
+                        control2: CGPoint(x: 0.31, y: 0.80))
+        bubble.addCurve(to: CGPoint(x: 0.85, y: 0.55), control1: CGPoint(x: 0.69, y: 0.80),
+                        control2: CGPoint(x: 0.85, y: 0.69))
+        bubble.addCurve(to: CGPoint(x: 0.48, y: 0.30), control1: CGPoint(x: 0.85, y: 0.41),
+                        control2: CGPoint(x: 0.69, y: 0.30))
+        bubble.addQuadCurve(to: CGPoint(x: 0.25, y: 0.19), control: CGPoint(x: 0.38, y: 0.21))
+        bubble.addQuadCurve(to: CGPoint(x: 0.31, y: 0.34), control: CGPoint(x: 0.31, y: 0.26))
+        bubble.closeSubpath()
+        return bubble
+    }
+
+    var body: some View {
+        Canvas { context, size in
+            context.translateBy(x: 0, y: size.height)
+            context.scaleBy(x: size.width, y: -size.height)
+            let tile = Path(roundedRect: CGRect(x: 0.04, y: 0.04, width: 0.92, height: 0.92), cornerRadius: 0.05)
+            let style = StrokeStyle(lineWidth: 0.033, lineJoin: .round)
+            context.fill(tile, with: .color(color))
+            context.stroke(tile, with: .color(.black), style: style)
+            context.fill(outline, with: .color(.white))
+            context.stroke(outline, with: .color(.black), style: style)
+        }
+    }
+}
