@@ -419,13 +419,14 @@ private extension Removal {
     func retainStructure(_ root: PDFValue) throws {
         guard let rootID = root.reference else { throw PDFObjectError.unsupported }
         let fields = try store.dictionary(root)
-        guard fields["IDTree"] == nil, let kids = fields["K"] else { throw PDFObjectError.unsupported }
+        guard let kids = fields["K"] else { throw PDFObjectError.unsupported }
         let pages = Set(store.pages)
         var seen = Set<Ref>()
         var slots = [Int: [Int: Ref]]()
         var objects = [Int: Ref]()
         var keys = [Ref: Int]()
         var slotBudget = 1_000_000
+        var ids = StructureIDs()
 
         func register(_ container: Ref, _ mcid: Int, _ parent: Ref) throws {
             if keys[container] == nil {
@@ -487,6 +488,7 @@ private extension Removal {
                 guard let kept = try visit(children, parent: id, page: owner, depth: depth + 1) else { return nil }
                 patch["K"] = kept
             }
+            if let key = node["ID"] { try ids.register(store.resolve(key), element: id) }
             if let owner, removed.contains(owner) { node.removeValue(forKey: "Pg") }
             try store.replace(id, with: PDFObjectStore.encode(node, replacing: patch))
             return value.raw
@@ -494,6 +496,7 @@ private extension Removal {
 
         let retained = try visit(kids, parent: rootID, page: nil, depth: 0)
         var patch = ["K": retained ?? Data("[]".utf8)]
+        if fields["IDTree"] != nil || !ids.entries.isEmpty { patch["IDTree"] = try ids.write(to: store) }
         var pairs = [Data]()
         for key in Set(objects.keys).union(slots.keys).sorted() {
             pairs.append(Data(String(key).utf8))

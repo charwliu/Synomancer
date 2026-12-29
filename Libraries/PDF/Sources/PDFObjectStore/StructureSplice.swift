@@ -7,6 +7,7 @@ struct StructureSplice {
     let store: PDFObjectStore
     let before: Set<Ref>
     let after: Set<Ref>
+    var ids = StructureIDs()
     var residentRoles = [String: String]()
     private var seen = Set<Ref>()
     private var budget = 1_000_000
@@ -111,15 +112,15 @@ struct StructureSplice {
             let second = !right.isEmpty || (left.isEmpty && owner.map(after.contains) == true)
             return second ? ([], [first]) : ([first], [])
         }
-        // Duplicating replacement text, alternate text or a unique ID would
-        // change assistive output or create ambiguous destinations.
-        guard fields["ActualText"] == nil, fields["Alt"] == nil, fields["ID"] == nil else {
+        // Replacement and alternate text describe the entire original element.
+        guard fields["ActualText"] == nil, fields["Alt"] == nil else {
             throw PDFObjectError.unsupported
         }
         let clone = try store.allocate()
         first.patch["K"] = try array(left)
         var last = Part(token: Data(clone.token.utf8), element: id, output: clone, patch: first.patch)
         last.patch["K"] = try array(right)
+        if fields["ID"] != nil { last.patch["ID"] = try ids.fresh(for: clone) }
         try attach(left, to: id, original: id)
         try attach(right, to: clone, original: id)
         return ([first], [last])

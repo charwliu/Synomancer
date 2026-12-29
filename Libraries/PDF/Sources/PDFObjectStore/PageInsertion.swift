@@ -144,6 +144,8 @@ private final class PageImporter {
     let standalone: Bool
     var freshAnnotationNames = false
     var copyStructure = false
+    var rewrittenIDs = [Ref: Data]()
+    var headerIDs = [Data: Data]()
     var roleNames = [String: String]()
     var classNames = [String: String]()
     var parentKeys: [Int: Int]?
@@ -279,6 +281,18 @@ private final class PageImporter {
             }
             if !classNames.isEmpty, let classes = fields["C"] { updates["C"] = try mappedClasses(classes) }
         }
+        if !headerIDs.isEmpty, fields["O"]?.name == "Table", let headers = fields["Headers"] {
+            guard let list = try source.resolve(headers).array else { throw PDFObjectError.invalid }
+            var data = Data([91])
+            for item in list {
+                let id = try source.resolve(item)
+                data.append(try headerIDs[id.stringBytes()] ?? id.raw)
+                data.append(32)
+                guard data.count < 32 << 20 else { throw PDFObjectError.limit }
+            }
+            data.append(93)
+            updates["Headers"] = data
+        }
         if let parentKeys {
             for key in ["StructParent", "StructParents"] {
                 guard let value = fields[key] else { continue }
@@ -347,6 +361,7 @@ private final class PageImporter {
                 var patch = [String: Data]()
                 patch["T"] = renamed[ref]
                 patch["Lang"] = inheritedLanguages[ref]
+                patch["ID"] = rewrittenIDs[ref]
                 let stream = try source.encodedStream(ref, value: value, trueType: trueTypeFonts.contains(ref))
                 if let stream { patch["Length"] = Data(String(stream.count).utf8) }
                 data = try encode(fields, patch: patch)
@@ -371,9 +386,10 @@ private extension PDFObjectStore {
 
     // A role can be used directly without an entry in RoleMap. Look only
     // at the structure hierarchy, never action dictionaries or stream data.
-    func directRoles(_ root: PDFDictionary, excluding map: PDFDictionary) throws -> Set<String> {
+    func structureIndex(_ root: PDFDictionary) throws -> (roles: Set<String>, ids: StructureIDs) {
         guard let kids = root["K"] else { throw PDFObjectError.unsupported }
         var roles = Set<String>()
+        var ids = StructureIDs()
         var pending = [kids], seen = Set<Ref>()
         var budget = 1_000_000
         while let value = pending.popLast() {
@@ -386,11 +402,15 @@ private extension PDFObjectStore {
                 guard children.count + pending.count <= budget else { throw PDFObjectError.limit }
                 pending += children
             } else if let node = item.dictionary, let key = node["S"] {
-                if let role = try resolve(key).name, map[role] == nil { roles.insert(role) }
+                if let role = try resolve(key).name { roles.insert(role) }
+                if let id = node["ID"] {
+                    guard let ref = value.reference else { throw PDFObjectError.unsupported }
+                    try ids.register(resolve(id), element: ref)
+                }
                 if let nested = node["K"] { pending.append(nested) }
             }
         }
-        return roles
+        return (roles, ids)
     }
 
     func terminalRole(_ key: String, in map: PDFDictionary) throws -> PDFValue {
@@ -484,7 +504,8 @@ private extension PageImporter {
 
     // Resolve aliases within their own document before combining the two
     // dictionaries. An existing intermediate name can mean something else.
-    private func mergeRoles(_ other: PDFDictionary, host: PDFDictionary, splice: inout StructureSplice) throws -> Data {
+    private func mergeRoles(_ other: PDFDictionary, host: PDFDictionary, localRoles: Set<String>,
+                            incomingRoles: Set<String>, splice: inout StructureSplice) throws -> Data {
         let local = try host["RoleMap"].map(destination.nonNullMap) ?? [:]
         let incoming = try other["RoleMap"].map(source.nonNullMap) ?? [:]
         let hostRoles = try Dictionary(uniqueKeysWithValues: local.keys.map {
@@ -495,8 +516,8 @@ private extension PageImporter {
         })
         var active = Set(hostRoles.values.compactMap(\.name))
         var targets = Set(importedRoles.values.compactMap(\.name))
-        if !incoming.isEmpty { active.formUnion(try destination.directRoles(host, excluding: local)) }
-        if !local.isEmpty { targets.formUnion(try source.directRoles(other, excluding: incoming)) }
+        active.formUnion(localRoles.subtracting(local.keys))
+        targets.formUnion(incomingRoles.subtracting(incoming.keys))
         var reserved = Set(local.keys).union(incoming.keys).union(active).union(targets)
         var suffix = 0
         func uniqueName() -> String {
@@ -551,7 +572,7 @@ private extension PageImporter {
                         language: PDFValue?) throws {
         let host = try destination.dictionary(resident)
         let other = try source.dictionary(incoming)
-        let supported: Set<String> = ["Type", "K", "ParentTree", "ParentTreeNextKey", "RoleMap", "ClassMap"]
+        let supported: Set<String> = ["Type", "K", "ParentTree", "ParentTreeNextKey", "RoleMap", "ClassMap", "IDTree"]
         guard let old = incoming.reference, let target = resident.reference, mapping[old] == nil,
               Set(other.keys).isSubset(of: supported), Set(host.keys).isSubset(of: supported)
         else { throw PDFObjectError.unsupported }
@@ -560,8 +581,21 @@ private extension PageImporter {
         let middle = slot > 0 && slot < destination.pages.count
         let imported = try source.structureChildren(incoming).map(copy)
         var patch = [String: Data]()
+        let local = try destination.structureIndex(host)
+        let foreign = try source.structureIndex(other)
+        splice.ids = local.ids
+        for (key, entry) in foreign.ids.entries.sorted(by: { $0.key.lexicographicallyPrecedes($1.key) }) {
+            _ = try copy(entry.element.value)
+            guard let output = mapping[entry.element] else { throw PDFObjectError.invalid }
+            if local.ids.entries[key] != nil {
+                let replacement = try splice.ids.fresh(for: output, excluding: foreign.ids)
+                rewrittenIDs[entry.element] = replacement
+                headerIDs[key] = replacement
+            } else { try splice.ids.add(key, token: entry.token, element: output) }
+        }
         if other["RoleMap"] != nil || host["RoleMap"] != nil {
-            patch["RoleMap"] = try mergeRoles(other, host: host, splice: &splice)
+            patch["RoleMap"] = try mergeRoles(other, host: host, localRoles: local.roles,
+                                              incomingRoles: foreign.roles, splice: &splice)
         }
         if middle || !splice.residentRoles.isEmpty {
             patch["K"] = try splice.splice(resident, inserting: imported)
@@ -574,6 +608,9 @@ private extension PageImporter {
             }
             kids.append(93)
             patch["K"] = kids
+        }
+        if !splice.ids.entries.isEmpty || host["IDTree"] != nil || other["IDTree"] != nil {
+            patch["IDTree"] = try splice.ids.write(to: destination)
         }
         let incomingEntries = try source.parentEntries(other)
         let preserve = incomingEntries.isEmpty && !splice.needsParentChanges

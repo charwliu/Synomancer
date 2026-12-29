@@ -139,10 +139,10 @@ extension TaggedExportTests {
             secondAnnotation: "/StructParents 5 /Annots [15 0 R]",
             catalog: "/StructTreeRoot 12 0 R", baseFont: "Helvetica",
             extraObjects: [
-                "<< /Type /StructTreeRoot /K 13 0 R /ParentTree << /Nums [4 [14 0 R] 5 [14 0 R] 6 14 0 R] >> >>",
+                "<< /Type /StructTreeRoot /K 13 0 R /IDTree << /Names [(para) 14 0 R] >> /ParentTree << /Nums [4 [14 0 R] 5 [14 0 R] 6 14 0 R] >> >>",
                 "<< /Type /StructElem /S /Document /P 12 0 R /K 14 0 R >>",
                 """
-                << /Type /StructElem /S /P /P 13 0 R /Pg 3 0 R /K [0
+                << /Type /StructElem /S /P /ID (para) /P 13 0 R /Pg 3 0 R /K [0
                    << /Type /MCR /Pg 10 0 R /MCID 0 >>
                    << /Type /OBJR /Pg 10 0 R /Obj 15 0 R >>] >>
                 """,
@@ -171,6 +171,12 @@ extension TaggedExportTests {
         XCTAssertEqual(dict(last, "P"), root)
         let leaf = try element(XCTUnwrap(list(last, "K")), 0)
         XCTAssertEqual(dict(leaf, "P"), last)
+        let index = try XCTUnwrap(dict(root, "IDTree"))
+        let names = try XCTUnwrap(list(index, "Names"))
+        XCTAssertEqual(CGPDFArrayGetCount(names), 4)
+        XCTAssertEqual(try element(names, 1), leaf)
+        XCTAssertEqual(PDFCore.string(leaf, "ID"), "Synomancer-Struct-0")
+        XCTAssertEqual(PDFCore.string(try element(names, 3), "ID"), "para")
         let parents = try XCTUnwrap(dict(root, "ParentTree"))
         let entries = try XCTUnwrap(list(parents, "Nums"))
         var refs: CGPDFArrayRef?
@@ -232,6 +238,53 @@ extension TaggedExportTests {
             for index in 0..<2 {
                 let runs = try XCTUnwrap(reader.text(index + 1).taggedRuns)
                 XCTAssertEqual(Set(runs.map(\.paragraph)).count, expected[index])
+            }
+        }
+    }
+}
+
+extension TaggedExportTests {
+    private func tableBook(_ id: String) -> Data {
+        fixture("""
+            /TH << /MCID 0 >> BDC BT /F 8 Tf 12 58 Td (Head) Tj ET EMC
+            /TD << /MCID 1 >> BDC BT /F 8 Tf 12 28 Td (Cell) Tj ET EMC
+            """, annotation: "/StructParents 0", catalog: "/StructTreeRoot 10 0 R", baseFont: "Helvetica",
+            extraObjects: [
+                """
+                << /Type /StructTreeRoot /K [11 0 R 12 0 R] /ParentTree << /Nums [0 [11 0 R 12 0 R]] >>
+                   /IDTree << /Names [\(id) 11 0 R] >> >>
+                """,
+                "<< /Type /StructElem /S /TH /Pg 3 0 R /P 10 0 R /ID \(id) /K 0 >>",
+                "<< /Type /StructElem /S /TD /Pg 3 0 R /P 10 0 R /K 1 /A << /O /Table /Headers [(head)] >> >>"
+            ])
+    }
+
+    func testTableHeaderIDsSurviveMergeAndSubsetExport() throws {
+        let merged = try PDFEditingDocument.merging([("First", tableBook("(head)")), ("Second", tableBook("<68656164>"))])
+        for (data, expected) in [(merged, ["head", "Synomancer-Struct-0"]),
+                                 (try PDFEditingDocument.exportPages([2], from: merged), ["Synomancer-Struct-0"])] {
+            let book = try XCTUnwrap(PDFDocument(data: data))
+            defer { withExtendedLifetime(book) {} }
+            let root = try XCTUnwrap(dict(XCTUnwrap(book.documentRef?.catalog), "StructTreeRoot"))
+            let names = try XCTUnwrap(list(XCTUnwrap(dict(root, "IDTree")), "Names"))
+            let kids = try XCTUnwrap(list(root, "K"))
+            XCTAssertEqual(CGPDFArrayGetCount(names), expected.count * 2)
+            func text(_ array: CGPDFArrayRef, _ index: Int) throws -> String {
+                var value: CGPDFStringRef?
+                XCTAssertTrue(CGPDFArrayGetString(array, index, &value))
+                return try XCTUnwrap(CGPDFStringCopyTextString(XCTUnwrap(value))) as String
+            }
+            for (i, id) in expected.enumerated() {
+                var header: CGPDFDictionaryRef?, cell: CGPDFDictionaryRef?, indexed: CGPDFDictionaryRef?
+                XCTAssertTrue(CGPDFArrayGetDictionary(kids, 2 * i, &header))
+                XCTAssertTrue(CGPDFArrayGetDictionary(kids, 2 * i + 1, &cell))
+                let key = (expected.count - i - 1) * 2
+                XCTAssertEqual(try text(names, key), id)
+                XCTAssertTrue(CGPDFArrayGetDictionary(names, key + 1, &indexed))
+                XCTAssertEqual(header, indexed)
+                XCTAssertEqual(PDFCore.string(try XCTUnwrap(header), "ID"), id)
+                let attributes = try XCTUnwrap(dict(XCTUnwrap(cell), "A"))
+                XCTAssertEqual(try text(XCTUnwrap(list(attributes, "Headers")), 0), id)
             }
         }
     }
