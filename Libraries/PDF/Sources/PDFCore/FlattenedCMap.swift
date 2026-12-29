@@ -1,12 +1,14 @@
+import CoreGraphics
 import Foundation
 import PDFObjectStore
 
 extension PDFObjectStore {
-    /// Give edited fonts local maps and glyph names without changing
+    /// Give edited fonts local maps, names and procedures without changing
     /// the font programs or resource dictionaries shared by other pages.
     func editedFontResources(_ page: Int, runs: [CorrectionIndex.Run]) throws -> [String: Data] {
         let selected = runs.filter {
             $0.font.inheritedUnicode || $0.font.cidEncoding?.inherited == true || $0.font.simpleCFF2 != nil
+                || $0.font.type3?.translated == true
         }
         guard !selected.isEmpty else { return [:] }
         var ancestor = try require(object(pages[page - 1]).dictionary)
@@ -20,6 +22,7 @@ extension PDFObjectStore {
         // A Tf resource and a gs resource may have the same name. Patch
         // each namespace independently, copying only the selected bindings.
         var updates = [String: Data]()
+        var procedureBytes = 32 << 20
         for (kind, group) in Dictionary(grouping: selected, by: { $0.resource.kind }) {
             let entries = try dictionary(require(resources[kind.rawValue]))
             var replacements = [String: Data]()
@@ -41,6 +44,9 @@ extension PDFObjectStore {
                     fields = entry
                 }
                 var patch = [String: Data]()
+                if let font = run.font.type3, font.translated {
+                    patch = try translatedProcedures(font, fields: fields, remaining: &procedureBytes)
+                }
                 if run.font.cidEncoding?.inherited == true {
                     patch["Encoding"] = try standaloneMap(run.font, unicode: false)
                 }
@@ -82,6 +88,58 @@ extension PDFObjectStore {
         }
         guard !updates.isEmpty else { return [:] }
         return ["Resources": try Self.encode(resources, replacing: updates)]
+    }
+
+    // Some readers discard the translation of a Type 3 FontMatrix. Move
+    // it through the inverse linear part into glyph space, after d0/d1.
+    // Stage every body before allocating objects so an unused unsupported
+    // procedure leaves the original binding intact.
+    private func translatedProcedures(_ font: Type3Font, fields: PDFDictionary,
+                                      remaining: inout Int) throws -> [String: Data] {
+        let delta = Type3Font.offset(font.transform)
+        guard abs(delta.x) < 1e7, abs(delta.y) < 1e7, !font.glyphBounds.isEmpty,
+              let procs = try? dictionary(require(fields["CharProcs"])), (1...256).contains(procs.count),
+              let matrix = try? resolve(require(fields["FontMatrix"])).array, matrix.count == 6,
+              let box = try? resolve(require(fields["FontBBox"])).array, box.count == 4 else { return [:] }
+        func token(_ values: [PDFValue]) -> String {
+            values.map { String(decoding: $0.raw, as: UTF8.self) }.joined(separator: " ")
+        }
+        func number(_ value: Double) -> String { String(format: "%.12f", value) }
+        func shifted(_ values: [Double]) -> String? {
+            let moved = values.enumerated().map { $0.element + ($0.offset.isMultiple(of: 2) ? delta.x : delta.y) }
+            guard moved.allSatisfy({ abs($0) < 1e7 }) else { return nil }
+            return moved.map(number).joined(separator: " ")
+        }
+        let bounds = font.glyphBounds
+        guard let moved = shifted([bounds.minX, bounds.minY, bounds.maxX, bounds.maxY]) else { return [:] }
+        var bodies = [String: Data]()
+        for key in procs.keys.sorted() {
+            try Task.checkCancellation()
+            guard let source = stream(font.procedures, key),
+                  let proc = try? Type3Font.Body(source) else { return [:] }
+            var header = "\(number(proc.width)) 0 "
+            if proc.stencil {
+                guard let rect = shifted(Array(proc.metrics.dropFirst(2))) else { return [:] }
+                header += "\(rect) d1"
+            } else { header += "d0" }
+            header += "\n1 0 0 1 \(number(delta.x)) \(number(delta.y)) cm\n"
+            remaining -= header.utf8.count + proc.content.count
+            guard remaining >= 0, header.utf8.count + proc.content.count <= 4 << 20 else { return [:] }
+            bodies[key] = Data(header.utf8) + proc.content
+        }
+        var references = [String: Data]()
+        for key in bodies.keys.sorted() {
+            let bytes = try require(bodies[key])
+            let ref = try allocate()
+            try replace(ref, with: Data("<< /Length \(bytes.count) >>\nstream\n".utf8) + bytes + Data("\nendstream".utf8))
+            references[key] = Data(ref.token.utf8)
+        }
+        return [
+            "FontMatrix": Data("[\(token(Array(matrix.prefix(4)))) 0 0]".utf8),
+            "FontBBox": Data("[\(moved)]".utf8),
+            "SynomancerType3Cell": Data("[\(token(Array(matrix.suffix(2)))) \(token(box))]".utf8),
+            "CharProcs": try Self.encode(procs, replacing: references)
+        ]
     }
 
     private func standaloneMap(_ font: PageFont, unicode: Bool) throws -> Data {

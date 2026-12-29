@@ -9,6 +9,14 @@ struct Type3Font {
     let transform: CGAffineTransform
     let glyphBounds: CGRect
     let bounds: CGRect
+    private let selectionMatrix: CGAffineTransform
+    private let selectionBounds: CGRect
+    var translated: Bool { transform.tx != 0 || transform.ty != 0 }
+
+    static func offset(_ t: CGAffineTransform) -> CGPoint {
+        let linear = CGAffineTransform(a: t.a, b: t.b, c: t.c, d: t.d, tx: 0, ty: 0)
+        return CGPoint(x: t.tx, y: t.ty).applying(linear.inverted())
+    }
     let procedures: Dict
     let resources: Dict?
 
@@ -18,6 +26,26 @@ struct Type3Font {
         let box = try numbers(list(root, "FontBBox"), 4)
         glyphBounds = CGRect(x: box[0], y: box[1], width: box[2] - box[0], height: box[3] - box[1])
         bounds = glyphBounds.applying(transform)
+        // A normalized copy moves the origin into each CharProc. Keep the
+        // original advance cell only when it agrees with the shifted box.
+        var placement = transform
+        var cell = glyphBounds
+        if transform.tx == 0, transform.ty == 0,
+           let values = try? numbers(list(root, "SynomancerType3Cell"), 6) {
+            var original = transform
+            original.tx = values[0]
+            original.ty = values[1]
+            let delta = Self.offset(original)
+            let box = CGRect(x: values[2], y: values[3], width: values[4] - values[2], height: values[5] - values[3])
+            if abs(box.width - glyphBounds.width) < 1e-7, abs(box.height - glyphBounds.height) < 1e-7,
+               abs(box.origin.x + delta.x - glyphBounds.origin.x) < 1e-7,
+               abs(box.origin.y + delta.y - glyphBounds.origin.y) < 1e-7 {
+                placement = original
+                cell = box
+            }
+        }
+        selectionMatrix = placement
+        selectionBounds = cell
         procedures = try require(dict(root, "CharProcs"), "Type 3 CharProcs")
         resources = dict(root, "Resources")
         guard !has(root, "Resources") || resources != nil else { throw PDFUnsupported("Type 3 resources") }
@@ -29,8 +57,9 @@ struct Type3Font {
 
     func selection(_ text: CGAffineTransform, width: CGFloat, visible: Bool) -> PDFTextQuad? {
         // A zero FontBBox is permitted. Use the normal text metrics then.
+        let glyphBounds = selectionBounds
         guard glyphBounds.height > 0, width != 0 || glyphBounds.width > 0 else { return nil }
-        let t = placement(text)
+        let t = selectionMatrix.concatenating(CGAffineTransform(scaleX: 1, y: -1)).concatenating(text)
         let left = width == 0 ? glyphBounds.minX : 0
         let right = width == 0 ? glyphBounds.maxX : width
         func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y).applying(t) }
@@ -43,6 +72,7 @@ struct Type3Font {
         let content: Data
         let stencil: Bool
         let width: Double
+        let metrics: [Double]
 
         init(_ stream: Stream) throws {
             let bytes = try decoded(stream)
@@ -61,6 +91,7 @@ struct Type3Font {
                 }
                 throw PDFUnsupported("missing Type 3 metrics")
             }
+            metrics = values
             width = values[0]
             stencil = values.count == 6
             content = bytes.subdata(in: start..<bytes.count)

@@ -3846,6 +3846,34 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(quad.topLeft.y - quad.topRight.y, 12, accuracy: 1e-5)
         XCTAssertThrowsError(try program(type3Sample("(A) Tj", first: "7 0 d0", matrix: quarter)))
         XCTAssertThrowsError(try program(type3Sample("(A) Tj", matrix: "0 .1 0 .1 0 0")))
+        // The two pages initially share font resources. Rebinding page one
+        // must leave page two's procedures, selection and matrix untouched.
+        let original = type3Sample("(AB) Tj", matrix: matrix)
+        let originalQuads = try PDFReadingSnapshot(data: original).text(1).clusters.flatMap(\.quads)
+        let pair = try PDFEditingDocument(data: original)
+        try await pair.organize(.duplicate, page: 1, expected: pair.revision)
+        for replacement in ["BA", "AB"] {
+            let targets = try await pair.bodyRuns(page: 1)
+            try await pair.correct(XCTUnwrap(targets.first), text: replacement)
+            let data = await pair.data
+            let snapshot = try PDFReadingSnapshot(data: data)
+            let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+            for n in 1...2 {
+                let page = try snapshot.text(n)
+                XCTAssertEqual(page.text, n == 1 ? replacement : "AB")
+                XCTAssertEqual(page.clusters.flatMap(\.quads), originalQuads)
+                let resources = try XCTUnwrap(dict(XCTUnwrap(doc.page(at: n)?.dictionary), "Resources"))
+                let font = try XCTUnwrap(dict(XCTUnwrap(dict(resources, "Font")), "T"))
+                let values = try numbers(list(font, "FontMatrix"), 6)
+                XCTAssertEqual(values[4], n == 1 ? 0 : 0.5)
+                let procs = try XCTUnwrap(dict(font, "CharProcs"))
+                let a = try decoded(XCTUnwrap(stream(procs, "A")))
+                XCTAssertEqual(String(decoding: a, as: UTF8.self).components(separatedBy: " cm").count, n == 1 ? 2 : 1)
+            }
+            let rendered = try await pixels(data)
+            let reference = try await pixels(type3Sample("(\(replacement)) Tj", matrix: matrix))
+            XCTAssertEqual(rendered, reference)
+        }
         let mirrored = "-.1 0 0 .1 2 0"
         func shorten(_ source: Data) async throws -> Data {
             let editor = try PDFEditingDocument(data: source)

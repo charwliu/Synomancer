@@ -399,12 +399,16 @@ assert b'"/Type3"' in raw and b'"/CharProcs"' in raw, mirrored
 raw = subprocess.check_output(["qpdf", "--json", str(erased)])
 assert all(key not in raw for key in (b'"/Type3"', b'"/CharProcs"', b'"/Prev"', b'"/Image"')), erased
 if shutil.which("pdftoppm"):
-    # Poppler drops FontMatrix translation. Compare the equivalent Td
-    # version and the native redaction of the translated original.
-    for path in (Path(sys.argv[1]) / "type3-mirror-td.pdf", erased):
+    # Check the edited translated font directly, plus its Td control.
+    control = Path(sys.argv[1]) / "type3-mirror-td.pdf"
+    for path in (mirrored, control, erased):
         ppm = subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(path)])
         magic, size, depth, samples = ppm.split(b"\n", 3)
         assert (magic, size, depth) == (b"P6", b"320 240", b"255")
+        if path == mirrored:
+            mirror_pixels = samples
+        elif path == control:
+            assert samples == mirror_pixels, "translated Type 3 glyphs differ from Td control"
         for x, expected in ((47, (255, 0, 0)), (55, (255, 0, 0)), (27, (0, 0, 255))):
             if path == erased and x != 27:
                 expected = (255, 255, 255)
