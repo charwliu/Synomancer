@@ -562,7 +562,8 @@ extension PDFMetalDocument {
         let request = try RenderRequest.pdfPage(pageToPixels: GraphicsCG.transform(matrix),
             region: PixelRegion(x: 0, y: 0, width: w, height: h))
         let program = try PageProgram(page: page, geometry: geometry, cache: PageFontCache(),
-                                      pixels: frame.size, annotations: annotations)
+                                      pixels: frame.size, annotations: annotations,
+                                      displayZoom: annotations == .screen ? 1 : nil)
         let list = try record(program, pixels: frame.size, opaque: opaque)
         let tile = try bitmapDriver.get().bitmapTile(list, request: request, scratchBytes: 128 << 20)
         try Task.checkCancellation()

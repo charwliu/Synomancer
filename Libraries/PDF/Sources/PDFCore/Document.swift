@@ -4,6 +4,19 @@ import PDFCatalogCore
 import PDFLabelCore
 import PDFObjectStore
 
+public struct PDFDocumentWriteOption: RawRepresentable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+
+    public static let burnInAnnotationsOption = Self(rawValue: "PDFDocumentBurnInAnnotationsOption")
+    public static let ownerPasswordOption = Self(rawValue: "PDFDocumentOwnerPasswordOption")
+    public static let userPasswordOption = Self(rawValue: "PDFDocumentUserPasswordOption")
+    public static let accessPermissionsOption = Self(rawValue: "PDFDocumentAccessPermissionsOption")
+    public static let saveTextFromOCROption = Self(rawValue: "PDFDocumentSaveTextFromOCROption")
+    public static let saveImagesAsJPEGOption = Self(rawValue: "PDFDocumentSaveImagesAsJPEGOption")
+    public static let optimizeImagesForScreenOption = Self(rawValue: "PDFDocumentOptimizeImagesForScreenOption")
+}
+
 /// Synchronous PDF client for one isolation domain. Public indices are zero-based,
 /// text ranges use UTF-16 and geometry is in unrotated PDF user space.
 public final class PDFDocument {
@@ -428,6 +441,34 @@ public final class PDFDocument {
 
     public func dataRepresentation() -> Data? { try? serialized() }
 
+    /// Burn-in is a visual export. Earlier revisions can still contain editable
+    /// annotations and original text. Use redaction to remove sensitive content.
+    public func dataRepresentation(options: [AnyHashable: Any]) -> Data? {
+        var burn: Bool?
+        for (key, value) in options {
+            let raw = (key.base as? PDFDocumentWriteOption)?.rawValue ?? key.base as? String
+            guard let raw, let flag = value as? NSNumber, flag == 0 || flag == 1 else { return nil }
+            switch PDFDocumentWriteOption(rawValue: raw) {
+            case .burnInAnnotationsOption:
+                guard burn == nil else { return nil }
+                burn = flag.boolValue
+            case .saveTextFromOCROption, .saveImagesAsJPEGOption, .optimizeImagesForScreenOption:
+                guard !flag.boolValue else { return nil }
+            default:
+                // Never silently write an unprotected copy or ignore an unknown option.
+                return nil
+            }
+        }
+        guard burn == true else { return dataRepresentation() }
+        guard allowsDocumentChanges else { return nil }
+        do {
+            let bytes = try serialized()
+            let document = try PDFEditingDocument.open(bytes)
+            return try drawingSource(bytes, document: document, pages: 1...document.numberOfPages,
+                                     printing: false, displayZoom: 1, burnIn: true) ?? bytes
+        } catch { return nil }
+    }
+
     public func serialized() throws -> Data {
         guard !empty else { throw PDFUnsupported("empty document") }
         var edits = [PDFEdit]()
@@ -447,9 +488,20 @@ public final class PDFDocument {
     }
 
     @discardableResult public func write(to url: URL) -> Bool {
-        guard url.isFileURL else { return false }
+        write(to: url, withOptions: nil)
+    }
+
+    @discardableResult public func write(toFile path: String) -> Bool {
+        write(toFile: path, withOptions: nil)
+    }
+
+    @discardableResult public func write(toFile path: String, withOptions options: [PDFDocumentWriteOption: Any]?) -> Bool {
+        write(to: URL(fileURLWithPath: path), withOptions: options)
+    }
+
+    @discardableResult public func write(to url: URL, withOptions options: [PDFDocumentWriteOption: Any]?) -> Bool {
+        guard url.isFileURL, !Task.isCancelled, let data = dataRepresentation(options: options ?? [:]) else { return false }
         do {
-            let data = try serialized()
             try Task.checkCancellation()
             try data.write(to: url, options: .atomic)
             return true

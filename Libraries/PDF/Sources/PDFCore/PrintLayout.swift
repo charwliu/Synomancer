@@ -102,7 +102,7 @@ func resolvedQuartzPage(_ page: CGPDFPage, annotations: AnnotationMode,
 }
 
 func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<Int>, printing: Bool,
-                   displayZoom: CGFloat? = nil) throws -> Data? {
+                   displayZoom: CGFloat? = nil, burnIn: Bool = false) throws -> Data? {
     let defaults = document.catalog.flatMap { dict($0, "AcroForm") }
     var store: PDFObjectStore?
     for n in pages {
@@ -126,7 +126,7 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
                                                             layers: layers, viewport: viewport) else { continue }
             visible.append((i, appearance))
         }
-        if visible.isEmpty && !printing { continue }
+        if visible.isEmpty && !printing && !burnIn { continue }
         if store == nil { store = try PDFObjectStore(bytes) }
         guard let store, store.pages.count == document.numberOfPages else { throw PDFUnsupported("print pages") }
         let ref = store.pages[n - 1]
@@ -138,27 +138,98 @@ func drawingSource(_ bytes: Data, document: CGPDFDocument, pages: ClosedRange<In
             switch appearance {
             case .generated(let drawing, let transform):
                 forms.append((try drawing.write(to: store), transform))
-            case .form(_, let state, let transform):
+            case .form(let stream, let state, let transform):
                 let fields = try store.dictionary(items[i])
                 let ap = try store.dictionary(require(fields["AP"]))
                 var normal = try require(ap["N"])
                 if let key = state { normal = try require(store.dictionary(normal)[key]) }
                 let form = try require(normal.reference)
                 guard try store.dictionary(normal)["Subtype"]?.name == "Form" else { throw PDFUnsupported("print form") }
-                forms.append((form, transform))
+                if burnIn, fields["Subtype"]?.name == "Stamp" {
+                    forms.append((try stampForExport(form, stream: stream, store: store), transform))
+                } else {
+                    forms.append((form, transform))
+                }
             }
         }
         var patch = ["Annots": Data("[]".utf8)]
         if !forms.isEmpty {
-            try flatten(forms, page: page, store: store, patch: &patch)
+            try flatten(forms, page: page, store: store, patch: &patch, burnIn: burnIn)
         }
         try store.replace(ref, with: PDFObjectStore.encode(page, replacing: patch))
+    }
+    if burnIn, defaults != nil {
+        // The exported copy must not keep a live form tree pointing at the
+        // widgets just removed from its pages.
+        guard pages == 1...document.numberOfPages else { throw PDFUnsupported("partial form export") }
+        if store == nil { store = try PDFObjectStore(bytes) }
+        guard let store, let root = store.catalogReference,
+              var catalog = try store.object(root).dictionary else { throw PDFUnsupported("form catalog") }
+        catalog.removeValue(forKey: "AcroForm")
+        try store.replace(root, with: PDFObjectStore.encode(catalog, replacing: [:]))
     }
     return try store?.export()
 }
 
+// Stamp previews skip an unresolved background pattern but retain the outline
+// and lettering. Once placed in page content the Form must be self-contained.
+// Give only the exported copy an empty colored tile for that missing paint.
+private func stampForExport(_ ref: PDFObjectReference, stream: Stream,
+                            store: PDFObjectStore) throws -> PDFObjectReference {
+    let value = try store.object(ref)
+    let fields = try require(value.dictionary)
+    let resources = try fields["Resources"].map(store.dictionary) ?? [:]
+    let patterns = try resources["Pattern"].map(store.dictionary) ?? [:]
+    let data = try decoded(stream)
+    let missing = try data.withUnsafeBytes { bytes -> Set<String> in
+        var lexer = Lexer(data: bytes)
+        var names = Set<String>()
+        var last: String?
+        var pattern = false
+        var stack = [Bool]()
+        while let token = try lexer.next() {
+            defer { if case .op = token { last = nil } }
+            switch token {
+            case .name(let key): last = key
+            case .op("BI"): return names // Never scan inline image bytes as operators.
+            case .op("q"):
+                guard stack.count < 256 else { throw PDFUnsupported("stamp graphics state") }
+                stack.append(pattern)
+            case .op("Q"): pattern = stack.popLast() ?? false
+            case .op("g"), .op("rg"), .op("k"): pattern = false
+            case .op("cs"): pattern = last == "Pattern"
+            case .op("scn"):
+                if pattern, let key = last, patterns[key] == nil { names.insert(key) }
+                guard names.count <= 64 else { throw PDFUnsupported("stamp patterns") }
+            default: last = nil
+            }
+        }
+        return names
+    }
+    guard !missing.isEmpty else { return ref }
+    let tile = try store.allocate()
+    let body = """
+        << /Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 1024 1024]
+           /XStep 1024 /YStep 1024 /Resources <<>> /Length 4 >>
+        stream
+        q Q
+        endstream
+        """
+    try store.replace(tile, with: Data(body.utf8))
+    let additions = Dictionary(uniqueKeysWithValues: missing.map { ($0, Data(tile.token.utf8)) })
+    let table = try PDFObjectStore.encode(patterns, replacing: additions)
+    let local = try PDFObjectStore.encode(resources, replacing: ["Pattern": table])
+    var copy = try PDFObjectStore.encode(fields, replacing: ["Resources": local])
+    copy.append(Data("\nstream\n".utf8))
+    copy.append(try require(store.encodedStream(ref, value: value)))
+    copy.append(Data("\nendstream".utf8))
+    let result = try store.allocate()
+    try store.replace(result, with: copy)
+    return result
+}
+
 private func flatten(_ forms: [(PDFObjectReference, CGAffineTransform)], page: PDFDictionary,
-                     store: PDFObjectStore, patch: inout [String: Data]) throws {
+                     store: PDFObjectStore, patch: inout [String: Data], burnIn: Bool) throws {
     var ancestor = page
     var depth = 0
     while ancestor["Resources"] == nil, let parent = ancestor["Parent"] {
@@ -175,7 +246,13 @@ private func flatten(_ forms: [(PDFObjectReference, CGAffineTransform)], page: P
         repeat { serial += 1 } while objects["PrintForm\(serial)"] != nil
         let key = "PrintForm\(serial)"
         added[key] = Data(ref.token.utf8)
-        let matrix = try [t.a, t.b, t.c, t.d, t.tx, t.ty].map(numberString).joined(separator: " ")
+        // Rounding a near-unit scale to six places moves the far edge of a
+        // large appearance enough to change antialiasing after reopening.
+        let matrix = try [t.a, t.b, t.c, t.d, t.tx, t.ty].map { value in
+            guard burnIn else { return try numberString(value) }
+            guard value.isFinite, abs(value) < 1e7 else { throw PDFUnsupported("appearance transform") }
+            return String(format: "%.12f", Double(value))
+        }.joined(separator: " ")
         drawing += "q \(matrix) cm /\(key) Do Q\n"
     }
     let updated = try PDFObjectStore.encode(objects, replacing: added)

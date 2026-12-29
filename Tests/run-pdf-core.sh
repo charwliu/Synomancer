@@ -43,6 +43,8 @@ qpdf --check "$work/insert.pdf"
 "$bin" "$work/hybrid.pdf" --hybrid --verify
 qpdf --check "$work/hybrid.source.pdf"
 qpdf --check "$work/hybrid.pdf"
+"$bin" "$work/burn.pdf" --write-options
+qpdf --check "$work/burn.pdf"
 "$bin" "$work/attributes.pdf" --attributes
 "$bin" "$work/attributes.pdf" --attributes --verify
 qpdf --check "$work/attributes.pdf"

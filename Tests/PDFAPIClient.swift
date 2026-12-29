@@ -11,7 +11,8 @@ import PDFCore
 
 // Keep all calls below identical for the system and independent clients.
 @main struct PDFAPIClient {
-    static func fixture(rotation: Int = 90, entries: String = "", xmp: String? = nil, flateLayers: Int? = nil) -> Data {
+    static func fixture(rotation: Int = 90, entries: String = "", xmp: String? = nil, flateLayers: Int? = nil,
+                        stamp: String? = nil) -> Data {
         let text = "0 0 5 5 re f 30 27 8 8 re f BT /F 13 Tf 30 90 Td (Alpha beta) Tj 0 -26 Td (Gamma) Tj ET"
         let other = "BT /F 13 Tf 30 90 Td (Delta) Tj ET"
         var objects = [
@@ -23,6 +24,9 @@ import PDFCore
             "<< /Length \(text.utf8.count) >>\nstream\n\(text)\nendstream",
             "<< /Length \(other.utf8.count) >>\nstream\n\(other)\nendstream"
         ]
+        if let stamp {
+            objects.append("<< /Subtype /Form /BBox [0 0 40 40] /Resources <<>> /Length \(stamp.utf8.count) >>\nstream\n\(stamp)\nendstream")
+        }
         var metadata: Data?
         if let xmp {
             objects[0] = "<< /Type /Catalog /Pages 2 0 R /Metadata 8 0 R >>"
@@ -891,6 +895,73 @@ import PDFCore
         precondition(page.annotations.count == 1 && page.annotations.first?.contents == "Revised")
     }
 
+    static func checkWriteOptions(_ output: URL, verify: Bool) {
+        if !verify {
+            let doc = PDFDocument(data: fixture())!
+            let page = doc.page(at: 0)!
+            let mark = PDFAnnotation(bounds: CGRect(x: 115, y: 40, width: 38, height: 33),
+                                     forType: .square, withProperties: nil)
+            mark.color = .red
+            mark.interiorColor = .red
+            page.addAnnotation(mark)
+            let options: [PDFDocumentWriteOption: Any] = [.burnInAnnotationsOption: true]
+            let flat = PDFDocument(data: doc.dataRepresentation(options: options)!)!
+            precondition(flat.page(at: 0)!.annotations.isEmpty)
+            precondition(doc.write(toFile: output.path))
+            precondition(PDFDocument(url: output)!.page(at: 0)!.annotations.count == 1)
+            precondition(doc.write(toFile: output.path, withOptions: options))
+            precondition(PDFDocument(url: output)!.page(at: 0)!.annotations.isEmpty)
+            precondition(doc.write(to: output, withOptions: options))
+            precondition(page.annotations.first === mark)
+            #if !REFERENCE_PDFKIT
+            let saved = try! Data(contentsOf: output)
+            precondition(!doc.write(to: output, withOptions: [.ownerPasswordOption: "test"]))
+            precondition(!doc.write(to: output, withOptions: [.accessPermissionsOption: 0]))
+            precondition(!doc.write(to: output, withOptions: [.burnInAnnotationsOption: "yes"]))
+            precondition(!doc.write(to: output, withOptions: [.saveImagesAsJPEGOption: true]))
+            precondition((try! Data(contentsOf: output)) == saved)
+            let disabled = doc.dataRepresentation(options: ["PDFDocumentBurnInAnnotationsOption": false])!
+            precondition(PDFDocument(data: disabled)!.page(at: 0)!.annotations.count == 1)
+            let hidden = PDFDocument(data: fixture(entries: "/Annots [<< /Subtype /Square /F 2 /Rect [15 20 35 40] >>]"))!
+            let hiddenCopy = PDFDocument(data: hidden.dataRepresentation(options: options)!)!
+            precondition(hiddenCopy.page(at: 0)!.annotations.isEmpty)
+            let stamp = PDFDocument(data: fixture(entries:
+                "/Annots [<< /Subtype /Stamp /Rect [110 40 150 80] /AP << /N 8 0 R >> >>]",
+                stamp: "/Pattern cs q 0 g Q /P1 scn 0 0 40 40 re f 1 0 0 rg 5 5 30 30 re f"))!
+            let stampData = stamp.dataRepresentation(options: options)!
+            let stamped = PDFDocument(data: stampData)!
+            precondition(stamped.page(at: 0)!.annotations.isEmpty)
+            precondition(stampData.range(of: Data("/PatternType 1".utf8)) != nil)
+            let field = PDFAnnotation(bounds: CGRect(x: 30, y: 24, width: 80, height: 22),
+                                      forType: .widget, withProperties: nil)
+            field.widgetFieldType = .text
+            field.fieldName = "Name"
+            field.widgetStringValue = "Ada"
+            doc.page(at: 1)!.addAnnotation(field)
+            let form = PDFDocument(data: doc.dataRepresentation(options: options)!)!
+            var fields: CGPDFDictionaryRef?
+            precondition(!CGPDFDictionaryGetDictionary(form.documentRef!.catalog!, "AcroForm", &fields))
+            precondition(form.page(at: 1)!.annotations.isEmpty)
+            #if METAL_PDF_CLIENT
+            precondition(pixels(stamped.page(at: 0)!) == pixels(stamp.page(at: 0)!))
+            precondition(pixels(stamped.page(at: 0)!) != pixels(hiddenCopy.page(at: 0)!))
+            precondition(pixels(form.page(at: 1)!) == pixels(doc.page(at: 1)!))
+            precondition(pixels(form.page(at: 1)!) != pixels(flat.page(at: 1)!))
+            precondition(pixels(flat.page(at: 0)!) == pixels(page))
+            #endif
+            #endif
+        }
+        let reopened = PDFDocument(url: output)!
+        let page = reopened.page(at: 0)!
+        precondition(reopened.pageCount == 2 && page.annotations.isEmpty)
+        precondition(page.string?.contains("Alpha") == true)
+        #if REFERENCE_PDFKIT || METAL_PDF_CLIENT
+        let data = pixels(page)
+        let red = stride(from: 0, to: data.count, by: 4).filter { data[$0] > 220 && data[$0 + 1] < 40 }
+        precondition(red.count > 800)
+        #endif
+    }
+
     static func main() {
         #if METAL_PDF_CLIENT
         PDFMetalDocument.installPageDrawing()
@@ -899,6 +970,10 @@ import PDFCore
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--write-options") {
+            checkWriteOptions(output, verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--hybrid") {
             try! checkHybrid(output, verify: args.contains("--verify"))
             return

@@ -358,6 +358,8 @@ import PDF
 
 [增量写入器](Sources/PDFObjectStore/ObjectStore.swift) 根据最后一次 `startxref` 实际指向的表或流选择追加格式。线性化文件的首页目录可向后指向主目录，需核对首对象位置、文件长度和主目录偏移，并保留循环检查。Flate 交叉引用流支持单通道 8 位 PNG 预测器和五种逐行滤波。
 
+[带选项保存](Sources/PDFCore/Document.swift) 提供 `dataRepresentation(options:)`、`write(to:withOptions:)` 和 `write(toFile:withOptions:)`。默认保留可编辑批注。`PDFDocumentWriteOption.burnInAnnotationsOption` 为真时，将当前修订在 1× 下可见的批注和表单外观作为矢量 Form 合入页面，清空批注数组并移除表单目录，原文档内存中的批注仍可编辑。隐藏批注和无外观的链接不会变成可交互对象。缺失彩色背景图案的印章在导出副本里使用透明图案，保留边框和文字。该操作保留历史字节，不能用于脱敏。密码、访问权限、启用 OCR 或图像重编码、未知选项或无效值会返回 nil 或 false，已有目标文件保持不变。
+
 用 `PDFDocument()` 创建零页文档，用 `PDFPage()` 创建 612 × 792 点的独立空白页。插入前可以调整页面框、旋转和添加批注。第一张导入页通过页面复制器写入新的目录，不带入来源文件的目录动作和历史修订。移除最后一页会清空内存中的页面树、选区和目录，允许继续插页。空文档没有可保存的 PDF 数据，`write(to:)` 返回 `false` 并保留已有文件。
 
 [PDFDocument.insert(_:at:)](Sources/PDFCore/Document.swift) 接收从零到 `pageCount` 的插入位置。需要具体错误时调用 `try insertPage(_:at:)`。插入仍属于其他文档或本书的页面时，原页保留在原位置，新页独立编辑。若需保留传入页面的对象身份，先用 `page.copy() as! PDFPage` 创建副本，或先从原文档移除该页。副本在插入前可以独立旋转、修改页面框和批注。插入已移除页会重新加载其批注。单页导出会清理指向未导出页的链接，导入时重新分配已有的批注名称，避免与原页尚未保存的批注冲突。无法导出时，`copy()` 仅提供已提交页面的快照，插入会失败。整本合并沿用原有批注名称。

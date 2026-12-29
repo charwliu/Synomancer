@@ -136,6 +136,12 @@ echo "Verified named stamps, comments and escaped names with both readers"
 "$bin/PDFKitReference" "$out/hybrid.pdf" --hybrid --verify
 qpdf --check "$out/hybrid.source.pdf"
 qpdf --check "$out/hybrid.pdf"
+for writer in PDFKitReference PDFAPIClient; do
+    "$bin/$writer" "$out/burn-$writer.pdf" --write-options
+    "$bin/PDFAPIClient" "$out/burn-$writer.pdf" --write-options --verify
+    "$bin/PDFKitReference" "$out/burn-$writer.pdf" --write-options --verify
+    qpdf --check "$out/burn-$writer.pdf"
+done
 "$bin/PDFKitReference" "$out/attributes-system.pdf" --attributes
 "$bin/PDFAPIClient" "$out/attributes-system.pdf" --attributes --verify
 "$bin/PDFAPIClient" "$out/attributes-client.pdf" --attributes
