@@ -616,7 +616,8 @@ extension RasterPlan {
                 output = results[pass.source]
                 try step(&self, [21, Float(distance.x), Float(distance.y), Float(pass.channels.x), Float(pass.channels.y),
                                  transfer(linear), pass.sourceAlpha ? 1 : 0, pass.mapAlpha ? 1 : 0,
-                                 box.x, box.y, box.z, box.w], other: results[pass.map])
+                                 box.x, box.y, box.z, box.w], other: results[pass.map],
+                         preciseOutput: preciseInputs.contains(index))
             case .blend(let i, let blend, let linear, let savedIsFront):
                 guard results.indices.contains(i), blend != .clip else { throw MVGError.unsupportedFeature }
                 let backdrop = savedIsFront ? output : results[i]

@@ -4139,6 +4139,50 @@ extension ComparisonTests {
         }
     }
 
+    func testDisplacementIntermediatePrecision() async throws {
+        // For an integer-aligned solid rectangle, bilinear sampling is
+        // exactly the overlap of the translated pixel with the rectangle.
+        func coverage(_ x: Double, _ y: Double) -> Double {
+            max(0, min(x + 1, 44) - max(x, 20)) * max(0, min(y + 1, 40) - max(y, 16))
+        }
+        for scale in [64, -64, 0] {
+            let arithmetic = scale == 0
+            let consumer = arithmetic
+                ? #"<feComposite in="moved" in2="SourceAlpha" operator="arithmetic" k2="8" k4="-2.75"/>"#
+                : #"<feDisplacementMap in="SourceGraphic" in2="moved" scale="\#(scale)" xChannelSelector="A" yChannelSelector="A"/>"#
+            let drawing = try scene("""
+            <svg width="64" height="56">
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="56" color-interpolation-filters="sRGB">
+                <feFlood flood-color="red" result="control"/>
+                <feDisplacementMap in="SourceGraphic" in2="control" scale="\(arithmetic ? 0.75 : 1.0)"
+                                   xChannelSelector="R" yChannelSelector="G" result="moved"/>
+                \(consumer)
+              </filter>
+              <rect x="20" y="16" width="24" height="24" fill="red" filter="url(#f)"/>
+            </svg>
+            """)
+            let label = arithmetic ? "displaced arithmetic" : "displaced map \(scale)"
+            let bytes = try await compare(drawing, label: label)
+            var peak = [0, 0, 0, 0]
+            for pixel in 0..<(64 * 56) {
+                let x = Double(pixel % 64), y = Double(pixel / 64)
+                let alpha: Double
+                if arithmetic {
+                    alpha = min(1, max(0, 8 * coverage(x + 0.375, y - 0.375) - 2.75))
+                } else {
+                    let delta = Double(scale) * (coverage(x + 0.5, y - 0.5) - 0.5)
+                    alpha = coverage(x + delta, y + delta)
+                }
+                let value = Int((alpha * 255).rounded())
+                for (channel, expected) in [value, 0, 0, value].enumerated() {
+                    peak[channel] = max(peak[channel], abs(Int(bytes[4 * pixel + channel]) - expected))
+                }
+            }
+            print("\(label) RGBA peak \(peak)")
+            XCTAssertEqual(peak, [0, 0, 0, 0], label)
+        }
+    }
+
     func testReducedCheckerDisplacement() async throws {
         // A 48x48 checker of opaque red and transparent 3x3 squares.
         let checker = "iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAAAiElEQVR4nO3PIRIAMQDCwP7/0z1bj0huQGBWhXPPuc/Os1+4LqjyAB6R+A7QrohIXBdUeQCPSHwHaFdEJK4LqjyARyS+A7QrIhLXBVUewCMS3wHaFRGJ64IqD+ARie8A7YqIxHVBlQfwiMR3gHZFROK6oMoDeETiO0C7IiJxXVDlATwi8R2g/QPcTHNErQ3KLAAAAABJRU5ErkJggg=="
