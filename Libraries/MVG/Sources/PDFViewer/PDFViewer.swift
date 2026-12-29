@@ -404,7 +404,7 @@ private struct ViewerScroll: Equatable {
                          noteSize: styles[.note]?.fontSize ?? 12, noteStyle: styles[.note]?.noteStyle ?? 0)
         }
         guard !detailedNote, let (page, item) = model.active,
-              item.kind == "Text" || (item.kind == "FreeText" && model.inlineText) else { return nil }
+              (item.kind == "Text" && (workspace == nil || model.inlineText || !item.supportsEditing)) || (item.kind == "FreeText" && model.inlineText) else { return nil }
         return .init(page: page, bounds: item.bounds, item: item, isNote: item.kind == "Text",
                      color: item.annotationColor ?? .yellow)
     }
@@ -425,7 +425,7 @@ private struct ViewerScroll: Equatable {
     // the inspector, its Update/Close controls own the draft.
     private var movableSelection: Bool {
         guard let item = model.active?.1, item.supportsEditing, floatingTarget == nil,
-              !detailedNote, tool == .scroll || tool == .move else { return false }
+              !detailedNote, tool == .scroll || tool == .move || tool == .select else { return false }
         return !paintDraft.changed && reviewDraft == nil && replyDraft == nil &&
             markupDraft == nil && noteIcon == nil && model.draft == (item.contents ?? "")
     }
@@ -462,7 +462,7 @@ private struct ViewerScroll: Equatable {
                 close: { choose(.scroll) }).accessibilityIdentifier("ReaderPDFAnnotationProperties"))
         }
         if editingProperties {
-            return AnyView(ScrollView { notePanel }.accessibilityIdentifier("ReaderPDFAnnotationProperties"))
+            return AnyView(ScrollView { notePanel }.disabled(model.operation).accessibilityIdentifier("ReaderPDFAnnotationProperties"))
         }
         guard tools != nil, tool.hasProperties || markupTool != nil else { return nil }
         let style = styleBinding(tool)
@@ -1954,7 +1954,7 @@ private struct ViewerScroll: Equatable {
                     model.updateLayerWidth(value, query: query)
                 }
                 .task(id: command) { await restore(command, revision: revision, scroll: scroll) }
-                .highPriorityGesture(selectionGesture(revision), including: tool == .select ? .gesture : .subviews)
+                .highPriorityGesture(selectionGesture(revision), including: tool == .select && model.active == nil && model.inlineEdit.draft == nil ? .all : .subviews)
                 .simultaneousGesture(SpatialTapGesture(count: 2, coordinateSpace: .named(scope)).onEnded { value in
                     guard tool == .select else { return }
                     selectText(revision, from: value.location, to: value.location, commit: true)
@@ -1988,7 +1988,7 @@ private struct ViewerScroll: Equatable {
 
     private func selectText(_ revision: ViewerRevision, from startPoint: CGPoint, to endPoint: CGPoint, commit: Bool) {
         guard model.current?.id == revision.id, revision.reader.allowsCopying, !model.operation,
-              model.active == nil, !model.movingAnnotation, floatingTarget == nil else { return }
+              model.active == nil, model.inlineEdit.draft == nil, !model.movingAnnotation, floatingTarget == nil else { return }
         model.dragTask?.cancel()
         func point(_ p: CGPoint) -> (Int, CGPoint)? {
             guard let (n, r) = frames.first(where: { $0.value.contains(p) }),
@@ -2090,6 +2090,8 @@ private struct ViewerScroll: Equatable {
     }
 
     private struct PaintDraft {
+        var tapered: Bool?
+        var noteFont: (size: Int, style: Int)?
         var stroke: PDFAnnotationStroke?
         var color: PDFInkColor?
         var opacity: Double?
@@ -2097,11 +2099,13 @@ private struct ViewerScroll: Equatable {
         var fillColor: PDFInkColor?
         var fillOpacity: Double?
         var changed: Bool {
-            stroke != nil || color != nil || opacity != nil || fillEnabled != nil || fillColor != nil || fillOpacity != nil
+            tapered != nil || noteFont != nil || stroke != nil || color != nil || opacity != nil || fillEnabled != nil || fillColor != nil || fillOpacity != nil
         }
 
         func apply(to edit: inout PDFEdit, item: PDFReadingAnnotation) {
             edit.annotationStroke = stroke
+            edit.changeTaper = tapered
+            edit.noteFont = noteFont
             edit.annotationColor = color
             edit.annotationOpacity = opacity
             if fillEnabled == false {
@@ -2184,11 +2188,77 @@ private struct ViewerScroll: Equatable {
         return item.supportsEditing || !item.reviewHistory.isEmpty
     }
 
+    private func selectedTool(_ item: PDFReadingAnnotation) -> ViewerTool? {
+        if PDFMarkupStyle(rawValue: item.kind) != nil { return .select }
+        if item.kind == "Text" { return .note }
+        guard let pen = paintDraft.stroke ?? item.annotationStroke else { return nil }
+        switch item.kind {
+        case "Line":
+            if pen.start != .none && pen.end != .none { return .doubleArrow }
+            return pen.start == .none && pen.end == .none ? .line : .arrow
+        case "Square": return pen.cloudIntensity == nil ? .square : .cloud
+        case "Circle": return .ellipse
+        case "PolyLine": return .polyline
+        case "Polygon": return pen.cloudIntensity == nil ? .polygon : .freeformCloud
+        case "Ink": return .ink
+        default: return nil
+        }
+    }
+
+    // Bind the creation controls to a per-selection delta. Editing an old
+    // annotation must not change the presets for the next one.
+    private func selectedControls(_ item: PDFReadingAnnotation, tool: ViewerTool, ink: PDFInkColor) -> some View {
+        let markup = markupDraft ?? PDFMarkupStyle(rawValue: item.kind)
+        let fallback = markup?.defaultColor ?? tool.defaultColor
+        let color = Binding<PDFInkColor?>(get: { paintDraft.color ?? ink }, set: {
+            let next = $0 ?? fallback
+            paintDraft.color = next == ink ? nil : next
+        })
+        let style = Binding<ViewerToolStyle>(get: {
+            let pen = paintDraft.stroke ?? item.annotationStroke
+            var value = ViewerToolStyle()
+            value.width = pen?.width ?? 2
+            value.dash = pen?.dash ?? []
+            value.intensity = pen?.cloudIntensity ?? 2
+            value.opacity = paintDraft.opacity ?? item.annotationOpacity ?? 1
+            value.filled = paintDraft.fillEnabled ?? (item.interiorColor != nil)
+            value.fill = paintDraft.fillColor ?? item.interiorColor ?? .yellow
+            value.fillOpacity = paintDraft.fillOpacity ?? item.interiorOpacity ?? 0.25
+            value.tapered = paintDraft.tapered ?? item.taperedInk
+            value.noteStyle = paintDraft.noteFont?.style ?? item.noteStyle ?? 0
+            value.fontSize = paintDraft.noteFont?.size ?? item.noteSize ?? 12
+            return value
+        }, set: { value in
+            if let original = item.annotationStroke {
+                var pen = paintDraft.stroke ?? original
+                pen.width = value.width
+                pen.dash = value.dash
+                if pen.cloudIntensity != nil { pen.cloudIntensity = value.intensity }
+                paintDraft.stroke = pen == original ? nil : pen
+            }
+            if tool == .ink { paintDraft.tapered = value.tapered == item.taperedInk ? nil : value.tapered }
+            if tool == .note {
+                let same = value.fontSize == (item.noteSize ?? 12) && value.noteStyle == (item.noteStyle ?? 0)
+                paintDraft.noteFont = same ? nil : (value.fontSize, value.noteStyle)
+            }
+            paintDraft.opacity = value.opacity == (item.annotationOpacity ?? 1) ? nil : value.opacity
+            paintDraft.fillEnabled = value.filled == (item.interiorColor != nil) ? nil : value.filled
+            paintDraft.fillColor = value.filled && value.fill != (item.interiorColor ?? .yellow) ? value.fill : nil
+            paintDraft.fillOpacity = value.filled && value.fillOpacity != (item.interiorOpacity ?? 0.25) ? value.fillOpacity : nil
+        })
+        return ViewerToolProperties(tool: tool, choose: choose, style: style, markup: .constant(markup),
+            color: color, tolerance: $eraseTolerance, close: closeNote, editing: true).controls
+    }
+
     private var notePanel: some View {
         @Bindable var model = model
         return VStack(alignment: .leading, spacing: 14) {
             if let (page, item) = model.active {
-                Text(item.kind).font(.headline)
+                if let selected = selectedTool(item) {
+                    Text((markupDraft ?? PDFMarkupStyle(rawValue: item.kind))?.toolTitle ?? selected.title).font(.headline)
+                } else {
+                    Text(item.kind).font(.headline)
+                }
                 if let review = item.review {
                     DisclosureGroup {
                         LazyVStack(alignment: .leading, spacing: 8) {
@@ -2253,23 +2323,30 @@ private struct ViewerScroll: Equatable {
                     }
                 } else if item.supportsEditing, model.current?.canEditPages == true {
                     if let ink = item.annotationColor {
-                        AnnotationColorPicker(title: "Annotation color", initial: ink, draft: $paintDraft.color)
-                        if let opacity = item.annotationOpacity {
+                        let selected = selectedTool(item)
+                        if let selected {
+                            selectedControls(item, tool: selected, ink: ink)
+                        } else {
+                            AnnotationColorPicker(title: "Annotation color", initial: ink, draft: $paintDraft.color)
+                        }
+                        if let opacity = item.annotationOpacity, selected == nil || selected == .select || selected == .note {
                             let original = PDFMarkupStyle(rawValue: item.kind)
                             let value = original.flatMap { markupDraft?.opacity(from: $0, alpha: opacity) } ?? opacity
                             OpacitySlider(title: "Opacity", initial: value, draft: $paintDraft.opacity)
                         }
                         let endpoints = item.kind == "Line" || item.kind == "PolyLine"
                         if let pen = item.annotationStroke {
-                            StrokeControls(initial: pen, endpoints: endpoints,
-                                           allowsCloud: item.kind == "Square" || item.kind == "Polygon", draft: $paintDraft.stroke)
+                            DisclosureGroup("Advanced Line Settings") {
+                                StrokeControls(initial: pen, endpoints: endpoints,
+                                               allowsCloud: item.kind == "Square" || item.kind == "Polygon", draft: $paintDraft.stroke)
+                            }
                         }
                         let pen = paintDraft.stroke ?? item.annotationStroke
                         let fillableEnd = [pen?.start, pen?.end].contains {
                             guard let end = $0 else { return false }
                             return end != .none && end != .openArrow
                         }
-                        if ["Square", "Circle", "Polygon"].contains(item.kind) || item.interiorColor != nil || fillableEnd {
+                        if !["Square", "Circle", "Polygon"].contains(item.kind), item.interiorColor != nil || fillableEnd {
                             let filled = item.interiorColor != nil
                             Toggle("Fill", isOn: Binding(get: { paintDraft.fillEnabled ?? filled }, set: {
                                 paintDraft.fillEnabled = $0 == filled ? nil : $0
@@ -2307,7 +2384,12 @@ private struct ViewerScroll: Equatable {
                         TextField("Reviewer (optional)", text: $reviewer)
                         if reviewer.utf8.count > 512 { Text("Reviewer name is too long").foregroundStyle(.red) }
                     }
-                    TextEditor(text: $model.draft).frame(minHeight: 100)
+                    if item.kind == "Text", workspace != nil {
+                        Button("Open Note") { detailedNote = false; model.inlineText = true }
+                            .disabled(paintDraft.changed || noteIcon != nil || reviewDraft != nil)
+                    } else {
+                        TextEditor(text: $model.draft).frame(minHeight: 100)
+                    }
                     let changed = paintDraft.changed || markupDraft != nil || noteIcon != nil || model.draft != (item.contents ?? "")
                     HStack {
                         Button("Delete", role: .destructive) {
@@ -2329,7 +2411,6 @@ private struct ViewerScroll: Equatable {
                                     state: reviewDraft, author: author.isEmpty ? nil : author)))
                             }
                             model.edit(edits)
-                            closeNote()
                         }.disabled(reviewDraft == nil ? !changed : reviewer.utf8.count > 512)
                     }
                 } else {

@@ -144,7 +144,7 @@ struct ViewerPage: View {
         } else if case .page(let target) = item.link {
             model.navigate(to: target, point: item.destinationPoint)
         } else {
-            model.inlineText = inline && item.kind == "FreeText" && item.supportsEditing && revision.canEditPages
+            model.inlineText = inline && (item.kind == "FreeText" || item.kind == "Text") && item.supportsEditing && revision.canEditPages
             model.draft = item.field?.value ?? item.contents ?? ""
             model.active = (page, item)
         }
@@ -184,7 +184,7 @@ struct ViewerPage: View {
         #if os(iOS)
         let draggable = editable && (selected || tool == .move)
         #else
-        let draggable = editable
+        let draggable = editable && (tool != .select || selected)
         #endif
         let double = TapGesture(count: 2).onEnded { activate(item, inline: true) }
         let single = TapGesture().onEnded { activate(item) }
@@ -195,7 +195,7 @@ struct ViewerPage: View {
             .accessibilityAddTraits(.isButton)
             .accessibilityAction { activate(item) }
         Group {
-            if editable && item.kind == "FreeText" {
+            if editable && (item.kind == "FreeText" || (inlineEnabled && item.kind == "Text")) {
                 target.gesture(double.exclusively(before: single))
             } else {
                 target.gesture(single)
@@ -316,6 +316,14 @@ struct ViewerPage: View {
                 }
             } else if tool == .scroll || tool == .move {
                 annotationTargets
+            } else if inlineEnabled && tool == .select {
+                // Allow taps on existing markup while a drag still selects text.
+                if model.active != nil {
+                    Color.clear.contentShape(Rectangle()).onTapGesture { model.active = nil }
+                }
+                ForEach(annotations.filter { PDFMarkupStyle(rawValue: $0.kind) != nil }) { item in
+                    hitTarget(item)
+                }
             } else if vertexTool {
                 let points = vertices.map { CGPoint(x: $0.x * factor, y: $0.y * factor) }
                 Path { p in

@@ -293,6 +293,7 @@ extension Interpreter {
                                                             layers: layers, viewport: viewport, footprint: { rect in
                 if collectBounds { bounds[i] = rect.applying(geometry.userToPage) }
             }) else { continue }
+            let firstCommand = commands.count
             state = State()
             switch appearance {
             case .form(let stream, _, let transform):
@@ -316,6 +317,10 @@ extension Interpreter {
                 commands.append(.clip(try GraphicsCG.path(CGPath(rect: drawing.rect, transform: &t)), .nonZero))
                 try run(drawing.operations, nil, depth: 1)
                 commands.append(.restore)
+            }
+            if previewingAppearance, name(item, "Subtype") == "Highlight",
+               let points = list(item, "QuadPoints") {
+                joinHighlightRects(from: firstCommand, coordinateCount: CGPDFArrayGetCount(points))
             }
         }
         return bounds

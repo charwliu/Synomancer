@@ -92,7 +92,7 @@ struct GeneratedAppearance {
          choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil,
          markup: PDFMarkupStyle? = nil, ink: PDFInkColor? = nil,
          opacity override: Double? = nil, interior: PDFInteriorEdit? = nil,
-         pen: PDFAnnotationStroke? = nil, shapePoints: [CGPoint]? = nil) throws {
+         pen: PDFAnnotationStroke? = nil, shapePoints: [CGPoint]? = nil, tapered: Bool? = nil) throws {
         let original = try require(name(item, "Subtype"))
         let kind = markup?.rawValue ?? original
         let originalCloud = try PDFAnnotationStroke.cloud(item, kind: kind)
@@ -100,7 +100,7 @@ struct GeneratedAppearance {
         if shapePoints != nil {
             guard pen != nil, PDFInteriorEdit.supported(kind) else { throw PDFUnsupported("shape points") }
         }
-        let repaint = pen != nil || ink != nil || markup != nil || override != nil || interior != nil
+        let repaint = tapered != nil || pen != nil || ink != nil || markup != nil || override != nil || interior != nil
         guard interior == nil || PDFInteriorEdit.supported(kind),
               (!has(item, "AP") || repaint || (kind == "Text" && noteIcon != nil) || choice != nil
                || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
@@ -422,7 +422,7 @@ struct GeneratedAppearance {
                 guard CGPDFArrayGetArray(ink, i, &line) else { throw PDFUnsupported("ink stroke") }
                 var vertices = try points(line, minimum: 1)
                 if vertices.count == 1 { vertices.append(vertices[0]) }
-                if stroke, (try? integer(item, "SynomancerTapered")) == 1 {
+                if stroke, tapered ?? ((try? integer(item, "SynomancerTapered")) == 1) {
                     body += try taperedInkPath(vertices, width: width)
                 } else {
                     body += try path(vertices, closed: false) + (stroke ? "S\n" : "n\n")

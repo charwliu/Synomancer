@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import GraphicsCore
 
 /// Corners are in reading order in the top-left page coordinate system.
 public struct PDFTextQuad: Sendable, Equatable {
@@ -300,10 +301,16 @@ public struct PDFTextFragment: Sendable {
     public let quads: [PDFTextQuad]
 }
 
-// Only presentation and new highlights use bands. Keep individual glyphs
+// Only screen presentation and new highlights use bands. Keep individual glyphs
 // for text extraction, hit testing, redaction and baseline decorations.
 extension PDFTextFragment {
     @_spi(PDFRendering) public var highlightBands: [PDFTextQuad] {
+        PDFTextQuad.bands(quads)
+    }
+}
+
+extension PDFTextQuad {
+    fileprivate static func bands(_ quads: [PDFTextQuad]) -> [PDFTextQuad] {
         var result = [PDFTextQuad]()
         var band = CGRect.null
         var anchor = CGRect.null
@@ -341,5 +348,69 @@ extension PDFTextFragment {
         }
         flush()
         return result
+    }
+}
+
+// Both explicit forms and synthesized highlights have already been transformed
+// into page coordinates. Only replace a matching run of simple filled rectangles.
+// Keep the original paint, clipping, blend groups and annotation footprint.
+extension Interpreter {
+    func joinHighlightRects(from start: Int, coordinateCount: Int) {
+        guard (16...131072).contains(coordinateCount), coordinateCount.isMultiple(of: 8) else { return }
+        let count = coordinateCount / 8
+        var quads = [PDFTextQuad]()
+        var first: Int?
+        var last: Int?
+        var winding: Bool?
+        for index in start..<commands.count {
+            switch commands[index] {
+            case .save, .restore, .clip, .beginTransparency, .endTransparency: continue
+            case .path(let path, let paint):
+                guard paint.stroke == nil, paint.rule == .nonZero, path.count.isMultiple(of: 5),
+                      path.count / 5 <= count - quads.count else { return }
+                if let first, let last, case .path(_, let original) = commands[first] {
+                    guard index == last + 1 else { return }
+                    switch (original.fill, paint.fill) {
+                    case (.solid(let a), .solid(let b)) where a == b: break
+                    case (.color(let a), .color(let b)) where a == b: break
+                    default: return
+                    }
+                } else {
+                    switch paint.fill {
+                    case .solid, .color: first = index
+                    default: return
+                    }
+                }
+                last = index
+                for i in stride(from: 0, to: path.count, by: 5) {
+                    guard case .move(let a) = path[i], case .line(let b) = path[i+1],
+                          case .line(let c) = path[i+2], case .line(let d) = path[i+3],
+                          case .close = path[i+4], abs(a.y - b.y) < 0.01, abs(c.y - d.y) < 0.01,
+                          abs(a.x - d.x) < 0.01, abs(b.x - c.x) < 0.01,
+                          abs(c.x - a.x) > 0.01, abs(c.y - a.y) > 0.01 else { return }
+                    let clockwise = (b.x > a.x) == (c.y > b.y)
+                    if let winding, winding != clockwise { return }
+                    winding = clockwise
+                    let x = min(a.x, c.x), y = min(a.y, c.y)
+                    let right = max(a.x, c.x), bottom = max(a.y, c.y)
+                    quads.append(.init(topLeft: CGPoint(x: x, y: y), topRight: CGPoint(x: right, y: y),
+                                       bottomRight: CGPoint(x: right, y: bottom), bottomLeft: CGPoint(x: x, y: bottom),
+                                       visible: true))
+                }
+            default: return
+            }
+        }
+        guard quads.count == count, let first, let last, case .path(_, let paint) = commands[first] else { return }
+        let bands = PDFTextQuad.bands(quads)
+        guard bands.count < count else { return }
+        var path = [PathElement2D]()
+        for band in bands {
+            for (i, point) in band.points.enumerated() {
+                let p = Point2D(x: point.x, y: point.y)
+                path.append(i == 0 ? .move(p) : .line(p))
+            }
+            path.append(.close)
+        }
+        commands.replaceSubrange(first...last, with: [.path(path, paint)])
     }
 }

@@ -140,6 +140,7 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let annotationStroke: PDFAnnotationStroke?
     @_spi(PDFRendering) public let textFrame: CGRect?
     @_spi(PDFRendering) public let textStyle: PDFTextBoxStyle?
+    @_spi(PDFRendering) public let taperedInk: Bool
     @_spi(PDFRendering) public let signaturePaths: [[CGPoint]]
     @_spi(PDFRendering) public let stampName: String?
     @_spi(PDFRendering) public let stampRotation: Int?
@@ -413,6 +414,7 @@ extension PDFReadingDocument {
                     id: index, kind: kind,
                     annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke,
                     textFrame: styled?.0, textStyle: styled?.1,
+                    taperedInk: kind == "Ink" && (try? integer(annotation, "SynomancerTapered")) == 1,
                     signaturePaths: (try? signaturePaths()) ?? [],
                     stampName: kind == "Stamp" ? name(annotation, "Name") :
                         (signatureInk ? "Signature" : nil),

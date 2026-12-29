@@ -54,6 +54,7 @@ struct ViewerToolProperties: View {
     @Binding var color: PDFInkColor?
     @Binding var tolerance: CGFloat
     let close: () -> Void
+    var editing = false
 
     private var initial: PDFInkColor { markup?.defaultColor ?? tool.defaultColor }
     private var tint: Color {
@@ -150,12 +151,14 @@ struct ViewerToolProperties: View {
         let cloud = tool == .cloud || tool == .freeformCloud
         let choices: [ViewerTool] = cloud ? [.cloud, .freeformCloud] :
             [.square, .ellipse, .line, .arrow, .doubleArrow, .polyline, .polygon]
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 36))]) {
-            ForEach(choices, id: \.self) { item in
-                Button { choose(item) } label: {
-                    Image(systemName: item.rawValue).frame(width: 34, height: 32)
-                        .background(item == tool ? Color.accentColor.opacity(0.18) : .clear, in: .rect(cornerRadius: 6))
-                }.buttonStyle(.plain).help(item.title).accessibilityLabel(item.title)
+        if !editing {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 36))]) {
+                ForEach(choices, id: \.self) { item in
+                    Button { choose(item) } label: {
+                        Image(systemName: item.rawValue).frame(width: 34, height: 32)
+                            .background(item == tool ? Color.accentColor.opacity(0.18) : .clear, in: .rect(cornerRadius: 6))
+                    }.buttonStyle(.plain).help(item.title).accessibilityLabel(item.title)
+                }
             }
         }
         if cloud {
@@ -163,6 +166,9 @@ struct ViewerToolProperties: View {
             Slider(value: $style.intensity, in: 0...2, step: 0.1)
         } else {
             Picker("Line style", selection: $style.dash) {
+                if !style.dash.isEmpty && style.dash != [6, 3] && style.dash != [0.1, 3] {
+                    Text("Original pattern").tag(style.dash)
+                }
                 Text("Solid").tag([CGFloat]())
                 Text("Dashed").tag([CGFloat(6), 3])
                 Text("Dotted").tag([CGFloat(0.1), 3])
@@ -259,39 +265,45 @@ struct ViewerToolProperties: View {
                     Button("Close Properties", systemImage: "xmark", action: close)
                         .labelStyle(.iconOnly).buttonStyle(.borderless)
                 }
-                if tool == .eraser {
-                    eraserProperties
-                } else if tool == .ink {
-                    penProperties
-                } else {
-                    preview.frame(maxWidth: .infinity, minHeight: 85)
-                        .background(.white, in: .rect(cornerRadius: 8))
-                    palette
-                    if markup == .underline || markup == .squiggly {
-                        Picker("Style", selection: $markup) {
-                            Text("Underline").tag(Optional(PDFMarkupStyle.underline))
-                            Text("Squiggly").tag(Optional(PDFMarkupStyle.squiggly))
-                        }.pickerStyle(.segmented)
-                    } else if tool == .freeText || tool == .callout {
-                        Stepper("Size \(style.fontSize) pt", value: $style.fontSize, in: 4...144)
-                        Picker("Rotation", selection: $style.rotation) {
-                            ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
-                        }.pickerStyle(.segmented)
-                        Toggle("Yellow background", isOn: $style.highlight)
-                    } else if tool == .note {
-                        Picker("Font Style", selection: $style.noteStyle) {
-                            Text("Regular").tag(0)
-                            Text("Medium").tag(1)
-                            Text("Bold").tag(2)
-                            Text("Italic").tag(3)
-                        }
-                        Stepper("Size  \(style.fontSize) pt", value: $style.fontSize, in: 6...48)
-                    } else if markup == nil {
-                        shapeSettings
-                        lineWidth
-                    }
-                }
+                controls
             }.padding(14)
+        }
+    }
+
+    @ViewBuilder var controls: some View {
+        if tool == .eraser {
+            eraserProperties
+        } else if tool == .ink {
+            penProperties
+        } else {
+            preview.frame(maxWidth: .infinity, minHeight: 85)
+                .background(.white, in: .rect(cornerRadius: 8))
+            palette
+            if editing, markup != nil {
+                EmptyView()
+            } else if markup == .underline || markup == .squiggly {
+                Picker("Style", selection: $markup) {
+                    Text("Underline").tag(Optional(PDFMarkupStyle.underline))
+                    Text("Squiggly").tag(Optional(PDFMarkupStyle.squiggly))
+                }.pickerStyle(.segmented)
+            } else if tool == .freeText || tool == .callout {
+                Stepper("Size \(style.fontSize) pt", value: $style.fontSize, in: 4...144)
+                Picker("Rotation", selection: $style.rotation) {
+                    ForEach([0, 90, 180, 270], id: \.self) { Text("\($0)°").tag($0) }
+                }.pickerStyle(.segmented)
+                Toggle("Yellow background", isOn: $style.highlight)
+            } else if tool == .note {
+                Picker("Font Style", selection: $style.noteStyle) {
+                    Text("Regular").tag(0)
+                    Text("Medium").tag(1)
+                    Text("Bold").tag(2)
+                    Text("Italic").tag(3)
+                }
+                Stepper("Size  \(style.fontSize) pt", value: $style.fontSize, in: 6...48)
+            } else if markup == nil {
+                shapeSettings
+                lineWidth
+            }
         }
     }
 }

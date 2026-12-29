@@ -157,6 +157,7 @@ public struct PDFEdit: Sendable {
     @_spi(PDFRendering) public var stampReplacement: PDFPageEdit?
     @_spi(PDFRendering) public var signatureInk = false
     @_spi(PDFRendering) public var taperedInk = false
+    @_spi(PDFRendering) public var changeTaper: Bool?
     @_spi(PDFRendering) public var noteFont: (size: Int, style: Int)?
     var linkPatch = PDFLinkPatch()
     var metadata = AnnotationMetadata()
@@ -1079,7 +1080,17 @@ public actor PDFEditingDocument {
                             }
                             changes["AP"] = try writer.updatedStamp(nativeStamp, text: text)
                         }
-                        if edit.markupStyle != nil || edit.noteIcon != nil || edit.annotationColor != nil
+                        if let font = edit.noteFont {
+                            guard subtype == "Text", (6...48).contains(font.size), (0...3).contains(font.style)
+                            else { throw PDFUnsupported("note font") }
+                            changes["SynomancerNoteSize"] = Data(String(font.size).utf8)
+                            changes["SynomancerNoteStyle"] = Data(String(font.style).utf8)
+                        }
+                        if let tapered = edit.changeTaper {
+                            guard subtype == "Ink" else { throw PDFUnsupported("ink style") }
+                            changes["SynomancerTapered"] = Data((tapered ? "1" : "0").utf8)
+                        }
+                        if edit.markupStyle != nil || edit.noteIcon != nil || edit.annotationColor != nil || edit.changeTaper != nil
                             || edit.annotationOpacity != nil || edit.interior != nil || edit.annotationStroke != nil {
                             var item: Dict?
                             guard visible, PDFInkColor.supportsColor(subtype),
@@ -1098,7 +1109,8 @@ public actor PDFEditingDocument {
                             }
                             let generated = try GeneratedAppearance(item, noteIcon: edit.noteIcon,
                                 markup: edit.markupStyle, ink: edit.annotationColor,
-                                opacity: edit.annotationOpacity, interior: edit.interior, pen: edit.annotationStroke, shapePoints: points)
+                                opacity: edit.annotationOpacity, interior: edit.interior, pen: edit.annotationStroke, shapePoints: points,
+                                tapered: edit.changeTaper)
                             let appearance = try generated.write(to: store)
                             if let pen = edit.annotationStroke {
                                 guard edit.commentTranslation == nil else { throw PDFUnsupported("stroke and move") }
