@@ -802,6 +802,21 @@ content = b" ".join(decoded(path, ref) for ref in page["contents"])
 assert b"<FFFFFFFF00020000000041>" in content and b"<814141>" in content
 print("Verified mixed 1-4 byte CMaps and edited TJ source bytes")
 
+quoted = Path(sys.argv[1]) / "quoted-edits.pdf"
+control = Path(sys.argv[1]) / "quoted-control.pdf"
+doc = json.loads(subprocess.check_output(["qpdf", "--json", str(quoted)]))
+content = b" ".join(decoded(quoted, ref) for ref in doc["pages"][0]["contents"])
+assert b"1.23456789 Tw" in content and b".23456789 Tc" in content and content.count(b"T*") == 2, content
+if shutil.which("pdftotext"):
+    def quote_text(path):
+        return b"".join(subprocess.check_output(["pdftotext", str(path), "-"]).split())
+    assert quote_text(quoted) == quote_text(control) == b"TopBATailDCEFLast"
+if shutil.which("pdftoppm"):
+    def quote_pixels(path):
+        return subprocess.check_output(["pdftoppm", "-singlefile", "-cropbox", "-scale-to", "320", str(path)])
+    assert quote_pixels(quoted) == quote_pixels(control)
+print("Verified edited PDF quote operators against explicit line and spacing commands")
+
 for stem, expected, mirrors in (("neighbors", "AEC😀", 3), ("neighbors-again", "DBC😀", 2), ("short", "AB", 1)):
     path = Path(sys.argv[1]) / f"wide-{stem}.pdf"
     doc = json.loads(subprocess.check_output(["qpdf", "--json", str(path)]))

@@ -2042,6 +2042,18 @@ final class ProgramTests: XCTestCase {
         let flattened = await editor.data
         XCTAssertEqual(try program(flattened).glyphs.map { $0.id.value }, [38, 36])
         XCTAssertLessThan(flattened.count - inherited.count, 8192)
+        let quoted = sample("/Identity-V", "44 62 Td 15 TL <0024> Tj 1 .25 <0025> \" <0026> Tj <0024> '", geometry: metrics)
+        let movable = try PDFEditingDocument(data: quoted)
+        let objects = try await movable.pageObjects(page: 1)
+        XCTAssertEqual(objects.count, 4)
+        guard objects.count == 4 else { return }
+        try await movable.moveObjects([objects[1]], by: CGSize(width: 4, height: 2))
+        let prior = try program(quoted)
+        let movedQuote = try program(await movable.data)
+        for (i, glyph) in movedQuote.glyphs.enumerated() {
+            XCTAssertEqual(glyph.transform.tx, prior.glyphs[i].transform.tx + (i == 1 ? 4 : 0), accuracy: 0.00001)
+            XCTAssertEqual(glyph.transform.ty, prior.glyphs[i].transform.ty + (i == 1 ? 2 : 0), accuracy: 0.00001)
+        }
         let defaults = try program(sample("/Identity-V", "44 62 Td <00240025> Tj", geometry: ""))
         XCTAssertEqual(defaults.glyphs[0].transform.tx, 33.6, accuracy: 0.00001)
         XCTAssertEqual(defaults.glyphs[0].transform.ty, 15.8, accuracy: 0.00001)
@@ -2830,6 +2842,17 @@ final class ProgramTests: XCTestCase {
         try await reopened.correct(XCTUnwrap(noConflict.first), text: "BB")
         let unwrapped = await reopened.data
         XCTAssertFalse(try program(unwrapped).spans.contains { $0.actualText != nil })
+
+        let quoted = try PDFEditingDocument(data: sample("10 TL <8141> Tj 1 .25 <000041> \" <FFFFFFFF> '"))
+        let quoteRuns = try await quoted.bodyRuns(page: 1)
+        XCTAssertEqual(quoteRuns.map(\.text), ["B", "C", "😀"])
+        try await quoted.correct(XCTUnwrap(quoteRuns.first), text: "A")
+        let wrapped = try await quoted.bodyRuns(page: 1)
+        XCTAssertEqual(wrapped.map(\.text), ["A", "C", "😀"])
+        try await quoted.replaceBodyText([(wrapped[1], "E"), (wrapped[2], "D")])
+        let unquoted = try await quoted.bodyRuns(page: 1)
+        XCTAssertEqual(unquoted.map(\.text), ["A", "E", "D"])
+        XCTAssertEqual(unquoted.map(\.bounds), quoteRuns.map(\.bounds))
 
         let fragments = sample("<41> Tj <8141> Tj % adjacent\n[<000041> 25 <FFFFFFFF>] TJ")
         let fragmented = try PDFEditingDocument(data: fragments)
@@ -7696,6 +7719,67 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(other.map(\.bounds), second.map(\.bounds))
         XCTAssertEqual(try PDFReadingSnapshot(data: saved).text(1).text, "ABC")
         _ = try await PDFMetalDocument(data: saved).render(page: 1, pixels: CGSize(width: 120, height: 160))
+    }
+
+    @MainActor func testQuotedTextEdits() async throws {
+        let stream = """
+            BT /G 7 Tf 14 TL 14 60 Td (Top) Tj (AB)' (Tail) Tj
+            1.23456789 % preserve spacing
+            .23456789 (C D)" (E F) Tj (Last)' ET
+            """
+        let expected = fixture("""
+            BT /G 7 Tf 14 TL 14 60 Td (Top) Tj T* (BA) Tj (Tail) Tj
+            1.23456789 Tw .23456789 Tc T* (D C) Tj (E F) Tj T* (Last) Tj ET
+            """, baseFont: "Helvetica")
+        let original = fixture(stream, baseFont: "Helvetica")
+        let editor = try PDFEditingDocument(data: original)
+        let runs = try await editor.bodyRuns(page: 1)
+        XCTAssertEqual(runs.map(\.text), ["Top", "AB", "Tail", "C D", "E F", "Last"])
+        guard runs.count == 6 else { return }
+        try await editor.correct(runs[3], text: "D C")
+        let revised = try await editor.bodyRuns(page: 1)
+        try await editor.replaceBodyText([(revised[1], "BA")])
+        let saved = await editor.data
+        let actual = try program(saved)
+        let control = try program(expected)
+        XCTAssertEqual(actual.glyphs.map(\.id), control.glyphs.map(\.id))
+        XCTAssertEqual(actual.glyphs.map(\.transform), control.glyphs.map(\.transform))
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 320)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let rendered = try await pixels(saved)
+        let reference = try await pixels(expected)
+        XCTAssertEqual(rendered, reference)
+        let reopened = try PDFEditingDocument(data: saved)
+        let restored = try await reopened.bodyRuns(page: 1)
+        XCTAssertEqual(restored.map(\.bounds), runs.map(\.bounds))
+        let batch = try PDFEditingDocument(data: original)
+        let items = try await batch.bodyRuns(page: 1)
+        try await batch.replaceBodyText([(items[3], ""), (items[1], "XYZ")])
+        let shorter = try await batch.bodyRuns(page: 1)
+        XCTAssertEqual(shorter.map(\.text), ["Top", "XYZ", "Tail", "E F", "Last"])
+        for (i, j) in [(0, 0), (2, 2), (3, 4), (4, 5)] {
+            XCTAssertEqual(shorter[i].bounds.minX, runs[j].bounds.minX, accuracy: 0.0001)
+            XCTAssertEqual(shorter[i].bounds.minY, runs[j].bounds.minY, accuracy: 0.0001)
+        }
+        for angle in [0, 90, 180, 270] {
+            let move = try PDFEditingDocument(data: fixture(stream, rotation: angle, baseFont: "Helvetica"))
+            let objects = try await move.pageObjects(page: 1)
+            XCTAssertEqual(objects.map(\.kind), runs.map { .text($0.text) })
+            guard objects.count == 6 else { return }
+            try await move.moveObjects([objects[1], objects[3]], by: CGSize(width: 2, height: 3))
+            let moved = try await move.pageObjects(page: 1)
+            for i in objects.indices {
+                let box = [1, 3].contains(i) ? objects[i].bounds.offsetBy(dx: 2, dy: 3) : objects[i].bounds
+                XCTAssertEqual(moved[i].bounds.minX, box.minX, accuracy: 0.0001)
+                XCTAssertEqual(moved[i].bounds.minY, box.minY, accuracy: 0.0001)
+            }
+        }
+        if let dir = ProcessInfo.processInfo.environment["PDF_PRINT_OUTPUT"] {
+            try saved.write(to: URL(fileURLWithPath: dir).appendingPathComponent("quoted-edits.pdf"))
+            try expected.write(to: URL(fileURLWithPath: dir).appendingPathComponent("quoted-control.pdf"))
+        }
     }
 
     @MainActor func testBatchBodyEditKeepsKerning() async throws {

@@ -32,6 +32,7 @@ final class MovementIndex {
         let advance: CGFloat
         let rise: CGFloat
         let vertical: VerticalPosition?
+        let quote: QuotedText?
 
         // The TJ displacement is scaled by font size. Six decimals can place
         // an integral device coordinate just below a raster phase boundary.
@@ -73,9 +74,9 @@ final class MovementIndex {
 
     func add(bytes: Range<Int>, glyphs: Range<Int>, matrix: CGAffineTransform, bounds: CGRect,
              kind: PDFPageObject.Kind, advance: CGFloat = 0, rise: CGFloat = 0,
-             vertical: VerticalPosition? = nil) {
+             vertical: VerticalPosition? = nil, quote: QuotedText? = nil) {
         items.append(Item(bytes: bytes, glyphs: glyphs, matrix: matrix, bounds: bounds,
-                          kind: kind, advance: advance, rise: rise, vertical: vertical))
+                          kind: kind, advance: advance, rise: rise, vertical: vertical, quote: quote))
     }
 }
 
@@ -123,8 +124,15 @@ extension PDFEditingDocument {
             }
             let (prefix, suffix) = try item.wrap(offset)
             result.append(index.source[cursor..<item.bytes.lowerBound])
+            item.quote?.appendState(to: &result, source: index.source)
             result.append(contentsOf: prefix.utf8)
-            result.append(index.source[item.bytes])
+            if let quote = item.quote {
+                // Apply the translation after T* so the new line cannot reset it.
+                result.append(index.source[quote.stringStart..<(item.bytes.upperBound - 1)])
+                result.append(contentsOf: " Tj".utf8)
+            } else {
+                result.append(index.source[item.bytes])
+            }
             result.append(contentsOf: suffix.utf8)
             cursor = item.bytes.upperBound
             moved.insert(integersIn: item.glyphs)

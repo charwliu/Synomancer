@@ -258,7 +258,7 @@ final class Interpreter {
         // Marked content does not save the graphics state. Suppress painting
         // and extraction while continuing to execute state and cursor changes.
         var hiddenAt: Int?
-        var mirror: (span: Int, start: Int, ordinal: Int, operand: Operand?)?
+        var mirror: (span: Int, start: Int, ordinal: Int, operand: Operand?, quote: QuotedText?)?
         func move(_ x: Double, _ y: Double) {
             line = line.translatedBy(x: x, y: y)
             text = line
@@ -483,24 +483,16 @@ final class Interpreter {
         func one() throws -> Double { try nums(1)[0] }
         func point(_ v: [Double], _ i: Int) -> CGPoint { CGPoint(x: v[i], y: v[i + 1]).applying(state.ctm) }
         var compatibilityDepth = 0
-        var operandStart = 0
+        var operandStart = 0, firstEnd = 0, secondEnd = 0
         while let token = try lexer.next() {
             guard case .op(let op) = token else {
                 guard args.count < 64 else { throw PDFUnsupported("operand budget") }
                 args.append(token)
+                if args.count == 1 { firstEnd = lexer.i }
+                if args.count == 2 { secondEnd = lexer.i }
                 continue
             }
-            if hiddenAt == nil, depth == 0, let corrections, let font = state.font,
-                state.affectsPage, state.size > 0, state.horizontal != 0, args.count == 1,
-                marked.allSatisfy({ spans[$0.span].actualText == nil }) {
-                if op == "Tj" || op == "TJ" {
-                    corrections.record(args[0], resource: state.fontResource, font: font, bytes: operandStart..<lexer.i, start: glyphCount,
-                                       size: state.size, spacing: state.spacing, word: state.word, horizontal: state.horizontal)
-                }
-            }
-            if let pending = mirror, ordinal == pending.ordinal, args.count == 1, op == "Tj" || op == "TJ" {
-                mirror?.operand = args[0]
-            }
+            var quote: QuotedText?
             let firstGlyph = glyphCount
             let beforeText = text
             let start = operandStart
@@ -677,8 +669,11 @@ final class Interpreter {
                     if op == "\"" {
                         state.word = try args[0].scalar()
                         state.spacing = try args[1].scalar()
+                        quote = QuotedText(stringStart: secondEnd, spacing: (start..<firstEnd, firstEnd..<secondEnd))
+                    } else if op == "'" {
+                        quote = QuotedText(stringStart: start, spacing: nil)
                     }
-                    if op != "Tj" { move(0, -state.leading) }
+                    if quote != nil { move(0, -state.leading) }
                     guard case .bytes = args.last else { throw PDFUnsupported("text string") }
                     try show([args.last!])
                 case "TJ":
@@ -708,7 +703,7 @@ final class Interpreter {
                                 actual = Data(bytes)
                                 if reading, tag == "Span", pairs.count == 2, case .value(1)? = pairs["SynomancerText"],
                                    marked.allSatisfy({ spans[$0.span].actualText == nil }) {
-                                    mirror = (spans.count, start, ordinal, nil)
+                                    mirror = (spans.count, start, ordinal, nil, nil)
                                 }
                             }
                         case .name(let key):
@@ -754,7 +749,8 @@ final class Interpreter {
                             spans[index] = PageSpan(tag: "Span", mcid: nil, actualText: nil, glyphRange: range)
                             if depth == 0, state.affectsPage, state.size > 0, state.horizontal != 0 {
                                 corrections?.record(operand, resource: state.fontResource, font: font,
-                                    bytes: pending.start..<lexer.i, start: range.lowerBound, mirrored: true, size: state.size,
+                                    bytes: pending.start..<lexer.i, start: range.lowerBound,
+                                    quote: pending.quote, mirrored: true, size: state.size,
                                     spacing: state.spacing, word: state.word, horizontal: state.horizontal)
                             }
                         }
@@ -814,7 +810,21 @@ final class Interpreter {
                 let label = op.count <= 4 ? op : "?"
                 throw PDFUnsupported("#\(ordinal) \(label): \(error)")
             }
-            if depth == 0, let movement, op == "Tj" || op == "TJ", state.affectsPage, firstGlyph < glyphCount,
+            let showsText = op == "Tj" || op == "TJ" || quote != nil
+            if showsText, let operand = args.last {
+                if let pending = mirror, ordinal == pending.ordinal + 1 {
+                    mirror?.operand = operand
+                    mirror?.quote = quote
+                }
+                if hiddenAt == nil, depth == 0, let corrections, let font = state.font,
+                   state.affectsPage, state.size > 0, state.horizontal != 0,
+                   marked.allSatisfy({ spans[$0.span].actualText == nil }) {
+                    corrections.record(operand, resource: state.fontResource, font: font, bytes: start..<lexer.i,
+                                       start: firstGlyph, quote: quote, size: state.size, spacing: state.spacing,
+                                       word: state.word, horizontal: state.horizontal)
+                }
+            }
+            if depth == 0, let movement, showsText, state.affectsPage, firstGlyph < glyphCount,
                state.size > 0, state.horizontal != 0 {
                 // Showing text changes only the translation of the text matrix.
                 let range = firstGlyph..<glyphCount
@@ -825,11 +835,11 @@ final class Interpreter {
                     for point in glyph.quad.points { bounds = bounds.union(CGRect(origin: point, size: .zero)) }
                 }
                 let vertical = state.font?.verticalMetrics == nil ? nil
-                    : MovementIndex.VerticalPosition(before: beforeText, after: text, line: line)
+                    : MovementIndex.VerticalPosition(before: quote == nil ? beforeText : line, after: text, line: line)
                 movement.add(bytes: start..<lexer.i, glyphs: range, matrix: text.concatenating(state.ctm),
                              bounds: bounds, kind: .text(label),
                              advance: vertical == nil ? state.size * state.horizontal : state.size,
-                             rise: state.rise, vertical: vertical)
+                             rise: state.rise, vertical: vertical, quote: quote)
             }
             args.removeAll(keepingCapacity: true)
         }

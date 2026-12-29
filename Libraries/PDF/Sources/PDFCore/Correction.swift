@@ -11,6 +11,23 @@ public struct PDFBodyRun: Identifiable, Sendable {
     fileprivate let revision: UUID
 }
 
+/// Both quote operators advance the line before showing their string.
+/// Preserve the original numeric operands, including their full precision.
+struct QuotedText {
+    let stringStart: Int
+    let spacing: (word: Range<Int>, character: Range<Int>)?
+
+    func appendState(to output: inout Data, source: Data) {
+        if let spacing {
+            output.append(source[spacing.word])
+            output.append(contentsOf: " Tw ".utf8)
+            output.append(source[spacing.character])
+            output.append(contentsOf: " Tc".utf8)
+        }
+        output.append(contentsOf: "\nT*\n".utf8)
+    }
+}
+
 /// Only top-level text operators can be changed. A Form may be shared
 /// by other pages and ActualText overrides the meaning of the glyphs.
 final class CorrectionIndex {
@@ -23,6 +40,7 @@ final class CorrectionIndex {
     struct Run {
         let bytes: Range<Int>
         let start: Int
+        let quote: QuotedText?
         let mirrored: Bool
         let resource: FontResource
         let font: PageFont
@@ -39,7 +57,7 @@ final class CorrectionIndex {
     var source = Data()
 
     func record(_ operand: Operand, resource: FontResource, font: PageFont, bytes: Range<Int>, start: Int,
-                mirrored: Bool = false, size: CGFloat, spacing: CGFloat, word: CGFloat, horizontal: CGFloat) {
+                quote: QuotedText?, mirrored: Bool = false, size: CGFloat, spacing: CGFloat, word: CGFloat, horizontal: CGFloat) {
         let items: [Operand]
         if case .array(let parts) = operand { items = parts } else { items = [operand] }
         var codes = [Int]()
@@ -57,7 +75,7 @@ final class CorrectionIndex {
             }
         }
         guard !codes.isEmpty, String(characters).count == codes.count else { return }
-        runs.append(.init(bytes: bytes, start: start, mirrored: mirrored, resource: resource, font: font, operand: operand, codes: codes, characters: characters,
+        runs.append(.init(bytes: bytes, start: start, quote: quote, mirrored: mirrored, resource: resource, font: font, operand: operand, codes: codes, characters: characters,
                           size: size, spacing: spacing, word: word, horizontal: horizontal))
     }
 
@@ -77,6 +95,7 @@ final class CorrectionIndex {
             }
             content.append(source[cursor..<run.bytes.lowerBound])
             if let replacement {
+                run.quote?.appendState(to: &content, source: source)
                 content.append(replacement)
             } else {
                 content.append(contentsOf: run.mirrorStart(String(run.characters)).utf8)
