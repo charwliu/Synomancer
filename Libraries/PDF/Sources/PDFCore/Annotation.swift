@@ -2069,6 +2069,15 @@ extension PDFPage {
         guard annotation.page == nil, annotation.type != "Popup", editingDocument?.allowsCommenting == true else { return }
         _ = annotations
         guard marks != nil else { return }
+        // A temporary detach during a snapshot or undo must keep the authored
+        // object, its appearance resources, reply targets and paint order.
+        if annotation.original != nil, let slot = removed.firstIndex(where: { $0.instance === annotation }) {
+            let entry = removed.remove(at: slot)
+            annotation.original?.index = entry.index
+            restoreAnnotation(annotation)
+            if let panel = annotation.popup { restoreAnnotation(panel) }
+            return
+        }
         annotation.page = self
         annotation.original = nil
         annotation.layerVisible = true
@@ -2079,11 +2088,23 @@ extension PDFPage {
         }
     }
 
+    private func restoreAnnotation(_ annotation: PDFAnnotation) {
+        annotation.page = self
+        if let slot = annotation.original?.index,
+           let next = marks?.firstIndex(where: { ($0.original?.index ?? Int.max) > slot }) {
+            marks?.insert(annotation, at: next)
+        } else {
+            marks?.append(annotation)
+        }
+    }
+
     public func removeAnnotation(_ annotation: PDFAnnotation) {
         guard annotation.page === self, editingDocument?.allowsCommenting == true,
               let i = marks?.firstIndex(where: { $0 === annotation }) else { return }
         if let parent = annotation.popupOwner { parent.popup = nil; return }
-        if let original = annotation.original { removed.append(original.index) }
+        if let original = annotation.original {
+            removed.append(.init(index: original.index, instance: annotation))
+        }
         marks?.remove(at: i)
         if let panel = annotation.popup {
             marks?.removeAll { $0 === panel }
@@ -2104,13 +2125,22 @@ extension PDFPage {
         func surviving(_ i: Int) -> Int? {
             links.contains(i) ? nil : i - links.count(in: 0..<i)
         }
-        removed = removed.compactMap(surviving)
+        removed = removed.compactMap { entry in
+            guard let current = surviving(entry.index) else { return nil }
+            if let mark = entry.instance, mark.original != nil {
+                mark.navigation.remap(indices)
+                if let panel = mark.originalPanel, let slot = panel.original?.index {
+                    panel.original?.index = surviving(slot) ?? slot
+                }
+            }
+            return .init(index: current, instance: entry.instance)
+        }
         marks?.removeAll { mark in
             let prior = mark.original?.index
             let current = prior.flatMap(surviving)
             if mark.type == "Link" {
                 if let target = mark.destination?.page, target.document === document, indices[target.index] == nil {
-                    if let current { removed.append(current) }
+                    if let current { removed.append(.init(index: current)) }
                     mark.page = nil
                     return true
                 }
@@ -2127,7 +2157,7 @@ extension PDFPage {
     }
 
     var protectedResetIndices: Set<Int> {
-        var result = Set(removed)
+        var result = Set(removed.map(\.index))
         for mark in marks ?? [] where mark.type == "Widget" && mark.isReadOnly {
             if let index = mark.original?.index { result.insert(index) }
         }
@@ -2138,7 +2168,7 @@ extension PDFPage {
                  before limit: Int? = nil) throws {
         // A single overlay keeps source slots stable and must not serialize unrelated drafts.
         if only == nil {
-            for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
+            for entry in removed { edits.append(.init(page: index + 1, action: .remove(index: entry.index))) }
         }
         let candidates = only.map { [$0] } ?? (marks ?? []).prefix(limit ?? Int.max)
         for mark in candidates where mark.appearance != mark.originalAppearance {

@@ -6642,6 +6642,70 @@ final class ProgramTests: XCTestCase {
         XCTAssertThrowsError(try cleared.serialized())
     }
 
+    @MainActor func testReattachingImportedAnnotationRestoresSourceSlot() async throws {
+        let source = fixture("", form: "0 0 10 10 re f", annotation: "/Annots [10 0 R 11 0 R 12 0 R]", extraObjects: [
+            "<< /Subtype /FreeText /Rect [14 18 75 55] /AP << /N 5 0 R >> /NM (root) /Popup 12 0 R >>",
+            "<< /Subtype /Text /Rect [15 20 25 30] /IRT 10 0 R /Contents (Reply) >>",
+            "<< /Subtype /Popup /Rect [35 20 65 50] /Parent 10 0 R /Open true >>"
+        ])
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let root = try XCTUnwrap(page.annotations.first)
+        let panel = try XCTUnwrap(root.popup)
+        let reply = try XCTUnwrap(page.annotations.first { $0.contents == "Reply" })
+        page.removeAnnotation(root)
+        XCTAssertNil(panel.page)
+        XCTAssertTrue(page.annotations.first === reply)
+        page.addAnnotation(root)
+        XCTAssertTrue(page.annotations.first === root)
+        XCTAssertTrue(page.annotations.last === panel)
+        XCTAssertTrue(panel.page === page)
+        XCTAssertEqual(try doc.serialized(), source)
+
+        page.removeAnnotation(reply)
+        page.removeAnnotation(root)
+        root.userName = "Reviewer"
+        page.addAnnotation(reply)
+        page.addAnnotation(root)
+        let saved = try doc.serialized()
+        let entries = try await PDFReadingDocument(data: saved).annotations(1)
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries.last?.replyTo, entries.first?.id)
+        XCTAssertEqual(entries.first?.popupIsOpen, true)
+        let reopened = try XCTUnwrap(PDFDocument(data: saved))
+        let first = try XCTUnwrap(reopened.page(at: 0))
+        XCTAssertEqual(first.annotations.first?.userName, "Reviewer")
+        let list = try XCTUnwrap(PDFCore.list(XCTUnwrap(first.pageRef?.dictionary), "Annots"))
+        var raw: CGPDFDictionaryRef?
+        XCTAssertTrue(CGPDFArrayGetDictionary(list, 0, &raw))
+        let fields = try XCTUnwrap(raw)
+        XCTAssertEqual(PDFCore.string(fields, "NM"), "root")
+        let stream = try XCTUnwrap(PDFCore.stream(XCTUnwrap(dict(fields, "AP")), "N"))
+        XCTAssertEqual(try decoded(stream), Data("0 0 10 10 re f".utf8))
+    }
+
+    @MainActor func testReattachingImportedAnnotationAfterLinkPruningAndCopy() throws {
+        let source = fixture("", annotation: "/Annots [12 0 R 13 0 R 14 0 R]", second: "", extraObjects: [
+            "<< /Subtype /Link /Rect [12 20 24 30] /Dest [10 0 R /Fit] >>",
+            "<< /Subtype /Text /Rect [15 20 25 30] /Contents (First) >>",
+            "<< /Subtype /Text /Rect [35 20 45 30] /Contents (Second) >>"
+        ])
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let first = try XCTUnwrap(page.annotations.first { $0.contents == "First" })
+        page.removeAnnotation(first)
+        let snapshot = try XCTUnwrap(PDFDocument(data: doc.serialized()))
+        XCTAssertEqual(snapshot.page(at: 0)?.annotations.map(\.contents), [nil, "Second"])
+        let copy = try XCTUnwrap(doc.copy() as? PDFDocument)
+        try doc.applyPageOrder([0])
+        page.addAnnotation(first)
+        first.contents = "Edited"
+        let saved = try XCTUnwrap(PDFDocument(data: doc.serialized()))
+        XCTAssertEqual(saved.page(at: 0)?.annotations.map(\.contents), ["Edited", "Second"])
+        let separate = try XCTUnwrap(PDFDocument(data: copy.serialized()))
+        XCTAssertEqual(separate.page(at: 0)?.annotations.map(\.contents), [nil, "Second"])
+    }
+
     @MainActor func testSwiftMetadataOnlyKeepsAppearanceAndReplies() async throws {
         let source = fixture("", form: "0 0 10 10 re f", annotation: "/Annots [10 0 R 11 0 R]", extraObjects: [
             "<< /Subtype /FreeText /Rect [14 18 75 55] /AP << /N 5 0 R >> /T (Ada) /NM (first) /M (D:20231115061320+08'00') /CreationDate (D:20200101) /RC (rich) >>",

@@ -148,10 +148,10 @@ extension PDFPage {
             // Removed source entries are absent from the drawing snapshot.
             let slots = marks.prefix(limit ?? marks.count).compactMap { mark -> Int? in
                 guard mark.isHighlighted, mark.visibleForDrawing, let slot = mark.sourceSlot else { return nil }
-                return slot - removed.filter { $0 < slot }.count
+                return slot - removed.lazy.filter { $0.index < slot }.count
             }
             if let limit, let first = marks[limit].sourceSlot {
-                let count = first - removed.filter { $0 < first }.count
+                let count = first - removed.lazy.filter { $0.index < first }.count
                 mode = .prefix(count, pressed: Set(slots))
             } else if !slots.isEmpty {
                 mode = .pressed(Set(slots), only: nil)

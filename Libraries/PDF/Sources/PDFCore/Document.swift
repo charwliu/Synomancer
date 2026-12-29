@@ -284,7 +284,7 @@ public final class PDFDocument: NSObject, NSCopying {
         for (index, page) in pages {
             guard let target = result.page(at: index) else { continue }
             target.displaysAnnotations = page.displaysAnnotations
-            target.removed = page.removed
+            target.removed = page.removed.map { .init(index: $0.index) }
             target.marks = PDFAnnotation.duplicate(page.marks, on: target, from: self, into: result)
         }
         result.loadedOutline = loadedOutline
@@ -902,7 +902,11 @@ open class PDFPage: NSObject, NSCopying {
     fileprivate(set) var index: Int
     var loadingAnnotations = false
     var marks: [PDFAnnotation]?
-    var removed = [Int]()
+    struct RemovedAnnotation {
+        var index: Int
+        weak var instance: PDFAnnotation?
+    }
+    var removed = [RemovedAnnotation]()
 
     fileprivate init(document: PDFDocument, reader: PDFReadingSnapshot, ref: CGPDFPage, index: Int) {
         self.document = document
