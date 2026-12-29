@@ -10490,6 +10490,24 @@ extension ComparisonTests {
         try await checkSpacingPixels(drawing, label: "font relative textLength", rows: [(26, 8, 48), (58, 8, 32), (90, 8, 38)])
     }
 
+    func testPositionFontUnitsPixels() async throws {
+        let drawing = try scene("""
+        <svg width="96" height="96" font-size="20" fill="blue" fill-opacity=".5">
+          <defs>
+            <font horiz-adv-x="500"><font-face font-family="Boxes" units-per-em="1000"/>
+              <glyph unicode="A" d="M0 0V500H300V0Z"/>
+            </font>
+          </defs>
+          <g font-family="Boxes" font-size="40">
+            <text x="1rem" y="calc(1rem + 6px)">AA</text>
+            <text x="8" y="58"><tspan dx="0 1rem">AA</tspan></text>
+            <text x="8" y="70" dx="calc(.5em - .5rem)" dy="1rem">AA</text>
+          </g>
+        </svg>
+        """)
+        try await checkSpacingPixels(drawing, label: "position units", rows: [(26, 20, 40), (58, 8, 48), (90, 18, 38)])
+    }
+
     private func checkSpacingPixels(_ drawing: SVGScene, label: String, rows: [(Int, Int, Int)]) async throws {
         let pixels = try await compare(drawing, label: label)
         // 12 by 20 ink. At 40px the A and space advance 20 and 10.

@@ -936,6 +936,26 @@ final class TextTests: XCTestCase {
         }
     }
 
+    func testPositionFontUnits() throws {
+        let xml = """
+        <svg width="200" height="160" font-size="20">
+          <g font-size="40">
+            <text x="1rem" y="calc(1rem + 6px)">AB</text>
+            <text x="8" y="58"><tspan dx="0 1rem">AB</tspan></text>
+            <text x="8" y="70" dx="calc(.5em - .5rem)" dy="1rem">AB</text>
+            <text x="2ch" y="2cap">A</text>
+          </g>
+        </svg>
+        """
+        let doc = try SVGDocument(data: Data(xml.utf8), source: "a.svg", limits: SVGLimits())
+        let drawing = try doc.scene(text: NativeVerticalText())
+        let runs = layouts(drawing).flatMap(\.text.runs)
+        let xs: [Double] = runs.flatMap { run in run.glyphs.map { run.runToUser.tx + $0.position.x } }
+        let ys: [Double] = runs.flatMap { run in run.glyphs.map { run.runToUser.ty + $0.position.y } }
+        XCTAssertEqual(xs, [20, 30, 8, 38, 18, 28, 20])
+        XCTAssertEqual(ys, [26, 26, 58, 58, 90, 90, 56])
+    }
+
     func testTextLengthUsesDeclaredRootAndFontMetrics() throws {
         let xml = """
         <svg width="200" height="160" font-size="20">

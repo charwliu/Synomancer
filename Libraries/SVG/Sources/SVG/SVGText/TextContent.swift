@@ -74,7 +74,7 @@ private struct PositionList {
      * @throws SVGError 当属性列表长度超限或数值/长度语法非法时抛出。
      */
     init(_ node: Element, user: Size2D, start: Int,
-         fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws {
+         resolve: (String, String, Double) throws -> Double?) throws {
         func lengths(_ key: String, _ basis: Double) throws -> [Double] {
             guard let raw = node.attributes[key] else { return [] }
             // Only top-level separators start a new character position.
@@ -88,8 +88,8 @@ private struct PositionList {
                     result.append(number)
                     continue
                 }
-                guard let length = CSSNumeric(String(token), allowsViewportUnits: true) else { return [] }
-                result.append(try length.resolve(in: fontContext(length.fontUnits, basis)))
+                guard let value = try resolve(String(token), key, basis) else { return [] }
+                result.append(value)
             }
             return result
         }
@@ -261,6 +261,17 @@ final class TextContent {
             return try lengths.context(for: units, basis: basis, viewport: viewport,
                                        verticalInlineAxis: verticalInlineAxis)
         }
+        func positionLength(_ raw: String, _ property: String, _ basis: Double) throws -> Double? {
+            guard let expression = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return nil }
+            do {
+                // Root units need the full instance ancestry, including inline styles.
+                if !expression.fontUnits.isDisjoint(with: ["rem", "rlh"]) {
+                    let resolve = builder.styleLengthResolver(id, style: style, user: user, basis: basis, inlineStyles: styles)
+                    return try resolve(raw, property)
+                }
+                return try expression.resolve(in: fontContext(expression.fontUnits, basis))
+            } catch CSSError.invalidEnvironment { return nil }
+        }
         // Each inherited distance can originate on a different group or use
         // instance. Only local declarations use the current span's metrics.
         lazy var outerLength = builder.styleLengthResolver(id, style: style, user: user)
@@ -321,7 +332,7 @@ final class TextContent {
         }
         let alignment = TextBaseline(keyword: style["alignment-baseline"]?.tokens.lowercased())
         let baselineTable = alignment.map { TextBaselineTable(baseline: $0, size: resolved.size) } ?? dominantBaseline
-        lists.append(try PositionList(node, user: user, start: start, fontContext: fontContext))
+        lists.append(try PositionList(node, user: user, start: start, resolve: positionLength))
         defer { lists.removeLast() }
         func append(_ scalar: Unicode.Scalar) throws {
             guard positions.count < min(100_000, builder.document.limits.visits) else { throw SVGError.limitExceeded }
@@ -400,8 +411,9 @@ final class TextContent {
             }
         }
         if resolved.size > 0, start < positions.count,
-           let length = try textLength(node.attributes["textLength"], id: id, style: style, font: font,
-                                       fontContext: fontContext) {
+           let raw = node.attributes["textLength"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           let length = try Double(raw) ?? positionLength(raw, "textLength", font.orientation == .horizontal ? user.width : user.height),
+           length.isFinite, length >= 0 {
             let mode = node.attributes["lengthAdjust"]?.trimmingCharacters(in: .whitespacesAndNewlines)
             lengths.append(TextLengthScope(range: start..<positions.count, length: length,
                                            scalesGlyphs: mode == "spacingAndGlyphs"))
@@ -459,29 +471,6 @@ final class TextContent {
                 positions[index].dy = nil
             }
         }
-    }
-
-    private func textLength(_ raw: String?, id: Int, style: CSSComputedStyle, font: FontRequest,
-                            fontContext: (Set<String>, Double) throws -> CSSLengthContext) throws -> Double? {
-        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines) else { return nil }
-        let length: Double
-        if let number = Double(raw) {
-            length = number
-        } else {
-            guard let expression = CSSNumeric(raw, allowsViewportUnits: true, allowsFontMetrics: true) else { return nil }
-            let basis = font.orientation == .horizontal ? user.width : user.height
-            do {
-                // Root-relative units need the instance ancestry. Other units
-                // share the span's measured metrics with its position lists.
-                if !expression.fontUnits.isDisjoint(with: ["rem", "rlh"]) {
-                    let resolve = builder.styleLengthResolver(id, style: style, user: user, basis: basis, inlineStyles: styles)
-                    length = try resolve(raw, "textLength")
-                } else {
-                    length = try expression.resolve(in: fontContext(expression.fontUnits, basis))
-                }
-            } catch CSSError.invalidEnvironment { return nil }
-        }
-        return length.isFinite && length >= 0 ? length : nil
     }
 }
 

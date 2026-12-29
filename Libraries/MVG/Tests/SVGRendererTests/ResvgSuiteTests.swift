@@ -2469,6 +2469,13 @@ extension ResvgSuiteTests {
                 }
             }
         }
+        if name == "text-text-03-b.svg" {
+            // First glyph of each independently positioned string in the test body.
+            let starts = [0, 5, 11, 15, 24, 36, 63, 97, 129]
+            guard samples.count > 129 else { return XCTFail("Missing positioned text") }
+            XCTAssertEqual(starts.map { samples[$0].x }, [19, 142, 257, 224, 39, 1, 55, 55, 55])
+            XCTAssertEqual(starts.map { samples[$0].y }, [61, 61, 60, 110, 147, 200, 245, 265, 285])
+        }
         if name == "text-text-01-b.svg" {
             let body = samples.filter { $0.size == 8 && $0.y == 30 }
             let count = lengthRows.reduce(0) { $0 + $1.widths.count }
@@ -2616,6 +2623,14 @@ extension ResvgSuiteTests {
         switch name {
         case "text-align-02-b.svg", "text-align-06-b.svg": return try scriptControl(data, name: name)
         case "text-spacing-01-b.svg": return try spacingControl(data)
+        case "text-text-03-b.svg":
+            var xml = String(decoding: data, as: UTF8.self)
+            for (x, y) in [(19, 61), (142, 61), (257, 60), (224, 110), (39, 147), (1, 200),
+                           (55, 245), (55, 265), (55, 285)] {
+                let range = try XCTUnwrap(xml.range(of: #"x="\#(x)" y="\#(y)""#))
+                xml.replaceSubrange(range, with: #"x="calc(\#(x + 16)px - 1rem)" y="calc(1rem + \#(y - 16)px)""#)
+            }
+            return Data(xml.utf8)
         case "text-text-01-b.svg": return try lengthControl(data)
         case "text-path-01-b.svg":
             var xml = String(decoding: data, as: UTF8.self)
