@@ -9169,6 +9169,53 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    func testIndexedSelectionPreservesUTF16GapsAndPartialClusters() throws {
+        let content = """
+        BT /G 10 Tf 16 50 Td
+        /Span << /ActualText <FEFF0065> >> BDC (A) Tj EMC
+        /Span << /ActualText <FEFF0301> >> BDC (B) Tj EMC
+        /Span << /ActualText <FEFFD83DDE00> >> BDC (C) Tj EMC
+        0 -20 Td /Span << /ActualText <FEFF00660069> >> BDC (D) Tj EMC
+        12 0 Td (Z) Tj ET
+        """
+        for rotation in [0, 90, 180, 270] {
+            let doc = try XCTUnwrap(PDFDocument(data: fixture(content, rotation: rotation, baseFont: "Helvetica")))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            let text = try page.readingPage()
+            XCTAssertEqual(text.text, "e\u{301}😀\nfi Z")
+            XCTAssertEqual(page.numberOfCharacters, 9)
+            XCTAssertEqual(text.clusters.map(\.utf16), [0..<2, 2..<4, 5..<7, 8..<9])
+            XCTAssertEqual(text.clusters.map(\.utf8), [0..<3, 3..<7, 8..<10, 11..<12])
+            XCTAssertEqual(text.clusters.first?.quads.count, 2)
+            for gap in [4, 7] {
+                XCTAssertEqual(page.characterBounds(at: gap), .zero)
+                XCTAssertThrowsError(try text.passage(utf16: [gap..<(gap + 1)]))
+            }
+            for offset in [0, 2, 5] {
+                let bounds = page.characterBounds(at: offset)
+                XCTAssertFalse(bounds.isEmpty)
+                XCTAssertEqual(bounds, page.characterBounds(at: offset + 1))
+            }
+            let words = try text.passage(utf16: [0..<2, 2..<4, 5..<6, 6..<7, 8..<9])
+            XCTAssertEqual(words.map(\.text), ["e\u{301}", "😀", "f", "i", "Z"])
+            XCTAssertEqual(words[2].quads.first?.topLeft, words[3].quads.first?.topLeft)
+            XCTAssertThrowsError(try text.passage(utf16: [2..<3]))
+            XCTAssertThrowsError(try text.passage(utf16: [3..<4]))
+            XCTAssertThrowsError(try text.passage(utf16: [0..<3]))
+            let all = try XCTUnwrap(page.selection(for: NSRange(0..<9)))
+            XCTAssertEqual(all.selectionsByLine().map { $0.range(at: 0, on: page) }, [NSRange(0..<4), NSRange(5..<9)])
+            for start in 0..<9 {
+                var box = CGRect.null
+                for end in (start + 1)...9 {
+                    let glyph = page.characterBounds(at: end - 1)
+                    if !glyph.isEmpty { box = box.union(glyph) }
+                    let part = try XCTUnwrap(page.selection(for: NSRange(start..<end)))
+                    XCTAssertEqual(part.bounds(for: page), box.isNull ? .zero : box)
+                }
+            }
+        }
+    }
+
     func testPointSelectionPreservesWholeClustersInBothDirections() throws {
         let firstText = "BT /G 10 Tf 16 45 Td /Span << /ActualText <FEFF00660069> >> BDC (A) Tj EMC ET"
         let lastText = "BT /G 10 Tf 16 35 Td /Span << /ActualText <FEFFD83DDE00> >> BDC (B) Tj EMC ET"

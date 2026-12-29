@@ -53,7 +53,6 @@ extension PDFReadingPage {
         var bounds = CGRect.null
         var previous: PDFTextQuad?
         var offset = 0
-        var utf16Offset = 0
         var start = 0
         func finish() {
             let value = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -71,9 +70,7 @@ extension PDFReadingPage {
             let gap = bytes[offset..<cluster.utf8.lowerBound]
             offset = cluster.utf8.upperBound
             let text = String(decoding: bytes[cluster.utf8], as: UTF8.self)
-            utf16Offset += String(decoding: gap, as: UTF8.self).utf16.count
-            let clusterStart = utf16Offset
-            utf16Offset += text.utf16.count
+            let clusterStart = cluster.utf16.lowerBound
             var box = CGRect.null
             for quad in cluster.quads {
                 for p in quad.points { box = box.union(CGRect(origin: p, size: .zero)) }

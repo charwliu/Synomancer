@@ -939,5 +939,5 @@ open class PDFPage: NSObject, NSCopying {
 
     public func readingPage() throws -> PDFReadingPage { try reader.text(index + 1) }
     public var string: String? { try? readingPage().text }
-    public var numberOfCharacters: Int { string?.utf16.count ?? 0 }
+    public var numberOfCharacters: Int { (try? readingPage().utf16Count) ?? 0 }
 }

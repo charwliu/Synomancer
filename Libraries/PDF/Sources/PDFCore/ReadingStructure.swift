@@ -52,7 +52,7 @@ struct ReadingStructure {
         func runs(in text: String, clusters: [PDFTextCluster], spans: [PageSpan], size: CGSize) throws -> [PDFTaggedRun]? {
             let bytes = Array(text.utf8)
             var active = [Int]()
-            var next = 0, cursor = 0, offset = 0
+            var next = 0
             var pieces = [(rank: Int, run: PDFTaggedRun)]()
             var interrupted = false
             for (index, cluster) in clusters.enumerated() {
@@ -63,11 +63,6 @@ struct ReadingStructure {
                     if spans[next].glyphRange.contains(start) { active.append(next) }
                     next += 1
                 }
-                offset += String(decoding: bytes[cursor..<cluster.utf8.lowerBound], as: UTF8.self).utf16.count
-                let raw = String(decoding: bytes[cluster.utf8], as: UTF8.self)
-                let lower = offset
-                offset += raw.utf16.count
-                cursor = cluster.utf8.upperBound
                 // Never split a ligature, ActualText replacement or combining cluster between owners.
                 guard active.allSatisfy({ spans[$0].glyphRange.upperBound >= cluster.glyphs.upperBound }),
                       next == spans.count || spans[next].glyphRange.lowerBound >= cluster.glyphs.upperBound
@@ -77,16 +72,16 @@ struct ReadingStructure {
                     continue
                 }
                 guard let owner = active.last(where: { spans[$0].mcid != nil }), let item = items[owner] else {
-                    if raw.allSatisfy(\.isWhitespace) { continue }
+                    if String(decoding: bytes[cluster.utf8], as: UTF8.self).allSatisfy(\.isWhitespace) { continue }
                     return nil
                 }
-                var first = lower
+                var first = cluster.utf16.lowerBound
                 if !interrupted, let last = pieces.last, last.rank == item.rank {
                     first = last.run.range.lowerBound
                     pieces.removeLast()
                 }
                 interrupted = false
-                pieces.append((item.rank, PDFTaggedRun(range: first..<offset, paragraph: item.paragraph, rank: item.rank, imageBounds: nil,
+                pieces.append((item.rank, PDFTaggedRun(range: first..<cluster.utf16.upperBound, paragraph: item.paragraph, rank: item.rank, imageBounds: nil,
                                                        alternative: item.alternative)))
             }
             let crop = CGRect(origin: .zero, size: size)

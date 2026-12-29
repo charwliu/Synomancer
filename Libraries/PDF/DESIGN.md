@@ -337,7 +337,7 @@ python3 Tests/audit-pdf-swift-api.py --mac-derived "$MAC_DERIVED" --ipad-derived
 macOS 的 `PDFView.shouldAntiAlias` 默认开启。关闭时，PDFViewer 将当前绘制请求传给 PDFRenderer，MVG 以像素中心单点计算填充、描边与裁切的绕数，文字轮廓直接参与同一遍绘制。保留原图像采样、灰度和透明度，不对合成结果二值化。切换只重绘当前视图，不改变文档、其他视图或独立导出。系统和自研客户端共同检查文字、斜线、半透明矩形、灰色和恢复默认值后的像素。位图字形保留原图中的灰阶。
 
 macOS 的 `PDFView.greekingThreshold` 默认值为 0。普通实色填充文字的设备像素字号小于等于正阈值时，以字形边界和三分之一原色不透明度绘制占位块，保留原字距、变换和文本提取。描边、裁切、挖空组、Type 3 和无轮廓字形仍走原绘制路径。系统对照在同一文档直接绘页时也沿用阈值，PDFCore 将设置限制在当前视图绘制期间，避免影响其他视图和独立输出。测试覆盖 1×、2× 临界值、恢复原图和视图外独立绘页。
-- `readerReplay` 记录 [ReaderPDFReplay](../../Applications/Synomancer/Reader/ReaderPDFReplay.swift) 整份源文件的独立编译结果。脚本在临时副本替换模块导入和限定名，额外引用 `ReaderPDFReplay.self` 以防条件编译跳过正文。本轮 macOS 和 iPad 均通过 Swift 6 类型检查。宿主源码仍由阅读器侧负责迁移，实际应用链接和交互另行验收。
+- `readerReplay` 记录 [ReaderPDFReplay](../../Applications/Synomancer/Reader/ReaderPDFReplay.swift) 整份源文件的独立编译结果。脚本在临时副本额外引用 `ReaderPDFReplay.self` 以防条件编译跳过正文。阅读器迁移提交 `4f0c8d26` 后，macOS 和 iPad 都以原始导入通过 Swift 6 类型检查，结果为 `typechecked unchanged`。实际应用链接和交互另行验收。
 
 | 顺序 | 范围 | 已有证据和下一步 |
 | --- | --- | --- |
@@ -386,6 +386,12 @@ macOS 的 `PDFView.acceptsDraggedFiles` 默认关闭，旧属性 `allowsDragging
 `PDFThumbnailView.pdfView` 弱引用主视图，选中当前物理页并在导航后滚动到该页。默认缩略图为 80 × 100 点。只为可见行或列保留图像，复用主视图已注册的 Metal 驱动和 `PDFPage.thumbnail(of:for:)`。通过 `annotationsChanged(on:)` 更新对应页的缩略图，即使该页当前不在主视口内。更换文档、页序或显示框后重新生成可见项。
 
 macOS 默认单列，`maximumNumberOfColumns = 0` 自动适配可用宽度。可选的 Shift 连选、Command 切换选中和拖动重排沿用页面对象身份。拖动只在允许组装文档时调用 `applyPageOrder`，成功后发送 `.PDFThumbnailViewDocumentEdited`，保存由调用方负责。macOS 对照客户端验证属性、翻页联动，独立侧还模拟点击、多选、拖动、保存重开及非当前页的批注增删。iPad 支持横排、竖排和 `contentInset`，仅做编译验证。
+
+### 选区、字形簇与引用范围
+
+`PDFTextCluster.utf8` 用于阅读引擎，`@_spi(PDFRendering)` 的 `utf16` 对应同一字形簇在 `PDFPage.string` 中的范围。两者都计入前面推断出的空格与换行，分隔符本身没有字形。合并组合附标时同步合并两个范围。使用当前每页 4 MiB 文本和 50,000 个字形上限，把三组下标以 32 位整数存储，对外仍提供 `Range<Int>`。提高上限时须同步检查存储宽度。
+
+`characterBounds(at:)`、`PDFSelection.bounds(for:)`、高亮和引用按有序范围二分定位。连字或 ActualText 的一部分可以单独引用，其区域仍覆盖完整字形。引用两端须落在 Unicode 标量边界，拒绝截断 UTF-16 代理对。四种页面旋转、分段选区和偏移裁切框由 [ProgramTests](../MVG/Tests/PDFProgramTests/ProgramTests.swift) 覆盖。
 
 ### 视图图像采样、阴影与背景
 

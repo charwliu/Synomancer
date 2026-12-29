@@ -147,7 +147,7 @@ public final class PDFSelection: NSObject, NSCopying {
                 previous = part.page
                 source = part.page.string as NSString?
             }
-            guard let source else { return nil }
+            guard let source, NSMaxRange(part.range) <= source.length else { return nil }
             result += source.substring(with: part.range)
         }
         return result
@@ -210,7 +210,7 @@ public final class PDFSelection: NSObject, NSCopying {
             }
             selected.removeAll(keepingCapacity: true)
         }
-        text.visitClusters { span, cluster in
+        text.visitClusters(in: ranges[0].location..<NSMaxRange(ranges[ranges.count - 1])) { span, cluster in
             while index < ranges.count && NSMaxRange(ranges[index]) <= span.location {
                 flush()
                 index += 1
@@ -269,17 +269,10 @@ public final class PDFSelection: NSObject, NSCopying {
 }
 
 extension PDFReadingPage {
-    /// Traverse the UTF-8 cluster index and UTF-16 selection offsets together.
-    fileprivate func visitClusters(_ visit: (NSRange, PDFTextCluster) -> Bool) {
-        let bytes = Array(text.utf8)
-        var position = 0
-        var cursor = 0
-        for cluster in clusters {
-            position += String(decoding: bytes[cursor..<cluster.utf8.lowerBound], as: UTF8.self).utf16.count
-            let length = String(decoding: bytes[cluster.utf8], as: UTF8.self).utf16.count
-            guard visit(NSRange(location: position, length: length), cluster) else { return }
-            position += length
-            cursor = cluster.utf8.upperBound
+    fileprivate func visitClusters(in range: Range<Int>? = nil, _ visit: (NSRange, PDFTextCluster) -> Bool) {
+        let selected = range.map { overlapping($0) { $0.utf16 } } ?? clusters[...]
+        for cluster in selected {
+            guard visit(NSRange(cluster.utf16), cluster) else { return }
         }
     }
 }
@@ -289,10 +282,10 @@ extension PDFPage {
         try readingPage().lines(geometry: reader.geometry(index + 1))
     }
 
-    func forEachCluster(_ visit: (NSRange, CGRect) -> Void) {
+    func forEachCluster(in range: Range<Int>? = nil, _ visit: (NSRange, CGRect) -> Void) {
         guard let page = try? readingPage(), let geometry = try? reader.geometry(index + 1) else { return }
         let inverse = geometry.userToPage.inverted()
-        page.visitClusters { range, cluster in
+        page.visitClusters(in: range) { range, cluster in
             var bounds = CGRect.null
             for quad in cluster.quads {
                 for p in quad.points {
@@ -306,9 +299,7 @@ extension PDFPage {
 
     fileprivate func box(for range: NSRange) -> CGRect {
         var result = CGRect.null
-        forEachCluster { span, box in
-            if NSIntersectionRange(span, range).length > 0 { result = result.union(box) }
-        }
+        forEachCluster(in: range.location..<NSMaxRange(range)) { _, box in result = result.union(box) }
         return result
     }
 

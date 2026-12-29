@@ -150,9 +150,22 @@ extension PageSpan {
 }
 
 public struct PDFTextCluster: Sendable {
-    public let utf8: Range<Int>
-    public let glyphs: Range<Int>
+    // Page interpretation caps glyphs at 50,000 and decoded text at 4 MiB.
+    // Store all three offsets without growing the per-cluster working set.
+    private let bytes, units, records: Range<Int32>
     public let quads: [PDFTextQuad]
+
+    public var utf8: Range<Int> { Int(bytes.lowerBound)..<Int(bytes.upperBound) }
+    public var glyphs: Range<Int> { Int(records.lowerBound)..<Int(records.upperBound) }
+    /// Offsets in PDFPage.string, including gaps inferred between glyphs.
+    @_spi(PDFRendering) public var utf16: Range<Int> { Int(units.lowerBound)..<Int(units.upperBound) }
+
+    fileprivate init(utf8: Range<Int>, utf16: Range<Int>, glyphs: Range<Int>, quads: [PDFTextQuad]) {
+        bytes = Int32(utf8.lowerBound)..<Int32(utf8.upperBound)
+        units = Int32(utf16.lowerBound)..<Int32(utf16.upperBound)
+        records = Int32(glyphs.lowerBound)..<Int32(glyphs.upperBound)
+        self.quads = quads
+    }
 }
 
 /// Placement only, without retaining image streams or decoded pixels.
@@ -251,7 +264,8 @@ public struct PDFReadingPage: Sendable {
             let lower = result.utf8.count
             result += string
             guard result.utf8.count <= 4 << 20 else { throw PDFUnsupported("page text limit") }
-            entries.append(.init(utf8: lower..<result.utf8.count, glyphs: range, quads: records[range].map(\.quad)))
+            entries.append(.init(utf8: lower..<result.utf8.count, utf16: (utf16 - length)..<utf16,
+                                 glyphs: range, quads: records[range].map(\.quad)))
         }
         text = result
         // A base and combining mark can come from separate text shows.
@@ -266,6 +280,7 @@ public struct PDFReadingPage: Sendable {
                 merged.append(
                     .init(
                         utf8: old.utf8.lowerBound..<entry.utf8.upperBound,
+                        utf16: old.utf16.lowerBound..<entry.utf16.upperBound,
                         glyphs: old.glyphs.lowerBound..<entry.glyphs.upperBound, quads: old.quads + entry.quads))
             } else {
                 merged.append(entry)
@@ -297,10 +312,29 @@ public struct PDFReadingPage: Sendable {
         return match
     }
 
+    var utf16Count: Int { clusters.last?.utf16.upperBound ?? 0 }
+
+    /// Both coordinate systems are ordered. An inferred separator can fall
+    /// between clusters, while one cluster can span several UTF-16 units.
+    func overlapping(_ range: Range<Int>, offsets: (PDFTextCluster) -> Range<Int>) -> ArraySlice<PDFTextCluster> {
+        func first(_ matches: (Range<Int>) -> Bool) -> Int {
+            var low = 0, high = clusters.count
+            while low < high {
+                let mid = low + (high - low) / 2
+                if matches(offsets(clusters[mid])) { high = mid } else { low = mid + 1 }
+            }
+            return low
+        }
+        guard !range.isEmpty else { return [] }
+        let start = first { $0.upperBound > range.lowerBound }
+        let end = first { $0.lowerBound >= range.upperBound }
+        return clusters[start..<end]
+    }
+
     func fragment(_ range: Range<Int>) -> PDFTextFragment? {
         guard !range.isEmpty, range.lowerBound >= 0, range.upperBound <= text.utf8.count else { return nil }
         let bytes = text.utf8
-        let selected = clusters.filter { $0.utf8.overlaps(range) }
+        let selected = overlapping(range) { $0.utf8 }
         guard let first = selected.first, let last = selected.last else { return nil }
         let r = first.utf8.lowerBound..<last.utf8.upperBound
         return PDFTextFragment(
