@@ -16,6 +16,7 @@ public struct PDFAnnotationSubtype: RawRepresentable, Hashable, Sendable {
     public let rawValue: String
     public init(rawValue: String) { self.rawValue = rawValue }
     public static let widget = Self(rawValue: "/Widget")
+    public static let popup = Self(rawValue: "/Popup")
     public static let stamp = Self(rawValue: "/Stamp")
     public static let ink = Self(rawValue: "/Ink")
     public static let link = Self(rawValue: "/Link")
@@ -118,6 +119,39 @@ public final class PDFAnnotation {
         }
     }
     public var contents: String?
+    fileprivate weak var popupOwner: PDFAnnotation?
+    fileprivate var panel: PDFAnnotation?
+    fileprivate var originalPanel: PDFAnnotation?
+    fileprivate var originalOpen = false
+    public var isOpen = false
+    public var popup: PDFAnnotation? {
+        get { panel }
+        set {
+            guard panel !== newValue, let type, PDFReadingAnnotation.editableKinds.contains(type) else { return }
+            if let next = newValue {
+                guard next.type == "Popup", next.popupOwner == nil, next.page == nil else { return }
+            }
+            if let old = panel {
+                page?.marks?.removeAll { $0 === old }
+                old.page = nil
+                old.popupOwner = nil
+            }
+            panel = newValue
+            if let next = newValue {
+                next.popupOwner = self
+                next.page = page
+                page?.marks?.append(next)
+            }
+        }
+    }
+
+    fileprivate func popupChange() throws -> PopupChange? {
+        guard let panel else { return originalPanel == nil ? nil : .remove }
+        if original != nil, panel === originalPanel, panel.bounds == panel.original?.bounds,
+           panel.isOpen == panel.originalOpen { return nil }
+        return .write(try PopupWindow(bounds: panel.bounds, open: panel.isOpen))
+    }
+
     public var stampName: String?
     fileprivate var originalStampName: String?
     fileprivate var namedStamp = false
@@ -187,6 +221,12 @@ public final class PDFAnnotation {
 
     fileprivate func metadataChanges() throws -> AnnotationMetadata {
         var change = AnnotationMetadata()
+        if original != nil {
+            change.popup = try popupChange()
+            if type == "Text", isOpen != originalOpen || change.popup != nil {
+                change.fields["Open"] = Data(String(change.popup == nil ? isOpen : panel?.isOpen ?? false).utf8)
+            }
+        }
         if type == "Stamp", original != nil, stampName != originalStampName {
             if stampName == nil { change.removing.insert("Name") }
             else { change.fields["Name"] = try Data(stampDesign().token.utf8) }
@@ -479,6 +519,8 @@ public final class PDFAnnotation {
         var result = PDFSnapshotAnnotation(page: number, name: name, bounds: bounds, contents: contents ?? "",
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
         if type == "Stamp" { result.stampToken = try stampDesign().token }
+        if original == nil, case .write(let window) = try popupChange() { result.popup = window }
+        if type == "Text" { result.openNote = panel?.isOpen ?? isOpen }
         result.annotationFlags = annotationFlags
         result.omitAuthor = userName == nil
         if type == "Text" {
@@ -684,6 +726,8 @@ extension PDFPage {
         let count = CGPDFArrayGetCount(entries)
         guard count <= 4096 else { throw PDFUnsupported("annotation count") }
         var result = [PDFAnnotation]()
+        var panels = [Dict: PDFAnnotation]()
+        var owners = [(PDFAnnotation, Dict, Dict)]()
         for i in 0..<count {
             var item: Dict?
             guard CGPDFArrayGetDictionary(entries, i, &item), let item, let kind = name(item, "Subtype") else {
@@ -693,6 +737,15 @@ extension PDFPage {
             let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
             let mark = PDFAnnotation(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
             mark.page = self
+            if kind == "Popup" { panels[item] = mark }
+            if kind == "Popup" || kind == "Text" {
+                var value: CGPDFBoolean = 0
+                mark.isOpen = CGPDFDictionaryGetBoolean(item, "Open", &value) && value != 0
+                mark.originalOpen = mark.isOpen
+            }
+            if PDFReadingAnnotation.editableKinds.contains(kind), let panel = dict(item, "Popup") {
+                owners.append((mark, item, panel))
+            }
             if mark.originalMarkup != nil, let array = list(item, "QuadPoints") {
                 let count = CGPDFArrayGetCount(array)
                 if (8...65536).contains(count), count.isMultiple(of: 8), let values = try? numbers(array, count) {
@@ -768,6 +821,21 @@ extension PDFPage {
             mark.original = (i, box, mark.contents, mark.color)
             result.append(mark)
         }
+        if owners.contains(where: { panels[$0.2] == nil }),
+           let pairs = try? AnnotationRelations.duplicatePanels(source, page: index, count: count) {
+            for (i, j) in pairs {
+                guard let kind = result[i].type, PDFReadingAnnotation.editableKinds.contains(kind) else { continue }
+                result[i].panel = result[j]
+                result[i].originalPanel = result[j]
+                result[j].popupOwner = result[i]
+            }
+        }
+        for (owner, item, entry) in owners {
+            guard let panel = panels[entry], dict(entry, "Parent") == item, panel.popupOwner == nil else { continue }
+            owner.panel = panel
+            owner.originalPanel = panel
+            panel.popupOwner = owner
+        }
         return result
     }
 
@@ -777,30 +845,39 @@ extension PDFPage {
     }
 
     public func annotation(at point: CGPoint) -> PDFAnnotation? {
-        annotations.last { $0.layerVisible && $0.shouldDisplay && $0.bounds.contains(point) }
+        annotations.last { $0.type != "Popup" && $0.layerVisible && $0.shouldDisplay && $0.bounds.contains(point) }
     }
 
     public func addAnnotation(_ annotation: PDFAnnotation) {
-        guard annotation.page == nil, document?.allowsDocumentChanges == true else { return }
+        guard annotation.page == nil, annotation.type != "Popup", document?.allowsDocumentChanges == true else { return }
         _ = annotations
         guard marks != nil else { return }
         annotation.page = self
         annotation.original = nil
         annotation.layerVisible = true
         marks?.append(annotation)
+        if let panel = annotation.popup {
+            panel.page = self
+            marks?.append(panel)
+        }
     }
 
     public func removeAnnotation(_ annotation: PDFAnnotation) {
         guard annotation.page === self, document?.allowsDocumentChanges == true,
               let i = marks?.firstIndex(where: { $0 === annotation }) else { return }
+        if let parent = annotation.popupOwner { parent.popup = nil; return }
         if let original = annotation.original { removed.append(original.index) }
         marks?.remove(at: i)
+        if let panel = annotation.popup {
+            marks?.removeAll { $0 === panel }
+            panel.page = nil
+        }
         annotation.page = nil
     }
 
     func collect(edits: inout [PDFEdit], added: inout [PDFSnapshotAnnotation]) throws {
         for i in removed { edits.append(.init(page: index + 1, action: .remove(index: i))) }
-        for mark in marks ?? [] where !mark.isNewWidget {
+        for mark in marks ?? [] where !mark.isNewWidget && mark.popupOwner == nil {
             if mark.originalMarkup != nil, mark.type == "Redact" {
                 throw PDFUnsupported("use permanent redaction for content removal")
             }

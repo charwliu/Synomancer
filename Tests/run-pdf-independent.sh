@@ -99,6 +99,13 @@ fi
 grep -F 'Unexpected PDFKit reference' "$out/nested-audit.log" | grep -F 'Reader.xpc/Contents/MacOS/Worker'
 echo "Verified rejection of a nested PDFKit dependency"
 for writer in PDFKitReference PDFAPIClient; do
+    "$bin/$writer" "$out/popup-$writer.pdf" --popup
+    "$bin/PDFAPIClient" "$out/popup-$writer.pdf" --popup --edit
+    "$bin/PDFAPIClient" "$out/popup-$writer.edited.pdf" --popup --verify
+    "$bin/PDFKitReference" "$out/popup-$writer.edited.pdf" --popup --verify
+done
+echo "Verified popup parent, bounds and open state with both readers"
+for writer in PDFKitReference PDFAPIClient; do
     "$bin/$writer" "$out/stamp-$writer.pdf" --stamp
     "$bin/PDFAPIClient" "$out/stamp-$writer.pdf" --stamp --edit
     "$bin/PDFAPIClient" "$out/stamp-$writer.edited.pdf" --stamp --verify

@@ -98,13 +98,35 @@ public enum PDFPageEdit: Sendable {
     case rotate(quarterTurns: Int)
 }
 
+struct PopupWindow: Sendable {
+    let rect: String
+    let open: Bool
+
+    init(bounds: CGRect, open: Bool) throws {
+        guard !bounds.isEmpty, !bounds.isInfinite else { throw PDFUnsupported("popup bounds") }
+        rect = try "[\(pointString(bounds.origin)) \(pointString(CGPoint(x: bounds.maxX, y: bounds.maxY)))]"
+        self.open = open
+    }
+
+    func write(_ ref: PDFObjectReference, parent: Data, page: PDFObjectReference, store: PDFObjectStore) throws {
+        let body = "<< /Type /Annot /Subtype /Popup /P \(page.token) /Rect \(rect) /Open \(open)"
+            + " /Parent \(String(decoding: parent, as: UTF8.self)) >>"
+        try store.replace(ref, with: Data(body.utf8))
+    }
+}
+
+enum PopupChange: Sendable {
+    case write(PopupWindow), remove
+}
+
 struct AnnotationMetadata: Sendable {
     enum Mode: Sendable { case combined, only, widget }
     var mode = Mode.combined
     var restoresDisplay = false
     var fields = [String: Data]()
     var removing = Set<String>()
-    var isEmpty: Bool { fields.isEmpty && removing.isEmpty }
+    var popup: PopupChange?
+    var isEmpty: Bool { fields.isEmpty && removing.isEmpty && popup == nil }
 }
 
 public enum PDFInteriorEdit: Sendable {
@@ -210,7 +232,7 @@ struct AnnotationWriter {
     func make(_ action: PDFPageEdit, snapshot: PDFSnapshotAnnotation? = nil, crop: CGRect? = nil,
               reply: (parent: PDFObjectReference, author: String, popup: PDFObjectReference)? = nil,
               replacing: (ref: PDFObjectReference, fields: PDFDictionary, subtype: String)? = nil,
-              noteIcon: PDFTextAnnotationIconType? = nil, preserveMetadata: Bool = false, metadata: [String: Data] = [:]) throws -> Data {
+              popup: PDFObjectReference? = nil, noteIcon: PDFTextAnnotationIconType? = nil, preserveMetadata: Bool = false, metadata: [String: Data] = [:]) throws -> Data {
         var quadPoints: Data?
         var inkList: Data?
         var lineFields: (points: String, ends: String)?
@@ -450,6 +472,8 @@ struct AnnotationWriter {
         if let reply {
             extra += try " /IRT \(reply.parent.token) /RT /R /T \(stringToken(reply.author)) /Popup \(reply.popup.token)"
         }
+        if let popup { extra += " /Popup \(popup.token)" }
+        if snapshot?.openNote == true { extra += " /Open true" }
         if snapshot == nil { extra += " /SynomancerFileMark true" }
         let annotation = try replacing?.ref ?? store.allocate()
         if preserveMetadata {
@@ -698,18 +722,20 @@ public actor PDFEditingDocument {
                 guard annotationBudget >= 0 else { throw PDFUnsupported("annotation byte limit") }
                 entries.append(raw)
             }
+            var popupChanges = [Int: PopupChange]()
             var changing = Set<Int>(), deleting = Set<Int>(), replying = Set<Int>()
             for edit in edits {
                 switch edit.action {
                 case .move(let i, _), .comment(let i, _), .reshapeLink(let i, _, _):
                     if edit.metadata.mode != .widget { changing.insert(i) }
+                    if let popup = edit.metadata.popup { popupChanges[i] = popup }
                 case .remove(let i): deleting.insert(i)
                 case .reply(let i, _, _), .review(let i, _, _): replying.insert(i)
                 default: break
                 }
             }
             let relations = try AnnotationRelations(store: store, entries: old, changing: changing,
-                                                    deleting: deleting, replying: replying, detachReplies: true)
+                                                    deleting: deleting, replying: replying, detachReplies: true, popups: popupChanges)
             for (i, ref) in relations.refs { entries[i] = ref.value.raw }
             for i in relations.discarded { entries[i] = nil }
             var rotation = Int(page.rotationAngle)
@@ -835,6 +861,12 @@ public actor PDFEditingDocument {
                         flags & (64 | 128 | 512) == 0, annotation["StateModel"] == nil,
                         annotation["StructParent"] == nil, annotation["Parent"] == nil
                     else { throw PDFUnsupported("protected annotation") }
+                    if case .write(let window) = edit.metadata.popup, annotation["Popup"] == nil {
+                        let panel = try store.allocate()
+                        try window.write(panel, parent: require(relations.refs[i]).value.raw, page: ref, store: store)
+                        entries.append(panel.value.raw)
+                        annotation["Popup"] = panel.value
+                    }
                     func missingAppearance(text: String? = nil) throws -> Data? {
                         guard annotation["AP"] == nil || (text != nil && annotation["SynomancerGenerated"]?.integer == 1)
                         else { return nil }

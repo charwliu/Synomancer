@@ -152,6 +152,7 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let reviewHistory: [PDFAnnotationReview]
     public var review: PDFAnnotationReview? { reviewHistory.last }
     public let popupBounds: CGRect?
+    public let popupIsOpen: Bool
     public let field: PDFReadingField?
     public let link: PDFReadingLink?
     /// Unrotated PDF user coordinates on the destination page.
@@ -319,8 +320,10 @@ extension PDFReadingDocument {
                 .standardized.applying(geometry.userToPage)
             let field = kind == "Widget" ? try WidgetInfo(annotation).field : nil
             var popupBounds: CGRect?
+            var popupOpen: CGPDFBoolean = 0
             if let popup = dict(annotation, "Popup"), name(popup, "Subtype") == "Popup",
                dict(popup, "Parent") == annotation, try layers.allows(popup), let r = try? numbers(list(popup, "Rect"), 4) {
+                CGPDFDictionaryGetBoolean(popup, "Open", &popupOpen)
                 popupBounds = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1])
                     .standardized.applying(geometry.userToPage)
             }
@@ -356,7 +359,7 @@ extension PDFReadingDocument {
                     identifier: string(annotation, "NM", limit: 1024), author: string(annotation, "T", limit: 4096),
                     isLocked: flags & 0x2c0 != 0 || has(annotation, "StateModel") || has(annotation, "StructParent"),
                     replyTo: dict(annotation, "IRT").flatMap { indices[$0] }, reviewHistory: reviews[index] ?? [],
-                    popupBounds: popupBounds,
+                    popupBounds: popupBounds, popupIsOpen: popupOpen != 0,
                     field: field,
                     link: destination?.link, destinationPoint: destination?.point))
         }

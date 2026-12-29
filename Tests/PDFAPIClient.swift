@@ -328,6 +328,43 @@ import PDFCore
         }
     }
 
+    static func checkPopup(_ output: URL, edit: Bool, verify: Bool) {
+        let initial = CGRect(x: 55, y: 40, width: 88, height: 48)
+        let moved = CGRect(x: 70, y: 35, width: 92, height: 52)
+        if !edit && !verify {
+            // The SDK incremental writer drops Popup on this existing fixture.
+            // Start its reference file with a blank page to exercise a full save.
+            #if REFERENCE_PDFKIT
+            let doc = PDFDocument()
+            doc.insert(PDFPage(), at: 0)
+            #else
+            let doc = PDFDocument(data: fixture(rotation: 0))!
+            #endif
+            let note = PDFAnnotation(bounds: CGRect(x: 22, y: 54, width: 18, height: 18),
+                                     forType: .text, withProperties: nil)
+            note.contents = "Original"
+            note.popup = PDFAnnotation(bounds: initial, forType: .popup, withProperties: nil)
+            note.popup!.isOpen = true
+            doc.page(at: 0)!.addAnnotation(note)
+            try! doc.dataRepresentation()!.write(to: output)
+        }
+        let doc = PDFDocument(url: output)!
+        let page = doc.page(at: 0)!
+        let note = page.annotations.first { $0.type == "Text" }!
+        let popup = page.annotations.first { $0.type == "Popup" }!
+        precondition(popup.page === page)
+        if edit || verify { precondition(note.popup === popup) }
+        precondition(popup.bounds == (verify ? moved : initial))
+        precondition(popup.isOpen == !verify)
+        precondition(note.contents == (verify ? "Edited" : "Original"))
+        if edit {
+            popup.bounds = moved
+            popup.isOpen = false
+            note.contents = "Edited"
+            precondition(doc.write(to: output.deletingPathExtension().appendingPathExtension("edited.pdf")))
+        }
+    }
+
     static func checkStamp(_ output: URL, edit: Bool, verify: Bool) {
         if !edit && !verify {
             let document = PDFDocument(data: fixture())!
@@ -410,6 +447,10 @@ import PDFCore
         precondition(modes.map(\.rawValue) == [0, 1, 2, 3])
         let args = CommandLine.arguments
         let output = URL(fileURLWithPath: args[1])
+        if args.contains("--popup") {
+            checkPopup(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
+            return
+        }
         if args.contains("--stamp") {
             checkStamp(output, edit: args.contains("--edit"), verify: args.contains("--verify"))
             return

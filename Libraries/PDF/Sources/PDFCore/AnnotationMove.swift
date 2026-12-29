@@ -82,8 +82,53 @@ struct AnnotationRelations {
     private(set) var refs = [Int: PDFObjectReference]()
     private(set) var discarded: Set<Int>
 
+    // Some full saves duplicate both dictionaries outside Annots. Only
+    // accept a unique pair whose complete fields match the linked copies.
+    static func duplicatePanels(_ items: [PDFDictionary], store: PDFObjectStore,
+                                listed: Set<PDFObjectReference>) throws -> [Int: Int] {
+        var candidates = [PDFObjectReference: [Int]]()
+        for (i, item) in items.enumerated() {
+            let key = item["Subtype"]?.name == "Popup" ? "Parent" : "Popup"
+            if let ref = item[key]?.reference, !listed.contains(ref) {
+                candidates[ref, default: []].append(i)
+            }
+        }
+        var pairs = [Int: Int]()
+        var budget = 32 << 20
+        for (target, indices) in candidates where indices.count == 1 {
+            let i = indices[0]
+            guard items[i]["Subtype"]?.name != "Popup",
+                  let child = try? store.object(target), let panel = child.dictionary,
+                  panel["Subtype"]?.name == "Popup", let back = panel["Parent"]?.reference,
+                  let matches = candidates[back], matches.count == 1,
+                  let original = try? store.object(back), let owner = original.dictionary else { continue }
+            budget -= child.raw.count + original.raw.count
+            guard budget >= 0 else { throw PDFUnsupported("popup reference budget") }
+            let j = matches[0]
+            guard i != j, items[j]["Subtype"]?.name == "Popup",
+                  owner.mapValues(\.raw) == items[i].mapValues(\.raw),
+                  panel.mapValues(\.raw) == items[j].mapValues(\.raw) else { continue }
+            pairs[i] = j
+        }
+        return pairs
+    }
+
+    static func duplicatePanels(_ data: Data, page: Int, count: Int) throws -> [Int: Int] {
+        let store = try PDFObjectStore(data)
+        guard store.pages.indices.contains(page), let value = try store.object(store.pages[page]).dictionary?["Annots"],
+              let entries = try store.resolve(value).array, entries.count == count else { return [:] }
+        var budget = 32 << 20
+        let items = try entries.map { entry in
+            let value = try store.resolve(entry)
+            budget -= value.raw.count
+            guard budget >= 0 else { throw PDFUnsupported("popup dictionary budget") }
+            return try require(value.dictionary)
+        }
+        return try duplicatePanels(items, store: store, listed: Set(entries.compactMap(\.reference)))
+    }
+
     init(store: PDFObjectStore, entries: [PDFValue], changing: Set<Int>, deleting: Set<Int>,
-         replying: Set<Int> = [], detachReplies: Bool) throws {
+         replying: Set<Int> = [], detachReplies: Bool, popups: [Int: PopupChange] = [:]) throws {
         discarded = deleting
         let seeds = changing.union(deleting).union(replying)
         guard !seeds.isEmpty else { return }
@@ -103,12 +148,19 @@ struct AnnotationRelations {
         var malformed = Set<Int>()
         var items = [PDFDictionary]()
         var budget = 32 << 20
-        for (i, entry) in entries.enumerated() {
+        for entry in entries {
             try Task.checkCancellation()
             let value = try store.resolve(entry)
             budget -= value.raw.count
             guard budget >= 0, let item = value.dictionary else { throw invalid }
             items.append(item)
+        }
+        let duplicates = try Self.duplicatePanels(items, store: store, listed: Set(indices.keys))
+        for (parent, child) in duplicates {
+            items[parent]["Popup"] = entries[child]
+            items[child]["Parent"] = entries[parent]
+        }
+        for (i, item) in items.enumerated() {
             let popup = item["Subtype"]?.name == "Popup"
             for key in popup ? ["Parent"] : ["Popup", "IRT"] {
                 guard let value = item[key] else { continue }
@@ -160,6 +212,15 @@ struct AnnotationRelations {
             }
             checked.formUnion(chain)
         }
+        // A detached popup leaves its parent and the rest of the reply thread intact.
+        for (parent, change) in popups {
+            if case .remove = change {
+                guard let child = links[parent]?["Popup"] else { throw invalid }
+                discarded.insert(child)
+                links[parent]?.removeValue(forKey: "Popup")
+                items[parent].removeValue(forKey: "Popup")
+            }
+        }
         pending = Array(deleting)
         while let parent = pending.popLast() {
             for i in dependents[parent] ?? [] where discarded.insert(i).inserted { pending.append(i) }
@@ -186,7 +247,12 @@ struct AnnotationRelations {
             }
             fields[i] = item
             if !changing.contains(i) {
-                try store.replace(ref, with: PDFObjectStore.encode(item, replacing: [:]))
+                var patch = [String: Data]()
+                if let parent = links[i]?["Parent"], case .write(let window) = popups[parent] {
+                    patch["Rect"] = Data(window.rect.utf8)
+                    patch["Open"] = Data(String(window.open).utf8)
+                }
+                try store.replace(ref, with: PDFObjectStore.encode(item, replacing: patch))
             }
         }
     }

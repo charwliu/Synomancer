@@ -6018,6 +6018,52 @@ final class ProgramTests: XCTestCase {
         }
     }
 
+    @MainActor func testPopupLifecycleAndReplyPreservation() async throws {
+        let source = fixture("", rotation: 90, annotation: "/Annots [10 0 R 11 0 R]", extraObjects: [
+            "<< /Subtype /Text /Rect [10 12 25 27] /Contents (Root) >>",
+            "<< /Subtype /Text /Rect [35 15 50 30] /IRT 10 0 R /Contents (Reply) >>"
+        ])
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let page = try XCTUnwrap(doc.page(at: 0))
+        let root = try XCTUnwrap(page.annotations.first)
+        let frame = CGRect(x: 40, y: 38, width: 35, height: 24)
+        let panel = PDFAnnotation(bounds: frame, forType: .popup, withProperties: nil)
+        panel.isOpen = true
+        root.popup = panel
+        XCTAssertTrue(panel.page === page)
+        XCTAssertTrue(page.annotations.last === panel)
+        XCTAssertNil(page.annotation(at: CGPoint(x: 55, y: 45)))
+        page.annotations[1].popup = panel
+        XCTAssertNil(page.annotations[1].popup)
+        let data = try doc.serialized()
+        let entries = try await PDFReadingDocument(data: data).annotations(1)
+        XCTAssertEqual(entries.count, 2)
+        XCTAssertEqual(entries.first?.popupIsOpen, true)
+        XCTAssertEqual(entries.last?.replyTo, entries.first?.id)
+        let reopened = try XCTUnwrap(PDFDocument(data: data))
+        let next = try XCTUnwrap(reopened.page(at: 0))
+        let child = try XCTUnwrap(next.annotations.first?.popup)
+        XCTAssertEqual(child.bounds, frame)
+        XCTAssertTrue(child === next.annotations.last)
+        child.bounds = .zero
+        XCTAssertThrowsError(try reopened.serialized())
+        next.removeAnnotation(child)
+        XCTAssertNil(next.annotations.first?.popup)
+        XCTAssertNil(child.page)
+        let detached = try reopened.serialized()
+        let remaining = try await PDFReadingDocument(data: detached).annotations(1)
+        XCTAssertNil(remaining.first?.popupBounds)
+        XCTAssertEqual(remaining.last?.replyTo, remaining.first?.id)
+        XCTAssertEqual(remaining.map(\.contents), ["Root", "Reply"])
+        let copy = try XCTUnwrap(PDFDocument(data: data))
+        let original = try XCTUnwrap(copy.page(at: 0))
+        original.removeAnnotation(try XCTUnwrap(original.annotations.first))
+        XCTAssertEqual(original.annotations.count, 1)
+        let result = try await PDFReadingDocument(data: copy.serialized()).annotations(1)
+        XCTAssertEqual(result.map(\.contents), ["Reply"])
+        XCTAssertNil(result.first?.replyTo)
+    }
+
     @MainActor func testSwiftNamedStampRoundTrip() async throws {
         func pixels(_ data: Data) async throws -> Data {
             let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 240)

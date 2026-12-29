@@ -16,6 +16,8 @@ public struct PDFSnapshotAnnotation: Sendable {
     let drawing: PDFSnapshotDrawing?
     var stroke: AnnotationStroke?
     var replaceBorder = false
+    var popup: PopupWindow?
+    var openNote = false
     var stampToken: String?
     var annotationFlags = 4
     var omitAuthor = false
@@ -334,7 +336,13 @@ extension PDFEditingDocument {
                     try store.replace(ref, with: PDFObjectStore.encode([:], replacing: fields))
                     try appendMark(ref.value.raw, name: mark.name)
                 } else {
-                    try appendMark(writer.make(mark.action, snapshot: mark, crop: crop), name: mark.name)
+                    let popup = try mark.popup.map { _ in try store.allocate() }
+                    let token = try writer.make(mark.action, snapshot: mark, crop: crop, popup: popup)
+                    try appendMark(token, name: mark.name)
+                    if let popup, let window = mark.popup {
+                        try window.write(popup, parent: token, page: id, store: store)
+                        replies.append(popup.value.raw)
+                    }
                 }
                 array.append(32)
             }
