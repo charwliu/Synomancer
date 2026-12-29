@@ -1,5 +1,6 @@
 #if os(macOS)
 import AppKit
+@preconcurrency import ScreenCaptureKit
 import PDFRenderer
 import PDFViewer
 import SwiftUI
@@ -17,6 +18,31 @@ private struct CommandKey: PreferenceKey {
 }
 
 @main struct PDFViewerSmoke {
+    // NSView.cacheDisplay omits the contents of CAMetalLayer drawables.
+    // Capture only this test process's own borderless window, including GPU layers.
+    @MainActor static func pixels(_ window: NSWindow, in area: CGRect) async throws -> NSBitmapImageRep? {
+        guard let view = window.contentView else { return nil }
+        guard #available(macOS 14.4, *) else {
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: area) else { return nil }
+            view.cacheDisplay(in: area, to: rep)
+            return rep
+        }
+        let content = try await SCShareableContent.currentProcess
+        guard let target = content.windows.first(where: {
+            $0.windowID == CGWindowID(window.windowNumber) && $0.owningApplication?.processID == getpid()
+        }) else { return nil }
+        let configuration = SCStreamConfiguration()
+        configuration.showsCursor = false
+        configuration.ignoreShadowsSingleWindow = true
+        configuration.width = Int(view.bounds.width * window.backingScaleFactor)
+        configuration.height = Int(view.bounds.height * window.backingScaleFactor)
+        let image = try await SCScreenshotManager.captureImage(
+            contentFilter: SCContentFilter(desktopIndependentWindow: target), configuration: configuration)
+        let crop = area.applying(CGAffineTransform(scaleX: CGFloat(image.width) / view.bounds.width,
+                                                   y: CGFloat(image.height) / view.bounds.height))
+        return image.cropping(to: crop).map(NSBitmapImageRep.init(cgImage:))
+    }
+
     @MainActor static func main() async throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
@@ -53,8 +79,7 @@ private struct CommandKey: PreferenceKey {
                 try await Task.sleep(for: .milliseconds(100))
                 guard let view = window.contentView else { continue }
                 let area = view.bounds.insetBy(dx: 70, dy: 100)
-                guard let image = view.bitmapImageRepForCachingDisplay(in: area) else { continue }
-                view.cacheDisplay(in: area, to: image)
+                guard let image = try await pixels(window, in: area) else { continue }
                 var ink = 0, paper = 0
                 for y in stride(from: 0, to: image.pixelsHigh, by: 6) {
                     for x in stride(from: 0, to: image.pixelsWide, by: 6) {
@@ -153,10 +178,9 @@ private struct CommandKey: PreferenceKey {
         commands[.readPage]?()
         guard probe.spokenPage == page else { throw PDFUnsupported("stale page command") }
         print("Verified viewer commands on page", page)
-        func coloredPixels() -> Int {
+        func coloredPixels() async throws -> Int {
             let area = host.bounds.insetBy(dx: 24, dy: 48)
-            guard let pixels = host.bitmapImageRepForCachingDisplay(in: area) else { return 0 }
-            host.cacheDisplay(in: area, to: pixels)
+            guard let pixels = try await Self.pixels(window, in: area) else { throw PDFUnsupported("speech window") }
             var count = 0
             for y in stride(from: 0, to: pixels.pixelsHigh, by: 3) {
                 for x in stride(from: 0, to: pixels.pixelsWide, by: 3) {
@@ -167,10 +191,10 @@ private struct CommandKey: PreferenceKey {
             return count
         }
         try await Task.sleep(for: .milliseconds(300))
-        let active = coloredPixels()
+        let active = try await coloredPixels()
         host.rootView = viewer(false)
         try await Task.sleep(for: .milliseconds(200))
-        let cleared = coloredPixels()
+        let cleared = try await coloredPixels()
         guard active > cleared + 15, visible == page else { throw PDFUnsupported("speech highlight") }
         print("Narration followed page", page, "and cleared", active - cleared, "highlight samples")
     }
@@ -208,8 +232,7 @@ private struct CommandKey: PreferenceKey {
                 try await Task.sleep(for: .milliseconds(60))
                 guard reported == 4 else { continue }
                 let area = host.bounds.insetBy(dx: 40, dy: 80)
-                guard let bitmap = host.bitmapImageRepForCachingDisplay(in: area) else { continue }
-                host.cacheDisplay(in: area, to: bitmap)
+                guard let bitmap = try await pixels(window, in: area) else { continue }
                 var left = 0, right = 0
                 for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
                     for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
@@ -272,9 +295,8 @@ private struct CommandKey: PreferenceKey {
         for _ in 0..<120 {
             try await Task.sleep(for: .milliseconds(80))
             let area = host.bounds.insetBy(dx: 60, dy: 90)
-            guard received, position == page, let pixels = host.bitmapImageRepForCachingDisplay(in: area) else { continue }
-            host.cacheDisplay(in: area, to: pixels)
-            // AppKit converts the cached window bitmap through the display profile.
+            guard received, position == page, let pixels = try await Self.pixels(window, in: area) else { continue }
+            // Window pixels can be converted through the display profile.
             // Check the two long yellow edges as well as the total coverage.
             var yellow = 0
             var rows = [Int]()
