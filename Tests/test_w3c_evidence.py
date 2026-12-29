@@ -79,3 +79,28 @@ class W3CEvidenceTests(unittest.TestCase):
             self.assertTrue(item["reviewedRGBA"])
             for digest in item["reviewedRGBA"]:
                 self.assertRegex(digest, "^[a-f0-9]{64}$")
+
+    def test_graphics_review_inventory(self):
+        import json
+        from collections import Counter
+        notes = json.loads(Path(__file__).with_name("w3c-svg11-graphics-criteria.json").read_text())
+        self.assertEqual(Counter(note["verdict"] for note in notes.values()),
+                         {"match": 1, "pass": 17, "pending": 21})
+        self.assertEqual(notes["pservers-grad-21-b.svg"]["verdict"], "match")
+        self.assertIn("pservers-grad-21-b.svg", RUNNER["REQUESTED_MATCHES"])
+        for name, note in notes.items():
+            self.assertFalse(name.startswith("text-"))
+            self.assertTrue(note["review"].strip())
+            self.assertTrue(note["reviewedRGBA"])
+            for digest in note["reviewedRGBA"]:
+                self.assertRegex(digest, "^[a-f0-9]{64}$")
+
+    def test_graphics_review_keeps_png_status(self):
+        names = ["reviewed.svg", "pending.svg", "changed.svg", "match.svg"]
+        rows = [dict(name=name, status="difference") for name in names]
+        rows[-1]["status"] = "match"
+        reviews = dict(zip(names, [dict(verdict=v) for v in ("pass", "pending", "changed", "match")]))
+        accepted = RUNNER["acceptance_rows"](rows, ["W3C_LANGUAGE_LINES 7"], None, reviews)
+        self.assertEqual([a["status"] for a in accepted], ["pass", "difference", "difference", "match"])
+        self.assertEqual(accepted[0]["pngStatus"], "difference")
+        self.assertEqual(rows[0]["status"], "difference")

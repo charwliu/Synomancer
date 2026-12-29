@@ -1990,6 +1990,7 @@ extension ResvgSuiteTests {
         let fonts: [URL]
         let localFaces: [String]?
         let browserReferences: [String: URL]?
+        let reviewCases: Set<String>?
     }
 
     private func w3cResult(_ result: Result, diagnostics: [String: Double] = [:]) throws {
@@ -2349,6 +2350,60 @@ extension ResvgSuiteTests {
         }
     }
 
+    private func checkW3CGeometry(_ name: String, _ rgba: [UInt8]) {
+        func offset(_ x: Int, _ y: Int) -> Int { (480 * y + x) * 4 }
+        func same(_ x: Int, _ y: Int, _ width: Int, _ height: Int, dx: Int, dy: Int) -> Bool {
+            for row in y..<(y + height) {
+                let a = offset(x, row), b = offset(x + dx, row + dy)
+                if !rgba[a..<(a + 4 * width)].elementsEqual(rgba[b..<(b + 4 * width)]) { return false }
+            }
+            return true
+        }
+        switch name {
+        case "pservers-grad-21-b.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            for cy in [105, 155, 205] {
+                // r = 20% of 120 x 90. Leave one pixel for the ellipse stroke.
+                XCTAssertTrue(same(130, cy - 20, 60, 40, dx: 100, dy: 0))
+                for cx in [160, 260] {
+                    XCTAssertGreaterThan(rgba[offset(cx, cy) + 3], 0)
+                    for y in (cy - 22)..<(cy + 22) {
+                        // The independent green frame covers columns 220 and 299.
+                        for x in (cx - 39)..<(cx + 39) {
+                            let u = Double(max(0, abs(2 * (x - cx) + 1) - 3)) / 48
+                            let v = Double(max(0, abs(2 * (y - cy) + 1) - 3)) / 36
+                            if u*u + v*v > 1 && rgba[offset(x, y) + 3] != 0 {
+                                return XCTFail("Gradient escaped at \(x),\(y)")
+                            }
+                        }
+                    }
+                }
+            }
+        case "painting-marker-03-f.svg", "painting-marker-04-f.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            // Distinct vertices of the three subpaths, polygon, polyline and two lines.
+            let points = [(10,60),(90,140),(10,140),(90,60),(50,70),(80,100),(50,130),(20,100),
+                          (100,60),(120,140),(140,60),(160,140),(180,60),(180,100),(100,100),
+                          (190,60),(210,140),(230,60),(250,140),(270,60),(270,100),(190,100),
+                          (280,60),(370,140),(370,60),(280,140)]
+            for dy in [20, 150] {
+                let visible = dy == 150 || name == "painting-marker-03-f.svg"
+                for (x, y) in points {
+                    let i = offset(50 + x, dy + y)
+                    XCTAssertEqual(rgba[i+2] > rgba[i] && rgba[i+2] > rgba[i+1], visible)
+                }
+            }
+        case "struct-group-03-t.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            XCTAssertTrue(same(56, 156, 374, 48, dx: 0, dy: 50))
+        case "painting-render-01-b.svg":
+            guard rgba.count == 480 * 360 * 4 else { return XCTFail(name) }
+            XCTAssertTrue(same(41, 81, 298, 38, dx: 0, dy: 80))
+            XCTAssertFalse(same(41, 81, 298, 38, dx: 0, dy: 160))
+        default: break
+        }
+    }
+
     private func checkW3CArithmetic(_ pixels: [UInt8]) {
         guard pixels.count == 480 * 360 * 4 else { return XCTFail("unexpected arithmetic image size") }
         // Identical reds cancel over lime. The second square retains half
@@ -2374,7 +2429,7 @@ extension ResvgSuiteTests {
             }
             print("W3C arithmetic square=\(index) peak=\(peak) whitePeak=\(whitePeak)")
             XCTAssertLessThanOrEqual(peak, 0.5)
-            XCTAssertLessThanOrEqual(whitePeak, 1)
+            XCTAssertEqual(whitePeak, 0)
         }
     }
 
@@ -3209,7 +3264,7 @@ extension ResvgSuiteTests {
             let scene: SVGScene
             do {
                 let data = try Data(contentsOf: suite.root.appendingPathComponent(source))
-                let document = try SVGDocument(data: data, source: source, limits: SVGLimits())
+                let document = try SVGDocument(data: data, source: source, limits: SVGLimits(), defaultSVG11: true)
                 let trace = FontTrace()
                 scene = try SVGFontTrace.$observer.withValue({ try trace.append($0, $1, $2) }) {
                     try document.scene(viewport: .init(width: 480, height: 360),
@@ -3269,7 +3324,7 @@ extension ResvgSuiteTests {
             let scene: SVGScene
             let document: SVGDocument
             do {
-                document = try SVGDocument(data: data, source: source, limits: SVGLimits())
+                document = try SVGDocument(data: data, source: source, limits: SVGLimits(), defaultSVG11: true)
                 stage = "scene"
                 scene = try document.scene(viewport: .init(width: Double(w), height: Double(h)),
                     resources: resources, text: text, preferredLanguages: ["en"])
@@ -3299,13 +3354,14 @@ extension ResvgSuiteTests {
             }
             if name == "text-intro-01-t.svg" { print("W3C_LANGUAGE_LINES 7") }
             if let xml = try positioningControl(data, name: name, suite: suite) {
-                let control = try SVGDocument(data: xml, source: source, limits: SVGLimits())
+                let control = try SVGDocument(data: xml, source: source, limits: SVGLimits(), defaultSVG11: true)
                     .scene(viewport: .init(width: Double(w), height: Double(h)), resources: resources,
                            text: text, preferredLanguages: ["en"])
                 let expected = try await metalPixels(control, width: w, height: h, renderer: renderer, stage: &stage)
                 let count = zip(bytes, expected).filter { $0 != $1 }.count
                 XCTAssertEqual(count, 0, name)
             }
+            checkW3CGeometry(name, bytes)
             if name == "filters-composite-02-b.svg" { checkW3CPorterDuff(bytes) }
             if name == "filters-blend-01-b.svg" { checkW3CBlend(bytes) }
             if name == "filters-composite-03-f.svg" { checkW3CArithmetic(bytes) }
@@ -3347,7 +3403,7 @@ extension ResvgSuiteTests {
             }
             let result = try compare(bytes, reference: reference, name: name, backend: "metal", filterAlphaProbes: [])
             let pixels = reference.data!.assumingMemoryBound(to: UInt8.self)
-            if name.hasPrefix("text-") {
+            if name.hasPrefix("text-") || suite.reviewCases?.contains(name) == true {
                 let output = suite.root.deletingLastPathComponent().appendingPathComponent("font-trace")
                 try Data(bytes).write(to: output.appendingPathComponent(name + ".rgba"))
             }

@@ -14,7 +14,9 @@ inline float3 filter_transfer(float3 c, float direction) {
     float3 result = direction > 0
         ? select(pow((v + 0.055f) / 1.055f, float3(2.4f)), v / 12.92f, v <= 0.04045f)
         : select(1.055f * pow(v, float3(1.0f / 2.4f)) - 0.055f, 12.92f * v, v <= 0.0031308f);
-    return copysign(result, c);
+    // Both transfer curves fix unity. Preserve full-intensity channels
+    // exactly so premultiplication rounds them identically to alpha.
+    return select(copysign(result, c), c, v == 1.0f);
 }
 
 inline float channel_transfer(float v, constant float *fn, constant float *params) {

@@ -164,6 +164,11 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "painting-marker-03-f": "26 blue marker centers in both rows",
+    "painting-marker-04-f": "no blue centers above, 26 below",
+    "pservers-grad-21-b": "three ellipse bounds and paired radial gradient samples",
+    "struct-group-03-t": "inherited and explicit property rows",
+    "painting-render-01-b": "default versus sRGB and linearRGB gradient bands",
     "text-text-11-t": "four cardinal rotations against explicit matrices",
     "text-intro-01-t": "seven lines replayed with the active fonts",
     "text-intro-04-t": "seven lines and Yiddish marks replayed with the active fonts",
@@ -327,13 +332,13 @@ def uses_amiri_fallback(clusters):
                               "amiri-regular" in c["names"] for c in body)
 
 
-def review_text(folder, rows):
+def review_criteria(folder, rows, group):
     """Bind manual passCriteria findings to the exact output inspected.
 
     The archive is pinned. A changed render invalidates the review, even if
     the PNG metrics improve. Never infer compliance from a new pixel dump.
     """
-    notes = json.loads(Path(__file__).with_name("w3c-svg11-text-criteria.json").read_text())
+    notes = json.loads(Path(__file__).with_name(f"w3c-svg11-{group}-criteria.json").read_text())
     by_name = {r["name"]: r for r in rows}
     evidence = {}
     for name, note in notes.items():
@@ -343,17 +348,25 @@ def review_text(folder, rows):
         text = " ".join(" ".join(criterion.itertext()).split())
         data = (folder / "font-trace" / (name + ".rgba")).read_bytes()
         trace = json.loads((folder / "font-trace" / (name + ".json")).read_text())
-        if not text or not trace or row["status"] not in ("match", "difference"):
-            raise ValueError(f"Incomplete text review: {name}")
+        if not text or (group == "text" and not trace) or row["status"] not in ("match", "difference"):
+            raise ValueError(f"Incomplete {group} review: {name}")
         digest = hashlib.sha256(data).hexdigest()
-        reviewed = digest in note["reviewedRGBA"]
-        evidence[name] = dict(passCriteria=text, category=note["category"], review=note["review"],
+        verdict = note["verdict"] if digest in note["reviewedRGBA"] else "changed"
+        # A pending case has no semantic exemption. If it now meets the
+        # original PNG gate, report that directly without reusing old notes.
+        if group == "graphics" and note["verdict"] == "pending" and row["status"] == "match":
+            verdict = "match"
+        evidence[name] = dict(passCriteria=text, category=note["category"], review=note["review"] if digest in note["reviewedRGBA"] else None,
                               rgbaSHA256=digest, pngStatus=row["status"],
                               faces=sorted({c["names"][0] for c in trace if c["names"]}),
-                              verdict=note["verdict"] if reviewed else "changed")
-    (folder / "text-criteria.json").write_text(json.dumps(evidence, indent=2, ensure_ascii=False))
-    print("text passCriteria", Counter(item["verdict"] for item in evidence.values()))
+                              verdict=verdict)
+    (folder / f"{group}-criteria.json").write_text(json.dumps(evidence, indent=2, ensure_ascii=False))
+    print(group, "passCriteria", Counter(item["verdict"] for item in evidence.values()))
     return evidence
+
+
+def review_text(folder, rows):
+    return review_criteria(folder, rows, "text")
 
 
 def acceptance_rows(rows, lines, folder, reviews=None):
@@ -384,7 +397,7 @@ def acceptance_rows(rows, lines, folder, reviews=None):
 
 
 # Protect the remaining named-font PNG matches from the previous survey.
-REQUESTED_MATCHES = {"coords-units-03-b.svg", "filters-composite-02-b.svg",
+REQUESTED_MATCHES = {"pservers-grad-21-b.svg", "coords-units-03-b.svg", "filters-composite-02-b.svg",
                      "filters-example-01-b.svg", "painting-fill-02-t.svg",
                      "text-fonts-02-t.svg"}
 
@@ -409,6 +422,8 @@ def report(folder, cases, rows, *, lines, requested=False):
     if failures:
         raise SystemExit(f"W3C PNG regressions: {failures}")
     reviews = review_text(folder, rows) if requested else {}
+    if requested:
+        reviews.update(review_criteria(folder, rows, "graphics"))
     accepted = acceptance_rows(rows, lines, folder, reviews)
     (folder / "acceptance.json").write_text(json.dumps(accepted, indent=2))
     print("W3C accepted", sum(r["status"] in ("pass", "match") for r in accepted), "of", len(accepted))
@@ -472,6 +487,9 @@ def main():
         parser.error("Duplicate font file names in supplied directories")
     (folder / "font-trace").mkdir()
     selection = json.loads(manifest.read_text())
+    if args.fonts == "requested" and not args.scene_only:
+        selection["reviewCases"] = sorted(json.loads(
+            Path(__file__).with_name("w3c-svg11-graphics-criteria.json").read_text()))
     if not args.scene_only and not args.inventory:
         selection["browserReferences"] = browser_references(folder)
     selection["fonts"].extend(f.as_uri() for f in extra)

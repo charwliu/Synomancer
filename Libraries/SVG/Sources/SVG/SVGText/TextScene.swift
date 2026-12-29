@@ -550,7 +550,7 @@ extension SceneBuilder {
         // SVG 1.1 text-decoration: a descendant declaration replaces the inherited
         // decoration. A change of glyph paint alone does not replace it.
         let layers = try part.style.decorations()
-        let svg11 = document.nodes[0].attributes["version"] == "1.1"
+        let svg11 = document.nodes[0].svg11
         let decorations = svg11 ? layers.suffix(1) : layers[...]
         guard paint != nil || !decorations.isEmpty else { return }
         let commandStart = output.commands.count

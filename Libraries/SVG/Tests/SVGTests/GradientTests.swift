@@ -1,7 +1,7 @@
 import CSS
 import Foundation
 import GraphicsCore
-import SVG
+@_spi(Testing) import SVG
 import XCTest
 
 @MainActor
@@ -308,7 +308,7 @@ extension GradientTests {
 
 extension GradientTests {
     func testSVG11FocusAfterInheritanceBeforeMapping() throws {
-        func geometry(_ version: String, _ attributes: String = "") throws -> GraphicsCore.Gradient.Geometry {
+        func geometry(_ version: String, _ attributes: String = "", profile: Bool = false) throws -> GraphicsCore.Gradient.Geometry {
             let xml = """
             <svg \(version) width="200" height="100">
               <radialGradient id="a" cx="0" cy=".1" r=".25" fx=".5" fy=".5"
@@ -319,11 +319,17 @@ extension GradientTests {
               <rect width="200" height="100" fill="url(#b)"/>
             </svg>
             """
-            let result = try SVGDocument(data: Data(xml.utf8), source: "focus.svg", limits: SVGLimits()).scene()
+            let result = try SVGDocument(data: Data(xml.utf8), source: "focus.svg", limits: SVGLimits(), defaultSVG11: profile).scene()
             guard case .gradient(let gradient) = paints(result).first?.fill else { throw SVGError.invalidDocument }
             return gradient.geometry
         }
         let legacy = "version='1.1'"
+        for (version, attrs, x, y) in [("", "", 0.35, 0.30), ("version='2.0'", "", 0.5, 0.5),
+                                        ("", "fr='.1'", 0.5, 0.5)] {
+            guard case let .radial(_, _, f, _) = try geometry(version, attrs, profile: true) else { return XCTFail() }
+            XCTAssertEqual(f.x, x, accuracy: 1e-14)
+            XCTAssertEqual(f.y, y, accuracy: 1e-14)
+        }
         guard case let .radial(center, radius, focus, fr) = try geometry(legacy) else { return XCTFail() }
         XCTAssertEqual(center, Point2D(x: 0.2, y: 0.1))
         XCTAssertEqual(radius, 0.25)

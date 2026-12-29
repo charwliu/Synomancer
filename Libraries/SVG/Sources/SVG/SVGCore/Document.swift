@@ -65,15 +65,21 @@ public struct SVGDocument: Sendable {
      * @throws CancellationError 当当前并发任务被取消时抛出。
      */
     public init(data: Data, source: String, limits: SVGLimits) throws {
+        try self.init(data: data, source: source, limits: limits, defaultSVG11: false)
+    }
+
+    // A conformance profile may supply a default for unversioned documents.
+    // Keep the authored attributes intact for selectors and explicit versions.
+    @_spi(Testing) public init(data: Data, source: String, limits: SVGLimits, defaultSVG11: Bool) throws {
         guard data.count <= limits.inputBytes else { throw SVGError.limitExceeded }
         let xml = data.starts(with: [31, 139]) ? try inflateSVG(data, limit: limits.inputBytes) : data
-        try self.init(xml: xml, source: source, limits: limits)
+        try self.init(xml: xml, source: source, limits: limits, defaultSVG11: defaultSVG11)
     }
 
     // Embedded images already account for decompression against the shared budget.
-    init(xml: Data, source: String, limits: SVGLimits) throws {
+    init(xml: Data, source: String, limits: SVGLimits, defaultSVG11: Bool = false) throws {
         let reader = XMLReader(limits)
-        try reader.read(xml)
+        try reader.read(xml, defaultSVG11: defaultSVG11)
         foreignText = reader.foreignText
         self.source = source
         self.limits = limits

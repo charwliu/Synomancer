@@ -119,7 +119,7 @@ extension SceneBuilder {
                 } catch SVGError.missingResource {
                     // A dangling local IRI in SVG 1.1 is a null filter. Modern
                     // CSS filter lists still discard the entire invalid list.
-                    if count == 1, document.nodes[0].attributes["version"] == "1.1",
+                    if count == 1, document.nodes[0].svg11,
                        body[body.index(after: close)...].allSatisfy(CSSSyntax.isCSSWhitespace) {
                         return [.transparent]
                     }

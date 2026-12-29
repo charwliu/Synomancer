@@ -1,0 +1,314 @@
+{
+  "color-prop-04-t.svg": {
+    "category": "environment",
+    "review": "无错误提示，浅色系统菜单与窗口标题可读，条款允许平台色板差异。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "d019cd4a94e71daf8f383b97d2e36324cf32cee0deb3ac354e7f6f3c76664ba7"
+    ]
+  },
+  "coords-viewattr-03-b.svg": {
+    "category": "geometry",
+    "review": "六个浅蓝图形的非透明轮廓一致，三种分隔符和两种溢出模式下，平移后边缘仍有一个通道单位的差异。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "575f1dcb7af23b5d1c6413cd9ce27bd15ce896e230bb461d842e2154e2adec29"
+    ]
+  },
+  "filters-blend-01-b.svg": {
+    "category": "reference",
+    "review": "混合模式独立采样通过，非标签区还存在色带和边缘差异，条款要求完全匹配。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "4a1df418cf5ebec5f4d7a6454bea6c9eb15b25c1b2f8caa88c623a38392b2073"
+    ]
+  },
+  "filters-color-01-b.svg": {
+    "category": "reference",
+    "review": "颜色矩阵独立计算通过，色带仍有舍入差，无法确认除标签外完全相同。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "ff1f90dc70819bd32fcd16376d614062468ab0f8eb9e185523c7dafaf7adb007"
+    ]
+  },
+  "filters-composite-03-f.svg": {
+    "category": "composite",
+    "review": "四组算术结果在白底上与各自参考色严格一致，透明绿色预乘通道已修正。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "3edb00ccc2d118ffef2a2bb9807fc2541b6fa7644f5af3b468fa85b8f6153d3b"
+    ]
+  },
+  "filters-comptran-01-b.svg": {
+    "category": "reference",
+    "review": "四组分量函数对照通过，不能用局部采样代替条款要求的完整非标签图像。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "00f5f07a7a22c740a4e196ee52472826f45506d1ce8797dc52b03df1e899fc43"
+    ]
+  },
+  "filters-displace-01-f.svg": {
+    "category": "sampling",
+    "review": "棋盘和旋转方向可见，重采样边缘有差异，尚未证明右下中心准确落在格点。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "9d1fd3b947e90242be28670ca60a37923ea82c9730049ec205d5136c05c58508"
+    ]
+  },
+  "filters-light-02-f.svg": {
+    "category": "lighting",
+    "review": "四个方向的光照对照通过，但高光与白底混合后看不清弧线，保留人工复核。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "43bf2be8d34851e8166e903d54d021290e505ba7f28f8bde3adce9dd4027ccb3"
+    ]
+  },
+  "filters-morph-01-f.svg": {
+    "category": "reference",
+    "review": "腐蚀和膨胀极值对照通过，星形轮廓仍与固定图有差异。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "624934f2a3af8e85afdef966365eec8998fec032cbd19723ea1c4da78472e728"
+    ]
+  },
+  "filters-overview-01-b.svg": {
+    "category": "filter",
+    "review": "六种输入都已显示，画刷输入的两块蓝色面板边缘平直，未达到指定的模糊边缘。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "d9f4bd948f38ab7ebf61df5ec05b6202e76490db27730093c2495039f84b1191"
+    ]
+  },
+  "filters-turb-01-f.svg": {
+    "category": "reference",
+    "review": "六个噪声块已显示，独立倍频检查通过，纹理仍有差异。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "ab718deab2c97c22410367277b911e5c71e1fc2244c26173feed82484f6859c3"
+    ]
+  },
+  "filters-turb-02-f.svg": {
+    "category": "seeds",
+    "review": "三组分别为七、二、二个色块，组内逐像素相同，无红色失败块。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "45f14f38d4a252bb4d2f234b13a4289fd0c1c4bb31a9616fac18093661b66cd1"
+    ]
+  },
+  "masking-path-04-b.svg": {
+    "category": "reference",
+    "review": "标题和文字裁剪使用 Impact，图片填充与裁剪轮廓仍有差异。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "3767377a0c426470f8abe0e8c44255f5a25c05549de052f598c8073845b6f1d6"
+    ]
+  },
+  "masking-path-07-b.svg": {
+    "category": "edge",
+    "review": "左右裁剪轮廓可见，边界仍有红分量残留，未认定满足无红色要求。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "0710acf2b7d9342a2bdb930da821644fd55bd9d6f36bcb135a55d25786bde099"
+    ]
+  },
+  "painting-marker-03-f.svg": {
+    "category": "marker",
+    "review": "两行均有 26 个蓝色标记，图形区域仍有 12 个边缘像素相差一个通道单位。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "5c2cf258b03e89757a2a3e235674bad2d0c10444e5783558f923fc4b518ae80b"
+    ]
+  },
+  "painting-marker-04-f.svg": {
+    "category": "marker",
+    "review": "上排无标记，下排 26 个蓝色标记。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "258224b51df0324da10a7be90a3775014eae524e82b1def86f01665029d975b7"
+    ]
+  },
+  "painting-render-01-b.svg": {
+    "category": "interpolation",
+    "review": "前两条渐变内部完全相同，第三条不同，非标签区与参考图的差异仍需复核。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "2f26dbe42b8e902fe7147dbc8efc3b7f2103447a28ec467ee1abd04a11a37857"
+    ]
+  },
+  "painting-render-02-b.svg": {
+    "category": "linear",
+    "review": "线性合成由并行工作处理，隔离基线中间及右下亮块偏暗。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "87ae92be6927079a6fff1fff996d1cf9dfefead01c746d7e67d445e936647727"
+    ]
+  },
+  "painting-stroke-06-t.svg": {
+    "category": "dash",
+    "review": "两条黑实线、重叠的同相虚线和互补虚线符合要求，独立覆盖率检查通过。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "fe11f1304d23233a4b62f5d6efefe014fc2477d7f410f80eabba26a09c152cd6"
+    ]
+  },
+  "paths-data-19-f.svg": {
+    "category": "edge",
+    "review": "红黑路径几何相同，抗锯齿叠绘保留红色分量，不能宣称无红色。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "a3e34d9895f018b09e8309595c32b17a2a64f6869adddf1dc8bd5642ad24d7a1"
+    ]
+  },
+  "pservers-grad-08-b.svg": {
+    "category": "reference",
+    "review": "蓝到绿填充和空心渐变描边可见，字体外差异尚未单独排除。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "dfde2941c8cd2b3eaf07e40b1f0efebf11c32b6e3063196b0f1cb2ef7ac90eb4"
+    ]
+  },
+  "pservers-grad-11-b.svg": {
+    "category": "reference",
+    "review": "四个径向渐变位置和色序符合描述，描边与文字边界仍有差异。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "da8fa081913678bbecce602cf1c3ecc209cd6f8fe7c2f8872d27817b8daed522"
+    ]
+  },
+  "pservers-grad-13-b.svg": {
+    "category": "reference",
+    "review": "十六组焦点示例可见，条款要求匹配参考图，保留条带差异。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "6b9eff593c82962b3a4ac905456005adf560da988db2b9532cb3d27bf8ea1a99"
+    ]
+  },
+  "pservers-grad-17-b.svg": {
+    "category": "fallback",
+    "review": "左侧三条绿色备用描边和一条斜渐变，右侧只有斜渐变。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "506a51ed0ab6d099f66bbfbeae277b8787148d8deef55279467afb40a1961ab7"
+    ]
+  },
+  "pservers-grad-20-b.svg": {
+    "category": "fallback",
+    "review": "左侧三条绿色备用描边和一条斜渐变，右侧只有斜渐变。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "18fa11d8b72f9ff0194619485f0fe8f3404c3040cbf3635a6c460839b02cfaca"
+    ]
+  },
+  "pservers-grad-21-b.svg": {
+    "category": "profile",
+    "review": "采用套件的 1.1 缺省版本，三对渐变相同且不越过椭圆，官方 PNG 已匹配。",
+    "verdict": "match",
+    "reviewedRGBA": [
+      "7a556043d200a72aba3866d035f7152ce7c5810a67fc5ceba6d84c6858a1ddb4"
+    ]
+  },
+  "pservers-pattern-01-b.svg": {
+    "category": "pattern",
+    "review": "矩形填充绿黄交叠、四彩图案描边、文字橙绿横行与红蓝竖列均可见。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "42338c14bc93c2c1548895081ff9cd1efeb61ff06c78b637d3864bd625dc2f63"
+    ]
+  },
+  "pservers-pattern-02-f.svg": {
+    "category": "pattern",
+    "review": "测试框内铺满蓝白菱形，旋转平铺方向正确。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "d4a2232270a35fc95613b5c5074b9c06208171c0034828b907ce03589d2a82b8"
+    ]
+  },
+  "render-groups-01-b.svg": {
+    "category": "group",
+    "review": "图像遮挡矩形，矩形遮挡文字，背景竖条透过整个半透明组可见。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "7110aeef2619b96f2bc0bae7d1f209c14d9588caacc7ea04befcab91ef25c84c"
+    ]
+  },
+  "shapes-polygon-02-t.svg": {
+    "category": "stroke",
+    "review": "多边形内外深浅绿色双描边可见。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "ac71fb25af72f8edcb762d422f87d1d30cd4550a50723f3d918a95755fe32e12"
+    ]
+  },
+  "shapes-polyline-02-t.svg": {
+    "category": "stroke",
+    "review": "折线内外深浅绿色双描边可见。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "14551ee5c45d9ed8525106b74372146ae229e817ff9a2659af34131c009e9a62"
+    ]
+  },
+  "shapes-rect-03-t.svg": {
+    "category": "geometry",
+    "review": "未见红色，绿色位于矩形黑边之内。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "a0b578bea95e245a20a6fc0182324978dc7c25ba303ec003cec90882eb33713f"
+    ]
+  },
+  "struct-cond-03-t.svg": {
+    "category": "profile",
+    "review": "无 SVGDOM、支持 BasicText，两次条件选择都为绿色。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "7bf69fdd39591c64bbc8131d5004886bc2575cb3a54526f5a1a118a28ee30ece"
+    ]
+  },
+  "struct-group-03-t.svg": {
+    "category": "inherit",
+    "review": "继承行与显式值行的内区 RGBA 逐字节相同。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "6466dcaeb30f2adfa368d73124a2211ce19579bef17adde124b09c295f55f757"
+    ]
+  },
+  "struct-image-13-f.svg": {
+    "category": "sampling",
+    "review": "十六个非交错图标可见，480×361 画布上的像素与参考仍有差异。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "c599fc081e979c2d75ae7d7818347a5b3c4da185027c887f19eaaba6468d2617"
+    ]
+  },
+  "struct-image-14-f.svg": {
+    "category": "sampling",
+    "review": "十六个交错图标可见，481×361 画布上缩放后的边界仍有差异。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "8d73c8fc2f3bb3886bc4c15589b4f82c067dff76e60771d0dea232a497d637ed"
+    ]
+  },
+  "struct-image-15-f.svg": {
+    "category": "sampling",
+    "review": "十九幅透明背景示例可见，482×360 画布的图标采样仍有差异。",
+    "verdict": "pending",
+    "reviewedRGBA": [
+      "82c6a08a4e7912304f403f4fdc476f338288f089137f5aae4818f886ababbf88"
+    ]
+  },
+  "struct-use-04-b.svg": {
+    "category": "use",
+    "review": "四对外链图形均显示，副本向左下偏移并保留半透明。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "ec46867a3996ac26f17be7e26710c1d3ea30abc0d3d595fd9df5967ec6a05d2d"
+    ]
+  },
+  "styling-css-04-f.svg": {
+    "category": "cascade",
+    "review": "六列三行均按蓝绿橙金紫银显示，逐格检查通过。",
+    "verdict": "pass",
+    "reviewedRGBA": [
+      "4854c367a19141b0a3d2418bdffe92b3de812f8f708c0d726bf1ba2db053066a"
+    ]
+  }
+}

@@ -197,7 +197,7 @@ extension CSSCascade {
     // at use time, so preserve the keyword in unversioned and SVG 2 documents.
     func svgStyle(for id: Int, in tree: Tree, inheriting parent: CSSComputedStyle?) throws -> CSSComputedStyle {
         let computed = try style(for: id, in: tree, inheriting: parent)
-        guard tree.nodes[0].attributes["version"] == "1.1" else { return computed }
+        guard tree.nodes[0].svg11 else { return computed }
         var replacements = [String: String]()
         for key in ["fill", "stroke"] {
             guard let token = computed[key]?.tokens else { continue }

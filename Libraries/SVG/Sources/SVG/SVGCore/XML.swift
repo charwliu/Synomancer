@@ -33,6 +33,8 @@ struct Element: Sendable {
     var childOffsets: [Int] = []
     /// @brief 元素内直接收集到的全部字符数据与 CDATA 拼接文本。
     var text = ""
+    // Effective profile on the root only.
+    var svg11 = false
 
     /// @brief 返回元素的引用目标属性，优先读取无前缀 `href`，否则回退至 XLink 命名空间的 `xlink:href`。
     var href: String? { attributes["href"] ?? qualified["http://www.w3.org/1999/xlink"]?["href"] }
@@ -188,7 +190,7 @@ final class XMLReader: NSObject, XMLParserDelegate {
      * @throws SVGError.unsupported 当元素属于不受支持的命名空间时抛出。
      * @throws CancellationError 当当前并发任务被取消时抛出。
      */
-    func read(_ data: Data) throws {
+    func read(_ data: Data, defaultSVG11: Bool = false) throws {
         try Task.checkCancellation()
         let parser = XMLParser(data: try SVGXMLInput.prepare(data, limits: limits, textIDs: &textIDs))
         parser.shouldProcessNamespaces = true
@@ -200,6 +202,7 @@ final class XMLReader: NSObject, XMLParserDelegate {
         if let failure { throw failure }
         guard success, parser.parserError == nil, stack.isEmpty, skippedDepth == 0, nodes.first?.name == "svg"
         else { throw SVGError.invalidDocument }
+        nodes[0].svg11 = nodes[0].attributes["version"].map { $0 == "1.1" } ?? defaultSVG11
     }
 
     /**

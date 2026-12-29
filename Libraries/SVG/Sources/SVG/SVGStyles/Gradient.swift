@@ -240,7 +240,7 @@ final class GradientResolver {
         }
         let usesUserSpace = attributes.removeValue(forKey: "gradientUnits") == "userSpaceOnUse"
         let transform = try svgPaintServerTransform(attributes.removeValue(forKey: "gradientTransform"))
-        let result = GradientDefinition(linear: linear, svg11: document.nodes[0].attributes["version"] == "1.1",
+        let result = GradientDefinition(linear: linear, svg11: document.nodes[0].svg11,
                                         coordinates: attributes, usesUserSpace: usesUserSpace,
                                         spread: spread, transform: transform, transformOrigin: css["transform-origin"]?.tokens,
                                         stops: stops, interpolation: space)
