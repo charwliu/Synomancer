@@ -118,7 +118,7 @@ extension TextContent {
         return separators
     }
 
-    func lengthAdjustments(shaped: [Int: TextBlob]) throws -> [ArraySlice<TextLengthAdjustment>] {
+    func lengthAdjustments(shaped: [Int: TextBlob], traversal: [Int]) throws -> [ArraySlice<TextLengthAdjustment>] {
         let separators = try wordSeparators()
         let joining: IndexSet
         if let source = shaped[0]?.mapping?.coverage.source,
@@ -165,9 +165,9 @@ extension TextContent {
 
         // Each adjacent cluster contributes half its tracking to the gap.
         // Without a cursive elongation pass, keep joined shaped runs intact.
-        for i in clusters.indices {
-            let next = i + 1
-            guard next < clusters.endIndex, clusters[i].chunk == clusters[next].chunk else { continue }
+        let visual = traversal.flatMap { partRanges[$0] }
+        for (i, next) in zip(visual, visual.dropFirst()) {
+            guard clusters[i].chunk == clusters[next].chunk else { continue }
             let tracking = clusters[i].cursive || clusters[next].cursive
                 ? 0 : clusters[i].tracking / 2 + clusters[next].tracking / 2
             clusters[i].adjustment.spacing += tracking + clusters[i].kerning / 2 + clusters[next].kerning / 2
@@ -175,6 +175,12 @@ extension TextContent {
 
         // The collector appends scopes as their elements close. Keep each
         // adjusted descendant's advance fixed when resolving its ancestor.
+        // Scope membership is logical, but spaces belong to visual neighbours.
+        var rank: [Int] = []
+        if !lengths.isEmpty && !traversal.elementsEqual(parts.indices) {
+            rank = Array(repeating: 0, count: clusters.count)
+            for (slot, index) in visual.enumerated() { rank[index] = slot }
+        }
         for scope in lengths {
             let end = min(scope.range.upperBound, positions.count)
             guard scope.range.lowerBound < end else { continue }
@@ -184,7 +190,14 @@ extension TextContent {
             guard first < last else { continue }
             try Task.checkCancellation()
             try builder.gradients.charge(last - first)
-            try Self.resolve(scope, across: first..<last, clusters: &clusters)
+            if rank.isEmpty {
+                try Self.resolve(scope, across: first..<last, clusters: &clusters)
+            } else {
+                let indices = (first..<last).sorted { rank[$0] < rank[$1] }
+                var ordered = indices.map { clusters[$0] }
+                try Self.resolve(scope, across: ordered.indices, clusters: &ordered)
+                for (index, cluster) in zip(indices, ordered) { clusters[index] = cluster }
+            }
         }
         let adjustments = clusters.map(\.adjustment)
         return partRanges.map { adjustments[$0] }

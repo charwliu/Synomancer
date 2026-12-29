@@ -10490,6 +10490,30 @@ extension ComparisonTests {
         try await checkSpacingPixels(drawing, label: "font relative textLength", rows: [(26, 8, 48), (58, 8, 32), (90, 8, 38)])
     }
 
+    func testBidiStyledSpanPixels() async throws {
+        func rows(_ body: String) throws -> SVGScene {
+            try scene("""
+            <svg width="160" height="96" font-size="24" font-family="sans-serif" fill="blue"
+              fill-opacity=".5" text-anchor="middle">\(body)</svg>
+            """)
+        }
+        let actual = try rows("""
+          <text x="80" y="26" direction="rtl">א<tspan fill="red" letter-spacing="8">ב<tspan fill="green" letter-spacing="0">ג</tspan></tspan>ד</text>
+          <text x="80" y="58">Aא<tspan fill="red">ב</tspan>גB</text>
+          <text x="80" y="90">A<tspan direction="rtl" unicode-bidi="bidi-override">B<tspan fill="red">C</tspan>D</tspan>E</text>
+        """)
+        let explicit = try rows("""
+          <text x="80" y="26" unicode-bidi="bidi-override">ד<tspan fill="green">ג</tspan><tspan fill="red" letter-spacing="8">ב</tspan>א</text>
+          <text x="80" y="58" unicode-bidi="bidi-override">Aג<tspan fill="red">ב</tspan>אB</text>
+          <text x="80" y="90">A<tspan>D</tspan><tspan fill="red">C</tspan><tspan>B</tspan>E</text>
+        """)
+        let pixels = try await compare(actual, label: "bidi spans")
+        let control = try await compare(explicit, label: "bidi spans explicit")
+        XCTAssertTrue(pixels.contains(128))
+        XCTAssertEqual(pixels.count, control.count)
+        XCTAssertNil(zip(pixels, control).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
     func testBidiVisualOrderPixels() async throws {
         func rows(_ body: String) throws -> SVGScene {
             try scene("""

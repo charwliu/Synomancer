@@ -199,6 +199,10 @@ private struct DocumentText: SVGTextProvider, SVGTextShaper {
     let substitutions: [Range<Int>: (SVGOutlineFont, Int)]
     let fallback: any SVGTextShaper & Sendable
 
+    func bidiOrder(_ text: String, rtl: Bool) throws -> [(level: UInt8, slot: Int)]? {
+        try fallback.bidiOrder(text, rtl: rtl)
+    }
+
     func shape(_ input: GraphicsCore.TextRange, font: FontRequest) throws -> TextBlob {
         try shape(input, font: font, policy: nil)
     }

@@ -10,6 +10,7 @@ import Foundation
  * @brief 提供原始文本塑形能力的内部协议，供 SVG 文本定位管线与平台字体引擎解耦。
  */
 package protocol SVGTextShaper {
+    func bidiOrder(_ text: String, rtl: Bool) throws -> [(level: UInt8, slot: Int)]?
     /**
      * @brief 按给定字体请求对文本范围进行字形塑形。
      *
@@ -28,6 +29,8 @@ package struct SVGTextBidi: Sendable {
 }
 
 extension SVGTextShaper {
+    package func bidiOrder(_ text: String, rtl: Bool) throws -> [(level: UInt8, slot: Int)]? { nil }
+
     package func shape(_ input: GraphicsCore.TextRange, font: FontRequest, bidi: SVGTextBidi) throws -> TextBlob {
         try shape(input, font: font)
     }

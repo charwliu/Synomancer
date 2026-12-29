@@ -21,6 +21,10 @@ public struct SVGHarfBuzzProvider: SVGTextProvider, SVGTextShaper {
         self.genericFamilies = genericFamilies
     }
 
+    package func bidiOrder(_ text: String, rtl: Bool) throws -> [(level: UInt8, slot: Int)]? {
+        try HBFonts.bidiOrder(text, direction: rtl ? .rightToLeft : .leftToRight)
+    }
+
     public func layout(_ request: SVGTextRequest) throws -> SVGTextLayout {
         try request.positioned(shape(request.input, font: request.font))
     }

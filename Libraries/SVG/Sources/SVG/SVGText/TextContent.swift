@@ -17,7 +17,7 @@ struct TextPart {
     let node: Int
     /// @brief 该片段对应的 CSS 计算样式。
     let style: CSSComputedStyle
-    let bidi: SVGTextBidi
+    var bidi: SVGTextBidi
     /// @brief 该片段求值后的字体请求。
     let font: FontRequest
     /// Accumulated displacement from the text chunk's unshifted baseline.
@@ -575,5 +575,99 @@ extension TextContent {
             result.append(part)
         }
         parts = result
+    }
+}
+
+extension TextContent {
+    /// Keep parts in source order for textLength scopes, hit ranges and compositing.
+    /// Only the pen visits them in visual order. Absolute positions start new chunks.
+    func visualParts(root: Int, map: TextIndexMap, shaper: any SVGTextShaper) throws -> [Int] {
+        guard parts.count > 1 else { return Array(parts.indices) }
+        let scalars = Array(value.unicodeScalars)
+        var result: [TextPart] = []
+        var traversal: [Int] = []
+        var first = 0
+        while first < parts.count {
+            let start = parts[first]
+            var end = first + 1
+            while end < parts.count {
+                let next = parts[end]
+                let p = positions[next.range.lowerBound]
+                guard next.pathID == start.pathID, next.font.orientation == start.font.orientation,
+                      p.x == nil, p.y == nil else { break }
+                end += 1
+            }
+            let chunk = parts[first..<end]
+            first = end
+            guard chunk.count > 1, start.font.orientation == .horizontal else {
+                traversal.append(contentsOf: result.count..<(result.count + chunk.count))
+                result.append(contentsOf: chunk)
+                continue
+            }
+
+            // Controls live only in the ICU scratch string. A span common to two
+            // successive fragments stays open, including through nested styles.
+            var scratch = ""
+            var scalarCount = 0
+            var active: [Int] = []
+            var offsets: [Int] = []
+            for part in chunk {
+                var owners: [Int] = []
+                var ancestor: Int? = part.node
+                while let node = ancestor {
+                    try builder.gradients.charge()
+                    let mode = styles[node]?["unicode-bidi"]?.tokens.lowercased()
+                    if mode == "embed" || mode == "bidi-override" { owners.append(node) }
+                    if node == root { break }
+                    ancestor = tree.nodes[node].parent
+                }
+                owners.reverse()
+                let common = zip(active, owners).prefix { $0 == $1 }.count
+                for _ in active.dropFirst(common) { scratch.unicodeScalars.append("\u{202C}") }
+                for owner in owners.dropFirst(common) {
+                    let rtl = styles[owner]?["direction"]?.tokens.lowercased() == "rtl"
+                    let force = styles[owner]?["unicode-bidi"]?.tokens.lowercased() == "bidi-override"
+                    scratch.unicodeScalars.append(force ? (rtl ? "\u{202E}" : "\u{202D}") : (rtl ? "\u{202B}" : "\u{202A}"))
+                }
+                scalarCount += active.count + owners.count - 2 * common
+                active = owners
+                offsets.append(scalarCount)
+                scalarCount += part.range.count
+                scratch.unicodeScalars.append(contentsOf: scalars[part.range])
+            }
+            for _ in active { scratch.unicodeScalars.append("\u{202C}") }
+            let rtl = styles[root]?["direction"]?.tokens.lowercased() == "rtl"
+            guard let order = try shaper.bidiOrder(scratch, rtl: rtl) else {
+                traversal.append(contentsOf: result.count..<(result.count + chunk.count))
+                result.append(contentsOf: chunk)
+                continue
+            }
+            var runs: [(slot: Int, index: Int)] = []
+            for (part, offset) in zip(chunk, offsets) {
+                let range = try map.range(part.range, in: .unicodeScalar)
+                var lower = part.range.lowerBound
+                func append(to upper: Int) throws {
+                    guard result.count < 4096 else { throw SVGError.limitExceeded }
+                    let entry = order[offset + lower - part.range.lowerBound]
+                    var run = part
+                    run.range = lower..<upper
+                    run.bidi = SVGTextBidi(rightToLeft: entry.level % 2 != 0, overrideDirection: true)
+                    runs.append((entry.slot, result.count))
+                    result.append(run)
+                    lower = upper
+                }
+                for cluster in try map.graphemes(overlapping: range).dropFirst() {
+                    let next = cluster.bounds.lowerBound
+                    if order[offset + next - part.range.lowerBound].level != order[offset + lower - part.range.lowerBound].level {
+                        try append(to: next)
+                    }
+                }
+                try append(to: part.range.upperBound)
+            }
+            traversal.append(contentsOf: runs.sorted { $0.slot < $1.slot }.map(\.index))
+        }
+        guard result.count <= 4096 else { throw SVGError.limitExceeded }
+        parts = result
+        return traversal
     }
 }

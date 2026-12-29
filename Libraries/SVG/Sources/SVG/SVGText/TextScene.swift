@@ -157,6 +157,8 @@ extension SceneBuilder {
             }
         }
         let shaper = text as? any SVGTextShaper
+        let traversal = try shaper.map { try content.visualParts(root: id, map: map, shaper: $0) } ?? Array(content.parts.indices)
+        let reordered = !traversal.elementsEqual(content.parts.indices)
         func shape(_ part: TextPart, _ input: GraphicsCore.TextRange, using shaper: any SVGTextShaper) throws -> TextBlob {
             let font = try part.shapingFont()
             if part.font.orientation == .horizontal {
@@ -274,7 +276,7 @@ extension SceneBuilder {
                 let input = try map.range(part.range, in: .unicodeScalar)
                 prepared[index] = try shape(part, input, using: shaper)
             }
-            lengthAdjustments = try content.lengthAdjustments(shaped: prepared)
+            lengthAdjustments = try content.lengthAdjustments(shaped: prepared, traversal: traversal)
         }
         if let shaper {
             var first = 0
@@ -330,10 +332,22 @@ extension SceneBuilder {
                     anchorShift[first] = (shift, anchor)
                     anchorContinuation[end - 1] = shift
                 }
+                if traversal[first] != first {
+                    // The logical first fragment owns the anchor and initial pen,
+                    // even when another styled run is drawn at the left edge.
+                    let from = start.range.lowerBound
+                    let to = content.parts[traversal[first]].range.lowerBound
+                    content.positions[to].x = content.positions[from].x
+                    content.positions[to].y = content.positions[from].y
+                    content.positions[from].x = nil
+                    content.positions[from].y = nil
+                    if anchor == .start { anchorShift[first] = (0, anchor) }
+                }
                 first = end
             }
         }
-        for (index, part) in content.parts.enumerated() {
+        for (ordinal, index) in traversal.enumerated() {
+            let part = content.parts[index]
             try Task.checkCancellation()
             if part.pathID != pathID {
                 let first = content.positions[part.range.lowerBound]
@@ -354,7 +368,7 @@ extension SceneBuilder {
                 let p = content.positions[i]
                 let first = i == part.range.lowerBound
                 let point = try map.range(i..<i, in: input.unit)
-                let shift = anchorShift[index]?.amount ?? 0
+                let shift = anchorShift[ordinal]?.amount ?? 0
                 let vertical = part.font.orientation != .horizontal
                 let x = first ? (p.x ?? cursor.x) - (vertical ? 0 : shift) : p.x
                 let y = first ? (p.y ?? cursor.y) - (vertical ? shift : 0) : p.y
@@ -362,9 +376,9 @@ extension SceneBuilder {
             }
             let anchor = textAnchor(part)
             var request = SVGTextRequest(font: try part.layoutFont(), input: input, style: part.style, positions: placements,
-                                         baseline: cursor.y, anchor: anchorShift[index] == nil ? anchor : .start,
+                                         baseline: cursor.y, anchor: anchorShift[ordinal] == nil ? anchor : .start,
                                          path: line?.measure, startOffset: line?.offset ?? 0)
-            if line?.closed == true { request.closedPathAnchor = anchorShift[index]?.anchor ?? anchor }
+            if line?.closed == true { request.closedPathAnchor = anchorShift[ordinal]?.anchor ?? anchor }
             request.usesPathChord = line?.singleContour == true
             if !lengthAdjustments.isEmpty { request.lengthAdjustments = lengthAdjustments[index] }
             request.baselineShift = part.baselineShift
@@ -388,7 +402,7 @@ extension SceneBuilder {
             else if let last = layout.geometry.mapping.carets.last(where: { $0.point.bounds.lowerBound == part.range.upperBound }) {
                 cursor = last.position
             }
-            if let shift = anchorContinuation[index] {
+            if let shift = anchorContinuation[ordinal] {
                 // Absolute positioning of the next chunk uses the pen before anchoring.
                 cursor = cursor + (part.font.orientation == .horizontal ? Point2D(shift, 0) : Point2D(0, shift))
             }
@@ -414,7 +428,7 @@ extension SceneBuilder {
             let drawing = TextInk(part: part, layout: layout, path: path, fixedStroke: fixed ? (ink.vectors ?? path) : nil,
                                   measure: measure,
                                   objectBounds: cells ?? measure.bounds, warp: warp)
-            if patternOwners.isEmpty {
+            if patternOwners.isEmpty && !reordered {
                 try emit(drawing)
             } else {
                 pendingInk.append(drawing)
@@ -422,6 +436,8 @@ extension SceneBuilder {
         }
         // Object-box paint spans scope the entire element, even if a child
         // changes its paint or glyphs are placed in several anchored chunks.
+        // Preserve DOM painting order and a single group for each inline effect.
+        if reordered { pendingInk.sort { $0.part.range.lowerBound < $1.part.range.lowerBound } }
         for drawing in pendingInk {
             try emit(drawing)
         }

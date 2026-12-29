@@ -1273,6 +1273,63 @@ extension TextTests {
         XCTAssertEqual(runs[4].runToUser.ty, 120, accuracy: 0.1)
     }
 
+    func testBidiTrackingFollowsVisualGaps() throws {
+        func origins(_ text: String) throws -> [Double] {
+            try layouts(scene(text)).flatMap { layout in
+                layout.text.runs.flatMap { run in run.glyphs.map { run.runToUser.tx + $0.position.x } }
+            }.sorted()
+        }
+        let actual = try origins("""
+        <text x="180" y="50" direction="rtl" text-anchor="middle">א<tspan letter-spacing="8">ב</tspan>ג</text>
+        """)
+        let control = try origins("""
+        <text x="180" y="50" unicode-bidi="bidi-override" text-anchor="middle">ג<tspan letter-spacing="8">ב</tspan>א</text>
+        """)
+        XCTAssertEqual(actual.count, 3)
+        XCTAssertEqual(control.count, 3)
+        for (x, y) in zip(actual, control) { XCTAssertEqual(x, y, accuracy: 1e-8) }
+
+        let adjusted = try origins("""
+        <text x="180" y="50" direction="rtl" text-anchor="middle" textLength="90">א<tspan
+          textLength="40">ב<tspan fill="green">ג</tspan></tspan>ד</text>
+        """)
+        let explicit = try origins("""
+        <text x="180" y="50" unicode-bidi="bidi-override" text-anchor="middle" textLength="90">ד<tspan
+          textLength="40"><tspan fill="green">ג</tspan>ב</tspan>א</text>
+        """)
+        XCTAssertEqual(adjusted.count, 4)
+        XCTAssertEqual(explicit.count, 4)
+        for (x, y) in zip(adjusted, explicit) { XCTAssertEqual(x, y, accuracy: 1e-8) }
+    }
+
+    func testBidiAcrossStyledSpans() throws {
+        func order(_ body: String) throws -> [Int] {
+            let result = try layouts(scene(body))
+            return result.flatMap { layout in
+                layout.geometry.mapping.clusters.map { cluster in
+                    (cluster.source.bounds.lowerBound, layout.text.runs[cluster.runIndex].runToUser.tx)
+                }
+            }.sorted { $0.1 < $1.1 }.map { $0.0 }
+        }
+        XCTAssertEqual(try order("""
+        <text x="190" y="50" direction="rtl">א<tspan fill="red">ב<tspan fill="blue">ג</tspan></tspan>ד</text>
+        """), [3, 2, 1, 0])
+        XCTAssertEqual(try order("""
+        <text x="10" y="50">Aא<tspan fill="red">ב</tspan>גB</text>
+        """), [0, 3, 2, 1, 4])
+        XCTAssertEqual(try order("""
+        <text x="10" y="50">A<tspan direction="rtl" unicode-bidi="bidi-override">B<tspan
+        fill="blue">C</tspan>D</tspan>E</text>
+        """), [0, 3, 2, 1, 4])
+        XCTAssertEqual(try order("""
+        <text x="10" y="50">A<tspan direction="rtl" unicode-bidi="bidi-override">B<tspan
+        direction="ltr" unicode-bidi="embed">C<tspan fill="green">D</tspan></tspan>E</tspan>F</text>
+        """), [0, 4, 2, 3, 1, 5])
+        XCTAssertEqual(try order("""
+        <text x="100" y="50" direction="rtl">א<tspan>ב</tspan><tspan x="200">ג</tspan>ד</text>
+        """), [1, 0, 3, 2])
+    }
+
     func testBidiDirectionOverridesKeepLogicalSources() throws {
         for (attrs, expected) in [
             (#"direction="ltr""#, [0, 1, 3, 2, 4, 5]),

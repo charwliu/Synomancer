@@ -40,3 +40,20 @@ extension TextRange {
         return String(decoding: bytes[start...].prefix(span.count), as: UTF8.self)
     }
 }
+
+extension HBFonts {
+    /// Resolve a whole styled line before shaping individual script and font runs.
+    /// Return the embedding level and visual slot of each scalar's first UTF-16 unit.
+    @_spi(FontTables)
+    public static func bidiOrder(_ text: String, direction: HBDirection) throws -> [(level: UInt8, slot: Int)] {
+        guard !text.isEmpty else { return [] }
+        return try VisualOrder.paragraph(text, direction: direction) { resolve in
+            let order = try resolve(0..<text.utf16.count)
+            var index = 0
+            return text.unicodeScalars.map { scalar in
+                defer { index += scalar.utf16.count }
+                return (order.levels[index], Int(order.indices[index]))
+            }
+        }
+    }
+}
