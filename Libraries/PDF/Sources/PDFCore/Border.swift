@@ -106,3 +106,41 @@ struct AnnotationStroke: Sendable {
         }
     }
 }
+
+/// A value snapshot suitable for editing across the document actor boundary.
+public struct PDFAnnotationStroke: Equatable, Sendable {
+    public var width: CGFloat
+    public var dash: [CGFloat]
+    public var start: PDFLineStyle
+    public var end: PDFLineStyle
+
+    public init(width: CGFloat, dash: [CGFloat] = [], start: PDFLineStyle = .none, end: PDFLineStyle = .none) {
+        self.width = width
+        self.dash = dash
+        self.start = start
+        self.end = end
+    }
+
+    static func supports(_ kind: String) -> Bool {
+        ["Ink", "Square", "Circle", "Line", "PolyLine", "Polygon"].contains(kind)
+    }
+
+    static func read(_ item: Dict, kind: String) throws -> Self {
+        guard supports(kind) else { throw PDFUnsupported("annotation stroke type") }
+        let border = try PDFBorder.read(item) ?? PDFBorder()
+        let style = try border.validated(allowZero: kind == "Square" || kind == "Circle")
+        let ends = try PDFLineStyle.read(item)
+        return Self(width: style.width, dash: style.dash, start: ends.0, end: ends.1)
+    }
+
+    func validated(for kind: String) throws -> AnnotationStroke {
+        guard Self.supports(kind), dash.count <= 32,
+              (start == .none && end == .none) || kind == "Line" || kind == "PolyLine" else {
+            throw PDFUnsupported("annotation stroke type or endpoints")
+        }
+        let border = PDFBorder()
+        border.lineWidth = width
+        border.dashPattern = dash.map { NSNumber(value: Double($0)) }
+        return try border.validated(allowZero: kind == "Square" || kind == "Circle")
+    }
+}

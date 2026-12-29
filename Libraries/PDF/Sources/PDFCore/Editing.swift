@@ -122,6 +122,7 @@ public struct PDFEdit: Sendable {
     // A comment and translation must replace the same Annots slot atomically.
     public var annotationColor: PDFInkColor?
     public var annotationOpacity: Double?
+    public var annotationStroke: PDFAnnotationStroke?
     public var interior: PDFInteriorEdit?
     @_spi(PDFRendering) public var markupStyle: PDFMarkupStyle?
     @_spi(PDFRendering) public var noteIcon: PDFTextAnnotationIconType?
@@ -878,7 +879,7 @@ public actor PDFEditingDocument {
                             changes["AP"] = try writer.updatedStamp(nativeStamp, text: text)
                         }
                         if edit.markupStyle != nil || edit.noteIcon != nil || edit.annotationColor != nil
-                            || edit.annotationOpacity != nil || edit.interior != nil {
+                            || edit.annotationOpacity != nil || edit.interior != nil || edit.annotationStroke != nil {
                             var item: Dict?
                             guard visible, PDFInkColor.supportsColor(subtype),
                                   edit.markupStyle == nil || PDFMarkupStyle(rawValue: subtype) != nil,
@@ -889,8 +890,27 @@ public actor PDFEditingDocument {
                             }
                             let generated = try GeneratedAppearance(item, noteIcon: edit.noteIcon,
                                 markup: edit.markupStyle, ink: edit.annotationColor,
-                                opacity: edit.annotationOpacity, interior: edit.interior)
+                                opacity: edit.annotationOpacity, interior: edit.interior, pen: edit.annotationStroke)
                             let appearance = try generated.write(to: store)
+                            if let pen = edit.annotationStroke {
+                                guard edit.commentTranslation == nil else { throw PDFUnsupported("stroke and move") }
+                                let border = try pen.validated(for: subtype)
+                                changes["BS"] = try Data(border.dictionary.utf8)
+                                if annotation["Border"] != nil {
+                                    let dash = try pen.dash.isEmpty ? "" : " " + border.pattern
+                                    changes["Border"] = try Data("[0 0 \(numberString(pen.width))\(dash)]".utf8)
+                                }
+                                if subtype == "Line" || subtype == "PolyLine" {
+                                    changes["LE"] = Data("[\(pen.start.token) \(pen.end.token)]".utf8)
+                                }
+                                let rect = generated.rect
+                                let points = try pointString(rect.origin) + " " + pointString(CGPoint(x: rect.maxX, y: rect.maxY))
+                                changes["Rect"] = Data("[\(points)]".utf8)
+                                if let insets = generated.borderInsets {
+                                    let values = try insets.map(numberString).joined(separator: " ")
+                                    changes["RD"] = Data("[\(values)]".utf8)
+                                }
+                            }
                             if let style = edit.markupStyle {
                                 changes["Subtype"] = Data("/\(style.rawValue)".utf8)
                             }

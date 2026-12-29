@@ -1293,17 +1293,65 @@ private struct ViewerScroll: Equatable {
         }
     }
 
+    private struct StrokeControls: View {
+        let initial: PDFAnnotationStroke
+        let endpoints: Bool
+        @Binding var draft: PDFAnnotationStroke?
+
+        private func binding<Value>(_ key: WritableKeyPath<PDFAnnotationStroke, Value>) -> Binding<Value> {
+            Binding(get: { (draft ?? initial)[keyPath: key] }, set: { value in
+                var result = draft ?? initial
+                result[keyPath: key] = value
+                draft = result == initial ? nil : result
+            })
+        }
+
+        private func endpoint(_ label: LocalizedStringKey, _ key: WritableKeyPath<PDFAnnotationStroke, PDFLineStyle>) -> some View {
+            Picker(label, selection: binding(key)) {
+                Text("None").tag(PDFLineStyle.none)
+                Text("Open arrow").tag(PDFLineStyle.openArrow)
+                Text("Closed arrow").tag(PDFLineStyle.closedArrow)
+                Text("Circle").tag(PDFLineStyle.circle)
+                Text("Square").tag(PDFLineStyle.square)
+                Text("Diamond").tag(PDFLineStyle.diamond)
+            }.pickerStyle(.menu)
+        }
+
+        var body: some View {
+            let pen = draft ?? initial
+            let dashed: [CGFloat] = [6, 3]
+            let dotted: [CGFloat] = [0.1, 3]
+            Stepper(value: binding(\.width), in: min(0.25, initial.width)...100, step: 0.25) {
+                Text("Line width: \(pen.width, format: .number.precision(.fractionLength(0...2))) pt")
+            }
+            Picker("Line style", selection: binding(\.dash)) {
+                Text("Solid").tag([CGFloat]())
+                Text("Dashed").tag(dashed)
+                Text("Dotted").tag(dotted)
+                if !initial.dash.isEmpty && initial.dash != dashed && initial.dash != dotted {
+                    Text("Original pattern").tag(initial.dash)
+                }
+            }.pickerStyle(.menu)
+            if endpoints {
+                endpoint("Start", \.start)
+                endpoint("End", \.end)
+            }
+        }
+    }
+
     private struct PaintDraft {
+        var stroke: PDFAnnotationStroke?
         var color: PDFInkColor?
         var opacity: Double?
         var fillEnabled: Bool?
         var fillColor: PDFInkColor?
         var fillOpacity: Double?
         var changed: Bool {
-            color != nil || opacity != nil || fillEnabled != nil || fillColor != nil || fillOpacity != nil
+            stroke != nil || color != nil || opacity != nil || fillEnabled != nil || fillColor != nil || fillOpacity != nil
         }
 
         func apply(to edit: inout PDFEdit, item: PDFReadingAnnotation) {
+            edit.annotationStroke = stroke
             edit.annotationColor = color
             edit.annotationOpacity = opacity
             if fillEnabled == false {
@@ -1439,7 +1487,16 @@ private struct ViewerScroll: Equatable {
                             let value = original.flatMap { markupDraft?.opacity(from: $0, alpha: opacity) } ?? opacity
                             OpacitySlider(title: "Opacity", initial: value, draft: $paintDraft.opacity)
                         }
-                        if ["Square", "Circle", "Polygon"].contains(item.kind) || item.interiorColor != nil {
+                        let endpoints = item.kind == "Line" || item.kind == "PolyLine"
+                        if let pen = item.annotationStroke {
+                            StrokeControls(initial: pen, endpoints: endpoints, draft: $paintDraft.stroke)
+                        }
+                        let pen = paintDraft.stroke ?? item.annotationStroke
+                        let fillableEnd = [pen?.start, pen?.end].contains {
+                            guard let end = $0 else { return false }
+                            return end != .none && end != .openArrow
+                        }
+                        if ["Square", "Circle", "Polygon"].contains(item.kind) || item.interiorColor != nil || fillableEnd {
                             let filled = item.interiorColor != nil
                             Toggle("Fill", isOn: Binding(get: { paintDraft.fillEnabled ?? filled }, set: {
                                 paintDraft.fillEnabled = $0 == filled ? nil : $0

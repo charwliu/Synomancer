@@ -133,6 +133,7 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let kind: String
     public let annotationColor: PDFInkColor?
     public let annotationOpacity: Double?
+    public let annotationStroke: PDFAnnotationStroke?
     public let interiorColor: PDFInkColor?
     public let interiorOpacity: Double?
     public let noteIcon: PDFTextAnnotationIconType?
@@ -332,13 +333,16 @@ extension PDFReadingDocument {
                     ink = .defaultInk(kind)
                 }
             } else { ink = nil }
+            let stroke = ink != nil && PDFAnnotationStroke.supports(kind)
+                ? try? PDFAnnotationStroke.read(annotation, kind: kind) : nil
             let alpha = ink == nil ? nil : opacity("CA", default: kind == "Highlight" ? 0.32 : 1)
             let fill = PDFInteriorEdit.supported(kind) ? try? PDFInkColor.read(annotation, key: "IC") : nil
             let fillAlpha = fill == nil ? nil : opacity("ca", default: alpha ?? 1)
             result.append(
                 .init(
                     id: index, kind: kind,
-                    annotationColor: ink, annotationOpacity: alpha, interiorColor: fill, interiorOpacity: fillAlpha,
+                    annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke,
+                    interiorColor: fill, interiorOpacity: fillAlpha,
                     noteIcon: kind == "Text" ? PDFTextAnnotationIconType(name: name(annotation, "Name") ?? "Note") : nil,
                     bounds: bounds,
                     contents: field?.password == true ? nil : string(annotation, "Contents"),

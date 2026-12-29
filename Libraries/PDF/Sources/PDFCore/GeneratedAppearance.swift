@@ -26,6 +26,7 @@ struct GeneratedAppearance {
     let alpha: Double
     let fillAlpha: Double
     let operations: Data
+    private(set) var borderInsets: [CGFloat]?
 
     func write(to store: PDFObjectStore) throws -> PDFObjectReference {
         let form = try store.allocate()
@@ -90,10 +91,11 @@ struct GeneratedAppearance {
     init(_ item: Dict, replacement: String? = nil, checked: Bool? = nil, defaults: Dict? = nil,
          choice: PDFChoiceField? = nil, noteIcon: PDFTextAnnotationIconType? = nil,
          markup: PDFMarkupStyle? = nil, ink: PDFInkColor? = nil,
-         opacity override: Double? = nil, interior: PDFInteriorEdit? = nil) throws {
+         opacity override: Double? = nil, interior: PDFInteriorEdit? = nil,
+         pen: PDFAnnotationStroke? = nil) throws {
         let original = try require(name(item, "Subtype"))
         let kind = markup?.rawValue ?? original
-        let repaint = ink != nil || markup != nil || override != nil || interior != nil
+        let repaint = pen != nil || ink != nil || markup != nil || override != nil || interior != nil
         guard interior == nil || PDFInteriorEdit.supported(kind),
               (!has(item, "AP") || repaint || (kind == "Text" && noteIcon != nil) || choice != nil
                || (["FreeText", "Widget"].contains(kind) && replacement != nil)),
@@ -104,7 +106,7 @@ struct GeneratedAppearance {
         let r = try numbers(list(item, "Rect"), 4)
         let box = CGRect(x: r[0], y: r[1], width: r[2] - r[0], height: r[3] - r[1]).standardized
         guard !box.isEmpty else { throw PDFUnsupported("annotation rectangle") }
-        rect = box
+        var paintBox = box
         func scalar(_ d: Dict, _ key: String, _ fallback: Double) throws -> Double {
             guard has(d, key) else { return fallback }
             var n: CGPDFReal = 0
@@ -155,7 +157,10 @@ struct GeneratedAppearance {
         var width = 1.0
         var dash: List?
         var dashed = false
-        if has(item, "BS") {
+        if let pen {
+            _ = try pen.validated(for: kind)
+            width = pen.width
+        } else if has(item, "BS") {
             let style = try require(dict(item, "BS"))
             let type = try has(style, "S") ? require(name(style, "S")) : "S"
             guard type == "S" || type == "D" else { throw PDFUnsupported("border style") }
@@ -173,12 +178,31 @@ struct GeneratedAppearance {
         guard (0...1000).contains(width) else { throw PDFUnsupported("border width") }
         let stroke = !tint.isEmpty && width > 0
         var body = try paint(tint, stroke: true) + paint(fill) + "\(numberString(width)) w 1 J 1 j\n"
-        if dashed {
+        if let pen, !pen.dash.isEmpty {
+            body += try AnnotationStroke(width: width, dash: pen.dash).pattern + " 0 d\n"
+        } else if dashed {
             let count = dash.map(CGPDFArrayGetCount) ?? 1
             guard (1...32).contains(count) else { throw PDFUnsupported("dash size") }
             let lengths = try dash.map { try numbers($0, count) } ?? [3]
             guard lengths.allSatisfy({ (0.01...10000).contains($0) }) else { throw PDFUnsupported("dash") }
             body += try "[" + lengths.map { try numberString($0) }.joined(separator: " ") + "] 0 d\n"
+        }
+        // A larger pen or new caps can extend beyond the old /Rect. Grow
+        // the form and annotation together without scaling the path.
+        func include(_ point: CGPoint, radius: CGFloat) {
+            guard pen != nil else { return }
+            // Keep the antialiased form clip away from the stroke fringe.
+            let pad = radius + 1
+            paintBox = paintBox.union(CGRect(x: point.x - pad, y: point.y - pad,
+                                             width: 2 * pad, height: 2 * pad))
+        }
+        func includeEnd(_ style: PDFLineStyle, from: CGPoint, tip: CGPoint) {
+            switch style {
+            case .none: break
+            case .openArrow, .closedArrow:
+                for wing in arrowWings(from: from, to: tip, width: width) { include(wing, radius: width / 2) }
+            default: include(tip, radius: 3.5 * width)
+            }
         }
         var remaining = 65536
         func points(_ array: List?, minimum: Int) throws -> [CGPoint] {
@@ -188,7 +212,14 @@ struct GeneratedAppearance {
             remaining -= n / 2
             return try stride(from: 0, to: n, by: 2).map { i in
                 if i.isMultiple(of: 512) { try Task.checkCancellation() }
-                return try CGPoint(x: number(a, i), y: number(a, i + 1))
+                let point = try CGPoint(x: number(a, i), y: number(a, i + 1))
+                if pen != nil {
+                    guard box.insetBy(dx: -0.001, dy: -0.001).contains(point) else {
+                        throw PDFUnsupported("stroke outside annotation")
+                    }
+                    include(point, radius: width / 2)
+                }
+                return point
             }
         }
         func path(_ vertices: [CGPoint], closed: Bool) throws -> String {
@@ -328,12 +359,18 @@ struct GeneratedAppearance {
             body += try "q \(pointString(inner.origin)) \(numberString(inner.width)) \(numberString(inner.height)) re W n\n"
             body += try paint(style.color) + appearance.paths + "\nQ\n"
         case "Square", "Circle", "Link":
-            let d = try has(item, "RD") ? numbers(list(item, "RD"), 4) : Array(repeating: width / 2, count: 4)
+            let previous = try pen == nil ? width : PDFAnnotationStroke.read(item, kind: kind).width
+            let d = try has(item, "RD") ? numbers(list(item, "RD"), 4) : Array(repeating: previous / 2, count: 4)
             guard d.allSatisfy({ $0 >= 0 }), box.width > d[0] + d[2], box.height > d[1] + d[3] else {
                 throw PDFUnsupported("shape inset")
             }
             let inset = CGRect(x: box.minX + d[0], y: box.minY + d[1],
                                width: box.width - d[0] - d[2], height: box.height - d[1] - d[3])
+            if pen != nil {
+                paintBox = box.union(inset.insetBy(dx: -width / 2, dy: -width / 2))
+                borderInsets = [inset.minX - paintBox.minX, inset.minY - paintBox.minY,
+                                paintBox.maxX - inset.maxX, paintBox.maxY - inset.maxY]
+            }
             if kind == "Circle" { body += try ellipsePath(inset) }
             else { body += try "\(pointString(inset.origin)) \(numberString(inset.width)) \(numberString(inset.height)) re" }
             body += " " + finish
@@ -342,9 +379,11 @@ struct GeneratedAppearance {
             let vertices = try points(list(item, kind == "Line" ? "L" : "Vertices"), minimum: closed ? 3 : 2)
             guard kind != "Line" || vertices.count == 2 else { throw PDFUnsupported("line endpoints") }
             body += try path(vertices, closed: closed) + (closed ? finish : (stroke ? "S" : "n"))
-            if has(item, "LE"), stroke, !closed {
-                let ends = try PDFLineStyle.read(item)
+            if pen != nil || has(item, "LE"), stroke, !closed {
+                let ends = try pen.map { ($0.start, $0.end) } ?? PDFLineStyle.read(item)
                 let last = vertices.count - 1
+                includeEnd(ends.0, from: vertices[1], tip: vertices[0])
+                includeEnd(ends.1, from: vertices[last - 1], tip: vertices[last])
                 body += "\n[] 0 d\n"
                 body += try ends.0.appearance(from: vertices[1], tip: vertices[0], width: width, filled: !fill.isEmpty) + "\n"
                 body += try ends.1.appearance(from: vertices[last - 1], tip: vertices[last], width: width, filled: !fill.isEmpty) + "\n"
@@ -388,6 +427,7 @@ struct GeneratedAppearance {
             body += kind == "Highlight" ? "f" : "S"
         default: throw PDFUnsupported("missing appearance for \(kind)")
         }
+        rect = paintBox
         operations = Data((body + "\n").utf8)
     }
 }
