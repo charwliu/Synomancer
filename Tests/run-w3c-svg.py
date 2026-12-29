@@ -134,6 +134,7 @@ def classify(row):
 
 # Each entry describes a probe's scope, never a whole-image exemption.
 SCENE_PROBES = {
+    "text-text-08-b": "independent text fill, stroke and group opacity",
     "text-align-02-b": "SVGFreeSansASCII glyph IDs, advances and script baselines",
     "shapes-polyline-02-t": "six equivalent open paths",
     "shapes-polygon-02-t": "six equivalent closed paths",
@@ -142,6 +143,7 @@ SCENE_PROBES = {
     "styling-css-04-f": "18 cascaded cell colors",
 }
 PIXEL_PROBES = {
+    "text-text-08-b": "premultiplied RGBA from isolated opaque glyph masks",
     "text-align-02-b": "horizontal scripts against explicit dy",
     "text-align-06-b": "vertical scripts against explicit dx",
     "paths-data-19-f": "paired stroke coverage",

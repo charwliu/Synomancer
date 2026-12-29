@@ -136,7 +136,20 @@ private final class Builder {
                 try r.draw(path: elements, paint: paint,
                            userToPen: fixed ? world : .identity, outlineRectangle: outlineCandidate && mixesAxes)
             case .glyphs(let layout, let paint):
-                try r.draw(text: layout.text, paint: paint)
+                // SVG 1.1 §10.8: finish each glyph before painting its neighbour.
+                // Keep shaped positions and the original group around both paints.
+                let blob = layout.text
+                if paint.fill != nil, paint.stroke != nil {
+                    for run in blob.runs {
+                        for glyph in run.glyphs {
+                            let single = try GlyphRun(font: run.font, fontSize: run.fontSize, glyphs: [glyph],
+                                                      orientation: run.orientation, runToUser: run.runToUser)
+                            try r.draw(text: TextBlob(drawingOnly: [single], fonts: blob.fonts), paint: paint)
+                        }
+                    }
+                } else {
+                    try r.draw(text: blob, paint: paint)
+                }
             case .pattern(let elements, let fillRule, let id, let area, let t):
                 if let fills = try scene.rectangularPattern(elements, content: id, tile: area,
                                                             toUser: t, budget: &remainingPatternGeometry),

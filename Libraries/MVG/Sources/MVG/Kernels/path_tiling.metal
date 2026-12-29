@@ -124,13 +124,18 @@ kernel void path_tiling(uint3 global_id [[thread_position_in_grid]],
         segments[seg_start + seg_within_slice] = Segment{is_down ? top : bottom, is_down ? bottom : top, 1e9};
         return;
     }
+    // Vertical segments entering or leaving through a horizontal seam
+    // need only the usual endpoint bias. The general corner guard would
+    // turn a partial tile-height vertical into a shallow diagonal.
+    constexpr float EPSILON = 1e-6;
+    const float minX = start.x == 0.0f && end.x == 0.0f ? EPSILON : 0.001f;
     // 计算线段进入瓦片的点。
     if (seg_within_line > 0u) {
         float z_prev = floor((a * (static_cast<float>(seg_within_line) - 1.0)) + b);
         if (z == z_prev) {
             // 从瓦片顶部进入
             auto xt = crossing(start, end, 0.0f);
-            xt = clamp(xt, 0.001f, size.x);
+            xt = clamp(xt, minX, size.x);
             xy0 = float2(xt, 0.0f);
         } else {
             // 从瓦片侧边进入
@@ -146,7 +151,7 @@ kernel void path_tiling(uint3 global_id [[thread_position_in_grid]],
         if (z == z_next) {
             // 从瓦片底部离开
             auto xt = crossing(start, end, size.y);
-            xt = clamp(xt, 0.001f, size.x);
+            xt = clamp(xt, minX, size.x);
             xy1 = float2(xt, size.y);
         } else {
             // 从瓦片侧边离开
@@ -161,7 +166,6 @@ kernel void path_tiling(uint3 global_id [[thread_position_in_grid]],
     float y_edge = 1e9;
     auto p0 = xy0;
     auto p1 = xy1;
-    constexpr float EPSILON = 1e-6;
     // 鲁棒性处理：处理垂直线和与瓦片边缘重合的线段，避免除以零等问题。
     if (p0.x == 0.0) {
         if (p1.x == 0.0) {

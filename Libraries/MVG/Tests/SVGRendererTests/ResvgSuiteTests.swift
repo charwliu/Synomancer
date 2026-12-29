@@ -2507,6 +2507,103 @@ extension ResvgSuiteTests {
         return Data(xml.utf8)
     }
 
+    private func checkTextOpacityScene(_ scene: SVGScene) throws {
+        var groups = [Double](), rows = Set<Int>()
+        for command in scene.commands {
+            switch command {
+            case .beginGroup(let group): groups.append(group.opacity)
+            case .endGroup: _ = try XCTUnwrap(groups.popLast())
+            case .glyphs(let layout, let paint):
+                for run in layout.text.runs where run.fontSize == 64 {
+                    let origin = map(run.runToUser, try XCTUnwrap(run.glyphs.first).position)
+                    let row = Int(origin.y / 60)
+                    XCTAssertEqual(origin.y, Double(row * 60))
+                    rows.insert(row)
+                    guard case .color(let fill) = paint.fill, case .color(let stroke) = paint.stroke else {
+                        return XCTFail("missing solid text paints")
+                    }
+                    XCTAssertEqual(fill.channels, SIMD4<Double>(0, 0, 1, row == 2 ? 0.5 : 1))
+                    XCTAssertEqual(stroke.channels, SIMD4<Double>(1, 0, 1, row == 3 ? 0.5 : 1))
+                    XCTAssertEqual(paint.style?.width, 2)
+                    XCTAssertEqual(groups.reduce(1.0, *), row == 4 ? 0.5 : 1)
+                }
+            default: break
+            }
+        }
+        XCTAssertEqual(rows, [1, 2, 3, 4])
+        XCTAssertTrue(groups.isEmpty)
+    }
+
+    // Isolate glyph coverage from paint opacity. Recompose in premultiplied
+    // space, including any overlap between descenders and the following row.
+    private func checkTextOpacityPixels(_ pixels: [UInt8], scene: SVGScene, text: SVGHarfBuzzProvider,
+                                        renderer: MVGRenderer) async throws {
+        let labels = ["Normal Text", "Fill opacity", "Stroke opacity", "Opacity"]
+        var red = [Double](repeating: 0, count: 480 * 360)
+        var alpha = red
+        var origins = [[Double]](repeating: [], count: labels.count)
+        for command in scene.commands {
+            guard case .glyphs(let layout, _) = command else { continue }
+            for run in layout.text.runs where run.fontSize == 64 {
+                for glyph in run.glyphs {
+                    let point = map(run.runToUser, glyph.position)
+                    let row = Int(point.y / 60) - 1
+                    guard origins.indices.contains(row) else { return XCTFail("unexpected baseline") }
+                    origins[row].append(point.x)
+                }
+            }
+        }
+        for (row, label) in labels.enumerated() {
+            XCTAssertEqual(origins[row].count, label.count)
+            var rowAlpha = [Double](repeating: 0, count: alpha.count)
+            var rowRed = rowAlpha
+            // Amiri's t and y strokes intersect. Combining their opaque masks
+            // before applying stroke-opacity would lose that second coverage.
+            for (x, letter) in zip(origins[row], label) where letter != " " {
+                for stroke in [false, true] {
+                    let attr = stroke ? #"fill="none" stroke="white" stroke-width="2""# : #"fill="white""#
+                    let xml = """
+                    <svg version="1.1" width="480" height="360">
+                      <text x="\(x)" y="\((row + 1) * 60)" font-family="Verdana" font-size="64" \(attr)>\(letter)</text>
+                    </svg>
+                    """
+                    let control = try SVGDocument(data: Data(xml.utf8), source: "opacity.svg", limits: SVGLimits())
+                        .scene(viewport: .init(width: 480, height: 360), resources: [:], text: text, preferredLanguages: ["en"])
+                    var stage = "control"
+                    let mask = try await metalPixels(control, width: 480, height: 360, renderer: renderer, stage: &stage)
+                    let opacity = row == (stroke ? 2 : 1) ? 0.5 : 1.0
+                    for i in alpha.indices where mask[4 * i + 3] != 0 {
+                        let a = Double(mask[4 * i + 3]) / 255 * opacity
+                        rowRed[i] = (stroke ? a : 0) + rowRed[i] * (1 - a)
+                        rowAlpha[i] = a + rowAlpha[i] * (1 - a)
+                    }
+                }
+            }
+            let group = row == 3 ? 0.5 : 1.0
+            for i in alpha.indices {
+                let a = rowAlpha[i] * group
+                red[i] = rowRed[i] * group + red[i] * (1 - a)
+                alpha[i] = a + alpha[i] * (1 - a)
+            }
+        }
+        var peaks = [0, 0, 0, 0]
+        for y in 3..<290 {
+            for x in 3..<477 {
+                let i = y * 480 + x
+                let expected = [red[i], 0, alpha[i], alpha[i]]
+                for c in 0..<4 {
+                    let delta = abs(Int(pixels[4 * i + c]) - Int((expected[c] * 255).rounded()))
+                    if delta > peaks[c] && delta > 1 {
+                        print("W3C opacity mismatch", x, y, c, pixels[4 * i + c], expected[c] * 255)
+                    }
+                    peaks[c] = max(peaks[c], delta)
+                }
+            }
+        }
+        print("W3C opacity RGBA peak \(peaks)")
+        XCTAssertLessThanOrEqual(peaks.max() ?? 255, 1)
+    }
+
     private func w3cInputs() throws -> (W3CSelection, [String: SVGResource], SVGHarfBuzzProvider) {
         guard let path = ProcessInfo.processInfo.environment["MVG_W3C_MANIFEST"] else {
             throw XCTSkip("External W3C suite requires Tests/run-w3c-svg.py")
@@ -2537,6 +2634,7 @@ extension ResvgSuiteTests {
                 continue
             }
             XCTAssertFalse(scene.commands.isEmpty, name)
+            if name == "text-text-08-b.svg" { try checkTextOpacityScene(scene) }
             if name.hasPrefix("text-") { try checkW3CText(scene, name: name) }
             if name == "shapes-polyline-02-t.svg" || name == "shapes-polygon-02-t.svg" {
                 // Each fixture supplies its own six equivalent M/L paths.
@@ -2600,6 +2698,9 @@ extension ResvgSuiteTests {
                 try Task.checkCancellation()
                 try w3cResult(Result(name: name, backend: "metal", status: stage, detail: String(describing: error)))
                 continue
+            }
+            if name == "text-text-08-b.svg" {
+                try await checkTextOpacityPixels(bytes, scene: scene, text: text, renderer: renderer)
             }
             if name == "text-align-02-b.svg" || name == "text-align-06-b.svg" {
                 let control = try SVGDocument(data: scriptControl(data, name: name), source: source, limits: SVGLimits())

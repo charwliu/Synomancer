@@ -10372,6 +10372,56 @@ extension ComparisonTests {
 }
 
 extension ComparisonTests {
+    func testTextOpacityLayers() async throws {
+        let drawing = try scene("""
+        <svg width="64" height="128">
+          <defs><font horiz-adv-x="8"><font-face font-family="Boxes" units-per-em="10"/>
+            <glyph unicode="A" d="M0 0H6V6H0Z"/>
+          </font></defs>
+          <g font-family="Boxes" font-size="30" fill="blue" stroke="fuchsia" stroke-width="4">
+            <text x="16" y="24">A</text>
+            <text x="16" y="56" fill-opacity=".5">A</text>
+            <text x="16" y="88" stroke-opacity=".5">A</text>
+            <text x="16" y="120" opacity=".5">A</text>
+          </g>
+        </svg>
+        """)
+        let pixels = try await compare(drawing, label: "opacity layers")
+        var expected = [UInt8]()
+        for y in 0..<128 {
+            let row = y / 32, v = y % 32
+            for x in 0..<64 {
+                let ink = (16..<34).contains(x) && (6..<24).contains(v)
+                let edge = (14..<36).contains(x) && (4..<26).contains(v)
+                    && !((18..<32).contains(x) && (8..<22).contains(v))
+                let fill = ink ? (row == 1 ? 0.5 : 1.0) : 0
+                let stroke = edge ? (row == 2 ? 0.5 : 1.0) : 0
+                let group = row == 3 ? 0.5 : 1.0
+                let alpha = UInt8(((stroke + fill * (1 - stroke)) * group * 255).rounded())
+                expected += [UInt8((stroke * group * 255).rounded()), 0, alpha, alpha]
+            }
+        }
+        XCTAssertNil(zip(pixels, expected).enumerated().first { $0.element.0 != $0.element.1 })
+    }
+
+    func testOverlappingTextPaintOrder() async throws {
+        let drawing = try scene("""
+        <svg version="1.1" width="64" height="48">
+          <defs><font horiz-adv-x="3"><font-face font-family="Boxes" units-per-em="10"/>
+            <glyph unicode="A" d="M0 0H6V6H0Z"/>
+          </font></defs>
+          <text x="8" y="32" font-family="Boxes" font-size="30"
+                fill="blue" stroke="fuchsia" stroke-width="4">AA</text>
+        </svg>
+        """)
+        let bytes = try await compare(drawing, label: "overlap order")
+        // The second glyph covers the right stroke of the first with blue.
+        for x in 24..<28 {
+            let i = 4 * (22 * 64 + x)
+            XCTAssertEqual(Array(bytes[i..<(i + 4)]), [0, 0, 255, 255])
+        }
+    }
+
     func testScriptKeywordOutlinePixels() async throws {
         let drawing = try scene("""
         <svg width="80" height="48" fill="red" font-family="Boxes" font-size="30">
