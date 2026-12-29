@@ -164,6 +164,7 @@ extension PDFEditingDocument {
     public static func snapshotting(_ data: Data, removing: [String: Int],
                                     adding: [PDFSnapshotAnnotation], native edits: [PDFNativeSnapshot] = [],
                                     reviews: [String: PDFCatalogAnnotation.Review]? = nil,
+                                    reviewHistories: [String: [PDFCatalogAnnotation.Review]]? = nil,
                                     detachReplies: Bool = false,
                                     stampSource: (data: Data, entries: [String: (page: Int, index: Int)])? = nil) throws -> Data {
         let doc = try open(data)
@@ -209,7 +210,7 @@ extension PDFEditingDocument {
             guard changes.keys.allSatisfy({ (0..<count).contains($0) }) else { throw PDFUnsupported("native index") }
             // Review replies form a chain rooted at a mark. Replace the entire
             // chain only for marks owned by this snapshot, never other comments.
-            let parents = reviews == nil ? [:] : PDFCatalogAnnotation.reviewReplies(in: page).parents
+            let parents = reviews == nil && reviewHistories == nil ? [:] : PDFCatalogAnnotation.reviewReplies(in: page).parents
             var discard = Set<Int>()
             for i in 0..<count {
                 if i.isMultiple(of: 256) { try Task.checkCancellation() }
@@ -266,15 +267,21 @@ extension PDFEditingDocument {
             var replies = [Data]()
             func appendMark(_ token: Data, name: String) throws {
                 array.append(token)
-                guard let review = reviews?[name] else { return }
-                let ref = try store.allocate()
-                let state = review.state.rawValue
-                var fields = "<< /Type /Annot /Subtype /Text /P \(id.token) /Rect [0 0 1 1] /F 26"
-                fields += " /IRT \(String(decoding: token, as: UTF8.self)) /StateModel (Review) /State (\(state))"
-                if let author = review.author { fields += try " /T \(stringToken(author))" }
-                if let date = review.date { fields += " /M (\(snapshotDate(date)))" }
-                try store.replace(ref, with: Data((fields + " >>").utf8))
-                replies.append(Data(ref.token.utf8))
+                guard let history = reviewHistories?[name] ?? reviews?[name].map({ [$0] }) else { return }
+                guard history.count <= 4096 - total - replies.count else { throw PDFUnsupported("review budget") }
+                for review in history {
+                    try Task.checkCancellation()
+                    guard (review.author?.utf8.count ?? 0) <= 512, review.date?.timeIntervalSince1970.isFinite ?? true else {
+                        throw PDFUnsupported("review metadata")
+                    }
+                    let ref = try store.allocate()
+                    var fields = "<< /Type /Annot /Subtype /Text /P \(id.token) /Rect [0 0 1 1] /F 26"
+                    fields += " /IRT \(String(decoding: token, as: UTF8.self)) /RT /R /StateModel (Review) /State (\(review.state.rawValue))"
+                    if let author = review.author { fields += try " /T \(stringToken(author))" }
+                    if let date = review.date { fields += " /M (\(snapshotDate(date)))" }
+                    try store.replace(ref, with: Data((fields + " >>").utf8))
+                    replies.append(Data(ref.token.utf8))
+                }
             }
             var kept = 0
             for (i, entry) in old.enumerated() where !discard.contains(i) {

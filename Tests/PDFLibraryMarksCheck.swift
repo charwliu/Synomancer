@@ -89,6 +89,51 @@ import PDFCore
             precondition(updated.count == 1 && updated.contains { $0.before == previous[1] && $0.after?.contents == marks[1].contents })
             let stale = try compare(reopened, entries: manifest, marks: previous, current: "changed")
             precondition(stale.isEmpty)
+            let unchangedLegacy = try compare(reopened, entries: manifest, marks: marks)
+            precondition(unchangedLegacy.isEmpty)
+            // Exercise both import branches with real file annotations, then
+            // project their JSON-backed history into a fresh copy of the book.
+            let editor = try PDFEditingDocument(data: Data(contentsOf: saved))
+            let visible = try await PDFReadingDocument(data: Data(contentsOf: saved)).annotations(number)
+            guard let note = visible.first(where: { $0.identifier == previous[1].id }) else {
+                throw PDFUnsupported("missing library review target")
+            }
+            let states: [PDFReviewState] = [.accepted, .rejected, .cancelled, .completed, .reset]
+            try await editor.apply(states.map {
+                PDFEdit(page: number, action: .review(index: note.id, state: $0, author: "Review " + $0.rawValue))
+            }, expected: editor.revision)
+            let reviewed = await editor.data
+            guard let reviewedCatalog = PDFCatalogSource(url: file, data: reviewed) else {
+                throw PDFUnsupported("reviewed library file")
+            }
+            let changed = try compare(reviewedCatalog, entries: manifest, marks: previous)
+            let fresh = try compare(reviewedCatalog).compactMap(\.after)
+            guard changed.count == 1, let updatedNote = changed.first?.after,
+                  let history = updatedNote.reviewHistory, history.map(\.state) == states,
+                  fresh.first(where: { $0.id == updatedNote.id })?.reviewHistory == history,
+                  updatedNote.completed == false, updatedNote.reviewer == "Review None",
+                  updatedNote.contents == previous[1].contents else { throw PDFUnsupported("library review import") }
+            let decoded = try JSONDecoder().decode(ReaderPDFMark.self, from: JSONEncoder().encode(updatedNote))
+            precondition(decoded == updatedNote)
+            var synced = previous
+            synced[1] = decoded
+            let same = try compare(reviewedCatalog, entries: manifest, marks: synced)
+            precondition(same.isEmpty)
+            let histories = ReaderPDFAnnotations.reviewHistoriesForExport(synced, order: order)
+            let syncedSnapshots = try synced.compactMap { try ReaderPDFAnnotations.independentSnapshot($0, page: $0.pageIndex + 1) }
+            precondition(syncedSnapshots.count == synced.count)
+            let archived = try PDFEditingDocument.snapshotting(Data(contentsOf: file), removing: [:],
+                adding: syncedSnapshots, reviewHistories: histories)
+            let archive = output.appendingPathComponent("review-history-" + file.lastPathComponent)
+            try archived.write(to: archive, options: .withoutOverwriting)
+            let back = try await PDFReadingDocument(data: archived).annotations(number)
+            precondition(back.first(where: { $0.identifier == decoded.id })?.reviewHistory == history)
+            synced[1].completed = true
+            synced[1].reviewer = "Library"
+            synced[1].reviewedAt = Date()
+            let extended = ReaderPDFAnnotations.reviewHistoriesForExport(synced, order: order)
+            precondition(extended[decoded.id]?.map(\.state) == states + [.completed])
+            print("Verified five review states through library import, JSON and export", file.lastPathComponent)
             let removed = try PDFEditingDocument.snapshotting(data, removing: [marks[1].id: number], adding: [], reviews: [:])
             guard let withoutNote = PDFCatalogSource(url: file, data: removed) else { throw PDFUnsupported("remove note") }
             let deleted = try compare(withoutNote, entries: manifest, marks: marks)

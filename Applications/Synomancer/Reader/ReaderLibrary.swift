@@ -2700,12 +2700,11 @@ actor ReaderLibrary {
         if removing.isEmpty && adding.isEmpty && native.isEmpty { return (manifest, nil) }
         let input = try verified?.data ?? Data(contentsOf: url)
         let result: Data
-        let reviews = ReaderPDFAnnotations.reviewsForExport(presentation.marks, order: order, defaults: [:])
-            .values.reduce(into: [String: ReaderPDFAnnotations.Review]()) { $0.merge($1) { current, _ in current } }
+        let histories = ReaderPDFAnnotations.reviewHistoriesForExport(presentation.marks, order: order)
         do {
             let stamps = artwork.isEmpty ? nil : referenceBytes.map { (data: $0, entries: artwork) }
             result = try PDFEditingDocument.snapshotting(input, removing: removing, adding: adding,
-                native: native, reviews: reviews, detachReplies: true, stampSource: stamps)
+                native: native, reviewHistories: histories, detachReplies: true, stampSource: stamps)
         }
         catch is CancellationError { throw CancellationError() }
         catch is PDFNativeSnapshot.UnsupportedText { return nil }

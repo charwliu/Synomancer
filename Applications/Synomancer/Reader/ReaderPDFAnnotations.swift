@@ -891,14 +891,30 @@ enum ReaderPDFAnnotations {
 
     typealias Review = PDFCatalogAnnotation.Review
 
+    static func reviewHistoriesForExport(_ marks: [ReaderPDFMark], order: ReaderPDFPageOrder) -> [String: [Review]] {
+        var result = [String: [Review]]()
+        for mark in marks where order.index(for: mark) != nil {
+            var history = mark.reviewHistory ?? []
+            if let completed = mark.completed {
+                let latest = history.last
+                if latest?.completed != completed || latest?.author != mark.reviewer || latest?.date != mark.reviewedAt {
+                    history.append(Review(completed: completed, author: mark.reviewer, date: mark.reviewedAt))
+                }
+            }
+            if !history.isEmpty { result[mark.id] = history }
+        }
+        return result
+    }
+
     static func reviewsForExport(_ marks: [ReaderPDFMark], order: ReaderPDFPageOrder, defaults: [String: Review]) -> [Int: [String: Review]] {
         var result: [Int: [String: Review]] = [:]
         for mark in marks {
             guard let index = order.index(for: mark) else { continue }
-            let original = defaults[mark.id]
+            let original = mark.reviewHistory?.last ?? defaults[mark.id]
             guard let completed = mark.completed ?? original?.completed else { continue }
             let matchingOriginal = original?.completed == completed ? original : nil
-            result[index, default: [:]][mark.id] = Review(completed: completed,
+            let state = matchingOriginal?.state ?? (completed ? .completed : .reset)
+            result[index, default: [:]][mark.id] = Review(state: state,
                 author: mark.reviewer ?? matchingOriginal?.author, date: mark.reviewedAt ?? matchingOriginal?.date)
         }
         return result
@@ -965,7 +981,8 @@ enum ReaderPDFAnnotations {
             createdAt: record.created ?? record.modified ?? Date(timeIntervalSince1970: 0),
             libraryGeneration: scope.number == 0 ? nil : scope.number, nativeOriginID: origin,
             completed: record.review?.completed, modifiedAt: record.modified,
-            reviewer: record.review?.author, reviewedAt: record.review?.date)
+            reviewer: record.review?.author, reviewedAt: record.review?.date,
+            reviewHistory: record.reviewHistory.isEmpty ? nil : record.reviewHistory)
         var style = ReaderPDFAnnotationStyle(color: pdfColor("C", in: dictionary),
             interiorColor: pdfColor("IC", in: dictionary), author: record.author,
             displayed: record.flags & 0x22 == 0, printed: record.flags & 4 != 0)
@@ -1252,6 +1269,18 @@ enum ReaderPDFAnnotations {
         }
         result.contents = record.contents
         if result != mark { result.modifiedAt = Date() }
+        if let latest = record.review {
+            // Old libraries only have the current completion flag. Do not
+            // create a new revision for an unchanged, single legacy status.
+            let sameLegacy = mark.reviewHistory == nil && record.reviewHistory.count == 1
+                && (latest.state == .completed || latest.state == .reset)
+                && mark.completed == latest.completed && mark.reviewer == latest.author
+                && mark.reviewedAt == latest.date
+            if !sameLegacy { result.reviewHistory = record.reviewHistory }
+            result.completed = latest.completed
+            result.reviewer = latest.author
+            result.reviewedAt = latest.date
+        }
         return result.hasValidGeometry ? result : nil
     }
 
@@ -1267,7 +1296,8 @@ enum ReaderPDFAnnotations {
         var mark = ReaderPDFMark(id: id, bookID: scope.bookID, pageIndex: index, pageID: pageID,
             bounds: imported.bounds, kind: imported.kind, contents: record.contents, paths: imported.paths,
             libraryGeneration: scope.number == 0 ? nil : scope.number, quadrilateralPoints: imported.quadrilateralPoints,
-            vertexShape: imported.vertexShape, author: record.author)
+            vertexShape: imported.vertexShape, author: record.author, completed: imported.completed,
+            reviewer: imported.reviewer, reviewedAt: imported.reviewedAt, reviewHistory: imported.reviewHistory)
         switch mark.kind {
         case .note:
             mark.noteStyle = .init(color: style.color)
@@ -1312,6 +1342,7 @@ enum ReaderPDFAnnotations {
         candidate.completed = mark.completed
         candidate.reviewer = mark.reviewer
         candidate.reviewedAt = mark.reviewedAt
+        candidate.reviewHistory = mark.reviewHistory
         guard candidate == mark else { return nil }
         return .init(page: page, original: record, identifier: mark.id, delta: delta,
                      comment: old.contents == mark.contents ? nil : mark.contents,

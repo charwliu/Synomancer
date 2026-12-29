@@ -14,10 +14,11 @@ public struct PDFCatalogAnnotation: Sendable {
     public let author: String?
     public let created: Date?
     public let modified: Date?
-    public let review: Review?
+    public let reviewHistory: [Review]
+    public var review: Review? { reviewHistory.last }
 
-    public struct Review: Equatable, Sendable {
-        public enum State: String, CaseIterable, Sendable {
+    public struct Review: Codable, Equatable, Sendable {
+        public enum State: String, Codable, CaseIterable, Sendable {
             case accepted = "Accepted"
             case rejected = "Rejected"
             case cancelled = "Cancelled"
@@ -57,7 +58,7 @@ public struct PDFCatalogAnnotation: Sendable {
         return CGPDFStringCopyDate(value) as Date?
     }
 
-    static func read(_ entry: CGPDFDictionaryRef, index: Int, name: String?, unique: Bool, review: Review?) -> Self? {
+    static func read(_ entry: CGPDFDictionaryRef, index: Int, name: String?, unique: Bool, history: [Review]) -> Self? {
         var raw: UnsafePointer<CChar>?
         guard CGPDFDictionaryGetName(entry, "Subtype", &raw), let raw else { return nil }
         let subtype = String(cString: raw)
@@ -84,7 +85,7 @@ public struct PDFCatalogAnnotation: Sendable {
         else { identity = "index:\(index)" }
         return Self(index: index, identity: identity, name: name, subtype: subtype, bounds: bounds, flags: flags,
                     contents: contents ?? "", author: string("T", in: entry, limit: 1024),
-                    created: pdfDate("CreationDate", in: entry), modified: pdfDate("M", in: entry), review: review)
+                    created: pdfDate("CreationDate", in: entry), modified: pdfDate("M", in: entry), reviewHistory: history)
     }
 
     public static func reviewReplies(in dictionary: CGPDFDictionaryRef) -> (parents: [Int: Int], states: [Int: Review]) {
@@ -101,6 +102,10 @@ public struct PDFCatalogAnnotation: Sendable {
     /// Resolve chained status replies once, ignoring cycles. Page array order
     /// breaks ties because ordinary PDF timestamps only have second precision.
     public static func reviewHistory(in dictionary: CGPDFDictionaryRef) -> [Int: [Review]] {
+        reviewThreads(in: dictionary).history
+    }
+
+    fileprivate static func reviewThreads(in dictionary: CGPDFDictionaryRef) -> (parents: [Int: Int], history: [Int: [Review]]) {
         let records = reviewRecords(in: dictionary)
         let indices = records.parents.keys.sorted {
             (records.states[$0]?.date ?? .distantPast, $0) < (records.states[$1]?.date ?? .distantPast, $1)
@@ -111,7 +116,7 @@ public struct PDFCatalogAnnotation: Sendable {
                 history[parent, default: []].append(review)
             }
         }
-        return history
+        return (records.parents, history)
     }
 
     private static func reviewRecords(in dictionary: CGPDFDictionaryRef) -> (parents: [Int: Int], states: [Int: Review]) {
@@ -184,12 +189,12 @@ extension PDFCatalogSource {
             }
             entries.append((item, name))
         }
-        let replies = PDFCatalogAnnotation.reviewReplies(in: dictionary)
+        let replies = PDFCatalogAnnotation.reviewThreads(in: dictionary)
         for (i, entry) in entries.enumerated() {
             try Task.checkCancellation()
             guard replies.parents[i] == nil,
                   let record = PDFCatalogAnnotation.read(entry.0, index: i, name: entry.1,
-                      unique: entry.1.flatMap { counts[$0] } == 1, review: replies.states[i]) else { continue }
+                      unique: entry.1.flatMap { counts[$0] } == 1, history: replies.history[i] ?? []) else { continue }
             try body(record, entry.0)
         }
     }

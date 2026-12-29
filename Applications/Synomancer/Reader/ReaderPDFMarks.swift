@@ -1,5 +1,6 @@
 import CoreGraphics
 import CryptoKit
+import struct PDFCatalogCore.PDFCatalogAnnotation
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -90,6 +91,8 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
     var modifiedAt: Date? = nil
     var reviewer: String? = nil
     var reviewedAt: Date? = nil
+    // Optional for library records written before review history was stored.
+    var reviewHistory: [PDFCatalogAnnotation.Review]? = nil
 
     static let maximumPathPoints = 2_048
     static func stacksBefore(_ lhs: Self, _ rhs: Self) -> Bool {
@@ -153,6 +156,8 @@ struct ReaderPDFMark: Codable, Identifiable, Equatable, Sendable {
               [bounds.minX, bounds.minY, bounds.width, bounds.height].allSatisfy({
                   $0.isFinite && abs($0) <= 10_000_000
               }), fontSize.map({ kind == .textBox && (8...13).contains($0) }) ?? true,
+              (reviewHistory?.count ?? 0) <= 4096,
+              reviewHistory?.allSatisfy({ ($0.author?.utf8.count ?? 0) <= 512 && ($0.date?.timeIntervalSince1970.isFinite ?? true) }) ?? true,
               nativeStyle?.isValid ?? true, (author?.utf8.count ?? 0) <= 512, (reviewer?.utf8.count ?? 0) <= 512,
               textStyle.map({ (kind == .textBox || isInlineNote) && $0.isValid }) ?? true,
               callout.map({ kind == .textBox && $0.isValid }) ?? true,
