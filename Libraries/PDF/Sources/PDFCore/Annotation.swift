@@ -575,6 +575,24 @@ public final class PDFAnnotation: NSObject, NSCopying {
     /// Stroke coordinates are local to the annotation's lower-left corner.
     public private(set) var paths: [PDFAnnotationPath]?
     private var originalPaths: [CGPath]?
+    fileprivate var storedPen: PDFPenStyle?
+    fileprivate var originalPen: PDFPenStyle?
+    public var canEditInkAppearance: Bool { type == "Ink" && supportsRedraw }
+    public var penStyle: PDFPenStyle? {
+        get {
+            guard var value = storedPen else { return nil }
+            value.width = Double(border?.lineWidth ?? 1)
+            return value
+        }
+        set {
+            guard newValue != penStyle else { return }
+            storedPen = newValue
+            if let newValue, type == "Ink" {
+                if border == nil { border = PDFBorder() }
+                border?.lineWidth = newValue.width
+            }
+        }
+    }
 
     public func add(_ path: PDFAnnotationPath) {
         guard type == "Ink" else { return }
@@ -909,6 +927,8 @@ public final class PDFAnnotation: NSObject, NSCopying {
         originalDate = item.originalDate
         quadrilateralPoints = item.quadrilateralPoints
         originalPaths = item.originalPaths
+        storedPen = item.storedPen
+        originalPen = item.originalPen
         startPoint = item.startPoint
         endPoint = item.endPoint
         startLineStyle = item.startLineStyle
@@ -1020,7 +1040,11 @@ public final class PDFAnnotation: NSObject, NSCopying {
             if imageSource != nil { _ = try imageDesign() }
             if vectorDesign == nil && storedImage == nil && imageSource == nil { _ = try stampDesign() }
         }
-        if type == "Ink", isHandwrittenSignature { _ = try inkStrokes() }
+        if type == "Ink" {
+            guard supportsRedraw else { throw PDFUnsupported("imported ink appearance") }
+            if let penStyle { try penStyle.validate(counts: inkStrokes().map(\.count)) }
+            else if isHandwrittenSignature { _ = try inkStrokes() }
+        } else if storedPen != nil { throw PDFUnsupported("pen subtype") }
         guard !bounds.isEmpty, !bounds.isInfinite, (0...1).contains(opacity) else {
             throw PDFUnsupported("annotation bounds or opacity")
         }
@@ -1097,6 +1121,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
                                            author: userName ?? "", modified: try checkedDate(), opacity: alpha, action: action)
         result.noteStyle = noteStyle
         result.underlineStyle = underlineStyle
+        result.penStyle = penStyle
         result.isHandwrittenSignature = isHandwrittenSignature
         if type == "Stamp" {
             result.authoredStamp = true
@@ -1399,6 +1424,12 @@ extension PDFPage {
                 }
                 mark.originalBorder = mark.border?.copy() as? PDFBorder
             }
+            if kind == "Ink", mark.supportsRedraw {
+                do {
+                    mark.storedPen = try PDFPenStyle.read(item, width: Double(mark.border?.lineWidth ?? 1))
+                    mark.originalPen = mark.storedPen
+                } catch is PDFUnsupported { mark.supportsRedraw = false }
+            }
             mark.contents = PDFCore.string(item, "Contents")
             try mark.loadMetadata(item)
             mark.layerVisible = (try? layers.allows(item)) ?? false
@@ -1528,6 +1559,7 @@ extension PDFPage {
                 throw PDFUnsupported("use permanent redaction for content removal")
             }
             let metadata = try mark.metadataChanges()
+            if mark.storedPen != nil, mark.type != "Ink" { throw PDFUnsupported("pen subtype") }
             if mark.underlineStyle != nil, mark.type != "Squiggly" { throw PDFUnsupported("wave subtype") }
             let changedPoints = mark.quadrilateralPoints != mark.originalPoints
             if changedPoints, mark.quadrilateralPoints == nil || PDFMarkupStyle(rawValue: mark.type ?? "") == nil {
@@ -1610,6 +1642,7 @@ extension PDFPage {
                     || (mark.type == "FreeText" && mark.supportsRedraw && mark.contents != original.contents)
                     || (mark.namedStamp && mark.stampName != mark.originalStampName)
                     || mark.vertices != mark.originalVertices || mark.shapeStyle != mark.originalShape
+                    || mark.penStyle != mark.originalPen
                     || mark.underlineStyle != mark.originalUnderline
                     || changedPoints || mark.changedLine || mark.changedInk || mark.changedBorder || mark.interiorColor != mark.originalInterior
                     || mark.bounds.size != original.bounds.size || mark.color != original.color {

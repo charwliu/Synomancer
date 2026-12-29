@@ -295,6 +295,74 @@ import GraphicsCoreCG
     }
 
     #if !REFERENCE_PDFKIT
+    static func checkPens(in directory: URL) throws {
+        let doc = PDFDocument(data: fixture(rotation: 270))!
+        let frame = CGRect(x: 30, y: 35, width: 120, height: 50)
+        let samples = [[0.0, 0.25, 1.0, 0.5], [1.0, 0.75]]
+        let tips: [PDFPenStyle.Tip] = [.round, .square, .marker, .fountain]
+        for tip in tips {
+            let mark = PDFAnnotation(bounds: frame, forType: .ink)
+            for points in [[CGPoint(x: 10, y: 12), CGPoint(x: 30, y: 28), CGPoint(x: 50, y: 14), CGPoint(x: 80, y: 32)],
+                           [CGPoint(x: 90, y: 10), CGPoint(x: 110, y: 40)]] {
+                let path = NSBezierPath()
+                path.move(to: points[0])
+                for p in points.dropFirst() { path.line(to: p) }
+                mark.add(path)
+            }
+            mark.penStyle = .init(tip: tip, width: 4, pressureSensitivity: 0.8,
+                                  pressureSamples: tip == .fountain ? samples : nil)
+            mark.opacity = 0.65
+            mark.contents = "Two strokes"
+            if tip == .square { mark.border?.dashPattern = [5, 2] }
+            try mark.validate()
+            precondition(mark.border?.lineWidth == 4 && mark.canEditInkAppearance)
+            doc.page(at: 0)!.addAnnotation(mark)
+        }
+        let bytes = try doc.serialized()
+        let saved = PDFDocument(data: bytes)!
+        let marks = saved.page(at: 0)!.annotations
+        precondition(marks.map { $0.penStyle!.tip } == tips)
+        for (i, mark) in marks.enumerated() {
+            precondition(mark.penStyle == doc.page(at: 0)!.annotations[i].penStyle)
+            precondition((mark.copy() as? PDFAnnotation)?.penStyle == mark.penStyle)
+            mark.penStyle = doc.page(at: 0)!.annotations[i].penStyle
+        }
+        let unchanged = try saved.serialized()
+        precondition(unchanged == bytes)
+        let pen = marks[3]
+        pen.penStyle?.pressureSamples = [[0, 1]]
+        precondition((try? saved.serialized()) == nil)
+        pen.penStyle?.pressureSamples = samples
+        pen.border?.lineWidth = 6
+        pen.color = .blue
+        precondition(pen.penStyle?.width == 6)
+        marks[1].penStyle?.width = 3
+        let updated = try saved.serialized()
+        let reopened = PDFDocument(data: updated)!
+        let result = reopened.page(at: 0)!.annotations
+        precondition(result[3].penStyle == pen.penStyle && result[3].paths?.count == 2)
+        precondition(result[3].contents == pen.contents && abs(result[3].opacity - 0.65) < 0.00001)
+        precondition(result[1].border?.dashPattern as? [NSNumber] == [5, 2])
+        try bytes.write(to: directory.appendingPathComponent("pens.pdf"))
+        try updated.write(to: directory.appendingPathComponent("pens-edited.pdf"))
+
+        let raw = "/Subtype /Ink /Rect [30 35 150 85] /InkList [[40 47 60 63 80 49 110 67]] /BS << /W 4 >>"
+        let legacy = PDFDocument(data: fixture(entries: "/Annots [<< \(raw) /SynomancerTapered 1 >>]"))!
+        let old = legacy.page(at: 0)!.annotations[0]
+        precondition(old.penStyle == PDFPenStyle(tip: .fountain, width: 4))
+        old.color = .red
+        let legacyBytes = try legacy.serialized()
+        try legacyBytes.write(to: directory.appendingPathComponent("pens-legacy.pdf"))
+        let opaque = PDFDocument(data: fixture(entries: "/Annots [<< \(raw) /AP << /N 8 0 R >> >>]", stamp: "0 0 4 4 re f"))!
+        let foreign = opaque.page(at: 0)!.annotations[0]
+        precondition(!foreign.canEditInkAppearance && foreign.penStyle == nil)
+        foreign.userName = "Reviewer"
+        let metadata = try opaque.serialized()
+        try metadata.write(to: directory.appendingPathComponent("pens-opaque.pdf"))
+        foreign.color = .blue
+        precondition((try? opaque.serialized()) == nil)
+    }
+
     static func checkWaves(in directory: URL) throws {
         for rotation in [0, 90, 180, 270] {
             let doc = PDFDocument(data: fixture(rotation: rotation))!
@@ -1678,6 +1746,7 @@ import GraphicsCoreCG
         precondition(line.string == "Alpha beta")
         #if !REFERENCE_PDFKIT
         checkTaggedSelection()
+        try! checkPens(in: output.deletingLastPathComponent())
         try! checkWaves(in: output.deletingLastPathComponent())
         try! checkStampContent(in: output.deletingLastPathComponent())
         try! checkShapeProperties(in: output.deletingLastPathComponent())

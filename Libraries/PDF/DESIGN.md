@@ -71,7 +71,7 @@
 | 文本兼容属性 | `font: PDFAnnotationFont?`、`fontColor: PDFAnnotationColor?`、`alignment: NSTextAlignment`。字体按平台映射到 NSFont 或 UIFont |
 | 待补标准子类型 | `PDFAnnotationSubtype` 已提供 `.polygon` 和 `.polyLine`，仍需补充 `.redact` 对应的 `/Redact`。创建涂黑标记与执行不可逆的内容移除是两个操作 |
 
-下面列出目标接口。其中 `penStyle` 和通用 `appearance` 尚待实现。已经存在的 [PDFTextBoxStyle](Sources/PDFCore/StyledText.swift)、[PDFVectorStamp](Sources/PDFCore/VectorStamp.swift) 和 [PDFStampImage](Sources/PDFCore/StampImage.swift) 直接复用，补足客户端读回需要的访问器。
+下面列出目标接口。其中通用 `appearance` 尚待实现。已经存在的 [PDFTextBoxStyle](Sources/PDFCore/StyledText.swift)、[PDFVectorStamp](Sources/PDFCore/VectorStamp.swift) 和 [PDFStampImage](Sources/PDFCore/StampImage.swift) 直接复用，补足客户端读回需要的访问器。
 
 ```swift
 public final class PDFAnnotation: NSObject, NSCopying {
@@ -90,6 +90,7 @@ public final class PDFAnnotation: NSObject, NSCopying {
     public var shapeStyle: PDFShapeStyle?
     public var noteStyle: PDFNoteStyle?
     public var penStyle: PDFPenStyle?
+    public var canEditInkAppearance: Bool { get }
     public var underlineStyle: PDFUnderlineStyle?
     public var appearance: PDFAnnotationAppearance?
 
@@ -143,11 +144,14 @@ public struct PDFNoteStyle: Sendable {
     public var weight: Weight
 }
 
-public struct PDFPenStyle: Sendable {
-    public enum Tip: Sendable { case round, square, fountain, marker }
+public struct PDFPenStyle: Sendable, Equatable {
+    public enum Tip: Int, Sendable { case round, square, fountain, marker }
     public var tip: Tip
-    public var width: CGFloat
-    public var pressureSensitivity: CGFloat
+    public var width: Double
+    public var pressureSensitivity: Double
+    public var pressureSamples: [[Double]]?
+    public init(tip: Tip = .round, width: Double = 1, pressureSensitivity: Double = 1,
+                pressureSamples: [[Double]]? = nil)
 }
 
 public struct PDFUnderlineStyle: Sendable, Equatable {
@@ -225,6 +229,8 @@ func addCallout(to page: PDFPage) throws {
 }
 ```
 
+- `.ink` 的 `penStyle.width` 与 `border.lineWidth` 联动。`PDFSnapshotAnnotation.penStyle` 的宽度须与墨迹动作一致，已有独立轮廓的快照保留原绘制数据。`PDFReadingAnnotation.penStyle` 供查看器读回。导入时若缺少可重建的笔刷信息且已有外观，`canEditInkAppearance` 为假，保留原外观，只开放元数据等无损操作。
+- `pressureSamples` 按 `/InkList` 分笔，每个展平后的顶点对应一个 0 至 1 的采样。保存的 `/SynomancerPen` 数组依次记录笔尖、灵敏度及各笔采样，数值写至小数点后六位。线段宽度按两端平均压力和灵敏度线性调节，最低为标称宽度的 1%。没有采样的 `.fountain` 沿用 `/SynomancerTapered` 的首尾渐细曲线，其他笔尖保持等宽。圆笔和钢笔用圆头，方笔用外延方头，马克笔用平头。颜色、透明度和虚线继续使用标准字段。
 - `.squiggly` 可设置 `underlineStyle`。振幅、波长和线宽均按 PDF 用户单位计算。每组四边形沿下边拟合整数个波，圆头和波峰朝文字区域内缩。保存时写入标准 `/AP` 和 `/SynomancerUnderlineStyle` 数组。置空恢复默认折线，原值回填保留原外观。若行高小于两倍振幅加线宽，或线段长度不足以容纳圆头，生成外观会报错。
 - 手写分笔使用未旋转 PDF 用户坐标，写入 `.ink`。文字签名和图片签名写入 `.stamp`。这些接口只处理可见签名，不提供证书签署。
 - 仅有外观流的导入签名可通过 `isHandwrittenSignature` 识别，此时 `signature` 可能为 `nil`。导入图章单次可顺时针或逆时针旋转 90 度，导入签名可单独换色。无法重建的外观不支持脱离原文档复制或组合编辑。

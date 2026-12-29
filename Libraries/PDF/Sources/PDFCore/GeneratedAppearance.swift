@@ -517,6 +517,9 @@ struct GeneratedAppearance {
                 body += try ends.1.appearance(from: vertices[last - 1], tip: vertices[last], width: width, filled: !fill.isEmpty) + "\n"
             }
         case "Ink":
+            var brush = try PDFPenStyle.read(item, width: width)
+            if let tapered { brush.tip = tapered ? .fountain : .round }
+            body += brush.cap + "\n"
             let ink = try require(list(item, "InkList"))
             let count = CGPDFArrayGetCount(ink)
             guard (1...4096).contains(count) else { throw PDFUnsupported("ink strokes") }
@@ -525,11 +528,7 @@ struct GeneratedAppearance {
                 guard CGPDFArrayGetArray(ink, i, &line) else { throw PDFUnsupported("ink stroke") }
                 var vertices = try points(line, minimum: 1)
                 if vertices.count == 1 { vertices.append(vertices[0]) }
-                if stroke, tapered ?? ((try? integer(item, "SynomancerTapered")) == 1) {
-                    body += try taperedInkPath(vertices, width: width)
-                } else {
-                    body += try path(vertices, closed: false) + (stroke ? "S\n" : "n\n")
-                }
+                if stroke { body += try brush.stroke(vertices.map(GraphicsCG.point), index: i) }
             }
         case "Text":
             let icon = noteIcon ?? PDFTextAnnotationIconType(name: name(item, "Name") ?? "Note") ?? .note

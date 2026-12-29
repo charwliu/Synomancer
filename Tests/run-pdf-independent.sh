@@ -242,6 +242,22 @@ def stamps(file):
     return [(mark, objects["obj:" + mark["/AP"]["/N"]]["stream"])
             for mark in map(resolve, resolve(page["/Annots"]))]
 
+pens = stamps("pens.pdf")
+edited_pens = stamps("pens-edited.pdf")
+assert len(pens) == len(edited_pens) == 4
+for (mark, appearance), (changed, _), cap in zip(pens, edited_pens, (1, 2, 0, 1)):
+    assert f"{cap} J".encode() in base64.b64decode(appearance["data"])
+    assert all(mark[k] == changed[k] for k in ("/InkList", "/SynomancerPen", "/NM", "/CA", "/Contents"))
+assert edited_pens[1][0]["/BS"]["/D"] == [5, 2]
+assert edited_pens[3][0]["/SynomancerPen"] == [2, 0.8, [0, 0.25, 1, 0.5], [1, 0.75]]
+assert b"1.200000 w" in base64.b64decode(pens[3][1]["data"])
+assert b"1.800000 w" in base64.b64decode(edited_pens[3][1]["data"])
+legacy, tapered = stamps("pens-legacy.pdf")[0]
+assert legacy["/SynomancerPen"] == [2, 1] and b"3.000000 w" in base64.b64decode(tapered["data"])
+foreign, retained = stamps("pens-opaque.pdf")[0]
+assert foreign["/T"] == "u:Reviewer" and base64.b64decode(retained["data"]) == b"0 0 4 4 re f"
+print("Verified pressure samples, cap operators, dash, legacy taper and imported ink artwork")
+
 shared = stamps("stamp-shared.pdf")
 turned = stamps("stamp-turned.pdf")
 tinted = stamps("stamp-tinted.pdf")

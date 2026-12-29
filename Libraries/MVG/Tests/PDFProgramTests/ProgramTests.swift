@@ -6973,6 +6973,54 @@ final class ProgramTests: XCTestCase {
         XCTAssertEqual(saved.page(at: 0)?.annotations.first?.border?.dashPattern as? [NSNumber], [7, 4])
     }
 
+    @MainActor func testPressureInkReplayAndViewerEdits() async throws {
+        func pixels(_ data: Data) async throws -> Data {
+            let image = try await PDFMetalDocument(data: data).pageImage(page: 1, width: 180,
+                size: CGSize(width: 180, height: 240), annotations: .screen)
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        let fields = "/Subtype /Ink /Rect [12 12 84 62] /InkList [[18 20 31 43 56 21 77 50]] /BS << /W 5 >> /C [1 0 0]"
+        let source = fixture("", rotation: 90, annotation: "/Annots [10 0 R]", extraObjects: [
+            "<< \(fields) /SynomancerPen [2 1 [0 .25 1 .5]] >>"
+        ])
+        let before = try await pixels(source)
+        let doc = try XCTUnwrap(PDFDocument(data: source))
+        let mark = try XCTUnwrap(doc.page(at: 0)?.annotations.first)
+        let style = PDFPenStyle(tip: .fountain, width: 5, pressureSamples: [[0, 0.25, 1, 0.5]])
+        XCTAssertEqual(mark.penStyle, style)
+        try mark.regenerateAppearance()
+        let saved = try doc.serialized()
+        let after = try await pixels(saved)
+        XCTAssertEqual(before, after)
+        var edit = PDFEdit(page: 1, action: .comment(index: 0, text: "Pressure"))
+        edit.annotationColor = .init(red: 0, green: 0, blue: 1)
+        let blue = try PDFEditingDocument.applying([edit], to: saved, calculation: nil)
+        let items = try await PDFReadingDocument(data: blue).annotations(1)
+        XCTAssertEqual(items.first?.penStyle, style)
+        let tinted = try await pixels(blue)
+        XCTAssertNotEqual(tinted, before)
+        edit.changeTaper = false
+        let round = try PDFEditingDocument.applying([edit], to: blue, calculation: nil)
+        let reread = try XCTUnwrap(PDFDocument(data: round))
+        let result = try XCTUnwrap(reread.page(at: 0)?.annotations.first)
+        XCTAssertEqual(result.penStyle?.tip, .round)
+        XCTAssertEqual(result.penStyle?.pressureSamples, style.pressureSamples)
+        result.penStyle?.pressureSensitivity = 0
+        let uniform = try await pixels(reread.serialized())
+        let varying = try await pixels(round)
+        XCTAssertNotEqual(uniform, varying)
+        for row in ["[0 .2]", "[0 1 2 0]", "[0 0 0 0] [1 1]"] {
+            let bad = fixture("", annotation: "/Annots [10 0 R]", extraObjects: [
+                "<< \(fields) /SynomancerPen [2 1 \(row)] >>"
+            ])
+            let badDoc = try XCTUnwrap(PDFDocument(data: bad))
+            let ink = try XCTUnwrap(badDoc.page(at: 0)?.annotations.first)
+            XCTAssertFalse(ink.canEditInkAppearance)
+            XCTAssertEqual(try badDoc.serialized(), bad)
+            XCTAssertThrowsError(try ink.regenerateAppearance())
+        }
+    }
+
     @MainActor func testSwiftInkRejectsUnsafeEdits() throws {
         for flags in ["/F 128", "/BS << /W 2 /S /D /D [0 0] >>"] {
             let fields = "/Annots [<< /Type /Annot /Subtype /Ink /Rect [20 20 60 50] /InkList [[22 23 40 42]] \(flags) >>]"

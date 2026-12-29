@@ -138,6 +138,7 @@ public struct PDFReadingAnnotation: Sendable, Identifiable {
     public let annotationColor: PDFInkColor?
     public let annotationOpacity: Double?
     public let annotationStroke: PDFAnnotationStroke?
+    public let penStyle: PDFPenStyle?
     @_spi(PDFRendering) public let textFrame: CGRect?
     @_spi(PDFRendering) public let textStyle: PDFTextBoxStyle?
     @_spi(PDFRendering) public let taperedInk: Bool
@@ -358,7 +359,9 @@ extension PDFReadingDocument {
             }
             let ink: PDFInkColor?
             let validBorder = !has(annotation, "BE") || (try? PDFAnnotationStroke.read(annotation, kind: kind)) != nil
-            if validBorder, PDFInkColor.supportsColor(kind), !["AS", "Rotate", "RC", "A", "AA", "Path", "Measure", "BM", "LL", "Cap"]
+            var brush = kind == "Ink" ? try? PDFPenStyle.read(annotation, width: 1) : nil
+            let editableInk = kind != "Ink" || brush != nil
+            if editableInk, validBorder, PDFInkColor.supportsColor(kind), !["AS", "Rotate", "RC", "A", "AA", "Path", "Measure", "BM", "LL", "Cap"]
                 .contains(where: { has(annotation, $0) }) {
                 if has(annotation, "C") {
                     if PDFAnnotationStroke.isClosed(kind), let values = list(annotation, "C"), CGPDFArrayGetCount(values) == 0 {
@@ -372,6 +375,7 @@ extension PDFReadingDocument {
             } else { ink = nil }
             let stroke = ink != nil && PDFAnnotationStroke.supports(kind)
                 ? try? PDFAnnotationStroke.read(annotation, kind: kind) : nil
+            if let stroke { brush?.width = Double(stroke.width) } else { brush = nil }
             func editablePoints() throws -> [CGPoint] {
                 guard let stroke else { return [] }
                 if kind == "Square" || kind == "Circle" {
@@ -420,9 +424,9 @@ extension PDFReadingDocument {
             result.append(
                 .init(
                     id: index, kind: kind,
-                    annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke,
+                    annotationColor: ink, annotationOpacity: alpha, annotationStroke: stroke, penStyle: brush,
                     textFrame: styled?.0, textStyle: styled?.1,
-                    taperedInk: kind == "Ink" && (try? integer(annotation, "SynomancerTapered")) == 1,
+                    taperedInk: brush?.tip == .fountain,
                     signaturePaths: (try? signaturePaths()) ?? [],
                     isHandwrittenSignature: signature,
                     stampName: kind == "Stamp" ? name(annotation, "Name") :

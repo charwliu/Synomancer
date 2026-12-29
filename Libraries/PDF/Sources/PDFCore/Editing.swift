@@ -196,27 +196,6 @@ func stringToken(_ text: String) throws -> String {
     }
 }
 
-/// Keep the native InkList intact and vary only the visible stroke width.
-func taperedInkPath(_ points: [CGPoint], width: CGFloat) throws -> String {
-    guard points.count >= 2 else { throw PDFUnsupported("ink path") }
-    guard points.count > 2 else {
-        return try "\(numberString(width)) w \(pointString(points[0])) m \(pointString(points[1])) l S\n"
-    }
-    var body = ""
-    let last = points.count - 1
-    for i in 0..<last {
-        if i.isMultiple(of: 256) { try Task.checkCancellation() }
-        let a = points[i], b = points[i + 1]
-        let prev = points[max(0, i - 1)], next = points[min(last, i + 2)]
-        let p = CGPoint(x: a.x + (b.x - prev.x) / 6, y: a.y + (b.y - prev.y) / 6)
-        let q = CGPoint(x: b.x + (a.x - next.x) / 6, y: b.y + (a.y - next.y) / 6)
-        let t = (CGFloat(i) + 0.5) / CGFloat(last)
-        let weight = width * (0.5 + 0.5 * sin(t * .pi))
-        body += try "\(numberString(weight)) w \(pointString(a)) m \(pointString(p)) \(pointString(q)) \(pointString(b)) c S\n"
-    }
-    return body
-}
-
 func ellipsePath(_ bounds: CGRect) throws -> String {
     // Four cubic arcs with horizontal and vertical tangents.
     let x = bounds.midX, y = bounds.midY
@@ -268,6 +247,10 @@ struct AnnotationWriter {
               popup: PDFObjectReference? = nil, noteIcon: PDFTextAnnotationIconType? = nil, preserveMetadata: Bool = false, metadata: [String: Data] = [:]) throws -> Data {
         var quadPoints: Data?
         var inkList: Data?
+        var inkStyle: PDFPenStyle?
+        if snapshot?.penStyle != nil {
+            guard case .ink = action, snapshot?.drawing == nil else { throw PDFUnsupported("pen subtype") }
+        }
         var lineFields: (points: String, ends: String)?
         var stroke = snapshot?.stroke
         var interior = snapshot?.interior
@@ -355,28 +338,27 @@ struct AnnotationWriter {
             color = tint
             kind = "Ink"
             margin = width
-            let tapered = toolStyle?.taperedInk == true
+            let brush = snapshot?.penStyle ?? PDFPenStyle(tip: toolStyle?.taperedInk == true ? .fountain : .round, width: width)
+            try brush.validate(counts: paths.map(\.count))
+            guard brush.width == width else { throw PDFUnsupported("pen width mismatch") }
             var budget = 65536
-            body = try "\(numberString(width)) w 1 J 1 j\n"
+            body = try "\(numberString(width)) w \(brush.cap)\n"
             var lines = "["
-            for path in paths {
+            for (i, path) in paths.enumerated() {
                 guard path.count >= 2, path.count <= budget else { throw PDFUnsupported("ink path") }
                 budget -= path.count
-                lines += "["
-                for (index, p) in path.enumerated() {
-                    let pair = try pointString(convert(p))
-                    if !tapered { body += pair + (index == 0 ? " m " : " l ") }
-                    lines += pair + " "
-                }
-                lines += "]"
-                if tapered {
-                    body += try taperedInkPath(path.map { $0.applying(map) }, width: width)
-                } else { body += "S\n" }
+                let points = try path.map(convert)
+                lines += "[" + (try points.map(pointString).joined(separator: " ")) + "]"
+                body += try brush.stroke(points.map(GraphicsCG.point), index: i)
             }
             lines += "]"
             let style = try border ?? "<< /W \(numberString(width)) >>"
             extra = "/BS " + style + " /InkList " + lines
-            if tapered { extra += " /SynomancerTapered 1" }
+            if snapshot?.drawing == nil {
+                inkStyle = brush
+                extra += try " /\(PDFPenStyle.key) \(brush.token())"
+                if brush.tip == .fountain { extra += " /SynomancerTapered 1" }
+            }
             if let opacity = toolStyle?.annotationOpacity {
                 guard (0...1).contains(opacity) else { throw PDFUnsupported("ink opacity") }
                 alpha = opacity
@@ -660,6 +642,11 @@ struct AnnotationWriter {
                 patch["LE"] = Data(lineFields.ends.utf8)
             }
             var kept = replacing.fields
+            if let inkStyle {
+                kept.removeValue(forKey: "SynomancerTapered")
+                if inkStyle.tip == .fountain { patch["SynomancerTapered"] = Data("1".utf8) }
+                patch[PDFPenStyle.key] = try Data(inkStyle.token().utf8)
+            }
             if quadPoints != nil { kept.removeValue(forKey: PDFUnderlineStyle.key) }
             if snapshot.authoredStamp {
                 for key in ["Name", "SynomancerNamedStamp", "SynomancerDesignRotation", "SynomancerStampSource",
@@ -1150,6 +1137,11 @@ public actor PDFEditingDocument {
                         let form = try GeneratedAppearance(item, replacement: text).write(to: store)
                         return Data("<< /N \(form.token) >>".utf8)
                     }
+                    func recordGeneratedPen(_ changes: inout [String: Data]) throws {
+                        guard subtype == "Ink", annotation[PDFPenStyle.key] == nil else { return }
+                        let tip: PDFPenStyle.Tip = annotation["SynomancerTapered"]?.integer == 1 ? .fountain : .round
+                        changes[PDFPenStyle.key] = try Data(PDFPenStyle(tip: tip).token().utf8)
+                    }
                     let visible = flags & 3 == 0 && (flags & 32 == 0 || edit.metadata.restoresDisplay)
                     if subtype == "Link" {
                         let flagsOnly = edit.metadata.mode == .only && edit.metadata.fields["F"] != nil
@@ -1179,9 +1171,12 @@ public actor PDFEditingDocument {
                         try store.replace(id, with: PDFObjectStore.encode(annotation, replacing: edit.metadata.fields))
                     } else if case .move(_, let delta) = edit.action {
                         guard visible else { throw PDFUnsupported("hidden annotation") }
+                        let appearance = try missingAppearance()
+                        var fields = edit.metadata.fields
+                        if appearance != nil { try recordGeneratedPen(&fields) }
                         let updated = try store.movedAnnotation(annotation, by: delta, pageToUser: writer.map,
-                                                                size: PageGeometry(page).size, appearance: missingAppearance(),
-                                                                metadata: edit.metadata.fields)
+                                                                size: PageGeometry(page).size, appearance: appearance,
+                                                                metadata: fields)
                         if let id = relations.refs[i] { try store.replace(id, with: updated) } else { entries[i] = updated }
                     } else if case .comment(_, let text) = edit.action {
                         if let replacement = edit.textReplacement {
@@ -1281,6 +1276,11 @@ public actor PDFEditingDocument {
                                 markup: edit.markupStyle, ink: edit.annotationColor,
                                 opacity: edit.annotationOpacity, interior: edit.interior, pen: edit.annotationStroke, shapePoints: points,
                                 tapered: edit.changeTaper)
+                            if subtype == "Ink" {
+                                var brush = try PDFPenStyle.read(item, width: Double(edit.annotationStroke?.width ?? 1))
+                                if let tapered = edit.changeTaper { brush.tip = tapered ? .fountain : .round }
+                                changes[PDFPenStyle.key] = try Data(brush.token().utf8)
+                            }
                             let appearance = try generated.write(to: store)
                             if let pen = edit.annotationStroke {
                                 guard edit.commentTranslation == nil else { throw PDFUnsupported("stroke and move") }
@@ -1360,6 +1360,7 @@ public actor PDFEditingDocument {
                                 changes["AP"] = try store.textForm(annotation, text: text, multiline: true)
                             }
                         } else if let appearance = try missingAppearance() {
+                            try recordGeneratedPen(&changes)
                             changes["AP"] = appearance
                         }
                         let updated: Data
