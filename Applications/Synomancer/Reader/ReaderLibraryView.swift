@@ -3979,6 +3979,43 @@ struct ReaderShelfCover: View, Equatable {
             }
     }
 
+    #if os(macOS)
+    // Keep a visible cover in its own layer across library progress updates.
+    // The SwiftUI button still owns hit testing, sizing and accessibility.
+    private struct ShelfBitmap: NSViewRepresentable {
+        let image: CGImage
+        let compact: Bool
+
+        final class CoverView: NSView {
+            var displayed: CGImage?
+            override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        }
+
+        func makeNSView(context: Context) -> CoverView {
+            let view = CoverView()
+            let layer = CALayer()
+            layer.contentsGravity = .resizeAspect
+            layer.minificationFilter = .trilinear
+            view.layer = layer
+            view.wantsLayer = true
+            return view
+        }
+
+        func updateNSView(_ view: CoverView, context: Context) {
+            guard let layer = view.layer else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            if view.displayed !== image {
+                view.displayed = image
+                layer.contents = image
+            }
+            layer.cornerRadius = compact ? 0 : 5
+            layer.masksToBounds = !compact
+            CATransaction.commit()
+        }
+    }
+    #endif
+
     // A folder notification may require validation, but it is not itself an artwork change.
     private struct Artwork: View, Equatable {
         let title: String
@@ -4005,9 +4042,22 @@ struct ReaderShelfCover: View, Equatable {
             Color.clear.aspectRatio(0.74, contentMode: .fit)
                 .overlay(alignment: compact ? .center : .bottom) {
                     if let image {
-                        image.resizable().interpolation(.high).scaledToFit()
-                            .clipShape(.rect(cornerRadius: compact ? 0 : 5))
-                            .shadow(color: .black.opacity(compact ? 0 : 0.17), radius: 5, y: 3)
+                        Group {
+                            #if os(macOS)
+                            if let bitmap {
+                                ShelfBitmap(image: bitmap, compact: compact)
+                                    .aspectRatio(CGFloat(bitmap.width) / CGFloat(bitmap.height), contentMode: .fit)
+                                    .allowsHitTesting(false)
+                            } else {
+                                image.resizable().interpolation(.high).scaledToFit()
+                                    .clipShape(.rect(cornerRadius: compact ? 0 : 5))
+                            }
+                            #else
+                            image.resizable().interpolation(.high).scaledToFit()
+                                .clipShape(.rect(cornerRadius: compact ? 0 : 5))
+                            #endif
+                        }
+                        .shadow(color: .black.opacity(compact ? 0 : 0.17), radius: 5, y: 3)
                     } else if compact {
                         Image(systemName: format == .pdf ? "doc.richtext" : "book.closed")
                             .font(.system(size: 39))

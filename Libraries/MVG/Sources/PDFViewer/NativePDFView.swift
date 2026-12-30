@@ -117,6 +117,7 @@ private final class PDFScroller: UIScrollView {
 @MainActor open class PDFView: PDFPlatformView {
     private let canvas = PageCanvas(frame: .zero)
     private let surface = PageSurface(frame: .zero)
+    private var rasterCache = PDFMetalDocument.ViewportCache()
     #if os(macOS)
     private let scroll = NSScrollView(frame: .zero)
     public var backgroundColor: NSColor {
@@ -167,6 +168,7 @@ private final class PDFScroller: UIScrollView {
     public var document: PDFDocument? {
         didSet {
             guard oldValue !== document else { return }
+            rasterCache = PDFMetalDocument.ViewportCache()
             detectedLinks.removeAll()
             let center = NotificationCenter.default
             if let oldValue {
@@ -273,7 +275,7 @@ private final class PDFScroller: UIScrollView {
             let anchor = centerDestination()
             if autoScales { autoScales = false }
             scale = next
-            arrange(center: anchor)
+            arrange(center: anchor, zoomOnly: true)
             post(.PDFViewScaleChanged)
         }
     }
@@ -517,7 +519,7 @@ private final class PDFScroller: UIScrollView {
         post(.thumbnailLayoutChanged)
     }
 
-    private func arrange(center: PDFDestination?) {
+    private func arrange(center: PDFDestination?, zoomOnly: Bool = false) {
         guard !positioning else { return }
         positioning = true
         let oldScale = scale
@@ -527,7 +529,9 @@ private final class PDFScroller: UIScrollView {
         #if os(iOS)
         paging?.update(scroll)
         #endif
-        measureColumns()
+        // Pure zoom changes placement, not the unscaled crop boxes. Document,
+        // box, rotation and spread changes still go through layoutDocumentView.
+        if !zoomOnly || columns.sizes.count != count { measureColumns() }
         if autoScales { scale = adjustedScale(scaleFactorForSizeToFit) }
         let stops = layoutMode.pageStops(pageCount: count, displaysAsBook: displaysAsBook)
         let selected = stops.stop(for: index)
@@ -1247,7 +1251,9 @@ private final class PDFScroller: UIScrollView {
             context.scaleBy(x: scale, y: -scale)
             context.interpolationQuality = interpolationQuality.sampling
             PDFPageDrawing.$imageQuality.withValue(interpolationQuality.sampling) {
-                draw(page, to: context)
+                PDFMetalDocument.$viewportCache.withValue(rasterCache) {
+                    draw(page, to: context)
+                }
             }
             context.restoreGState()
             let origin = canvas.convert(CGPoint.zero, from: self)

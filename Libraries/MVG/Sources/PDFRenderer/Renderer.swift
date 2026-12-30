@@ -632,6 +632,52 @@ extension PDFMetalDocument {
         return (transform, bounds.applying(transform).integral)
     }
 
+    // Scoped to the native view paint. Exports, OCR and thumbnails never use
+    // screen pixels. Keep the immutable source alive for identity comparisons.
+    @TaskLocal package static var viewportCache: ViewportCache?
+
+    package final class ViewportCache: Sendable {
+        package init() {}
+
+        fileprivate struct Key: Equatable {
+            let page: Int
+            let box: CGPDFBox
+            let mode: AnnotationMode
+            let local: CGAffineTransform
+            let antialias = PDFPageDrawing.shouldAntiAlias
+            let threshold = PDFPageDrawing.greekingThreshold
+            let quality = PDFPageDrawing.imageQuality
+        }
+
+        fileprivate struct Entry {
+            let key: Key
+            let area: CGRect
+            let image: CGImage
+        }
+
+        fileprivate struct State {
+            var document: CGPDFDocument?
+            var fonts = PageFontCache()
+            var entries = [Entry]()
+
+            mutating func store(_ entry: Entry) {
+                // Drop obsolete scales for this page during a pinch.
+                entries.removeAll { $0.key.page == entry.key.page }
+                entries.insert(entry, at: 0)
+                var bytes = 0
+                for (index, item) in entries.enumerated() {
+                    bytes += item.image.bytesPerRow * item.image.height
+                    if index >= 4 || bytes > 48 << 20 {
+                        entries.removeSubrange(index...)
+                        break
+                    }
+                }
+            }
+        }
+
+        fileprivate let state = OSAllocatedUnfairLock(uncheckedState: State())
+    }
+
     private static func drawBitmap(_ page: CGPDFPage, box: CGPDFBox, annotations: AnnotationMode,
                                    in context: CGContext, opaque: Bool) throws {
         try Task.checkCancellation()
@@ -645,18 +691,58 @@ extension PDFMetalDocument {
         guard let w = Int(exactly: target.width), let h = Int(exactly: target.height),
               w > 0, h > 0, w <= 8192, h <= 8192, w * h <= 16 << 20,
               max(frame.width, frame.height) < 1e7 else { throw PDFUnsupported("bitmap dimensions") }
+        context.interpolationQuality = .none
+        guard !opaque, annotations == .screen || annotations == .omitted,
+              let cache = viewportCache, let document = page.document else {
+            let image = try raster(page, geometry, transform, frame, target, annotations, opaque, PageFontCache())
+            context.draw(image, in: target)
+            return
+        }
+
+        // Only integer device translations can reuse a raster. Preserve the
+        // exact subpixel phase, rotation, scale and drawing options in the key.
+        let local = transform.concatenating(CGAffineTransform(translationX: -frame.minX, y: -frame.minY))
+        let key = ViewportCache.Key(page: page.pageNumber, box: box, mode: annotations, local: local)
+        let visible = target.offsetBy(dx: -frame.minX, dy: -frame.minY)
+        let entry = try cache.state.withLockUnchecked { state -> ViewportCache.Entry in
+            if state.document !== document { state = .init(document: document) }
+            var area = visible
+            if let hit = state.entries.first(where: { $0.key == key }) {
+                if hit.area.contains(visible) { return hit }
+                // On a scroll miss extend along the moving axis. A new zoom
+                // renders only the requested clip, with no speculative pixels.
+                let extendX = hit.area.minX > visible.minX || hit.area.maxX < visible.maxX
+                let extendY = hit.area.minY > visible.minY || hit.area.maxY < visible.maxY
+                let extra = visible.insetBy(dx: extendX ? -384 : 0, dy: extendY ? -384 : 0)
+                    .intersection(CGRect(origin: .zero, size: frame.size))
+                if extra.width <= 8192, extra.height <= 8192, extra.width * extra.height <= 12 * 1024 * 1024 {
+                    area = extra
+                }
+            }
+            let region = area.offsetBy(dx: frame.minX, dy: frame.minY)
+            let image = try raster(page, geometry, transform, frame, region, annotations, false, state.fonts)
+            let result = ViewportCache.Entry(key: key, area: area, image: image)
+            state.store(result)
+            return result
+        }
+        context.draw(entry.image, in: entry.area.offsetBy(dx: frame.minX, dy: frame.minY))
+    }
+
+    private static func raster(_ page: CGPDFPage, _ geometry: PageGeometry, _ transform: CGAffineTransform,
+                               _ frame: CGRect, _ target: CGRect, _ annotations: AnnotationMode,
+                               _ opaque: Bool, _ fonts: PageFontCache) throws -> CGImage {
+        let w = Int(target.width), h = Int(target.height)
         let flip = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -target.minX, ty: target.maxY)
         let matrix = geometry.userToPage.inverted().concatenating(transform).concatenating(flip)
         let request = try RenderRequest.pdfPage(pageToPixels: GraphicsCG.transform(matrix),
             region: PixelRegion(x: 0, y: 0, width: w, height: h), antialias: PDFPageDrawing.shouldAntiAlias)
-        let program = try PageProgram(page: page, geometry: geometry, cache: PageFontCache(),
+        let program = try PageProgram(page: page, geometry: geometry, cache: fonts,
                                       pixels: frame.size, annotations: annotations,
                                       displayZoom: annotations == .screen ? 1 : nil)
         let list = try record(program, pixels: frame.size, opaque: opaque)
         let tile = try bitmapDriver.get().bitmapTile(list, request: request, scratchBytes: 128 << 20)
         try Task.checkCancellation()
-        context.interpolationQuality = .none
-        context.draw(try snapshot(tile, width: w, height: h), in: target)
+        return try snapshot(tile, width: w, height: h)
     }
 
     /// Prepare the scene before acquiring a scarce layer drawable.

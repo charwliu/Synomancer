@@ -142,6 +142,38 @@ final class ViewerCompatibilityTests: XCTestCase {
         }
     }
 
+    func testCachedViewportMatchesFreshPixelsAcrossScrollZoomAndEdits() throws {
+        PDFMetalDocument.installPageDrawing()
+        let cache = PDFMetalDocument.ViewportCache()
+        func pixels(_ page: PDFPage, _ offset: CGFloat, _ scale: CGFloat,
+                    _ cache: PDFMetalDocument.ViewportCache?) throws -> Data {
+            let context = try XCTUnwrap(CGContext(data: nil, width: 96, height: 96, bitsPerComponent: 8,
+                bytesPerRow: 384, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            let bounds = page.bounds(for: .cropBox).applying(page.transform(for: .cropBox))
+            context.translateBy(x: 48 - bounds.midX * scale, y: 48 - bounds.midY * scale - offset)
+            context.scaleBy(x: scale, y: scale)
+            PDFMetalDocument.$viewportCache.withValue(cache) { page.draw(with: .cropBox, to: context) }
+            return Data(bytes: try XCTUnwrap(context.data), count: 384 * 96)
+        }
+        for angle in [0, 90, 180, 270] {
+            let doc = try XCTUnwrap(PDFDocument(data: fixture("1 0 0 rg 26 20 27 33 re f", rotation: angle)))
+            let page = try XCTUnwrap(doc.page(at: 0))
+            for (offset, scale): (CGFloat, CGFloat) in [(0, 3), (6, 3), (12, 3), (6.5, 3), (6.5, 2.5), (6, 3)] {
+                let fresh = try pixels(page, offset, scale, nil)
+                XCTAssertTrue(fresh.contains(255))
+                XCTAssertEqual(try pixels(page, offset, scale, cache), fresh)
+            }
+            let before = try pixels(page, 6, 3, cache)
+            let mark = PDFAnnotation(bounds: CGRect(x: 28, y: 30, width: 18, height: 14), forType: .square)
+            mark.color = .blue
+            page.addAnnotation(mark)
+            let after = try pixels(page, 6, 3, cache)
+            XCTAssertNotEqual(before, after)
+            XCTAssertEqual(after, try pixels(page, 6, 3, nil))
+        }
+    }
+
     func testSynchronousMetalPageDrawingWithLiveAnnotations() throws {
         PDFMetalDocument.installPageDrawing()
         func pixels(_ page: PDFPage, _ box: PDFDisplayBox) throws -> Data {
