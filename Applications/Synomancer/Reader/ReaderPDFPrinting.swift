@@ -20,9 +20,9 @@ typealias ReaderPrintAnchorView = UIView
 }
 
 extension PDFDocument: ReaderPrintSource {
-    var printDPI: CGFloat { protectedPrintDPI((try? serialized()) ?? Data(), matching: documentRef) }
+    var printDPI: CGFloat { protectedPrintDPI((try? serialized()) ?? Data(), matching: renderingDocument) }
     func printRepresentation() throws -> Data { try serialized() }
-    func printPage(at index: Int) -> CGPDFPage? { page(at: index)?.pageRef }
+    func printPage(at index: Int) -> CGPDFPage? { page(at: index)?.renderingPage }
     func drawPrintAnnotations(at index: Int, in context: CGContext) throws {
         try validatePrintBody(at: index)
     }

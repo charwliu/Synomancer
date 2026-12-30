@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 import PDFObjectStore
 import zlib
@@ -71,19 +70,14 @@ final class DocumentXMP: NSObject, XMLParserDelegate {
     private var rdf: Node!
     private var descriptions = [Node]()
 
-    static func load(_ document: CGPDFDocument?, source: Data, store: PDFObjectStore? = nil) throws -> DocumentXMP? {
-        guard let document, let catalog = document.catalog, has(catalog, "Metadata") else { return nil }
-        defer { withExtendedLifetime(document) {} }
-        guard let metadata = stream(catalog, "Metadata") else { throw PDFUnsupported("metadata stream") }
-        guard let fields = CGPDFStreamGetDictionary(metadata), name(fields, "Filter") == "FlateDecode",
-              !has(fields, "DecodeParms"), !document.isEncrypted else { return try DocumentXMP(decoded(metadata)) }
-        // Some files advertise one Flate filter but store plaintext or two
-        // layers. Inspect only the catalog metadata stream, never page content.
-        let objects = try store ?? PDFObjectStore(source)
+    static func load(_ objects: PDFObjectStore) throws -> DocumentXMP? {
         let root = try require(objects.catalogReference)
-        let ref = try require(objects.object(root).dictionary?["Metadata"]?.reference)
-        let value = try objects.object(ref)
-        var bytes = try require(objects.encodedStream(ref, value: value))
+        guard let entry = try objects.object(root).dictionary?["Metadata"] else { return nil }
+        let ref = try require(entry.reference, "metadata stream")
+        let (encoded, compressed) = try objects.metadata(ref, value: objects.object(ref))
+        guard compressed else { return try DocumentXMP(encoded) }
+        // Some producers advertise Flate for raw XML or two layers.
+        var bytes = encoded
         for _ in 0..<2 {
             guard bytes.count > 1, bytes[0] & 15 == 8,
                   (Int(bytes[0]) * 256 + Int(bytes[1])).isMultiple(of: 31) else { break }

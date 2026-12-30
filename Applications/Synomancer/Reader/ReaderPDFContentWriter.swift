@@ -3,7 +3,7 @@ import CoreGraphics
 import CoreText
 import Foundation
 import ImageIO
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 #if os(macOS)
 import AppKit
 #else
@@ -709,7 +709,7 @@ extension ReaderPDFBodyText {
     private static func replacing(_ edit: Edit, on index: Int, source: Data) throws -> Data {
         guard edit.isValid else { throw ReaderFailure.unsupportedPDFBodyText }
         guard let document = PDFCore.PDFDocument(data: source), document.allowsDocumentChanges,
-              let target = document.page(at: index), let pageRef = target.pageRef
+              let target = document.page(at: index), let pageRef = target.renderingPage
         else { throw ReaderFailure.unsupportedPDFBodyText }
         defer { withExtendedLifetime(document) {} }
         let geometry = try PageGeometry(pageRef)
@@ -979,7 +979,7 @@ extension ReaderPDFPageContent {
     static func writeImage(_ edit: Image, on index: Int, into file: URL) throws {
         let source = try Data(contentsOf: file, options: .mappedIfSafe)
         guard let document = PDFCore.PDFDocument(data: source), document.allowsDocumentChanges,
-              let target = document.page(at: index), let pageRef = target.pageRef
+              let target = document.page(at: index), let pageRef = target.renderingPage
         else { throw ReaderFailure.unsupportedPDFEdit }
         defer { withExtendedLifetime(document) {} }
         let geometry = try PageGeometry(pageRef)
@@ -1535,7 +1535,7 @@ extension ReaderPDFPageContent {
         guard ((2...256).contains(edit.items.count) || (edit.items.count == 1 && edit.items[0].isChild)),
               edit.dx.isFinite, edit.dy.isFinite, edit.dx != 0 || edit.dy != 0,
               let doc = PDFCore.PDFDocument(data: source), doc.allowsDocumentChanges,
-              let raw = doc.page(at: index)?.pageRef
+              let raw = doc.page(at: index)?.renderingPage
         else { throw failure }
         defer { withExtendedLifetime(doc) {} }
         let crop = try PageGeometry(raw).userBounds

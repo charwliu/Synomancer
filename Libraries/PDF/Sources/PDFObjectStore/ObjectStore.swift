@@ -100,7 +100,7 @@ package final class PDFObjectStore {
 
     private var budget = 128 << 20
     private var remainingEntries = 2_000_000
-    private(set) var trailer = PDFDictionary()
+    package private(set) var trailer = PDFDictionary()
     package var catalogReference: PDFObjectReference? { trailer["Root"]?.reference }
     package let source: Data
     private let previous: Int
@@ -124,6 +124,45 @@ package final class PDFObjectStore {
               (3...6).contains(revision), let flags = fields["P"]?.integer else { return false }
         // PDF standard security handler, Table 22, permission bits 3 and 12.
         return flags & 0x804 == 0x804
+    }
+
+    /// A read index has no writer allocation state. Signature and form
+    /// restrictions are checked separately by the editing initializer.
+    package static func reading(_ data: Data) throws -> PDFObjectStore {
+        let store = try PDFObjectStore(data, permissionsOnly: true)
+        guard store.trailer["Encrypt"] == nil, store.trailer["AuthCode"] == nil else {
+            throw PDFObjectError.protectedDocument
+        }
+        return store
+    }
+
+    package static func authenticatedIndex(_ data: Data, credential: PDFCredential) throws -> PDFObjectStore {
+        let index = try PDFObjectStore(data, permissionsOnly: true)
+        do {
+            _ = try index.authenticate(ownerPassword: credential)
+        } catch {
+            guard let encoded = credential.pdfDocEncoding(for: data) else { throw error }
+            _ = try index.authenticate(ownerPassword: encoded)
+        }
+        return index
+    }
+
+    package func stringBytes(_ value: PDFValue, owner: PDFObjectReference?, limit: Int) throws -> Data {
+        let bytes = try value.stringBytes(limit: limit)
+        guard let opening, let owner, !isPacked(owner) else { return bytes }
+        return try opening.decrypt(bytes, at: owner, method: opening.filters.strings)
+    }
+
+    package func metadata(_ ref: PDFObjectReference, value: PDFValue) throws -> (Data, Bool) {
+        guard var fields = value.dictionary, var bytes = try encodedStream(ref, value: value) else {
+            throw PDFObjectError.invalid
+        }
+        if opening != nil { bytes = try openStream(bytes, at: ref, fields: &fields) }
+        guard let filter = fields["Filter"] else { return (bytes, false) }
+        let decoded = try resolve(filter)
+        let single = decoded.array?.count == 1 ? decoded.array?.first : decoded
+        guard single?.name == "FlateDecode", fields["DecodeParms"] == nil else { throw PDFObjectError.unsupported }
+        return (bytes, true)
     }
 
     package convenience init(_ input: Data) throws {

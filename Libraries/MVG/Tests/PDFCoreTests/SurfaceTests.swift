@@ -295,7 +295,7 @@ final class SurfaceTests: XCTestCase {
     @MainActor func testScreenRevisionWithLiveAnnotation() async throws {
         let document = try XCTUnwrap(PDFDocument(data: fixture("1 0 0 rg 0 0 96 80 re f")))
         let page = try XCTUnwrap(document.page(at: 0))
-        let renderer = PDFMetalDocument(screen: page.screenBase)
+        let renderer = PDFMetalDocument(screen: try XCTUnwrap(page.screenBase))
         let rect = CGRect(x: 0, y: 0, width: 96, height: 80)
         let mark = PDFAnnotation(bounds: CGRect(x: 16, y: 16, width: 40, height: 40), forType: .square)
         mark.interiorColor = .blue

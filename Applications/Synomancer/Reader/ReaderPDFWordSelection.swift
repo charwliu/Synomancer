@@ -158,7 +158,7 @@ struct ReaderPDFWordSelection {
     }
 
     private static func taggedParagraph(in document: PDFDocument, at index: Int, offset: Int) -> [(PDFPage, Range<Int>)]? {
-        guard let pdf = document.documentRef, let catalog = pdf.catalog,
+        guard let pdf = document.renderingDocument, let catalog = pdf.catalog,
               CGPDFDictionaryGetDictionary(catalog, "StructTreeRoot", nil) else { return nil }
         defer { withExtendedLifetime(pdf) {} }
         var nearby: PDFSelection?
@@ -242,7 +242,7 @@ struct ReaderPDFWordSelection {
     }
 
     private static func language(in document: PDFDocument) -> String? {
-        guard let pdf = document.documentRef, let catalog = pdf.catalog else { return nil }
+        guard let pdf = document.renderingDocument, let catalog = pdf.catalog else { return nil }
         defer { withExtendedLifetime(pdf) {} }
         var string: CGPDFStringRef?
         guard CGPDFDictionaryGetString(catalog, "Lang", &string), let string else { return nil }

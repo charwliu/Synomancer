@@ -74,7 +74,7 @@ extension ReaderPDFEditing {
 
     static func protection(for document: PDFDocument) -> Protection? {
         if document.isLocked || document.isEncrypted { return .encrypted }
-        if let catalog = document.documentRef?.catalog {
+        if let catalog = document.renderingDocument?.catalog {
             if dictionary(catalog, "Perms") != nil { return .signature }
             if let form = dictionary(catalog, "AcroForm"), let protection = formProtection(form, catalog: catalog) {
                 return protection
@@ -245,7 +245,7 @@ extension ReaderPDFEditing {
     }
 
     static func formCalculation(in document: PDFDocument) -> FormCalculation? {
-        guard let catalog = document.documentRef?.catalog, let form = dictionary(catalog, "AcroForm") else { return nil }
+        guard let catalog = document.renderingDocument?.catalog, let form = dictionary(catalog, "AcroForm") else { return nil }
         return parsedFormCalculation(form)?.calculation
     }
 

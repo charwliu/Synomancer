@@ -137,6 +137,42 @@ public enum PDFLinkAction: Equatable, Sendable {
         }
     }
 
+    static func read(_ item: PDFObjectRef, base: URL?) -> Self? {
+        guard let action = item["A"] else { return nil }
+        switch action["S"]?.name {
+        case "ResetForm":
+            guard let keys = action.value.dictionary,
+                  keys["Flags"] == nil || action["Flags"]?.integer != nil else { return nil }
+            let flags = action["Flags"]?.integer ?? 0
+            guard flags == 0 || flags == 1 else { return nil }
+            if keys["Fields"] == nil { return .resetForm(fields: nil, included: flags == 0) }
+            guard let fields = action["Fields"], let count = fields.value.array?.count, count <= 4096 else { return nil }
+            var names = [String](), remaining = 65536
+            for index in 0..<count {
+                guard let bytes = try? fields[index]?.stringBytes(limit: 32778), bytes.count <= 8194,
+                      let name = try? PageSpan.decodePDFString(bytes), !name.isEmpty,
+                      name.utf8.count <= 4096, !name.contains("\0") else { return nil }
+                remaining -= name.utf8.count
+                guard remaining >= 0 else { return nil }
+                names.append(name)
+            }
+            return .resetForm(fields: names, included: flags == 0)
+        case "GoToR":
+            guard let spec = action["F"], spec.value.dictionary?["FS"] == nil, spec.value.dictionary?["EF"] == nil,
+                  let path = spec["UF"]?.text ?? spec["F"]?.text ?? spec.text,
+                  !path.isEmpty, !path.contains("\0"), !path.contains("://"), path.utf8.count <= 8192,
+                  let d = action["D"], d.count == 5, let index = d[0]?.integer, d[1]?.name == "XYZ",
+                  let x = d.coordinate(2), let y = d.coordinate(3) else { return nil }
+            let url: URL
+            if path.hasPrefix("/") { url = URL(fileURLWithPath: path, isDirectory: false) }
+            else if let base, base.isFileURL {
+                url = base.deletingLastPathComponent().appendingPathComponent(path, isDirectory: false)
+            } else { return nil }
+            return .remote(pageIndex: index, point: Point2D(x: x, y: y), fileURL: url)
+        default: return nil
+        }
+    }
+
     func encodedAction() throws -> String {
         switch self {
         case .resetForm(let fields, let included):
@@ -180,6 +216,12 @@ public enum PDFActionNamedName: Int, Sendable {
     // The PDF names differ from the Swift cases, notably PrevPage and ZoomViewIn.
     private static let tokens = ["", "NextPage", "PrevPage", "FirstPage", "LastPage", "GoBack",
                                  "GoForward", "GoToPage", "Find", "Print", "ZoomViewIn", "ZoomViewOut"]
+
+    static func read(_ item: PDFObjectRef) -> Self? {
+        guard let action = item["A"], action["S"]?.name == "Named",
+              let token = action["N"]?.name, let index = tokens.firstIndex(of: token), index > 0 else { return nil }
+        return Self(rawValue: index)
+    }
 
     static func read(_ dictionary: Dict) -> Self? {
         guard let action = dict(dictionary, "A"), name(action, "S") == "Named",
@@ -250,12 +292,18 @@ final class NavigationAction {
     }
 
     func load(_ target: ResolvedTarget?, from dictionary: Dict, in document: PDFDocument) throws {
-        if let name = PDFActionNamedName.read(dictionary) {
+        try load(target, named: PDFActionNamedName.read(dictionary),
+                 extra: try? PDFLinkAction.read(dictionary, base: document.documentURL), in: document)
+    }
+
+    func load(_ target: ResolvedTarget?, named name: PDFActionNamedName?, extra: PDFLinkAction?,
+              in document: PDFDocument) throws {
+        if let name {
             action = PDFActionNamed(name: name)
             original = .named(name)
             return
         }
-        if let extra = try? PDFLinkAction.read(dictionary, base: document.documentURL),
+        if let extra,
            (try? extra.encodedAction()) != nil {
             switch extra {
             case .resetForm(let fields, let included):
@@ -380,7 +428,7 @@ public final class PDFOutline: NSObject {
     }
 
     static func read(_ reader: PDFReadingSnapshot, in document: PDFDocument) throws -> PDFOutline? {
-        guard let catalog = reader.document.catalog, dict(catalog, "Outlines") != nil else { return nil }
+        guard reader.documentRef?.catalog["Outlines"] != nil else { return nil }
         let root = PDFOutline()
         var parents = [root]
         var ordinal = 0
@@ -389,13 +437,13 @@ public final class PDFOutline: NSObject {
             parents.removeLast(parents.count - level - 1)
             let parent = parents[level]
             let child = PDFOutline()
-            child.label = string(dictionary, "Title", limit: 16384)
+            child.label = dictionary["Title"]?.text
             // Outline counts are signed. A negative count denotes a collapsed node.
-            var count = 0
-            child.isOpen = !CGPDFDictionaryGetInteger(dictionary, "Count", &count) || count >= 0
+            child.isOpen = (dictionary["Count"]?.integer ?? 0) >= 0
             child.origin = (document.identity, ordinal)
             ordinal += 1
-            try child.navigation.load(target, from: dictionary, in: document)
+            try child.navigation.load(target, named: PDFActionNamedName.read(dictionary),
+                                      extra: PDFLinkAction.read(dictionary, base: document.documentURL), in: document)
             child.parent = parent
             parent.children.append(child)
             child.dirty = false

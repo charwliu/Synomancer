@@ -1,4 +1,3 @@
-import CoreGraphics
 import Foundation
 import PDFObjectStore
 
@@ -24,44 +23,66 @@ enum PDFInfo {
         "Title", "Author", "Subject", "Creator", "Producer", "CreationDate", "ModDate", "Keywords", "AAPL:Keywords"
     ]
 
-    static func read(_ document: CGPDFDocument?, source: Data) -> [AnyHashable: Any] {
+    static func read(_ document: PDFDocumentRef?) -> [AnyHashable: Any] {
         var result = [AnyHashable: Any]()
-        defer { withExtendedLifetime(document) {} }
-        if let info = document?.info { readInfo(info, into: &result) }
-        if let packet = try? DocumentXMP.load(document, source: source) { packet.supplement(&result) }
+        guard let document else { return result }
+        if let info = document.info {
+            for key in standard.subtracting(dates) where key != "Keywords" && key != "AAPL:Keywords" {
+                result[key] = info[key]?.text
+            }
+            for key in dates {
+                if let raw = try? info[key]?.stringBytes(limit: 260), raw.count <= 128 {
+                    result[key] = date(String(decoding: raw, as: UTF8.self))
+                }
+            }
+            if let items = keywords(info["AAPL:Keywords"]) ?? keywords(info["Keywords"]) {
+                result["Keywords"] = items
+            } else if let text = info["Keywords"]?.text {
+                result["Keywords"] = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            }
+        }
+        if let packet = try? DocumentXMP.load(document.catalog.store) { packet.supplement(&result) }
         return result
     }
 
-    private static func readInfo(_ info: Dict, into result: inout [AnyHashable: Any]) {
-        for key in standard.subtracting(dates) where key != "Keywords" && key != "AAPL:Keywords" {
-            result[key] = string(info, key)
-        }
-        for key in dates {
-            var item: CGPDFStringRef?
-            if CGPDFDictionaryGetString(info, key, &item), let item, CGPDFStringGetLength(item) <= 128 {
-                result[key] = CGPDFStringCopyDate(item) as Date?
-            }
-        }
-        if let array = list(info, "AAPL:Keywords") ?? list(info, "Keywords"), let items = keywords(array) {
-            result["Keywords"] = items
-        } else if let text = string(info, "Keywords") {
-            result["Keywords"] = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        }
-    }
-
-    private static func keywords(_ array: List) -> [String]? {
-        let count = CGPDFArrayGetCount(array)
-        guard count <= 4096 else { return nil }
+    private static func keywords(_ array: PDFObjectRef?) -> [String]? {
+        guard let array, let count = array.value.array?.count, count <= 4096 else { return nil }
         var strings = [String]()
         var remaining = 1 << 20
         for i in 0..<count {
-            var item: CGPDFStringRef?
-            guard CGPDFArrayGetString(array, i, &item), let item,
-                  CGPDFStringGetLength(item) <= remaining, let text = CGPDFStringCopyTextString(item) else { return nil }
-            remaining -= CGPDFStringGetLength(item)
-            strings.append(text as String)
+            guard let bytes = try? array[i]?.stringBytes(limit: remaining * 4 + 2), bytes.count <= remaining,
+                  let text = try? PageSpan.decodePDFString(bytes) else { return nil }
+            remaining -= bytes.count
+            strings.append(text)
         }
         return strings
+    }
+
+    private static func date(_ text: String) -> Date? {
+        var input = text.hasPrefix("D:") ? text.dropFirst(2) : text[...]
+        func digits(_ count: Int) -> Int? {
+            let part = input.prefix(count)
+            guard part.count == count, part.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
+            input = input.dropFirst(count)
+            return Int(part)
+        }
+        guard let year = digits(4) else { return nil }
+        let month = digits(2) ?? 1, day = digits(2) ?? 1
+        let hour = digits(2) ?? 0, minute = digits(2) ?? 0, second = digits(2) ?? 0
+        var offset = 0
+        if let sign = input.first, sign == "+" || sign == "-" {
+            input.removeFirst()
+            guard let hours = digits(2) else { return nil }
+            if input.first == "'" { input.removeFirst() }
+            let minutes = digits(2) ?? 0
+            guard minutes < 60 else { return nil }
+            if input.first == "'" { input.removeFirst() }
+            offset = (sign == "-" ? -1 : 1) * (hours * 3600 + minutes * 60)
+        } else if input.first == "Z" { input.removeFirst() }
+        guard input.isEmpty, let zone = TimeZone(secondsFromGMT: offset) else { return nil }
+        let fields = DateComponents(calendar: Calendar(identifier: .gregorian), timeZone: zone,
+                                    year: year, month: month, day: day, hour: hour, minute: minute, second: second)
+        return fields.isValidDate ? fields.date : nil
     }
 
     static func write(_ attributes: [AnyHashable: Any], to data: Data) throws -> Data {
@@ -93,7 +114,7 @@ enum PDFInfo {
             }
         }
         let store = try PDFObjectStore(data)
-        let packet = try DocumentXMP.load(PDFEditingDocument.open(data), source: data, store: store)
+        let packet = try DocumentXMP.load(store)
         try packet?.write(attributes, to: store)
         return try store.replacingInfo(updates, removing: standard)
     }

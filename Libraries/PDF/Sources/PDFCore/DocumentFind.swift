@@ -31,7 +31,7 @@ extension Notification.Name {
 private actor FindReader {
     private let data: Data
     private let identity: UUID
-    private lazy var snapshot = try? PDFReadingSnapshot(document: openReadingSource(data, password: nil), identity: identity)
+    private lazy var snapshot = try? PDFReadingSnapshot(data: data, password: nil, identity: identity)
 
     init(data: Data, identity: UUID) {
         self.data = data

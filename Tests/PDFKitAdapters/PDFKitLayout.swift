@@ -1,5 +1,5 @@
 #if READER_LIBRARY_TESTS
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 #else
 import PDFKit
 #if os(iOS)
@@ -45,7 +45,11 @@ import PDFLabelCore
 
 extension PDFPageLabels {
     public static func read(in document: PDFDocument) throws(LabelError) -> [LabelRange] {
+        #if READER_LIBRARY_TESTS
+        try read(pageCount: document.pageCount) { document.page(at: $0)?.renderingPage }
+        #else
         try read(pageCount: document.pageCount) { document.page(at: $0)?.pageRef }
+        #endif
     }
 }
 #endif

@@ -1,14 +1,14 @@
 import Compression
 import CoreGraphics
 import Foundation
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import Security
 
 @main struct PDFRecipientCheck {
     static func attachment(_ doc: PDFDocument) -> Data? {
         var names: CGPDFDictionaryRef?, files: CGPDFDictionaryRef?, spec: CGPDFDictionaryRef?
         var entries: CGPDFArrayRef?, ef: CGPDFDictionaryRef?, stream: CGPDFStreamRef?
-        guard let root = doc.documentRef?.catalog, CGPDFDictionaryGetDictionary(root, "Names", &names),
+        guard let root = doc.renderingDocument?.catalog, CGPDFDictionaryGetDictionary(root, "Names", &names),
               CGPDFDictionaryGetDictionary(names!, "EmbeddedFiles", &files),
               CGPDFDictionaryGetArray(files!, "Names", &entries),
               CGPDFArrayGetDictionary(entries!, 1, &spec),

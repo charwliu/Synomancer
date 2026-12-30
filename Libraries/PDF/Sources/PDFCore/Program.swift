@@ -9,6 +9,23 @@ public struct PageGeometry: Sendable {
     public let size: CGSize
     public let userToPage: CGAffineTransform
 
+    public init(_ page: PDFPageRef, box: PDFDisplayBox = .cropBox, rotation: Int32? = nil) throws {
+        let bounds = page.getBoxRect(box).intersection(page.getBoxRect(.mediaBox))
+        let angle = Int(((rotation ?? page.rotationAngle) % 360 + 360) % 360)
+        guard !bounds.isEmpty, angle.isMultiple(of: 90), max(bounds.width, bounds.height) < 1e6 else {
+            throw PDFUnsupported("page bounds")
+        }
+        userBounds = bounds
+        self.rotation = angle
+        size = angle % 180 == 0 ? bounds.size : CGSize(width: bounds.height, height: bounds.width)
+        switch angle {
+        case 90: userToPage = .init(a: 0, b: 1, c: 1, d: 0, tx: -bounds.minY, ty: -bounds.minX)
+        case 180: userToPage = .init(a: -1, b: 0, c: 0, d: 1, tx: bounds.maxX, ty: -bounds.minY)
+        case 270: userToPage = .init(a: 0, b: -1, c: -1, d: 0, tx: bounds.maxY, ty: bounds.maxX)
+        default: userToPage = .init(a: 1, b: 0, c: 0, d: -1, tx: -bounds.minX, ty: bounds.maxY)
+        }
+    }
+
     public init(_ page: CGPDFPage, box: CGPDFBox = .cropBox, rotation: Int32? = nil) throws {
         let bounds = page.getBoxRect(box).intersection(page.getBoxRect(.mediaBox))
         let angle = (rotation ?? page.rotationAngle) % 360

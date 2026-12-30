@@ -127,6 +127,10 @@ struct ReadingGlyph {
 extension PageSpan {
     func replacement() throws -> String? {
         guard let data = actualText else { return nil }
+        return try Self.decodePDFString(data)
+    }
+
+    static func decodePDFString(_ data: Data) throws -> String {
         if data.starts(with: [0xfe, 0xff]) {
             return try require(String(data: data.dropFirst(2), encoding: .utf16BigEndian), "ActualText UTF16")
         }

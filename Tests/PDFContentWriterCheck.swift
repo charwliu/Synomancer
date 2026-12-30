@@ -1,6 +1,6 @@
 import CoreGraphics
 import Foundation
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 
 extension PDFLibraryMarksCheck {
     // The command test moved a newly inserted blank page to physical page 2.
@@ -12,7 +12,7 @@ extension PDFLibraryMarksCheck {
         func inspect() throws -> (text: String, items: [Content.Object]) {
             let bytes = try Data(contentsOf: target)
             guard let document = PDFDocument(data: bytes), document.pageCount == 3,
-                  let page = document.page(at: 1), let ref = page.pageRef else { throw PDFUnsupported("content reopen") }
+                  let page = document.page(at: 1), let ref = page.renderingPage else { throw PDFUnsupported("content reopen") }
             defer { withExtendedLifetime(document) {} }
             return (try page.readingPage().text, try Content.objects(on: ref))
         }
@@ -64,7 +64,7 @@ extension PDFLibraryMarksCheck {
             throw PDFUnsupported("stale movement accepted")
         } catch ReaderFailure.unsupportedPDFEdit {}
         guard try Data(contentsOf: target) == moved, let document = PDFDocument(data: moved),
-              let page = document.page(at: 1)?.pageRef else { throw PDFUnsupported("stale movement") }
+              let page = document.page(at: 1)?.renderingPage else { throw PDFUnsupported("stale movement") }
         defer { withExtendedLifetime(document) {} }
         let decoded = try Content.imagePixels(for: id, on: page)
         guard decoded.width == 32, decoded.height == 24 else { throw PDFUnsupported("image resolution") }

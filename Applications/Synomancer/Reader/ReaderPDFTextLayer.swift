@@ -6,7 +6,7 @@ import AppKit
 #else
 import UIKit
 #endif
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import class PDFRenderer.PDFMetalDocument
 
 struct ReaderPDFInsertedPages {
@@ -88,7 +88,7 @@ struct ReaderPDFInsertedPages {
             let targetIndex = document.index(for: target)
             guard (0..<document.pageCount).contains(targetIndex),
                   let view = ReaderPDFAuthoredDestinations.view(for: link, index: index, among: destinations),
-                  (includingFit || view.isUnspecifiedXYZ), view.target == target.pageRef?.dictionary else { return nil }
+                  (includingFit || view.isUnspecifiedXYZ), view.target == target.renderingPage?.dictionary else { return nil }
             return Link(index: index, bounds: link.bounds, target: start + targetIndex, view: view.parameters)
         }
     }
@@ -120,7 +120,7 @@ struct ReaderPDFAuthoredDestinations {
     private let names: [Data: CGPDFArrayRef]
 
     init(_ document: PDFDocument) {
-        let source = document.documentRef
+        let source = document.renderingDocument
         self.source = source
         legacy = Self.dictionary(in: source?.catalog, key: "Dests")
         let catalogNames = Self.dictionary(in: source?.catalog, key: "Names")
@@ -130,7 +130,7 @@ struct ReaderPDFAuthoredDestinations {
     var outlineRoot: CGPDFDictionaryRef? { Self.dictionary(in: source?.catalog, key: "Outlines") }
 
     fileprivate func links(on page: PDFPage) -> [Link] {
-        guard let source = page.pageRef, let dictionary = source.dictionary else { return [] }
+        guard let source = page.renderingPage, let dictionary = source.dictionary else { return [] }
         return withExtendedLifetime(source) {
             var annotations: CGPDFArrayRef?
             guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations else { return [] }
@@ -155,7 +155,7 @@ struct ReaderPDFAuthoredDestinations {
               let match = sourcePage.annotations.enumerated().first(where: {
                   $0.element.type == "Link" && $0.element.destination === destination
               }), let view = Self.view(for: match.element, index: match.offset, among: links(on: sourcePage)),
-              view.target == target.pageRef?.dictionary else { return nil }
+              view.target == target.renderingPage?.dictionary else { return nil }
         return view.fit
     }
 
@@ -186,7 +186,7 @@ struct ReaderPDFAuthoredDestinations {
                 guard CGPDFDictionaryGetString(raw, "Title", &title), let title,
                       let label = CGPDFStringCopyTextString(title), label as String == entry.label else { return nil }
             }
-            guard let view = view(of: raw), view.target == target.pageRef?.dictionary else { return nil }
+            guard let view = view(of: raw), view.target == target.renderingPage?.dictionary else { return nil }
             return view
         }
     }
@@ -320,7 +320,7 @@ struct ReaderPDFAuthoredDestinations {
     }
 
     static func markedBounds(on page: PDFPage, in box: CGRect) -> CGRect? {
-        guard let pageRef = page.pageRef, !box.isEmpty, !box.isInfinite,
+        guard let pageRef = page.renderingPage, !box.isEmpty, !box.isInfinite,
               box.width.isFinite, box.height.isFinite else { return nil }
         // Draw onto transparency so white marks count and the sheet's unpainted background does not.
         let scale = 1024 / max(box.width, box.height)
@@ -399,7 +399,7 @@ enum ReaderPDFExportData {
     static func writeSnapshot(of document: PDFDocument, to url: URL, formSource: URL? = nil,
                               insertedPages: ReaderPDFInsertedPages? = nil) throws {
         let forms = try captureButtons(in: document, source: formSource)
-        let labels = try PDFPageLabels.ranges(pageCount: document.pageCount) { document.page(at: $0)?.pageRef }
+        let labels = try PDFPageLabels.ranges(pageCount: document.pageCount) { document.page(at: $0)?.renderingPage }
         var navigation = insertedPages ?? ReaderPDFInsertedPages()
         try navigation.captureUnspecifiedLinks(in: document)
         if !forms.hasWidgets && labels.isEmpty && !navigation.hasDestinationsToRestore
@@ -416,7 +416,7 @@ enum ReaderPDFExportData {
                                formSource: URL? = nil, insertedPages: ReaderPDFInsertedPages? = nil,
                                originalNotes: ReaderPDFOriginalNotes? = nil,
                                reviews: [Int: [String: ReaderPDFAnnotations.Review]] = [:]) throws -> Data {
-        let labels = try PDFPageLabels.ranges(pageCount: document.pageCount) { document.page(at: $0)?.pageRef }
+        let labels = try PDFPageLabels.ranges(pageCount: document.pageCount) { document.page(at: $0)?.renderingPage }
         if options[.burnInAnnotationsOption] as? Bool == true {
             guard let bytes = document.dataRepresentation(options: options) else {
                 throw ReaderFailure.unsupportedPDFEdit
@@ -488,7 +488,7 @@ enum ReaderPDFExportData {
         // PDFCore can preserve the original label tree and destination parameters,
         // even in documents with xref streams that the classic repair writer cannot edit.
         if !forms.hasWidgets, let saved = PDFDocument(data: bytes), saved.pageCount == document.pageCount,
-           let written = try? PDFPageLabels.ranges(pageCount: saved.pageCount, pageAt: { saved.page(at: $0)?.pageRef }),
+           let written = try? PDFPageLabels.ranges(pageCount: saved.pageCount, pageAt: { saved.page(at: $0)?.renderingPage }),
            written.elementsEqual(labels, by: { $0.index == $1.index && $0.rule == $1.rule }),
            insertedPages.destinationsPreserved(in: saved) {
             return bytes
@@ -551,7 +551,7 @@ enum ReaderPDFExportData {
                 changes[index, default: [:]][match] = properties
             }
             // Merge the saved style with CL/RD in one rewrite, preserving edits.
-            guard let page = written.page(at: index)?.pageRef?.dictionary else { continue }
+            guard let page = written.page(at: index)?.renderingPage?.dictionary else { continue }
             var array: CGPDFArrayRef?
             guard CGPDFDictionaryGetArray(page, "Annots", &array), let array else { continue }
             for position in 0..<CGPDFArrayGetCount(array) {
@@ -669,7 +669,7 @@ enum ReaderPDFExportData {
                   let originalIndex = ReaderPDFAnchor.originalIndex(of: pageID),
                   let sourcePage = original.page(at: originalIndex) else { continue }
             let live = page.annotations.enumerated().filter { $0.element.type == "Text" }
-            guard !live.isEmpty, let dictionary = sourcePage.pageRef?.dictionary else { continue }
+            guard !live.isEmpty, let dictionary = sourcePage.renderingPage?.dictionary else { continue }
             var annotations: CGPDFArrayRef?
             guard CGPDFDictionaryGetArray(dictionary, "Annots", &annotations), let annotations else { continue }
             let sourceAnnotations = sourcePage.annotations
@@ -718,7 +718,7 @@ enum ReaderPDFExportData {
             guard let page = document.page(at: index) else { return [] }
             let annotations = page.annotations
             if annotations.contains(where: { $0.type == "Widget" }) { hasWidgets = true }
-            guard let source = formSource?.page(at: index + 1) ?? page.pageRef,
+            guard let source = formSource?.page(at: index + 1) ?? page.renderingPage,
                   let pageDictionary = source.dictionary else { return [] }
             var originals: CGPDFArrayRef?
             guard CGPDFDictionaryGetArray(pageDictionary, "Annots", &originals), let originals else { return [] }
@@ -844,12 +844,12 @@ enum ReaderPDFTextLayer {
 extension ReaderPDFBodyText {
     #if os(macOS)
     static func originalForeground(for selection: PDFSelection, on page: PDFPage) -> ReaderPDFAnnotationStyle.Color? {
-        guard let pageRef = page.pageRef, let bytes = try? pageContent(pageRef) else { return nil }
+        guard let pageRef = page.renderingPage, let bytes = try? pageContent(pageRef) else { return nil }
         return try? PDFBodyTextShows(bytes, page: pageRef).line(near: selection.bounds(for: page)).first?.foreground
     }
 
     static func installedFont(for selection: PDFSelection, on page: PDFPage, size: CGFloat) -> NSFont? {
-        guard let pageRef = page.pageRef, let bytes = try? pageContent(pageRef),
+        guard let pageRef = page.renderingPage, let bytes = try? pageContent(pageRef),
               let shows = try? PDFBodyTextShows(bytes).line(near: selection.bounds(for: page)),
               let resource = shows.first?.font else { return nil }
         let stream = CGPDFContentStreamCreateWithPage(pageRef)
@@ -880,17 +880,17 @@ extension ReaderPDFBodyText {
 
 extension ReaderPDFPageContent {
     static func placedImages(on page: PDFPage) -> [PlacedImage] {
-        guard let raw = page.pageRef else { return [] }
+        guard let raw = page.renderingPage else { return [] }
         return placedImages(on: raw)
     }
 
     static func imagePixels(for id: ImageID, on page: PDFPage, maximumSide: Int = 4096) throws -> CGImage {
-        guard let raw = page.pageRef else { throw ReaderFailure.unsupportedPDFEdit }
+        guard let raw = page.renderingPage else { throw ReaderFailure.unsupportedPDFEdit }
         return try imagePixels(for: id, on: raw, maximumSide: maximumSide)
     }
 
     static func documentWithoutImage(_ id: ImageID, at index: Int, in source: Data) throws -> PDFDocument {
-        guard let original = PDFDocument(data: source), let page = original.page(at: index)?.pageRef,
+        guard let original = PDFDocument(data: source), let page = original.page(at: index)?.renderingPage,
               let document = PDFDocument(data: try removingImage(id, on: index, page: page, source: source)),
               document.pageCount == original.pageCount else {
             throw ReaderFailure.unsupportedPDFEdit
@@ -899,7 +899,7 @@ extension ReaderPDFPageContent {
     }
 
     static func objects(on page: PDFPage) -> [Object] {
-        guard let ref = page.pageRef else { return [] }
+        guard let ref = page.renderingPage else { return [] }
         return (try? objects(on: ref)) ?? []
     }
 }
@@ -1623,7 +1623,7 @@ extension ReaderPDFPageContent {
         var pixelBudget = 64_000_000
         for (index, id) in pages.enumerated() {
             try Task.checkCancellation()
-            guard let page = doc.page(at: index), let ref = page.pageRef else { throw failure }
+            guard let page = doc.page(at: index), let ref = page.renderingPage else { throw failure }
             let crop = page.bounds(for: .cropBox)
             let sideways = !page.rotation.isMultiple(of: 180)
             var paper = CGRect(origin: .zero, size: sideways ? CGSize(width: crop.height, height: crop.width) : crop.size)

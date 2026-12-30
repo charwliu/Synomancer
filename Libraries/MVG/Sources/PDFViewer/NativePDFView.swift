@@ -703,8 +703,8 @@ private final class PDFScroller: UIScrollView {
 
     private func updateMetal() {
         defer { updatePaper() }
-        guard let window, let document, let reference = document.documentRef,
-              !viewport.isEmpty, let first = visiblePages.first else { metalSurface?.reset(); return }
+        guard let window, let document, let reference = document.renderingDocument,
+              !viewport.isEmpty, let first = visiblePages.first, let base = first.screenBase else { metalSurface?.reset(); return }
         #if os(macOS)
         let nativeScale = window.backingScaleFactor
         #else
@@ -739,7 +739,7 @@ private final class PDFScroller: UIScrollView {
         // Task inherits the display options. Each option change resets the
         // document renderer so an old scene cannot satisfy a new sampling mode.
         func submit() {
-            metalSurface?.update(document: reference, base: first.screenBase, pages: pages, size: size)
+            metalSurface?.update(document: reference, base: base, pages: pages, size: size)
         }
         PDFPageDrawing.$imageQuality.withValue(interpolationQuality.sampling) {
             #if os(macOS)
@@ -963,7 +963,7 @@ private final class PDFScroller: UIScrollView {
     }
 
     private struct WebLinks {
-        let source: CGPDFPage
+        let source: PDFPageRef
         let matches: [NSTextCheckingResult]
         var targets = [NSRange: PDFAnnotation]()
     }
@@ -1352,7 +1352,10 @@ private final class PDFScroller: UIScrollView {
             let footprint = pageShadowsEnabled ? frame.insetBy(dx: -6, dy: -6) : frame
             guard footprint.intersects(dirty) else { continue }
             #if os(macOS)
-            if !postOnly { continue }
+            // A direct bitmap draw has neither the paper layers nor the Metal
+            // drawable. Composite it once on the base surface.
+            let bitmap = window == nil && context.data != nil
+            if postOnly ? bitmap : !bitmap { continue }
             #endif
             context.saveGState()
             context.clip(to: dirty)
@@ -1365,8 +1368,17 @@ private final class PDFScroller: UIScrollView {
                 context.setFillColor(gray: 1, alpha: 1)
                 context.fill(frame)
                 context.restoreGState()
+                #if os(macOS)
+                context.saveGState()
+                context.clip(to: frame)
+                context.translateBy(x: frame.minX, y: frame.maxY)
+                context.scaleBy(x: scale, y: -scale)
+                draw(page, to: context)
+                context.restoreGState()
+                #else
                 context.restoreGState()
                 continue
+                #endif
             }
             context.clip(to: frame)
             let origin = canvas.convert(CGPoint.zero, from: self)

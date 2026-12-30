@@ -1,6 +1,6 @@
 import CoreGraphics
 import XCTest
-@testable import PDFCore
+@testable @_spi(PDFRendering) import PDFCore
 
 final class TaggedExportTests: XCTestCase {
     private func taggedBook() -> Data {
@@ -28,7 +28,7 @@ final class TaggedExportTests: XCTestCase {
         let book = try XCTUnwrap(PDFDocument(data: merged))
         defer { withExtendedLifetime(book) {} }
         XCTAssertEqual(book.pageCount, 4)
-        let catalog = try XCTUnwrap(book.documentRef?.catalog)
+        let catalog = try XCTUnwrap(book.renderingDocument?.catalog)
         let root = try XCTUnwrap(dict(catalog, "StructTreeRoot"))
         let parents = try XCTUnwrap(dict(root, "ParentTree"))
         let children = try XCTUnwrap(list(parents, "Kids"))
@@ -45,7 +45,7 @@ final class TaggedExportTests: XCTestCase {
         for i in 0..<3 { XCTAssertEqual(try number(third, 2 * i), Double(11 + i)) }
         let reader = try PDFReadingSnapshot(data: merged)
         for i in 0..<4 {
-            let page = try XCTUnwrap(book.documentRef?.page(at: i + 1)?.dictionary)
+            let page = try XCTUnwrap(book.renderingDocument?.page(at: i + 1)?.dictionary)
             XCTAssertEqual(try integer(page, "StructParents"), 8 + i + i / 2)
             let text = try reader.text(i + 1)
             XCTAssertEqual(text.taggedRuns?.count, 1)
@@ -74,7 +74,7 @@ final class TaggedExportTests: XCTestCase {
             let book = try XCTUnwrap(PDFDocument(data: bytes))
             defer { withExtendedLifetime(book) {} }
             XCTAssertEqual(book.pageCount, 3)
-            let mark = try XCTUnwrap(dict(XCTUnwrap(book.documentRef?.catalog), "MarkInfo"))
+            let mark = try XCTUnwrap(dict(XCTUnwrap(book.renderingDocument?.catalog), "MarkInfo"))
             var marked: CGPDFBoolean = 1
             XCTAssertTrue(CGPDFDictionaryGetBoolean(mark, "Marked", &marked))
             XCTAssertEqual(marked, 0)
@@ -100,7 +100,7 @@ final class TaggedExportTests: XCTestCase {
             defer { withExtendedLifetime(doc) {} }
             XCTAssertEqual(doc.pageCount, 1)
             XCTAssertEqual(doc.page(at: 0)?.annotations.first?.contents, "Note")
-            let catalog = try XCTUnwrap(doc.documentRef?.catalog)
+            let catalog = try XCTUnwrap(doc.renderingDocument?.catalog)
             let root = try XCTUnwrap(dict(catalog, "StructTreeRoot"))
             let parents = try XCTUnwrap(dict(root, "ParentTree"))
             let entries = try XCTUnwrap(list(parents, "Nums"))
@@ -158,7 +158,7 @@ extension TaggedExportTests {
             XCTAssertEqual(page.taggedRuns?.count, 1)
         }
         XCTAssertEqual(book.page(at: 3)?.annotations.first?.contents, "Tail")
-        let catalog = try XCTUnwrap(book.documentRef?.catalog)
+        let catalog = try XCTUnwrap(book.renderingDocument?.catalog)
         let root = try XCTUnwrap(dict(catalog, "StructTreeRoot"))
         let kids = try XCTUnwrap(list(root, "K"))
         XCTAssertEqual(CGPDFArrayGetCount(kids), 3)
@@ -216,7 +216,7 @@ extension TaggedExportTests {
         }
         let document = try XCTUnwrap(PDFDocument(data: merged))
         defer { withExtendedLifetime(document) {} }
-        let page = try XCTUnwrap(document.documentRef?.page(at: 2)?.dictionary)
+        let page = try XCTUnwrap(document.renderingDocument?.page(at: 2)?.dictionary)
         let annots = try XCTUnwrap(list(page, "Annots"))
         var link: CGPDFDictionaryRef?
         XCTAssertTrue(CGPDFArrayGetDictionary(annots, 0, &link))
@@ -265,7 +265,7 @@ extension TaggedExportTests {
                                  (try PDFEditingDocument.exportPages([2], from: merged), ["Synomancer-Struct-0"])] {
             let book = try XCTUnwrap(PDFDocument(data: data))
             defer { withExtendedLifetime(book) {} }
-            let root = try XCTUnwrap(dict(XCTUnwrap(book.documentRef?.catalog), "StructTreeRoot"))
+            let root = try XCTUnwrap(dict(XCTUnwrap(book.renderingDocument?.catalog), "StructTreeRoot"))
             let names = try XCTUnwrap(list(XCTUnwrap(dict(root, "IDTree")), "Names"))
             let kids = try XCTUnwrap(list(root, "K"))
             XCTAssertEqual(CGPDFArrayGetCount(names), expected.count * 2)

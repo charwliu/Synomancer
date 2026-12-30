@@ -68,7 +68,7 @@ extension PDFAnnotation {
                              using draw: PDFPageDrawing.Driver) throws {
         context.clip(to: page.bounds(for: box))
         guard !context.boundingBoxOfClipPath.isEmpty else { return }
-        let source = try require(page.pageRef?.dictionary)
+        let source = try require(page.renderingPage?.dictionary)
         let slot = sourceSlot ?? list(source, "Annots").map(CGPDFArrayGetCount) ?? 0
         let pdf = try page.drawingRevision(only: self).1
         let revision = try require(pdf.page(at: page.index + 1))
@@ -85,7 +85,7 @@ extension PDFPage {
 
     func drawContents(with box: PDFDisplayBox, to context: CGContext) {
         let rect = bounds(for: box)
-        guard let pageRef, !rect.isEmpty, !rect.isInfinite else { return }
+        guard let pageRef = renderingPage, !rect.isEmpty, !rect.isInfinite else { return }
         if displaysAnnotations, marks == nil, document?.usesAnnotationFactory == true {
             _ = annotations
         }
@@ -166,7 +166,7 @@ extension PDFPage {
         var discarded = IndexSet()
         let (bytes, pdf) = try displaysAnnotations ? drawingRevision(before: limit) { number, slots in
             if number == self.index + 1 { discarded = slots }
-        } : (source, reader.document)
+        } : (source, require(reader.document))
         var mode: AnnotationMode = displaysAnnotations ? .screen : .omitted
         if displaysAnnotations, let marks {
             // Map source slots to the actual compacted /Annots array, including
@@ -188,7 +188,7 @@ extension PDFPage {
 
     /// Export a fresh one-page graph, including local annotation drafts.
     public var dataRepresentation: Data? {
-        guard reader.allowsCopying, !reader.document.isEncrypted else { return nil }
+        guard reader.allowsCopying, !reader.isEncrypted else { return nil }
         return try? PDFEditingDocument.exportPages([index + 1], from: drawingRevision().0)
     }
 
@@ -199,7 +199,7 @@ extension PDFPage {
         var added = [PDFSnapshotAnnotation]()
         try collect(edits: &edits, added: &added, only: only, before: limit)
         let widgets = only?.isNewWidget ?? (marks?.prefix(limit ?? Int.max).contains(where: { $0.isNewWidget }) == true)
-        if edits.isEmpty && added.isEmpty && !widgets { return (source, reader.document) }
+        if edits.isEmpty && added.isEmpty && !widgets { return (source, try require(reader.document)) }
         let source = try WidgetDraft.adding(to: self.source, pages: [self], only: only, before: limit)
         let base = try edits.isEmpty ? source : PDFEditingDocument.applying(
             edits, to: source, calculation: nil, reportRemovedSlots: reportRemovedSlots)
@@ -294,8 +294,8 @@ extension PDFPage {
 }
 
 extension PDFPage {
-    @_spi(PDFRendering) public var screenBase: ScreenRevision {
-        ScreenRevision(document: reader.document, bytes: source, mode: .screen)
+    @_spi(PDFRendering) public var screenBase: ScreenRevision? {
+        reader.document.map { ScreenRevision(document: $0, bytes: source, mode: .screen) }
     }
 
     @_spi(PDFRendering) public func screenBox(_ box: PDFDisplayBox) -> CGPDFBox { box.box }
@@ -303,7 +303,7 @@ extension PDFPage {
     /// Only immutable, unencrypted source pages can share the screen renderer.
     /// Live appearance edits, pressed widgets and custom drawing stay with draw(with:to:).
     @_spi(PDFRendering) public func screenSource(for box: PDFDisplayBox) -> (Data, CGPDFBox)? {
-        guard type(of: self) == PDFPage.self, displaysAnnotations, !reader.document.isEncrypted,
+        guard type(of: self) == PDFPage.self, displaysAnnotations, !reader.isEncrypted,
               removed.isEmpty, document?.usesAnnotationFactory != true else { return nil }
         if let marks {
             guard marks.allSatisfy({ type(of: $0) == PDFAnnotation.self && !$0.isHighlighted && !$0.isNewWidget }) else { return nil }

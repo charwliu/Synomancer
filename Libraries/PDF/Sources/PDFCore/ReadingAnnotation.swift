@@ -288,7 +288,7 @@ extension PDFReadingSnapshot {
             var result = [Dict: Int]()
             for n in 1...count {
                 if Task.isCancelled { return nil }
-                if let key = document.page(at: n)?.dictionary { result[key] = n }
+                if let key = document?.page(at: n)?.dictionary { result[key] = n }
             }
             pageNumbers = result
         }
@@ -308,12 +308,16 @@ extension PDFReadingSnapshot {
         var kind: UnsafePointer<CChar>?
         guard CGPDFArrayGetCount(target) >= 3, CGPDFArrayGetName(target, 1, &kind), let kind,
               let geometry = try? geometry(page) else { return nil }
+        return Self.landing(String(cString: kind), geometry: geometry) { try? number(target, $0) }
+    }
+
+    static func landing(_ kind: String, geometry: PageGeometry, operand: (Int) -> Double?) -> CGPoint? {
         let bounds = geometry.userBounds
         let origin = CGPoint.zero.applying(geometry.userToPage.inverted())
-        let x = try? number(target, 2)
-        let y = try? number(target, 3)
+        let x = operand(2)
+        let y = operand(3)
         let point: CGPoint
-        switch String(cString: kind) {
+        switch kind {
         case "XYZ":
             guard x != nil || y != nil else { return nil }
             point = CGPoint(x: x ?? origin.x, y: y ?? origin.y)
@@ -324,7 +328,7 @@ extension PDFReadingSnapshot {
             guard let x else { return nil }
             point = CGPoint(x: x, y: origin.y)
         case "FitR":
-            guard let x, let y, let right = try? number(target, 4), let top = try? number(target, 5) else { return nil }
+            guard let x, let y, let right = operand(4), let top = operand(5) else { return nil }
             point = CGPoint(x: (x + right) / 2, y: (y + top) / 2)
         default: return nil
         }

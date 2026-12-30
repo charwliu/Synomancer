@@ -1,5 +1,5 @@
 import CoreText
-import PDFCore
+@_spi(PDFRendering) import PDFCore
 import GraphicsCoreCG
 #if os(macOS)
 import AppKit
@@ -353,7 +353,7 @@ extension ReaderPDFAnnotations {
             guard let index = order.indices[pageID], let page = document.page(at: index) else { continue }
             let ids = Dictionary(uniqueKeysWithValues: entries.map { ($0.name, $0.id) })
             var dictionaries: CGPDFArrayRef?
-            if let entry = page.pageRef?.dictionary { CGPDFDictionaryGetArray(entry, "Annots", &dictionaries) }
+            if let entry = page.renderingPage?.dictionary { CGPDFDictionaryGetArray(entry, "Annots", &dictionaries) }
             for (offset, annotation) in page.annotations.enumerated() {
                 guard let name = annotation.value(forAnnotationKey: .name) as? String,
                       let id = ids[name], let type = annotation.type?.trimmingCharacters(in: CharacterSet(charactersIn: "/")),
@@ -411,7 +411,7 @@ extension ReaderPDFAnnotations {
         let identities = originalIdentities(for: annotations, pageIndex: index)
         let pageID = ReaderPDFAnchor.originalID(at: index)
         var dictionaries: CGPDFArrayRef?
-        if let page = page.pageRef?.dictionary {
+        if let page = page.renderingPage?.dictionary {
             CGPDFDictionaryGetArray(page, "Annots", &dictionaries)
         }
         let replies = reviewReplies(on: page)
@@ -442,7 +442,7 @@ extension ReaderPDFAnnotations {
     }
 
     static func reviewReplies(on page: PDFPage) -> (parents: [Int: Int], states: [Int: Review]) {
-        guard let dictionary = page.pageRef?.dictionary else { return ([:], [:]) }
+        guard let dictionary = page.renderingPage?.dictionary else { return ([:], [:]) }
         return PDFCatalogAnnotation.reviewReplies(in: dictionary)
     }
 
@@ -479,7 +479,7 @@ extension ReaderPDFAnnotations {
     static func originalStamps(in document: PDFDocument, scope: ReaderBookGeneration) -> [String: AuthoredStamp] {
         var result: [String: AuthoredStamp] = [:]
         let stampPages = (0..<document.pageCount).filter { index in
-            guard let page = document.page(at: index)?.pageRef?.dictionary else { return false }
+            guard let page = document.page(at: index)?.renderingPage?.dictionary else { return false }
             var annotations: CGPDFArrayRef?
             guard CGPDFDictionaryGetArray(page, "Annots", &annotations), let annotations else { return false }
             return (0..<CGPDFArrayGetCount(annotations)).contains { index in

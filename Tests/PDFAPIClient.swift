@@ -147,7 +147,7 @@ import GraphicsCoreCG
         let reopened = PDFDocument(url: url)!
         precondition(reopened.page(at: 0)?.annotations.first?.contents == "XMP test")
         func packet(_ document: PDFDocument) -> String {
-            let native = document.documentRef!
+            let native = document.renderingDocument!
             defer { withExtendedLifetime(native) {} }
             var stream: CGPDFStreamRef?
             precondition(CGPDFDictionaryGetStream(native.catalog!, "Metadata", &stream))
@@ -245,9 +245,7 @@ import GraphicsCoreCG
         precondition(vendor.documentAttributes?["Keywords"] as? [String] == ["red", "blue"])
         vendor.documentAttributes?["Title"] = "New title"
         let updated = PDFDocument(data: vendor.dataRepresentation()!)!
-        var item: CGPDFStringRef?
-        precondition(CGPDFDictionaryGetString(updated.documentRef!.info!, "Vendor", &item))
-        precondition(CGPDFStringCopyTextString(item!) as String? == "Keep")
+        precondition(updated.documentRef?.info?["Vendor"]?.text == "Keep")
         let before = try! Data(contentsOf: url)
         doc.documentAttributes = ["CreationDate": "invalid"]
         precondition(!doc.write(to: url))
@@ -2603,7 +2601,7 @@ import GraphicsCoreCG
             #if !REFERENCE_PDFKIT
             precondition(page.bounds(for: .artBox) == page.bounds(for: .cropBox))
             let removed = PDFDocument(data: doc.dataRepresentation()!)!.page(at: 0)!
-            precondition(!CGPDFDictionaryGetArray(removed.pageRef!.dictionary!, "ArtBox", nil))
+            precondition(removed.pageRef!.dictionary["ArtBox"] == nil)
             #endif
             page.setBounds(boxes[4].1, for: .artBox)
             page.rotation = 270
@@ -3441,8 +3439,7 @@ import GraphicsCoreCG
             field.widgetStringValue = "Ada"
             doc.page(at: 1)!.addAnnotation(field)
             let form = PDFDocument(data: doc.dataRepresentation(options: options)!)!
-            var fields: CGPDFDictionaryRef?
-            precondition(!CGPDFDictionaryGetDictionary(form.documentRef!.catalog!, "AcroForm", &fields))
+            precondition(form.documentRef!.catalog["AcroForm"] == nil)
             precondition(form.page(at: 1)!.annotations.isEmpty)
             #if METAL_PDF_CLIENT
             precondition(pixels(stamped.page(at: 0)!) == pixels(stamp.page(at: 0)!))

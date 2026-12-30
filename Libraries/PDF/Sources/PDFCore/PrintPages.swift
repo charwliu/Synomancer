@@ -14,7 +14,7 @@ public enum PDFPrintScalingMode: Int, Sendable {
     private let protectedDPI: CGFloat?
 
     fileprivate init(protected source: PDFDocument) throws {
-        guard source.isEncrypted, source.allowsPrinting, !source.isLocked, let pdf = source.documentRef else {
+        guard source.isEncrypted, source.allowsPrinting, !source.isLocked, let pdf = source.renderingDocument else {
             throw PDFUnsupported("printing denied")
         }
         var sizes = [CGSize]()
@@ -184,7 +184,7 @@ extension PDFDocument {
     /// Printable appearances are part of the protected bitmap. They never
     /// need a separate, unencrypted revision or a second overlay pass.
     @_spi(PDFRendering) public func validatePrintBody(at index: Int) throws {
-        guard allowsPrinting, isEncrypted, let page = page(at: index)?.pageRef else {
+        guard allowsPrinting, isEncrypted, let page = page(at: index)?.renderingPage else {
             throw PDFUnsupported("printing denied")
         }
         _ = try PageGeometry(page)

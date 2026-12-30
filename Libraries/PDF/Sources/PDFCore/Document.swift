@@ -132,7 +132,7 @@ public final class PDFDocument: NSObject, NSCopying {
     public var documentAttributes: [AnyHashable: Any]? {
         get {
             guard !isLocked else { return nil }
-            return pendingAttributes ?? PDFInfo.read(documentRef, source: source)
+            return pendingAttributes ?? PDFInfo.read(documentRef)
         }
         set {
             guard allowsDocumentChanges else { return }
@@ -263,8 +263,8 @@ public final class PDFDocument: NSObject, NSCopying {
     @discardableResult
     public func resetForm(_ action: PDFActionResetForm) throws -> IndexSet {
         guard permissionsStatus == .owner, accessPermissions.includes(.allowsFormFieldEntry), let reader,
-              try PDFCatalogInspection(reader.document).allowsEditing else { throw PDFReadOnly() }
-        let reset = try FormReset(action, document: reader.document, live: livePages)
+              try PDFCatalogInspection(require(reader.document)).allowsEditing else { throw PDFReadOnly() }
+        let reset = try FormReset(action, document: require(reader.document), live: livePages)
         try Task.checkCancellation()
         if !reset.edits.isEmpty {
             let bytes = try PDFEditingDocument.applying(reset.edits, to: geometryBase ?? source, calculation: nil)
@@ -276,13 +276,13 @@ public final class PDFDocument: NSObject, NSCopying {
 
     func updateWidget(_ edit: PDFEdit) throws {
         guard permissionsStatus == .owner, accessPermissions.includes(.allowsFormFieldEntry), let reader else { throw PDFReadOnly() }
-        let inspection = try PDFCatalogInspection(reader.document)
+        let inspection = try PDFCatalogInspection(require(reader.document))
         guard inspection.allowsEditing || inspection.calculation != nil else { throw PDFReadOnly() }
         let bytes = try PDFEditingDocument.applying([edit], to: geometryBase ?? source,
                                                      calculation: inspection.calculation)
         try publish(bytes, turns: turns, boxes: boxes)
     }
-    fileprivate lazy var labels = reference.flatMap { try? PDFPageLabels.display(in: $0) } ?? []
+    fileprivate lazy var labels = reader?.labels ?? []
 
     public override init() {
         source = Data()
@@ -306,8 +306,12 @@ public final class PDFDocument: NSObject, NSCopying {
         if let reader {
             // Reuse immutable page bytes, with independent reader caches.
             // This also preserves an unlocked session without retaining a password.
-            result.reference = reader.document
-            result.reader = PDFReadingSnapshot(document: reader.document)
+            if let ref = reader.documentRef, !reader.isEncrypted {
+                result.reader = PDFReadingSnapshot(reference: ref)
+            } else if let native = reader.document {
+                result.reference = native
+                result.reader = PDFReadingSnapshot(document: native, reference: reader.documentRef)
+            }
         } else if securityMode == nil, !empty, let provider = CGDataProvider(data: source as CFData) {
             result.reference = CGPDFDocument(provider)
         }
@@ -336,6 +340,12 @@ public final class PDFDocument: NSObject, NSCopying {
         // Reject non-PDF drops before creating a native document. Allow
         // leading bytes before the header, as the native reader does.
         guard bytes.prefix(1024).range(of: Data("%PDF-".utf8)) != nil else { return nil }
+        if let store = try? PDFObjectStore.reading(bytes) {
+            guard let ref = try? PDFDocumentRef(store: store) else { return nil }
+            source = bytes
+            reader = PDFReadingSnapshot(reference: ref)
+            return
+        }
         if let mode = PDFProtection.specialMode(bytes) {
             source = bytes
             securityMode = mode
@@ -364,7 +374,8 @@ public final class PDFDocument: NSObject, NSCopying {
         }
     }
 
-    public var documentRef: CGPDFDocument? { reader?.document ?? reference }
+    public var documentRef: PDFDocumentRef? { reader?.documentRef }
+    @_spi(PDFRendering) public var renderingDocument: CGPDFDocument? { reader?.document ?? reference }
     private var version: (Int, Int) {
         // The locked document has no native reference and the restricted
         // reading copy has its own header. Report the original file version.
@@ -373,7 +384,8 @@ public final class PDFDocument: NSObject, NSCopying {
             return (Int(source[5]) - 48, Int(source[7]) - 48)
         }
         var major: Int32 = 0, minor: Int32 = 0
-        documentRef?.getVersion(majorVersion: &major, minorVersion: &minor)
+        if let documentRef { return (documentRef.majorVersion, documentRef.minorVersion) }
+        renderingDocument?.getVersion(majorVersion: &major, minorVersion: &minor)
         return (Int(major), Int(minor))
     }
     public var majorVersion: Int { version.0 }
@@ -401,7 +413,7 @@ public final class PDFDocument: NSObject, NSCopying {
     public var allowsFormFieldEntry: Bool {
         if empty { return true }
         guard permissionsStatus == .owner, accessPermissions.includes(.allowsFormFieldEntry), let reader,
-              let inspection = try? PDFCatalogInspection(reader.document) else { return false }
+              let inspection = try? PDFCatalogInspection(require(reader.document)) else { return false }
         return inspection.allowsEditing || inspection.calculation != nil
     }
     public var allowsCopying: Bool { empty || reader?.allowsCopying == true }
@@ -409,7 +421,7 @@ public final class PDFDocument: NSObject, NSCopying {
     public var allowsDocumentChanges: Bool {
         if empty { return true }
         guard permissionsStatus == .owner, accessPermissions.includes(.allowsDocumentChanges), let reader else { return false }
-        return (try? PDFCatalogInspection(reader.document).allowsEditing) == true
+        return (try? PDFCatalogInspection(require(reader.document)).allowsEditing) == true
     }
 
     @discardableResult public func unlock(withIdentity identity: SecIdentity) -> Bool {
@@ -466,7 +478,7 @@ public final class PDFDocument: NSObject, NSCopying {
             page.reader = snapshot
             page.source = working
         }
-        if wasLocked { notifyUnlocked(snapshot.document) }
+        if wasLocked { notifyUnlocked() }
         return true
     }
 
@@ -499,15 +511,15 @@ public final class PDFDocument: NSObject, NSCopying {
                 page.source = working
             }
         } else if wasLocked {
-            reader = PDFReadingSnapshot(document: candidate)
+            reader = PDFReadingSnapshot(document: candidate, reference: try? PDFDocumentRef(protected: source, password: password))
         }
         guard wasLocked else { return true }
-        notifyUnlocked(candidate)
+        notifyUnlocked()
         return true
     }
 
-    private func notifyUnlocked(_ candidate: CGPDFDocument) {
-        labels = (try? PDFPageLabels.display(in: candidate)) ?? []
+    private func notifyUnlocked() {
+        labels = reader?.labels ?? []
         let notification = Notification(name: .PDFDocumentDidUnlock, object: self)
         if let unlocked, Thread.isMainThread {
             MainActor.assumeIsolated { unlocked() }
@@ -522,7 +534,8 @@ public final class PDFDocument: NSObject, NSCopying {
         guard (0..<pageCount).contains(index), let reader else { return nil }
         if let standalone { return standalone }
         if let page = pages[index] { return page }
-        guard let ref = reader.document.page(at: index + 1) else { return nil }
+        let ref = reader.rendered?.page(at: index + 1)
+        guard reader.documentRef != nil || ref != nil else { return nil }
         guard !constructingPages.contains(index) else { return nil }
         if let pageFactory, Thread.isMainThread {
             constructingPages.insert(index)
@@ -562,7 +575,7 @@ public final class PDFDocument: NSObject, NSCopying {
 
     public func insertPage(_ page: PDFPage, at index: Int) throws {
         guard standalone == nil, (0...pageCount).contains(index), allowsDocumentAssembly,
-              !page.snapshotOnly, page.reader.allowsCopying, !page.reader.document.isEncrypted else { throw PDFReadOnly() }
+              !page.snapshotOnly, page.reader.allowsCopying, !page.reader.isEncrypted else { throw PDFReadOnly() }
         let incoming: Data
         if page.context != nil {
             // Keep pending edits on the same annotation objects, just like resident pages.
@@ -615,7 +628,7 @@ public final class PDFDocument: NSObject, NSCopying {
         guard (0..<pageCount).contains(index) else { return }
         if pageCount == 1 {
             guard standalone == nil, allowsDocumentAssembly, !Task.isCancelled else { return }
-            if pendingAttributes == nil { pendingAttributes = PDFInfo.read(documentRef, source: source) }
+            if pendingAttributes == nil { pendingAttributes = PDFInfo.read(documentRef) }
             pages[0]?.document = nil
             pages.removeAll()
             root?.owner = nil
@@ -664,7 +677,7 @@ public final class PDFDocument: NSObject, NSCopying {
             return (index, page, try snapshot.source(index + 1))
         }
         let insertion = try indices[-1].map { ($0, try snapshot.source($0 + 1)) }
-        let newLabels = (try? PDFPageLabels.display(in: snapshot.document)) ?? []
+        let newLabels = snapshot.labels
         try Task.checkCancellation()
 
         // Resolve all old destinations before changing the first page index.
@@ -985,7 +998,7 @@ open class PDFPage: NSObject, NSCopying {
     public required override init() {
         let owner = PDFDocument(data: Self.blank)!
         reader = owner.reader!
-        ref = reader.document.page(at: 1)!
+        ref = nil
         source = owner.source
         index = 0
         context = owner
@@ -1001,7 +1014,7 @@ open class PDFPage: NSObject, NSCopying {
     public init?(image: PDFThumbnailImage, options: [ImageInitializationOption: Any] = [:]) {
         guard let data = try? ImagePage.make(image, options: options),
               let owner = PDFDocument(data: data), let snapshot = owner.reader,
-              let page = snapshot.document.page(at: 1) else { return nil }
+              let page = snapshot.document?.page(at: 1) else { return nil }
         reader = snapshot
         ref = page
         source = data
@@ -1016,7 +1029,7 @@ open class PDFPage: NSObject, NSCopying {
 
     public func copy(with zone: NSZone? = nil) -> Any {
         guard let data = dataRepresentation, let owner = PDFDocument(data: data),
-              let snapshot = owner.reader, let page = snapshot.document.page(at: 1) else {
+              let snapshot = owner.reader, let page = snapshot.document?.page(at: 1) else {
             return PDFPage(readOnly: self)
         }
         let copy = PDFPage(document: owner, reader: snapshot, ref: page, index: 0)
@@ -1040,7 +1053,7 @@ open class PDFPage: NSObject, NSCopying {
 
     public fileprivate(set) weak var document: PDFDocument?
     fileprivate(set) var reader: PDFReadingSnapshot
-    fileprivate var ref: CGPDFPage
+    fileprivate var ref: CGPDFPage?
     fileprivate(set) var source: Data
     public var displaysAnnotations = true
     fileprivate(set) var index: Int
@@ -1052,7 +1065,7 @@ open class PDFPage: NSObject, NSCopying {
     }
     var removed = [RemovedAnnotation]()
 
-    fileprivate init(document: PDFDocument, reader: PDFReadingSnapshot, ref: CGPDFPage, index: Int) {
+    fileprivate init(document: PDFDocument, reader: PDFReadingSnapshot, ref: CGPDFPage?, index: Int) {
         self.document = document
         self.reader = reader
         self.ref = ref
@@ -1060,9 +1073,13 @@ open class PDFPage: NSObject, NSCopying {
         self.index = index
     }
 
-    public var pageRef: CGPDFPage? { ref }
+    public var pageRef: PDFPageRef? { reader.documentRef?.page(at: index + 1) }
+    @_spi(PDFRendering) public var renderingPage: CGPDFPage? {
+        if ref == nil { ref = reader.document?.page(at: index + 1) }
+        return ref
+    }
     public var rotation: Int {
-        get { (Int(ref.rotationAngle) % 360 + 360) % 360 }
+        get { (Int(pageRef?.rotationAngle ?? renderingPage?.rotationAngle ?? 0) % 360 + 360) % 360 }
         set { try? setRotation(newValue) }
     }
 
@@ -1077,7 +1094,9 @@ open class PDFPage: NSObject, NSCopying {
         return labels[index]
     }
     public func bounds(for box: PDFDisplayBox) -> CGRect {
-        ref.getBoxRect(box.box).intersection(ref.getBoxRect(.mediaBox))
+        if let pageRef { return pageRef.getBoxRect(box).intersection(pageRef.getBoxRect(.mediaBox)) }
+        guard let renderingPage else { return .zero }
+        return renderingPage.getBoxRect(box.box).intersection(renderingPage.getBoxRect(.mediaBox))
     }
 
     /// Unrotated PDF user coordinates. A zero rectangle removes an optional page box.

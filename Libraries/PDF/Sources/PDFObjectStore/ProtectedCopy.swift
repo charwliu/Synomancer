@@ -88,14 +88,8 @@ extension PDFProtection {
     }
 
     package static func openForEditing(_ data: Data, ownerPassword: PDFCredential) throws -> (PDFProtection, Data) {
-        let index = try PDFObjectStore(data, permissionsOnly: true)
-        let handler: PDFProtection
-        do {
-            handler = try index.authenticate(ownerPassword: ownerPassword)
-        } catch {
-            guard let encoded = ownerPassword.pdfDocEncoding(for: data) else { throw error }
-            handler = try index.authenticate(ownerPassword: encoded)
-        }
+        let index = try PDFObjectStore.authenticatedIndex(data, credential: ownerPassword)
+        guard let handler = index.opening?.output else { throw PDFObjectError.protectedDocument }
         return try handler.session(index)
     }
 }

@@ -53,13 +53,23 @@ func authenticatePDF(_ document: CGPDFDocument, data: Data, password: String) ->
 /// A synchronous, non-Sendable reader for a single isolation domain, including
 /// database transactions that cannot suspend. Page numbers are one-based.
 public final class PDFReadingSnapshot {
-    let document: CGPDFDocument
+    public let documentRef: PDFDocumentRef?
+    private(set) var rendered: CGPDFDocument?
+    var document: CGPDFDocument? {
+        if let rendered { return rendered }
+        guard let documentRef,
+              let provider = CGDataProvider(data: documentRef.catalog.store.source as CFData),
+              let result = CGPDFDocument(provider), result.isUnlocked, result.numberOfPages == count else { return nil }
+        rendered = result
+        return result
+    }
+
     public let count: Int
     let identity: UUID
     fileprivate let cache = PageFontCache()
     var namedTargets: [Data: List]?
     var pageNumbers: [Dict: Int]?
-    private lazy var structure = ReadingStructure(document)
+    private lazy var structure = document.map(ReadingStructure.init)
     private var recent = [PDFReadingPage]()
     fileprivate let usesZoom: Bool
 
@@ -69,28 +79,57 @@ public final class PDFReadingSnapshot {
     public let allowsCopying: Bool
 
     public convenience init(data: Data, password: String? = nil) throws {
-        self.init(document: try openReadingSource(data, password: password))
+        try self.init(data: data, password: password, identity: UUID())
     }
 
-    init(document source: CGPDFDocument, identity: UUID = UUID()) {
+    convenience init(data: Data, password: String?, identity: UUID) throws {
+        if let store = try? PDFObjectStore.reading(data) {
+            self.init(reference: try PDFDocumentRef(store: store), identity: identity)
+        } else {
+            let source = try openReadingSource(data, password: password)
+            self.init(document: source, identity: identity, reference: try? PDFDocumentRef(protected: data, password: password))
+        }
+    }
+
+    init(reference: PDFDocumentRef, identity: UUID = UUID()) {
+        self.identity = identity
+        documentRef = reference
+        count = reference.numberOfPages
+        isEncrypted = false
+        accessPermissions = .unrestricted
+        allowsPrinting = true
+        allowsCopying = true
+        usesZoom = reference.usesZoom
+    }
+
+    init(document source: CGPDFDocument, identity: UUID = UUID(), reference: PDFDocumentRef? = nil) {
+        documentRef = reference
         self.identity = identity
         isEncrypted = source.isEncrypted
         accessPermissions = PDFAccessPermissions(document: source)
         allowsPrinting = source.allowsPrinting
         allowsCopying = source.allowsCopying
-        document = source
+        rendered = source
         usesZoom = OptionalContent.usesZoom(source)
         count = source.numberOfPages
     }
 
     func source(_ number: Int) throws -> CGPDFPage {
-        guard (1...count).contains(number), let page = document.page(at: number) else {
+        guard (1...count).contains(number), let page = document?.page(at: number) else {
             throw PDFUnsupported("page index")
         }
         return page
     }
 
-    public func geometry(_ number: Int) throws -> PageGeometry { try PageGeometry(source(number)) }
+    public func geometry(_ number: Int) throws -> PageGeometry {
+        if let documentRef { return try PageGeometry(require(documentRef.page(at: number), "page index")) }
+        return try PageGeometry(source(number))
+    }
+
+    var labels: [String] {
+        if let documentRef { return documentRef.pageLabels }
+        return document.flatMap { try? PDFPageLabels.display(in: $0) } ?? []
+    }
 
     public func text(_ number: Int) throws -> PDFReadingPage { try text(number, displayWidth: nil) }
 
@@ -98,7 +137,7 @@ public final class PDFReadingSnapshot {
         try Task.checkCancellation()
         let displayWidth = usesZoom ? width : nil
         if let displayWidth, !displayWidth.isFinite || displayWidth <= 0 { throw PDFUnsupported("layer display width") }
-        guard document.allowsCopying else { throw PDFUnsupported("copy denied") }
+        guard allowsCopying else { throw PDFUnsupported("copy denied") }
         if let page = recent.first(where: { $0.number == number && $0.displayWidth == displayWidth }) { return page }
         let page = try source(number)
         let geometry = try PageGeometry(page)
@@ -107,7 +146,7 @@ public final class PDFReadingSnapshot {
                                                    displayZoom: displayWidth.map { $0 / geometry.size.width })
             return try PDFReadingPage(
                 number: number, size: geometry.size, identity: identity,
-                records: engine.records, spans: engine.spans, order: structure.order(page, engine),
+                records: engine.records, spans: engine.spans, order: structure?.order(page, engine),
                 displayWidth: displayWidth, imageAreas: engine.imageAreas)
         }
         try Task.checkCancellation()
@@ -127,7 +166,6 @@ public final class PDFReadingSnapshot {
 /// One immutable source revision. Indices are one-based and positions are
 /// scoped to this instance. No display driver is created for text operations.
 public actor PDFReadingDocument {
-    let document: CGPDFDocument
     public nonisolated let count: Int
     let snapshot: PDFReadingSnapshot
     private var identity: UUID { snapshot.identity }
@@ -145,7 +183,6 @@ public actor PDFReadingDocument {
         accessPermissions = snapshot.accessPermissions
         allowsPrinting = snapshot.allowsPrinting
         allowsCopying = snapshot.allowsCopying
-        document = snapshot.document
         count = snapshot.count
         self.snapshot = snapshot
     }
@@ -160,7 +197,7 @@ public actor PDFReadingDocument {
 
     /// Invalid optional numbering must not prevent reading the document.
     public func pageLabels() -> [String] {
-        (try? PDFPageLabels.display(in: document)) ?? []
+        snapshot.labels
     }
 
     public func selection(from a: PDFTextPosition, to b: PDFTextPosition) throws -> [PDFTextFragment] {

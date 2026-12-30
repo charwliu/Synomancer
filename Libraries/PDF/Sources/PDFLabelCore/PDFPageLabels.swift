@@ -11,6 +11,13 @@ public enum PDFPageLabels {
         var prefix: Data?
         var start: Int
 
+        package init(text: String? = nil, style: String?, prefix: Data?, start: Int) {
+            self.text = text
+            self.style = style
+            self.prefix = prefix
+            self.start = start
+        }
+
         func advanced(by count: Int) -> Self? {
             guard style != nil else { return self }
             let (next, overflow) = start.addingReportingOverflow(count)
@@ -121,12 +128,15 @@ public enum PDFPageLabels {
 
     /// Physical page order, retaining duplicate labels after page copies.
     public static func display(in source: CGPDFDocument) throws(LabelError) -> [String] {
-        let ranges = try rules(in: source)
+        try display(pageCount: source.numberOfPages, ranges: rules(in: source))
+    }
+
+    package static func display(pageCount: Int, ranges: [LabelRange]) throws(LabelError) -> [String] {
         guard !ranges.isEmpty else { return [] }
-        guard source.numberOfPages <= 100_000 else { throw LabelError.unsupportedPDFEdit }
+        guard pageCount <= 100_000 else { throw LabelError.unsupportedPDFEdit }
         var labels = [String]()
         var budget = 16 << 20
-        for index in 0..<source.numberOfPages {
+        for index in 0..<pageCount {
             var label = String(index + 1)
             if let range = range(containing: index, in: ranges),
                let rule = range.rule.advanced(by: index - range.index),

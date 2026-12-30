@@ -1654,7 +1654,7 @@ extension PDFAnnotation {
     // remain pending until serialization and cannot shift this index.
     private func widget<T>(_ body: (WidgetInfo, Dict) -> T) -> T? {
         guard type == "Widget", let page = attachedPage, let original else { return nil }
-        let doc = page.reader.document
+        guard let doc = page.reader.document else { return nil }
         defer { withExtendedLifetime(doc) {} }
         var entry: Dict?
         guard let fields = doc.page(at: page.index + 1)?.dictionary, let items = list(fields, "Annots"),
@@ -1909,7 +1909,7 @@ extension PDFPage {
     }
 
     private func loadAnnotations() throws -> [PDFAnnotation] {
-        guard let pageRef, let dictionary = pageRef.dictionary, let entries = list(dictionary, "Annots") else { return [] }
+        guard let pageRef = renderingPage, let dictionary = pageRef.dictionary, let entries = list(dictionary, "Annots") else { return [] }
         let snapshot = reader
         let layers = PageLayers(pageRef)
         let count = CGPDFArrayGetCount(entries)
@@ -1927,7 +1927,7 @@ extension PDFPage {
             let field = kind == "Widget" && document?.usesAnnotationFactory == true ? try? WidgetInfo(item).field.type : nil
             let annotationClass = document?.annotationClass(for: kind, field: field) ?? PDFAnnotation.self
             let mark = annotationClass.init(bounds: box, forType: .init(rawValue: kind), withProperties: nil)
-            guard snapshot === reader, self.pageRef === pageRef, mark.attachedPage == nil else {
+            guard snapshot === reader, self.renderingPage === pageRef, mark.attachedPage == nil else {
                 throw PDFUnsupported("page changed during annotation initialization")
             }
             mark.attachedPage = self
@@ -2066,7 +2066,7 @@ extension PDFPage {
             mark.original = (i, kind, box, mark.contents, mark.color)
             if mark.opaqueStamp { mark.stampOrigin = (box, mark.color) }
             if kind == "Widget" {
-                mark.readWidgetText(item, defaults: snapshot.document.catalog.flatMap { dict($0, "AcroForm") })
+                mark.readWidgetText(item, defaults: snapshot.document?.catalog.flatMap { dict($0, "AcroForm") })
             }
             if kind == "Widget", has(item, "MK") {
                 do {
@@ -2230,7 +2230,7 @@ extension PDFPage {
             // AnnotationRelations validates and removes the entire review chain
             // with its root. A separate removal of a state record is protected.
             let deleted = Set(removed.map(\.index))
-            let parents = removed.count > 1 ? pageRef?.dictionary.map {
+            let parents = removed.count > 1 ? renderingPage?.dictionary.map {
                 PDFCatalogAnnotation.reviewReplies(in: $0).parents
             } : nil
             for entry in removed {

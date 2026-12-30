@@ -128,7 +128,7 @@ private final class ThumbnailCell: UIView {
     #endif
 
     private var cells = [Int: ThumbnailCell]()
-    private weak var revision: CGPDFDocument?
+    private weak var revision: PDFDocumentRef?
     private var columns = 1
     private var cellSize = CGSize.zero
     private var offset: CGFloat = 0

@@ -18,7 +18,7 @@ extension PDFPage {
     // can replace just the body without changing either page's visibility.
     @MainActor func readerPreview(box: PDFDisplayBox = .cropBox, body: PDFPage? = nil,
                                   foreground: [PDFAnnotation] = [], surface: ReaderPDFNavigationView? = nil) -> PDFPagePreview {
-        PDFPagePreview(id: ObjectIdentifier(self), label: label, page: (body ?? self).pageRef,
+        PDFPagePreview(id: ObjectIdentifier(self), label: label, page: (body ?? self).renderingPage,
                        crop: bounds(for: box), rotation: rotation) { [self, weak surface] context in
             func paint(_ annotation: PDFAnnotation) {
                 context.saveGState()
@@ -1814,14 +1814,14 @@ final class ReaderPDFNavigationView: PDFView, ReaderPDFCitationPresenter {
         }
         guard let selection, selection.color == nil, let document, !document.isLocked,
               let first = selection.pages.first, first.document === document,
-              let catalog = first.pageRef?.document?.catalog,
+              let catalog = first.renderingPage?.document?.catalog,
               CGPDFDictionaryGetDictionary(catalog, "StructTreeRoot", nil) else { return }
 
         let selecting = !presentingSearch
         var overlays: [PDFPage: SelectionOverlay] = [:]
         var lines: [PDFPage: [PDFSelection]]?
         for page in selection.pages {
-            guard page.document === document, let ref = page.pageRef else { return }
+            guard page.document === document, let ref = page.renderingPage else { return }
             let ranges = (0..<selection.numberOfTextRanges(on: page)).map { selection.range(at: $0, on: page) }
             let old = previous[page]
             if let old, old.ranges == ranges, old.selecting == selecting {
@@ -4996,7 +4996,7 @@ extension ReaderPDFMatchNavigation {
 
 extension ReaderPDFNativeSearch {
     static func selection(for hit: ReaderSearchHit, on page: PDFPage) -> PDFSelection? {
-        guard let source = page.pageRef, let display = page.string,
+        guard let source = page.renderingPage, let display = page.string,
               let native = try? PDFReadingPage.nativeText(on: source) else { return nil }
         let indexed = native.text
         // Align by ordinal, never by the nearest occurrence of a repeated word.

@@ -28,7 +28,7 @@ extension ScreenPage {
         guard !clip.isEmpty, let snapshot = try? page.screenRevision() else { return nil }
         self.init(number: number, box: page.screenBox(box), rotation: Int32(page.rotation), frame: rect,
                   visible: clip.offsetBy(dx: -rect.minX, dy: -rect.minY),
-                  revision: snapshot.document === page.screenBase.document ? nil : snapshot, mode: snapshot.mode)
+                  revision: snapshot.document === page.screenBase?.document ? nil : snapshot, mode: snapshot.mode)
     }
 }
 
