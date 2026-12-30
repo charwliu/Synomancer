@@ -2292,9 +2292,6 @@ private struct ViewerScroll: Equatable {
                     updateViewport(positions, layout: layout, revision: revision)
                     #endif
                 }
-                #if os(macOS)
-                .onDisappear { viewportState.cancel() }
-                #endif
                 .onChange(of: comparisonPosition(revision, layout: layout), initial: true) { _, position in
                     if let position { comparison?.position = position }
                 }
@@ -2325,7 +2322,11 @@ private struct ViewerScroll: Equatable {
             .id(ViewerGrouping(mode: mode, cover: cover))
             // Keep the Mac scroll view and its presented drawable alive while
             // the new width is rendering. UIKit still needs fresh row estimates.
-            #if !os(macOS)
+            #if os(macOS)
+            // The old scroll view can disappear after its replacement has
+            // scheduled new frames. Cancel only when the whole viewer leaves.
+            .onDisappear { viewportState.cancel() }
+            #else
             .id(width)
             #endif
         }
